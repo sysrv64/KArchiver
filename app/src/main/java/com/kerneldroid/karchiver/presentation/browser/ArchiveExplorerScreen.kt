@@ -109,16 +109,17 @@ fun ArchiveExplorerRoute(
     viewMode: ViewMode,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
+    elevationMode: String = "off",
     onExitToFolder: (File) -> Unit = {}
 ) {
+    val context = LocalContext.current
     val vm: ArchiveExplorerViewModel = viewModel(
-        key = "explorer:" + archive.absolutePath + ":" + password
+        key = "explorer:" + archive.absolutePath + ":" + password + ":" + elevationMode
     ) {
-        ArchiveExplorerViewModel(archive, password)
+        ArchiveExplorerViewModel(archive, password, elevationMode = elevationMode, tempDir = context.cacheDir)
     }
     val quoteCopyPath = LocalQuoteCopyPath.current
     val state by vm.state.collectAsStateWithLifecycle()
-    val context = LocalContext.current
     val settingsRepo = remember(context) { SettingsRepository(context.applicationContext) }
     val settings by settingsRepo.settings.collectAsStateWithLifecycle(initialValue = null)
     val scope = rememberCoroutineScope()

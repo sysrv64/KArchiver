@@ -953,6 +953,7 @@ fun BrowserScreen(
     if (showFolderPicker) {
         FolderPickerDialog(
             startDir = extractCustomDir ?: pendingExtract?.parentFile ?: state.currentDir,
+            vm = vm,
             onPick = {
                 extractCustomDir = it
                 extractDest = ExtractDest.CUSTOM
@@ -1029,6 +1030,7 @@ fun BrowserScreen(
             archive = file,
             preview = preview,
             viewMode = state.viewMode,
+            elevationMode = state.elevationMode,
             onDismiss = vm::closePreview,
             onExitToFolder = { vm.closePreview(); vm.navigateTo(it) },
             onUnlock = { password -> vm.openPreview(file, password) }
@@ -2094,19 +2096,13 @@ private fun ExtractDestRow(
 @Composable
 private fun FolderPickerDialog(
     startDir: File,
+    vm: BrowserViewModel,
     onPick: (File) -> Unit,
     onDismiss: () -> Unit
 ) {
     var current by remember { mutableStateOf(startDir) }
     val dirs by produceState(initialValue = emptyList<File>(), current) {
-        value = withContext(Dispatchers.IO) {
-            runCatching {
-                current.listFiles()
-                    ?.filter { it.isDirectory && !it.name.startsWith(".") }
-                    ?.sortedBy { it.name.lowercase() }
-                    ?: emptyList()
-            }.getOrDefault(emptyList())
-        }
+        value = vm.listSubfolders(current)
     }
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -2250,6 +2246,7 @@ private fun PreviewSheet(
     archive: File,
     preview: ArchivePreviewUiState,
     viewMode: ViewMode,
+    elevationMode: String = "off",
     onDismiss: () -> Unit,
     onExitToFolder: (File) -> Unit,
     onUnlock: (String) -> Unit
@@ -2260,6 +2257,7 @@ private fun PreviewSheet(
             archive = archive,
             password = preview.passwordUsed,
             viewMode = viewMode,
+            elevationMode = elevationMode,
             onClose = onDismiss,
             modifier = Modifier.fillMaxHeight(),
             onExitToFolder = onExitToFolder

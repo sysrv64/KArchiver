@@ -282,7 +282,7 @@ fun PropertiesSheet(
                 Column(Modifier.weight(1f)) {
                     Text(stringResource(R.string.browser_modified), style = MaterialTheme.typography.titleSmall)
                     Text(
-                        SimpleDateFormat("d MMM yyyy, HH:mm", Locale.US).format(Date(p.modified)),
+                        SimpleDateFormat("d MMM yyyy, HH:mm", Locale.getDefault()).format(Date(p.modified)),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

@@ -273,7 +273,9 @@ class FileSystemRepository {
     }
 
     suspend fun loadProperties(file: File, elevated: Boolean = false): FileProperties = withContext(Dispatchers.IO) {
-        val sizeBytes = if (file.isDirectory) dirSizeCapped(file) else file.length().takeIf { file.exists() }
+        var isDir = file.isDirectory
+        var sizeBytes = if (isDir) dirSizeCapped(file) else file.length().takeIf { file.exists() }
+        var modified = file.lastModified()
         var symbolic: String? = null
         var octal: Int? = null
         runCatching {
@@ -281,13 +283,29 @@ class FileSystemRepository {
             symbolic = java.nio.file.attribute.PosixFilePermissions.toString(attrs.permissions())
             octal = posixToOctal(attrs.permissions())
         }
+        if (elevated && (octal == null || (!file.exists() && modified == 0L))) {
+            val parent = file.parentFile
+            if (parent != null) {
+                val engine: ElevatedFS = if (RootEngine.status.value is com.kerneldroid.karchiver.data.elevation.RootStatus.Available) RootEngine else ShizukuEngine
+                val entry = runCatching { engine.listDetailed(parent)?.firstOrNull { it.file.name == file.name } }.getOrNull()
+                if (entry != null) {
+                    isDir = entry.isDirectory
+                    if (!isDir && sizeBytes == null) sizeBytes = entry.size
+                    if (modified <= 0L) modified = entry.modified
+                    if (octal == null && entry.mode > 0) {
+                        octal = entry.mode and 0x1FF
+                        symbolic = octalToSymbolicString(octal!!)
+                    }
+                }
+            }
+        }
         FileProperties(
             name = file.name.ifEmpty { file.absolutePath },
             path = file.absolutePath,
-            isDir = file.isDirectory,
+            isDir = isDir,
             sizeBytes = sizeBytes,
-            modified = file.lastModified(),
-            mime = if (file.isDirectory) "inode/directory" else FormatRegistry.forExtension(file.extension).mime,
+            modified = modified,
+            mime = if (isDir) "inode/directory" else FormatRegistry.forExtension(file.extension).mime,
             modeSymbolic = symbolic,
             modeOctal = octal,
             canModify = elevated || file.canWrite(),
@@ -311,6 +329,11 @@ class FileSystemRepository {
         return total
     }
 
+    private fun octalToSymbolicString(mode: Int): String {
+        val bits = listOf(0x100 to 'r', 0x80 to 'w', 0x40 to 'x', 0x20 to 'r', 0x10 to 'w', 0x8 to 'x', 0x4 to 'r', 0x2 to 'w', 0x1 to 'x')
+        return bits.joinToString("") { (mask, c) -> if (mode and mask != 0) c.toString() else "-" }
+    }
+
     private fun posixToOctal(perms: Set<java.nio.file.attribute.PosixFilePermission>): Int {
         var mode = 0
         if (perms.contains(java.nio.file.attribute.PosixFilePermission.OWNER_READ)) mode += 0x100
@@ -325,13 +348,24 @@ class FileSystemRepository {
         return mode
     }
 
-    suspend fun createFile(parent: File, name: String): Result<Unit> = withContext(Dispatchers.IO) {
+    suspend fun createFile(parent: File, name: String, elevated: ElevatedFS? = null): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
             if (useSafFirst(parent) && trySafCreateFile(parent, name)) return@runCatching
             val file = File(parent, name)
             if (file.exists()) error("Already exists")
             if (!file.createNewFile()) error("Could not create file")
         }.recoverCatching { e ->
+            val target = File(parent, name)
+            if (elevated != null) {
+                val pfd = elevated.openWriteFd(target.absolutePath)
+                if (pfd != null) {
+                    closeQuietly(pfd)
+                    return@recoverCatching
+                }
+                if (elevated.setLastModified(target, System.currentTimeMillis())) {
+                    return@recoverCatching
+                }
+            }
             if (!trySafCreateFile(parent, name)) throw e
         }
     }

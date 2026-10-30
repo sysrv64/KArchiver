@@ -1032,7 +1032,7 @@ class BrowserViewModel(
     fun createFile(name: String, onDone: (Result<Unit>) -> Unit = {}) {
         val trimmed = name.trim(); if (trimmed.isEmpty()) return
         viewModelScope.launch {
-            val r = repo.createFile(_state.value.currentDir, trimmed)
+            val r = repo.createFile(_state.value.currentDir, trimmed, elevationEngine())
             refresh(); maybeRequestGrant(r); onDone(r)
         }
     }
@@ -1136,6 +1136,22 @@ class BrowserViewModel(
             refresh()
             onDone(r)
         }
+    }
+
+    suspend fun listSubfolders(dir: File): List<File> = withContext(Dispatchers.IO) {
+        runCatching {
+            val elevated = elevationEngine()
+            repo.listDir(
+                dir,
+                SortBy.NAME,
+                ascending = true,
+                foldersFirst = true,
+                elevated = elevated,
+                elevatedFirst = elevated != null && canBrowseSystem() && isSystemPath(dir)
+            )
+                .filter { it.isDirectory && (! _state.value.hideHidden || !it.name.startsWith(".")) }
+                .map { it.file }
+        }.getOrDefault(emptyList())
     }
 
     fun selectedFiles(): List<File> {

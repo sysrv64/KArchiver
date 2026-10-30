@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.kerneldroid.karchiver.R
 import com.kerneldroid.karchiver.data.FileSystemRepository
+import com.kerneldroid.karchiver.data.elevation.elevationEngineFor
 import com.kerneldroid.karchiver.data.PreviewListing
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -32,7 +33,9 @@ data class ExplorerUiState(
 class ArchiveExplorerViewModel(
     private val archive: File,
     private val password: String = "",
-    private val repo: FileSystemRepository = FileSystemRepository()
+    private val repo: FileSystemRepository = FileSystemRepository(),
+    private val elevationMode: String = "off",
+    tempDir: File? = null
 ) : ViewModel() {
 
     private val _state = MutableStateFlow(ExplorerUiState(archiveName = archive.name, isLoading = true))
@@ -42,6 +45,9 @@ class ArchiveExplorerViewModel(
     private var cachedListing: PreviewListing? = null
 
     init {
+        if (tempDir != null && repo.tempDir == null) {
+            repo.tempDir = tempDir
+        }
         refresh()
     }
 
@@ -202,7 +208,7 @@ class ArchiveExplorerViewModel(
 
     suspend fun extractAll(destDir: File): Boolean {
         _state.value = _state.value.copy(isLoading = true, error = null)
-        val result = repo.extract(archive, destDir, password.ifEmpty { null })
+        val result = repo.extract(archive, destDir, password.ifEmpty { null }, elevationEngineFor(elevationMode), elevationMode)
         return result.fold(
             onSuccess = {
                 _state.value = _state.value.copy(isLoading = false)
@@ -217,7 +223,7 @@ class ArchiveExplorerViewModel(
 
     private suspend fun doLoad() {
         _state.value = _state.value.copy(isLoading = true, error = null)
-        val result = repo.previewArchive(archive, password.ifEmpty { null }, null, "off")
+        val result = repo.previewArchive(archive, password.ifEmpty { null }, elevationEngineFor(elevationMode), elevationMode)
         result.fold(
             onSuccess = { listing ->
                 cachedListing = listing

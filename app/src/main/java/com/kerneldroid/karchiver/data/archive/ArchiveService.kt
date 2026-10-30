@@ -21,6 +21,10 @@ import com.kerneldroid.karchiver.data.CompressFormat
 import com.kerneldroid.karchiver.data.FileSystemRepository
 import com.kerneldroid.karchiver.data.RustBridge
 import com.kerneldroid.karchiver.data.elevation.RootEngine
+import com.kerneldroid.karchiver.data.storage.SafBridge
+import com.kerneldroid.karchiver.data.storage.SafGrants
+import com.kerneldroid.karchiver.data.storage.loadAppVolumes
+import kotlinx.coroutines.flow.first
 import com.kerneldroid.karchiver.data.elevation.ShizukuEngine
 import java.io.File
 import kotlinx.coroutines.CancellationException
@@ -326,6 +330,12 @@ class ArchiveService : Service() {
     private suspend fun executeOp(spec: OpSpec): OpOutcome {
         val repo = FileSystemRepository()
         repo.tempDir = cacheDir
+        runCatching {
+            val grants = SafGrants(applicationContext)
+            repo.safBridge = SafBridge(applicationContext, grants)
+            repo.safVolumes = loadAppVolumes(applicationContext)
+            repo.safPreferredVolumes = runCatching { grants.forcedSaf.first() }.getOrDefault(emptySet())
+        }
         val engine = when (spec.elevationMode) {
             "shizuku" -> ShizukuEngine
             "root" -> RootEngine
