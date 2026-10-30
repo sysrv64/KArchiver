@@ -1,0 +1,267 @@
+package com.kerneldroid.karchiver.data
+
+import android.content.ContentResolver
+import android.content.ContentUris
+import android.content.Context
+import android.net.Uri
+import android.os.Environment
+import android.provider.DocumentsContract
+import android.provider.MediaStore
+import android.provider.OpenableColumns
+import android.system.Os
+import java.io.File
+import java.net.URLDecoder
+
+object IncomingUriResolver {
+
+    fun resolve(context: Context, uri: Uri): File? {
+        return when (uri.scheme?.lowercase()) {
+            "file" -> uri.path?.let { File(it) }?.takeIf { it.exists() }
+            "content" -> resolveContentPath(context, uri) ?: copyToCache(context, uri)
+            else -> null
+        }
+    }
+
+    internal fun resolveContentPath(context: Context, uri: Uri): File? {
+        resolveViaProcFd(context.contentResolver, uri)?.let { return it }
+        resolveDocumentUri(context, uri)?.let { return it }
+        resolveMediaDataColumn(context.contentResolver, uri, null, null)?.let { return it }
+        resolveFileProviderPath(context, uri)?.let { return it }
+        return null
+    }
+
+    internal fun resolveViaProcFd(resolver: ContentResolver, uri: Uri): File? = runCatching {
+        resolver.openFileDescriptor(uri, "r")?.use { pfd ->
+            val fdPath = "/proc/self/fd/${pfd.fd}"
+            val target = runCatching { Os.readlink(fdPath) }.getOrNull()
+                ?: runCatching { File(fdPath).canonicalPath }.getOrNull()
+                ?: return@use null
+            normalizeRealPath(target)?.takeIf { it.isFile }
+        }
+    }.getOrNull()
+
+    internal fun normalizeRealPath(rawPath: String): File? {
+        val cleaned = rawPath.removeSuffix(" (deleted)").trim()
+        if (cleaned.isEmpty() || !cleaned.startsWith("/")) return null
+        if (cleaned.startsWith("/proc/") || cleaned.startsWith("/dev/") || cleaned.startsWith("pipe:") || cleaned.startsWith("socket:")) {
+            return null
+        }
+        val primaryRoot = Environment.getExternalStorageDirectory().absolutePath.trimEnd('/')
+        val mapped = when {
+            cleaned.startsWith("/mnt/user/0/emulated/0/") ->
+                primaryRoot + "/" + cleaned.removePrefix("/mnt/user/0/emulated/0/")
+            cleaned.startsWith("/mnt/pass_through/0/emulated/0/") ->
+                primaryRoot + "/" + cleaned.removePrefix("/mnt/pass_through/0/emulated/0/")
+            cleaned.startsWith("/mnt/runtime/write/emulated/0/") ->
+                primaryRoot + "/" + cleaned.removePrefix("/mnt/runtime/write/emulated/0/")
+            cleaned.startsWith("/mnt/runtime/read/emulated/0/") ->
+                primaryRoot + "/" + cleaned.removePrefix("/mnt/runtime/read/emulated/0/")
+            cleaned.startsWith("/mnt/runtime/default/emulated/0/") ->
+                primaryRoot + "/" + cleaned.removePrefix("/mnt/runtime/default/emulated/0/")
+            cleaned.startsWith("/mnt/installer/0/emulated/0/") ->
+                primaryRoot + "/" + cleaned.removePrefix("/mnt/installer/0/emulated/0/")
+            cleaned.startsWith("/data/media/0/") ->
+                primaryRoot + "/" + cleaned.removePrefix("/data/media/0/")
+            cleaned.startsWith("/mnt/media_rw/") ->
+                "/storage/" + cleaned.removePrefix("/mnt/media_rw/")
+            cleaned.startsWith("/mnt/runtime/write/") ->
+                "/storage/" + cleaned.removePrefix("/mnt/runtime/write/")
+            cleaned.startsWith("/mnt/runtime/read/") ->
+                "/storage/" + cleaned.removePrefix("/mnt/runtime/read/")
+            cleaned.startsWith("/mnt/runtime/default/") ->
+                "/storage/" + cleaned.removePrefix("/mnt/runtime/default/")
+            cleaned.startsWith("/mnt/user/0/") ->
+                "/storage/" + cleaned.removePrefix("/mnt/user/0/")
+            cleaned.startsWith("/mnt/pass_through/0/") ->
+                "/storage/" + cleaned.removePrefix("/mnt/pass_through/0/")
+            else -> cleaned
+        }
+        val candidate = File(mapped)
+        if (candidate.exists()) return candidate
+        val original = File(cleaned)
+        return if (original.exists()) original else candidate
+    }
+
+    internal fun resolveDocumentUri(context: Context, uri: Uri): File? = runCatching {
+        val authority = uri.authority ?: return null
+        val docId = when {
+            DocumentsContract.isDocumentUri(context, uri) -> DocumentsContract.getDocumentId(uri)
+            else -> runCatching { DocumentsContract.getDocumentId(uri) }.getOrNull()
+        } ?: return null
+
+        when (authority) {
+            "com.android.externalstorage.documents" -> {
+                val parts = docId.split(":", limit = 2)
+                if (parts.size != 2) return null
+                val type = parts[0]
+                val rel = parts[1].trimStart('/')
+                val root = when {
+                    type.equals("primary", ignoreCase = true) -> Environment.getExternalStorageDirectory()
+                    type.equals("home", ignoreCase = true) -> Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS)
+                    else -> File("/storage", type)
+                }
+                File(root, rel).takeIf { it.isFile }
+            }
+            "com.android.providers.downloads.documents" -> {
+                if (docId.startsWith("raw:")) {
+                    return File(docId.removePrefix("raw:")).takeIf { it.isFile }
+                }
+                if (docId.startsWith("msf:") || docId.startsWith("msd:")) {
+                    val mediaId = docId.substringAfter(':').toLongOrNull()
+                    if (mediaId != null) {
+                        val downloadsUri = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL)
+                        val itemUri = ContentUris.withAppendedId(downloadsUri, mediaId)
+                        resolveMediaDataColumn(context.contentResolver, itemUri, null, null)?.let { return it }
+                    }
+                }
+                val numericId = docId.toLongOrNull()
+                if (numericId != null) {
+                    val prefixes = listOf(
+                        "content://downloads/public_downloads",
+                        "content://downloads/my_downloads",
+                        "content://downloads/all_downloads"
+                    )
+                    for (prefix in prefixes) {
+                        val contentUri = ContentUris.withAppendedId(Uri.parse(prefix), numericId)
+                        resolveMediaDataColumn(context.contentResolver, contentUri, null, null)?.let { return it }
+                    }
+                }
+                val displayName = queryDisplayName(context.contentResolver, uri)
+                if (!displayName.isNullOrBlank()) {
+                    val candidate = File(
+                        Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                        displayName
+                    )
+                    if (candidate.isFile) return candidate
+                }
+                null
+            }
+            "com.android.providers.media.documents" -> {
+                val parts = docId.split(":", limit = 2)
+                if (parts.size != 2) return null
+                val type = parts[0].lowercase()
+                val id = parts[1]
+                val contentUri: Uri = when (type) {
+                    "image" -> MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+                    "video" -> MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+                    "audio" -> MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+                    "document", "file" -> MediaStore.Files.getContentUri("external")
+                    else -> MediaStore.Files.getContentUri("external")
+                }
+                resolveMediaDataColumn(
+                    context.contentResolver,
+                    contentUri,
+                    "_id=?",
+                    arrayOf(id)
+                )
+            }
+            else -> null
+        }
+    }.getOrNull()
+
+    @Suppress("DEPRECATION")
+    private fun resolveMediaDataColumn(
+        resolver: ContentResolver,
+        uri: Uri,
+        selection: String?,
+        selectionArgs: Array<String>?
+    ): File? = runCatching {
+        val projection = arrayOf(
+            MediaStore.MediaColumns.DATA,
+            MediaStore.MediaColumns.RELATIVE_PATH,
+            MediaStore.MediaColumns.DISPLAY_NAME
+        )
+        resolver.query(uri, projection, selection, selectionArgs, null)?.use { cursor ->
+            if (!cursor.moveToFirst()) return null
+            val dataIdx = cursor.getColumnIndex(MediaStore.MediaColumns.DATA)
+            if (dataIdx >= 0) {
+                val dataPath = runCatching { cursor.getString(dataIdx) }.getOrNull()
+                if (!dataPath.isNullOrBlank()) {
+                    normalizeRealPath(dataPath)?.takeIf { it.isFile }?.let { return it }
+                }
+            }
+            val relIdx = cursor.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH)
+            val nameIdx = cursor.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME)
+            val rel = if (relIdx >= 0) runCatching { cursor.getString(relIdx) }.getOrNull() else null
+            val name = if (nameIdx >= 0) runCatching { cursor.getString(nameIdx) }.getOrNull() else null
+            if (!rel.isNullOrBlank() && !name.isNullOrBlank()) {
+                val file = File(Environment.getExternalStorageDirectory(), "$rel/$name")
+                if (file.isFile) return file
+            }
+            null
+        }
+    }.getOrNull()
+
+    internal fun resolveFileProviderPath(context: Context, uri: Uri): File? = runCatching {
+        val rawPath = uri.encodedPath?.let { URLDecoder.decode(it, "UTF-8") } ?: uri.path ?: return null
+        val externalRoot = Environment.getExternalStorageDirectory()
+        val candidates = ArrayList<File>()
+
+        if (rawPath.startsWith("/storage/") || rawPath.startsWith("/sdcard/")) {
+            candidates.add(File(rawPath))
+        }
+
+        val strippedLeading = rawPath.trimStart('/')
+        val slashIdx = strippedLeading.indexOf('/')
+        if (slashIdx > 0) {
+            val prefix = strippedLeading.substring(0, slashIdx).lowercase()
+            val tail = strippedLeading.substring(slashIdx + 1)
+            when (prefix) {
+                "root", "root_path", "root-path" -> candidates.add(File("/$tail"))
+                "external", "external_path", "external-path", "external_files", "my_external", "sdcard", "storage" -> {
+                    candidates.add(File(externalRoot, tail))
+                    candidates.add(File("/$tail"))
+                }
+                "downloads", "download" -> {
+                    candidates.add(File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), tail))
+                    candidates.add(File(externalRoot, "Download/$tail"))
+                }
+                else -> {
+                    candidates.add(File(externalRoot, tail))
+                    candidates.add(File("/$tail"))
+                }
+            }
+        }
+        candidates.add(File(externalRoot, strippedLeading))
+        for (candidate in candidates) {
+            if (candidate.isFile) return candidate
+        }
+
+        val displayName = queryDisplayName(context.contentResolver, uri)
+            ?: rawPath.substringAfterLast('/').takeIf { it.isNotBlank() }
+        if (!displayName.isNullOrBlank()) {
+            val commonDirs = listOf(
+                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                File(externalRoot, "Download/Telegram"),
+                File(externalRoot, "Telegram/Telegram Documents"),
+                File(externalRoot, "Telegram/Telegram Files"),
+                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS)
+            )
+            for (dir in commonDirs) {
+                val candidate = File(dir, displayName)
+                if (candidate.isFile) return candidate
+            }
+        }
+        null
+    }.getOrNull()
+
+    private fun copyToCache(context: Context, uri: Uri): File? = runCatching {
+        val rawName = queryDisplayName(context.contentResolver, uri)
+            ?: uri.lastPathSegment?.substringAfterLast('/')
+            ?: "incoming-${System.currentTimeMillis()}"
+        val safeName = rawName.substringAfterLast('/').ifBlank { "incoming-${System.currentTimeMillis()}" }
+        val dir = File(context.cacheDir, "incoming").apply { mkdirs() }
+        val out = File(dir, safeName)
+        context.contentResolver.openInputStream(uri)?.use { input ->
+            out.outputStream().use { input.copyTo(it) }
+        } ?: return null
+        out
+    }.getOrNull()
+
+    internal fun queryDisplayName(resolver: ContentResolver, uri: Uri): String? = runCatching {
+        resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+            val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+            if (index >= 0 && cursor.moveToFirst()) cursor.getString(index) else null
+        }
+    }.getOrNull()
+}
