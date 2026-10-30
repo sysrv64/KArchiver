@@ -7,6 +7,7 @@ package com.kerneldroid.karchiver.presentation.processes
 
 import android.text.format.Formatter
 import androidx.activity.compose.BackHandler
+import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -44,12 +45,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.annotation.StringRes
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.kerneldroid.karchiver.R
 import com.kerneldroid.karchiver.data.archive.ArchiveTask
@@ -57,6 +59,7 @@ import com.kerneldroid.karchiver.data.archive.TaskKind
 import com.kerneldroid.karchiver.data.archive.TaskManager
 import com.kerneldroid.karchiver.data.archive.TaskStatus
 import com.kerneldroid.karchiver.presentation.components.RoundedTopScaffold
+import com.kerneldroid.karchiver.presentation.components.detectBarHold
 
 private fun kindIcon(kind: TaskKind): ImageVector = when (kind) {
     TaskKind.EXTRACT -> Icons.Filled.FolderOpen
@@ -83,9 +86,15 @@ private fun finishedStatusIcon(status: TaskStatus): ImageVector = when (status) 
 }
 
 @Composable
-fun ProcessesScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
+fun ProcessesScreen(
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier,
+    barLifted: Boolean = false,
+    onToggleBar: () -> Unit = {}
+) {
     BackHandler { onBack() }
     val context = LocalContext.current
+    val haptics = LocalHapticFeedback.current
     val tasks by TaskManager.tasks.collectAsStateWithLifecycle()
     val activeCount by TaskManager.activeCount.collectAsStateWithLifecycle()
 
@@ -94,8 +103,13 @@ fun ProcessesScreen(onBack: () -> Unit, modifier: Modifier = Modifier) {
 
     RoundedTopScaffold(
         modifier = modifier,
+        barLifted = barLifted,
         topBar = {
             TopAppBar(
+                modifier = Modifier.detectBarHold {
+                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onToggleBar()
+                },
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = Color.Transparent,
                     scrolledContainerColor = Color.Transparent

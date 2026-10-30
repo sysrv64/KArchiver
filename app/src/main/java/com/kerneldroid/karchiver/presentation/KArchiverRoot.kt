@@ -6,6 +6,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -13,7 +14,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -38,6 +38,8 @@ import androidx.compose.material.icons.filled.SdStorage
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Smartphone
 import androidx.compose.material.icons.filled.Usb
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DrawerDefaults
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.DropdownMenuGroup
 import androidx.compose.material3.DropdownMenuItem
@@ -48,13 +50,13 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -62,21 +64,20 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
-
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
-import com.kerneldroid.karchiver.R
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -85,16 +86,16 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
-import androidx.compose.runtime.CompositionLocalProvider
+import com.kerneldroid.karchiver.R
 import com.kerneldroid.karchiver.data.AppSettings
 import com.kerneldroid.karchiver.data.DEFAULT_DRAWER_TABS
 import com.kerneldroid.karchiver.data.NativeFallback
 import com.kerneldroid.karchiver.data.SettingsRepository
-import com.kerneldroid.karchiver.data.insertDrawerTab
+import com.kerneldroid.karchiver.data.VolumeStats
 import com.kerneldroid.karchiver.data.formatBytes
 import com.kerneldroid.karchiver.data.history.HistoryEntry
+import com.kerneldroid.karchiver.data.insertDrawerTab
 import com.kerneldroid.karchiver.data.loadVolumeStats
-import com.kerneldroid.karchiver.data.VolumeStats
 import com.kerneldroid.karchiver.data.storage.AppVolume
 import com.kerneldroid.karchiver.data.storage.VolumeKind
 import com.kerneldroid.karchiver.presentation.browser.BrowserScreen
@@ -105,8 +106,8 @@ import com.kerneldroid.karchiver.presentation.components.CustomNavigationDrawerI
 import com.kerneldroid.karchiver.presentation.components.DrawerTabsTutorialDialog
 import com.kerneldroid.karchiver.presentation.components.NativeFallbackDialog
 import com.kerneldroid.karchiver.presentation.components.ReorderableColumn
-import com.kerneldroid.karchiver.presentation.home.HomeScreen
 import com.kerneldroid.karchiver.presentation.history.HistoryScreen
+import com.kerneldroid.karchiver.presentation.home.HomeScreen
 import com.kerneldroid.karchiver.presentation.processes.ProcessesScreen
 import com.kerneldroid.karchiver.presentation.recents.RecentsScreen
 import com.kerneldroid.karchiver.presentation.settings.SettingsAboutScreen
@@ -120,10 +121,10 @@ import com.kerneldroid.karchiver.presentation.settings.SettingsSearchScreen
 import com.kerneldroid.karchiver.presentation.settings.SettingsStorageScreen
 import com.kerneldroid.karchiver.presentation.trash.TrashScreen
 import java.io.File
+import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlin.math.roundToInt
 
 private object RootRoute {
     const val BROWSER = "browser"
@@ -309,24 +310,27 @@ fun KArchiverRoot(
 
     fun selectDestination(route: String) {
         haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
-        navController.navigate(route) {
-            popUpTo(navController.graph.startDestinationId) { saveState = true }
-            launchSingleTop = true
-            restoreState = true
+        if (currentRoute != route) {
+            navController.navigate(route) {
+                popUpTo(navController.graph.startDestinationId) { saveState = true }
+                launchSingleTop = true
+                restoreState = true
+            }
         }
         drawerScope.launch { drawerState.close() }
     }
 
     fun openFavorite(path: String) {
         haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
-        val parent = File(path).parentFile
-        if (parent == null || !parent.exists()) {
+        val target = File(path)
+        val dir = if (target.isDirectory) target else target.parentFile
+        if (dir == null || !dir.exists()) {
             drawerScope.launch {
                 settingsRepo.removeFavorite(path)
                 drawerState.close()
             }
         } else {
-            vm.navigateTo(parent)
+            vm.navigateTo(dir)
             selectDestination(RootRoute.BROWSER)
         }
     }
@@ -414,11 +418,23 @@ fun KArchiverRoot(
         }
     }
 
+    val isDarkSurface = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+    val drawerScrimColor = if (isDarkSurface) {
+        Color.Black.copy(alpha = 0.6f)
+    } else {
+        DrawerDefaults.scrimColor
+    }
+
     ModalNavigationDrawer(
         drawerState = drawerState,
         gesturesEnabled = !browserState.isSelectionMode,
+        scrimColor = drawerScrimColor,
         drawerContent = {
-            ModalDrawerSheet(modifier = Modifier.widthIn(max = DrawerSheetWidth)) {
+            ModalDrawerSheet(
+                modifier = Modifier.widthIn(max = DrawerSheetWidth),
+                drawerContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                drawerContentColor = MaterialTheme.colorScheme.onSurface
+            ) {
                 val shownIds = drawerTabs.map { it.id }.toSet()
                 val restorable = DrawerTab.entries.filter { it.id !in shownIds && !it.mandatory }
                 Box(
@@ -456,7 +472,8 @@ fun KArchiverRoot(
                         ) { tab, _, _ ->
                             DrawerTabRow(
                                 tab = tab,
-                                selected = currentRoute == tab.route,
+                                selected = currentRoute == tab.route ||
+                                    (tab == DrawerTab.SETTINGS && currentRoute?.startsWith("${RootRoute.SETTINGS}/") == true),
                                 onSelected = { selectDestination(tab.route) },
                                 onLongClick = { tabMenuId = tab.id },
                                 menuExpanded = tabMenuId == tab.id,
@@ -569,10 +586,22 @@ fun KArchiverRoot(
         }
     ) {
     CompositionLocalProvider(LocalQuoteCopyPath provides (settings?.copyPathQuotes == true)) {
-    Box(Modifier.fillMaxSize()) {
+    Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = MaterialTheme.colorScheme.surface,
+        contentColor = MaterialTheme.colorScheme.onSurface
+    ) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.surface)
+    ) {
     NavHost(
         navController = navController,
         startDestination = RootRoute.BROWSER,
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.surface),
         enterTransition = {
             slideInHorizontally(
                 initialOffsetX = { it },
@@ -664,7 +693,11 @@ fun KArchiverRoot(
             )
         }
         composable(RootRoute.PROCESSES) {
-            ProcessesScreen(onBack = { navController.popBackStack() })
+            ProcessesScreen(
+                onBack = { navController.popBackStack() },
+                barLifted = barLifted,
+                onToggleBar = { barLifted = !barLifted }
+            )
         }
         composable(RootRoute.SETTINGS) {
             SettingsScreen(
@@ -821,6 +854,7 @@ fun KArchiverRoot(
     }
     }
     }
+    }
 }
 
 @Composable
@@ -864,5 +898,3 @@ private fun DrawerTabRow(
         }
     }
 }
-
-
