@@ -9,6 +9,8 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -106,6 +108,7 @@ fun RecentsScreen(
         floatingActionButton = {
             ScrollTopButton(
                 visible = showScrollTop,
+                modifier = Modifier.navigationBarsPadding(),
                 onClick = { scope.launch { listState.animateScrollToItem(0) } }
             )
         },
@@ -171,6 +174,9 @@ fun RecentsScreen(
                             now = now,
                             onClick = { open(item) }
                         )
+                    }
+                    item {
+                        Spacer(Modifier.navigationBarsPadding())
                     }
                 }
             }

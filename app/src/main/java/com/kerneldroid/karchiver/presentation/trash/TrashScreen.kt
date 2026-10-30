@@ -10,6 +10,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
@@ -135,11 +137,12 @@ fun TrashScreen(
 
     RoundedTopScaffold(
         barLifted = barLifted,
-        snackbarHost = { SnackbarHost(snackbar) },
+        snackbarHost = { SnackbarHost(snackbar, Modifier.navigationBarsPadding()) },
         floatingActionButton = {
             if (!searchActive) {
                 ScrollTopButton(
                     visible = showScrollTop,
+                    modifier = Modifier.navigationBarsPadding(),
                     onClick = { scope.launch { listState.animateScrollToItem(0) } }
                 )
             }
@@ -219,6 +222,9 @@ fun TrashScreen(
                             onRestore = { restore(entry) },
                             onDelete = { pendingDelete = entry }
                         )
+                    }
+                    item {
+                        Spacer(Modifier.navigationBarsPadding())
                     }
                 }
             }

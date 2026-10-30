@@ -1,8 +1,10 @@
 package com.kerneldroid.karchiver.presentation.components
 
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
@@ -68,7 +70,9 @@ internal fun FileSearchField(
         },
         expanded = false,
         onExpandedChange = {},
+        windowInsets = WindowInsets(0, 0, 0, 0),
         modifier = Modifier
+            .statusBarsPadding()
             .fillMaxWidth()
             .padding(horizontal = sidePadding, vertical = 4.dp)
     ) {
