@@ -40,13 +40,15 @@ object IncomingUriResolver {
         }
     }.getOrNull()
 
-    internal fun normalizeRealPath(rawPath: String): File? {
+    internal fun normalizeRealPath(
+        rawPath: String,
+        primaryRoot: String = Environment.getExternalStorageDirectory().absolutePath.trimEnd('/')
+    ): File? {
         val cleaned = rawPath.removeSuffix(" (deleted)").trim()
         if (cleaned.isEmpty() || !cleaned.startsWith("/")) return null
         if (cleaned.startsWith("/proc/") || cleaned.startsWith("/dev/") || cleaned.startsWith("pipe:") || cleaned.startsWith("socket:")) {
             return null
         }
-        val primaryRoot = Environment.getExternalStorageDirectory().absolutePath.trimEnd('/')
         val mapped = when {
             cleaned.startsWith("/mnt/user/0/emulated/0/") ->
                 primaryRoot + "/" + cleaned.removePrefix("/mnt/user/0/emulated/0/")
