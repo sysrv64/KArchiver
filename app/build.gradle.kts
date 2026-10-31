@@ -37,8 +37,8 @@ android {
         applicationId = "com.kerneldroid.karchiver"
         minSdk = 26
         targetSdk = 37
-        versionCode = 4
-        versionName = "1.4-beta"
+        versionCode = 5
+        versionName = "1.5-beta"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk {
