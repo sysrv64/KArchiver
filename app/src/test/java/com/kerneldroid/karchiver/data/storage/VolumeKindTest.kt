@@ -135,4 +135,33 @@ class VolumeKindTest {
         )
         assertEquals(expected, parseMountKinds(text))
     }
+
+    @Test
+    fun kindForVoldMajorSupportsAlternateMmcMajorAndRejectsNegative() {
+        assertEquals(VolumeKind.SD_CARD, kindForVoldMajor(178))
+        assertEquals(null, kindForVoldMajor(-8))
+    }
+
+    @Test
+    fun parseMountKindsHandlesProcMountsFormatTrailingSlashesAndMalformedLines() {
+        assertEquals(emptyMap<String, VolumeKind>(), parseMountKinds(""))
+        assertEquals(emptyMap<String, VolumeKind>(), parseMountKinds("   \n\n"))
+
+        val procMounts = """
+            /dev/block/vold/public:8,17 /mnt/media_rw/USB-001/ exfat rw,nosuid,nodev 0 0
+            /dev/block/vold/public:178,1	/mnt/media_rw/SD-178	vfat	rw 0 0
+            /dev/block/vold/public:259,1 /mnt/media_rw/UNKNOWN-259 ext4 rw 0 0
+            /dev/block/vold/public:abc,1 /mnt/media_rw/BAD-MAJOR vfat rw 0 0
+            /dev/block/vold/public:8,1 /mnt/other/IGNORED vfat rw 0 0
+            /dev/block/vold/public:179,1 /mnt/media_rw/USB-001 vfat rw 0 0
+        """.trimIndent()
+
+        assertEquals(
+            mapOf(
+                "USB-001" to VolumeKind.SD_CARD,
+                "SD-178" to VolumeKind.SD_CARD
+            ),
+            parseMountKinds(procMounts)
+        )
+    }
 }

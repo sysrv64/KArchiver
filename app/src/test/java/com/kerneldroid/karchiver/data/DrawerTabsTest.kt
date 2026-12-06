@@ -61,4 +61,35 @@ class DrawerTabsTest {
         val tabs = migrateDrawerTabs(historyEnabled = false, trashEnabled = false)
         assertEquals(listOf("files", "home", "recents", "settings"), tabs)
     }
+
+    @Test
+    fun insertDrawerTabHandlesEmptyListSettingsFirstAndDoesNotMutateInput() {
+        assertEquals(listOf("trash"), insertDrawerTab(emptyList(), "trash"))
+        assertEquals(listOf("trash", "settings"), insertDrawerTab(listOf("settings"), "trash"))
+
+        val original = listOf("files", "settings")
+        val updated = insertDrawerTab(original, "history")
+        assertEquals(listOf("files", "settings"), original)
+        assertEquals(listOf("files", "history", "settings"), updated)
+    }
+
+    @Test
+    fun parseDrawerTabsHandlesBlankOnlyAndCrlfWhilePreservingFirstOccurrenceOrder() {
+        assertTrue(parseDrawerTabs("  \r\n\t  \n ").isEmpty())
+        assertEquals(
+            listOf("settings", "files", "trash"),
+            parseDrawerTabs("settings\r\nfiles\r\nsettings\r\ntrash\r\nfiles")
+        )
+    }
+
+    @Test
+    fun appSettingsDerivedFlagsReflectDrawerTabs() {
+        val defaultSettings = AppSettings()
+        assertTrue(defaultSettings.historyEnabled)
+        assertFalse(defaultSettings.trashEnabled)
+
+        val custom = AppSettings(drawerTabs = listOf("files", DRAWER_TAB_TRASH, "settings"))
+        assertFalse(custom.historyEnabled)
+        assertTrue(custom.trashEnabled)
+    }
 }
