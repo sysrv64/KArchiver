@@ -112,6 +112,7 @@ import com.kerneldroid.karchiver.data.SortBy
 import com.kerneldroid.karchiver.data.TypeFilter
 import com.kerneldroid.karchiver.data.nameWithoutArchiveExtension
 import com.kerneldroid.karchiver.data.normalizeArchiveName
+import com.kerneldroid.karchiver.data.suggestedArchiveName
 import com.kerneldroid.karchiver.data.archive.TaskKind
 import com.kerneldroid.karchiver.data.archive.TaskStatus
 import com.kerneldroid.karchiver.presentation.LocalQuoteCopyPath
@@ -926,9 +927,11 @@ fun BrowserScreen(
     }
 
     if (showCompressDialog) {
-        val defaultArchiveName = stringResource(R.string.browser_default_archive_name)
         val defaultArchiveBase = stringResource(R.string.browser_default_archive_base)
-        var name by rememberSaveable { mutableStateOf(defaultArchiveName) }
+        val initialArchiveName = remember(selectedItems, defaultCompressFormat, defaultArchiveBase) {
+            suggestedArchiveName(selectedItems.map { it.name }, defaultCompressFormat, defaultArchiveBase)
+        }
+        var name by rememberSaveable(initialArchiveName) { mutableStateOf(initialArchiveName) }
         var password by remember { mutableStateOf("") }
         var format by remember { mutableStateOf(defaultCompressFormat) }
         var encryptHeader by rememberSaveable { mutableStateOf(true) }

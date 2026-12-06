@@ -152,4 +152,8 @@
     <string name="settings_section_removable_drives">可移动存储设备</string>
     <string name="settings_section_privileged_access">特权访问</string>
     <string name="settings_section_application">应用信息</string>
+    <string name="settings_thematic_icons">主题文件夹图标</string>
+    <string name="settings_thematic_icons_subtitle">为 Download、Music、Pictures、Movies、Documents 和 Android 文件夹显示分类图标。</string>
+    <string name="settings_apk_svg_previews">APK 和 SVG 图标</string>
+    <string name="settings_apk_svg_previews_subtitle">加载 APK/APKS/APKM/XAPK 应用图标以及 SVG 文件预览。</string>
 </resources>

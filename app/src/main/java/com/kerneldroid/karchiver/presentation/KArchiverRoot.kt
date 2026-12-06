@@ -95,6 +95,8 @@ import com.kerneldroid.karchiver.data.loadVolumeStats
 import com.kerneldroid.karchiver.data.storage.AppVolume
 import com.kerneldroid.karchiver.data.storage.VolumeKind
 import com.kerneldroid.karchiver.presentation.browser.BrowserScreen
+import com.kerneldroid.karchiver.presentation.browser.LocalApkSvgPreviews
+import com.kerneldroid.karchiver.presentation.browser.LocalThematicIcons
 import com.kerneldroid.karchiver.presentation.browser.BrowserViewModel
 import com.kerneldroid.karchiver.presentation.browser.SearchSettings
 import com.kerneldroid.karchiver.presentation.browser.ViewMode
@@ -243,10 +245,13 @@ fun KArchiverRoot(
     val recents by settingsRepo.recentFolders.collectAsStateWithLifecycle(initialValue = emptyList())
     var ready by remember { mutableStateOf(false) }
     var historyPrimed by remember { mutableStateOf(false) }
-    var barLifted by rememberSaveable { mutableStateOf(false) }
+    val barLifted = settings?.barLifted == true
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val adaptive = rememberAdaptiveLayoutInfo()
     val drawerScope = rememberCoroutineScope()
+    val toggleBar: () -> Unit = {
+        drawerScope.launch { settingsRepo.setBarLifted(!barLifted) }
+    }
     val haptics = LocalHapticFeedback.current
     val backStack by navController.currentBackStackEntryAsState()
     val currentRoute = backStack?.destination?.route
@@ -610,7 +615,11 @@ fun KArchiverRoot(
                 }
     }
     val mainScaffoldContent: @Composable () -> Unit = {
-    CompositionLocalProvider(LocalQuoteCopyPath provides (settings?.copyPathQuotes == true)) {
+    CompositionLocalProvider(
+        LocalQuoteCopyPath provides (settings?.copyPathQuotes == true),
+        LocalThematicIcons provides (settings?.thematicIcons != false),
+        LocalApkSvgPreviews provides (settings?.apkSvgPreviews != false)
+    ) {
     Surface(
         modifier = Modifier.fillMaxSize(),
         color = MaterialTheme.colorScheme.surface,
@@ -662,7 +671,7 @@ fun KArchiverRoot(
                 externalFile = externalSheetFile,
                 onExternalHandled = { externalSheetFile = null },
                 barLifted = barLifted,
-                onToggleBar = { barLifted = !barLifted },
+                onToggleBar = toggleBar,
                 showMenuButton = !adaptive.isExpanded,
                 onOpenDrawer = ::openDrawer,
                 onOpenSettings = { navController.navigate(RootRoute.SETTINGS) }
@@ -684,7 +693,7 @@ fun KArchiverRoot(
                 historyEnabled = settings?.historyEnabled != false,
                 onOpenHistory = { navController.navigate(RootRoute.HISTORY) },
                 barLifted = barLifted,
-                onToggleBar = { barLifted = !barLifted }
+                onToggleBar = toggleBar
             )
         }
         composable(RootRoute.HISTORY) {
@@ -692,7 +701,7 @@ fun KArchiverRoot(
                 onBack = { navController.popBackStack() },
                 onOpenEntry = ::openHistoryEntry,
                 barLifted = barLifted,
-                onToggleBar = { barLifted = !barLifted }
+                onToggleBar = toggleBar
             )
         }
         composable(RootRoute.TRASH) {
@@ -700,7 +709,7 @@ fun KArchiverRoot(
                 onBack = { navController.popBackStack() },
                 elevationMode = settings?.elevationMode ?: "off",
                 barLifted = barLifted,
-                onToggleBar = { barLifted = !barLifted }
+                onToggleBar = toggleBar
             )
         }
         composable(RootRoute.RECENTS) {
@@ -715,14 +724,14 @@ fun KArchiverRoot(
                     }
                 },
                 barLifted = barLifted,
-                onToggleBar = { barLifted = !barLifted }
+                onToggleBar = toggleBar
             )
         }
         composable(RootRoute.PROCESSES) {
             ProcessesScreen(
                 onBack = { navController.popBackStack() },
                 barLifted = barLifted,
-                onToggleBar = { barLifted = !barLifted }
+                onToggleBar = toggleBar
             )
         }
         composable(RootRoute.SETTINGS) {
@@ -747,7 +756,7 @@ fun KArchiverRoot(
                     },
                     onBack = { navController.popBackStack() },
                     barLifted = barLifted,
-                    onToggleBar = { barLifted = !barLifted }
+                    onToggleBar = toggleBar
                 )
             } else {
                 SettingsScreen(
@@ -755,7 +764,7 @@ fun KArchiverRoot(
                     onBack = { navController.popBackStack() },
                     onOpen = { category -> navController.navigate(category.route) },
                     barLifted = barLifted,
-                    onToggleBar = { barLifted = !barLifted }
+                    onToggleBar = toggleBar
                 )
             }
         }
@@ -765,7 +774,7 @@ fun KArchiverRoot(
                 repo = settingsRepo,
                 onBack = { navController.popBackStack() },
                 barLifted = barLifted,
-                onToggleBar = { barLifted = !barLifted }
+                onToggleBar = toggleBar
             )
         }
         composable(SettingsCategory.FILES.route) {
@@ -774,7 +783,7 @@ fun KArchiverRoot(
                 repo = settingsRepo,
                 onBack = { navController.popBackStack() },
                 barLifted = barLifted,
-                onToggleBar = { barLifted = !barLifted }
+                onToggleBar = toggleBar
             )
         }
         composable(SettingsCategory.SEARCH.route) {
@@ -783,7 +792,7 @@ fun KArchiverRoot(
                 repo = settingsRepo,
                 onBack = { navController.popBackStack() },
                 barLifted = barLifted,
-                onToggleBar = { barLifted = !barLifted }
+                onToggleBar = toggleBar
             )
         }
         composable(SettingsCategory.STORAGE.route) {
@@ -805,7 +814,7 @@ fun KArchiverRoot(
                 },
                 onBack = { navController.popBackStack() },
                 barLifted = barLifted,
-                onToggleBar = { barLifted = !barLifted }
+                onToggleBar = toggleBar
             )
         }
         composable(SettingsCategory.ELEVATION.route) {
@@ -814,7 +823,7 @@ fun KArchiverRoot(
                 repo = settingsRepo,
                 onBack = { navController.popBackStack() },
                 barLifted = barLifted,
-                onToggleBar = { barLifted = !barLifted }
+                onToggleBar = toggleBar
             )
         }
         composable(SettingsCategory.ARCHIVES.route) {
@@ -823,14 +832,14 @@ fun KArchiverRoot(
                 repo = settingsRepo,
                 onBack = { navController.popBackStack() },
                 barLifted = barLifted,
-                onToggleBar = { barLifted = !barLifted }
+                onToggleBar = toggleBar
             )
         }
         composable(SettingsCategory.ABOUT.route) {
             SettingsAboutScreen(
                 onBack = { navController.popBackStack() },
                 barLifted = barLifted,
-                onToggleBar = { barLifted = !barLifted }
+                onToggleBar = toggleBar
             )
         }
     }

@@ -61,6 +61,9 @@ data class AppSettings(
     val confirmDelete: Boolean = true,
     val rarEnabled: Boolean = true,
     val rarWriteEnabled: Boolean = true,
+    val barLifted: Boolean = false,
+    val thematicIcons: Boolean = true,
+    val apkSvgPreviews: Boolean = true,
     val elevationMode: String = "off",
     val safAutoFallback: Boolean = true,
     val seeDevicesInUi: Boolean = false,
@@ -114,6 +117,9 @@ class SettingsRepository(private val appContext: Context) {
         val RAR_ENABLED = booleanPreferencesKey("rar_enabled")
         val ELEVATION_MODE = stringPreferencesKey("elevation_mode")
         val RAR_WRITE_ENABLED = booleanPreferencesKey("rar_write_enabled")
+        val BAR_LIFTED = booleanPreferencesKey("bar_lifted")
+        val THEMATIC_ICONS = booleanPreferencesKey("thematic_icons")
+        val APK_SVG_PREVIEWS = booleanPreferencesKey("apk_svg_previews")
         val SAF_AUTO_FALLBACK = booleanPreferencesKey("saf_auto_fallback")
         val SEE_DEVICES_IN_UI = booleanPreferencesKey("see_devices_in_ui")
         val AUTO_REFRESH = booleanPreferencesKey("auto_refresh")
@@ -253,6 +259,9 @@ class SettingsRepository(private val appContext: Context) {
             confirmDelete = p[Keys.CONFIRM_DELETE] ?: true,
             rarEnabled = true,
             rarWriteEnabled = true,
+            barLifted = p[Keys.BAR_LIFTED] ?: false,
+            thematicIcons = p[Keys.THEMATIC_ICONS] ?: true,
+            apkSvgPreviews = p[Keys.APK_SVG_PREVIEWS] ?: true,
             elevationMode = p[Keys.ELEVATION_MODE] ?: "off",
             safAutoFallback = p[Keys.SAF_AUTO_FALLBACK] ?: true,
             seeDevicesInUi = p[Keys.SEE_DEVICES_IN_UI] ?: false,
@@ -390,5 +399,11 @@ class SettingsRepository(private val appContext: Context) {
         val clamped = CompressionLevels.clamp(format, level)
         appContext.dataStore.edit { it[key] = clamped }
     }
+
+    suspend fun setBarLifted(value: Boolean) = appContext.dataStore.edit { it[Keys.BAR_LIFTED] = value }
+
+    suspend fun setThematicIcons(value: Boolean) = appContext.dataStore.edit { it[Keys.THEMATIC_ICONS] = value }
+
+    suspend fun setApkSvgPreviews(value: Boolean) = appContext.dataStore.edit { it[Keys.APK_SVG_PREVIEWS] = value }
 
 }

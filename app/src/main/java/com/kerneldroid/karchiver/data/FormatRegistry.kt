@@ -47,3 +47,23 @@ object FormatRegistry {
     fun isArchive(ext: String): Boolean = forExtension(ext).category == FormatCategory.ARCHIVE
     fun isApp(ext: String): Boolean = forExtension(ext).category == FormatCategory.APP
 }
+
+fun suggestedArchiveName(
+    selectedNames: List<String>,
+    format: CompressFormat,
+    fallbackBase: String = "archive"
+): String {
+    val candidate = if (selectedNames.size == 1) {
+        selectedNames.first()
+            .replace('/', '_')
+            .replace('\\', '_')
+            .replace("\u0000", "")
+            .trim()
+            .trim('.')
+            .takeIf { it.isNotBlank() && it != "." && it != ".." }
+            ?: fallbackBase
+    } else {
+        fallbackBase
+    }
+    return normalizeArchiveName(candidate, format)
+}

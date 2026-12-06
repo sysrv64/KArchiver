@@ -152,4 +152,8 @@
     <string name="settings_section_removable_drives">Съёмные накопители</string>
     <string name="settings_section_privileged_access">Привилегированный доступ</string>
     <string name="settings_section_application">Приложение</string>
+    <string name="settings_thematic_icons">Тематические иконки папок</string>
+    <string name="settings_thematic_icons_subtitle">Показывать тематические иконки для папок Download, Music, Pictures, Movies, Documents и Android.</string>
+    <string name="settings_apk_svg_previews">Иконки APK и SVG</string>
+    <string name="settings_apk_svg_previews_subtitle">Показывать иконки приложений для APK/APKS/APKM/XAPK и превью для SVG-файлов.</string>
 </resources>

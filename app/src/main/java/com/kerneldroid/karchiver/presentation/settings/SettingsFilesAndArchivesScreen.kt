@@ -250,7 +250,7 @@ fun SettingsFilesScreen(
         Column(verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
             SettingSwitch(
                 index = 0,
-                count = 4,
+                count = 6,
                 title = stringResource(R.string.settings_open_last_folder),
                 subtitle = stringResource(R.string.settings_open_last_folder_subtitle),
                 checked = settings.openLastFolder,
@@ -258,7 +258,7 @@ fun SettingsFilesScreen(
             )
             SettingSwitch(
                 index = 1,
-                count = 4,
+                count = 6,
                 title = stringResource(R.string.settings_auto_refresh),
                 subtitle = stringResource(R.string.settings_auto_refresh_subtitle),
                 checked = settings.autoRefresh,
@@ -266,7 +266,7 @@ fun SettingsFilesScreen(
             )
             SettingSwitch(
                 index = 2,
-                count = 4,
+                count = 6,
                 title = stringResource(R.string.settings_hide_hidden),
                 subtitle = stringResource(R.string.settings_hide_hidden_subtitle),
                 checked = settings.hideHidden,
@@ -274,11 +274,27 @@ fun SettingsFilesScreen(
             )
             SettingSwitch(
                 index = 3,
-                count = 4,
+                count = 6,
                 title = stringResource(R.string.settings_see_devices),
                 subtitle = stringResource(R.string.settings_see_devices_subtitle),
                 checked = settings.seeDevicesInUi,
                 onCheckedChange = { scope.launch { repo.setSeeDevicesInUi(it) } }
+            )
+            SettingSwitch(
+                index = 4,
+                count = 6,
+                title = stringResource(R.string.settings_thematic_icons),
+                subtitle = stringResource(R.string.settings_thematic_icons_subtitle),
+                checked = settings.thematicIcons,
+                onCheckedChange = { scope.launch { repo.setThematicIcons(it) } }
+            )
+            SettingSwitch(
+                index = 5,
+                count = 6,
+                title = stringResource(R.string.settings_apk_svg_previews),
+                subtitle = stringResource(R.string.settings_apk_svg_previews_subtitle),
+                checked = settings.apkSvgPreviews,
+                onCheckedChange = { scope.launch { repo.setApkSvgPreviews(it) } }
             )
         }
         SectionHeader(stringResource(R.string.settings_section_safety_clipboard))
