@@ -19,6 +19,7 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.core.view.WindowCompat
 import com.kerneldroid.karchiver.data.ThemeMode
 import com.materialkolor.PaletteStyle
@@ -91,12 +92,29 @@ fun KArchiverTheme(
 object KArchiverMotion {
     const val WIDTH_FRACTION = 0.25f
     val spatialSpring = spring(
-        stiffness = Spring.StiffnessMediumLow,
-        dampingRatio = 0.82f,
+        stiffness = Spring.StiffnessMedium,
+        dampingRatio = Spring.DampingRatioNoBouncy,
         visibilityThreshold = IntOffset.VisibilityThreshold
+    )
+    val snappySpatial = spring(
+        stiffness = Spring.StiffnessMedium,
+        dampingRatio = Spring.DampingRatioNoBouncy,
+        visibilityThreshold = IntOffset.VisibilityThreshold
+    )
+    val snappySize = spring<IntSize>(
+        stiffness = Spring.StiffnessMedium,
+        dampingRatio = Spring.DampingRatioNoBouncy
+    )
+    val snappyFloat = spring<Float>(
+        stiffness = Spring.StiffnessMedium,
+        dampingRatio = Spring.DampingRatioNoBouncy
     )
     val fadeSpring = spring<Float>(
         stiffness = Spring.StiffnessMedium,
+        dampingRatio = Spring.DampingRatioNoBouncy
+    )
+    val fastFade = spring<Float>(
+        stiffness = Spring.StiffnessHigh,
         dampingRatio = Spring.DampingRatioNoBouncy
     )
 }

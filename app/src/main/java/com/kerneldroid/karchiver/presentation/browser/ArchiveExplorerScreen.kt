@@ -6,6 +6,9 @@
 
 package com.kerneldroid.karchiver.presentation.browser
 
+import com.kerneldroid.karchiver.presentation.components.AppSymbols
+import com.kerneldroid.karchiver.presentation.components.Icon
+
 import android.content.Intent
 import android.content.pm.ResolveInfo
 import android.net.Uri
@@ -29,15 +32,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Archive
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.ErrorOutline
-import androidx.compose.material.icons.filled.FolderOpen
-import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
@@ -47,7 +41,6 @@ import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FloatingToolbarDefaults
 import androidx.compose.material3.HorizontalFloatingToolbar
-import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.LinearWavyProgressIndicator
@@ -55,7 +48,11 @@ import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.foundation.clickable
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.foundation.clickable
+import androidx.compose.material3.Switch
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
@@ -73,7 +70,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.input.PasswordVisualTransformation
+import com.kerneldroid.karchiver.presentation.components.KArchiverPasswordField
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
@@ -86,6 +83,7 @@ import com.kerneldroid.karchiver.data.CompressFormat
 import com.kerneldroid.karchiver.data.CompressionLevels
 import com.kerneldroid.karchiver.data.FileItem
 import com.kerneldroid.karchiver.data.FormatRegistry
+import com.kerneldroid.karchiver.data.MediaScanHelper
 import com.kerneldroid.karchiver.data.SettingsRepository
 import com.kerneldroid.karchiver.data.archive.TaskManager
 import com.kerneldroid.karchiver.data.compressionLevel
@@ -359,7 +357,10 @@ fun ArchiveExplorerRoute(
             val dest = File(archive.parentFile, nameWithoutArchiveExtension(archive.name))
             withContext(Dispatchers.IO) { dest.mkdirs() }
             val ok = if (state.selected.isEmpty()) vm.extractAll(dest) else vm.extractSelected(dest)
-            if (ok && thenDelete) vm.deleteSelected()
+            if (ok) {
+                withContext(Dispatchers.IO) { MediaScanHelper.scanTree(context, dest) }
+                if (thenDelete) vm.deleteSelected()
+            }
         }
     }
 
@@ -420,7 +421,10 @@ fun ArchiveExplorerRoute(
                     addError = context.getString(R.string.archive_selection_changed)
                 } else {
                     val ok = vm.extractSelected(rawDir)
-                    if (ok && pendingTreeCut) vm.deleteSelected()
+                    if (ok) {
+                        withContext(Dispatchers.IO) { MediaScanHelper.scanTree(context, rawDir) }
+                        if (pendingTreeCut) vm.deleteSelected()
+                    }
                 }
             } else {
                 val staging = File(context.cacheDir, "explorer-tree-" + System.nanoTime())
@@ -500,7 +504,7 @@ fun ArchiveExplorerRoute(
                 actions = {
                     if (canEdit) {
                         IconButton(onClick = { addPicker.launch(arrayOf("*/*")) }) {
-                            Icon(Icons.Filled.Add, stringResource(R.string.archive_add_files))
+                            Icon(AppSymbols.Add, stringResource(R.string.archive_add_files))
                         }
                     }
                 }
@@ -519,7 +523,7 @@ fun ArchiveExplorerRoute(
             onOpenVolumes = {}
         )
         if (state.isLoading) {
-            LinearWavyProgressIndicator(Modifier.fillMaxWidth())
+            LinearWavyProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 6.dp))
         }
         val errorText = state.error?.let { stringResource(it) } ?: addError
         if (errorText != null) {
@@ -534,7 +538,7 @@ fun ArchiveExplorerRoute(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Icon(Icons.Filled.ErrorOutline, null, Modifier.size(20.dp))
+                    Icon(AppSymbols.ErrorOutline, null, Modifier.size(20.dp))
                     Text(
                         text = errorText,
                         style = MaterialTheme.typography.bodyMedium,
@@ -544,7 +548,7 @@ fun ArchiveExplorerRoute(
                         onClick = { vm.dismissError(); addError = null },
                         modifier = Modifier.size(32.dp)
                     ) {
-                        Icon(Icons.Filled.Close, stringResource(R.string.archive_dismiss), Modifier.size(18.dp))
+                        Icon(AppSymbols.Close, stringResource(R.string.archive_dismiss), Modifier.size(18.dp))
                     }
                 }
             }
@@ -561,7 +565,7 @@ fun ArchiveExplorerRoute(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Icon(Icons.Filled.Lock, null, Modifier.size(20.dp))
+                    Icon(AppSymbols.Lock, null, Modifier.size(20.dp))
                     Text(
                         text = stringResource(R.string.archive_read_only),
                         style = MaterialTheme.typography.bodyMedium,
@@ -584,7 +588,7 @@ fun ArchiveExplorerRoute(
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Icon(
-                                Icons.Filled.FolderOpen, null,
+                                AppSymbols.FolderOpen, null,
                                 modifier = Modifier.size(56.dp),
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -649,7 +653,7 @@ fun ArchiveExplorerRoute(
                         collapsedShadowElevation = 6.dp,
                         content = {
                             IconButton(onClick = { showDestMenu(false) }) {
-                                Icon(Icons.Filled.ContentCopy, stringResource(R.string.archive_copy))
+                                Icon(AppSymbols.ContentCopy, stringResource(R.string.archive_copy))
                             }
                         },
                         trailingContent = {
@@ -661,11 +665,11 @@ fun ArchiveExplorerRoute(
                                         contentColor = MaterialTheme.colorScheme.onPrimaryContainer
                                     )
                                 ) {
-                                    Icon(Icons.Filled.FolderOpen, stringResource(R.string.archive_extract))
+                                    Icon(AppSymbols.FolderOpen, stringResource(R.string.archive_extract))
                                 }
                                 Box {
                                     IconButton(onClick = { showOverflow = true }) {
-                                        Icon(Icons.Filled.MoreVert, stringResource(R.string.archive_more_actions))
+                                        Icon(AppSymbols.MoreVert, stringResource(R.string.archive_more_actions))
                                     }
                                     FileOverflowMenu(
                                         expanded = showOverflow,
@@ -727,11 +731,12 @@ fun ArchiveExplorerRoute(
         var name by rememberSaveable(firstBase) { mutableStateOf(defaultName) }
         var format by remember { mutableStateOf(defaultCompressFormatFor(settings)) }
         var compressPassword by remember { mutableStateOf("") }
+        var encryptHeader by rememberSaveable { mutableStateOf(true) }
         var formatMenu by remember { mutableStateOf(false) }
         val finalName = normalizeArchiveName(name.ifBlank { defaultBase }, format)
         AlertDialog(
             onDismissRequest = { showCompressDialog = false },
-            icon = { Icon(Icons.Filled.Archive, null) },
+            icon = { Icon(AppSymbols.Archive, null) },
             title = { Text(stringResource(R.string.archive_compress_title)) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -757,14 +762,37 @@ fun ArchiveExplorerRoute(
                             )
                         }
                     }
-                    OutlinedTextField(
+                    KArchiverPasswordField(
                         value = compressPassword,
                         onValueChange = { compressPassword = it },
-                        label = { Text(stringResource(R.string.archive_password_optional)) },
-                        singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
-                        modifier = Modifier.fillMaxWidth()
+                        label = stringResource(R.string.archive_password_optional)
                     )
+                    if (format == CompressFormat.SEVEN_Z) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { encryptHeader = !encryptHeader }
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                                Text(
+                                    stringResource(R.string.browser_encrypt_file_list),
+                                    style = MaterialTheme.typography.bodyMedium
+                                )
+                                Text(
+                                    stringResource(R.string.browser_encrypt_file_list_sub),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = encryptHeader,
+                                onCheckedChange = { encryptHeader = it }
+                            )
+                        }
+                    }
                     Text(
                         stringResource(R.string.archive_will_be_created, "${archive.parentFile?.absolutePath}/$finalName"),
                         style = MaterialTheme.typography.labelSmall,
@@ -777,6 +805,7 @@ fun ArchiveExplorerRoute(
                     val chosenName = finalName
                     val chosenFormat = format
                     val chosenPassword = compressPassword
+                    val chosenEncryptHeader = encryptHeader
                     showCompressDialog = false
                     scope.launch {
                         val staging = File(context.cacheDir, "explorer-compress-" + System.nanoTime())
@@ -787,7 +816,7 @@ fun ArchiveExplorerRoute(
                             } ?: emptyList()
                             if (files.isNotEmpty()) {
                                 val dest = File(archive.parentFile, chosenName)
-                                compressTaskId = TaskManager.startCompress(context, files, dest, chosenFormat, chosenPassword.ifEmpty { null }, "off", level = compressionLevelFor(settings, chosenFormat))
+                                compressTaskId = TaskManager.startCompress(context, files, dest, chosenFormat, chosenPassword.ifEmpty { null }, "off", level = compressionLevelFor(settings, chosenFormat), encryptHeader = chosenEncryptHeader)
                                 compressStage = staging
                                 compressRunning = true
                             } else {
@@ -803,6 +832,53 @@ fun ArchiveExplorerRoute(
             },
             dismissButton = {
                 TextButton(onClick = { showCompressDialog = false }) { Text(stringResource(R.string.archive_cancel)) }
+            }
+        )
+    }
+
+    state.passwordPromptError?.let { promptErr ->
+        var retryPassword by remember(promptErr) { mutableStateOf("") }
+        val isWrong = promptErr == R.string.browser_wrong_password
+        AlertDialog(
+            onDismissRequest = vm::dismissPasswordPrompt,
+            icon = { Icon(AppSymbols.Lock, null) },
+            title = { Text(archive.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(
+                        text = stringResource(promptErr),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = if (isWrong) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    KArchiverPasswordField(
+                        value = retryPassword,
+                        onValueChange = { retryPassword = it },
+                        label = stringResource(R.string.word_password),
+                        isError = isWrong,
+                        onDone = {
+                            if (retryPassword.isNotEmpty()) {
+                                val entered = retryPassword
+                                retryPassword = ""
+                                vm.submitPassword(entered)
+                            }
+                        }
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = retryPassword.isNotEmpty(),
+                    onClick = {
+                        val entered = retryPassword
+                        retryPassword = ""
+                        vm.submitPassword(entered)
+                    }
+                ) { Text(stringResource(R.string.browser_unlock)) }
+            },
+            dismissButton = {
+                TextButton(onClick = vm::dismissPasswordPrompt) {
+                    Text(stringResource(R.string.action_cancel))
+                }
             }
         )
     }

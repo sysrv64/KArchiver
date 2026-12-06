@@ -1,5 +1,9 @@
 package com.kerneldroid.karchiver.presentation.browser
 
+import com.kerneldroid.karchiver.presentation.components.AppSymbols
+import com.kerneldroid.karchiver.presentation.components.Icon
+import com.kerneldroid.karchiver.presentation.components.SymbolIcon
+
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -7,10 +11,15 @@ import android.content.Intent
 import android.content.pm.ResolveInfo
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -18,13 +27,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.CalendarMonth
-import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.OpenInNew
-import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
@@ -33,11 +35,11 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.DropdownMenuPopup
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
-import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuDefaults
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -77,52 +79,170 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
+enum class FavoriteSelectionState { NONE, ALL, MIXED }
+
 @Composable
 fun FileOverflowMenu(
     expanded: Boolean,
     onDismiss: () -> Unit,
     single: Boolean,
+    favoriteState: FavoriteSelectionState? = null,
+    onAddFavorites: (() -> Unit)? = null,
+    onRemoveFavorites: (() -> Unit)? = null,
+    onInvertFavorites: (() -> Unit)? = null,
     onProperties: () -> Unit,
     onShare: () -> Unit,
     onOpenWith: () -> Unit,
     onCopyPath: () -> Unit
 ) {
+    var showFavSubmenu by remember { mutableStateOf(false) }
+    LaunchedEffect(expanded) {
+        if (!expanded) showFavSubmenu = false
+    }
+    val hasFavActions = favoriteState != null && onAddFavorites != null && onRemoveFavorites != null
+    val showTopGroup = single || hasFavActions
     DropdownMenuPopup(
-        expanded = expanded,
+        expanded = expanded && !showFavSubmenu,
         onDismissRequest = onDismiss
     ) {
-        if (single) {
+        if (showTopGroup) {
             DropdownMenuGroup(
                 shapes = MenuDefaults.groupShape(index = 0, count = 2)
             ) {
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.action_properties)) },
-                    trailingIcon = { Icon(Icons.Filled.Info, null, Modifier.size(20.dp)) },
-                    onClick = { onDismiss(); onProperties() }
-                )
+                if (single) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.action_properties)) },
+                        trailingIcon = { Icon(AppSymbols.Info, null, Modifier.size(20.dp)) },
+                        onClick = { onDismiss(); onProperties() }
+                    )
+                }
+                if (hasFavActions) {
+                    when (favoriteState) {
+                        FavoriteSelectionState.NONE -> DropdownMenuItem(
+                            text = { Text(stringResource(R.string.action_add_favorite)) },
+                            trailingIcon = {
+                                SymbolIcon(
+                                    symbol = AppSymbols.Star,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(20.dp),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    filled = false
+                                )
+                            },
+                            onClick = { onDismiss(); onAddFavorites?.invoke() }
+                        )
+                        FavoriteSelectionState.ALL -> DropdownMenuItem(
+                            text = { Text(stringResource(R.string.action_remove_favorite)) },
+                            trailingIcon = {
+                                SymbolIcon(
+                                    symbol = AppSymbols.Star,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(20.dp),
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    filled = true
+                                )
+                            },
+                            onClick = { onDismiss(); onRemoveFavorites?.invoke() }
+                        )
+                        FavoriteSelectionState.MIXED -> DropdownMenuItem(
+                            text = { Text(stringResource(R.string.action_favorites_menu)) },
+                            leadingIcon = {
+                                SymbolIcon(
+                                    symbol = AppSymbols.Star,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(20.dp),
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    filled = true
+                                )
+                            },
+                            trailingIcon = { Icon(AppSymbols.ChevronRight, null, Modifier.size(20.dp)) },
+                            onClick = { showFavSubmenu = true }
+                        )
+                        null -> {}
+                    }
+                }
             }
             Spacer(Modifier.height(3.dp))
         }
         DropdownMenuGroup(
-            shapes = MenuDefaults.groupShape(index = if (single) 1 else 0, count = if (single) 2 else 1)
+            shapes = MenuDefaults.groupShape(index = if (showTopGroup) 1 else 0, count = if (showTopGroup) 2 else 1)
         ) {
             DropdownMenuItem(
                 text = { Text(stringResource(R.string.action_share)) },
-                trailingIcon = { Icon(Icons.Filled.Share, null, Modifier.size(20.dp)) },
+                trailingIcon = { Icon(AppSymbols.Share, null, Modifier.size(20.dp)) },
                 onClick = { onDismiss(); onShare() }
             )
             if (single) {
                 DropdownMenuItem(
                     text = { Text(stringResource(R.string.action_open_with)) },
-                    trailingIcon = { Icon(Icons.Filled.OpenInNew, null, Modifier.size(20.dp)) },
+                    trailingIcon = { Icon(AppSymbols.OpenInNew, null, Modifier.size(20.dp)) },
                     onClick = { onDismiss(); onOpenWith() }
                 )
             }
             DropdownMenuItem(
                 text = { Text(stringResource(R.string.browser_copy_path)) },
-                trailingIcon = { Icon(Icons.Filled.ContentCopy, null, Modifier.size(20.dp)) },
+                trailingIcon = { Icon(AppSymbols.ContentCopy, null, Modifier.size(20.dp)) },
                 onClick = { onDismiss(); onCopyPath() }
             )
+        }
+    }
+    if (hasFavActions && favoriteState == FavoriteSelectionState.MIXED) {
+        DropdownMenuPopup(
+            expanded = expanded && showFavSubmenu,
+            onDismissRequest = {
+                showFavSubmenu = false
+                onDismiss()
+            }
+        ) {
+            DropdownMenuGroup(
+                shapes = MenuDefaults.groupShape(index = 0, count = 1)
+            ) {
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.action_favorites_add_remaining)) },
+                    trailingIcon = {
+                        SymbolIcon(
+                            symbol = AppSymbols.Star,
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp),
+                            tint = MaterialTheme.colorScheme.primary,
+                            filled = true
+                        )
+                    },
+                    onClick = {
+                        showFavSubmenu = false
+                        onDismiss()
+                        onAddFavorites?.invoke()
+                    }
+                )
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.action_favorites_remove_selected)) },
+                    trailingIcon = {
+                        SymbolIcon(
+                            symbol = AppSymbols.Star,
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            filled = false
+                        )
+                    },
+                    onClick = {
+                        showFavSubmenu = false
+                        onDismiss()
+                        onRemoveFavorites?.invoke()
+                    }
+                )
+                if (onInvertFavorites != null) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.action_favorites_invert)) },
+                        trailingIcon = { Icon(AppSymbols.Refresh, null, Modifier.size(20.dp)) },
+                        onClick = {
+                            showFavSubmenu = false
+                            onDismiss()
+                            onInvertFavorites()
+                        }
+                    )
+                }
+            }
         }
     }
 }
@@ -226,6 +346,7 @@ fun PropertiesSheet(
     onDismiss: () -> Unit
 ) {
     var props by remember(target) { mutableStateOf<FileProperties?>(null) }
+    var loaded by remember(target) { mutableStateOf(false) }
     var editMode by remember(target) { mutableStateOf(false) }
     var octalText by remember(target) { mutableStateOf("") }
     var reloadTick by remember(target) { mutableStateOf(0) }
@@ -233,13 +354,23 @@ fun PropertiesSheet(
     var showDatePicker by remember(target) { mutableStateOf(false) }
     LaunchedEffect(target, reloadTick) {
         props = withContext(Dispatchers.IO) { runCatching { target.load() }.getOrNull() }
+        loaded = true
     }
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    if (!loaded) return
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        contentWindowInsets = { WindowInsets(0, 0, 0, 0) }
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .then(if (editMode && !showRename) Modifier.imePadding() else Modifier)
+                .navigationBarsPadding()
                 .padding(horizontal = 20.dp)
-                .padding(bottom = 24.dp),
+                .padding(bottom = 20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Text(stringResource(R.string.action_properties), style = MaterialTheme.typography.titleLarge)
@@ -264,7 +395,7 @@ fun PropertiesSheet(
                 }
                 if (canRename) {
                     IconButton(onClick = { showRename = true }) {
-                        Icon(Icons.Filled.Edit, stringResource(R.string.action_rename))
+                        Icon(AppSymbols.Edit, stringResource(R.string.action_rename))
                     }
                 }
             }
@@ -288,12 +419,13 @@ fun PropertiesSheet(
                     )
                 }
                 if (canSetDate) {
-                    Icon(
-                        Icons.Filled.CalendarMonth,
-                        null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(20.dp)
-                    )
+                    IconButton(onClick = { showDatePicker = true }) {
+                        Icon(
+                            AppSymbols.CalendarMonth,
+                            stringResource(R.string.browser_modified),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
             }
             PropRow(stringResource(R.string.word_type), p.mime)
@@ -319,7 +451,7 @@ fun PropertiesSheet(
                     IconButton(onClick = {
                         octalText = p.modeOctal.toString(8).padStart(3, '0')
                         editMode = !editMode
-                    }) { Icon(Icons.Filled.Edit, stringResource(R.string.browser_edit_permissions)) }
+                    }) { Icon(AppSymbols.Edit, stringResource(R.string.browser_edit_permissions)) }
                 }
             }
             if (editMode) {
@@ -360,7 +492,7 @@ fun PropertiesSheet(
         var draft by remember(props?.path) { mutableStateOf(props?.name.orEmpty()) }
         AlertDialog(
             onDismissRequest = { showRename = false },
-            icon = { Icon(Icons.Filled.Edit, null) },
+            icon = { Icon(AppSymbols.Edit, null) },
             title = { Text(stringResource(R.string.action_rename)) },
             text = {
                 OutlinedTextField(

@@ -5,6 +5,9 @@
 
 package com.kerneldroid.karchiver.presentation.recents
 
+import com.kerneldroid.karchiver.presentation.components.AppSymbols
+import com.kerneldroid.karchiver.presentation.components.Icon
+
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -17,16 +20,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
-import androidx.compose.material.icons.filled.Folder
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
-import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.foundation.layout.Box
+import androidx.compose.material3.LinearWavyProgressIndicator
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SegmentedListItem
@@ -54,6 +55,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.kerneldroid.karchiver.R
 import com.kerneldroid.karchiver.data.FileItem
 import com.kerneldroid.karchiver.data.FormatRegistry
+import com.kerneldroid.karchiver.data.SortBy
+import com.kerneldroid.karchiver.data.TypeFilter
 import com.kerneldroid.karchiver.data.formatBytes
 import com.kerneldroid.karchiver.data.history.relativeTime
 import com.kerneldroid.karchiver.presentation.browser.BrowserViewModel
@@ -76,7 +79,23 @@ fun RecentsScreen(
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
     val showScrollTop by remember { derivedStateOf { listState.firstVisibleItemIndex > 3 } }
-    val items by vm.recents.collectAsStateWithLifecycle()
+    val rawItems by vm.recents.collectAsStateWithLifecycle()
+    val browserState by vm.state.collectAsStateWithLifecycle()
+    val items = remember(rawItems, browserState.sortBy, browserState.ascending, browserState.typeFilter) {
+        val typed = when (browserState.typeFilter) {
+            TypeFilter.ALL -> rawItems
+            TypeFilter.FOLDERS -> rawItems.filter { it.isDirectory }
+            TypeFilter.FILES -> rawItems.filter { !it.isDirectory }
+        }
+        val cmp: Comparator<FileItem> = when (browserState.sortBy) {
+            SortBy.NAME -> compareBy(String.CASE_INSENSITIVE_ORDER) { it.name }
+            SortBy.DATE -> compareBy { it.lastModified }
+            SortBy.SIZE -> compareBy { it.size }
+            SortBy.TYPE -> compareBy<FileItem> { if (it.isDirectory) "" else it.extension.lowercase() }
+                .thenBy(String.CASE_INSENSITIVE_ORDER) { it.name }
+        }
+        if (browserState.ascending) typed.sortedWith(cmp) else typed.sortedWith(cmp.reversed())
+    }
     val scanning by vm.recentsScanning.collectAsStateWithLifecycle()
     val scanned by vm.recentsScanned.collectAsStateWithLifecycle()
     val capped by vm.recentsCapped.collectAsStateWithLifecycle()
@@ -125,20 +144,21 @@ fun RecentsScreen(
                 title = { Text(stringResource(R.string.library_recents_title)) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.library_desc_back))
+                        Icon(AppSymbols.ArrowBack, stringResource(R.string.library_desc_back))
                     }
                 },
-                actions = {
-                    IconButton(onClick = { vm.refreshRecents() }, enabled = !scanning) {
-                        Icon(Icons.Filled.Refresh, stringResource(R.string.library_desc_rescan))
-                    }
-                }
+
             )
         }
     ) { padding ->
+        val pullRefreshState = rememberPullToRefreshState()
         Column(Modifier.fillMaxSize().padding(padding)) {
             if (scanning) {
-                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                LinearWavyProgressIndicator(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 24.dp, vertical = 6.dp)
+                )
                 val scanningText = if (items.isEmpty()) stringResource(R.string.library_recents_scanning_storage)
                 else context.resources.getQuantityString(R.plurals.library_recents_scanning_folders, scanned, scanned)
                 Text(
@@ -157,28 +177,46 @@ fun RecentsScreen(
                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp)
                 )
             }
-            if (items.isEmpty() && !scanning) {
-                RecentsEmptyState()
-            } else {
-                LazyColumn(
-                    state = listState,
+            Box(Modifier.fillMaxWidth().weight(1f)) {
+                PullToRefreshBox(
+                    isRefreshing = scanning,
+                    onRefresh = {
+                        haptics.performHapticFeedback(HapticFeedbackType.Confirm)
+                        vm.refreshRecents()
+                    },
+                    state = pullRefreshState,
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)
+                    indicator = {}
                 ) {
-                    itemsIndexed(items, key = { _, item -> item.file.absolutePath }) { index, item ->
-                        RecentsRow(
-                            item = item,
-                            index = index,
-                            count = items.size,
-                            now = now,
-                            onClick = { open(item) }
-                        )
-                    }
-                    item {
-                        Spacer(Modifier.navigationBarsPadding())
+                    if (items.isEmpty() && !scanning) {
+                        RecentsEmptyState()
+                    } else {
+                        LazyColumn(
+                            state = listState,
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)
+                        ) {
+                            itemsIndexed(items, key = { _, item -> item.file.absolutePath }) { index, item ->
+                                RecentsRow(
+                                    item = item,
+                                    index = index,
+                                    count = items.size,
+                                    now = now,
+                                    onClick = { open(item) }
+                                )
+                            }
+                            item {
+                                Spacer(Modifier.navigationBarsPadding())
+                            }
+                        }
                     }
                 }
+                PullToRefreshDefaults.LoadingIndicator(
+                    state = pullRefreshState,
+                    isRefreshing = scanning,
+                    modifier = Modifier.align(Alignment.TopCenter).padding(top = 8.dp)
+                )
             }
         }
     }
@@ -204,8 +242,8 @@ private fun RecentsRow(
         ),
         leadingContent = {
             Icon(
-                if (item.isDirectory) Icons.Filled.Folder
-                else Icons.AutoMirrored.Filled.InsertDriveFile,
+                if (item.isDirectory) AppSymbols.Folder
+                else AppSymbols.InsertDriveFile,
                 null
             )
         },

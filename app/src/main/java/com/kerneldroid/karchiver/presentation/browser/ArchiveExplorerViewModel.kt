@@ -7,6 +7,8 @@ import com.kerneldroid.karchiver.R
 import com.kerneldroid.karchiver.data.FileSystemRepository
 import com.kerneldroid.karchiver.data.elevation.elevationEngineFor
 import com.kerneldroid.karchiver.data.PreviewListing
+import com.kerneldroid.karchiver.presentation.components.PasswordErrorKind
+import com.kerneldroid.karchiver.presentation.components.classifyPasswordError
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -27,12 +29,13 @@ data class ExplorerUiState(
     val selected: Set<String> = emptySet(),
     val isLoading: Boolean = false,
     @StringRes val error: Int? = null,
+    @StringRes val passwordPromptError: Int? = null,
     val archiveName: String = ""
 )
 
 class ArchiveExplorerViewModel(
     private val archive: File,
-    private val password: String = "",
+    initialPassword: String = "",
     private val repo: FileSystemRepository = FileSystemRepository(),
     private val elevationMode: String = "off",
     tempDir: File? = null
@@ -42,6 +45,7 @@ class ArchiveExplorerViewModel(
     val state: StateFlow<ExplorerUiState> = _state
     val uiState: StateFlow<ExplorerUiState> = _state
 
+    private var currentPassword: String = initialPassword
     private var cachedListing: PreviewListing? = null
 
     init {
@@ -91,11 +95,46 @@ class ArchiveExplorerViewModel(
         _state.value = _state.value.copy(error = null)
     }
 
+    fun dismissPasswordPrompt() {
+        if (_state.value.passwordPromptError == null) return
+        _state.value = _state.value.copy(passwordPromptError = null)
+    }
+
+    fun submitPassword(newPassword: String) {
+        currentPassword = newPassword
+        _state.value = _state.value.copy(passwordPromptError = null, error = null)
+        if (cachedListing == null) {
+            refresh()
+        }
+    }
+
+    private fun handleFailure(e: Throwable, @StringRes fallback: Int) {
+        when (classifyPasswordError(e)) {
+            PasswordErrorKind.WRONG -> {
+                _state.value = _state.value.copy(
+                    isLoading = false,
+                    error = null,
+                    passwordPromptError = R.string.browser_wrong_password
+                )
+            }
+            PasswordErrorKind.REQUIRED -> {
+                _state.value = _state.value.copy(
+                    isLoading = false,
+                    error = null,
+                    passwordPromptError = R.string.browser_password_required
+                )
+            }
+            PasswordErrorKind.NONE -> {
+                _state.value = _state.value.copy(isLoading = false, error = fallback)
+            }
+        }
+    }
+
     suspend fun deleteSelected(): Boolean {
         val selected = _state.value.selected
         if (selected.isEmpty()) return false
         _state.value = _state.value.copy(isLoading = true, error = null)
-        val result = repo.deleteArchiveEntries(archive, selected.toList(), password.ifEmpty { null })
+        val result = repo.deleteArchiveEntries(archive, selected.toList(), currentPassword.ifEmpty { null })
         return result.fold(
             onSuccess = {
                 _state.value = _state.value.copy(selected = emptySet())
@@ -103,7 +142,7 @@ class ArchiveExplorerViewModel(
                 true
             },
             onFailure = { e ->
-                _state.value = _state.value.copy(isLoading = false, error = R.string.archive_update_failed)
+                handleFailure(e, R.string.archive_update_failed)
                 false
             }
         )
@@ -123,14 +162,14 @@ class ArchiveExplorerViewModel(
         val target = base + clean
         if (target == from) return true
         _state.value = _state.value.copy(isLoading = true, error = null)
-        val result = repo.renameArchiveEntry(archive, from, target, password.ifEmpty { null })
+        val result = repo.renameArchiveEntry(archive, from, target, currentPassword.ifEmpty { null })
         return result.fold(
             onSuccess = {
                 doLoad()
                 true
             },
             onFailure = { e ->
-                _state.value = _state.value.copy(isLoading = false, error = R.string.archive_update_failed)
+                handleFailure(e, R.string.archive_update_failed)
                 false
             }
         )
@@ -142,14 +181,14 @@ class ArchiveExplorerViewModel(
             return false
         }
         _state.value = _state.value.copy(isLoading = true, error = null)
-        val result = repo.setArchiveEntryMeta(archive, path, millis, -1, password.ifEmpty { null })
+        val result = repo.setArchiveEntryMeta(archive, path, millis, -1, currentPassword.ifEmpty { null })
         return result.fold(
             onSuccess = {
                 doLoad()
                 true
             },
             onFailure = { e ->
-                _state.value = _state.value.copy(isLoading = false, error = R.string.archive_update_failed)
+                handleFailure(e, R.string.archive_update_failed)
                 false
             }
         )
@@ -161,14 +200,14 @@ class ArchiveExplorerViewModel(
             return false
         }
         _state.value = _state.value.copy(isLoading = true, error = null)
-        val result = repo.setArchiveEntryMeta(archive, path, -1L, mode, password.ifEmpty { null })
+        val result = repo.setArchiveEntryMeta(archive, path, -1L, mode, currentPassword.ifEmpty { null })
         return result.fold(
             onSuccess = {
                 doLoad()
                 true
             },
             onFailure = { e ->
-                _state.value = _state.value.copy(isLoading = false, error = R.string.archive_update_failed)
+                handleFailure(e, R.string.archive_update_failed)
                 false
             }
         )
@@ -178,13 +217,13 @@ class ArchiveExplorerViewModel(
         if (sources.isEmpty()) return
         _state.value = _state.value.copy(isLoading = true, error = null)
         val dest = _state.value.insidePath
-        val result = repo.addFilesToArchive(archive, sources, dest, password.ifEmpty { null })
+        val result = repo.addFilesToArchive(archive, sources, dest, currentPassword.ifEmpty { null })
         result.fold(
             onSuccess = {
                 doLoad()
             },
             onFailure = { e ->
-                _state.value = _state.value.copy(isLoading = false, error = R.string.archive_update_failed)
+                handleFailure(e, R.string.archive_update_failed)
             }
         )
     }
@@ -193,14 +232,14 @@ class ArchiveExplorerViewModel(
         val selected = _state.value.selected
         if (selected.isEmpty()) return false
         _state.value = _state.value.copy(isLoading = true, error = null)
-        val result = repo.extractArchiveEntries(archive, selected.toList(), destDir, password.ifEmpty { null })
+        val result = repo.extractArchiveEntries(archive, selected.toList(), destDir, currentPassword.ifEmpty { null })
         return result.fold(
             onSuccess = {
                 _state.value = _state.value.copy(isLoading = false)
                 true
             },
             onFailure = { e ->
-                _state.value = _state.value.copy(isLoading = false, error = R.string.archive_extract_entries_failed)
+                handleFailure(e, R.string.archive_extract_entries_failed)
                 false
             }
         )
@@ -208,14 +247,14 @@ class ArchiveExplorerViewModel(
 
     suspend fun extractAll(destDir: File): Boolean {
         _state.value = _state.value.copy(isLoading = true, error = null)
-        val result = repo.extract(archive, destDir, password.ifEmpty { null }, elevationEngineFor(elevationMode), elevationMode)
+        val result = repo.extract(archive, destDir, currentPassword.ifEmpty { null }, elevationEngineFor(elevationMode), elevationMode)
         return result.fold(
             onSuccess = {
                 _state.value = _state.value.copy(isLoading = false)
                 true
             },
             onFailure = { e ->
-                _state.value = _state.value.copy(isLoading = false, error = R.string.archive_extract_archive_failed)
+                handleFailure(e, R.string.archive_extract_archive_failed)
                 false
             }
         )
@@ -223,7 +262,7 @@ class ArchiveExplorerViewModel(
 
     private suspend fun doLoad() {
         _state.value = _state.value.copy(isLoading = true, error = null)
-        val result = repo.previewArchive(archive, password.ifEmpty { null }, elevationEngineFor(elevationMode), elevationMode)
+        val result = repo.previewArchive(archive, currentPassword.ifEmpty { null }, elevationEngineFor(elevationMode), elevationMode)
         result.fold(
             onSuccess = { listing ->
                 cachedListing = listing
@@ -231,7 +270,7 @@ class ArchiveExplorerViewModel(
                 _state.value = _state.value.copy(rows = rows, isLoading = false, error = null)
             },
             onFailure = { e ->
-                _state.value = _state.value.copy(isLoading = false, error = previewArchiveError(e))
+                handleFailure(e, previewArchiveError(e))
             }
         )
     }

@@ -1,9 +1,9 @@
 package com.kerneldroid.karchiver.presentation.browser
 
+import com.kerneldroid.karchiver.presentation.components.AppSymbols
+import com.kerneldroid.karchiver.presentation.components.Icon
+
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Folder
-import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
@@ -31,7 +31,7 @@ internal fun FileLeadingContent(
     enableThumbnails: Boolean
 ) {
     Icon(
-        if (item.isDirectory) Icons.Filled.Folder else item.format.icon,
+        if (item.isDirectory) AppSymbols.Folder else item.format.icon,
         null,
         tint = tint,
         modifier = iconModifier

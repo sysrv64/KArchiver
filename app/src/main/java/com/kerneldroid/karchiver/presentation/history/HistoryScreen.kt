@@ -6,7 +6,18 @@
 
 package com.kerneldroid.karchiver.presentation.history
 
+import com.kerneldroid.karchiver.presentation.components.AppSymbols
+import com.kerneldroid.karchiver.presentation.components.Icon
+
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import com.kerneldroid.karchiver.ui.theme.KArchiverMotion
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -20,29 +31,27 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
-import androidx.compose.material.icons.filled.DeleteSweep
-import androidx.compose.material.icons.filled.Folder
-import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Sort
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.DropdownMenu
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.DropdownMenuGroup
+import androidx.compose.material3.DropdownMenuPopup
+import androidx.compose.material3.MenuDefaults
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.DropdownMenuGroup
+import androidx.compose.material3.DropdownMenuPopup
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SegmentedListItem
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import com.kerneldroid.karchiver.presentation.components.DismissibleSnackbarHost
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -76,7 +85,8 @@ import com.kerneldroid.karchiver.data.history.HistoryTypeFilter
 import com.kerneldroid.karchiver.data.history.groupHistory
 import com.kerneldroid.karchiver.data.history.relativeTime
 import com.kerneldroid.karchiver.presentation.browser.copyPath
-import com.kerneldroid.karchiver.presentation.components.FileSearchField
+import com.kerneldroid.karchiver.presentation.components.SearchableTopBar
+import com.kerneldroid.karchiver.presentation.components.SectionHeader
 import com.kerneldroid.karchiver.presentation.components.RoundedTopScaffold
 import com.kerneldroid.karchiver.presentation.components.ScrollTopButton
 import com.kerneldroid.karchiver.presentation.components.detectBarHold
@@ -133,8 +143,6 @@ fun HistoryScreen(
     val entries by vm.entries.collectAsStateWithLifecycle()
     val hasAny by vm.hasAnyEntries.collectAsStateWithLifecycle()
     val query by vm.queryText.collectAsStateWithLifecycle()
-    val filter by vm.filter.collectAsStateWithLifecycle()
-    val newestFirst by vm.sortNewestFirst.collectAsStateWithLifecycle()
     val listState = rememberLazyListState()
     val showScrollTop by remember { derivedStateOf { listState.firstVisibleItemIndex > 3 } }
     var searchActive by remember { mutableStateOf(false) }
@@ -170,7 +178,7 @@ fun HistoryScreen(
 
     RoundedTopScaffold(
         barLifted = barLifted,
-        snackbarHost = { SnackbarHost(snackbar, Modifier.navigationBarsPadding()) },
+        snackbarHost = { DismissibleSnackbarHost(snackbar, Modifier.navigationBarsPadding()) },
         floatingActionButton = {
             if (!searchActive) {
                 ScrollTopButton(
@@ -181,18 +189,17 @@ fun HistoryScreen(
             }
         },
         topBar = {
-            Column {
-                if (searchActive) {
-                    FileSearchField(
-                        query = query,
-                        onQueryChange = vm::setQuery,
-                        onClose = {
-                            searchActive = false
-                            vm.setQuery("")
-                        },
-                        placeholder = stringResource(R.string.library_history_search_hint)
-                    )
-                } else {
+            SearchableTopBar(
+                searchActive = searchActive,
+                query = query,
+                onQueryChange = vm::setQuery,
+                onCloseSearch = {
+                    searchActive = false
+                    vm.setQuery("")
+                },
+                placeholder = stringResource(R.string.library_history_search_hint),
+                label = "historySearchBar"
+            ) {
                     TopAppBar(
                         modifier = Modifier.detectBarHold {
                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -205,48 +212,23 @@ fun HistoryScreen(
                         title = { Text(stringResource(R.string.library_history_title)) },
                         navigationIcon = {
                             IconButton(onClick = onBack) {
-                                Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.library_desc_back))
+                                Icon(AppSymbols.ArrowBack, stringResource(R.string.library_desc_back))
                             }
                         },
                         actions = {
                             IconButton(onClick = { searchActive = true }) {
-                                Icon(Icons.Filled.Search, stringResource(R.string.library_history_search_hint))
+                                Icon(AppSymbols.Search, stringResource(R.string.library_history_search_hint))
                             }
                             IconButton(onClick = { confirmClear = true }, enabled = hasAny) {
-                                Icon(Icons.Filled.DeleteSweep, stringResource(R.string.library_desc_clear_history))
+                                Icon(AppSymbols.DeleteSweep, stringResource(R.string.library_desc_clear_history))
                             }
                         }
                     )
-                }
             }
         }
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                HistoryTypeFilter.entries.forEach { option ->
-                    FilterChip(
-                        selected = filter == option,
-                        onClick = {
-                            haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
-                            vm.setFilter(option)
-                        },
-                        label = { Text(filterLabel(option)) }
-                    )
-                }
-                Spacer(Modifier.weight(1f))
-                IconButton(onClick = vm::toggleSort) {
-                    Icon(
-                        Icons.Filled.Sort,
-                        if (newestFirst) stringResource(R.string.library_desc_newest_first) else stringResource(R.string.library_desc_oldest_first)
-                    )
-                }
-            }
+
             if (rows.isEmpty()) {
                 HistoryEmptyState(hasAny = hasAny)
             } else {
@@ -369,8 +351,8 @@ private fun HistoryItemRow(
         ),
         leadingContent = {
             Icon(
-                if (entry.isDirectory) Icons.Filled.Folder
-                else Icons.AutoMirrored.Filled.InsertDriveFile,
+                if (entry.isDirectory) AppSymbols.Folder
+                else AppSymbols.InsertDriveFile,
                 null
             )
         },
@@ -384,26 +366,44 @@ private fun HistoryItemRow(
         trailingContent = {
             Box {
                 IconButton(onClick = { onMenuOpenChange(true) }) {
-                    Icon(Icons.Filled.MoreVert, stringResource(R.string.library_desc_more_options))
+                    Icon(AppSymbols.MoreVert, stringResource(R.string.library_desc_more_options))
                 }
-                DropdownMenu(
+                DropdownMenuPopup(
                     expanded = menuOpen,
                     onDismissRequest = { onMenuOpenChange(false) }
                 ) {
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.library_history_copy_path)) },
-                        onClick = {
-                            onMenuOpenChange(false)
-                            onCopyPath()
-                        }
-                    )
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.library_history_remove_entry)) },
-                        onClick = {
-                            onMenuOpenChange(false)
-                            onRemove()
-                        }
-                    )
+                    DropdownMenuGroup(
+                        shapes = MenuDefaults.groupShape(index = 0, count = 1)
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.library_history_copy_path)) },
+                            leadingIcon = { Icon(AppSymbols.ContentCopy, null, Modifier.size(20.dp)) },
+                            onClick = {
+                                onMenuOpenChange(false)
+                                onCopyPath()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    stringResource(R.string.library_history_remove_entry),
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    AppSymbols.Delete,
+                                    null,
+                                    Modifier.size(20.dp),
+                                    tint = MaterialTheme.colorScheme.error
+                                )
+                            },
+                            onClick = {
+                                onMenuOpenChange(false)
+                                onRemove()
+                            }
+                        )
+                    }
                 }
             }
         }

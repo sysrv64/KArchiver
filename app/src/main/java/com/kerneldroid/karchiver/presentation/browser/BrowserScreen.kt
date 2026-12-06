@@ -6,6 +6,11 @@
 
 package com.kerneldroid.karchiver.presentation.browser
 
+import com.kerneldroid.karchiver.presentation.components.AppSymbols
+import com.kerneldroid.karchiver.presentation.components.AppSymbol
+import com.kerneldroid.karchiver.presentation.components.Icon
+import com.kerneldroid.karchiver.presentation.components.SymbolIcon
+
 import android.os.Environment
 import android.text.format.Formatter
 import android.content.pm.ResolveInfo
@@ -13,9 +18,17 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.togetherWith
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
@@ -46,10 +59,6 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.NoteAdd
-import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
@@ -59,13 +68,21 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isAltPressed
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.pluralStringResource
@@ -73,20 +90,26 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.input.PasswordVisualTransformation
+import com.kerneldroid.karchiver.presentation.components.DismissibleSnackbarHost
+import com.kerneldroid.karchiver.presentation.components.KArchiverPasswordField
+import com.kerneldroid.karchiver.presentation.components.PasswordErrorKind
+import com.kerneldroid.karchiver.presentation.components.classifyPasswordError
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.kerneldroid.karchiver.R
+import com.kerneldroid.karchiver.ui.theme.KArchiverMotion
 import com.kerneldroid.karchiver.data.CompressFormat
 import com.kerneldroid.karchiver.data.ConflictPolicy
 import com.kerneldroid.karchiver.data.FileItem
+import com.kerneldroid.karchiver.data.formatBytes
 import com.kerneldroid.karchiver.data.FormatRegistry
 import com.kerneldroid.karchiver.data.FileSystemRepository
 import com.kerneldroid.karchiver.data.isRarArchive
 import com.kerneldroid.karchiver.data.SortBy
+import com.kerneldroid.karchiver.data.TypeFilter
 import com.kerneldroid.karchiver.data.nameWithoutArchiveExtension
 import com.kerneldroid.karchiver.data.normalizeArchiveName
 import com.kerneldroid.karchiver.data.archive.TaskKind
@@ -96,6 +119,9 @@ import com.kerneldroid.karchiver.presentation.components.CreateFabMenu
 import com.kerneldroid.karchiver.presentation.components.CreateKind
 import com.kerneldroid.karchiver.presentation.components.CreateNameDialog
 import com.kerneldroid.karchiver.presentation.components.FileSearchField
+import com.kerneldroid.karchiver.presentation.components.SearchableTopBar
+import com.kerneldroid.karchiver.presentation.components.sortLabel
+import com.kerneldroid.karchiver.presentation.components.rememberAdaptiveLayoutInfo
 import com.kerneldroid.karchiver.presentation.components.RoundedTopScaffold
 import com.kerneldroid.karchiver.presentation.components.ScrollTopButton
 import com.kerneldroid.karchiver.presentation.components.detectBarHold
@@ -106,6 +132,7 @@ import com.kerneldroid.karchiver.presentation.storage.isWithin
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import android.os.StatFs
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -114,23 +141,23 @@ import java.util.Date
 import java.util.Locale
 import kotlin.math.roundToInt
 
-private enum class ExtractDest { HERE, NEW_FOLDER, CUSTOM }
+internal enum class ExtractDest { HERE, NEW_FOLDER, CUSTOM }
 
 private const val SCROLL_TOP_JUMP_THRESHOLD = 12
 private val FabMenuEdgeInset = 16.dp
-private const val TRIPLE_TAP_WINDOW_MILLIS = 450L
 
 @Composable
 fun BrowserScreen(
     vm: BrowserViewModel,
     confirmDelete: Boolean = true,
-    rarEnabled: Boolean = false,
+    rarEnabled: Boolean = true,
     autoRefresh: Boolean = false,
     equalShapes: Boolean = false,
     externalFile: File? = null,
     onExternalHandled: () -> Unit = {},
     barLifted: Boolean,
     onToggleBar: () -> Unit,
+    showMenuButton: Boolean = true,
     onOpenDrawer: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
@@ -197,6 +224,7 @@ fun BrowserScreen(
     var openWithFile by remember { mutableStateOf<File?>(null) }
     var openWithApps by remember { mutableStateOf<List<ResolveInfo>>(emptyList()) }
     var pendingExtract by remember { mutableStateOf<File?>(null) }
+    var extractPasswordRetry by remember { mutableStateOf<ExtractPasswordRetry?>(null) }
     var extractDest by remember { mutableStateOf(ExtractDest.NEW_FOLDER) }
     var extractCustomDir by remember { mutableStateOf<File?>(null) }
     var extractDeleteAfter by remember { mutableStateOf(false) }
@@ -242,66 +270,31 @@ fun BrowserScreen(
         }
     }
 
-    var tapCount by remember { mutableStateOf(0) }
-    var tapPath by remember { mutableStateOf<String?>(null) }
-    var tapJob by remember { mutableStateOf<Job?>(null) }
-    var pendingItem by remember { mutableStateOf<FileItem?>(null) }
-    var tapDir by remember { mutableStateOf<String?>(null) }
 
-    fun cancelPendingTap() {
-        tapJob?.cancel()
-        tapJob = null
-        pendingItem = null
-        tapCount = 0
-        tapPath = null
-        tapDir = null
-    }
 
     val handleItemClick: (FileItem) -> Unit = { item ->
+        haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
         if (state.isSelectionMode) {
-            haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
-            cancelPendingTap()
             vm.toggleSelect(item.file.absolutePath)
         } else {
-            val path = item.file.absolutePath
-            if (tapPath == path) tapCount++ else {
-                cancelPendingTap()
-                tapCount = 1
-                tapPath = path
-            }
-            if (tapCount >= 3) {
-                cancelPendingTap()
-                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                scope.launch {
-                    val added = vm.toggleFavorite(path)
-                    snackbar.showSnackbar(
-                        context.getString(
-                            if (added) R.string.browser_added_favorites else R.string.browser_removed_favorites
-                        )
-                    )
-                }
-            } else {
-                pendingItem = item
-                tapDir = state.currentDir.absolutePath
-                tapJob?.cancel()
-                tapJob = scope.launch {
-                    delay(TRIPLE_TAP_WINDOW_MILLIS)
-                    val pending = pendingItem
-                    val dir = tapDir
-                    cancelPendingTap()
-                    if (pending != null && dir == vm.state.value.currentDir.absolutePath) {
-                        haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
-                        openItem(pending)
-                    }
-                }
-            }
+            openItem(item)
         }
     }
 
     val handleItemLongClick: (FileItem) -> Unit = { item ->
-        cancelPendingTap()
         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
         vm.toggleSelect(item.file.absolutePath)
+    }
+
+    var showUndoRedoPill by remember { mutableStateOf(false) }
+    LaunchedEffect(state.opRevision, state.canUndo, state.canRedo) {
+        if ((state.canUndo || state.canRedo) && state.opRevision > 0L) {
+            showUndoRedoPill = true
+            delay(5_500L)
+            showUndoRedoPill = false
+        } else {
+            showUndoRedoPill = false
+        }
     }
 
     BackHandler(enabled = searchActive || state.isSelectionMode || vm.canGoUp()) {
@@ -319,10 +312,63 @@ fun BrowserScreen(
     }
 
     RoundedTopScaffold(
+        modifier = Modifier.onPreviewKeyEvent { event ->
+            if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+            when {
+                event.isCtrlPressed && event.key == Key.F -> {
+                    searchActive = true
+                    true
+                }
+                event.key == Key.Escape -> {
+                    when {
+                        searchActive -> { searchActive = false; vm.setQuery(""); true }
+                        state.isSelectionMode -> { vm.clearSelection(); true }
+                        else -> false
+                    }
+                }
+                event.isAltPressed && event.key == Key.DirectionLeft && vm.canGoUp() -> {
+                    vm.navigateUp()
+                    true
+                }
+                !searchActive && event.isCtrlPressed && event.key == Key.A -> {
+                    vm.selectAll()
+                    true
+                }
+                !searchActive && event.isCtrlPressed && event.key == Key.C && state.isSelectionMode -> {
+                    vm.copySelection()
+                    true
+                }
+                !searchActive && event.isCtrlPressed && event.key == Key.X && state.isSelectionMode -> {
+                    vm.cutSelection()
+                    true
+                }
+                !searchActive && event.isCtrlPressed && event.key == Key.V && vm.clipboard != null -> {
+                    vm.paste { }
+                    true
+                }
+                !searchActive && event.isCtrlPressed && event.isShiftPressed && event.key == Key.Z && state.canRedo -> {
+                    vm.redo()
+                    true
+                }
+                !searchActive && event.isCtrlPressed && !event.isShiftPressed && event.key == Key.Z && state.canUndo -> {
+                    vm.undo()
+                    true
+                }
+                else -> false
+            }
+        },
         barLifted = barLifted,
-        snackbarHost = { SnackbarHost(snackbar, Modifier.navigationBarsPadding()) },
+        snackbarHost = { DismissibleSnackbarHost(snackbar, Modifier.navigationBarsPadding()) },
         floatingActionButton = {
-            if (!searchActive && !state.isSelectionMode && vm.clipboard == null) {
+            AnimatedVisibility(
+                visible = !searchActive && !state.isSelectionMode && vm.clipboard == null,
+                enter = fadeIn(KArchiverMotion.fastFade) +
+                    scaleIn(initialScale = 0.8f, animationSpec = KArchiverMotion.snappyFloat) +
+                    slideInVertically(KArchiverMotion.snappySpatial) { it / 3 },
+                exit = fadeOut(KArchiverMotion.fastFade) +
+                    scaleOut(targetScale = 0.78f, animationSpec = KArchiverMotion.snappyFloat) +
+                    slideOutVertically(KArchiverMotion.snappySpatial) { it / 3 }
+            ) {
                 Column(
                     modifier = Modifier.navigationBarsPadding(),
                     horizontalAlignment = Alignment.End,
@@ -371,7 +417,18 @@ fun BrowserScreen(
                     onToggleBar()
                 }
             ) {
-            if (state.isSelectionMode) {
+            AnimatedContent(
+                targetState = state.isSelectionMode,
+                transitionSpec = {
+                    val dir = if (targetState) -1 else 1
+                    (fadeIn(KArchiverMotion.fastFade) +
+                        slideInVertically(KArchiverMotion.snappySpatial) { dir * (it / 5) }) togetherWith
+                        (fadeOut(KArchiverMotion.fastFade) +
+                            slideOutVertically(KArchiverMotion.snappySpatial) { -dir * (it / 5) })
+                },
+                label = "topBarMode"
+            ) { inSelection ->
+            if (inSelection) {
                 SelectionTopBar(
                     count = state.selected.size,
                     allSelected = state.items.isNotEmpty() && state.items.all { it.file.absolutePath in state.selected },
@@ -379,23 +436,54 @@ fun BrowserScreen(
                     onSelectAll = vm::selectAll
                 )
             } else {
-                val scheme = MaterialTheme.motionScheme
-                Box {
-                    AnimatedVisibility(
-                        visible = !searchActive,
-                        enter = fadeIn(scheme.defaultEffectsSpec()) +
-                            slideInVertically(scheme.fastSpatialSpec()) { it / 4 },
-                        exit = fadeOut(scheme.defaultEffectsSpec()) +
-                            slideOutVertically(scheme.fastSpatialSpec()) { -it / 4 }
-                    ) {
+                SearchableTopBar(
+                    searchActive = searchActive,
+                    query = state.query,
+                    onQueryChange = vm::setQuery,
+                    onCloseSearch = { searchActive = false; vm.setQuery("") },
+                    label = "browserSearchBar"
+                ) {
                 Column {
                     BrowserTopBar(
                         current = state.currentDir,
                         itemCount = state.items.size,
                         canGoUp = vm.showsUpArrow(),
                         onNavigateUp = { vm.navigateUp() },
+                        showMenuButton = showMenuButton,
                         onOpenDrawer = onOpenDrawer,
                         onOpenVolumes = { showVolumePicker = true },
+                        showUndoRedo = showUndoRedoPill,
+                        canUndo = state.canUndo,
+                        canRedo = state.canRedo,
+                        onUndo = {
+                            haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
+                            vm.undo { r ->
+                                scope.launch {
+                                    val res = snackbar.showSnackbar(
+                                        message = context.getString(
+                                            if (r.isSuccess) R.string.browser_undone else R.string.browser_undo_failed
+                                        ),
+                                        actionLabel = if (r.isSuccess) context.getString(R.string.action_redo) else null,
+                                        duration = SnackbarDuration.Short
+                                    )
+                                    if (res == SnackbarResult.ActionPerformed) {
+                                        vm.redo()
+                                    }
+                                }
+                            }
+                        },
+                        onRedo = {
+                            haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
+                            vm.redo { r ->
+                                scope.launch {
+                                    snackbar.showSnackbar(
+                                        context.getString(
+                                            if (r.isSuccess) R.string.browser_redone else R.string.browser_redo_failed
+                                        )
+                                    )
+                                }
+                            }
+                        },
                         onToggleSearch = { searchActive = true },
                         onOpenSort = { showSortSheet = true },
                         showProgress = activeTaskCount > 0 && !dialogVisible,
@@ -403,36 +491,37 @@ fun BrowserScreen(
                         progressDeterminate = (runningTask?.total ?: 0L) > 0L,
                         onShowProgress = vm::showProgressDialog
                     )
+                    val currentPath = state.currentDir.absolutePath
+                    val isCurrentFavorite = currentPath in state.favorites
                     Breadcrumbs(
                         current = state.currentDir,
                         volumes = volumes,
                         systemBrowsing = vm.canBrowseSystem(),
+                        isFavorite = isCurrentFavorite,
+                        onToggleFavorite = {
+                            haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
+                            scope.launch {
+                                val added = vm.toggleFavorite(currentPath)
+                                snackbar.showSnackbar(
+                                    context.getString(
+                                        if (added) R.string.browser_added_favorites else R.string.browser_removed_favorites
+                                    )
+                                )
+                            }
+                        },
                         onNavigate = vm::navigateTo,
                         onOpenVolumes = { showVolumePicker = true }
                     )
                     }
-                    }
-                    AnimatedVisibility(
-                        visible = searchActive,
-                        enter = fadeIn(scheme.defaultEffectsSpec()) +
-                            slideInVertically(scheme.fastSpatialSpec()) { -it / 4 },
-                        exit = fadeOut(scheme.defaultEffectsSpec()) +
-                            slideOutVertically(scheme.fastSpatialSpec()) { it / 4 }
-                    ) {
-                        FileSearchField(
-                            query = state.query,
-                            onQueryChange = vm::setQuery,
-                            onClose = { searchActive = false; vm.setQuery("") }
-                        )
-                    }
                 }
+            }
             }
             }
         },
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
             if (state.isLoading) {
-                LinearWavyProgressIndicator(Modifier.fillMaxWidth())
+                LinearWavyProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 6.dp))
             }
             if (state.searchDeep && state.query.isNotBlank()) {
                 Text(
@@ -486,11 +575,39 @@ fun BrowserScreen(
                         }
                     }
                 }
-                PullToRefreshDefaults.LoadingIndicator(
-                    state = pullRefreshState,
-                    isRefreshing = refreshing,
-                    modifier = Modifier.align(Alignment.TopCenter).padding(top = 8.dp)
-                )
+                val showPullInfo = pullRefreshState.distanceFraction > 0.08f || refreshing
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                ) {
+                    AnimatedVisibility(
+                        visible = showPullInfo,
+                        enter = fadeIn(KArchiverMotion.fastFade) +
+                            expandVertically(
+                                animationSpec = KArchiverMotion.snappySize,
+                                expandFrom = Alignment.Top
+                            ) +
+                            scaleIn(initialScale = 0.96f, animationSpec = KArchiverMotion.snappyFloat),
+                        exit = fadeOut(KArchiverMotion.fastFade) +
+                            shrinkVertically(
+                                animationSpec = KArchiverMotion.snappySize,
+                                shrinkTowards = Alignment.Top
+                            )
+                    ) {
+                        FolderPullInfoCard(
+                            currentDir = state.currentDir,
+                            items = state.items,
+                            modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 10.dp)
+                        )
+                    }
+                    PullToRefreshDefaults.LoadingIndicator(
+                        state = pullRefreshState,
+                        isRefreshing = refreshing,
+                        modifier = Modifier.padding(top = 6.dp)
+                    )
+                }
                 SelectionBottomBar(
                     modifier = Modifier
                         .align(Alignment.BottomStart)
@@ -511,15 +628,20 @@ fun BrowserScreen(
                         if (confirmDelete) showDeleteConfirm = true
                         else vm.deleteSelection { r ->
                             scope.launch {
-                                snackbar.showSnackbar(
-                                    if (r.isSuccess) {
+                                val res = snackbar.showSnackbar(
+                                    message = if (r.isSuccess) {
                                         context.getString(
                                             if (vm.state.value.trashEnabled) R.string.browser_moved_to_trash else R.string.browser_deleted
                                         )
                                     } else {
                                         r.exceptionOrNull()?.message ?: context.getString(R.string.browser_delete_failed)
-                                    }
+                                    },
+                                    actionLabel = if (r.isSuccess) context.getString(R.string.action_undo) else null,
+                                    duration = SnackbarDuration.Short
                                 )
+                                if (res == SnackbarResult.ActionPerformed) {
+                                    vm.undo()
+                                }
                             }
                         }
                     },
@@ -533,10 +655,40 @@ fun BrowserScreen(
                     overflowContent = {
                         val files = selectedItems.map { it.file }
                         val single = files.singleOrNull()
+                        val selectedPaths = files.map { it.absolutePath }
+                        val favCount = selectedPaths.count { it in state.favorites }
+                        val favState = when {
+                            selectedPaths.isEmpty() -> null
+                            favCount == 0 -> FavoriteSelectionState.NONE
+                            favCount == selectedPaths.size -> FavoriteSelectionState.ALL
+                            else -> FavoriteSelectionState.MIXED
+                        }
                         FileOverflowMenu(
                             expanded = showOverflow,
                             onDismiss = { showOverflow = false },
                             single = single != null,
+                            favoriteState = favState,
+                            onAddFavorites = {
+                                vm.clearSelection()
+                                scope.launch {
+                                    vm.addFavorites(selectedPaths)
+                                    snackbar.showSnackbar(context.getString(R.string.browser_added_favorites))
+                                }
+                            },
+                            onRemoveFavorites = {
+                                vm.clearSelection()
+                                scope.launch {
+                                    vm.removeFavorites(selectedPaths)
+                                    snackbar.showSnackbar(context.getString(R.string.browser_removed_favorites))
+                                }
+                            },
+                            onInvertFavorites = {
+                                vm.clearSelection()
+                                scope.launch {
+                                    vm.invertFavorites(selectedPaths)
+                                    snackbar.showSnackbar(context.getString(R.string.browser_favorites_updated))
+                                }
+                            },
                             onProperties = { if (single != null) propsFile = single },
                             onShare = {
                                 shareFiles(context, files).onFailure {
@@ -576,9 +728,14 @@ fun BrowserScreen(
                     onPaste = {
                         vm.paste { r ->
                             scope.launch {
-                                snackbar.showSnackbar(
-                                    context.getString(if (r.isSuccess) R.string.browser_pasted else R.string.browser_paste_failed)
+                                val res = snackbar.showSnackbar(
+                                    message = context.getString(if (r.isSuccess) R.string.browser_pasted else R.string.browser_paste_failed),
+                                    actionLabel = if (r.isSuccess) context.getString(R.string.action_undo) else null,
+                                    duration = SnackbarDuration.Short
                                 )
+                                if (res == SnackbarResult.ActionPerformed) {
+                                    vm.undo()
+                                }
                             }
                         }
                     },
@@ -673,7 +830,7 @@ fun BrowserScreen(
         val itemCount = request.names.size
         AlertDialog(
             onDismissRequest = { vm.dismissConflict() },
-            icon = { Icon(Icons.Filled.ContentCopy, null) },
+            icon = { Icon(AppSymbols.ContentCopy, null) },
             title = {
                 Text(pluralStringResource(R.plurals.browser_conflict_items_exist, itemCount, itemCount))
             },
@@ -746,13 +903,18 @@ fun BrowserScreen(
                     showDeleteConfirm = false
                     vm.deleteSelection { r ->
                         scope.launch {
-                            snackbar.showSnackbar(
-                                if (r.isSuccess) {
+                            val res = snackbar.showSnackbar(
+                                message = if (r.isSuccess) {
                                     context.getString(if (trash) R.string.browser_moved_to_trash else R.string.browser_deleted)
                                 } else {
                                     r.exceptionOrNull()?.message ?: context.getString(R.string.browser_delete_failed)
-                                }
+                                },
+                                actionLabel = if (r.isSuccess) context.getString(R.string.action_undo) else null,
+                                duration = SnackbarDuration.Short
                             )
+                            if (res == SnackbarResult.ActionPerformed) {
+                                vm.undo()
+                            }
                         }
                     }
                 }) { Text(stringResource(if (trash) R.string.action_move else R.string.action_delete)) }
@@ -769,11 +931,12 @@ fun BrowserScreen(
         var name by rememberSaveable { mutableStateOf(defaultArchiveName) }
         var password by remember { mutableStateOf("") }
         var format by remember { mutableStateOf(defaultCompressFormat) }
+        var encryptHeader by rememberSaveable { mutableStateOf(true) }
         val formatScroll = rememberScrollState()
         val finalName = normalizeArchiveName(name.ifBlank { defaultArchiveBase }, format)
         AlertDialog(
             onDismissRequest = { showCompressDialog = false },
-            icon = { Icon(Icons.Filled.Archive, null) },
+            icon = { Icon(AppSymbols.Archive, null) },
             title = { Text(stringResource(R.string.browser_compress_title)) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -796,13 +959,48 @@ fun BrowserScreen(
                         value = name,
                         onValueChange = { name = it },
                         label = { Text(stringResource(R.string.browser_archive_name)) },
-                        singleLine = true
+                        singleLine = true,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.fillMaxWidth()
                     )
                     PasswordField(
                         value = password,
                         onValueChange = { password = it },
                         label = stringResource(R.string.browser_password_optional)
                     )
+                    AnimatedVisibility(visible = format == CompressFormat.SEVEN_Z) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable {
+                                    haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
+                                    encryptHeader = !encryptHeader
+                                }
+                                .padding(horizontal = 4.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                                Text(
+                                    stringResource(R.string.browser_encrypt_file_list),
+                                    style = MaterialTheme.typography.bodyMedium
+                                )
+                                Text(
+                                    stringResource(R.string.browser_encrypt_file_list_sub),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = encryptHeader,
+                                onCheckedChange = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
+                                    encryptHeader = it
+                                }
+                            )
+                        }
+                    }
                     if (format.supportsPassword) {
                         Text(
                             stringResource(R.string.browser_password_aes_note),
@@ -835,8 +1033,9 @@ fun BrowserScreen(
                     val chosenName = finalName
                     val chosenPassword = password
                     val chosenFormat = format
+                    val chosenEncryptHeader = encryptHeader
                     showCompressDialog = false
-                    vm.startCompress(context, chosenName, chosenFormat, chosenPassword) { r ->
+                    vm.startCompress(context, chosenName, chosenFormat, chosenPassword, chosenEncryptHeader) { r ->
                         scope.launch {
                             snackbar.showSnackbar(
                                 context.getString(
@@ -858,7 +1057,7 @@ fun BrowserScreen(
         }
         AlertDialog(
             onDismissRequest = { pendingExtract = null },
-            icon = { Icon(Icons.Filled.FolderOpen, null) },
+            icon = { Icon(AppSymbols.FolderOpen, null) },
             title = { Text(file.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
             text = {
                 Column(
@@ -891,7 +1090,11 @@ fun BrowserScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { extractDeleteAfter = !extractDeleteAfter }
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable {
+                                haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
+                                extractDeleteAfter = !extractDeleteAfter
+                            }
                             .padding(vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -917,18 +1120,33 @@ fun BrowserScreen(
                             ExtractDest.NEW_FOLDER -> newFolder
                             ExtractDest.CUSTOM -> extractCustomDir
                         } ?: return@Button
+                        val isNewFolder = extractDest == ExtractDest.NEW_FOLDER
                         val deleteAfter = extractDeleteAfter
                         pendingExtract = null
                         vm.startExtractTo(context, file, dest, chosenPassword) { r ->
-                            if (r.isSuccess && deleteAfter) {
-                                vm.deleteFile(file) { }
-                            }
-                            scope.launch {
-                                snackbar.showSnackbar(
-                                    context.getString(
-                                        vm.archiveOpMessage(r.exceptionOrNull(), R.string.browser_extracted, R.string.browser_extraction_failed)
+                            val err = r.exceptionOrNull()
+                            val pwKind = classifyPasswordError(err)
+                            if (pwKind != PasswordErrorKind.NONE) {
+                                if (isNewFolder && dest.isDirectory && dest.listFiles()?.isEmpty() == true) {
+                                    runCatching { dest.delete() }
+                                }
+                                val errRes = if (pwKind == PasswordErrorKind.WRONG) {
+                                    R.string.browser_wrong_password
+                                } else {
+                                    R.string.browser_password_required
+                                }
+                                extractPasswordRetry = ExtractPasswordRetry(file, dest, isNewFolder, deleteAfter, errRes)
+                            } else {
+                                if (r.isSuccess && deleteAfter) {
+                                    vm.deleteFile(file) { }
+                                }
+                                scope.launch {
+                                    snackbar.showSnackbar(
+                                        context.getString(
+                                            vm.archiveOpMessage(err, R.string.browser_extracted, R.string.browser_extraction_failed)
+                                        )
                                     )
-                                )
+                                }
                             }
                         }
                     }
@@ -945,6 +1163,74 @@ fun BrowserScreen(
                         vm.verifyArchive(file)
                     }) { Text(stringResource(R.string.browser_verify)) }
                     TextButton(onClick = { pendingExtract = null }) { Text(stringResource(R.string.action_cancel)) }
+                }
+            }
+        )
+    }
+
+    extractPasswordRetry?.let { retry ->
+        var retryPassword by remember(retry) { mutableStateOf("") }
+        val isWrong = retry.errorRes == R.string.browser_wrong_password
+        fun launchRetry() {
+            val entered = retryPassword
+            retryPassword = ""
+            extractPasswordRetry = null
+            vm.startExtractTo(context, retry.file, retry.dest, entered) { r ->
+                val err = r.exceptionOrNull()
+                val pwKind = classifyPasswordError(err)
+                if (pwKind != PasswordErrorKind.NONE) {
+                    if (retry.isNewFolder && retry.dest.isDirectory && retry.dest.listFiles()?.isEmpty() == true) {
+                        runCatching { retry.dest.delete() }
+                    }
+                    val errRes = if (pwKind == PasswordErrorKind.WRONG) {
+                        R.string.browser_wrong_password
+                    } else {
+                        R.string.browser_password_required
+                    }
+                    extractPasswordRetry = retry.copy(errorRes = errRes)
+                } else {
+                    if (r.isSuccess && retry.deleteAfter) {
+                        vm.deleteFile(retry.file) { }
+                    }
+                    scope.launch {
+                        snackbar.showSnackbar(
+                            context.getString(
+                                vm.archiveOpMessage(err, R.string.browser_extracted, R.string.browser_extraction_failed)
+                            )
+                        )
+                    }
+                }
+            }
+        }
+        AlertDialog(
+            onDismissRequest = { extractPasswordRetry = null },
+            icon = { Icon(AppSymbols.Lock, null) },
+            title = { Text(retry.file.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(
+                        text = stringResource(retry.errorRes),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = if (isWrong) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    PasswordField(
+                        value = retryPassword,
+                        onValueChange = { retryPassword = it },
+                        label = stringResource(R.string.word_password),
+                        isError = isWrong,
+                        onDone = { if (retryPassword.isNotEmpty()) launchRetry() }
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = retryPassword.isNotEmpty(),
+                    onClick = ::launchRetry
+                ) { Text(stringResource(R.string.action_extract)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { extractPasswordRetry = null }) {
+                    Text(stringResource(R.string.action_cancel))
                 }
             }
         )
@@ -988,20 +1274,20 @@ fun BrowserScreen(
                 )
                 Spacer(Modifier.height(8.dp))
                 if (FormatRegistry.isArchive(file.extension)) {
-                    SheetActionRow(Icons.Filled.Visibility, stringResource(R.string.browser_preview)) {
+                    SheetActionRow(AppSymbols.Visibility, stringResource(R.string.browser_preview)) {
                         onExternalHandled()
                         vm.openPreview(file)
                     }
-                    SheetActionRow(Icons.Filled.FolderOpen, stringResource(R.string.action_extract)) {
+                    SheetActionRow(AppSymbols.FolderOpen, stringResource(R.string.action_extract)) {
                         pendingExtract = file
                         onExternalHandled()
                     }
-                    SheetActionRow(Icons.Filled.Verified, stringResource(R.string.browser_verify)) {
+                    SheetActionRow(AppSymbols.Verified, stringResource(R.string.browser_verify)) {
                         onExternalHandled()
                         vm.verifyArchive(file)
                     }
                 }
-                SheetActionRow(Icons.Filled.OpenInNew, stringResource(R.string.action_open_with)) {
+                SheetActionRow(AppSymbols.OpenInNew, stringResource(R.string.action_open_with)) {
                     scope.launch {
                         val mime = FormatRegistry.forExtension(file.extension).mime
                         openWithApps = queryOpenWith(context, file, mime)
@@ -1009,15 +1295,15 @@ fun BrowserScreen(
                     }
                     onExternalHandled()
                 }
-                SheetActionRow(Icons.Filled.Share, stringResource(R.string.action_share)) {
+                SheetActionRow(AppSymbols.Share, stringResource(R.string.action_share)) {
                     shareFiles(context, listOf(file))
                     onExternalHandled()
                 }
-                SheetActionRow(Icons.Filled.Info, stringResource(R.string.action_properties)) {
+                SheetActionRow(AppSymbols.Info, stringResource(R.string.action_properties)) {
                     propsFile = file
                     onExternalHandled()
                 }
-                SheetActionRow(Icons.Filled.ContentCopy, stringResource(R.string.browser_copy_path)) {
+                SheetActionRow(AppSymbols.ContentCopy, stringResource(R.string.browser_copy_path)) {
                     copyPaths(context, listOf(file), quoteCopyPath)
                     onExternalHandled()
                 }
@@ -1057,7 +1343,7 @@ fun BrowserScreen(
             onDismissRequest = vm::closeVerify,
             icon = {
                 Icon(
-                    if (verifyReport != null && verifyReport.ok) Icons.Filled.Verified else Icons.Filled.ErrorOutline,
+                    if (verifyReport != null && verifyReport.ok) AppSymbols.Verified else AppSymbols.ErrorOutline,
                     null
                 )
             },
@@ -1104,7 +1390,15 @@ fun BrowserScreen(
                             PasswordField(
                                 value = verifyPassword,
                                 onValueChange = { verifyPassword = it },
-                                label = stringResource(R.string.word_password)
+                                label = stringResource(R.string.word_password),
+                                isError = verifyError == R.string.browser_wrong_password,
+                                onDone = {
+                                    if (verifyPassword.isNotEmpty()) {
+                                        val entered = verifyPassword
+                                        verifyPassword = ""
+                                        vm.verifyArchive(verifyFile, entered)
+                                    }
+                                }
                             )
                             Button(
                                 onClick = {
@@ -1193,21 +1487,31 @@ fun BrowserScreen(
                 if (kind == CreateKind.FOLDER) {
                     vm.createFolder(name) { r ->
                         scope.launch {
-                            snackbar.showSnackbar(
-                                context.getString(
+                            val res = snackbar.showSnackbar(
+                                message = context.getString(
                                     if (r.isSuccess) R.string.browser_folder_created else R.string.browser_create_folder_failed
-                                )
+                                ),
+                                actionLabel = if (r.isSuccess) context.getString(R.string.action_undo) else null,
+                                duration = SnackbarDuration.Short
                             )
+                            if (res == SnackbarResult.ActionPerformed) {
+                                vm.undo()
+                            }
                         }
                     }
                 } else {
                     vm.createFile(name) { r ->
                         scope.launch {
-                            snackbar.showSnackbar(
-                                context.getString(
+                            val res = snackbar.showSnackbar(
+                                message = context.getString(
                                     if (r.isSuccess) R.string.browser_file_created else R.string.browser_create_file_failed
-                                )
+                                ),
+                                actionLabel = if (r.isSuccess) context.getString(R.string.action_undo) else null,
+                                duration = SnackbarDuration.Short
                             )
+                            if (res == SnackbarResult.ActionPerformed) {
+                                vm.undo()
+                            }
                         }
                     }
                 }
@@ -1217,1181 +1521,3 @@ fun BrowserScreen(
     }
 }
 
-@Composable
-private fun VolumePickerDialog(
-    current: File,
-    volumes: List<AppVolume>,
-    onPick: (AppVolume) -> Unit,
-    onDismiss: () -> Unit
-) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        icon = { Icon(Icons.Filled.Storage, null) },
-        title = { Text(stringResource(R.string.browser_storage_volumes)) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                if (volumes.isEmpty()) {
-                    Text(
-                        stringResource(R.string.browser_no_volumes),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                volumes.forEach { volume ->
-                    VolumeRow(volume = volume, current = current, onPick = { onPick(volume) })
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_close)) }
-        }
-    )
-}
-
-@Composable
-private fun VolumeRow(
-    volume: AppVolume,
-    current: File,
-    onPick: () -> Unit
-) {
-    val selected = current.isWithin(volume.root)
-    ListItem(
-        supportingContent = {
-            Text(volume.root.absolutePath, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        },
-        leadingContent = {
-            Icon(
-                if (volume.isPrimary) Icons.Filled.Smartphone
-                else if (volume.kind == VolumeKind.USB) Icons.Filled.Usb
-                else Icons.Filled.SdStorage,
-                null
-            )
-        },
-        trailingContent = {
-            if (selected) Icon(Icons.Filled.Check, null)
-        },
-        colors = ListItemDefaults.colors(
-            containerColor = if (selected) MaterialTheme.colorScheme.primaryContainer
-            else Color.Transparent
-        ),
-        modifier = Modifier
-            .clip(RoundedCornerShape(12.dp))
-            .combinedClickable(onClick = onPick)
-    ) {
-        Text(volume.label, maxLines = 1, overflow = TextOverflow.Ellipsis)
-    }
-}
-
-@Composable
-private fun BrowserTopBar(
-    current: File,
-    itemCount: Int,
-    canGoUp: Boolean,
-    onNavigateUp: () -> Unit,
-    onOpenDrawer: () -> Unit,
-    onOpenVolumes: () -> Unit = {},
-    onToggleSearch: () -> Unit,
-    onOpenSort: () -> Unit,
-    showProgress: Boolean = false,
-    progressFraction: Float = 0f,
-    progressDeterminate: Boolean = false,
-    onShowProgress: () -> Unit = {}
-) {
-    TopAppBar(
-        colors = TopAppBarDefaults.topAppBarColors(
-            containerColor = Color.Transparent,
-            scrolledContainerColor = Color.Transparent
-        ),
-        title = {
-            Column(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .combinedClickable(onClick = onOpenVolumes)
-                    .padding(end = 8.dp)
-            ) {
-                Text(
-                    text = current.name.ifEmpty { "/" },
-                    style = MaterialTheme.typography.titleLarge,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = pluralStringResource(R.plurals.browser_item_count, itemCount, itemCount),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1
-                )
-            }
-        },
-        navigationIcon = {
-            when {
-                canGoUp -> IconButton(onClick = onNavigateUp) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.browser_up))
-                }
-                else -> IconButton(onClick = onOpenDrawer) {
-                    Icon(Icons.Filled.Menu, stringResource(R.string.browser_menu))
-                }
-            }
-        },
-        actions = {
-            if (showProgress) {
-                val showProgressDescription = stringResource(R.string.browser_show_progress)
-                IconButton(
-                    onClick = onShowProgress,
-                    modifier = Modifier.semantics { contentDescription = showProgressDescription }
-                ) {
-                    if (progressDeterminate) {
-                        CircularProgressIndicator(
-                            progress = { progressFraction },
-                            modifier = Modifier.size(20.dp),
-                            strokeWidth = 2.dp
-                        )
-                    } else {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(20.dp),
-                            strokeWidth = 2.dp
-                        )
-                    }
-                }
-            }
-            IconButton(onClick = onToggleSearch) { Icon(Icons.Filled.Search, stringResource(R.string.action_search)) }
-            IconButton(onClick = onOpenSort) { Icon(Icons.Filled.SortByAlpha, stringResource(R.string.browser_sort_and_view)) }
-        }
-    )
-}
-
-@Composable
-internal fun SelectionTopBar(
-    count: Int,
-    allSelected: Boolean,
-    onClose: () -> Unit,
-    onSelectAll: () -> Unit
-) {
-    TopAppBar(
-        colors = TopAppBarDefaults.topAppBarColors(
-            containerColor = Color.Transparent,
-            scrolledContainerColor = Color.Transparent
-        ),
-        navigationIcon = {
-            IconButton(onClick = onClose) { Icon(Icons.Filled.Close, stringResource(R.string.action_cancel)) }
-        },
-        title = { Text(stringResource(R.string.browser_selected_count, count), style = MaterialTheme.typography.titleLarge) },
-        actions = {
-            IconButton(onClick = onSelectAll) {
-                if (allSelected) {
-                    Icon(Icons.Filled.Deselect, stringResource(R.string.browser_deselect_all))
-                } else {
-                    Icon(Icons.Filled.SelectAll, stringResource(R.string.action_select_all))
-                }
-            }
-        }
-    )
-}
-
-@Composable
-internal fun Breadcrumbs(
-    current: File,
-    volumes: List<AppVolume> = emptyList(),
-    systemBrowsing: Boolean = false,
-    onNavigate: (File) -> Unit,
-    onOpenVolumes: () -> Unit = {}
-) {
-    val systemLabel = stringResource(R.string.browser_system)
-    val internalStorageLabel = stringResource(R.string.browser_internal_storage)
-    val segments = remember(current, volumes, systemBrowsing, systemLabel, internalStorageLabel) {
-        ancestorsOf(current, volumes, systemBrowsing, systemLabel, internalStorageLabel)
-    }
-    if (segments.size <= 1) return
-    val scroll = rememberScrollState()
-    LaunchedEffect(current.absolutePath) { scroll.scrollTo(scroll.maxValue) }
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .horizontalScroll(scroll)
-            .padding(start = 16.dp, end = 16.dp, bottom = 6.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        segments.forEachIndexed { index, (file, label) ->
-            if (index > 0) {
-                Icon(
-                    Icons.Filled.ChevronRight, null,
-                    modifier = Modifier.size(14.dp),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            val isCurrent = index == segments.lastIndex
-            val isRoot = index == 0
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelMedium,
-                color = if (isCurrent) MaterialTheme.colorScheme.onSurface
-                else MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .combinedClickable(
-                        enabled = !isCurrent || isRoot,
-                        onClick = { if (isRoot && !systemBrowsing) onOpenVolumes() else onNavigate(file) }
-                    )
-                    .padding(horizontal = 6.dp, vertical = 4.dp)
-            )
-        }
-    }
-}
-
-private fun LazyListLayoutInfo.itemIndexAtY(y: Float): Int? {
-    val py = y.roundToInt()
-    return visibleItemsInfo.lastOrNull { it.offset <= py }?.index
-}
-
-private fun LazyGridLayoutInfo.itemIndexAt(x: Float, y: Float): Int? {
-    val px = x.roundToInt()
-    val py = y.roundToInt()
-    val row = visibleItemsInfo.lastOrNull {
-        it.row != LazyGridItemInfo.UnknownRow && it.offset.y <= py
-    } ?: return null
-    val rowTop = row.offset.y
-    return visibleItemsInfo.asSequence()
-        .filter { it.offset.y == rowTop && it.offset.x <= px }
-        .maxByOrNull { it.offset.x }
-        ?.index
-}
-
-private fun Modifier.dragSelectList(
-    listState: LazyListState,
-    longPressTick: State<Int>,
-    anchorIndex: State<Int>,
-    baseSelection: State<Set<String>>,
-    pathForIndex: State<(Int) -> String?>,
-    onSelectionChange: State<(Set<String>) -> Unit>
-): Modifier = pointerInput(listState) {
-    awaitEachGesture {
-        val down = awaitFirstDown(requireUnconsumed = false)
-        val tickAtDown = longPressTick.value
-        var tracking = false
-        var lastLo = -1
-        var lastHi = -1
-        var lastEmitted: Set<String>? = null
-        while (true) {
-            val event = awaitPointerEvent(PointerEventPass.Initial)
-            val change = event.changes.firstOrNull { it.id == down.id } ?: break
-            if (!change.pressed) {
-                if (tracking) event.changes.forEach { it.consume() }
-                break
-            }
-            if (!tracking && longPressTick.value != tickAtDown) tracking = true
-            if (!tracking) continue
-            event.changes.forEach { it.consume() }
-            val y = change.position.y
-            val edge = 56.dp.toPx()
-            val scrollDelta = when {
-                y < edge -> y - edge
-                y > size.height - edge -> y - (size.height - edge)
-                else -> 0f
-            }
-            if (scrollDelta != 0f) listState.dispatchRawDelta(scrollDelta * 0.5f)
-            val idx = listState.layoutInfo.itemIndexAtY(y) ?: continue
-            val lo = minOf(anchorIndex.value, idx)
-            val hi = maxOf(anchorIndex.value, idx)
-            if (lo == lastLo && hi == lastHi) continue
-            lastLo = lo
-            lastHi = hi
-            val paths = baseSelection.value + (lo..hi).mapNotNull(pathForIndex.value)
-            if (paths != lastEmitted) {
-                lastEmitted = paths
-                onSelectionChange.value(paths)
-            }
-        }
-    }
-}
-
-private fun Modifier.dragSelectGrid(
-    gridState: LazyGridState,
-    longPressTick: State<Int>,
-    anchorIndex: State<Int>,
-    baseSelection: State<Set<String>>,
-    pathForIndex: State<(Int) -> String?>,
-    onSelectionChange: State<(Set<String>) -> Unit>
-): Modifier = pointerInput(gridState) {
-    awaitEachGesture {
-        val down = awaitFirstDown(requireUnconsumed = false)
-        val tickAtDown = longPressTick.value
-        var tracking = false
-        var lastLo = -1
-        var lastHi = -1
-        var lastEmitted: Set<String>? = null
-        while (true) {
-            val event = awaitPointerEvent(PointerEventPass.Initial)
-            val change = event.changes.firstOrNull { it.id == down.id } ?: break
-            if (!change.pressed) {
-                if (tracking) event.changes.forEach { it.consume() }
-                break
-            }
-            if (!tracking && longPressTick.value != tickAtDown) tracking = true
-            if (!tracking) continue
-            event.changes.forEach { it.consume() }
-            val x = change.position.x
-            val y = change.position.y
-            val edge = 56.dp.toPx()
-            val scrollDelta = when {
-                y < edge -> y - edge
-                y > size.height - edge -> y - (size.height - edge)
-                else -> 0f
-            }
-            if (scrollDelta != 0f) gridState.dispatchRawDelta(scrollDelta * 0.5f)
-            val idx = gridState.layoutInfo.itemIndexAt(x, y) ?: continue
-            val lo = minOf(anchorIndex.value, idx)
-            val hi = maxOf(anchorIndex.value, idx)
-            if (lo == lastLo && hi == lastHi) continue
-            lastLo = lo
-            lastHi = hi
-            val paths = baseSelection.value + (lo..hi).mapNotNull(pathForIndex.value)
-            if (paths != lastEmitted) {
-                lastEmitted = paths
-                onSelectionChange.value(paths)
-            }
-        }
-    }
-}
-
-@Composable
-internal fun FileList(
-    state: BrowserUiState,
-    listState: LazyListState,
-    onItemClick: (FileItem) -> Unit,
-    onItemLongClick: (FileItem) -> Unit,
-    onNavigateUp: (() -> Unit)? = null,
-    enableThumbnails: Boolean = true,
-    onSelectionChange: (Set<String>) -> Unit = {}
-) {
-    val extra = if (onNavigateUp != null) 1 else 0
-    val longPressTick = remember { mutableIntStateOf(0) }
-    val anchorIndex = remember { mutableIntStateOf(0) }
-    val baseSelection = remember { mutableStateOf<Set<String>>(emptySet()) }
-    val latestSelected = rememberUpdatedState(state.selected)
-    val pathForIndex: (Int) -> String? = { i -> state.items.getOrNull(i - extra)?.file?.absolutePath }
-    val latestPathForIndex = rememberUpdatedState(pathForIndex)
-    val latestOnSelectionChange = rememberUpdatedState(onSelectionChange)
-    LazyColumn(
-        state = listState,
-        modifier = Modifier
-            .fillMaxSize()
-            .dragSelectList(
-                listState = listState,
-                longPressTick = longPressTick,
-                anchorIndex = anchorIndex,
-                baseSelection = baseSelection,
-                pathForIndex = latestPathForIndex,
-                onSelectionChange = latestOnSelectionChange
-            ),
-        contentPadding = PaddingValues(start = 12.dp, top = 8.dp, end = 12.dp, bottom = 96.dp),
-        verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)
-    ) {
-        if (onNavigateUp != null) {
-            item(key = "parent-folder") {
-                ParentFolderRow(
-                    index = 0,
-                    count = state.items.size + 1,
-                    onClick = onNavigateUp,
-                    modifier = Modifier.animateItem()
-                )
-            }
-        }
-        items(state.items.size, key = { state.items[it].file.absolutePath }) { index ->
-            val item = state.items[index]
-            FileRow(
-                item = item,
-                index = index + extra,
-                count = state.items.size + extra,
-                selected = state.selected.contains(item.file.absolutePath),
-                favorite = state.favorites.contains(item.file.absolutePath),
-                onClick = { onItemClick(item) },
-                onLongClick = {
-                    baseSelection.value = latestSelected.value
-                    anchorIndex.value = index + extra
-                    onItemLongClick(item)
-                    longPressTick.value++
-                },
-                enableThumbnails = enableThumbnails,
-                modifier = Modifier.animateItem()
-            )
-        }
-        item { Spacer(Modifier.height(16.dp)) }
-    }
-}
-
-@Composable
-internal fun FileGrid(
-    state: BrowserUiState,
-    gridState: LazyGridState,
-    onItemClick: (FileItem) -> Unit,
-    onItemLongClick: (FileItem) -> Unit,
-    onNavigateUp: (() -> Unit)? = null,
-    enableThumbnails: Boolean = true,
-    equalShapes: Boolean = false,
-    onSelectionChange: (Set<String>) -> Unit = {}
-) {
-    val extra = if (onNavigateUp != null) 1 else 0
-    val longPressTick = remember { mutableIntStateOf(0) }
-    val anchorIndex = remember { mutableIntStateOf(0) }
-    val baseSelection = remember { mutableStateOf<Set<String>>(emptySet()) }
-    val latestSelected = rememberUpdatedState(state.selected)
-    val pathForIndex: (Int) -> String? = { i -> state.items.getOrNull(i - extra)?.file?.absolutePath }
-    val latestPathForIndex = rememberUpdatedState(pathForIndex)
-    val latestOnSelectionChange = rememberUpdatedState(onSelectionChange)
-    LazyVerticalGrid(
-        columns = GridCells.Adaptive(minSize = 104.dp),
-        state = gridState,
-        modifier = Modifier
-            .fillMaxSize()
-            .dragSelectGrid(
-                gridState = gridState,
-                longPressTick = longPressTick,
-                anchorIndex = anchorIndex,
-                baseSelection = baseSelection,
-                pathForIndex = latestPathForIndex,
-                onSelectionChange = latestOnSelectionChange
-            ),
-        contentPadding = PaddingValues(start = 12.dp, top = 12.dp, end = 12.dp, bottom = 96.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        if (onNavigateUp != null) {
-            item(key = "parent-folder") {
-                ParentFolderCard(onClick = onNavigateUp, modifier = Modifier.animateItem())
-            }
-        }
-        itemsIndexed(state.items, key = { _, item -> item.file.absolutePath }) { index, item ->
-            FileGridCard(
-                item = item,
-                selected = state.selected.contains(item.file.absolutePath),
-                favorite = state.favorites.contains(item.file.absolutePath),
-                onClick = { onItemClick(item) },
-                onLongClick = {
-                    baseSelection.value = latestSelected.value
-                    anchorIndex.value = index + extra
-                    onItemLongClick(item)
-                    longPressTick.value++
-                },
-                enableThumbnails = enableThumbnails,
-                equalShapes = equalShapes,
-                modifier = Modifier.animateItem()
-            )
-        }
-        item { Spacer(Modifier.height(16.dp)) }
-    }
-}
-
-@Composable
-private fun ParentFolderRow(
-    index: Int,
-    count: Int,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    SegmentedListItem(
-        onClick = onClick,
-        shapes = ListItemDefaults.segmentedShapes(index = index, count = count),
-        colors = ListItemDefaults.segmentedColors(
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
-        ),
-        modifier = modifier,
-        leadingContent = {
-            Box(
-                modifier = Modifier
-                    .size(40.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.surfaceContainerHighest),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    Icons.Filled.ArrowUpward,
-                    null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        },
-        supportingContent = {
-            Text(
-                stringResource(R.string.browser_parent_folder),
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        },
-        trailingContent = {
-            Icon(
-                Icons.Filled.ChevronRight,
-                null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-    ) {
-        Text(
-            stringResource(R.string.browser_parent_folder_symbol),
-            style = MaterialTheme.typography.titleMedium,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-    }
-}
-
-@Composable
-private fun ParentFolderCard(
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val shape = RoundedCornerShape(16.dp)
-    Surface(
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        contentColor = MaterialTheme.colorScheme.onSurface,
-        shape = shape,
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .combinedClickable(onClick = onClick)
-    ) {
-        Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(52.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.surfaceContainerHighest),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    Icons.Filled.ArrowUpward,
-                    null,
-                    modifier = Modifier.size(26.dp),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            Text(stringResource(R.string.browser_parent_folder_symbol), style = MaterialTheme.typography.labelMedium)
-            Text(
-                stringResource(R.string.browser_parent_folder),
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                textAlign = androidx.compose.ui.text.style.TextAlign.Center
-            )
-        }
-    }
-}
-
-@Composable
-internal fun FileRow(
-    item: FileItem,
-    index: Int,
-    count: Int,
-    selected: Boolean,
-    favorite: Boolean = false,
-    onClick: () -> Unit,
-    onLongClick: () -> Unit,
-    enableThumbnails: Boolean = true,
-    modifier: Modifier = Modifier
-) {
-    SegmentedListItem(
-        onClick = onClick,
-        onLongClick = onLongClick,
-        shapes = ListItemDefaults.segmentedShapes(index = index, count = count),
-        colors = ListItemDefaults.segmentedColors(
-            containerColor = if (selected) MaterialTheme.colorScheme.primaryContainer
-            else if (favorite) MaterialTheme.colorScheme.surfaceContainerHighest
-            else MaterialTheme.colorScheme.surfaceContainerHigh
-        ),
-        modifier = modifier,
-        leadingContent = {
-                Box(
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(if (item.isDirectory) CircleShape else RoundedCornerShape(10.dp))
-                        .background(
-                            if (selected) MaterialTheme.colorScheme.primary
-                            else MaterialTheme.colorScheme.surfaceContainerHighest
-                        ),
-                    contentAlignment = Alignment.Center
-                ) {
-                    FileLeadingContent(
-                        item = item,
-                        tint = if (selected) MaterialTheme.colorScheme.onPrimary
-                        else MaterialTheme.colorScheme.onSurfaceVariant,
-                        iconModifier = Modifier,
-                        enableThumbnails = enableThumbnails
-                    )
-                }
-            },
-            supportingContent = {
-                Text(
-                    item.snippet ?: metaText(item),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            },
-            trailingContent = {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (favorite) {
-                        Icon(
-                            Icons.Filled.Star, stringResource(R.string.browser_favorite),
-                            tint = MaterialTheme.colorScheme.tertiary,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                when {
-                    selected -> Icon(
-                        Icons.Filled.CheckCircle, stringResource(R.string.browser_selected),
-                        tint = MaterialTheme.colorScheme.primary
-                    )
-                    item.isDirectory -> Icon(
-                        Icons.Filled.ChevronRight, null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                }
-            }
-        ) {
-            Text(
-                item.name,
-                style = MaterialTheme.typography.titleMedium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-}
-
-@Composable
-private fun FileGridCard(
-    item: FileItem,
-    selected: Boolean,
-    favorite: Boolean = false,
-    onClick: () -> Unit,
-    onLongClick: () -> Unit,
-    enableThumbnails: Boolean = true,
-    equalShapes: Boolean = false,
-    modifier: Modifier = Modifier
-) {
-    val shape = RoundedCornerShape(if (selected) 20.dp else 16.dp)
-    Box(modifier = modifier) {
-    Surface(
-        color = if (selected) MaterialTheme.colorScheme.primaryContainer
-        else if (favorite) MaterialTheme.colorScheme.surfaceContainerHighest
-        else MaterialTheme.colorScheme.surfaceContainerHigh,
-        contentColor = if (selected) MaterialTheme.colorScheme.onPrimaryContainer
-        else MaterialTheme.colorScheme.onSurface,
-        shape = shape,
-        modifier = Modifier
-            .fillMaxWidth()
-            .then(if (equalShapes) Modifier.height(160.dp) else Modifier)
-            .clip(shape)
-            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
-    ) {
-        Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(52.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.surfaceContainerHighest),
-                contentAlignment = Alignment.Center
-            ) {
-                FileLeadingContent(
-                    item = item,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    iconModifier = Modifier.size(26.dp),
-                    enableThumbnails = enableThumbnails
-                )
-            }
-            Text(
-                item.name,
-                style = MaterialTheme.typography.labelMedium,
-                maxLines = if (equalShapes) 1 else 2,
-                overflow = TextOverflow.Ellipsis,
-                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                modifier = if (equalShapes) {
-                    Modifier.basicMarquee(initialDelayMillis = 1200, repeatDelayMillis = 2200)
-                } else {
-                    Modifier
-                }
-            )
-            Text(
-                item.snippet ?: (if (item.isDirectory) stringResource(R.string.word_folder) else item.extension.uppercase()),
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                textAlign = androidx.compose.ui.text.style.TextAlign.Center
-            )
-            if (selected) {
-                Icon(Icons.Filled.CheckCircle, stringResource(R.string.browser_selected), tint = MaterialTheme.colorScheme.primary)
-            }
-        }
-    }
-    if (favorite) {
-        Icon(
-            Icons.Filled.Star, stringResource(R.string.browser_favorite),
-            tint = MaterialTheme.colorScheme.tertiary,
-            modifier = Modifier.align(Alignment.TopEnd).padding(8.dp).size(14.dp)
-        )
-    }
-    }
-}
-
-@Composable
-internal fun SelectionBottomBar(
-    modifier: Modifier = Modifier,
-    visible: Boolean,
-    canExtract: Boolean,
-    onCopy: () -> Unit,
-    onCut: () -> Unit,
-    onDelete: () -> Unit,
-    onCompress: () -> Unit,
-    onExtract: () -> Unit,
-    onOpenOverflow: (() -> Unit)? = null,
-    overflowContent: (@Composable () -> Unit)? = null
-) {
-    AnimatedVisibility(
-        visible = visible,
-        modifier = modifier,
-        enter = slideInVertically(initialOffsetY = { it / 2 }) + fadeIn(),
-        exit = slideOutVertically(targetOffsetY = { it / 2 }) + fadeOut()
-    ) {
-        HorizontalFloatingToolbar(
-            expanded = true,
-            colors = FloatingToolbarDefaults.standardFloatingToolbarColors(
-                toolbarContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                toolbarContentColor = MaterialTheme.colorScheme.onSurface
-            ),
-            expandedShadowElevation = 6.dp,
-            collapsedShadowElevation = 6.dp,
-            content = {
-                IconButton(onClick = onCopy) { Icon(Icons.Filled.ContentCopy, stringResource(R.string.action_copy)) }
-                IconButton(onClick = onCut) { Icon(Icons.Filled.ContentCut, stringResource(R.string.action_cut)) }
-                IconButton(onClick = onDelete) {
-                    Icon(Icons.Filled.Delete, stringResource(R.string.action_delete), tint = MaterialTheme.colorScheme.error)
-                }
-                IconButton(onClick = onCompress) { Icon(Icons.Filled.Archive, stringResource(R.string.action_compress)) }
-            },
-            trailingContent = {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (canExtract) {
-                        FilledTonalIconButton(
-                            onClick = onExtract,
-                            colors = IconButtonDefaults.filledTonalIconButtonColors(
-                                containerColor = MaterialTheme.colorScheme.primaryContainer,
-                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer
-                            )
-                        ) {
-                            Icon(Icons.Filled.FolderOpen, stringResource(R.string.action_extract))
-                        }
-                    }
-                    if (onOpenOverflow != null) {
-                        Box {
-                            IconButton(onClick = onOpenOverflow) {
-                                Icon(Icons.Filled.MoreVert, stringResource(R.string.browser_more_actions))
-                            }
-                            overflowContent?.invoke()
-                        }
-                    }
-                }
-            }
-        )
-    }
-}
-
-@Composable
-private fun ClipboardFloatingBar(
-    visible: Boolean,
-    count: Int,
-    onPaste: () -> Unit,
-    onCancel: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    AnimatedVisibility(
-        visible = visible,
-        modifier = modifier,
-        enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),
-        exit = slideOutVertically(targetOffsetY = { it }) + fadeOut()
-    ) {
-        Surface(
-            shape = RoundedCornerShape(20.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            tonalElevation = 4.dp,
-            shadowElevation = 6.dp
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                FilledTonalButton(
-                    onClick = onPaste,
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
-                ) {
-                    Icon(Icons.Filled.ContentPaste, null, Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text(stringResource(R.string.browser_paste_count, count))
-                }
-                IconButton(onClick = onCancel, modifier = Modifier.size(36.dp)) {
-                    Icon(Icons.Filled.Close, stringResource(R.string.action_cancel), Modifier.size(18.dp))
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun SheetActionRow(icon: ImageVector, label: String, onClick: () -> Unit) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 14.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Icon(icon, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-        Spacer(Modifier.width(16.dp))
-        Text(label, style = MaterialTheme.typography.bodyLarge)
-    }
-}
-
-@Composable
-private fun ExtractDestRow(
-    selected: Boolean,
-    title: String,
-    subtitle: String,
-    onSelect: () -> Unit
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .selectable(selected = selected, role = Role.RadioButton, onClick = onSelect)
-            .padding(vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        RadioButton(selected = selected, onClick = null)
-        Spacer(Modifier.width(8.dp))
-        Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.bodyLarge)
-            Text(
-                subtitle,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-    }
-}
-
-@Composable
-private fun FolderPickerDialog(
-    startDir: File,
-    vm: BrowserViewModel,
-    onPick: (File) -> Unit,
-    onDismiss: () -> Unit
-) {
-    var current by remember { mutableStateOf(startDir) }
-    val dirs by produceState(initialValue = emptyList<File>(), current) {
-        value = vm.listSubfolders(current)
-    }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        icon = { Icon(Icons.Filled.FolderOpen, null) },
-        title = { Text(stringResource(R.string.browser_choose_folder), maxLines = 1, overflow = TextOverflow.Ellipsis) },
-        text = {
-            Column {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(
-                        onClick = { current.parentFile?.let { current = it } },
-                        enabled = current.parentFile != null
-                    ) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.browser_up))
-                    }
-                    Text(
-                        current.absolutePath,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-                HorizontalDivider()
-                if (dirs.isEmpty()) {
-                    Text(
-                        stringResource(R.string.browser_no_subfolders),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(vertical = 16.dp)
-                    )
-                } else {
-                    LazyColumn(modifier = Modifier.heightIn(max = 320.dp)) {
-                        items(dirs, key = { it.absolutePath }) { dir ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable { current = dir }
-                                    .padding(vertical = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(Icons.Filled.Folder, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                                Spacer(Modifier.width(12.dp))
-                                Text(dir.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                        }
-                    }
-                }
-            }
-        },
-        confirmButton = { Button(onClick = { onPick(current) }) { Text(stringResource(R.string.browser_select_this_folder)) } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_cancel)) } }
-    )
-}
-
-@Composable
-private fun SortSheet(state: BrowserUiState, vm: BrowserViewModel, onDismiss: () -> Unit) {
-    ModalBottomSheet(onDismissRequest = onDismiss) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
-        ) {
-            Text(stringResource(R.string.browser_sort_and_view), style = MaterialTheme.typography.titleLarge)
-            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                SortBy.entries.forEachIndexed { index, sort ->
-                    SegmentedButton(
-                        selected = state.sortBy == sort,
-                        onClick = { vm.setSort(sort) },
-                        shape = SegmentedButtonDefaults.itemShape(index = index, count = SortBy.entries.size),
-                        label = { Text(sortLabel(sort), maxLines = 1) }
-                    )
-                }
-            }
-            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                SegmentedButton(
-                    selected = state.ascending,
-                    onClick = { vm.setAscending(true) },
-                    shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
-                    icon = { Icon(Icons.Filled.ArrowUpward, null) },
-                    label = { Text(stringResource(R.string.browser_sort_ascending), maxLines = 1) }
-                )
-                SegmentedButton(
-                    selected = !state.ascending,
-                    onClick = { vm.setAscending(false) },
-                    shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
-                    icon = { Icon(Icons.Filled.ArrowDownward, null) },
-                    label = { Text(stringResource(R.string.browser_sort_descending), maxLines = 1) }
-                )
-            }
-            Text(stringResource(R.string.browser_view), style = MaterialTheme.typography.titleMedium)
-            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                SegmentedButton(
-                    selected = state.viewMode == ViewMode.LIST,
-                    onClick = { vm.setViewMode(ViewMode.LIST) },
-                    shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
-                    icon = { Icon(Icons.Filled.ViewAgenda, null) },
-                    label = { Text(stringResource(R.string.view_list)) }
-                )
-                SegmentedButton(
-                    selected = state.viewMode == ViewMode.GRID,
-                    onClick = { vm.setViewMode(ViewMode.GRID) },
-                    shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
-                    icon = { Icon(Icons.Filled.GridView, null) },
-                    label = { Text(stringResource(R.string.view_grid)) }
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun PasswordField(
-    value: String,
-    onValueChange: (String) -> Unit,
-    label: String? = null
-) {
-    var visible by remember { mutableStateOf(false) }
-    OutlinedTextField(
-        value = value,
-        onValueChange = onValueChange,
-        label = { Text(label ?: stringResource(R.string.word_password)) },
-        singleLine = true,
-        visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(),
-        trailingIcon = {
-            IconButton(onClick = { visible = !visible }) {
-                Icon(
-                    if (visible) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
-                    if (visible) stringResource(R.string.browser_hide_password) else stringResource(R.string.browser_show_password)
-                )
-            }
-        },
-        modifier = Modifier.fillMaxWidth()
-    )
-}
-
-@Composable
-private fun PreviewSheet(
-    archive: File,
-    preview: ArchivePreviewUiState,
-    viewMode: ViewMode,
-    elevationMode: String = "off",
-    onDismiss: () -> Unit,
-    onExitToFolder: (File) -> Unit,
-    onUnlock: (String) -> Unit
-) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
-        ArchiveExplorerRoute(
-            archive = archive,
-            password = preview.passwordUsed,
-            viewMode = viewMode,
-            elevationMode = elevationMode,
-            onClose = onDismiss,
-            modifier = Modifier.fillMaxHeight(),
-            onExitToFolder = onExitToFolder
-        )
-    }
-    val needsPassword = preview.error == R.string.browser_password_required || preview.error == R.string.browser_wrong_password ||
-        (preview.listing != null && preview.listing.encrypted && preview.passwordUsed.isEmpty())
-    if (needsPassword) {
-        var password by remember(archive.absolutePath) { mutableStateOf("") }
-        AlertDialog(
-            onDismissRequest = onDismiss,
-            icon = { Icon(Icons.Filled.Lock, null) },
-            title = { Text(archive.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text(
-                        text = stringResource(
-                            if (preview.error == R.string.browser_wrong_password) R.string.browser_wrong_password
-                            else R.string.browser_password_required
-                        ),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = if (preview.error == R.string.browser_wrong_password) MaterialTheme.colorScheme.error
-                        else MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    PasswordField(
-                        value = password,
-                        onValueChange = { password = it },
-                        label = stringResource(R.string.word_password)
-                    )
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        val entered = password
-                        password = ""
-                        onUnlock(entered)
-                    },
-                    enabled = password.isNotEmpty()
-                ) { Text(stringResource(R.string.browser_unlock)) }
-            },
-            dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_cancel)) } }
-        )
-    }
-}
-
-@Composable
-private fun CenterLoading() {
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        LoadingIndicator()
-    }
-}
-
-@Composable
-private fun EmptyState(query: String) {
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Icon(
-                Icons.Filled.FolderOpen, null,
-                modifier = Modifier.size(56.dp),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Text(
-                stringResource(if (query.isBlank()) R.string.empty_folder else R.string.browser_nothing_found),
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-    }
-}
-
-private fun ancestorsOf(
-    current: File,
-    volumes: List<AppVolume> = emptyList(),
-    systemBrowsing: Boolean = false,
-    systemLabel: String,
-    internalStorageLabel: String
-): List<Pair<File, String>> {
-    val internalRoot = Environment.getExternalStorageDirectory()
-    val volumeRoot = deepestVolumeFor(current, volumes)
-    val systemRoot = File("/")
-    val root = if (systemBrowsing) systemRoot else (volumeRoot?.root ?: internalRoot)
-    val rootLabel = if (systemBrowsing) systemLabel else (volumeRoot?.label ?: internalStorageLabel)
-    val stack = ArrayDeque<File>()
-    var f: File? = current
-    while (f != null) {
-        stack.addFirst(f)
-        if (f.absolutePath == root.absolutePath) break
-        if (!systemBrowsing && f.absolutePath.length < root.absolutePath.length) break
-        f = f.parentFile
-    }
-    return stack.map { file ->
-        file to when {
-            file.absolutePath == root.absolutePath -> rootLabel
-            volumeRoot != null && file.absolutePath == volumeRoot.root.absolutePath -> volumeRoot.label
-            file.parentFile == null -> "/"
-            else -> file.name
-        }
-    }
-}
-
-@Composable
-internal fun metaText(item: FileItem): String {
-    val type = if (item.isDirectory) {
-        stringResource(R.string.word_folder)
-    } else {
-        val ext = item.extension.uppercase()
-        if (ext.isEmpty()) stringResource(R.string.word_file) else ext
-    }
-    val size = if (item.isDirectory) "" else " | ${formatSize(item.size)}"
-    val date = if (item.lastModified > 0) " | ${formatDate(item.lastModified)}" else ""
-    return "$type$size$date"
-}
-
-@Composable
-private fun sortLabel(sort: SortBy): String = when (sort) {
-    SortBy.NAME -> stringResource(R.string.sort_name)
-    SortBy.DATE -> stringResource(R.string.sort_date)
-    SortBy.SIZE -> stringResource(R.string.sort_size)
-    SortBy.TYPE -> stringResource(R.string.sort_type)
-}
-
-internal fun formatSize(bytes: Long): String {
-    if (bytes < 1024) return "$bytes B"
-    val kb = bytes / 1024.0; if (kb < 1024) return String.format("%.1f KB", kb)
-    val mb = kb / 1024.0; if (mb < 1024) return String.format("%.1f MB", mb)
-    val gb = mb / 1024.0; return String.format("%.2f GB", gb)
-}
-
-private val dateFormat = object : ThreadLocal<SimpleDateFormat>() {
-    override fun initialValue() = SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.getDefault())
-}
-
-private fun formatDate(ms: Long): String = dateFormat.get()!!.format(Date(ms))

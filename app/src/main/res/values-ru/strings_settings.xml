@@ -3,9 +3,9 @@
     <string name="settings_back">Назад</string>
 
     <string name="settings_category_appearance">Внешний вид</string>
-    <string name="settings_category_appearance_subtitle">Тема, динамические цвета, палитры</string>
+    <string name="settings_category_appearance_subtitle">Тема, цвета, язык</string>
     <string name="settings_category_files">Файлы</string>
-    <string name="settings_category_files_subtitle">Сортировка, скрытые файлы, RAR, история</string>
+    <string name="settings_category_files_subtitle">Сортировка, вид, скрытые файлы, безопасность</string>
     <string name="settings_category_search">Поиск</string>
     <string name="settings_category_search_subtitle">Поиск по содержимому, архивы, лимит сканирования</string>
     <string name="settings_category_storage">Хранилище</string>
@@ -13,7 +13,7 @@
     <string name="settings_category_elevation">Повышение прав</string>
     <string name="settings_category_elevation_subtitle">Доступ через Shizuku или root</string>
     <string name="settings_category_about">О программе</string>
-    <string name="settings_category_about_subtitle">Версия, лицензия, ссылки</string>
+    <string name="settings_category_about_subtitle">Версия, диагностика, ссылки</string>
 
     <string name="settings_theme">Тема</string>
     <string name="settings_theme_system">Системная</string>
@@ -109,7 +109,7 @@
     <string name="settings_link_source">Исходный код</string>
     <string name="settings_link_releases">Релизы</string>
     <string name="settings_link_readme">Readme</string>
-    <string name="settings_link_qa">Вопросы и ответы</string>
+    <string name="settings_link_qa">Вики</string>
     <string name="settings_link_issue">Сообщить о проблеме</string>
 
     <string name="settings_storage_direct_note">SD-карта и USB-OTG используют прямой доступ к файлам на Android 11+. SAF — только резервный вариант.</string>
@@ -121,7 +121,7 @@
     <string name="settings_storage_ungranted_note">Предпочтителен прямой доступ. Разрешите папку как резервный вариант.</string>
     <string name="settings_grant">Разрешить</string>
     <string name="settings_category_archives">Настройки архивов</string>
-    <string name="settings_category_archives_subtitle">Уровни сжатия и формат по умолчанию</string>
+    <string name="settings_category_archives_subtitle">Формат по умолчанию и уровни сжатия</string>
     <string name="settings_archives_section_general">Сжатие</string>
     <string name="settings_archives_default_format">Формат архива по умолчанию</string>
     <string name="settings_archives_compression_level">Уровень сжатия</string>
@@ -134,4 +134,22 @@
     <string name="settings_archives_marker_fastest">Быстрее всего</string>
     <string name="settings_archives_marker_best">Максимум</string>
     <string name="settings_archives_tar_no_level">TAR только сохраняет файлы, у него нет уровня сжатия.</string>
+
+    <string name="settings_group_personalization">Персонализация</string>
+    <string name="settings_group_files_archives">Файлы и архивы</string>
+    <string name="settings_group_system_storage">Хранилище и доступ</string>
+    <string name="settings_group_info">Информация</string>
+
+    <string name="settings_section_theme_color">Тема и цвета</string>
+    <string name="settings_section_language">Язык</string>
+    <string name="settings_section_browsing">Навигация и отображение</string>
+    <string name="settings_section_safety_clipboard">Безопасность и буфер обмена</string>
+    <string name="settings_section_formats">Форматы</string>
+    <string name="settings_section_search_scope">Область поиска</string>
+    <string name="settings_section_search_limits">Совпадения и лимиты</string>
+    <string name="settings_section_access_mode">Режим доступа</string>
+    <string name="settings_section_granted_folders">Разрешённые папки</string>
+    <string name="settings_section_removable_drives">Съёмные накопители</string>
+    <string name="settings_section_privileged_access">Привилегированный доступ</string>
+    <string name="settings_section_application">Приложение</string>
 </resources>

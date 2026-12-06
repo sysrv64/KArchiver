@@ -1,5 +1,9 @@
 package com.kerneldroid.karchiver.presentation.home
 
+import com.kerneldroid.karchiver.presentation.components.AppSymbols
+import com.kerneldroid.karchiver.presentation.components.AppSymbol
+import com.kerneldroid.karchiver.presentation.components.Icon
+
 import android.os.Environment
 import android.os.StatFs
 import androidx.activity.compose.BackHandler
@@ -24,25 +28,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AudioFile
-import androidx.compose.material.icons.filled.ChevronRight
-import androidx.compose.material.icons.filled.Description
-import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.Folder
-import androidx.compose.material.icons.filled.Image
-import androidx.compose.material.icons.filled.Menu
-import androidx.compose.material.icons.filled.Save
-import androidx.compose.material.icons.filled.SdStorage
-import androidx.compose.material.icons.filled.Usb
-import androidx.compose.material.icons.filled.VideoFile
-import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularWavyProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
-import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
@@ -64,7 +54,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -84,7 +73,7 @@ import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-private data class HomeEntry(val titleRes: Int, val path: String, val icon: ImageVector)
+private data class HomeEntry(val titleRes: Int, val path: String, val icon: AppSymbol)
 
 private val StorageCardHeight = 168.dp
 
@@ -146,7 +135,7 @@ fun HomeScreen(
                 title = { Text(stringResource(R.string.library_home_title)) },
                 navigationIcon = {
                     IconButton(onClick = onOpenDrawer) {
-                        Icon(Icons.Filled.Menu, stringResource(R.string.library_desc_menu))
+                        Icon(AppSymbols.Menu, stringResource(R.string.library_desc_menu))
                     }
                 }
             )
@@ -195,7 +184,7 @@ fun HomeScreen(
                                 colors = ListItemDefaults.segmentedColors(
                                     containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
                                 ),
-                                leadingContent = { Icon(Icons.Filled.Folder, null) },
+                                leadingContent = { Icon(AppSymbols.Folder, null) },
                                 supportingContent = {
                                     Text(
                                         file.parent ?: path,
@@ -203,7 +192,7 @@ fun HomeScreen(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 },
-                                trailingContent = { Icon(Icons.Filled.ChevronRight, null) }
+                                trailingContent = { Icon(AppSymbols.ChevronRight, null) }
                             ) {
                                 Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
@@ -224,7 +213,7 @@ fun HomeScreen(
                                 containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
                             ),
                             leadingContent = { Icon(entry.icon, null) },
-                            trailingContent = { Icon(Icons.Filled.ChevronRight, null) }
+                            trailingContent = { Icon(AppSymbols.ChevronRight, null) }
                         ) {
                             Text(stringResource(entry.titleRes))
                         }
@@ -348,9 +337,9 @@ private fun StorageCard(
     val progressColor = if (lowSpace) MaterialTheme.colorScheme.error
     else MaterialTheme.colorScheme.primary
     val icon = when (kind) {
-        VolumeKind.USB -> Icons.Filled.Usb
-        VolumeKind.SD_CARD -> Icons.Filled.SdStorage
-        VolumeKind.INTERNAL -> Icons.Filled.Save
+        VolumeKind.USB -> AppSymbols.Usb
+        VolumeKind.SD_CARD -> AppSymbols.SdStorage
+        VolumeKind.INTERNAL -> AppSymbols.Save
     }
 
     Card(
@@ -423,7 +412,7 @@ private fun StorageCard(
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             Icon(
-                                Icons.Filled.Warning, null,
+                                AppSymbols.Warning, null,
                                 tint = MaterialTheme.colorScheme.error,
                                 modifier = Modifier.size(16.dp)
                             )
@@ -479,7 +468,7 @@ private fun ClickableSectionHeader(title: String, onClick: () -> Unit) {
             modifier = Modifier.weight(1f)
         )
         Icon(
-            Icons.Filled.ChevronRight,
+            AppSymbols.ChevronRight,
             null,
             tint = MaterialTheme.colorScheme.primary,
             modifier = Modifier.size(18.dp)
@@ -499,15 +488,15 @@ private fun SectionHeader(title: String) {
 }
 
 private fun homeEntries(): List<HomeEntry> {
-    fun publicDir(type: String, titleRes: Int, icon: ImageVector): HomeEntry =
+    fun publicDir(type: String, titleRes: Int, icon: AppSymbol): HomeEntry =
         HomeEntry(titleRes, Environment.getExternalStoragePublicDirectory(type).absolutePath, icon)
 
     return listOf(
-        HomeEntry(R.string.library_home_internal_storage, Environment.getExternalStorageDirectory().absolutePath, Icons.Filled.Folder),
-        publicDir(Environment.DIRECTORY_DOWNLOADS, R.string.library_home_downloads, Icons.Filled.Download),
-        publicDir(Environment.DIRECTORY_DOCUMENTS, R.string.library_home_documents, Icons.Filled.Description),
-        publicDir(Environment.DIRECTORY_PICTURES, R.string.library_home_pictures, Icons.Filled.Image),
-        publicDir(Environment.DIRECTORY_MUSIC, R.string.library_home_music, Icons.Filled.AudioFile),
-        publicDir(Environment.DIRECTORY_MOVIES, R.string.library_home_movies, Icons.Filled.VideoFile)
+        HomeEntry(R.string.library_home_internal_storage, Environment.getExternalStorageDirectory().absolutePath, AppSymbols.Folder),
+        publicDir(Environment.DIRECTORY_DOWNLOADS, R.string.library_home_downloads, AppSymbols.Download),
+        publicDir(Environment.DIRECTORY_DOCUMENTS, R.string.library_home_documents, AppSymbols.Description),
+        publicDir(Environment.DIRECTORY_PICTURES, R.string.library_home_pictures, AppSymbols.Image),
+        publicDir(Environment.DIRECTORY_MUSIC, R.string.library_home_music, AppSymbols.AudioFile),
+        publicDir(Environment.DIRECTORY_MOVIES, R.string.library_home_movies, AppSymbols.VideoFile)
     )
 }

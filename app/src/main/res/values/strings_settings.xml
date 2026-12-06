@@ -3,9 +3,9 @@
     <string name="settings_back">Back</string>
 
     <string name="settings_category_appearance">Appearance</string>
-    <string name="settings_category_appearance_subtitle">Theme, dynamic color, palettes</string>
+    <string name="settings_category_appearance_subtitle">Theme, colors, language</string>
     <string name="settings_category_files">Files</string>
-    <string name="settings_category_files_subtitle">Sorting, hidden files, RAR, history</string>
+    <string name="settings_category_files_subtitle">Sorting, view, hidden files, safety</string>
     <string name="settings_category_search">Search</string>
     <string name="settings_category_search_subtitle">Content search, archives, scan limit</string>
     <string name="settings_category_storage">Storage</string>
@@ -13,7 +13,7 @@
     <string name="settings_category_elevation">Elevation</string>
     <string name="settings_category_elevation_subtitle">Shizuku or root access</string>
     <string name="settings_category_about">About</string>
-    <string name="settings_category_about_subtitle">Version, license, links</string>
+    <string name="settings_category_about_subtitle">Version, diagnostics, links</string>
 
     <string name="settings_theme">Theme</string>
     <string name="settings_theme_system">System</string>
@@ -109,7 +109,7 @@
     <string name="settings_link_source">Source code</string>
     <string name="settings_link_releases">Releases</string>
     <string name="settings_link_readme">Readme</string>
-    <string name="settings_link_qa">Questions and answers</string>
+    <string name="settings_link_qa">Wiki</string>
     <string name="settings_link_issue">Report an issue</string>
 
     <string name="settings_storage_direct_note">SD card and USB-OTG use direct file access on Android 11+. SAF is only a fallback.</string>
@@ -121,7 +121,7 @@
     <string name="settings_storage_ungranted_note">Direct access preferred. Grant a folder as fallback.</string>
     <string name="settings_grant">Grant</string>
     <string name="settings_category_archives">Archive settings</string>
-    <string name="settings_category_archives_subtitle">Compression levels and defaults</string>
+    <string name="settings_category_archives_subtitle">Default format and compression levels</string>
     <string name="settings_archives_section_general">Compression</string>
     <string name="settings_archives_default_format">Default archive format</string>
     <string name="settings_archives_compression_level">Compression level</string>
@@ -134,4 +134,22 @@
     <string name="settings_archives_marker_fastest">Fastest</string>
     <string name="settings_archives_marker_best">Strongest</string>
     <string name="settings_archives_tar_no_level">TAR only stores files, it has no compression level.</string>
+
+    <string name="settings_group_personalization">Personalization</string>
+    <string name="settings_group_files_archives">Files and archives</string>
+    <string name="settings_group_system_storage">Storage and access</string>
+    <string name="settings_group_info">Info</string>
+
+    <string name="settings_section_theme_color">Theme and color</string>
+    <string name="settings_section_language">Language</string>
+    <string name="settings_section_browsing">Browsing and display</string>
+    <string name="settings_section_safety_clipboard">Safety and clipboard</string>
+    <string name="settings_section_formats">Formats</string>
+    <string name="settings_section_search_scope">Search scope</string>
+    <string name="settings_section_search_limits">Matching and limits</string>
+    <string name="settings_section_access_mode">Access mode</string>
+    <string name="settings_section_granted_folders">Granted folders</string>
+    <string name="settings_section_removable_drives">Removable drives</string>
+    <string name="settings_section_privileged_access">Privileged access</string>
+    <string name="settings_section_application">Application</string>
 </resources>

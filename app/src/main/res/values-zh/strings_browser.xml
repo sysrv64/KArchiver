@@ -142,4 +142,23 @@
     <string name="browser_cancelled">已取消</string>
     <string name="browser_could_not_read_archive">无法读取压缩包</string>
     <string name="browser_preview_unsupported">此格式不支持预览</string>
+    <string name="browser_encrypt_file_list">加密文件列表</string>
+    <string name="browser_encrypt_file_list_sub">解锁前隐藏文件名 (7z)</string>
+    <string name="action_undo">撤销</string>
+    <string name="action_redo">重做</string>
+    <string name="browser_undone">已撤销操作</string>
+    <string name="browser_redone">已重做操作</string>
+    <string name="browser_undo_failed">无法撤销</string>
+    <string name="browser_redo_failed">无法重做</string>
+    <string name="action_add_favorite">添加到收藏</string>
+    <string name="action_remove_favorite">取消收藏</string>
+    <string name="browser_filter_title">筛选</string>
+      <string name="action_favorites_menu">收藏</string>
+      <string name="action_favorites_add_remaining">添加未收藏项</string>
+      <string name="action_favorites_remove_selected">移除已收藏项</string>
+      <string name="action_favorites_invert">反转收藏状态</string>
+      <string name="browser_favorites_updated">收藏已更新</string>
+      <string name="browser_pull_free_space">可用 %1$s / %2$s</string>
+      <string name="browser_pull_folder_size">大小 %1$s</string>
+      <string name="browser_pull_counts">%1$d 个文件夹 • %2$d 个文件</string>
 </resources>

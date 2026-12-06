@@ -5,7 +5,18 @@
 
 package com.kerneldroid.karchiver.presentation.trash
 
+import com.kerneldroid.karchiver.presentation.components.AppSymbols
+import com.kerneldroid.karchiver.presentation.components.Icon
+
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import com.kerneldroid.karchiver.ui.theme.KArchiverMotion
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -17,26 +28,24 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.DeleteSweep
-import androidx.compose.material.icons.filled.Folder
-import androidx.compose.material.icons.filled.Restore
-import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenuGroup
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.DropdownMenuPopup
+import androidx.compose.material3.MenuDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
-import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SegmentedListItem
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import com.kerneldroid.karchiver.presentation.components.DismissibleSnackbarHost
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -63,7 +72,7 @@ import com.kerneldroid.karchiver.R
 import com.kerneldroid.karchiver.data.formatBytes
 import com.kerneldroid.karchiver.data.history.relativeTime
 import com.kerneldroid.karchiver.data.trash.TrashEntry
-import com.kerneldroid.karchiver.presentation.components.FileSearchField
+import com.kerneldroid.karchiver.presentation.components.SearchableTopBar
 import com.kerneldroid.karchiver.presentation.components.RoundedTopScaffold
 import com.kerneldroid.karchiver.presentation.components.ScrollTopButton
 import com.kerneldroid.karchiver.presentation.components.detectBarHold
@@ -137,7 +146,7 @@ fun TrashScreen(
 
     RoundedTopScaffold(
         barLifted = barLifted,
-        snackbarHost = { SnackbarHost(snackbar, Modifier.navigationBarsPadding()) },
+        snackbarHost = { DismissibleSnackbarHost(snackbar, Modifier.navigationBarsPadding()) },
         floatingActionButton = {
             if (!searchActive) {
                 ScrollTopButton(
@@ -148,18 +157,17 @@ fun TrashScreen(
             }
         },
         topBar = {
-            Column {
-                if (searchActive) {
-                    FileSearchField(
-                        query = query,
-                        onQueryChange = vm::setQuery,
-                        onClose = {
-                            searchActive = false
-                            vm.setQuery("")
-                        },
-                        placeholder = stringResource(R.string.library_trash_search_hint)
-                    )
-                } else {
+            SearchableTopBar(
+                searchActive = searchActive,
+                query = query,
+                onQueryChange = vm::setQuery,
+                onCloseSearch = {
+                    searchActive = false
+                    vm.setQuery("")
+                },
+                placeholder = stringResource(R.string.library_trash_search_hint),
+                label = "trashSearchBar"
+            ) {
                     TopAppBar(
                         modifier = Modifier.detectBarHold {
                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -172,22 +180,21 @@ fun TrashScreen(
                         title = { Text(stringResource(R.string.library_trash_title)) },
                         navigationIcon = {
                             IconButton(onClick = onBack) {
-                                Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.library_desc_back))
+                                Icon(AppSymbols.ArrowBack, stringResource(R.string.library_desc_back))
                             }
                         },
                         actions = {
                             IconButton(onClick = { searchActive = true }) {
-                                Icon(Icons.Filled.Search, stringResource(R.string.library_trash_search_hint))
+                                Icon(AppSymbols.Search, stringResource(R.string.library_trash_search_hint))
                             }
                             IconButton(
                                 onClick = { confirmEmpty = true },
                                 enabled = entries.isNotEmpty() && !busy
                             ) {
-                                Icon(Icons.Filled.DeleteSweep, stringResource(R.string.library_desc_empty_trash))
+                                Icon(AppSymbols.DeleteSweep, stringResource(R.string.library_desc_empty_trash))
                             }
                         }
                     )
-                }
             }
         }
     ) { padding ->
@@ -316,8 +323,8 @@ private fun TrashItemRow(
         ),
         leadingContent = {
             Icon(
-                if (entry.isDirectory) Icons.Filled.Folder
-                else Icons.AutoMirrored.Filled.InsertDriveFile,
+                if (entry.isDirectory) AppSymbols.Folder
+                else AppSymbols.InsertDriveFile,
                 null
             )
         },
@@ -329,16 +336,49 @@ private fun TrashItemRow(
             )
         },
         trailingContent = {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onRestore, enabled = enabled && !missing) {
-                    Icon(Icons.Filled.Restore, stringResource(R.string.library_desc_restore))
+            var menuOpen by remember(entry.id) { mutableStateOf(false) }
+            Box {
+                IconButton(onClick = { menuOpen = true }, enabled = enabled) {
+                    Icon(AppSymbols.MoreVert, stringResource(R.string.library_desc_more_options))
                 }
-                IconButton(onClick = onDelete, enabled = enabled) {
-                    Icon(
-                        Icons.Filled.Delete,
-                        stringResource(R.string.library_desc_delete_forever),
-                        tint = MaterialTheme.colorScheme.error
-                    )
+                DropdownMenuPopup(
+                    expanded = menuOpen,
+                    onDismissRequest = { menuOpen = false }
+                ) {
+                    DropdownMenuGroup(
+                        shapes = MenuDefaults.groupShape(index = 0, count = 1)
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.library_desc_restore)) },
+                            leadingIcon = { Icon(AppSymbols.Restore, null, Modifier.size(20.dp)) },
+                            enabled = enabled && !missing,
+                            onClick = {
+                                menuOpen = false
+                                onRestore()
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    stringResource(R.string.library_desc_delete_forever),
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    AppSymbols.Delete,
+                                    null,
+                                    Modifier.size(20.dp),
+                                    tint = MaterialTheme.colorScheme.error
+                                )
+                            },
+                            enabled = enabled,
+                            onClick = {
+                                menuOpen = false
+                                onDelete()
+                            }
+                        )
+                    }
                 }
             }
         }

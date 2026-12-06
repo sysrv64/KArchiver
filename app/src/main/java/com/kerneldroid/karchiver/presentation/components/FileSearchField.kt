@@ -1,15 +1,19 @@
 package com.kerneldroid.karchiver.presentation.components
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import com.kerneldroid.karchiver.ui.theme.KArchiverMotion
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.SearchBar
 import androidx.compose.material3.SearchBarDefaults
@@ -59,11 +63,11 @@ internal fun FileSearchField(
                     .onFocusChanged { focused = it.isFocused },
                 placeholder = { Text(resolvedPlaceholder) },
                 leadingIcon = {
-                    IconButton(onClick = onClose) { Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.library_desc_back)) }
+                    IconButton(onClick = onClose) { Icon(AppSymbols.ArrowBack, stringResource(R.string.library_desc_back)) }
                 },
                 trailingIcon = {
                     if (query.isNotEmpty()) {
-                        IconButton(onClick = { onQueryChange("") }) { Icon(Icons.Filled.Close, stringResource(R.string.library_desc_clear)) }
+                        IconButton(onClick = { onQueryChange("") }) { Icon(AppSymbols.Close, stringResource(R.string.library_desc_clear)) }
                     }
                 }
             )
@@ -76,5 +80,40 @@ internal fun FileSearchField(
             .fillMaxWidth()
             .padding(horizontal = sidePadding, vertical = 4.dp)
     ) {
+    }
+}
+
+@Composable
+internal fun SearchableTopBar(
+    searchActive: Boolean,
+    query: String,
+    onQueryChange: (String) -> Unit,
+    onCloseSearch: () -> Unit,
+    placeholder: String? = null,
+    label: String = "searchableTopBar",
+    normalContent: @Composable () -> Unit
+) {
+    AnimatedContent(
+        targetState = searchActive,
+        transitionSpec = {
+            val dir = if (targetState) -1 else 1
+            (fadeIn(KArchiverMotion.fastFade) +
+                slideInVertically(KArchiverMotion.snappySpatial) { dir * (it / 4) }) togetherWith
+                (fadeOut(KArchiverMotion.fastFade) +
+                    slideOutVertically(KArchiverMotion.snappySpatial) { -dir * (it / 4) }) using
+                SizeTransform(clip = true) { _, _ -> KArchiverMotion.snappySize }
+        },
+        label = label
+    ) { isSearching ->
+        if (isSearching) {
+            FileSearchField(
+                query = query,
+                onQueryChange = onQueryChange,
+                onClose = onCloseSearch,
+                placeholder = placeholder
+            )
+        } else {
+            normalContent()
+        }
     }
 }

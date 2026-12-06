@@ -151,4 +151,23 @@
     <string name="browser_cancelled">Cancelled</string>
     <string name="browser_could_not_read_archive">Could not read archive</string>
     <string name="browser_preview_unsupported">Preview not supported for this format</string>
+    <string name="browser_encrypt_file_list">Encrypt file list</string>
+    <string name="browser_encrypt_file_list_sub">Hide file names until unlocked (7z)</string>
+    <string name="action_undo">Undo</string>
+    <string name="action_redo">Redo</string>
+    <string name="browser_undone">Action undone</string>
+    <string name="browser_redone">Action redone</string>
+    <string name="browser_undo_failed">Could not undo</string>
+    <string name="browser_redo_failed">Could not redo</string>
+    <string name="action_add_favorite">Add to favorites</string>
+    <string name="action_remove_favorite">Remove from favorites</string>
+    <string name="browser_filter_title">Filter</string>
+      <string name="action_favorites_menu">Favorites</string>
+      <string name="action_favorites_add_remaining">Add non-favorites</string>
+      <string name="action_favorites_remove_selected">Remove favorites</string>
+      <string name="action_favorites_invert">Invert favorites</string>
+      <string name="browser_favorites_updated">Favorites updated</string>
+      <string name="browser_pull_free_space">Free %1$s / %2$s</string>
+      <string name="browser_pull_folder_size">Size %1$s</string>
+      <string name="browser_pull_counts">%1$d folders • %2$d files</string>
 </resources>

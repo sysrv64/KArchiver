@@ -1,5 +1,8 @@
 package com.kerneldroid.karchiver.presentation.onboard
 
+import com.kerneldroid.karchiver.presentation.components.AppSymbols
+import com.kerneldroid.karchiver.presentation.components.Icon
+
 import android.Manifest
 import android.content.Intent
 import android.net.Uri
@@ -10,8 +13,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -48,7 +49,7 @@ fun OnboardScreen(onGranted: () -> Unit) {
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Icon(
-                Icons.Filled.FolderOpen, null,
+                AppSymbols.FolderOpen, null,
                 modifier = Modifier.size(96.dp).padding(16.dp),
                 tint = MaterialTheme.colorScheme.primary
             )

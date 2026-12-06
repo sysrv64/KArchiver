@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
@@ -62,6 +63,7 @@ fun <T> ReorderableColumn(
     val stepPx = with(density) { (itemHeight + itemSpacing).toPx() }
     val currentOnMove by rememberUpdatedState(onMove)
     val currentOnDragMoveStarted by rememberUpdatedState(onDragMoveStarted)
+    val currentCount by rememberUpdatedState(items.size)
 
     var draggingIndex by remember { mutableIntStateOf(-1) }
     var dragOffset by remember { mutableFloatStateOf(0f) }
@@ -72,6 +74,12 @@ fun <T> ReorderableColumn(
     val targetIndex = when {
         draggingIndex < 0 || !moved -> draggingIndex
         else -> (draggingIndex + (dragOffset / stepPx).roundToInt()).coerceIn(0, items.lastIndex.coerceAtLeast(0))
+    }
+
+    LaunchedEffect(targetIndex, draggingIndex) {
+        if (draggingIndex >= 0 && moved && targetIndex != draggingIndex) {
+            haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
+        }
     }
 
     Column(modifier) {
@@ -85,17 +93,26 @@ fun <T> ReorderableColumn(
             }
             val animatedShift by animateFloatAsState(
                 targetValue = shift,
-                animationSpec = spring(dampingRatio = 0.8f, stiffness = Spring.StiffnessMedium),
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioNoBouncy,
+                    stiffness = Spring.StiffnessMedium
+                ),
                 label = "reorderShift"
             )
             val scale by animateFloatAsState(
-                targetValue = if (isDragging) 1.03f else 1f,
-                animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                targetValue = if (isDragging) 1.025f else 1f,
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioNoBouncy,
+                    stiffness = Spring.StiffnessMedium
+                ),
                 label = "reorderScale"
             )
             val elevation by animateDpAsState(
-                targetValue = if (isDragging) 8.dp else 0.dp,
-                animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                targetValue = if (isDragging) 6.dp else 0.dp,
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioNoBouncy,
+                    stiffness = Spring.StiffnessMedium
+                ),
                 label = "reorderElevation"
             )
             val translation = when {
@@ -132,59 +149,64 @@ fun <T> ReorderableColumn(
                                 onClick = {}
                             )
                             .pointerInput(index) {
-                            detectDragGesturesAfterLongPress(
-                                onDragStart = {
-                                    settling = false
-                                    draggingIndex = index
-                                    dragOffset = 0f
-                                    moved = false
-                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                },
-                                onDrag = { change, amount ->
-                                    change.consume()
-                                    dragOffset += amount.y
-                                    if (!moved && kotlin.math.abs(dragOffset) > with(density) { DragSlop.toPx() }) {
-                                        moved = true
-                                        currentOnDragMoveStarted()
-                                    }
-                                },
-                                onDragEnd = {
-                                    val from = draggingIndex
-                                    val to = if (moved && from >= 0) {
-                                        (from + (dragOffset / stepPx).roundToInt()).coerceIn(0, items.lastIndex.coerceAtLeast(0))
-                                    } else from
+                                detectDragGesturesAfterLongPress(
+                                    onDragStart = {
+                                        settling = false
+                                        draggingIndex = index
+                                        dragOffset = 0f
+                                        moved = false
+                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    },
+                                    onDrag = { change, amount ->
+                                        change.consume()
+                                        val minOffset = -index * stepPx
+                                        val maxOffset = ((currentCount - 1).coerceAtLeast(0) - index) * stepPx
+                                        dragOffset = (dragOffset + amount.y).coerceIn(minOffset, maxOffset)
+                                        if (!moved && kotlin.math.abs(dragOffset) > with(density) { DragSlop.toPx() }) {
+                                            moved = true
+                                            currentOnDragMoveStarted()
+                                        }
+                                    },
+                                    onDragEnd = {
+                                        val from = draggingIndex
+                                        val to = if (moved && from >= 0) {
+                                            (from + (dragOffset / stepPx).roundToInt()).coerceIn(0, (currentCount - 1).coerceAtLeast(0))
+                                        } else from
 
-                                    if (from >= 0 && to != from) {
-                                        settling = true
-                                        val start = dragOffset
-                                        val target = (to - from) * stepPx
-                                        scope.launch {
-                                            settleOffset.snapTo(start)
-                                            settleOffset.animateTo(
-                                                targetValue = target,
-                                                animationSpec = spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow)
-                                            )
-                                            currentOnMove(from, to)
+                                        if (from >= 0 && to != from) {
+                                            settling = true
+                                            val start = dragOffset
+                                            val target = (to - from) * stepPx
+                                            scope.launch {
+                                                settleOffset.snapTo(start)
+                                                settleOffset.animateTo(
+                                                    targetValue = target,
+                                                    animationSpec = spring(
+                                                        dampingRatio = Spring.DampingRatioNoBouncy,
+                                                        stiffness = Spring.StiffnessMedium
+                                                    )
+                                                )
+                                                currentOnMove(from, to)
+                                                draggingIndex = -1
+                                                dragOffset = 0f
+                                                moved = false
+                                                settling = false
+                                                settleOffset.snapTo(0f)
+                                            }
+                                        } else {
                                             draggingIndex = -1
                                             dragOffset = 0f
                                             moved = false
-                                            settling = false
-                                            settleOffset.snapTo(0f)
                                         }
-                                    } else {
+                                    },
+                                    onDragCancel = {
                                         draggingIndex = -1
                                         dragOffset = 0f
                                         moved = false
+                                        settling = false
                                     }
-                                },
-                                onDragCancel = {
-                                    draggingIndex = -1
-                                    dragOffset = 0f
-                                    moved = false
-                                    settling = false
-                                }
-                            )
-                        }
+                                )
+                            }
                     ) {
                         dragHandle()
                     }

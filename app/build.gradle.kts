@@ -12,7 +12,11 @@ val ephemeralDebugKeystore = envValue("KARCHIVER_DEBUG_KEYSTORE")
 
 android {
     namespace = "com.kerneldroid.karchiver"
-    compileSdk = 37
+    compileSdk {
+        version = release(37) {
+            minorApiLevel = 2
+        }
+    }
 
     signingConfigs {
         if (releaseKeystore != null) {
@@ -37,8 +41,8 @@ android {
         applicationId = "com.kerneldroid.karchiver"
         minSdk = 26
         targetSdk = 37
-        versionCode = 5
-        versionName = "1.5-beta"
+        versionCode = 6
+        versionName = "1.6-beta"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk {
@@ -100,8 +104,7 @@ dependencies {
     implementation(libs.androidx.compose.ui)
     implementation(libs.androidx.compose.ui.graphics)
     implementation(libs.androidx.compose.ui.tooling.preview)
-    implementation("androidx.compose.material:material-icons-extended:1.7.8")
-    implementation("androidx.compose.foundation:foundation:1.7.3")
+    implementation("androidx.compose.foundation:foundation")
     implementation(libs.androidx.compose.material3)
     implementation(libs.material)
     implementation(libs.androidx.navigation.compose)

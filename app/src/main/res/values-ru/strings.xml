@@ -1,0 +1,17 @@
+<resources>
+    <string name="search_hint">Поиск файлов и архивов…</string>
+    <string name="sort_name">Имя</string>
+    <string name="sort_date">Дата</string>
+    <string name="sort_size">Размер</string>
+    <string name="sort_type">Тип</string>
+    <string name="view_list">Список</string>
+    <string name="view_grid">Сетка</string>
+    <string name="action_copy">Копировать</string>
+    <string name="action_cut">Вырезать</string>
+    <string name="action_delete">Удалить</string>
+    <string name="action_compress">Сжать</string>
+    <string name="action_extract">Извлечь</string>
+    <string name="action_extract_to">Извлечь в…</string>
+    <string name="action_select_all">Выбрать все</string>
+    <string name="empty_folder">Папка пуста</string>
+</resources>

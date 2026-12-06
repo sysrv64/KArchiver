@@ -3,6 +3,9 @@ package com.kerneldroid.karchiver.presentation.trash
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.kerneldroid.karchiver.data.SettingsRepository
+import com.kerneldroid.karchiver.data.SortBy
+import com.kerneldroid.karchiver.data.TypeFilter
 import com.kerneldroid.karchiver.data.elevation.elevationEngineFor
 import com.kerneldroid.karchiver.data.search.parseSearchQuery
 import com.kerneldroid.karchiver.data.trash.TrashEntry
@@ -22,6 +25,7 @@ import kotlinx.coroutines.withContext
 class TrashViewModel(application: Application) : AndroidViewModel(application) {
 
     private val repo = TrashRepository.get(application)
+    private val settingsRepo = SettingsRepository(application)
 
     private val query = MutableStateFlow("")
 
@@ -30,9 +34,27 @@ class TrashViewModel(application: Application) : AndroidViewModel(application) {
     private val stored: StateFlow<List<TrashEntry>> = repo.entries
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
+    private val globalPrefs: StateFlow<Triple<SortBy, Boolean, TypeFilter>> = settingsRepo.settings
+        .map { Triple(it.defaultSort, it.defaultAscending, it.defaultTypeFilter) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), Triple(SortBy.DATE, false, TypeFilter.ALL))
+
     val entries: StateFlow<List<TrashEntry>> =
-        combine(stored, query) { list, q -> filterTrash(list, parseSearchQuery(q)) }
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+        combine(stored, query, globalPrefs) { list, q, (sortBy, ascending, typeFilter) ->
+            val searched = filterTrash(list, parseSearchQuery(q))
+            val filtered = when (typeFilter) {
+                TypeFilter.ALL -> searched
+                TypeFilter.FOLDERS -> searched.filter { it.isDirectory }
+                TypeFilter.FILES -> searched.filter { !it.isDirectory }
+            }
+            val cmp: Comparator<TrashEntry> = when (sortBy) {
+                SortBy.NAME -> compareBy(String.CASE_INSENSITIVE_ORDER) { it.name }
+                SortBy.DATE -> compareBy { it.deletedAt }
+                SortBy.SIZE -> compareBy { it.size }
+                SortBy.TYPE -> compareBy<TrashEntry> { if (it.isDirectory) "" else it.name.substringAfterLast('.', "").lowercase() }
+                    .thenBy(String.CASE_INSENSITIVE_ORDER) { it.name }
+            }
+            if (ascending) filtered.sortedWith(cmp) else filtered.sortedWith(cmp.reversed())
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     val hasAnyEntries: StateFlow<Boolean> = stored
         .map { it.isNotEmpty() }

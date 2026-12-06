@@ -16,7 +16,11 @@ import com.kerneldroid.karchiver.R
 import com.kerneldroid.karchiver.data.AppSettings
 import com.kerneldroid.karchiver.data.CompressionLevels
 import com.kerneldroid.karchiver.data.FileItem
+import com.kerneldroid.karchiver.data.FileOpHistory
 import com.kerneldroid.karchiver.data.FileSystemRepository
+import com.kerneldroid.karchiver.data.ReversibleFileOp
+import com.kerneldroid.karchiver.data.StagedDeleteItem
+import com.kerneldroid.karchiver.data.buildCopyPlan
 import com.kerneldroid.karchiver.data.CompressFormat
 import com.kerneldroid.karchiver.data.compressionLevel
 import com.kerneldroid.karchiver.data.defaultCompressFormatEnum
@@ -47,6 +51,7 @@ import com.kerneldroid.karchiver.data.archive.ArchiveTask
 import com.kerneldroid.karchiver.data.archive.TaskManager
 import com.kerneldroid.karchiver.data.archive.TaskStatus
 import com.kerneldroid.karchiver.data.SortBy
+import com.kerneldroid.karchiver.data.TypeFilter
 import com.kerneldroid.karchiver.data.TestReport
 import com.kerneldroid.karchiver.data.storage.AppVolume
 import com.kerneldroid.karchiver.data.watch.DirectoryWatcher
@@ -122,14 +127,18 @@ data class BrowserUiState(
     val items: List<FileItem> = emptyList(),
     val selected: Set<String> = emptySet(),
     val sortBy: SortBy = SortBy.NAME,
+    val typeFilter: TypeFilter = TypeFilter.ALL,
+    val canUndo: Boolean = false,
+    val canRedo: Boolean = false,
+    val opRevision: Long = 0L,
     val ascending: Boolean = true,
     val viewMode: ViewMode = ViewMode.LIST,
     val query: String = "",
     val favorites: Set<String> = emptySet(),
     val hideHidden: Boolean = false,
     val foldersFirst: Boolean = true,
-    val rarEnabled: Boolean = false,
-    val rarWriteEnabled: Boolean = false,
+    val rarEnabled: Boolean = true,
+    val rarWriteEnabled: Boolean = true,
     val trashEnabled: Boolean = false,
     val systemBrowsing: Boolean = false,
     val elevationMode: String = "off",
@@ -219,6 +228,15 @@ class BrowserViewModel(
 
     suspend fun toggleFavorite(path: String): Boolean =
         settingsRepo?.toggleFavorite(path) ?: false
+
+    suspend fun addFavorites(paths: Collection<String>): Int =
+        settingsRepo?.addFavorites(paths) ?: 0
+
+    suspend fun removeFavorites(paths: Collection<String>): Int =
+        settingsRepo?.removeFavorites(paths) ?: 0
+
+    suspend fun invertFavorites(paths: Collection<String>): Pair<Int, Int> =
+        settingsRepo?.invertFavorites(paths) ?: (0 to 0)
 
     fun openPreview(file: File, password: String = "") {
         if (isRarArchive(file) && !_state.value.rarEnabled) {
@@ -345,6 +363,11 @@ class BrowserViewModel(
     private var loadToken = 0
     private var searchJob: Job? = null
     private var searchDebounce: Job? = null
+    private val opHistory = FileOpHistory(onEvict = { op ->
+        if (op is ReversibleFileOp.StageDelete) {
+            purgeStagedDelete(op.items)
+        }
+    })
     private var searchSettings = SearchSettings()
 
     fun setSearchSettings(settings: SearchSettings) {
@@ -398,8 +421,8 @@ class BrowserViewModel(
         sortBy: SortBy = SortBy.NAME,
         viewMode: ViewMode = ViewMode.LIST,
         foldersFirst: Boolean = true,
-        rarEnabled: Boolean = false,
-        rarWriteEnabled: Boolean = false,
+        rarEnabled: Boolean = true,
+        rarWriteEnabled: Boolean = true,
         elevationMode: String = "off",
         appContext: Context,
         safAutoFallback: Boolean = true,
@@ -849,6 +872,16 @@ class BrowserViewModel(
         persistExplorerPrefs(viewMode = mode)
     }
 
+    fun setTypeFilter(filter: TypeFilter) {
+        if (_state.value.typeFilter == filter) return
+        _state.value = _state.value.copy(typeFilter = filter)
+        val repo = settingsRepo
+        if (repo != null) {
+            viewModelScope.launch { repo.setDefaultTypeFilter(filter) }
+        }
+        refresh()
+    }
+
     private fun persistExplorerPrefs(
         sort: SortBy? = null,
         ascending: Boolean? = null,
@@ -916,10 +949,15 @@ class BrowserViewModel(
     ) {
         viewModelScope.launch {
             _state.update { it.copy(isLoading = true) }
+            val plan = buildCopyPlan(files, existingNames, policy)
             val r = if (move) {
                 repo.cut(files, destDir, policy, existingNames)
             } else {
                 repo.copy(files, destDir, policy, existingNames)
+            }
+            if (r.isSuccess && plan.isNotEmpty()) {
+                val pairs = plan.map { it.source to File(destDir, it.destName) }
+                recordOp(if (move) ReversibleFileOp.Move(pairs) else ReversibleFileOp.Copy(pairs))
             }
             clipboard = null
             refresh()
@@ -989,19 +1027,71 @@ class BrowserViewModel(
         pendingExtractContext = null
     }
 
+    private suspend fun stageForUndoDelete(files: List<File>): List<StagedDeleteItem>? = withContext(Dispatchers.IO) {
+        val ctx = appCtx ?: return@withContext null
+        val root = File(ctx.cacheDir, "undo-delete").apply { mkdirs() }
+        val staged = ArrayList<StagedDeleteItem>(files.size)
+        for (file in files) {
+            if (!file.exists()) return@withContext null
+            val batchDir = File(root, java.util.UUID.randomUUID().toString()).apply { mkdirs() }
+            val dst = File(batchDir, file.name)
+            val moved = file.renameTo(dst) || runCatching {
+                if (file.isDirectory) {
+                    file.copyRecursively(dst, overwrite = true) && file.deleteRecursively()
+                } else {
+                    file.copyTo(dst, overwrite = true)
+                    file.delete()
+                }
+            }.getOrDefault(false)
+            if (!moved) {
+                for (prev in staged) {
+                    runCatching { File(prev.stagedPath).renameTo(File(prev.originalPath)) }
+                }
+                runCatching { batchDir.deleteRecursively() }
+                return@withContext null
+            }
+            staged.add(StagedDeleteItem(file.absolutePath, dst.absolutePath))
+        }
+        staged
+    }
+
+    private fun purgeStagedDelete(items: List<StagedDeleteItem>) {
+        viewModelScope.launch(Dispatchers.IO) {
+            for (item in items) {
+                val stagedFile = File(item.stagedPath)
+                runCatching {
+                    if (stagedFile.exists()) {
+                        if (stagedFile.isDirectory) stagedFile.deleteRecursively() else stagedFile.delete()
+                    }
+                    stagedFile.parentFile?.takeIf { it.list()?.isEmpty() == true }?.delete()
+                }
+            }
+        }
+    }
+
     fun deleteSelection(onDone: (Result<Unit>) -> Unit = {}) {
         val files = selectedFiles(); if (files.isEmpty()) return
         viewModelScope.launch {
             val trash = trashRepo
+            val elevated = elevationEngine()
             val r = if (_state.value.trashEnabled && trash != null) {
-                val report = trash.trash(files, elevationEngine())
+                val report = trash.trash(files, elevated)
+                if (report.trashed.isNotEmpty()) {
+                    recordOp(ReversibleFileOp.TrashDelete(report.trashed))
+                }
                 if (report.isComplete) {
                     Result.success(Unit)
                 } else {
                     Result.failure(Exception(appCtx?.getString(R.string.browser_could_not_move_to_trash_list, report.failed.joinToString(", "))))
                 }
             } else {
-                repo.delete(files, elevationEngine())
+                val staged = if (elevated == null) stageForUndoDelete(files) else null
+                if (staged != null && staged.isNotEmpty()) {
+                    recordOp(ReversibleFileOp.StageDelete(staged))
+                    Result.success(Unit)
+                } else {
+                    repo.delete(files, elevated)
+                }
             }
             clearSelection(); refresh(); maybeRequestGrant(r); onDone(r)
         }
@@ -1010,12 +1100,22 @@ class BrowserViewModel(
     fun deleteFile(file: File, onDone: (Result<Unit>) -> Unit = {}) {
         viewModelScope.launch {
             val trash = trashRepo
+            val elevated = elevationEngine()
             val r = if (_state.value.trashEnabled && trash != null) {
-                val report = trash.trash(listOf(file), elevationEngine())
+                val report = trash.trash(listOf(file), elevated)
+                if (report.trashed.isNotEmpty()) {
+                    recordOp(ReversibleFileOp.TrashDelete(report.trashed))
+                }
                 if (report.isComplete) Result.success(Unit)
                 else Result.failure(Exception("Could not move to Trash"))
             } else {
-                repo.delete(listOf(file), elevationEngine())
+                val staged = if (elevated == null) stageForUndoDelete(listOf(file)) else null
+                if (staged != null && staged.isNotEmpty()) {
+                    recordOp(ReversibleFileOp.StageDelete(staged))
+                    Result.success(Unit)
+                } else {
+                    repo.delete(listOf(file), elevated)
+                }
             }
             refresh(); onDone(r)
         }
@@ -1023,21 +1123,25 @@ class BrowserViewModel(
 
     fun createFolder(name: String, onDone: (Result<Unit>) -> Unit = {}) {
         val trimmed = name.trim(); if (trimmed.isEmpty()) return
+        val parent = _state.value.currentDir
         viewModelScope.launch {
-            val r = repo.createDirectory(_state.value.currentDir, trimmed, elevationEngine())
+            val r = repo.createDirectory(parent, trimmed, elevationEngine())
+            if (r.isSuccess) recordOp(ReversibleFileOp.CreateFolder(File(parent, trimmed)))
             refresh(); maybeRequestGrant(r); onDone(r)
         }
     }
 
     fun createFile(name: String, onDone: (Result<Unit>) -> Unit = {}) {
         val trimmed = name.trim(); if (trimmed.isEmpty()) return
+        val parent = _state.value.currentDir
         viewModelScope.launch {
-            val r = repo.createFile(_state.value.currentDir, trimmed, elevationEngine())
+            val r = repo.createFile(parent, trimmed, elevationEngine())
+            if (r.isSuccess) recordOp(ReversibleFileOp.CreateFile(File(parent, trimmed)))
             refresh(); maybeRequestGrant(r); onDone(r)
         }
     }
 
-    fun startCompress(context: Context, name: String = "archive.zip", format: CompressFormat = CompressFormat.ZIP, password: String = "", onDone: (Result<Unit>) -> Unit = {}) {
+    fun startCompress(context: Context, name: String = "archive.zip", format: CompressFormat = CompressFormat.ZIP, password: String = "", encryptHeader: Boolean = true, onDone: (Result<Unit>) -> Unit = {}) {
         val files = selectedFiles(); if (files.isEmpty()) return
         if (format == CompressFormat.RAR && !_state.value.rarWriteEnabled) {
             onDone(Result.failure(RarWriteLockedException()))
@@ -1046,7 +1150,7 @@ class BrowserViewModel(
         val safeName = normalizeArchiveName(name, format)
         val dest = File(_state.value.currentDir, safeName)
         clearSelection()
-        val taskId = TaskManager.startCompress(context, files, dest, format, password.ifEmpty { null }, _state.value.elevationMode, level = compressionLevelFor(format))
+        val taskId = TaskManager.startCompress(context, files, dest, format, password.ifEmpty { null }, _state.value.elevationMode, level = compressionLevelFor(format), encryptHeader = encryptHeader)
         progressTaskId.value = taskId
         observeTask(taskId, onDone)
     }
@@ -1125,6 +1229,193 @@ class BrowserViewModel(
     fun renameFile(file: File, newName: String, onDone: (Result<File>) -> Unit = {}) {
         viewModelScope.launch {
             val r = repo.renameFile(file, newName, elevationEngine())
+            r.getOrNull()?.let { renamed ->
+                val parent = file.parentFile ?: renamed.parentFile
+                if (parent != null && file.name != renamed.name) {
+                    recordOp(ReversibleFileOp.Rename(parent, file.name, renamed.name))
+                }
+            }
+            refresh()
+            onDone(r)
+        }
+    }
+
+    private fun recordOp(op: ReversibleFileOp) {
+        opHistory.record(op)
+        syncUndoRedoState()
+    }
+
+    private fun syncUndoRedoState(bumpRevision: Boolean = true) {
+        _state.update {
+            it.copy(
+                canUndo = opHistory.canUndo,
+                canRedo = opHistory.canRedo,
+                opRevision = if (bumpRevision) it.opRevision + 1L else it.opRevision
+            )
+        }
+    }
+
+    fun undo(onDone: (Result<Unit>) -> Unit = {}) {
+        val op = opHistory.popUndo() ?: return
+        syncUndoRedoState()
+        viewModelScope.launch {
+            val elevated = elevationEngine()
+            val r: Result<Unit> = when (op) {
+                is ReversibleFileOp.Rename -> {
+                    val current = File(op.parent, op.newName)
+                    repo.renameFile(current, op.oldName, elevated).map { }
+                }
+                is ReversibleFileOp.CreateFolder -> {
+                    if (op.dir.isDirectory && op.dir.listFiles()?.isEmpty() != false) {
+                        repo.delete(listOf(op.dir), elevated)
+                    } else {
+                        Result.failure(IllegalStateException("Folder is not empty"))
+                    }
+                }
+                is ReversibleFileOp.CreateFile -> {
+                    repo.delete(listOf(op.file), elevated)
+                }
+                is ReversibleFileOp.Move -> {
+                    var failed: Throwable? = null
+                    for ((origSrc, movedDst) in op.pairs.asReversed()) {
+                        val origParent = origSrc.parentFile ?: continue
+                        val res = if (origParent == movedDst.parentFile) {
+                            repo.renameFile(movedDst, origSrc.name, elevated).map { }
+                        } else {
+                            repo.cut(listOf(movedDst), origParent, ConflictPolicy.REPLACE)
+                        }
+                        if (res.isFailure) failed = res.exceptionOrNull()
+                    }
+                    if (failed == null) Result.success(Unit) else Result.failure(failed)
+                }
+                is ReversibleFileOp.Copy -> {
+                    val created = op.pairs.map { it.second }.filter { it.exists() }
+                    if (created.isEmpty()) Result.success(Unit) else repo.delete(created, elevated)
+                }
+                is ReversibleFileOp.TrashDelete -> {
+                    val trash = trashRepo
+                    if (trash == null) {
+                        Result.failure(IllegalStateException("Trash unavailable"))
+                    } else {
+                        var failed: Throwable? = null
+                        for (entry in op.entries.asReversed()) {
+                            val res = trash.restore(entry, elevated)
+                            if (res.isFailure) failed = res.exceptionOrNull()
+                        }
+                        if (failed == null) Result.success(Unit) else Result.failure(failed)
+                    }
+                }
+                is ReversibleFileOp.StageDelete -> {
+                    withContext(Dispatchers.IO) {
+                        runCatching {
+                            for (item in op.items.asReversed()) {
+                                val src = File(item.stagedPath)
+                                val dst = File(item.originalPath)
+                                dst.parentFile?.mkdirs()
+                                val restored = src.renameTo(dst) || run {
+                                    if (src.isDirectory) {
+                                        src.copyRecursively(dst, overwrite = true) && src.deleteRecursively()
+                                    } else {
+                                        src.copyTo(dst, overwrite = true)
+                                        src.delete()
+                                    }
+                                }
+                                if (!restored) error("Could not restore ${dst.name}")
+                                src.parentFile?.takeIf { it.list()?.isEmpty() == true }?.delete()
+                            }
+                        }
+                    }
+                }
+            }
+            if (r.isSuccess) {
+                opHistory.pushRedo(op)
+            } else {
+                opHistory.pushUndo(op)
+            }
+            syncUndoRedoState()
+            refresh()
+            onDone(r)
+        }
+    }
+
+    fun redo(onDone: (Result<Unit>) -> Unit = {}) {
+        val op = opHistory.popRedo() ?: return
+        syncUndoRedoState()
+        viewModelScope.launch {
+            val elevated = elevationEngine()
+            val r: Result<Unit> = when (op) {
+                is ReversibleFileOp.Rename -> {
+                    val current = File(op.parent, op.oldName)
+                    repo.renameFile(current, op.newName, elevated).map { }
+                }
+                is ReversibleFileOp.CreateFolder -> {
+                    val parent = op.dir.parentFile ?: _state.value.currentDir
+                    repo.createDirectory(parent, op.dir.name, elevated)
+                }
+                is ReversibleFileOp.CreateFile -> {
+                    val parent = op.file.parentFile ?: _state.value.currentDir
+                    repo.createFile(parent, op.file.name, elevated)
+                }
+                is ReversibleFileOp.Move -> {
+                    var failed: Throwable? = null
+                    for ((origSrc, movedDst) in op.pairs) {
+                        val destParent = movedDst.parentFile ?: continue
+                        val res = if (destParent == origSrc.parentFile) {
+                            repo.renameFile(origSrc, movedDst.name, elevated).map { }
+                        } else {
+                            repo.cut(listOf(origSrc), destParent, ConflictPolicy.REPLACE)
+                        }
+                        if (res.isFailure) failed = res.exceptionOrNull()
+                    }
+                    if (failed == null) Result.success(Unit) else Result.failure(failed)
+                }
+                is ReversibleFileOp.Copy -> {
+                    var failed: Throwable? = null
+                    for ((origSrc, createdDst) in op.pairs) {
+                        val destParent = createdDst.parentFile ?: continue
+                        val res = repo.copy(listOf(origSrc), destParent, ConflictPolicy.REPLACE)
+                        if (res.isFailure) failed = res.exceptionOrNull()
+                    }
+                    if (failed == null) Result.success(Unit) else Result.failure(failed)
+                }
+                is ReversibleFileOp.TrashDelete -> {
+                    val trash = trashRepo
+                    if (trash == null) {
+                        Result.failure(IllegalStateException("Trash unavailable"))
+                    } else {
+                        val files = op.entries.map { File(it.originalPath) }.filter { it.exists() }
+                        val report = trash.trash(files, elevated)
+                        if (report.isComplete) {
+                            opHistory.pushUndo(ReversibleFileOp.TrashDelete(report.trashed))
+                            syncUndoRedoState()
+                            refresh()
+                            onDone(Result.success(Unit))
+                            return@launch
+                        } else {
+                            Result.failure(Exception("Could not move to Trash"))
+                        }
+                    }
+                }
+                is ReversibleFileOp.StageDelete -> {
+                    val files = op.items.map { File(it.originalPath) }.filter { it.exists() }
+                    val restaged = stageForUndoDelete(files)
+                    if (restaged != null && restaged.isNotEmpty()) {
+                        opHistory.pushUndo(ReversibleFileOp.StageDelete(restaged))
+                        syncUndoRedoState()
+                        refresh()
+                        onDone(Result.success(Unit))
+                        return@launch
+                    } else {
+                        Result.failure(Exception("Could not redo delete"))
+                    }
+                }
+            }
+            if (r.isSuccess) {
+                opHistory.pushUndo(op)
+            } else {
+                opHistory.pushRedo(op)
+            }
+            syncUndoRedoState()
             refresh()
             onDone(r)
         }
@@ -1199,6 +1490,7 @@ class BrowserViewModel(
     }
 
     override fun onCleared() {
+        opHistory.clear()
         super.onCleared()
         stopWatching()
         volumeMonitor?.stop()

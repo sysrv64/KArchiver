@@ -3,9 +3,9 @@
     <string name="settings_back">返回</string>
 
     <string name="settings_category_appearance">外观</string>
-    <string name="settings_category_appearance_subtitle">主题、动态配色、调色板</string>
+    <string name="settings_category_appearance_subtitle">主题、配色、语言</string>
     <string name="settings_category_files">文件</string>
-    <string name="settings_category_files_subtitle">排序、隐藏文件、RAR、历史记录</string>
+    <string name="settings_category_files_subtitle">排序、视图、隐藏文件、安全</string>
     <string name="settings_category_search">搜索</string>
     <string name="settings_category_search_subtitle">内容搜索、压缩包、扫描限制</string>
     <string name="settings_category_storage">存储</string>
@@ -13,7 +13,7 @@
     <string name="settings_category_elevation">提权</string>
     <string name="settings_category_elevation_subtitle">Shizuku 或 root 访问</string>
     <string name="settings_category_about">关于</string>
-    <string name="settings_category_about_subtitle">版本、许可证、链接</string>
+    <string name="settings_category_about_subtitle">版本、诊断、链接</string>
 
     <string name="settings_theme">主题</string>
     <string name="settings_theme_system">跟随系统</string>
@@ -109,7 +109,7 @@
     <string name="settings_link_source">源代码</string>
     <string name="settings_link_releases">版本发布</string>
     <string name="settings_link_readme">说明文档</string>
-    <string name="settings_link_qa">常见问题</string>
+    <string name="settings_link_qa">Wiki</string>
     <string name="settings_link_issue">报告问题</string>
 
     <string name="settings_storage_direct_note">SD 卡和 USB-OTG 在 Android 11+ 上使用直接文件访问。SAF 仅作为后备方案。</string>
@@ -121,7 +121,7 @@
     <string name="settings_storage_ungranted_note">优先使用直接访问。授权一个文件夹作为后备。</string>
     <string name="settings_grant">授权</string>
     <string name="settings_category_archives">压缩包设置</string>
-    <string name="settings_category_archives_subtitle">压缩级别与默认格式</string>
+    <string name="settings_category_archives_subtitle">默认格式与压缩级别</string>
     <string name="settings_archives_section_general">压缩</string>
     <string name="settings_archives_default_format">默认压缩格式</string>
     <string name="settings_archives_compression_level">压缩级别</string>
@@ -134,4 +134,22 @@
     <string name="settings_archives_marker_fastest">最快</string>
     <string name="settings_archives_marker_best">最强</string>
     <string name="settings_archives_tar_no_level">TAR 仅打包文件，没有压缩级别。</string>
+
+    <string name="settings_group_personalization">个性化</string>
+    <string name="settings_group_files_archives">文件与压缩包</string>
+    <string name="settings_group_system_storage">存储与访问</string>
+    <string name="settings_group_info">信息</string>
+
+    <string name="settings_section_theme_color">主题与配色</string>
+    <string name="settings_section_language">语言</string>
+    <string name="settings_section_browsing">浏览与显示</string>
+    <string name="settings_section_safety_clipboard">安全与剪贴板</string>
+    <string name="settings_section_formats">格式</string>
+    <string name="settings_section_search_scope">搜索范围</string>
+    <string name="settings_section_search_limits">匹配与限制</string>
+    <string name="settings_section_access_mode">访问模式</string>
+    <string name="settings_section_granted_folders">已授权文件夹</string>
+    <string name="settings_section_removable_drives">可移动存储设备</string>
+    <string name="settings_section_privileged_access">特权访问</string>
+    <string name="settings_section_application">应用信息</string>
 </resources>

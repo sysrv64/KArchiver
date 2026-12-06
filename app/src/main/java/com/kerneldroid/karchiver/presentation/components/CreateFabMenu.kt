@@ -5,18 +5,14 @@
 
 package com.kerneldroid.karchiver.presentation.components
 
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.NoteAdd
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FloatingActionButtonMenu
 import androidx.compose.material3.FloatingActionButtonMenuItem
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -55,18 +51,28 @@ fun CreateFabMenu(
                     animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
                     label = "fabRotation"
                 )
-                Icon(Icons.Filled.Add, stringResource(R.string.browser_create), Modifier.rotate(rotation))
+                val iconTint by animateColorAsState(
+                    targetValue = if (expanded) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onPrimaryContainer,
+                    animationSpec = MaterialTheme.motionScheme.fastEffectsSpec(),
+                    label = "fabIconTint"
+                )
+                Icon(
+                    imageVector = AppSymbols.Add,
+                    contentDescription = stringResource(R.string.browser_create),
+                    tint = iconTint,
+                    modifier = Modifier.rotate(rotation)
+                )
             }
         }
     ) {
         FloatingActionButtonMenuItem(
             onClick = { onExpandedChange(false); onCreateFolder() },
-            icon = { Icon(Icons.Filled.CreateNewFolder, null) },
+            icon = { Icon(AppSymbols.CreateNewFolder, null) },
             text = { Text(stringResource(R.string.browser_new_folder)) }
         )
         FloatingActionButtonMenuItem(
             onClick = { onExpandedChange(false); onCreateFile() },
-            icon = { Icon(Icons.AutoMirrored.Filled.NoteAdd, null) },
+            icon = { Icon(AppSymbols.NoteAdd, null) },
             text = { Text(stringResource(R.string.browser_new_file)) }
         )
     }
@@ -87,7 +93,7 @@ fun CreateNameDialog(
         onDismissRequest = onDismiss,
         icon = {
             Icon(
-                if (kind == CreateKind.FOLDER) Icons.Filled.CreateNewFolder else Icons.AutoMirrored.Filled.NoteAdd,
+                if (kind == CreateKind.FOLDER) AppSymbols.CreateNewFolder else AppSymbols.NoteAdd,
                 null
             )
         },
