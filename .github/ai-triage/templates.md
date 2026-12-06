@@ -24,20 +24,20 @@ device or "Steps to reproduce" fields, leaving nothing concrete to check.
 ### Pattern: known limitation reported as a bug
 **Recognize when:** the report matches something listed under "Known
 limitations" in `repo_context.md`, for example Shizuku not reaching `/data`,
-a read-only `/system`, RAR packing being locked, or a root-only file showing
+a read-only `/system`, or a root-only file showing
 no thumbnail.
 **Verdict / label:** valid / invalid
 **Canned comment:**
 > This is expected behavior, not a bug: it is a documented limitation of the
-> app (see QA.md and the repository context). [state the specific reason]
+> app (see [Wiki](https://github.com/sysrv64/KArchiver/wiki) and the repository context). [state the specific reason]
 
 ### Pattern: request already answered by the wiki or QA
 **Recognize when:** the issue asks how to do something that is already
-covered by the wiki or QA.md, with no bug behind it.
+covered by the wiki, with no bug behind it.
 **Verdict / label:** valid / question
 **Canned comment:**
 > This is covered by the documentation: see the wiki
-> (https://github.com/sysrv64/KArchiver/wiki) and QA.md. If something there
+> (https://github.com/sysrv64/KArchiver/wiki). If something there
 > is wrong or missing, say which part and we will fix it.
 
 ### Pattern: empty or template-only submission

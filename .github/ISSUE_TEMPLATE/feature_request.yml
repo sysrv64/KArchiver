@@ -8,7 +8,7 @@ body:
     attributes:
       label: Before submitting
       options:
-        - label: I searched existing issues and QA.md for this request.
+        - label: I searched existing issues for this request.
           required: true
   - type: textarea
     id: problem

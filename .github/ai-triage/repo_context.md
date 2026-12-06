@@ -8,7 +8,7 @@
 - **Audience:** Android end users who manage files and archives on a phone,
   including power users who use root or Shizuku for restricted paths.
 - **Links:** README — https://github.com/sysrv64/KArchiver/blob/main/README.md,
-  QA — https://github.com/sysrv64/KArchiver/blob/main/QA.md,
+  QA — https://github.com/sysrv64/KArchiver/blob/main/[Wiki](https://github.com/sysrv64/KArchiver/wiki),
   Wiki — https://github.com/sysrv64/KArchiver/wiki
 
 ## Tech stack
@@ -19,7 +19,7 @@
   coroutines; Rust uses `zip`, `sevenz-rust2`, `rars`, `tar`, `jni`.
 - **Infrastructure:** GitHub Actions builds debug and release APKs on every
   push to `main`; release APKs are signed with a keystore held in repository
-  secrets. The app targets Android 8.0+ (minSdk 26, targetSdk 37).
+  secrets. The app targets Android 8.0+ (minSdk 26, targetSdk 37, compileSdk 37.2, Material 3 1.5.0, Compose BOM 2026.12.00).
 
 ## Repository structure
 
@@ -27,12 +27,14 @@
 |---|---|
 | `app/src/main/java/com/kerneldroid/karchiver/presentation/` | Compose UI: browser, archive explorer, drawer, settings, trash, recents, history. UI bugs go here. |
 | `app/src/main/java/com/kerneldroid/karchiver/data/` | Repositories and platform glue: filesystem access, SAF, elevation (root/Shizuku), archive service, trash, settings, logging. Data/IO/permission bugs go here. |
-| `app/src/main/java/com/kerneldroid/karchiver/data/elevation/` | Root and Shizuku engines. Bugs about `/data`, `/vendor`, system paths go here. |
+| `app/src/main/java/com/kerneldroid/karchiver/data/elevation/` | Root (persistent interactive shell) and Shizuku (`IPrivilegedFS` v3, paginated listing, auto-rebind retry) engines. Bugs about `/data`, `/vendor`, system paths go here. |
+| `app/src/main/java/com/kerneldroid/karchiver/data/MediaScanHelper.kt` | MediaStore scanner for extracted trees and created archives so external Files apps see them immediately. |
+| `app/src/main/java/com/kerneldroid/karchiver/data/FileOpHistory.kt` | Bounded Undo / Redo stack for reversible browser file operations. |
 | `rust/src/` | The archive core: `jni_bridge.rs` (JNI ABI), `backend/` (zip, 7z, tar, rar, single-stream), `io_util.rs` (path safety, limits), `content_search.rs`. Archive read/write bugs go here. |
 | `rust/tests/` | Rust integration tests. |
 | `app/src/test/` | JVM unit tests for pure Kotlin logic. |
 | `.github/workflows/build.yml` | CI: builds and signs debug and release APKs. |
-| `README.md`, `QA.md` | Feature list and user-facing questions/answers. |
+| `README.md`, `[Wiki](https://github.com/sysrv64/KArchiver/wiki)` | Feature list and user-facing questions/answers. |
 
 ## Conventions and code style
 
