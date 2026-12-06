@@ -235,10 +235,14 @@ jobs:
             PRE_FLAG="--prerelease"
           fi
           # Create as draft first, upload all assets, then publish so GitHub Immutable Releases locks all assets atomically.
+          NOTES_ARGS="--generate-notes"
+          if [ -f ".github/release_notes.md" ]; then
+            NOTES_ARGS="--notes-file .github/release_notes.md"
+          fi
           gh release create "$TAG" \
             "$RUNNER_TEMP/release-dist/"* \
             --title "KArchiver $TAG" \
-            --generate-notes \
+            $NOTES_ARGS \
             --draft \
             $PRE_FLAG
           if [[ "${{ inputs.draft }}" != "true" ]]; then
