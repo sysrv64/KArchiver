@@ -41,7 +41,7 @@ object RootEngine : ElevatedFS {
     private const val CALL_MIN_TIMEOUT_MS = 1_000L
     private const val CALL_MAX_TIMEOUT_MS = 120_000L
     private const val PROBE_ONESHOT_TIMEOUT_MS = 15_000L
-    private const val HANDSHAKE_TIMEOUT_MS = 5_000L
+    private const val HANDSHAKE_TIMEOUT_MS = 6_000L
     private const val KILL_GRACE_MS = 2_000L
     private const val STREAM_JOIN_MS = 5_000L
     private const val MAX_OUTPUT_CHARS = 2_000_000
@@ -52,6 +52,16 @@ object RootEngine : ElevatedFS {
     private const val HELLO_PREFIX = "__KARCHIVER_HELLO_"
     private const val SHELL_DEAD = "\u0000__KARCHIVER_SHELL_DEAD__"
 
+    private val KNOWN_SU_PATHS = listOf(
+        "su",
+        "/system/bin/su",
+        "/system/xbin/su",
+        "/sbin/su",
+        "/debug_ramdisk/su",
+        "/data/adb/ksu/bin/su",
+        "/data/adb/ap/bin/su",
+    )
+
     private val probeLock = Mutex()
     private val shellLock = Mutex()
     private val _status = MutableStateFlow<RootStatus>(RootStatus.Unknown)
@@ -60,6 +70,8 @@ object RootEngine : ElevatedFS {
     private var cachedAvailable: Boolean? = null
     private var lastProbeMs: Long = 0L
 
+    @kotlin.jvm.Volatile
+    private var resolvedSuBinary: String = "su"
     @kotlin.jvm.Volatile
     private var mountMasterRejected = false
     @kotlin.jvm.Volatile
@@ -99,6 +111,14 @@ object RootEngine : ElevatedFS {
         return runProbe(force = true)
     }
 
+    suspend fun closeShell() {
+        withContext(Dispatchers.IO) {
+            shellLock.withLock {
+                destroyShellLocked()
+            }
+        }
+    }
+
     suspend fun execOneShot(script: String, timeoutMs: Long = 60000): ExecResult {
         return withContext(Dispatchers.IO) {
             try {
@@ -106,9 +126,10 @@ object RootEngine : ElevatedFS {
                     val absent = _status.value is RootStatus.Unavailable
                     return@withContext ExecResult(if (absent) MISSING_CODE else FAILED_CODE, "")
                 }
+                val su = discoverSuBinary()
                 val useMaster = !mountMasterRejected
                 val first = runOneShotInternal(
-                    if (useMaster) listOf("su", "--mount-master", "-c", script) else listOf("su", "-c", script),
+                    if (useMaster) listOf(su, "--mount-master", "-c", script) else listOf(su, "-c", script),
                     timeoutMs,
                 )
                 if (first.missing) {
@@ -117,20 +138,20 @@ object RootEngine : ElevatedFS {
                 }
                 if (useMaster && first.code != 0 && isUnsupportedFlag(first.stdout, first.stderr)) {
                     mountMasterRejected = true
-                    val second = runOneShotInternal(listOf("su", "-c", script), timeoutMs)
+                    val second = runOneShotInternal(listOf(su, "-c", script), timeoutMs)
                     if (second.missing) {
                         if (suBinarySeen) invalidate() else noteMissing()
                         return@withContext ExecResult(MISSING_CODE, second.stdout)
                     }
-                    if (second.code == 0) {
-                        noteSuccess()
+                    if (!second.failed) {
+                        if (second.code == 0) noteSuccess()
                     } else {
                         invalidate()
                     }
                     return@withContext ExecResult(second.code, second.stdout)
                 }
-                if (first.code == 0) {
-                    noteSuccess()
+                if (!first.failed) {
+                    if (first.code == 0) noteSuccess()
                 } else {
                     invalidate()
                 }
@@ -143,16 +164,33 @@ object RootEngine : ElevatedFS {
         }
     }
 
+    private suspend fun runShellBool(script: String, timeoutMs: Long = CALL_TIMEOUT_MS): Boolean {
+        if (isFreshNegative()) return false
+        return when (val outcome = runInteractive(script, timeoutMs)) {
+            is ExecOutcome.Done -> {
+                noteSuccess()
+                outcome.exitCode == 0
+            }
+            is ExecOutcome.Missing -> {
+                noteMissing()
+                false
+            }
+            is ExecOutcome.Failed -> {
+                invalidate()
+                false
+            }
+        }
+    }
+
     override suspend fun listFiles(dir: File): List<File>? {
         return try {
             if (isFreshNegative()) return null
-            when (val outcome = runInteractive("ls -A1 -p -- ${shellQuote(dir.absolutePath)}")) {
+            when (val outcome = runInteractive("ls -A1 -p -- ${shellQuote(dir.absolutePath)} 2>/dev/null")) {
                 is ExecOutcome.Done -> {
-                    if (outcome.exitCode != 0) {
-                        invalidate()
+                    noteSuccess()
+                    if (outcome.exitCode != 0 && outcome.stdout.isEmpty()) {
                         null
                     } else {
-                        noteSuccess()
                         parseLsOutput(dir, outcome.stdout)
                     }
                 }
@@ -175,7 +213,7 @@ object RootEngine : ElevatedFS {
         if (targets.isEmpty()) return true
         return try {
             val quoted = targets.joinToString(" ") { shellQuote(it.absolutePath) }
-            execOneShot("rm -rf -- $quoted").code == 0
+            runShellBool("rm -rf -- $quoted", timeoutMs = 60_000L)
         } catch (_: Exception) {
             KLog.e(TAG, "deleteRecursively failed")
             false
@@ -184,26 +222,7 @@ object RootEngine : ElevatedFS {
 
     override suspend fun mkdirs(dir: File): Boolean {
         return try {
-            if (isFreshNegative()) return false
-            when (val outcome = runInteractive("mkdir -p -- ${shellQuote(dir.absolutePath)}")) {
-                is ExecOutcome.Done -> {
-                    if (outcome.exitCode != 0) {
-                        invalidate()
-                        false
-                    } else {
-                        noteSuccess()
-                        true
-                    }
-                }
-                is ExecOutcome.Missing -> {
-                    noteMissing()
-                    false
-                }
-                is ExecOutcome.Failed -> {
-                    invalidate()
-                    false
-                }
-            }
+            runShellBool("mkdir -p -- ${shellQuote(dir.absolutePath)}")
         } catch (_: Exception) {
             KLog.e(TAG, "mkdirs failed")
             false
@@ -212,17 +231,12 @@ object RootEngine : ElevatedFS {
 
     override suspend fun copyInto(src: File, dst: File): Boolean {
         return try {
-            if (isFreshNegative()) return false
-            val result = execOneShot("cp -- ${shellQuote(src.absolutePath)} ${shellQuote(dst.absolutePath)}")
-            if (result.code != 0) {
-                invalidate()
-                false
-            } else {
-                noteSuccess()
-                true
-            }
+            val qSrc = shellQuote(src.absolutePath)
+            val qDst = shellQuote(dst.absolutePath)
+            val parent = dst.parentFile?.let { "mkdir -p -- ${shellQuote(it.absolutePath)} && " } ?: ""
+            runShellBool("${parent}(cp -a -- $qSrc $qDst 2>/dev/null || cp -r -- $qSrc $qDst)", timeoutMs = 120_000L)
         } catch (_: Exception) {
-            invalidate()
+            KLog.e(TAG, "copyInto failed")
             false
         }
     }
@@ -230,31 +244,50 @@ object RootEngine : ElevatedFS {
     override suspend fun chmod(path: File, mode: Int): Boolean {
         if (mode < 0) return false
         return try {
-            if (isFreshNegative()) return false
-            val octal = String.format(Locale.US, "%o", mode)
-            when (val outcome = runInteractive("chmod $octal -- ${shellQuote(path.absolutePath)}")) {
-                is ExecOutcome.Done -> {
-                    if (outcome.exitCode != 0) {
-                        invalidate()
-                        false
-                    } else {
-                        noteSuccess()
-                        true
-                    }
-                }
-                is ExecOutcome.Missing -> {
-                    noteMissing()
-                    false
-                }
-                is ExecOutcome.Failed -> {
-                    invalidate()
-                    false
-                }
-            }
+            val octal = String.format(Locale.US, "%o", mode and 0xFFF)
+            runShellBool("chmod $octal -- ${shellQuote(path.absolutePath)}")
         } catch (_: Exception) {
             KLog.e(TAG, "chmod failed")
             false
         }
+    }
+
+    override suspend fun rename(src: File, dst: File): Boolean {
+        return try {
+            val qSrc = shellQuote(src.absolutePath)
+            val qDst = shellQuote(dst.absolutePath)
+            val parent = dst.parentFile?.let { "mkdir -p -- ${shellQuote(it.absolutePath)} && " } ?: ""
+            runShellBool("${parent}mv -- $qSrc $qDst", timeoutMs = 60_000L)
+        } catch (_: Exception) {
+            KLog.e(TAG, "rename failed")
+            false
+        }
+    }
+
+    override suspend fun setLastModified(path: File, millis: Long): Boolean {
+        if (millis < 0L) return false
+        return try {
+            val epochSec = millis / 1000L
+            val stamp = SimpleDateFormat("yyyyMMddHHmm.ss", Locale.US).format(Date(millis))
+            val qPath = shellQuote(path.absolutePath)
+            runShellBool("(touch -m -d @$epochSec -- $qPath 2>/dev/null || touch -m -t $stamp -- $qPath)")
+        } catch (_: Exception) {
+            KLog.e(TAG, "setLastModified failed")
+            false
+        }
+    }
+
+    private fun discoverSuBinary(): String {
+        val current = resolvedSuBinary
+        if (current != "su" && File(current).canExecute()) return current
+        for (candidate in KNOWN_SU_PATHS) {
+            if (candidate == "su") continue
+            if (File(candidate).canExecute()) {
+                resolvedSuBinary = candidate
+                return candidate
+            }
+        }
+        return "su"
     }
 
     private suspend fun isFreshNegative(): Boolean {
@@ -353,13 +386,17 @@ object RootEngine : ElevatedFS {
     }
 
     private fun shellSpawnChain(): List<List<String>> {
+        val su = discoverSuBinary()
         val chain = ArrayList<List<String>>()
         if (!mountMasterRejected) {
-            chain.add(listOf("su", "--mount-master"))
-            chain.add(listOf("su", "-mm"))
+            chain.add(listOf(su, "--mount-master"))
+            chain.add(listOf(su, "-mm"))
         }
-        chain.add(listOf("su", "0"))
-        chain.add(listOf("su"))
+        chain.add(listOf(su, "0"))
+        chain.add(listOf(su))
+        if (su != "su") {
+            chain.add(listOf("su"))
+        }
         return chain
     }
 
@@ -380,6 +417,7 @@ object RootEngine : ElevatedFS {
                 destroyShellLocked()
             }
             var masterAttemptFailed = false
+            var anyNotMissing = false
             for (args in shellSpawnChain()) {
                 val isMasterForm = args.contains("--mount-master") || args.contains("-mm")
                 when (tryStartShell(args)) {
@@ -389,15 +427,19 @@ object RootEngine : ElevatedFS {
                         }
                         return SpawnResult.Ready
                     }
-                    SpawnResult.Missing -> return SpawnResult.Missing
+                    SpawnResult.Missing -> {}
                     SpawnResult.Failed -> {
+                        anyNotMissing = true
                         if (isMasterForm) masterAttemptFailed = true
                     }
                 }
             }
-            return runOneShotInternal(listOf("su", "-c", PROBE_COMMAND), PROBE_ONESHOT_TIMEOUT_MS).let { raw ->
-                if (raw.missing) SpawnResult.Missing else SpawnResult.Failed
+            if (!anyNotMissing) {
+                return runOneShotInternal(listOf(discoverSuBinary(), "-c", PROBE_COMMAND), PROBE_ONESHOT_TIMEOUT_MS).let { raw ->
+                    if (raw.missing) SpawnResult.Missing else SpawnResult.Failed
+                }
             }
+            return SpawnResult.Failed
         } catch (_: Exception) {
             return SpawnResult.Failed
         }
@@ -416,7 +458,7 @@ object RootEngine : ElevatedFS {
             return SpawnResult.Failed
         }
         val queue = LinkedBlockingQueue<String>()
-        val readerThread = Thread {
+        val readerThread = Thread({
             try {
                 BufferedReader(InputStreamReader(process.inputStream)).use { reader ->
                     while (true) {
@@ -433,11 +475,11 @@ object RootEngine : ElevatedFS {
             } finally {
                 queue.offer(SHELL_DEAD)
             }
-        }
+        }, "karchiver-root-stdout")
         readerThread.isDaemon = true
-        val stderrThread = Thread {
+        val stderrThread = Thread({
             drainCapped(process.errorStream, MAX_ERROR_CHARS)
-        }
+        }, "karchiver-root-stderr")
         stderrThread.isDaemon = true
         readerThread.start()
         stderrThread.start()
@@ -447,7 +489,7 @@ object RootEngine : ElevatedFS {
         shellLines = queue
         val token = HELLO_PREFIX + UUID.randomUUID().toString().replace("-", "")
         try {
-            writer.write("printf '\\n%s\\n' '$token'")
+            writer.write("printf '\n%s\n' '$token'")
             writer.newLine()
             writer.flush()
         } catch (_: Exception) {
@@ -463,11 +505,7 @@ object RootEngine : ElevatedFS {
                     return SpawnResult.Failed
                 }
                 val line = queue.poll(remaining, TimeUnit.MILLISECONDS)
-                if (line == null) {
-                    destroyShellLocked()
-                    return SpawnResult.Failed
-                }
-                if (line == SHELL_DEAD) {
+                if (line == null || line == SHELL_DEAD) {
                     destroyShellLocked()
                     return SpawnResult.Failed
                 }
@@ -496,13 +534,13 @@ object RootEngine : ElevatedFS {
                 destroyShellLocked()
                 return ExecOutcome.Failed
             }
-            writer.write("( $script ) 2>&1")
+            writer.write("( $script )")
             writer.newLine()
             if (process != null && !process.isAlive) {
                 destroyShellLocked()
                 return ExecOutcome.Failed
             }
-            writer.write("printf '\\n%s %s\\n' '$mark' \$?")
+            writer.write("printf '\n%s %s\n' '$mark' \$?")
             writer.newLine()
             writer.flush()
         } catch (_: Exception) {
@@ -519,11 +557,7 @@ object RootEngine : ElevatedFS {
                     return ExecOutcome.Failed
                 }
                 val line = queue.poll(remaining, TimeUnit.MILLISECONDS)
-                if (line == null) {
-                    destroyShellLocked()
-                    return ExecOutcome.Failed
-                }
-                if (line == SHELL_DEAD || line.contains(SHELL_DEAD)) {
+                if (line == null || line == SHELL_DEAD || line.contains(SHELL_DEAD)) {
                     destroyShellLocked()
                     return ExecOutcome.Failed
                 }
@@ -562,10 +596,7 @@ object RootEngine : ElevatedFS {
         }
         if (process == null) return
         try {
-            try {
-                process.outputStream.close()
-            } catch (_: Exception) {
-            }
+            process.outputStream.close()
         } catch (_: Exception) {
         }
         try {
@@ -685,41 +716,6 @@ object RootEngine : ElevatedFS {
         }
     }
 
-    override suspend fun rename(src: File, dst: File): Boolean {
-        return try {
-            if (isFreshNegative()) return false
-            val result = execOneShot("mv -- ${shellQuote(src.absolutePath)} ${shellQuote(dst.absolutePath)}")
-            if (result.code != 0) {
-                invalidate()
-                false
-            } else {
-                noteSuccess()
-                true
-            }
-        } catch (_: Exception) {
-            invalidate()
-            false
-        }
-    }
-
-    override suspend fun setLastModified(path: File, millis: Long): Boolean {
-        return try {
-            if (isFreshNegative()) return false
-            val stamp = SimpleDateFormat("yyyyMMddHHmm.ss", Locale.US).format(Date(millis))
-            val result = execOneShot("touch -m -t $stamp -- ${shellQuote(path.absolutePath)}")
-            if (result.code != 0) {
-                invalidate()
-                false
-            } else {
-                noteSuccess()
-                true
-            }
-        } catch (_: Exception) {
-            invalidate()
-            false
-        }
-    }
-
     private fun shellQuote(value: String): String {
         return "'" + value.replace("'", "'\\''") + "'"
     }
@@ -727,19 +723,16 @@ object RootEngine : ElevatedFS {
     override suspend fun listDetailed(dir: File): List<ElevatedEntry>? {
         return try {
             if (isFreshNegative()) return null
-            when (val outcome = runInteractive("ls -lA -- ${shellQuote(dir.absolutePath)}")) {
+            when (val outcome = runInteractive("ls -lA -- ${shellQuote(dir.absolutePath)} 2>/dev/null")) {
                 is ExecOutcome.Done -> {
-                    if (outcome.exitCode != 0) {
-                        invalidate()
+                    noteSuccess()
+                    if (outcome.exitCode != 0 && outcome.stdout.isBlank()) {
                         null
+                    } else if (outcome.stdout.isBlank()) {
+                        emptyList()
                     } else {
-                        noteSuccess()
-                        if (outcome.stdout.isBlank()) {
-                            emptyList()
-                        } else {
-                            val parsed = parseLsLong(dir, outcome.stdout)
-                            if (parsed.isNotEmpty()) parsed else listNamesDetailed(dir)
-                        }
+                        val parsed = parseLsLong(dir, outcome.stdout)
+                        if (parsed.isNotEmpty()) parsed else listNamesDetailed(dir)
                     }
                 }
                 is ExecOutcome.Missing -> {
@@ -759,9 +752,9 @@ object RootEngine : ElevatedFS {
 
     private suspend fun listNamesDetailed(dir: File): List<ElevatedEntry> {
         return try {
-            when (val outcome = runInteractive("ls -A1 -p -- ${shellQuote(dir.absolutePath)}")) {
+            when (val outcome = runInteractive("ls -A1 -p -- ${shellQuote(dir.absolutePath)} 2>/dev/null")) {
                 is ExecOutcome.Done ->
-                    if (outcome.exitCode == 0) parseLsDetailed(dir, outcome.stdout) else emptyList()
+                    if (outcome.exitCode == 0 || outcome.stdout.isNotBlank()) parseLsDetailed(dir, outcome.stdout) else emptyList()
                 else -> emptyList()
             }
         } catch (_: Exception) {

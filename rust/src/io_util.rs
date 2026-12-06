@@ -7,6 +7,37 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Read, Write};
+
+/// 256 KiB I/O buffer size used across archive readers, writers, and streaming
+/// copies (32x larger than Rust's 8 KiB default) to reduce syscall and atomic
+/// progress overhead on mobile flash storage.
+pub const IO_BUF_CAP: usize = 256 * 1024;
+
+/// Streaming copy with a 256 KiB buffer instead of `std::io::copy`'s 8 KiB loop.
+pub fn fast_copy<R: Read + ?Sized, W: Write + ?Sized>(
+    reader: &mut R,
+    writer: &mut W,
+) -> io::Result<u64> {
+    let mut buf = vec![0u8; IO_BUF_CAP];
+    let mut total = 0u64;
+    loop {
+        let n = match reader.read(&mut buf) {
+            Ok(0) => return Ok(total),
+            Ok(n) => n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        writer.write_all(&buf[..n])?;
+        total += n as u64;
+    }
+}
+
+/// Worker thread count for parallel codecs (capped to avoid oversubscribing mobile big.LITTLE cores).
+pub fn worker_threads() -> u32 {
+    std::thread::available_parallelism()
+        .map(|n| n.get().clamp(1, 8) as u32)
+        .unwrap_or(2)
+}
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -50,7 +81,7 @@ impl TaskState {
     pub fn add(&self, n: u64) {
         let _ = self
             .done
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |v| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |v| {
                 Some(v.saturating_add(n))
             });
     }

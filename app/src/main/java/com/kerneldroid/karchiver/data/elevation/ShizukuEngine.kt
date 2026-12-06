@@ -5,8 +5,10 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.ServiceConnection
 import android.content.pm.PackageManager
+import android.os.DeadObjectException
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
+import android.os.RemoteException
 import com.kerneldroid.karchiver.data.log.KLog
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
@@ -35,8 +37,9 @@ object ShizukuEngine : ElevatedFS {
 
     private const val TAG = "ShizukuEngine"
     private const val PERMISSION_REQUEST_CODE = 9917
-    private const val BIND_TIMEOUT_MS = 5_000L
-    private const val USER_SERVICE_TAG = "karchiver-privileged-fs-v1"
+    private const val BIND_TIMEOUT_MS = 8_000L
+    private const val PAGE_SIZE = 500
+    private const val USER_SERVICE_TAG = "karchiver-privileged-fs-v3"
     private const val USER_SERVICE_PROCESS_TAG = "privileged-fs"
     private const val SUCCESS = 0
     private const val SHELL_UID = 2000
@@ -65,13 +68,15 @@ object ShizukuEngine : ElevatedFS {
         appContext = context.applicationContext
         if (listenersRegistered.compareAndSet(false, true)) {
             try {
-                Shizuku.addBinderReceivedListener {
+                Shizuku.addBinderReceivedListenerSticky {
                     scope.launch { refresh() }
                 }
                 Shizuku.addBinderDeadListener {
                     scope.launch {
-                        cachedService = null
-                        unbindActive()
+                        bindMutex.withLock {
+                            cachedService = null
+                            unbindActiveLocked()
+                        }
                         _status.value = ShizukuStatus.NoBinder
                     }
                 }
@@ -80,7 +85,7 @@ object ShizukuEngine : ElevatedFS {
                         scope.launch { refresh() }
                     }
                 }
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
                 listenersRegistered.set(false)
                 KLog.e(TAG, "listener registration failed")
                 _status.value = ShizukuStatus.Unavailable
@@ -105,6 +110,13 @@ object ShizukuEngine : ElevatedFS {
         return result
     }
 
+    suspend fun disconnect() {
+        bindMutex.withLock {
+            cachedService = null
+            unbindActiveLocked()
+        }
+    }
+
     private fun probeStatus(): ShizukuStatus {
         return try {
             if (!Shizuku.pingBinder()) return ShizukuStatus.NoBinder
@@ -112,7 +124,7 @@ object ShizukuEngine : ElevatedFS {
                 return ShizukuStatus.PermissionRequired
             }
             ShizukuStatus.Ready
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             KLog.e(TAG, "status probe failed")
             ShizukuStatus.Unavailable
         }
@@ -126,16 +138,16 @@ object ShizukuEngine : ElevatedFS {
             }
             val uid = try {
                 Shizuku.getUid()
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
                 KLog.e(TAG, "preflight uid probe failed")
                 return ShizukuStatus.Unavailable
             }
             if (uid != ROOT_UID && uid != SHELL_UID) {
-                KLog.e(TAG, "preflight unexpected uid")
+                KLog.e(TAG, "preflight unexpected uid=$uid")
                 return ShizukuStatus.Unavailable
             }
             ShizukuStatus.Ready
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             KLog.e(TAG, "preflight failed")
             ShizukuStatus.Unavailable
         }
@@ -162,7 +174,7 @@ object ShizukuEngine : ElevatedFS {
                 _status.value = ShizukuStatus.PermissionRequired
                 if (activity.isFinishing || activity.isDestroyed) return@launch
                 Shizuku.requestPermission(PERMISSION_REQUEST_CODE)
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
                 KLog.e(TAG, "permission request failed")
                 _status.value = ShizukuStatus.Unavailable
             }
@@ -172,7 +184,7 @@ object ShizukuEngine : ElevatedFS {
     fun shouldShowRationale(): Boolean {
         return try {
             Shizuku.pingBinder() && Shizuku.shouldShowRequestPermissionRationale()
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             false
         }
     }
@@ -180,99 +192,104 @@ object ShizukuEngine : ElevatedFS {
     fun shizukuUid(): Int? {
         return try {
             if (!Shizuku.pingBinder()) null else Shizuku.getUid()
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             null
         }
+    }
+
+    /**
+     * Executes an IPC call against the bound privileged service, automatically
+     * rebinding and retrying once if the remote process died mid-transaction.
+     */
+    private suspend fun <T> withServiceRetry(opName: String, block: (IPrivilegedFS) -> T): T? {
+        if (!ensureReady()) return null
+        repeat(2) { attempt ->
+            val service = boundService() ?: return null
+            try {
+                return block(service)
+            } catch (e: DeadObjectException) {
+                KLog.w(TAG, "$opName dead binder (attempt ${attempt + 1}), rebinding")
+                dropAndUnbind()
+            } catch (e: RemoteException) {
+                KLog.e(TAG, "$opName remote failure (attempt ${attempt + 1}): ${e.message}")
+                dropAndUnbind()
+            } catch (e: Throwable) {
+                KLog.e(TAG, "$opName failed: ${e.message}")
+                return null
+            }
+        }
+        return null
     }
 
     override suspend fun listFiles(dir: File): List<File>? {
         return listDetailed(dir)?.map { it.file }
     }
 
+    override suspend fun listDetailed(dir: File): List<ElevatedEntry>? = withContext(Dispatchers.IO) {
+        val raw = withServiceRetry("listDetailed") { service ->
+            val collected = ArrayList<String>()
+            var offset = 0
+            while (true) {
+                val page = service.listDirPaged(dir.absolutePath, offset, PAGE_SIZE) ?: return@withServiceRetry null
+                if (page.isEmpty()) break
+                collected.addAll(page)
+                if (page.size < PAGE_SIZE) break
+                offset += page.size
+            }
+            collected
+        } ?: return@withContext null
+        raw.mapNotNull { decodeEntry(dir, it) }
+    }
+
     override suspend fun deleteRecursively(targets: List<File>): Boolean = withContext(Dispatchers.IO) {
         if (targets.isEmpty()) return@withContext true
-        if (!ensureReady()) return@withContext false
-        try {
-            val service = boundService() ?: return@withContext false
-            try {
-                service.deleteAll(targets.map { it.absolutePath }) == SUCCESS
-            } catch (_: Exception) {
-                KLog.e(TAG, "deleteRecursively failed")
-                dropService()
-                false
-            }
-        } catch (_: Exception) {
-            KLog.e(TAG, "deleteRecursively failed")
-            false
-        }
+        val paths = targets.map { it.absolutePath }
+        withServiceRetry("deleteRecursively") { service ->
+            service.deleteAll(paths) == SUCCESS
+        } == true
     }
 
     override suspend fun mkdirs(dir: File): Boolean = withContext(Dispatchers.IO) {
-        if (!ensureReady()) return@withContext false
-        try {
-            val service = boundService() ?: return@withContext false
-            try {
-                service.makeDirs(dir.absolutePath) == SUCCESS
-            } catch (_: Exception) {
-                KLog.e(TAG, "mkdirs failed")
-                dropService()
-                false
-            }
-        } catch (_: Exception) {
-            KLog.e(TAG, "mkdirs failed")
-            false
-        }
+        withServiceRetry("mkdirs") { service ->
+            service.makeDirs(dir.absolutePath) == SUCCESS
+        } == true
     }
 
     override suspend fun chmod(path: File, mode: Int): Boolean = withContext(Dispatchers.IO) {
         if (mode < 0) return@withContext false
-        if (!ensureReady()) return@withContext false
-        try {
-            val service = boundService() ?: return@withContext false
-            try {
-                service.setMode(path.absolutePath, mode) == SUCCESS
-            } catch (_: Exception) {
-                KLog.e(TAG, "chmod failed")
-                dropService()
-                false
-            }
-        } catch (_: Exception) {
-            KLog.e(TAG, "chmod failed")
-            false
-        }
+        withServiceRetry("chmod") { service ->
+            service.setMode(path.absolutePath, mode) == SUCCESS
+        } == true
+    }
+
+    override suspend fun rename(src: File, dst: File): Boolean = withContext(Dispatchers.IO) {
+        withServiceRetry("rename") { service ->
+            service.renamePath(src.absolutePath, dst.absolutePath) == SUCCESS
+        } == true
+    }
+
+    override suspend fun copyInto(src: File, dst: File): Boolean = withContext(Dispatchers.IO) {
+        withServiceRetry("copyInto") { service ->
+            service.copyPath(src.absolutePath, dst.absolutePath) == SUCCESS
+        } == true
+    }
+
+    override suspend fun setLastModified(path: File, millis: Long): Boolean = withContext(Dispatchers.IO) {
+        if (millis < 0L) return@withContext false
+        withServiceRetry("setLastModified") { service ->
+            service.setLastModified(path.absolutePath, millis) == SUCCESS
+        } == true
     }
 
     override suspend fun openReadFd(path: String): ParcelFileDescriptor? = withContext(Dispatchers.IO) {
-        if (!ensureReady()) return@withContext null
-        try {
-            val service = boundService() ?: return@withContext null
-            try {
-                validateFd(service.openFile(path, 0))
-            } catch (_: Exception) {
-                KLog.e(TAG, "openReadFd failed")
-                dropService()
-                null
-            }
-        } catch (_: Exception) {
-            KLog.e(TAG, "openReadFd failed")
-            null
+        withServiceRetry("openReadFd") { service ->
+            validateFd(service.openFile(path, 0))
         }
     }
 
     override suspend fun openWriteFd(path: String): ParcelFileDescriptor? = withContext(Dispatchers.IO) {
-        if (!ensureReady()) return@withContext null
-        try {
-            val service = boundService() ?: return@withContext null
-            try {
-                validateFd(service.openFile(path, 1))
-            } catch (_: Exception) {
-                KLog.e(TAG, "openWriteFd failed")
-                dropService()
-                null
-            }
-        } catch (_: Exception) {
-            KLog.e(TAG, "openWriteFd failed")
-            null
+        withServiceRetry("openWriteFd") { service ->
+            validateFd(service.openFile(path, 1))
         }
     }
 
@@ -281,7 +298,7 @@ object ShizukuEngine : ElevatedFS {
         if (pfd.fd <= 0) {
             try {
                 pfd.close()
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
             }
             return null
         }
@@ -299,7 +316,15 @@ object ShizukuEngine : ElevatedFS {
                 if (cached.asBinder().isBinderAlive) return@withLock cached
             }
             cachedService = null
+            unbindActiveLocked()
             bindLocked(context)
+        }
+    }
+
+    private suspend fun dropAndUnbind() {
+        bindMutex.withLock {
+            cachedService = null
+            unbindActiveLocked()
         }
     }
 
@@ -313,8 +338,8 @@ object ShizukuEngine : ElevatedFS {
                 _status.value = ShizukuStatus.PermissionRequired
                 return@withContext null
             }
-        } catch (_: Exception) {
-            KLog.e(TAG, "user service bind failed")
+        } catch (_: Throwable) {
+            KLog.e(TAG, "user service pre-bind check failed")
             _status.value = ShizukuStatus.Unavailable
             return@withContext null
         }
@@ -328,8 +353,10 @@ object ShizukuEngine : ElevatedFS {
         val connection =
             object : ServiceConnection {
                 override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
-                    if (binder != null) {
-                        ready.complete(IPrivilegedFS.Stub.asInterface(binder))
+                    if (binder != null && binder.isBinderAlive) {
+                        val iface = IPrivilegedFS.Stub.asInterface(binder)
+                        cachedService = iface
+                        ready.complete(iface)
                     } else {
                         ready.completeExceptionally(IllegalStateException("Privileged service binder missing"))
                     }
@@ -342,8 +369,8 @@ object ShizukuEngine : ElevatedFS {
 
                 override fun onBindingDied(name: ComponentName?) {
                     cachedService = null
-                    unbindActive()
                     scope.launch {
+                        dropAndUnbind()
                         _status.value = ShizukuStatus.NoBinder
                         refresh()
                     }
@@ -358,7 +385,7 @@ object ShizukuEngine : ElevatedFS {
         activeConnection = connection
         try {
             Shizuku.bindUserService(args, connection)
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             KLog.e(TAG, "user service bind failed")
             activeArgs = null
             activeConnection = null
@@ -369,21 +396,15 @@ object ShizukuEngine : ElevatedFS {
             withTimeoutOrNull(BIND_TIMEOUT_MS) {
                 try {
                     ready.await()
-                } catch (_: Exception) {
-                    KLog.e(TAG, "user service bind failed")
+                } catch (_: Throwable) {
+                    KLog.e(TAG, "user service bind await failed")
                     null
                 }
             }
         if (bound == null) {
-            try {
-                Shizuku.unbindUserService(args, connection, true)
-            } catch (_: Exception) {
-                KLog.e(TAG, "user service unbind failed")
-            }
-            activeArgs = null
-            activeConnection = null
+            unbindActiveLocked()
             cachedService = null
-            _status.value = ShizukuStatus.Unavailable
+            _status.value = probeStatus()
             return@withContext null
         }
         cachedService = bound
@@ -391,20 +412,17 @@ object ShizukuEngine : ElevatedFS {
         bound
     }
 
-    private fun unbindActive() {
-        val args = activeArgs ?: return
-        val connection = activeConnection ?: return
-        try {
-            Shizuku.unbindUserService(args, connection, true)
-        } catch (_: Exception) {
-            KLog.e(TAG, "user service unbind failed")
-        }
+    private fun unbindActiveLocked() {
+        val args = activeArgs
+        val connection = activeConnection
         activeArgs = null
         activeConnection = null
-    }
-
-    private fun dropService() {
-        cachedService = null
+        if (args == null || connection == null) return
+        try {
+            Shizuku.unbindUserService(args, connection, true)
+        } catch (_: Throwable) {
+            KLog.e(TAG, "user service unbind failed")
+        }
     }
 
     private fun decodeEntry(dir: File, encoded: String): ElevatedEntry? {
@@ -420,23 +438,5 @@ object ShizukuEngine : ElevatedFS {
             modified = parts[3].toLongOrNull() ?: 0L,
             mode = parts[4].toIntOrNull() ?: 0
         )
-    }
-
-    override suspend fun listDetailed(dir: File): List<ElevatedEntry>? = withContext(Dispatchers.IO) {
-        if (!ensureReady()) return@withContext null
-        try {
-            val service = boundService() ?: return@withContext null
-            val entries = try {
-                service.listDir(dir.absolutePath)
-            } catch (_: Exception) {
-                KLog.e(TAG, "listDetailed failed")
-                dropService()
-                return@withContext null
-            } ?: return@withContext null
-            entries.mapNotNull { decodeEntry(dir, it) }
-        } catch (_: Exception) {
-            KLog.e(TAG, "listDetailed failed")
-            null
-        }
     }
 }

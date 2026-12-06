@@ -22,6 +22,7 @@ pub(crate) fn civil_from_days(days: i64) -> (i64, u32, u32) {
     (year, month, day)
 }
 
+#[allow(dead_code)]
 pub(crate) fn dos_to_unix_millis(file_time: u32) -> u64 {
     let date = file_time >> 16;
     let time = file_time & 0xFFFF;

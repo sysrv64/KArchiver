@@ -13,6 +13,7 @@ use crate::backend::{
 use crate::content_search::Scanner;
 use crate::error::{ArchiveError, Result, classify_io};
 use crate::io_util::{
+    IO_BUF_CAP, fast_copy,
     AtomicFile, LimitState, LimitedReader, Limits, check_cancelled, create_dir_all_checked,
     create_output_file, log_warn, progress_add, progress_reset, reject_symlink_ancestors,
     safe_join, safe_link_target, sanitize_entry_name, set_file_mode,
@@ -258,7 +259,7 @@ impl Seek for ConcatReader {
 
 fn open_single(archive: &Path) -> Result<ZipArchive<BufReader<File>>> {
     let file = File::open(archive)?;
-    ZipArchive::new(BufReader::new(file)).map_err(ArchiveError::backend)
+    ZipArchive::new(BufReader::with_capacity(IO_BUF_CAP, file)).map_err(ArchiveError::backend)
 }
 
 const SPLIT_MULTIDISK_MSG: &str = "PKZIP multi-disk split archives are not supported; the file may be a true multi-disk zip rather than a raw-split archive";
@@ -272,7 +273,7 @@ fn map_split_open_err(e: ZipError) -> ArchiveError {
 
 fn open_split(segments: &[PathBuf]) -> Result<ZipArchive<BufReader<ConcatReader>>> {
     let reader = ConcatReader::open(segments)?;
-    let mut zip = ZipArchive::new(BufReader::new(reader)).map_err(map_split_open_err)?;
+    let mut zip = ZipArchive::new(BufReader::with_capacity(IO_BUF_CAP, reader)).map_err(map_split_open_err)?;
     for i in 0..zip.len() {
         zip.by_index_raw(i).map_err(map_split_open_err)?;
     }
@@ -302,7 +303,14 @@ fn file_options(level: Option<i32>) -> SimpleFileOptions {
     }
 }
 
-fn file_options_encrypted(password: &[u8], level: Option<i32>) -> FileOptions<'_, ()> {
+fn zip_entry_name<R: Read>(entry: &zip::read::ZipFile<'_, R>) -> String {
+    entry
+        .name()
+        .map(|s| s.into_owned())
+        .unwrap_or_else(|_| String::from_utf8_lossy(entry.name_raw()).into_owned())
+}
+
+fn file_options_encrypted(password: &[u8], level: Option<i32>) -> FileOptions<'_, '_, ()> {
     let options = SimpleFileOptions::default()
         .compression_method(CompressionMethod::Deflated)
         .unix_permissions(0o644)
@@ -386,7 +394,7 @@ fn compress_impl(
         .write(true)
         .create_new(true)
         .open(af.path())?;
-    let mut writer = ZipWriter::new(BufWriter::new(file));
+    let mut writer = ZipWriter::new(BufWriter::with_capacity(IO_BUF_CAP, file));
     let mut state = LimitState::new(limits);
     let level = options.level_for(LevelScale::ZipDeflate);
 
@@ -408,9 +416,9 @@ fn compress_impl(
                 .map_err(ArchiveError::backend)?,
         }
         let allowance = state.allowance(Some(e.size));
-        let reader = BufReader::new(File::open(&e.path)?);
+        let reader = BufReader::with_capacity(IO_BUF_CAP, File::open(&e.path)?);
         let mut limited = LimitedReader::new(reader, allowance);
-        io::copy(&mut limited, &mut writer).map_err(classify_io)?;
+        fast_copy(&mut limited, &mut writer).map_err(classify_io)?;
         state.finish_entry(&e.name, Some(e.size), limited.count())?;
     }
 
@@ -473,7 +481,7 @@ fn zip_unpacked_total<R: Read + Seek>(zip: &mut ZipArchive<R>, filter: Option<&[
     let mut total = 0u64;
     for i in 0..zip.len() {
         if let Ok(entry) = zip.by_index_raw(i) {
-            if filter.is_some_and(|f| !crate::backend::filter_matches(entry.name(), f)) {
+            if filter.is_some_and(|f| !crate::backend::filter_matches(&zip_entry_name(&entry), f)) {
                 continue;
             }
             total = total.saturating_add(entry.size());
@@ -525,7 +533,7 @@ fn extract_entries<R: Read + Seek>(
                 continue;
             }
         };
-        let name = entry.name().to_string();
+        let name = zip_entry_name(&entry);
         let declared = entry.size();
 
         if filter.is_some_and(|f| !crate::backend::filter_matches(&name, f)) {
@@ -572,11 +580,11 @@ fn extract_entries<R: Read + Seek>(
             state.begin_entry(&name, Some(declared))?;
             state.check_ratio(&name, entry.compressed_size(), declared)?;
 
-            let mut writer = BufWriter::new(create_output_file(&out)?);
+            let mut writer = BufWriter::with_capacity(IO_BUF_CAP, create_output_file(&out)?);
             created = true;
             let allowance = state.allowance(Some(declared));
             let mut limited = LimitedReader::new(&mut entry, allowance);
-            io::copy(&mut limited, &mut writer).map_err(classify_io)?;
+            fast_copy(&mut limited, &mut writer).map_err(classify_io)?;
             writer.flush()?;
             drop(writer);
             set_file_mode(&out)?;
@@ -658,7 +666,7 @@ fn detailed_entries<R: Read + Seek>(zip: &mut ZipArchive<R>) -> Result<PreviewLi
             .unwrap_or(0);
         let mode = entry.unix_mode().map(|m| m & 0o777).unwrap_or(0);
         out.push(PreviewEntry {
-            name: entry.name().to_string(),
+            name: zip_entry_name(&entry),
             size: if is_dir { 0 } else { entry.size() },
             is_dir,
             encrypted: entry.encrypted(),
@@ -690,7 +698,7 @@ fn list_entries<R: Read + Seek>(zip: &mut ZipArchive<R>) -> Result<Vec<String>> 
     let mut out = Vec::with_capacity(zip.len());
     for i in 0..zip.len() {
         let entry = zip.by_index_raw(i).map_err(ArchiveError::backend)?;
-        out.push(entry.name().to_string());
+        out.push(zip_entry_name(&entry));
     }
     Ok(out)
 }
@@ -732,7 +740,7 @@ fn search_entries<R: Read + Seek>(
         if entry.is_dir() {
             continue;
         }
-        let name = entry.name().to_string();
+        let name = zip_entry_name(&entry);
         let Some(mut scanner) = Scanner::new(needle, case_sensitive, max_bytes) else {
             return Ok(out);
         };
@@ -804,7 +812,7 @@ fn test_entries<R: Read + Seek>(
                 continue;
             }
         };
-        let name = entry.name().to_string();
+        let name = zip_entry_name(&entry);
         let declared = entry.size();
         let compressed = entry.compressed_size();
         if entry.encrypted() && password.is_none() {
@@ -847,7 +855,7 @@ fn test_entries<R: Read + Seek>(
         let allowance = state.allowance(Some(declared));
         let mut limited = LimitedReader::new(&mut entry, allowance);
         let mut sink = io::sink();
-        match io::copy(&mut limited, &mut sink).map_err(classify_io) {
+        match fast_copy(&mut limited, &mut sink).map_err(classify_io) {
             Ok(_) => {
                 let written = limited.count();
                 match state.finish_entry(&name, Some(declared), written) {
@@ -1006,7 +1014,7 @@ fn ensure_plain_no_split(archive: &Path) -> Result<()> {
 
 fn open_for_edit(archive: &Path, password: Option<&[u8]>) -> Result<ZipArchive<BufReader<File>>> {
     let file = File::open(archive)?;
-    let mut zip = ZipArchive::new(BufReader::new(file)).map_err(map_open_err)?;
+    let mut zip = ZipArchive::new(BufReader::with_capacity(IO_BUF_CAP, file)).map_err(map_open_err)?;
     let len = zip.len();
     for i in 0..len {
         let entry = zip.by_index_raw(i).map_err(ArchiveError::backend)?;
@@ -1020,7 +1028,7 @@ fn open_for_edit(archive: &Path, password: Option<&[u8]>) -> Result<ZipArchive<B
 }
 
 fn needs_recompress<R: Read>(entry: &ZipFile<'_, R>) -> bool {
-    entry.encrypted() && entry.get_metadata().aes_mode.is_none()
+    entry.encrypted() && entry.get_metadata().aes_settings().is_none()
 }
 
 fn write_file_entry<R: Read + Seek>(
@@ -1068,7 +1076,7 @@ fn write_file_entry<R: Read + Seek>(
                 .map_err(ArchiveError::backend)?;
         }
     }
-    io::copy(src, writer).map_err(classify_io)?;
+    fast_copy(src, writer).map_err(classify_io)?;
     Ok(())
 }
 
@@ -1087,11 +1095,11 @@ pub fn delete_entries(archive: &Path, names: &[String], password: Option<&[u8]>)
         .write(true)
         .create_new(true)
         .open(af.path())?;
-    let mut writer = ZipWriter::new(BufWriter::new(out_file));
+    let mut writer = ZipWriter::new(BufWriter::with_capacity(IO_BUF_CAP, out_file));
     for i in 0..total {
         check_cancelled()?;
         let entry = zip.by_index_raw(i).map_err(ArchiveError::backend)?;
-        let name = entry.name().to_string();
+        let name = zip_entry_name(&entry);
         progress_add(1);
         if targets.iter().any(|t| entry_matches(&name, t)) {
             continue;
@@ -1150,9 +1158,9 @@ pub fn rename_entry(archive: &Path, from: &str, to: &str, password: Option<&[u8]
     let mut from_found = false;
     for i in 0..total {
         let e = zip.by_index_raw(i).map_err(ArchiveError::backend)?;
-        let n = trim_name(e.name());
+        let n = trim_name(&zip_entry_name(&e));
         existing.insert(n.clone());
-        if entry_matches(e.name(), &from_s) {
+        if entry_matches(&zip_entry_name(&e), &from_s) {
             from_found = true;
         }
     }
@@ -1166,8 +1174,8 @@ pub fn rename_entry(archive: &Path, from: &str, to: &str, password: Option<&[u8]
         .collect();
     for i in 0..total {
         let e = zip.by_index_raw(i).map_err(ArchiveError::backend)?;
-        let n = trim_name(e.name());
-        if entry_matches(e.name(), &from_s) {
+        let n = trim_name(&zip_entry_name(&e));
+        if entry_matches(&zip_entry_name(&e), &from_s) {
             let rest = n[from_s.len()..].to_string();
             let candidate = format!("{to_s}{rest}");
             if outside.contains(&candidate) {
@@ -1188,11 +1196,11 @@ pub fn rename_entry(archive: &Path, from: &str, to: &str, password: Option<&[u8]
         .write(true)
         .create_new(true)
         .open(af.path())?;
-    let mut writer = ZipWriter::new(BufWriter::new(out_file));
+    let mut writer = ZipWriter::new(BufWriter::with_capacity(IO_BUF_CAP, out_file));
     for i in 0..total {
         check_cancelled()?;
         let entry = zip.by_index_raw(i).map_err(ArchiveError::backend)?;
-        let name = entry.name().to_string();
+        let name = zip_entry_name(&entry);
         progress_add(1);
         let new_name = if entry_matches(&name, &from_s) {
             let trimmed = trim_name(&name);
@@ -1249,7 +1257,7 @@ pub fn add_files(
     let mut existing: std::collections::HashSet<String> = std::collections::HashSet::new();
     for i in 0..total {
         let e = zip.by_index_raw(i).map_err(ArchiveError::backend)?;
-        existing.insert(trim_name(e.name()));
+        existing.insert(trim_name(&zip_entry_name(&e)));
     }
     let mut add_names: std::collections::HashSet<String> = std::collections::HashSet::new();
     for a in &additions {
@@ -1277,11 +1285,11 @@ pub fn add_files(
         .write(true)
         .create_new(true)
         .open(af.path())?;
-    let mut writer = ZipWriter::new(BufWriter::new(out_file));
+    let mut writer = ZipWriter::new(BufWriter::with_capacity(IO_BUF_CAP, out_file));
     for i in 0..total {
         check_cancelled()?;
         let entry = zip.by_index_raw(i).map_err(ArchiveError::backend)?;
-        let name = entry.name().to_string();
+        let name = zip_entry_name(&entry);
         progress_add(1);
         if add_names.contains(&trim_name(&name)) {
             continue;
@@ -1344,8 +1352,8 @@ pub fn add_files(
             }
         }
         let f = File::open(&a.path)?;
-        let mut reader = BufReader::new(f);
-        io::copy(&mut reader, &mut writer).map_err(classify_io)?;
+        let mut reader = BufReader::with_capacity(IO_BUF_CAP, f);
+        fast_copy(&mut reader, &mut writer).map_err(classify_io)?;
         progress_add(1);
     }
     let buffered = writer.finish().map_err(ArchiveError::backend)?;
@@ -1373,7 +1381,7 @@ pub fn set_entry_meta(
     let mut found = false;
     for i in 0..total {
         let e = zip.by_index_raw(i).map_err(ArchiveError::backend)?;
-        if trim_name(e.name()) == target {
+        if trim_name(&zip_entry_name(&e)) == target {
             found = true;
             break;
         }
@@ -1388,11 +1396,11 @@ pub fn set_entry_meta(
         .write(true)
         .create_new(true)
         .open(af.path())?;
-    let mut writer = ZipWriter::new(BufWriter::new(out_file));
+    let mut writer = ZipWriter::new(BufWriter::with_capacity(IO_BUF_CAP, out_file));
     for i in 0..total {
         check_cancelled()?;
         let entry = zip.by_index_raw(i).map_err(ArchiveError::backend)?;
-        let entry_name = entry.name().to_string();
+        let entry_name = zip_entry_name(&entry);
         let orig_mode = entry.unix_mode();
         let orig_modified = entry.last_modified();
         let is_target = trim_name(&entry_name) == target;
@@ -1490,10 +1498,10 @@ mod edit_tests {
 
     fn raw_entry_info(archive: &Path, name: &str) -> (CompressionMethod, Vec<u8>) {
         let file = File::open(archive).unwrap();
-        let mut zip = ZipArchive::new(BufReader::new(file)).unwrap();
+        let mut zip = ZipArchive::new(BufReader::with_capacity(IO_BUF_CAP, file)).unwrap();
         for i in 0..zip.len() {
             let mut entry = zip.by_index_raw(i).unwrap();
-            if entry.name() == name {
+            if zip_entry_name(&entry) == name {
                 let method = entry.compression();
                 let mut bytes = Vec::new();
                 entry.read_to_end(&mut bytes).unwrap();
@@ -1535,11 +1543,11 @@ mod edit_tests {
 
     fn raw_encrypted(archive: &Path, name: &str) -> (bool, Option<AesMode>) {
         let file = File::open(archive).unwrap();
-        let mut zip = ZipArchive::new(BufReader::new(file)).unwrap();
+        let mut zip = ZipArchive::new(BufReader::with_capacity(IO_BUF_CAP, file)).unwrap();
         for i in 0..zip.len() {
             let entry = zip.by_index_raw(i).unwrap();
-            if entry.name() == name {
-                let aes = entry.get_metadata().aes_mode.map(|(mode, _, _)| mode);
+            if zip_entry_name(&entry) == name {
+                let aes = entry.get_metadata().aes_settings().map(|(mode, _)| mode);
                 return (entry.encrypted(), aes);
             }
         }

@@ -16,6 +16,8 @@ private val Context.dataStore by preferencesDataStore(name = "karchiver_settings
 
 enum class ThemeMode { SYSTEM, LIGHT, DARK, OLED }
 
+enum class TypeFilter { ALL, FOLDERS, FILES }
+
 const val DRAWER_TAB_TRASH = "trash"
 const val DRAWER_TAB_HISTORY = "history"
 const val DRAWER_TAB_PROCESSES = "processes"
@@ -52,12 +54,13 @@ data class AppSettings(
     val dynamicColor: Boolean = true,
     val seedColor: Long? = null,
     val defaultSort: SortBy = SortBy.NAME,
+    val defaultTypeFilter: TypeFilter = TypeFilter.ALL,
     val defaultView: String = "list",
     val defaultAscending: Boolean = true,
     val foldersFirst: Boolean = true,
     val confirmDelete: Boolean = true,
-    val rarEnabled: Boolean = false,
-    val rarWriteEnabled: Boolean = false,
+    val rarEnabled: Boolean = true,
+    val rarWriteEnabled: Boolean = true,
     val elevationMode: String = "off",
     val safAutoFallback: Boolean = true,
     val seeDevicesInUi: Boolean = false,
@@ -102,6 +105,7 @@ class SettingsRepository(private val appContext: Context) {
         val DYNAMIC_COLOR = booleanPreferencesKey("dynamic_color")
         val SEED_COLOR = longPreferencesKey("seed_color")
         val DEFAULT_SORT = stringPreferencesKey("default_sort")
+        val DEFAULT_TYPE_FILTER = stringPreferencesKey("default_type_filter")
         val DEFAULT_VIEW = stringPreferencesKey("default_view")
         val DEFAULT_ASCENDING = booleanPreferencesKey("default_ascending")
         val FOLDERS_FIRST = booleanPreferencesKey("folders_first")
@@ -155,6 +159,51 @@ class SettingsRepository(private val appContext: Context) {
         p[Keys.FAVORITE_ORDER] = favoriteOrderOf(p).filter { it != path }.joinToString("\n")
     }
 
+    suspend fun addFavorites(paths: Collection<String>): Int {
+        var added = 0
+        appContext.dataStore.edit { p ->
+            val current = favoriteOrderOf(p)
+            val existing = current.toSet()
+            val toAdd = paths.filter { it.isNotBlank() && it !in existing }.distinct()
+            added = toAdd.size
+            if (toAdd.isNotEmpty()) {
+                p[Keys.FAVORITE_ORDER] = (current + toAdd).joinToString("\n")
+            }
+        }
+        return added
+    }
+
+    suspend fun removeFavorites(paths: Collection<String>): Int {
+        val removeSet = paths.toSet()
+        var removed = 0
+        appContext.dataStore.edit { p ->
+            val current = favoriteOrderOf(p)
+            val remaining = current.filter { it !in removeSet }
+            removed = current.size - remaining.size
+            if (removed > 0) {
+                p[Keys.FAVORITE_ORDER] = remaining.joinToString("\n")
+            }
+        }
+        return removed
+    }
+
+    suspend fun invertFavorites(paths: Collection<String>): Pair<Int, Int> {
+        val targets = paths.filter { it.isNotBlank() }.distinct()
+        val targetSet = targets.toSet()
+        var added = 0
+        var removed = 0
+        appContext.dataStore.edit { p ->
+            val current = favoriteOrderOf(p)
+            val existing = current.toSet()
+            val toAdd = targets.filter { it !in existing }
+            val remaining = current.filter { it !in targetSet }
+            added = toAdd.size
+            removed = current.size - remaining.size
+            p[Keys.FAVORITE_ORDER] = (remaining + toAdd).joinToString("\n")
+        }
+        return added to removed
+    }
+
     suspend fun setFavoriteOrder(paths: List<String>) = appContext.dataStore.edit { p ->
         p[Keys.FAVORITE_ORDER] = paths.map { it.trim() }.filter { it.isNotEmpty() }.distinct().joinToString("\n")
     }
@@ -196,12 +245,14 @@ class SettingsRepository(private val appContext: Context) {
             seedColor = p[Keys.SEED_COLOR],
             defaultSort = p[Keys.DEFAULT_SORT]?.let { runCatching { SortBy.valueOf(it) }.getOrNull() }
                 ?: SortBy.NAME,
+            defaultTypeFilter = p[Keys.DEFAULT_TYPE_FILTER]?.let { runCatching { TypeFilter.valueOf(it) }.getOrNull() }
+                ?: TypeFilter.ALL,
             defaultView = p[Keys.DEFAULT_VIEW] ?: "list",
             defaultAscending = p[Keys.DEFAULT_ASCENDING] ?: true,
             foldersFirst = p[Keys.FOLDERS_FIRST] ?: true,
             confirmDelete = p[Keys.CONFIRM_DELETE] ?: true,
-            rarEnabled = p[Keys.RAR_ENABLED] ?: false,
-            rarWriteEnabled = p[Keys.RAR_WRITE_ENABLED] ?: false,
+            rarEnabled = true,
+            rarWriteEnabled = true,
             elevationMode = p[Keys.ELEVATION_MODE] ?: "off",
             safAutoFallback = p[Keys.SAF_AUTO_FALLBACK] ?: true,
             seeDevicesInUi = p[Keys.SEE_DEVICES_IN_UI] ?: false,
@@ -253,6 +304,9 @@ class SettingsRepository(private val appContext: Context) {
 
     suspend fun setDefaultSort(value: SortBy) =
         appContext.dataStore.edit { it[Keys.DEFAULT_SORT] = value.name }
+
+    suspend fun setDefaultTypeFilter(value: TypeFilter) =
+        appContext.dataStore.edit { it[Keys.DEFAULT_TYPE_FILTER] = value.name }
 
     suspend fun setDefaultView(value: String) =
         appContext.dataStore.edit { it[Keys.DEFAULT_VIEW] = value }

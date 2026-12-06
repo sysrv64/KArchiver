@@ -49,21 +49,17 @@ object IncomingUriResolver {
         if (cleaned.startsWith("/proc/") || cleaned.startsWith("/dev/") || cleaned.startsWith("pipe:") || cleaned.startsWith("socket:")) {
             return null
         }
+        val emulatedMountRegex = Regex("^/mnt/(?:user/\\d+|pass_through/\\d+|installer/\\d+|runtime/(?:write|read|default))/emulated/\\d+/(.*)$")
+        val dataMediaRegex = Regex("^/data/media/\\d+/(.*)$")
+        val storageEmulatedRegex = Regex("^/storage/emulated/\\d+/(.*)$")
+        val userMountRegex = Regex("^/mnt/(?:user|pass_through)/\\d+/(.*)$")
         val mapped = when {
-            cleaned.startsWith("/mnt/user/0/emulated/0/") ->
-                primaryRoot + "/" + cleaned.removePrefix("/mnt/user/0/emulated/0/")
-            cleaned.startsWith("/mnt/pass_through/0/emulated/0/") ->
-                primaryRoot + "/" + cleaned.removePrefix("/mnt/pass_through/0/emulated/0/")
-            cleaned.startsWith("/mnt/runtime/write/emulated/0/") ->
-                primaryRoot + "/" + cleaned.removePrefix("/mnt/runtime/write/emulated/0/")
-            cleaned.startsWith("/mnt/runtime/read/emulated/0/") ->
-                primaryRoot + "/" + cleaned.removePrefix("/mnt/runtime/read/emulated/0/")
-            cleaned.startsWith("/mnt/runtime/default/emulated/0/") ->
-                primaryRoot + "/" + cleaned.removePrefix("/mnt/runtime/default/emulated/0/")
-            cleaned.startsWith("/mnt/installer/0/emulated/0/") ->
-                primaryRoot + "/" + cleaned.removePrefix("/mnt/installer/0/emulated/0/")
-            cleaned.startsWith("/data/media/0/") ->
-                primaryRoot + "/" + cleaned.removePrefix("/data/media/0/")
+            emulatedMountRegex.matches(cleaned) ->
+                primaryRoot + "/" + emulatedMountRegex.matchEntire(cleaned)!!.groupValues[1]
+            dataMediaRegex.matches(cleaned) ->
+                primaryRoot + "/" + dataMediaRegex.matchEntire(cleaned)!!.groupValues[1]
+            storageEmulatedRegex.matches(cleaned) && !File(cleaned).exists() ->
+                primaryRoot + "/" + storageEmulatedRegex.matchEntire(cleaned)!!.groupValues[1]
             cleaned.startsWith("/mnt/media_rw/") ->
                 "/storage/" + cleaned.removePrefix("/mnt/media_rw/")
             cleaned.startsWith("/mnt/runtime/write/") ->
@@ -72,10 +68,8 @@ object IncomingUriResolver {
                 "/storage/" + cleaned.removePrefix("/mnt/runtime/read/")
             cleaned.startsWith("/mnt/runtime/default/") ->
                 "/storage/" + cleaned.removePrefix("/mnt/runtime/default/")
-            cleaned.startsWith("/mnt/user/0/") ->
-                "/storage/" + cleaned.removePrefix("/mnt/user/0/")
-            cleaned.startsWith("/mnt/pass_through/0/") ->
-                "/storage/" + cleaned.removePrefix("/mnt/pass_through/0/")
+            userMountRegex.matches(cleaned) ->
+                "/storage/" + userMountRegex.matchEntire(cleaned)!!.groupValues[1]
             else -> cleaned
         }
         val candidate = File(mapped)

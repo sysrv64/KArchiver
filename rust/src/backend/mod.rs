@@ -21,9 +21,21 @@ use crate::io_util::{Limits, check_cancelled, log_warn, progress_reset, sanitize
 ///
 /// `level` is `None` when the caller did not ask for a specific level, which
 /// keeps each backend on its own built-in default.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CompressionOptions {
     pub level: Option<i32>,
+    /// Encrypt archive headers (file list) when password-protecting 7z archives.
+    /// Defaults to `true`.
+    pub encrypt_header: bool,
+}
+
+impl Default for CompressionOptions {
+    fn default() -> Self {
+        Self {
+            level: None,
+            encrypt_header: true,
+        }
+    }
 }
 
 /// Valid level range of a single encoder family.

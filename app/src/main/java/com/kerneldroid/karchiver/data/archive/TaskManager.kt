@@ -82,11 +82,12 @@ object TaskManager {
         password: String?,
         elevationMode: String,
         title: String? = null,
-        level: Int = -1
+        level: Int = -1,
+        encryptHeader: Boolean = true
     ): Long {
         attach(context)
         val id = create(TaskKind.COMPRESS, title ?: dest.name, dest.name)
-        ArchiveService.startCompressTask(context, id, sources, dest, format, password, elevationMode, level)
+        ArchiveService.startCompressTask(context, id, sources, dest, format, password, elevationMode, level, encryptHeader)
         return id
     }
 

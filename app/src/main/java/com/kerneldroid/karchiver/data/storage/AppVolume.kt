@@ -293,6 +293,19 @@ fun loadAppVolumes(context: Context): List<AppVolume> {
             }
         } catch (_: Exception) {
         }
+        val chromeOsMyFiles = File("/mnt/chromeos/MyFiles")
+        if (chromeOsMyFiles.exists() && chromeOsMyFiles.isDirectory && chromeOsMyFiles.canRead()) {
+            found.add(
+                AppVolume(
+                    id = "chromeos-myfiles",
+                    label = "My files (ChromeOS)",
+                    root = chromeOsMyFiles,
+                    isRemovable = false,
+                    isPrimary = false,
+                    kind = VolumeKind.INTERNAL
+                )
+            )
+        }
         val seen = HashSet<String>()
         val deduped = ArrayList<AppVolume>()
         for (volume in found.sortedByDescending { it.isPrimary }) {

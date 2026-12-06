@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use rars::{
-    ArchiveFamily, ArchiveReadOptions, ArchiveReader, ArchiveVersion, AttrSource, Builder,
+    ArchiveReadOptions, ArchiveReader, ArchiveVersion, AttrSource, Builder,
     ExtractedEntryMeta, WriteProgress, WriteProgressEvent, WriterResources,
 };
 
@@ -22,6 +22,7 @@ use crate::backend::{
 use crate::content_search::Scanner;
 use crate::error::{ArchiveError, CANCEL_MARKER, LIMIT_MARKER, Result, classify_io};
 use crate::io_util::{
+    IO_BUF_CAP,
     AtomicFile, LimitState, Limits, check_cancelled, create_dir_all_checked, create_output_file,
     is_cancelled, log_warn, reject_symlink_ancestors, safe_join, sanitize_entry_name,
     set_file_mode,
@@ -282,7 +283,7 @@ fn compress_impl(
         .write(true)
         .create_new(true)
         .open(af.path())?;
-    let mut buffered = BufWriter::new(out);
+    let mut buffered = BufWriter::with_capacity(IO_BUF_CAP, out);
     builder
         .write_to(&mut buffered, &resources, Some(&progress))
         .map_err(|e| map_err(e, password.is_some()))?;
@@ -537,7 +538,7 @@ fn open_entry(
         .records
         .push(EntryRecord { name, declared });
     Ok(Box::new(BudgetWriter {
-        inner: BufWriter::new(file),
+        inner: BufWriter::with_capacity(IO_BUF_CAP, file),
         allowance,
         count: 0,
         since_cancel_check: 0,
@@ -575,10 +576,11 @@ fn list_detailed_impl(archive: &Path, password: Option<&[u8]>) -> Result<Preview
         let meta = &member.meta;
         let is_dir = meta.is_directory;
         let modified = meta
-            .file_time
-            .map(|ft| match meta.family {
-                ArchiveFamily::Rar50Plus => u64::from(ft) * 1_000,
-                _ => crate::time_util::dos_to_unix_millis(ft),
+            .modification_time()
+            .map(|ts| {
+                (ts.unix_seconds().max(0) as u64)
+                    .saturating_mul(1_000)
+                    .saturating_add(u64::from(ts.nanoseconds() / 1_000_000))
             })
             .unwrap_or(0);
         out.push(PreviewEntry {

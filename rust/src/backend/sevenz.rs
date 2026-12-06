@@ -16,6 +16,7 @@ use crate::backend::{
 use crate::content_search::Scanner;
 use crate::error::{ArchiveError, CANCEL_MARKER, LIMIT_MARKER, Result, classify_io};
 use crate::io_util::{
+    IO_BUF_CAP, fast_copy,
     AtomicFile, CancelReader, LimitState, LimitedReader, Limits, check_cancelled,
     create_dir_all_checked, create_output_file, is_cancelled, log_warn, progress_add,
     progress_reset, reject_symlink_ancestors, safe_join, sanitize_entry_name, set_file_mode,
@@ -132,6 +133,7 @@ fn compress_impl(
     let mut writer = ArchiveWriter::create(af.path()).map_err(map_err)?;
     let level = lzma2_options(options.level_for(LevelScale::Lzma));
     if let Some(pw) = password {
+        writer.set_encrypt_header(options.encrypt_header);
         writer.set_content_methods(vec![
             AesEncoderOptions::new(Password::new(pw)).into(),
             level.into(),
@@ -227,10 +229,10 @@ fn extract_entry(
     let file = create_output_file(&out)?;
     let mut partial = true;
     let result = (|| -> Result<()> {
-        let mut writer = BufWriter::new(file);
+        let mut writer = BufWriter::with_capacity(IO_BUF_CAP, file);
         let allowance = state.allowance(Some(declared));
         let mut limited = LimitedReader::new(data, allowance);
-        io::copy(&mut limited, &mut writer).map_err(classify_io)?;
+        fast_copy(&mut limited, &mut writer).map_err(classify_io)?;
         writer.flush()?;
         drop(writer);
         set_file_mode(&out)?;
@@ -314,6 +316,16 @@ fn extract_impl(
         .filter(|f| filter.is_none_or(|flt| crate::backend::filter_matches(f.name(), flt)))
         .fold(0u64, |acc, f| acc.saturating_add(f.size()));
     progress_reset(total);
+    let encrypted_names: HashSet<String> = {
+        let parsed = reader.archive();
+        parsed
+            .files
+            .iter()
+            .enumerate()
+            .filter(|(i, f)| !f.is_directory() && entry_is_encrypted(parsed, *i))
+            .map(|(_, f)| f.name().to_string())
+            .collect()
+    };
     let mut state = LimitState::new(limits);
     let mut warnings: Vec<String> = Vec::new();
     let mut fatal: Option<ArchiveError> = None;
@@ -336,10 +348,19 @@ fn extract_impl(
             }
             return Ok(true);
         }
+        let is_enc = encrypted_names.contains(&name);
+        if is_enc && !have_password {
+            fatal = Some(ArchiveError::password_required("archive requires a password"));
+            return Err(sevenz_rust2::Error::Unsupported("karchiver fatal".into()));
+        }
         match extract_entry(entry, &mut *data, &dest_root, &mut state) {
             Ok(()) => Ok(true),
             Err(e) if e.is_fatal() => {
                 fatal = Some(e);
+                Err(sevenz_rust2::Error::Unsupported("karchiver fatal".into()))
+            }
+            Err(ArchiveError::Io(_)) if is_enc && have_password => {
+                fatal = Some(ArchiveError::wrong_password("incorrect password"));
                 Err(sevenz_rust2::Error::Unsupported("karchiver fatal".into()))
             }
             Err(e) => {
@@ -512,6 +533,16 @@ fn test_impl(archive: &Path, limits: &Limits, password: Option<&str>) -> Result<
     };
     let mut reader =
         ArchiveReader::open(archive, pw).map_err(|e| map_open_err_pw(e, have_password))?;
+    let encrypted_names: HashSet<String> = {
+        let parsed = reader.archive();
+        parsed
+            .files
+            .iter()
+            .enumerate()
+            .filter(|(i, f)| !f.is_directory() && entry_is_encrypted(parsed, *i))
+            .map(|(_, f)| f.name().to_string())
+            .collect()
+    };
     let mut state = LimitState::new(limits);
     let mut failures: Vec<TestFailure> = Vec::new();
     let mut total_size: u64 = 0;
@@ -574,10 +605,15 @@ fn test_impl(archive: &Path, limits: &Limits, password: Option<&str>) -> Result<
                 return Ok(true);
             }
         }
+        let is_enc = encrypted_names.contains(&name);
+        if is_enc && !have_password {
+            fatal = Some(ArchiveError::password_required("archive requires a password"));
+            return Err(sevenz_rust2::Error::Unsupported("karchiver fatal".into()));
+        }
         let allowance = state.allowance(Some(declared));
         let mut limited = LimitedReader::new(&mut *data, allowance);
         let mut sink = io::sink();
-        match io::copy(&mut limited, &mut sink).map_err(classify_io) {
+        match fast_copy(&mut limited, &mut sink).map_err(classify_io) {
             Ok(_) => {
                 let written = limited.count();
                 match state.finish_entry(&name, Some(declared), written) {
@@ -599,6 +635,10 @@ fn test_impl(archive: &Path, limits: &Limits, password: Option<&str>) -> Result<
             }
             Err(e) if e.is_fatal() => {
                 fatal = Some(e);
+                Err(sevenz_rust2::Error::Unsupported("karchiver fatal".into()))
+            }
+            Err(ArchiveError::Io(_)) if is_enc && have_password => {
+                fatal = Some(ArchiveError::wrong_password("incorrect password"));
                 Err(sevenz_rust2::Error::Unsupported("karchiver fatal".into()))
             }
             Err(e) => {

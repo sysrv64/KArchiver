@@ -19,7 +19,9 @@ import com.kerneldroid.karchiver.MainActivity
 import com.kerneldroid.karchiver.R
 import com.kerneldroid.karchiver.data.CompressFormat
 import com.kerneldroid.karchiver.data.FileSystemRepository
+import com.kerneldroid.karchiver.data.MediaScanHelper
 import com.kerneldroid.karchiver.data.RustBridge
+import com.kerneldroid.karchiver.data.normalizeArchiveName
 import com.kerneldroid.karchiver.data.elevation.RootEngine
 import com.kerneldroid.karchiver.data.storage.SafBridge
 import com.kerneldroid.karchiver.data.storage.SafGrants
@@ -53,6 +55,7 @@ class ArchiveService : Service() {
         const val EXTRA_ONLY_NAMES = "extra_only_names"
         const val EXTRA_TASK_ID = "extra_task_id"
         const val EXTRA_LEVEL = "extra_level"
+        const val EXTRA_ENCRYPT_HEADER = "extra_encrypt_header"
         const val CHANNEL_ID = "archive_ops"
         const val DONE_CHANNEL_ID = "archive_done"
         const val NOTIFICATION_ID = 1
@@ -90,7 +93,8 @@ class ArchiveService : Service() {
             format: CompressFormat,
             password: String?,
             elevationMode: String,
-            level: Int = -1
+            level: Int = -1,
+            encryptHeader: Boolean = true
         ) {
             val intent = Intent(context, ArchiveService::class.java)
             intent.action = ACTION_START
@@ -103,6 +107,7 @@ class ArchiveService : Service() {
             intent.putExtra(EXTRA_PASSWORD, password)
             intent.putExtra(EXTRA_ELEVATION, elevationMode)
             intent.putExtra(EXTRA_LEVEL, level)
+            intent.putExtra(EXTRA_ENCRYPT_HEADER, encryptHeader)
             context.startForegroundService(intent)
         }
 
@@ -126,10 +131,11 @@ class ArchiveService : Service() {
             format: CompressFormat,
             password: String?,
             elevationMode: String,
-            level: Int = -1
+            level: Int = -1,
+            encryptHeader: Boolean = true
         ) {
             val taskId = TaskManager.create(TaskKind.COMPRESS, dest.name, dest.name)
-            startCompressTask(context, taskId, sources, dest, format, password, elevationMode, level)
+            startCompressTask(context, taskId, sources, dest, format, password, elevationMode, level, encryptHeader)
         }
 
         fun startExtract(
@@ -165,7 +171,8 @@ class ArchiveService : Service() {
         val password: String?,
         val elevationMode: String,
         val onlyNames: List<String>?,
-        val level: Int = -1
+        val level: Int = -1,
+        val encryptHeader: Boolean = true
     )
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -244,7 +251,8 @@ class ArchiveService : Service() {
                     password = password,
                     elevationMode = elevationMode,
                     onlyNames = null,
-                    level = intent.getIntExtra(EXTRA_LEVEL, -1)
+                    level = intent.getIntExtra(EXTRA_LEVEL, -1),
+                    encryptHeader = intent.getBooleanExtra(EXTRA_ENCRYPT_HEADER, true)
                 )
             }
             OpKind.EXTRACT -> {
@@ -350,7 +358,7 @@ class ArchiveService : Service() {
                 } catch (_: Exception) {
                     CompressFormat.ZIP
                 }
-                repo.compress(sources, dest, format, spec.password, spec.taskId, spec.level)
+                repo.compress(sources, dest, format, spec.password, spec.taskId, spec.level, spec.encryptHeader)
             }
             OpKind.EXTRACT -> {
                 repo.extract(
@@ -365,6 +373,19 @@ class ArchiveService : Service() {
             }
         }
         if (result.isSuccess) {
+            when (spec.kind) {
+                OpKind.EXTRACT -> MediaScanHelper.scanTree(applicationContext, File(spec.destPath))
+                OpKind.COMPRESS -> {
+                    val rawDest = File(spec.destPath)
+                    val format = try {
+                        CompressFormat.valueOf(spec.formatName ?: CompressFormat.ZIP.name)
+                    } catch (_: Exception) {
+                        CompressFormat.ZIP
+                    }
+                    val normalized = File(rawDest.parentFile, normalizeArchiveName(rawDest.name, format))
+                    MediaScanHelper.scanTree(applicationContext, if (normalized.exists()) normalized else rawDest)
+                }
+            }
             return OpOutcome.Success
         }
         val error = result.exceptionOrNull()
@@ -681,7 +702,7 @@ class ArchiveService : Service() {
         val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle(title)
             .setContentText(text)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_notification_archive)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
         if (indeterminate) {
@@ -727,7 +748,7 @@ class ArchiveService : Service() {
         val notification = NotificationCompat.Builder(this, DONE_CHANNEL_ID)
             .setContentTitle(title)
             .setContentText(text)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_notification_archive)
             .setContentIntent(contentPending)
             .setAutoCancel(true)
             .setOngoing(false)

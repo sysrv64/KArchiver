@@ -23,6 +23,7 @@ use crate::content_search::Scanner;
 use crate::error::{ArchiveError, Result, classify_io};
 use crate::format::Format;
 use crate::io_util::{
+    IO_BUF_CAP, fast_copy, worker_threads,
     AtomicFile, LimitState, LimitedReader, Limits, check_cancelled, create_output_file,
     finish_bufwriter, progress_reset, reject_symlink_ancestors, safe_join, set_file_mode,
 };
@@ -98,33 +99,34 @@ pub fn compress(
     progress_reset(md.len());
     check_cancelled()?;
     let allowance = state.allowance(Some(md.len()));
-    let mut limited = LimitedReader::new(BufReader::new(File::open(src)?), allowance);
-    let buf = BufWriter::new(out);
+    let mut limited = LimitedReader::new(BufReader::with_capacity(IO_BUF_CAP, File::open(src)?), allowance);
+    let buf = BufWriter::with_capacity(IO_BUF_CAP, out);
 
     match format {
         Format::Gzip => {
             let mut enc = GzEncoder::new(buf, gz_compression(options));
-            io::copy(&mut limited, &mut enc).map_err(classify_io)?;
+            fast_copy(&mut limited, &mut enc).map_err(classify_io)?;
             finish_bufwriter(enc.finish()?)?;
         }
         Format::Bzip2 => {
             let mut enc = BzEncoder::new(buf, bz2_compression(options));
-            io::copy(&mut limited, &mut enc).map_err(classify_io)?;
+            fast_copy(&mut limited, &mut enc).map_err(classify_io)?;
             finish_bufwriter(enc.finish()?)?;
         }
         Format::Xz => {
             let mut enc = XzWriter::new(buf, xz_options(options))?;
-            io::copy(&mut limited, &mut enc).map_err(classify_io)?;
+            fast_copy(&mut limited, &mut enc).map_err(classify_io)?;
             finish_bufwriter(enc.finish()?)?;
         }
         Format::Zstd => {
             let mut enc = ZstdEncoder::new(buf, zstd_level(options))?;
-            io::copy(&mut limited, &mut enc).map_err(classify_io)?;
+            let _ = enc.multithread(worker_threads());
+            fast_copy(&mut limited, &mut enc).map_err(classify_io)?;
             finish_bufwriter(enc.finish()?)?;
         }
         Format::Lz4 => {
             let mut enc = FrameEncoder::new(buf);
-            io::copy(&mut limited, &mut enc).map_err(classify_io)?;
+            fast_copy(&mut limited, &mut enc).map_err(classify_io)?;
             let inner = enc.finish().map_err(ArchiveError::backend)?;
             finish_bufwriter(inner)?;
         }
@@ -142,7 +144,7 @@ pub fn compress(
 
 fn open_decoder(archive: &Path, format: Format) -> Result<Box<dyn Read>> {
     let file = File::open(archive)?;
-    let buffered = BufReader::new(file);
+    let buffered = BufReader::with_capacity(IO_BUF_CAP, file);
     let reader: Box<dyn Read> = match format {
         Format::Gzip => Box::new(MultiGzDecoder::new(buffered)),
         Format::Bzip2 => Box::new(MultiBzDecoder::new(buffered)),
@@ -185,8 +187,8 @@ pub fn extract(archive: &Path, dest: &Path, format: Format, limits: &Limits) -> 
     let mut limited = LimitedReader::new(reader, allowance);
     let file = create_output_file(&out)?;
     let result = (|| -> Result<()> {
-        let mut writer = BufWriter::new(file);
-        io::copy(&mut limited, &mut writer).map_err(classify_io)?;
+        let mut writer = BufWriter::with_capacity(IO_BUF_CAP, file);
+        fast_copy(&mut limited, &mut writer).map_err(classify_io)?;
         writer.flush()?;
         drop(writer);
         set_file_mode(&out)?;
@@ -277,7 +279,7 @@ pub fn test(archive: &Path, format: Format, limits: &Limits) -> Result<TestRepor
     let reader = open_decoder(archive, format)?;
     let mut limited = LimitedReader::new(reader, allowance);
     let mut sink = io::sink();
-    match io::copy(&mut limited, &mut sink).map_err(classify_io) {
+    match fast_copy(&mut limited, &mut sink).map_err(classify_io) {
         Ok(_) => {
             let written = limited.count();
             match state.finish_entry(&name, None, written) {

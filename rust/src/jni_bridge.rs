@@ -52,8 +52,13 @@ fn password_str(bytes: &WipedBytes) -> Result<&str> {
 }
 
 fn compression_options(level: jint) -> backend::CompressionOptions {
+    compression_options_with_header(level, true)
+}
+
+fn compression_options_with_header(level: jint, encrypt_header: bool) -> backend::CompressionOptions {
     backend::CompressionOptions {
         level: if level < 0 { None } else { Some(level) },
+        encrypt_header,
     }
 }
 
@@ -446,6 +451,38 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_getTaskPro
         },
         Err(_) => JLongArray::default(),
     }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_compressWithPasswordOptions(
+    env: EnvUnowned,
+    _class: JClass,
+    task_id: jlong,
+    src_array: JObjectArray,
+    dest_str: JString,
+    level: jint,
+    password_bytes: JByteArray,
+    encrypt_header: jboolean,
+) -> jint {
+    let mut guard = unsafe { AttachGuard::from_unowned(env.as_raw()) };
+    let env = guard.borrow_env_mut();
+    let outcome = catch_unwind(AssertUnwindSafe(|| -> Result<()> {
+        let _guard = crate::io_util::TaskGuard::new(task_id as u64);
+        let sources = read_sources(env, &src_array)?;
+        let dest = PathBuf::from(read_string(env, &dest_str)?);
+        let password = read_password(env, &password_bytes)?;
+        let pw = password_str(&password)?;
+        let format = format::format_for_destination(&dest)?;
+        backend::compress_with_password(
+            &sources,
+            &dest,
+            format,
+            &Limits::default(),
+            pw,
+            &compression_options_with_header(level, encrypt_header),
+        )
+    }));
+    finish_int(env, "compressWithPasswordOptions", outcome)
 }
 
 #[unsafe(no_mangle)]

@@ -230,3 +230,52 @@ fn password_for_tar_is_unsupported() {
         other => panic!("expected Unsupported, got {other:?}"),
     }
 }
+
+#[test]
+fn sevenz_aes_unencrypted_header_lists_without_password_but_protects_data() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src");
+    make_tree(&src);
+    let dest = dir.path().join("visible-list.7z");
+    let opts = CompressionOptions {
+        level: None,
+        encrypt_header: false,
+    };
+    backend::compress_with_password(
+        std::slice::from_ref(&src),
+        &dest,
+        Format::SevenZ,
+        &Limits::default(),
+        PASSWORD,
+        &opts,
+    )
+    .unwrap();
+
+    // Header is NOT encrypted, so listing without password succeeds.
+    let listing = backend::list_detailed(&dest, Format::SevenZ).unwrap();
+    assert!(!listing.entries.is_empty());
+    assert!(listing.encrypted);
+
+    // Extraction without password must fail with PasswordRequired.
+    let out_no_pw = dir.path().join("out_no_pw");
+    match backend::extract(&dest, &out_no_pw, Format::SevenZ, &Limits::default()) {
+        Err(e) if is_password_required(&e) => {}
+        other => panic!("expected PasswordRequired, got {other:?}"),
+    }
+
+    // Extraction with wrong password must fail with WrongPassword.
+    let out_wrong = dir.path().join("out_wrong");
+    match backend::extract_with_password(&dest, &out_wrong, Format::SevenZ, &Limits::default(), WRONG) {
+        Err(e) if is_wrong_password(&e) => {}
+        other => panic!("expected WrongPassword, got {other:?}"),
+    }
+
+    // Extraction with right password succeeds.
+    let out_ok = dir.path().join("out_ok");
+    backend::extract_with_password(&dest, &out_ok, Format::SevenZ, &Limits::default(), PASSWORD)
+        .unwrap();
+    assert_eq!(
+        fs::read_to_string(out_ok.join("src/hello.txt")).unwrap(),
+        "hello secret world"
+    );
+}

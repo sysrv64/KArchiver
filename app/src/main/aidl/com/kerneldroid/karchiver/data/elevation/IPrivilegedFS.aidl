@@ -8,4 +8,8 @@ interface IPrivilegedFS {
     int makeDirs(String path) = 3;
     int setMode(String path, int mode) = 4;
     ParcelFileDescriptor openFile(in String path, int mode) = 5;
+    int renamePath(String src, String dst) = 6;
+    int copyPath(String src, String dst) = 7;
+    int setLastModified(String path, long millis) = 8;
+    List<String> listDirPaged(String path, int offset, int limit) = 9;
 }

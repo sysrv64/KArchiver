@@ -15,7 +15,7 @@ fn make_tree(root: &Path) {
 }
 
 fn options(level: Option<i32>) -> CompressionOptions {
-    CompressionOptions { level }
+    CompressionOptions { level, ..Default::default() }
 }
 
 fn assert_roundtrips(format: Format, name: &str) {

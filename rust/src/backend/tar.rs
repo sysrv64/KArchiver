@@ -24,6 +24,7 @@ use crate::content_search::Scanner;
 use crate::error::{ArchiveError, Result, classify_io};
 use crate::format::Format;
 use crate::io_util::{
+    IO_BUF_CAP, fast_copy, worker_threads,
     AtomicFile, LimitState, LimitedReader, Limits, check_cancelled, create_dir_all_checked,
     create_output_file, finish_bufwriter, log_warn, progress_add, progress_reset,
     reject_symlink_ancestors, safe_join, safe_link_target, sanitize_entry_name, set_file_mode,
@@ -65,7 +66,7 @@ fn add_entry<W: Write>(
 
     state.begin_entry(&entry.name, Some(entry.size))?;
     let allowance = state.allowance(Some(entry.size));
-    let reader = BufReader::new(File::open(&entry.path)?);
+    let reader = BufReader::with_capacity(IO_BUF_CAP, File::open(&entry.path)?);
     let mut limited = LimitedReader::new(reader, allowance);
     builder
         .append_data(&mut header, &entry.name, &mut limited)
@@ -122,7 +123,7 @@ pub fn compress(
         .write(true)
         .create_new(true)
         .open(af.path())?;
-    let buf = BufWriter::new(out);
+    let buf = BufWriter::with_capacity(IO_BUF_CAP, out);
 
     match format {
         Format::Tar => {
@@ -168,7 +169,8 @@ pub fn compress(
             flush_buf(inner)?;
         }
         Format::TarZst => {
-            let enc = ZstdEncoder::new(buf, zstd_level(options))?;
+            let mut enc = ZstdEncoder::new(buf, zstd_level(options))?;
+            let _ = enc.multithread(worker_threads());
             let mut builder = Builder::new(enc);
             for e in &entries {
                 check_cancelled()?;
@@ -202,7 +204,7 @@ pub fn compress(
 
 fn open_tar_reader(archive: &Path, format: Format) -> Result<Box<dyn Read>> {
     let file = File::open(archive)?;
-    let buffered = BufReader::new(file);
+    let buffered = BufReader::with_capacity(IO_BUF_CAP, file);
     let reader: Box<dyn Read> = match format {
         Format::Tar => Box::new(buffered),
         Format::TarGz => Box::new(MultiGzDecoder::new(buffered)),
@@ -316,10 +318,10 @@ fn extract_entry<R: Read>(
     let file = create_output_file(&out)?;
     let mut partial = true;
     let result = (|| -> Result<()> {
-        let mut writer = BufWriter::new(file);
+        let mut writer = BufWriter::with_capacity(IO_BUF_CAP, file);
         let allowance = state.allowance(Some(declared));
         let mut limited = LimitedReader::new(entry, allowance);
-        io::copy(&mut limited, &mut writer).map_err(classify_io)?;
+        fast_copy(&mut limited, &mut writer).map_err(classify_io)?;
         writer.flush()?;
         drop(writer);
         set_file_mode(&out)?;
@@ -594,7 +596,7 @@ pub fn test(archive: &Path, format: Format, limits: &Limits) -> Result<TestRepor
         let allowance = state.allowance(Some(declared));
         let mut limited = LimitedReader::new(&mut entry, allowance);
         let mut sink = io::sink();
-        match io::copy(&mut limited, &mut sink).map_err(classify_io) {
+        match fast_copy(&mut limited, &mut sink).map_err(classify_io) {
             Ok(_) => {
                 let written = limited.count();
                 match state.finish_entry(&name, Some(declared), written) {
@@ -757,7 +759,7 @@ fn edit_tar(archive: &Path, format: Format, op: &EditOp<'_>) -> Result<()> {
         .write(true)
         .create_new(true)
         .open(af.path())?;
-    let buf = BufWriter::new(out);
+    let buf = BufWriter::with_capacity(IO_BUF_CAP, out);
     match format {
         Format::Tar => {
             let mut builder = Builder::new(buf);
@@ -940,7 +942,7 @@ fn edit_tar_inner<W: Write>(
                 header.set_mtime(mtime);
                 header.set_cksum();
                 let file = File::open(&a.path)?;
-                let mut reader = BufReader::new(file);
+                let mut reader = BufReader::with_capacity(IO_BUF_CAP, file);
                 builder
                     .append_data(&mut header, &a.name, &mut reader)
                     .map_err(ArchiveError::backend)?;
