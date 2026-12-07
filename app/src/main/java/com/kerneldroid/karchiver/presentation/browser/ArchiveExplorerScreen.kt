@@ -133,7 +133,7 @@ fun ArchiveExplorerRoute(
     val haptics = LocalHapticFeedback.current
 
     val writable = archive.isFile && archive.canWrite()
-    val canEdit = writable && !isRarArchive(archive)
+    val canEdit = writable && FormatRegistry.isEditableArchiveName(archive.name)
     val selectionMode = state.selected.isNotEmpty()
 
     var addError by remember(archive.absolutePath) { mutableStateOf<String?>(null) }

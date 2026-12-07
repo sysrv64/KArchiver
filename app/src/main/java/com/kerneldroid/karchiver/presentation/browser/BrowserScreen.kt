@@ -1168,13 +1168,15 @@ fun BrowserScreen(
                         }
                     }
                     if (levelSpec != null) {
-                        val fastLevel = maxOf(levelSpec.min, 1)
-                        val levelPresets = listOf(
-                            0 to R.string.browser_compress_level_store,
-                            fastLevel to R.string.browser_compress_level_fast,
-                            levelSpec.default to R.string.browser_compress_level_normal,
-                            levelSpec.max to R.string.browser_compress_level_best
-                        ).distinctBy { it.first }
+                        val fastLevel = if (levelSpec.zeroMeansStore) maxOf(levelSpec.min, 1) else levelSpec.min
+                        val levelPresets = buildList {
+                            if (levelSpec.zeroMeansStore) {
+                                add(0 to R.string.browser_compress_level_store)
+                            }
+                            add(fastLevel to R.string.browser_compress_level_fast)
+                            add(levelSpec.default to R.string.browser_compress_level_normal)
+                            add(levelSpec.max to R.string.browser_compress_level_best)
+                        }.distinctBy { it.first }
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(
                                 stringResource(R.string.browser_compress_level_label),

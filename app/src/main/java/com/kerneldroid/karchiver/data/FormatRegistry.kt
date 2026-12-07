@@ -23,7 +23,10 @@ object FormatRegistry {
         fun a(ext: String, mime: String) = put(ext, FormatInfo(ext, mime, AppSymbols.Archive, FormatCategory.ARCHIVE))
         a("zip","application/zip"); a("7z","application/x-7z-compressed"); a("rar","application/vnd.rar")
         a("tar","application/x-tar"); a("gz","application/gzip"); a("tgz","application/gzip")
-        a("bz2","application/x-bzip2"); a("xz","application/x-xz"); a("zst","application/zstd"); a("lz4","application/x-lz4")
+        a("bz2","application/x-bzip2"); a("tbz2","application/x-bzip2"); a("tbz","application/x-bzip2")
+        a("xz","application/x-xz"); a("txz","application/x-xz")
+        a("zst","application/zstd"); a("tzst","application/zstd")
+        a("lz4","application/x-lz4"); a("tlz4","application/x-lz4")
 
         fun app(ext: String, mime: String) = put(ext, FormatInfo(ext, mime, AppSymbols.Android, FormatCategory.APP))
         app("apk","application/vnd.android.package-archive"); app("xapk","application/x-xapk"); app("apks","application/x-apks")
@@ -46,6 +49,46 @@ object FormatRegistry {
 
     fun isArchive(ext: String): Boolean = forExtension(ext).category == FormatCategory.ARCHIVE
     fun isApp(ext: String): Boolean = forExtension(ext).category == FormatCategory.APP
+
+    fun isSplitArchiveName(name: String): Boolean {
+        val lower = name.lowercase()
+        val zipIdx = lower.lastIndexOf(".zip.")
+        if (zipIdx >= 0) {
+            val tail = lower.substring(zipIdx + 5)
+            if (tail.isNotEmpty() && tail.all { it.isDigit() }) return true
+        }
+        val sevenIdx = lower.lastIndexOf(".7z.")
+        if (sevenIdx >= 0) {
+            val tail = lower.substring(sevenIdx + 4)
+            if (tail.isNotEmpty() && tail.all { it.isDigit() }) return true
+        }
+        val zIdx = lower.lastIndexOf(".z")
+        if (zIdx > 0 && !lower.endsWith(".zip")) {
+            val tail = lower.substring(zIdx + 2)
+            if (tail.isNotEmpty() && tail.all { it.isDigit() }) return true
+        }
+        return false
+    }
+
+    /**
+     * Mirrors Rust `backend::delete_entries` / `add_files` / `rename_entry` editability rules:
+     * supports ZIP/CBZ, 7Z, and TAR family (unencrypted); rejects RAR/CBR, single-stream
+     * compressors (`.gz`, `.bz2`, `.xz`, `.zst`, `.lz4`), and split volumes.
+     */
+    fun isEditableArchiveName(name: String): Boolean {
+        val lower = name.lowercase()
+        if (isSplitArchiveName(lower)) return false
+        if (lower.endsWith(".rar") || lower.endsWith(".cbr")) return false
+        val editableSuffixes = listOf(
+            ".zip", ".cbz", ".7z",
+            ".tar", ".tar.gz", ".tgz",
+            ".tar.bz2", ".tbz2", ".tbz",
+            ".tar.xz", ".txz",
+            ".tar.zst", ".tzst",
+            ".tar.lz4", ".tlz4"
+        )
+        return editableSuffixes.any { lower.endsWith(it) }
+    }
 }
 
 fun suggestedArchiveName(
