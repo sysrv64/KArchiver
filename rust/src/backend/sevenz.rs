@@ -332,11 +332,23 @@ fn compress_impl(
     af.commit()
 }
 
+fn archive_compressed_size(archive: &Path) -> u64 {
+    if let Ok(Some(segments)) = resolve_split_segments(archive) {
+        segments
+            .iter()
+            .filter_map(|p| std::fs::metadata(p).ok().map(|m| m.len()))
+            .fold(0u64, u64::saturating_add)
+    } else {
+        std::fs::metadata(archive).map(|m| m.len()).unwrap_or(0)
+    }
+}
+
 fn extract_entry(
     entry: &ArchiveEntry,
     data: &mut dyn Read,
     root: &Path,
     state: &mut LimitState,
+    archive_compressed: u64,
     dir_mtimes: &mut Vec<(PathBuf, u64)>,
 ) -> Result<()> {
     check_cancelled()?;
@@ -361,11 +373,25 @@ fn extract_entry(
     reject_symlink_ancestors(root, &out)?;
 
     state.begin_entry(&name, Some(declared))?;
+    if archive_compressed > 0 {
+        state.check_ratio(
+            &name,
+            archive_compressed,
+            state.total_out().saturating_add(declared),
+        )?;
+    }
     let file = create_output_file(&out)?;
     let mut partial = true;
     let result = (|| -> Result<()> {
         let mut writer = BufWriter::with_capacity(IO_BUF_CAP, file);
-        let allowance = state.allowance(Some(declared));
+        let ratio_rem = if archive_compressed > 0 {
+            state
+                .ratio_allowance(archive_compressed)
+                .saturating_sub(state.total_out())
+        } else {
+            u64::MAX
+        };
+        let allowance = state.allowance(Some(declared)).min(ratio_rem);
         let mut limited = LimitedReader::new(data, allowance);
         fast_copy(&mut limited, &mut writer).map_err(classify_io)?;
         writer.flush()?;
@@ -374,7 +400,15 @@ fn extract_entry(
         if mtime_millis > 0 {
             let _ = set_file_mtime(&out, mtime_millis);
         }
-        state.finish_entry(&name, Some(declared), limited.count())?;
+        let written = limited.count();
+        if archive_compressed > 0 {
+            state.check_ratio(
+                &name,
+                archive_compressed,
+                state.total_out().saturating_add(written),
+            )?;
+        }
+        state.finish_entry(&name, Some(declared), written)?;
         partial = false;
         Ok(())
     })();
@@ -463,6 +497,7 @@ fn extract_impl(
             .map(|(_, f)| f.name().to_string())
             .collect()
     };
+    let archive_compressed = archive_compressed_size(archive);
     let mut state = LimitState::new(limits);
     let mut warnings: Vec<String> = Vec::new();
     let mut dir_mtimes: Vec<(PathBuf, u64)> = Vec::new();
@@ -491,7 +526,7 @@ fn extract_impl(
             fatal = Some(ArchiveError::password_required("archive requires a password"));
             return Err(sevenz_rust2::Error::Unsupported("karchiver fatal".into()));
         }
-        match extract_entry(entry, &mut *data, &dest_root, &mut state, &mut dir_mtimes) {
+        match extract_entry(entry, &mut *data, &dest_root, &mut state, archive_compressed, &mut dir_mtimes) {
             Ok(()) => Ok(true),
             Err(e) if e.is_fatal() => {
                 fatal = Some(e);
@@ -681,6 +716,7 @@ fn test_impl(archive: &Path, limits: &Limits, password: Option<&str>) -> Result<
             .map(|(_, f)| f.name().to_string())
             .collect()
     };
+    let archive_compressed = archive_compressed_size(archive);
     let mut state = LimitState::new(limits);
     let mut failures: Vec<TestFailure> = Vec::new();
     let mut total_size: u64 = 0;
@@ -748,12 +784,39 @@ fn test_impl(archive: &Path, limits: &Limits, password: Option<&str>) -> Result<
             fatal = Some(ArchiveError::password_required("archive requires a password"));
             return Err(sevenz_rust2::Error::Unsupported("karchiver fatal".into()));
         }
-        let allowance = state.allowance(Some(declared));
+        if archive_compressed > 0
+            && let Err(e) = state.check_ratio(
+                &name,
+                archive_compressed,
+                state.total_out().saturating_add(declared),
+            )
+        {
+            fatal = Some(e);
+            return Err(sevenz_rust2::Error::Unsupported("karchiver fatal".into()));
+        }
+        let ratio_rem = if archive_compressed > 0 {
+            state
+                .ratio_allowance(archive_compressed)
+                .saturating_sub(state.total_out())
+        } else {
+            u64::MAX
+        };
+        let allowance = state.allowance(Some(declared)).min(ratio_rem);
         let mut limited = LimitedReader::new(&mut *data, allowance);
         let mut sink = io::sink();
         match fast_copy(&mut limited, &mut sink).map_err(classify_io) {
             Ok(_) => {
                 let written = limited.count();
+                if archive_compressed > 0
+                    && let Err(e) = state.check_ratio(
+                        &name,
+                        archive_compressed,
+                        state.total_out().saturating_add(written),
+                    )
+                {
+                    fatal = Some(e);
+                    return Err(sevenz_rust2::Error::Unsupported("karchiver fatal".into()));
+                }
                 match state.finish_entry(&name, Some(declared), written) {
                     Ok(()) => {
                         total_size = total_size.saturating_add(written);
@@ -809,12 +872,17 @@ fn test_impl(archive: &Path, limits: &Limits, password: Option<&str>) -> Result<
 }
 
 fn trim_name(value: &str) -> String {
-    value.trim_end_matches('/').to_string()
+    let normalized = value.replace('\\', "/");
+    let mut s = normalized.as_str();
+    while let Some(rest) = s.strip_prefix("./") {
+        s = rest;
+    }
+    s.trim_end_matches('/').to_string()
 }
 
 fn entry_matches(entry: &str, target: &str) -> bool {
-    let e = entry.trim_end_matches('/');
-    let t = target.trim_end_matches('/');
+    let e = trim_name(entry);
+    let t = trim_name(target);
     if t.is_empty() {
         return false;
     }

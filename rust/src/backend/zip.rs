@@ -245,6 +245,16 @@ fn dir_options() -> SimpleFileOptions {
         .unix_permissions(0o755)
 }
 
+fn dir_options_from(mode: Option<u32>, modified: Option<DateTime>) -> SimpleFileOptions {
+    let mut opts = SimpleFileOptions::default()
+        .compression_method(CompressionMethod::Stored)
+        .unix_permissions(mode.unwrap_or(0o755));
+    if let Some(dt) = modified {
+        opts = opts.last_modified_time(dt);
+    }
+    opts
+}
+
 fn zip_datetime_to_millis(dt: DateTime) -> u64 {
     let days =
         crate::time_util::days_from_civil(dt.year() as i64, dt.month() as u32, dt.day() as u32);
@@ -328,54 +338,47 @@ fn split_zip_segments(src_path: &Path, dest: &Path, chunk: u64) -> Result<bool> 
         .file_name()
         .ok_or_else(|| ArchiveError::invalid("destination has no file name"))?
         .to_string_lossy();
-    let stem = if file_name.to_ascii_lowercase().ends_with(".zip") && file_name.len() > 4 {
-        &file_name[..file_name.len() - 4]
+    let base_name = if file_name.to_ascii_lowercase().ends_with(".zip") {
+        file_name.into_owned()
     } else {
-        &file_name
+        format!("{file_name}.zip")
     };
 
-    let mut created: Vec<PathBuf> = Vec::with_capacity(num_parts as usize);
+    let mut atomic_parts: Vec<AtomicFile> = Vec::with_capacity(num_parts as usize);
     let mut buf = vec![0u8; IO_BUF_CAP];
-    let write_res = (|| -> Result<()> {
-        for part_idx in 1..=num_parts {
+    for part_idx in 1..=num_parts {
+        check_cancelled()?;
+        let part_path = dir.join(format!("{base_name}.{part_idx:03}"));
+        let af = AtomicFile::new(&part_path)?;
+        let part_file = File::options()
+            .write(true)
+            .create_new(true)
+            .open(af.path())?;
+        let mut out = BufWriter::with_capacity(IO_BUF_CAP, part_file);
+        let mut remaining = if part_idx < num_parts {
+            chunk
+        } else {
+            total_len.saturating_sub(chunk.saturating_mul(num_parts - 1))
+        };
+        while remaining > 0 {
             check_cancelled()?;
-            let part_path = if part_idx < num_parts {
-                dir.join(format!("{stem}.z{part_idx:02}"))
-            } else {
-                dir.join(format!("{stem}.zip"))
-            };
-            let part_file = File::create(&part_path)?;
-            created.push(part_path);
-            let mut out = BufWriter::with_capacity(IO_BUF_CAP, part_file);
-            let mut remaining = if part_idx < num_parts {
-                chunk
-            } else {
-                total_len.saturating_sub(chunk.saturating_mul(num_parts - 1))
-            };
-            while remaining > 0 {
-                check_cancelled()?;
-                let to_read = (buf.len() as u64).min(remaining) as usize;
-                let n = reader.read(&mut buf[..to_read])?;
-                if n == 0 {
-                    break;
-                }
-                out.write_all(&buf[..n])?;
-                remaining -= n as u64;
+            let to_read = (buf.len() as u64).min(remaining) as usize;
+            let n = reader.read(&mut buf[..to_read])?;
+            if n == 0 {
+                break;
             }
-            out.flush()?;
-            let inner = out
-                .into_inner()
-                .map_err(|e| ArchiveError::Io(e.into_error()))?;
-            inner.sync_all()?;
+            out.write_all(&buf[..n])?;
+            remaining -= n as u64;
         }
-        Ok(())
-    })();
-
-    if let Err(e) = write_res {
-        for path in created {
-            let _ = std::fs::remove_file(path);
-        }
-        return Err(e);
+        out.flush()?;
+        let inner = out
+            .into_inner()
+            .map_err(|e| ArchiveError::Io(e.into_error()))?;
+        inner.sync_all()?;
+        atomic_parts.push(af);
+    }
+    for af in atomic_parts {
+        af.commit()?;
     }
     Ok(true)
 }
@@ -706,8 +709,72 @@ fn detailed_entries<R: Read + Seek>(zip: &mut ZipArchive<R>) -> Result<PreviewLi
     Ok(PreviewListing::new(out))
 }
 
-pub fn list_detailed_with_password(archive: &Path, _password: &[u8]) -> Result<PreviewListing> {
-    list_detailed(archive)
+fn verify_zip_password<R: Read + Seek>(
+    zip: &mut ZipArchive<R>,
+    password: Option<&[u8]>,
+) -> Result<()> {
+    let mut first_encrypted: Option<usize> = None;
+    for i in 0..zip.len() {
+        check_cancelled()?;
+        let entry = zip.by_index_raw(i).map_err(ArchiveError::backend)?;
+        if entry.encrypted() {
+            if !entry.is_dir() {
+                first_encrypted = Some(i);
+                break;
+            }
+            if first_encrypted.is_none() {
+                first_encrypted = Some(i);
+            }
+        }
+    }
+    let Some(idx) = first_encrypted else {
+        return Ok(());
+    };
+    let pw = password.filter(|p| !p.is_empty()).ok_or_else(|| {
+        ArchiveError::password_required("archive requires a password")
+    })?;
+    let mut entry = open_entry(zip, idx, Some(pw))?;
+    let verify_cap = entry.size().min(64 * 1024) as usize;
+    let mut buf = vec![0u8; verify_cap.clamp(1, 64 * 1024)];
+    let mut read_total = 0usize;
+    loop {
+        check_cancelled()?;
+        match entry.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                read_total = read_total.saturating_add(n);
+                if read_total >= 64 * 1024 {
+                    break;
+                }
+            }
+            Err(e) => {
+                let mapped = classify_io(e);
+                if matches!(mapped, ArchiveError::Cancelled) {
+                    return Err(mapped);
+                }
+                return Err(ArchiveError::wrong_password("incorrect password"));
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn list_detailed_with_password(archive: &Path, password: &[u8]) -> Result<PreviewListing> {
+    if password.is_empty() {
+        return list_detailed(archive);
+    }
+    match resolve_split_segments(archive)? {
+        None => {
+            let mut zip = open_single(archive)?;
+            verify_zip_password(&mut zip, Some(password))?;
+            detailed_entries(&mut zip)
+        }
+        Some(segments) => {
+            let mut zip = open_split(&segments)?;
+            verify_zip_password(&mut zip, Some(password))?;
+            detailed_entries(&mut zip)
+        }
+    }
 }
 
 pub fn list(archive: &Path) -> Result<Vec<String>> {
@@ -919,13 +986,17 @@ fn test_entries<R: Read + Seek>(
 }
 
 fn trim_name(value: &str) -> String {
-    let t = value.trim_end_matches('/');
-    t.to_string()
+    let normalized = value.replace('\\', "/");
+    let mut s = normalized.as_str();
+    while let Some(rest) = s.strip_prefix("./") {
+        s = rest;
+    }
+    s.trim_end_matches('/').to_string()
 }
 
 fn entry_matches(entry: &str, target: &str) -> bool {
-    let e = entry.trim_end_matches('/');
-    let t = target.trim_end_matches('/');
+    let e = trim_name(entry);
+    let t = trim_name(target);
     if t.is_empty() {
         return false;
     }
@@ -1043,16 +1114,9 @@ fn ensure_plain_no_split(archive: &Path) -> Result<()> {
 
 fn open_for_edit(archive: &Path, password: Option<&[u8]>) -> Result<ZipArchive<BufReader<File>>> {
     let file = File::open(archive)?;
-    let mut zip = ZipArchive::new(BufReader::with_capacity(IO_BUF_CAP, file)).map_err(map_open_err)?;
-    let len = zip.len();
-    for i in 0..len {
-        let entry = zip.by_index_raw(i).map_err(ArchiveError::backend)?;
-        if entry.encrypted() && password.is_none_or(|p| p.is_empty()) {
-            return Err(ArchiveError::password_required(
-                "archive requires a password",
-            ));
-        }
-    }
+    let mut zip =
+        ZipArchive::new(BufReader::with_capacity(IO_BUF_CAP, file)).map_err(map_open_err)?;
+    verify_zip_password(&mut zip, password)?;
     Ok(zip)
 }
 
@@ -1134,8 +1198,9 @@ pub fn delete_entries(archive: &Path, names: &[String], password: Option<&[u8]>)
             continue;
         }
         if entry.is_dir() {
+            let opts = dir_options_from(entry.unix_mode(), entry.last_modified());
             writer
-                .add_directory(trim_name(&name), dir_options())
+                .add_directory(trim_name(&name), opts)
                 .map_err(ArchiveError::backend)?;
             continue;
         }
@@ -1239,8 +1304,9 @@ pub fn rename_entry(archive: &Path, from: &str, to: &str, password: Option<&[u8]
             name.clone()
         };
         if entry.is_dir() {
+            let opts = dir_options_from(entry.unix_mode(), entry.last_modified());
             writer
-                .add_directory(trim_name(&new_name), dir_options())
+                .add_directory(trim_name(&new_name), opts)
                 .map_err(ArchiveError::backend)?;
             continue;
         }
@@ -1324,8 +1390,9 @@ pub fn add_files(
             continue;
         }
         if entry.is_dir() {
+            let opts = dir_options_from(entry.unix_mode(), entry.last_modified());
             writer
-                .add_directory(trim_name(&name), dir_options())
+                .add_directory(trim_name(&name), opts)
                 .map_err(ArchiveError::backend)?;
             continue;
         }

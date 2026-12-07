@@ -224,18 +224,79 @@ fn open_tar_reader(archive: &Path, format: Format) -> Result<Box<dyn Read>> {
 }
 
 fn link_or_copy(target: &Path, out: &Path) -> Result<()> {
+    if let Ok(out_md) = std::fs::symlink_metadata(out)
+        && out_md.file_type().is_symlink()
+    {
+        return Err(ArchiveError::security(format!(
+            "refusing to overwrite symlink with hardlink: {}",
+            out.display()
+        )));
+    }
+    let target_md = match std::fs::symlink_metadata(target) {
+        Ok(md) if md.file_type().is_symlink() => {
+            return Err(ArchiveError::security(format!(
+                "refusing hardlink to symlink: {}",
+                target.display()
+            )));
+        }
+        Ok(md) if !md.is_file() => {
+            log_warn(format!(
+                "skipping hardlink {}: target is not a regular file",
+                out.display()
+            ));
+            return Ok(());
+        }
+        Ok(md) => md,
+        Err(e) => {
+            log_warn(format!(
+                "skipping hardlink {}: target unavailable ({e})",
+                out.display()
+            ));
+            return Ok(());
+        }
+    };
     match std::fs::hard_link(target, out) {
         Ok(()) => Ok(()),
-        Err(link_err) => match std::fs::copy(target, out) {
-            Ok(_) => Ok(()),
-            Err(copy_err) => {
+        Err(link_err) => {
+            let mut src_file = match File::open(target) {
+                Ok(f) => f,
+                Err(copy_err) => {
+                    log_warn(format!(
+                        "skipping hardlink {}: {link_err} (open failed: {copy_err})",
+                        out.display()
+                    ));
+                    return Ok(());
+                }
+            };
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                let opened_md = src_file.metadata()?;
+                if opened_md.dev() != target_md.dev() || opened_md.ino() != target_md.ino() {
+                    return Err(ArchiveError::security(format!(
+                        "hardlink target changed during open: {}",
+                        target.display()
+                    )));
+                }
+            }
+            #[cfg(not(unix))]
+            let _ = &target_md;
+            let dst_file = create_output_file(out)?;
+            let mut writer = BufWriter::with_capacity(IO_BUF_CAP, dst_file);
+            if let Err(copy_err) = fast_copy(&mut src_file, &mut writer) {
+                drop(writer);
+                let _ = std::fs::remove_file(out);
                 log_warn(format!(
                     "skipping hardlink {}: {link_err} (copy failed: {copy_err})",
                     out.display()
                 ));
-                Ok(())
+                return Ok(());
             }
-        },
+            writer.flush()?;
+            drop(writer);
+            set_file_mode(out)?;
+            Ok(())
+        }
     }
 }
 
@@ -243,6 +304,7 @@ fn extract_entry<R: Read>(
     entry: &mut tar::Entry<'_, R>,
     root: &Path,
     state: &mut LimitState,
+    archive_compressed: u64,
     filter: Option<&[String]>,
     dir_mtimes: &mut Vec<(PathBuf, u64)>,
 ) -> Result<()> {
@@ -307,6 +369,7 @@ fn extract_entry<R: Read>(
             .map_err(ArchiveError::backend)?
             .ok_or_else(|| ArchiveError::invalid("hardlink without target"))?;
         let target = safe_join(root, &target.to_string_lossy())?;
+        reject_symlink_ancestors(root, &target)?;
         link_or_copy(&target, &out)?;
         return Ok(());
     }
@@ -326,11 +389,25 @@ fn extract_entry<R: Read>(
     reject_symlink_ancestors(root, &out)?;
 
     state.begin_entry(&name, Some(declared))?;
+    if archive_compressed > 0 {
+        state.check_ratio(
+            &name,
+            archive_compressed,
+            state.total_out().saturating_add(declared),
+        )?;
+    }
     let file = create_output_file(&out)?;
     let mut partial = true;
     let result = (|| -> Result<()> {
         let mut writer = BufWriter::with_capacity(IO_BUF_CAP, file);
-        let allowance = state.allowance(Some(declared));
+        let ratio_rem = if archive_compressed > 0 {
+            state
+                .ratio_allowance(archive_compressed)
+                .saturating_sub(state.total_out())
+        } else {
+            u64::MAX
+        };
+        let allowance = state.allowance(Some(declared)).min(ratio_rem);
         let mut limited = LimitedReader::new(entry, allowance);
         fast_copy(&mut limited, &mut writer).map_err(classify_io)?;
         writer.flush()?;
@@ -339,7 +416,15 @@ fn extract_entry<R: Read>(
         if mtime_millis > 0 {
             let _ = set_file_mtime(&out, mtime_millis);
         }
-        state.finish_entry(&name, Some(declared), limited.count())?;
+        let written = limited.count();
+        if archive_compressed > 0 {
+            state.check_ratio(
+                &name,
+                archive_compressed,
+                state.total_out().saturating_add(written),
+            )?;
+        }
+        state.finish_entry(&name, Some(declared), written)?;
         partial = false;
         Ok(())
     })();
@@ -378,6 +463,11 @@ fn extract_impl(
     progress_reset(0);
     std::fs::create_dir_all(dest)?;
     let dest_root = std::fs::canonicalize(dest)?;
+    let archive_compressed = if format == Format::Tar {
+        0
+    } else {
+        std::fs::metadata(archive).map(|m| m.len()).unwrap_or(0)
+    };
     let reader = open_tar_reader(archive, format)?;
     let mut tar = Archive::new(reader);
     let entries = tar.entries().map_err(ArchiveError::backend)?;
@@ -394,7 +484,7 @@ fn extract_impl(
                 continue;
             }
         };
-        let result = extract_entry(&mut entry, &dest_root, &mut state, filter, &mut dir_mtimes);
+        let result = extract_entry(&mut entry, &dest_root, &mut state, archive_compressed, filter, &mut dir_mtimes);
         match result {
             Ok(()) => {}
             Err(e) if e.is_fatal() => return Err(e),
@@ -520,6 +610,11 @@ fn test_link_target(entry: &tar::Entry<'_, impl Read>, name: &str) -> Result<()>
 
 pub fn test(archive: &Path, format: Format, limits: &Limits) -> Result<TestReport> {
     progress_reset(0);
+    let archive_compressed = if format == Format::Tar {
+        0
+    } else {
+        std::fs::metadata(archive).map(|m| m.len()).unwrap_or(0)
+    };
     let reader = open_tar_reader(archive, format)?;
     let mut tar = Archive::new(reader);
     let entries = tar.entries().map_err(ArchiveError::backend)?;
@@ -610,12 +705,33 @@ pub fn test(archive: &Path, format: Format, limits: &Limits) -> Result<TestRepor
                 continue;
             }
         }
-        let allowance = state.allowance(Some(declared));
+        if archive_compressed > 0 {
+            state.check_ratio(
+                &name,
+                archive_compressed,
+                state.total_out().saturating_add(declared),
+            )?;
+        }
+        let ratio_rem = if archive_compressed > 0 {
+            state
+                .ratio_allowance(archive_compressed)
+                .saturating_sub(state.total_out())
+        } else {
+            u64::MAX
+        };
+        let allowance = state.allowance(Some(declared)).min(ratio_rem);
         let mut limited = LimitedReader::new(&mut entry, allowance);
         let mut sink = io::sink();
         match fast_copy(&mut limited, &mut sink).map_err(classify_io) {
             Ok(_) => {
                 let written = limited.count();
+                if archive_compressed > 0 {
+                    state.check_ratio(
+                        &name,
+                        archive_compressed,
+                        state.total_out().saturating_add(written),
+                    )?;
+                }
                 match state.finish_entry(&name, Some(declared), written) {
                     Ok(()) => {
                         total_size = total_size.saturating_add(written);
@@ -648,12 +764,17 @@ pub fn test(archive: &Path, format: Format, limits: &Limits) -> Result<TestRepor
 }
 
 fn trim_tar_name(value: &str) -> String {
-    value.trim_end_matches('/').to_string()
+    let normalized = value.replace('\\', "/");
+    let mut s = normalized.as_str();
+    while let Some(rest) = s.strip_prefix("./") {
+        s = rest;
+    }
+    s.trim_end_matches('/').to_string()
 }
 
 fn tar_matches(entry: &str, target: &str) -> bool {
-    let e = entry.trim_end_matches('/');
-    let t = target.trim_end_matches('/');
+    let e = trim_tar_name(entry);
+    let t = trim_tar_name(target);
     if t.is_empty() {
         return false;
     }
@@ -809,7 +930,8 @@ fn edit_tar(archive: &Path, format: Format, op: &EditOp<'_>) -> Result<()> {
             finish_bufwriter(inner)?;
         }
         Format::TarZst => {
-            let enc = ZstdEncoder::new(buf, 3)?;
+            let mut enc = ZstdEncoder::new(buf, 3)?;
+            let _ = enc.multithread(worker_threads());
             let mut builder = Builder::new(enc);
             edit_tar_inner(&mut builder, &mut tar, op)?;
             let enc = builder.into_inner().map_err(ArchiveError::backend)?;
@@ -904,9 +1026,26 @@ fn edit_tar_inner<W: Write>(
                 header.set_mode(m);
             }
         }
-        builder
-            .append_data(&mut header, &out_name, &mut entry)
-            .map_err(ArchiveError::backend)?;
+        let entry_type = header.entry_type();
+        if entry_type == EntryType::Symlink || entry_type == EntryType::Link {
+            let link_target = entry
+                .link_name()
+                .map_err(ArchiveError::backend)?
+                .map(|p| p.into_owned());
+            if let Some(target) = link_target {
+                builder
+                    .append_link(&mut header, &out_name, &target)
+                    .map_err(ArchiveError::backend)?;
+            } else {
+                builder
+                    .append_data(&mut header, &out_name, &mut entry)
+                    .map_err(ArchiveError::backend)?;
+            }
+        } else {
+            builder
+                .append_data(&mut header, &out_name, &mut entry)
+                .map_err(ArchiveError::backend)?;
+        }
         progress_add(1);
     }
     match op {

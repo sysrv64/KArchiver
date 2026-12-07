@@ -162,7 +162,9 @@ fn open_decoder(archive: &Path, format: Format) -> Result<Box<dyn Read>> {
 }
 
 fn output_name(archive: &Path) -> Result<String> {
-    let stem = archive
+    let hint = crate::io_util::current_name_hint();
+    let effective: &Path = hint.as_deref().map(Path::new).unwrap_or(archive);
+    let stem = effective
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
         .filter(|s| !s.is_empty())
@@ -179,10 +181,13 @@ pub fn extract(archive: &Path, dest: &Path, format: Format, limits: &Limits) -> 
     let out = safe_join(&dest_root, &name)?;
     reject_symlink_ancestors(&dest_root, &out)?;
 
+    let compressed = std::fs::metadata(archive).map(|m| m.len()).unwrap_or(0);
     let mut state = LimitState::new(limits);
     state.begin_entry(&name, None)?;
     check_cancelled()?;
-    let allowance = state.allowance(None);
+    let allowance = state
+        .allowance(None)
+        .min(state.ratio_allowance(compressed));
     let reader = open_decoder(archive, format)?;
     let mut limited = LimitedReader::new(reader, allowance);
     let file = create_output_file(&out)?;
@@ -192,7 +197,9 @@ pub fn extract(archive: &Path, dest: &Path, format: Format, limits: &Limits) -> 
         writer.flush()?;
         drop(writer);
         set_file_mode(&out)?;
-        state.finish_entry(&name, None, limited.count())
+        let written = limited.count();
+        state.check_ratio(&name, compressed, written)?;
+        state.finish_entry(&name, None, written)
     })();
     if result.is_err() {
         let _ = std::fs::remove_file(&out);
@@ -272,17 +279,23 @@ pub fn test(archive: &Path, format: Format, limits: &Limits) -> Result<TestRepor
     progress_reset(0);
     check_cancelled()?;
     let name = output_name(archive)?;
+    let compressed = std::fs::metadata(archive).map(|m| m.len()).unwrap_or(0);
     let mut state = LimitState::new(limits);
     state.begin_entry(&name, None)?;
     check_cancelled()?;
-    let allowance = state.allowance(None);
+    let allowance = state
+        .allowance(None)
+        .min(state.ratio_allowance(compressed));
     let reader = open_decoder(archive, format)?;
     let mut limited = LimitedReader::new(reader, allowance);
     let mut sink = io::sink();
     match fast_copy(&mut limited, &mut sink).map_err(classify_io) {
         Ok(_) => {
             let written = limited.count();
-            match state.finish_entry(&name, None, written) {
+            match state
+                .check_ratio(&name, compressed, written)
+                .and_then(|()| state.finish_entry(&name, None, written))
+            {
                 Ok(()) => Ok(TestReport {
                     entries: 1,
                     total_size: written,

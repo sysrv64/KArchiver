@@ -13,9 +13,9 @@ Only the latest release on `main` / `dev` (currently `1.6-beta`) receives fixes 
 ### Archive Extraction Hardening (`rust/src/io_util.rs`)
 Every archive format (`ZIP`, `7Z`, `RAR`, `TAR` family, single-stream) passes through a shared Rust validation layer before writing to disk:
 - **Path traversal (Zip Slip):** Rejects `..` components, leading `/` or `\`, Windows drive prefixes, NUL bytes, and empty paths.
-- **Symlink escape:** Rejects absolute or escaping symlink targets and verifies every ancestor directory via `symlink_metadata` so an archive cannot extract a symlink and then write through it.
-- **Resource limits (Zip Bombs):** Enforces configurable `max_entries`, `max_total_size`, and `max_compression_ratio` budgets during streaming extraction.
-- **Memory hygiene:** Password-protected ZIP operations use `zeroize` to clear sensitive key material after use; 7z archive creation encrypts file headers by default when a password is set.
+- **Symlink & hardlink escape:** Rejects absolute, drive-prefixed, or escaping symlink targets, walks target components against the destination filesystem to block chained symlinks and `..` traversal across non-directory/symlink components, verifies every ancestor directory via `symlink_metadata` so an archive cannot extract a symlink and then write through it, and rejects TAR hardlinks (and fallback copies) targeting symlinks.
+- **Resource limits (Zip Bombs):** Enforces configurable `max_entries`, `max_entry_size`, `max_total_size`, `max_compression_ratio`, and `read_budget` limits across every backend (`ZIP`, `7Z`, `RAR`, `TAR` family, and single-stream) during both streaming extraction and archive verification, plus fail-fast entry/size bounds during source directory traversal.
+- **Memory & log hygiene:** Password-protected ZIP operations use `zeroize` (and volatile wiping for JNI password buffers) to clear sensitive key material after use, AES-256 ZIP edits verify password validity before modifying an archive, 7z archive creation encrypts file headers by default when a password is set, and native warning logs rotate at 1 MiB.
 - **Panic safety:** Malformed, truncated, or corrupted archives return typed errors across JNI rather than unwinding across FFI boundaries.
 
 ### Privileged Access Boundaries (Shizuku & Root)

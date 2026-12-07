@@ -3,7 +3,7 @@
 //! This is the single place where "is this entry allowed to be written?" is
 //! decided, so all formats get the same traversal / symlink / zip-bomb rules.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
@@ -92,6 +92,14 @@ impl TaskState {
         self.total.store(total, Ordering::Relaxed);
     }
 
+    /// Set absolute `(done, total)` counters.
+    pub fn set(&self, done: u64, total: u64) {
+        self.done.store(done, Ordering::Relaxed);
+        if total > 0 {
+            self.total.store(total, Ordering::Relaxed);
+        }
+    }
+
     /// Advance the done counter, saturating instead of wrapping.
     pub fn add(&self, n: u64) {
         let _ = self
@@ -175,6 +183,13 @@ pub fn task_add(id: TaskId, n: u64) {
     }
 }
 
+/// Set absolute progress counters for `id`. No-op if the task is unknown.
+pub fn task_set_progress(id: TaskId, done: u64, total: u64) {
+    if let Some(state) = task_state(id) {
+        state.set(done, total);
+    }
+}
+
 thread_local! {
     static CURRENT_TASK: Cell<TaskId> = const { Cell::new(0) };
 }
@@ -223,6 +238,40 @@ impl Drop for TaskGuard {
         set_current_task(0);
         task_unregister(self.0);
     }
+}
+
+thread_local! {
+    static CURRENT_NAME_HINT: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+/// Scoped filename hint for `/proc/self/fd/<N>` operations so compound
+/// `.tar.*` format detection and single-stream output names use the caller's
+/// original filename instead of the numeric descriptor.
+pub struct NameHintGuard(Option<String>);
+
+impl NameHintGuard {
+    pub fn new(hint: Option<String>) -> Self {
+        let cleaned = hint
+            .filter(|s| !s.is_empty())
+            .and_then(|s| Path::new(&s).file_name().map(|n| n.to_string_lossy().into_owned()))
+            .filter(|s| !s.is_empty());
+        let prev = CURRENT_NAME_HINT.with(|cell| cell.replace(cleaned));
+        Self(prev)
+    }
+}
+
+impl Drop for NameHintGuard {
+    fn drop(&mut self) {
+        let prev = self.0.take();
+        CURRENT_NAME_HINT.with(|cell| {
+            *cell.borrow_mut() = prev;
+        });
+    }
+}
+
+/// Return the calling thread's active filename hint, if any.
+pub fn current_name_hint() -> Option<String> {
+    CURRENT_NAME_HINT.with(|cell| cell.borrow().clone())
 }
 
 pub fn progress_reset(total: u64) {
@@ -387,6 +436,19 @@ impl LimitState {
             }
         }
         Ok(())
+    }
+
+    /// Maximum uncompressed bytes allowed for a given `compressed` byte count
+    /// before [`Self::check_ratio`] would reject the archive as a zip bomb.
+    pub fn ratio_allowance(&self, compressed: u64) -> u64 {
+        const FLOOR: u64 = 1024 * 1024;
+        if compressed == 0 || self.limits.max_compression_ratio == u64::MAX {
+            return u64::MAX;
+        }
+        compressed
+            .saturating_mul(self.limits.max_compression_ratio)
+            .saturating_add(compressed.saturating_sub(1))
+            .max(FLOOR)
     }
 
     /// Reject obviously impossible compression ratios (zip-bomb guard).
@@ -580,7 +642,9 @@ pub fn normalize_lexically(path: &Path) -> PathBuf {
 
 /// Validate a symlink target against the destination root.
 ///
-/// Only relative targets that resolve inside `root` are accepted.
+/// Only relative targets that resolve strictly inside `root` without
+/// traversing any existing symlink (or collapsing `..` across a non-directory
+/// component that could later become a symlink) are accepted.
 pub fn safe_link_target(root: &Path, link_path: &Path, target: &str) -> Result<PathBuf> {
     if target.is_empty() {
         return Err(ArchiveError::security("empty symlink target"));
@@ -588,22 +652,89 @@ pub fn safe_link_target(root: &Path, link_path: &Path, target: &str) -> Result<P
     if target.as_bytes().contains(&0) {
         return Err(ArchiveError::security("NUL byte in symlink target"));
     }
-    let raw = Path::new(target);
+    let normalized = target.replace('\\', "/");
+    if has_windows_drive_prefix(&normalized) {
+        return Err(ArchiveError::security(format!(
+            "drive letter in symlink target: {target:?}"
+        )));
+    }
+    let raw = Path::new(&normalized);
     if raw.is_absolute() {
         return Err(ArchiveError::security(format!(
             "absolute symlink target: {target:?}"
         )));
     }
+    if !link_path.starts_with(root) {
+        return Err(ArchiveError::security("symlink path escapes destination root"));
+    }
+    reject_symlink_ancestors(root, link_path)?;
     let base = link_path
         .parent()
         .ok_or_else(|| ArchiveError::security("symlink has no parent directory"))?;
-    let resolved = normalize_lexically(&base.join(raw));
-    if !resolved.starts_with(root) {
+    if !base.starts_with(root) {
+        return Err(ArchiveError::security("symlink parent escapes destination root"));
+    }
+
+    let mut cur = base.to_path_buf();
+    let mut saw_non_dir_normal = false;
+    for component in raw.components() {
+        match component {
+            Component::CurDir => {}
+            Component::RootDir | Component::Prefix(_) => {
+                return Err(ArchiveError::security(format!(
+                    "absolute symlink target: {target:?}"
+                )));
+            }
+            Component::ParentDir => {
+                if cur == root || !cur.starts_with(root) {
+                    return Err(ArchiveError::security(format!(
+                        "symlink target escapes destination: {target:?}"
+                    )));
+                }
+                if saw_non_dir_normal {
+                    return Err(ArchiveError::security(format!(
+                        "symlink target uses '..' across non-directory component: {target:?}"
+                    )));
+                }
+                if let Ok(md) = fs::symlink_metadata(&cur)
+                    && md.file_type().is_symlink()
+                {
+                    return Err(ArchiveError::security(format!(
+                        "symlink target traverses existing symlink: {}",
+                        cur.display()
+                    )));
+                }
+                cur.pop();
+                if !cur.starts_with(root) {
+                    return Err(ArchiveError::security(format!(
+                        "symlink target escapes destination: {target:?}"
+                    )));
+                }
+            }
+            Component::Normal(part) => {
+                cur.push(part);
+                match fs::symlink_metadata(&cur) {
+                    Ok(md) if md.file_type().is_symlink() => {
+                        return Err(ArchiveError::security(format!(
+                            "symlink target traverses existing symlink: {}",
+                            cur.display()
+                        )));
+                    }
+                    Ok(md) if md.is_dir() => {}
+                    _ => {
+                        saw_non_dir_normal = true;
+                    }
+                }
+            }
+        }
+    }
+    if !cur.starts_with(root) {
         return Err(ArchiveError::security(format!(
             "symlink target escapes destination: {target:?}"
         )));
     }
-    Ok(resolved)
+    reject_symlink_ancestors(root, &cur)?;
+    Ok(cur)
 }
 
 /// Refuse to create or traverse any component (leaf included) that is already
@@ -920,6 +1051,10 @@ pub fn read_head(path: &Path) -> Result<Vec<u8>> {
 }
 
 static LOG_PATH: Mutex<Option<PathBuf>> = Mutex::new(None);
+static LOG_WRITE_LOCK: Mutex<()> = Mutex::new(());
+
+/// Maximum size (1 MiB) of `karchiver-rust.log` before rotating to `.1`.
+pub const MAX_LOG_BYTES: u64 = 1024 * 1024;
 
 /// Route warnings to an append-only file in addition to stderr.
 pub fn set_log_path(path: Option<PathBuf>) {
@@ -935,15 +1070,33 @@ fn now_millis() -> u128 {
         .unwrap_or(0)
 }
 
+fn rotate_log_if_needed(path: &Path, max_bytes: u64) {
+    if let Ok(md) = fs::metadata(path)
+        && md.len() >= max_bytes
+    {
+        let mut rotated_os = path.as_os_str().to_os_string();
+        rotated_os.push(".1");
+        let rotated = PathBuf::from(rotated_os);
+        if fs::rename(path, &rotated).is_err() {
+            let _ = fs::OpenOptions::new()
+                .write(true)
+                .truncate(true)
+                .open(path);
+        }
+    }
+}
+
 /// Print a non-fatal warning (visible in logcat via stderr and in the log file).
 pub fn log_warn(msg: impl std::fmt::Display) {
     let line = format!("[karchiver] {msg}");
     eprintln!("{line}");
     let path = LOG_PATH.lock().ok().and_then(|guard| guard.clone());
-    if let Some(path) = path
-        && let Ok(mut file) = fs::OpenOptions::new().create(true).append(true).open(&path)
-    {
-        let _ = writeln!(file, "{} W karchiver: {line}", now_millis());
+    if let Some(path) = path {
+        let _write_guard = LOG_WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        rotate_log_if_needed(&path, MAX_LOG_BYTES);
+        if let Ok(mut file) = fs::OpenOptions::new().create(true).append(true).open(&path) {
+            let _ = writeln!(file, "{} W karchiver: {line}", now_millis());
+        }
     }
 }
 

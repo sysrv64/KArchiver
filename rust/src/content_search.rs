@@ -20,6 +20,7 @@ pub struct LineMatch {
 
 pub struct Scanner {
     needle: Vec<u8>,
+    needle_lower: String,
     case_sensitive: bool,
     max_bytes: u64,
     consumed: u64,
@@ -37,13 +38,19 @@ impl Scanner {
         if needle.is_empty() || max_bytes == 0 {
             return None;
         }
-        let needle = if case_sensitive {
+        let needle_lower = if case_sensitive {
+            String::new()
+        } else {
+            needle.to_lowercase()
+        };
+        let needle_bytes = if case_sensitive {
             needle.as_bytes().to_vec()
         } else {
-            needle.to_ascii_lowercase().into_bytes()
+            needle_lower.as_bytes().to_vec()
         };
         Some(Self {
-            needle,
+            needle: needle_bytes,
+            needle_lower,
             case_sensitive,
             max_bytes,
             consumed: 0,
@@ -126,11 +133,15 @@ impl Scanner {
             if matched {
                 return;
             }
-            let keep = self.needle.len().saturating_sub(1);
+            let keep = self.needle.len().saturating_sub(1).saturating_add(4);
             if keep == 0 {
                 self.buf.clear();
             } else {
-                let keep_from = self.buf.len().saturating_sub(keep);
+                let mut keep_from = self.buf.len().saturating_sub(keep);
+                // Avoid splitting a multi-byte UTF-8 sequence when keeping overlap.
+                while keep_from < self.buf.len() && (self.buf[keep_from] & 0xC0) == 0x80 {
+                    keep_from += 1;
+                }
                 self.buf.copy_within(keep_from.., 0);
                 self.buf.truncate(self.buf.len() - keep_from);
             }
@@ -148,8 +159,15 @@ impl Scanner {
         let at = if self.case_sensitive {
             find_subslice(line, &self.needle)
         } else {
-            let hay = line.to_ascii_lowercase();
-            find_subslice(&hay, &self.needle)
+            let text = String::from_utf8_lossy(line);
+            let lower = text.to_lowercase();
+            lower.find(&self.needle_lower).map(|lower_idx| {
+                let char_idx = lower[..lower_idx].chars().count();
+                text.char_indices()
+                    .nth(char_idx)
+                    .map(|(i, _)| i)
+                    .unwrap_or_else(|| text.len().min(lower_idx))
+            })
         };
         match at {
             Some(at) => {
@@ -179,16 +197,21 @@ pub fn find_subslice(hay: &[u8], needle: &[u8]) -> Option<usize> {
 }
 
 pub fn snippet(line: &[u8], at: usize) -> String {
-    let mut start = at.saturating_sub(SNIPPET_MAX / 3);
-    let mut end = (start + SNIPPET_MAX).min(line.len());
+    let text = String::from_utf8_lossy(line);
+    let len = text.len();
+    let at = text.floor_char_boundary(at.min(len));
+    let mut start = text.floor_char_boundary(at.saturating_sub(SNIPPET_MAX / 3));
+    let mut end = text.floor_char_boundary((start + SNIPPET_MAX).min(len));
     if end - start < SNIPPET_MAX {
-        start = end.saturating_sub(SNIPPET_MAX);
-        end = (start + SNIPPET_MAX).min(line.len());
+        start = text.ceil_char_boundary(end.saturating_sub(SNIPPET_MAX));
+        end = text.floor_char_boundary((start + SNIPPET_MAX).min(len));
+    }
+    if end <= start && start < len {
+        end = text.ceil_char_boundary((start + 1).min(len));
     }
     let prefix = if start > 0 { "…" } else { "" };
-    let suffix = if end < line.len() { "…" } else { "" };
-    let slice = String::from_utf8_lossy(&line[start..end]);
-    format!("{prefix}{}{suffix}", slice.trim())
+    let suffix = if end < len { "…" } else { "" };
+    format!("{prefix}{}{suffix}", text[start..end].trim())
 }
 
 pub fn scan_reader<R: Read>(

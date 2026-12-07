@@ -241,6 +241,7 @@ struct Shared {
     written: HashMap<usize, u64>,
     file_mtimes: Vec<(PathBuf, u64)>,
     dir_mtimes: Vec<(PathBuf, u64)>,
+    current_output: Option<PathBuf>,
     total_written: u64,
     max_total: u64,
     max_read: u64,
@@ -248,6 +249,7 @@ struct Shared {
 
 struct EntryRecord {
     name: String,
+    path: PathBuf,
     declared: Option<u64>,
 }
 
@@ -343,13 +345,52 @@ fn marker_error(e: &ArchiveError) -> io::Error {
     }
 }
 
-struct CancelProgress;
+struct CancelProgress {
+    task_id: crate::io_util::TaskId,
+}
+
+impl CancelProgress {
+    fn new() -> Self {
+        Self {
+            task_id: crate::io_util::current_task(),
+        }
+    }
+}
 
 impl WriteProgress for CancelProgress {
-    fn report(&self, _event: WriteProgressEvent<'_>) {}
+    fn report(&self, event: WriteProgressEvent<'_>) {
+        match event {
+            WriteProgressEvent::OperationStarted {
+                total_bytes: Some(total),
+                ..
+            } => {
+                crate::io_util::task_reset(self.task_id, total);
+            }
+            WriteProgressEvent::Advanced {
+                completed_bytes,
+                total_bytes,
+                ..
+            } => {
+                crate::io_util::task_set_progress(self.task_id, completed_bytes, total_bytes);
+            }
+            WriteProgressEvent::BytesWritten { completed_bytes } => {
+                let (_, total) = crate::io_util::task_progress_get(self.task_id);
+                crate::io_util::task_set_progress(self.task_id, completed_bytes, total);
+            }
+            WriteProgressEvent::OperationFinished {
+                total_bytes: Some(total),
+                ..
+            } => {
+                crate::io_util::task_set_progress(self.task_id, total, total);
+            }
+            _ => {}
+        }
+    }
 
     fn is_cancelled(&self) -> bool {
-        is_cancelled()
+        crate::io_util::task_state(self.task_id)
+            .map(|s| s.is_cancelled())
+            .unwrap_or_else(is_cancelled)
     }
 }
 
@@ -410,7 +451,7 @@ fn compress_impl(
     }
     let resources =
         WriterResources::default().with_temp_dir(af.path().parent().unwrap_or(Path::new(".")));
-    let progress = CancelProgress;
+    let progress = CancelProgress::new();
     let out = File::options()
         .write(true)
         .create_new(true)
@@ -558,26 +599,43 @@ fn extract_impl(
         )
     };
 
+    let archive_compressed = rar_archive_compressed_size(archive);
+    if archive_compressed > 0 {
+        ratio_state.check_ratio("archive", archive_compressed, total)?;
+    }
+
     let result = if volumes.len() == 1 {
         volumes[0].extract_to_with_options(read_options(clean, limits), open_cb)
     } else {
         rars::extract_volumes_to_with_options(&volumes, read_options(clean, limits), &mut open_cb)
     };
 
-    if let Some(fatal) = shared.borrow_mut().abort.take() {
+    let (fatal, partial) = {
+        let mut s = shared.borrow_mut();
+        (s.abort.take(), s.current_output.take())
+    };
+    if let Some(fatal) = fatal {
+        if let Some(partial) = partial {
+            let _ = std::fs::remove_file(partial);
+        }
         return Err(fatal);
     }
     match result {
         Ok(()) => {}
         Err(e) => {
+            if let Some(partial) = partial {
+                let _ = std::fs::remove_file(partial);
+            }
             return Err(map_err(e, have_password));
         }
     }
     let (file_mtimes, dir_mtimes) = {
         let mut shared_mut = shared.borrow_mut();
+        shared_mut.current_output = None;
         for (index, record) in shared_mut.records.iter().enumerate() {
             let written = shared_mut.written.get(&index).copied().unwrap_or(0);
             if let Err(e) = state.finish_entry(&record.name, record.declared, written) {
+                let _ = std::fs::remove_file(&record.path);
                 if e.is_fatal() {
                     return Err(e);
                 }
@@ -708,7 +766,12 @@ fn open_entry(
     *counter += 1;
     {
         let mut s = shared.borrow_mut();
-        s.records.push(EntryRecord { name, declared });
+        s.current_output = Some(out.clone());
+        s.records.push(EntryRecord {
+            name,
+            path: out.clone(),
+            declared,
+        });
         if mtime_ms > 0 {
             s.file_mtimes.push((out, mtime_ms));
         }
@@ -853,26 +916,44 @@ pub fn test_with_password(archive: &Path, limits: &Limits, password: &str) -> Re
     test_impl(archive, limits, Some(password.as_bytes()))
 }
 
+fn rar_archive_compressed_size(archive: &Path) -> u64 {
+    if let Ok(Some(vols)) = resolve_rar_part_volumes(archive) {
+        vols.iter()
+            .filter_map(|p| std::fs::metadata(p).ok().map(|m| m.len()))
+            .fold(0u64, u64::saturating_add)
+    } else {
+        std::fs::metadata(archive).map(|m| m.len()).unwrap_or(0)
+    }
+}
+
 fn test_impl(archive: &Path, limits: &Limits, password: Option<&[u8]>) -> Result<TestReport> {
     crate::io_util::progress_reset(0);
     let clean = password.filter(|p| !p.is_empty());
     let have_password = clean.is_some();
     let volumes = open_volumes(archive, clean, limits)?;
     let members = collect_members(&volumes, have_password)?;
+    let archive_compressed = rar_archive_compressed_size(archive);
+    let mut state = LimitState::new(limits);
     let mut entries = 0usize;
     let mut total_size = 0u64;
     for member in &members {
         check_cancelled()?;
         entries += 1;
-        if entries > limits.max_entries {
-            return Err(ArchiveError::limit(format!(
-                "archive has more than {} entries",
-                limits.max_entries
-            )));
+        let name = member.meta.name_lossy();
+        if member.meta.is_directory {
+            state.begin_entry(&name, Some(0))?;
+            continue;
         }
-        if !member.meta.is_directory {
-            total_size = total_size.saturating_add(member.meta.unpacked_size);
+        let declared = member.meta.unpacked_size;
+        state.begin_entry(&name, Some(declared))?;
+        if member.meta.packed_size > 0 {
+            state.check_ratio(&name, member.meta.packed_size, declared)?;
         }
+        state.finish_entry(&name, Some(declared), declared)?;
+        total_size = total_size.saturating_add(declared);
+    }
+    if archive_compressed > 0 {
+        state.check_ratio("archive", archive_compressed, total_size)?;
     }
     let test_res = if volumes.len() == 1 {
         volumes[0].test_with_options(read_options(clean, limits))

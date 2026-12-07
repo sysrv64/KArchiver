@@ -211,6 +211,17 @@ pub fn collect_sources(
                     is_dir: ft.is_dir(),
                     size,
                 });
+                if out.len() > limits.max_entries {
+                    return Err(ArchiveError::limit(format!(
+                        "source tree has more than {} entries",
+                        limits.max_entries
+                    )));
+                }
+                if total > limits.max_total_size {
+                    return Err(ArchiveError::limit(
+                        "source tree exceeds total size limit".to_string(),
+                    ));
+                }
             }
         } else if md.is_file() {
             if skipped(src, exclude) {
@@ -425,28 +436,58 @@ pub(crate) fn filter_matches(entry: &str, filters: &[String]) -> bool {
     })
 }
 
+pub fn extract_filtered_with_limits(
+    archive: &Path,
+    format: Format,
+    names: &[String],
+    dest: &Path,
+    limits: &Limits,
+    password: &[u8],
+) -> Result<()> {
+    let filters = normalize_filter_names(names)?;
+    if filters.is_empty() {
+        return Ok(());
+    }
+    if password.is_empty() {
+        return match format {
+            Format::Zip => zip::extract_filtered(archive, dest, limits, &filters),
+            Format::SevenZ => sevenz::extract_filtered(archive, dest, limits, &filters),
+            f if f.is_tar() => tar::extract_filtered(archive, dest, f, limits, &filters),
+            f if f.is_single_stream() => {
+                single::extract_filtered(archive, dest, f, limits, &filters)
+            }
+            Format::Rar => rar::extract_filtered(archive, dest, limits, &filters),
+            other => Err(ArchiveError::Unsupported(format!(
+                "Filtered extraction of {} archives is not supported",
+                other.label()
+            ))),
+        };
+    }
+    match format {
+        Format::Zip => {
+            zip::extract_filtered_with_password(archive, dest, limits, &filters, password)
+        }
+        Format::SevenZ => {
+            let pw = std::str::from_utf8(password)
+                .map_err(|_| ArchiveError::invalid("password is not valid UTF-8"))?;
+            sevenz::extract_filtered_with_password(archive, dest, limits, &filters, pw)
+        }
+        Format::Rar => {
+            let pw = std::str::from_utf8(password)
+                .map_err(|_| ArchiveError::invalid("password is not valid UTF-8"))?;
+            rar::extract_filtered_with_password(archive, dest, limits, &filters, pw)
+        }
+        other => reject_password(other, "extraction"),
+    }
+}
+
 pub fn extract_filtered(
     archive: &Path,
     format: Format,
     names: &[String],
     dest: &Path,
 ) -> Result<()> {
-    let filters = normalize_filter_names(names)?;
-    if filters.is_empty() {
-        return Ok(());
-    }
-    let limits = Limits::default();
-    match format {
-        Format::Zip => zip::extract_filtered(archive, dest, &limits, &filters),
-        Format::SevenZ => sevenz::extract_filtered(archive, dest, &limits, &filters),
-        f if f.is_tar() => tar::extract_filtered(archive, dest, f, &limits, &filters),
-        f if f.is_single_stream() => single::extract_filtered(archive, dest, f, &limits, &filters),
-        Format::Rar => rar::extract_filtered(archive, dest, &limits, &filters),
-        other => Err(ArchiveError::Unsupported(format!(
-            "Filtered extraction of {} archives is not supported",
-            other.label()
-        ))),
-    }
+    extract_filtered_with_limits(archive, format, names, dest, &Limits::default(), &[])
 }
 
 pub fn extract_filtered_with_password(
@@ -456,30 +497,7 @@ pub fn extract_filtered_with_password(
     dest: &Path,
     password: &[u8],
 ) -> Result<()> {
-    if password.is_empty() {
-        return extract_filtered(archive, format, names, dest);
-    }
-    let filters = normalize_filter_names(names)?;
-    if filters.is_empty() {
-        return Ok(());
-    }
-    let limits = Limits::default();
-    match format {
-        Format::Zip => {
-            zip::extract_filtered_with_password(archive, dest, &limits, &filters, password)
-        }
-        Format::SevenZ => {
-            let pw = std::str::from_utf8(password)
-                .map_err(|_| ArchiveError::invalid("password is not valid UTF-8"))?;
-            sevenz::extract_filtered_with_password(archive, dest, &limits, &filters, pw)
-        }
-        Format::Rar => {
-            let pw = std::str::from_utf8(password)
-                .map_err(|_| ArchiveError::invalid("password is not valid UTF-8"))?;
-            rar::extract_filtered_with_password(archive, dest, &limits, &filters, pw)
-        }
-        other => reject_password(other, "extraction"),
-    }
+    extract_filtered_with_limits(archive, format, names, dest, &Limits::default(), password)
 }
 
 pub fn list_detailed_with_password(

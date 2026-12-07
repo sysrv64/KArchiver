@@ -199,23 +199,25 @@ fn create_split_zip_roundtrip_extract() {
     };
     backend::compress(&[src], &dest, Format::Zip, &Limits::default(), &opts).unwrap();
 
-    let z01 = dir.path().join("split_out.z01");
-    let z02 = dir.path().join("split_out.z02");
-    assert!(z01.exists(), "expected split_out.z01 to be created");
-    assert!(z02.exists(), "expected split_out.z02 to be created");
-    assert!(dest.exists(), "expected final split_out.zip to be created");
-    assert_eq!(fs::metadata(&z01).unwrap().len(), chunk);
-    assert_eq!(fs::metadata(&z02).unwrap().len(), chunk);
+    let p001 = dir.path().join("split_out.zip.001");
+    let p002 = dir.path().join("split_out.zip.002");
+    let p003 = dir.path().join("split_out.zip.003");
+    assert!(p001.exists(), "expected split_out.zip.001 to be created");
+    assert!(p002.exists(), "expected split_out.zip.002 to be created");
+    assert!(p003.exists(), "expected split_out.zip.003 to be created");
+    assert!(!dest.exists(), "split raw ZIP must not leave bare split_out.zip");
+    assert_eq!(fs::metadata(&p001).unwrap().len(), chunk);
+    assert_eq!(fs::metadata(&p002).unwrap().len(), chunk);
 
-    let names = backend::list(&z01, Format::Zip).unwrap();
+    let names = backend::list(&p001, Format::Zip).unwrap();
     assert!(names.iter().any(|n| n.ends_with("data.bin")));
     assert!(names.iter().any(|n| n.ends_with("note.txt")));
 
-    let report = backend::test_archive(&dest, Format::Zip, &Limits::default()).unwrap();
+    let report = backend::test_archive(&p003, Format::Zip, &Limits::default()).unwrap();
     assert!(report.ok(), "failures: {:?}", report.failures);
 
     let out = dir.path().join("extracted");
-    backend::extract(&z01, &out, Format::Zip, &Limits::default()).unwrap();
+    backend::extract(&p001, &out, Format::Zip, &Limits::default()).unwrap();
     assert_eq!(fs::read(out.join("payload/nested/data.bin")).unwrap(), blob);
     assert_eq!(
         fs::read_to_string(out.join("payload/note.txt")).unwrap(),
