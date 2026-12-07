@@ -297,11 +297,11 @@ fun BrowserScreen(
 
     var showUndoRedoPill by remember { mutableStateOf(false) }
     LaunchedEffect(state.opRevision, state.canUndo, state.canRedo) {
-        if ((state.canUndo || state.canRedo) && state.opRevision > 0L) {
+        if (!state.canUndo && !state.canRedo) {
+            showUndoRedoPill = false
+        } else if (vm.consumeUndoRedoPillRevision(state.opRevision)) {
             showUndoRedoPill = true
             delay(5_500L)
-            showUndoRedoPill = false
-        } else {
             showUndoRedoPill = false
         }
     }

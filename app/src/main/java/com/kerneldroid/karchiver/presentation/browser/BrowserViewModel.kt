@@ -213,6 +213,13 @@ class BrowserViewModel(
     val verify: StateFlow<VerifyUiState> = _verify
 
     private var previewToken = 0
+    private var lastShownOpRevision = 0L
+
+    fun consumeUndoRedoPillRevision(revision: Long): Boolean {
+        if (revision <= 0L || revision == lastShownOpRevision) return false
+        lastShownOpRevision = revision
+        return true
+    }
     private var verifyToken = 0
 
     private var settingsRepo: SettingsRepository? = null
