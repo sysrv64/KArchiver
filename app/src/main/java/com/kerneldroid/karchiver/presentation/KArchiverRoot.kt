@@ -1,6 +1,14 @@
 @file:OptIn(ExperimentalMaterial3ExpressiveApi::class)
 
 package com.kerneldroid.karchiver.presentation
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.BoxWithConstraints
 import com.kerneldroid.karchiver.ui.theme.LocalMicroAnimationsEnabled
 import androidx.compose.animation.core.snap
 
@@ -450,15 +458,29 @@ fun KArchiverRoot(
     val drawerInnerContent: @Composable () -> Unit = {
                 val shownIds = drawerTabs.map { it.id }.toSet()
                 val restorable = DrawerTab.entries.filter { it.id !in shownIds && !it.mandatory }
-                Box(
-                    modifier = Modifier.fillMaxSize()
+                val drawerDensity = LocalDensity.current
+                var drawerRootCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+                var emptyAreaCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+                var drawerItemsHeightPx by remember { mutableIntStateOf(0) }
+                BoxWithConstraints(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .onGloballyPositioned { drawerRootCoords = it }
                 ) {
+                    val emptyAreaHeight = with(drawerDensity) {
+                        (maxHeight - drawerItemsHeightPx.toDp()).coerceAtLeast(96.dp)
+                    }
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
                             .verticalScroll(rememberScrollState())
-                            .statusBarsPadding()
                     ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .statusBarsPadding()
+                                .onSizeChanged { drawerItemsHeightPx = it.height }
+                        ) {
                         Spacer(modifier = Modifier.height(12.dp))
                         ReorderableColumn(
                             items = drawerTabs,
@@ -473,14 +495,14 @@ fun KArchiverRoot(
                                 }
                             },
                             onDragMoveStarted = { tabMenuId = null },
-                            onItemClick = { tab -> selectDestination(tab.route) }
+                            onItemLongPress = { tab -> tabMenuId = tab.id }
                         ) { tab, _, _ ->
                             DrawerTabRow(
                                 tab = tab,
                                 selected = currentRoute == tab.route ||
                                     (tab == DrawerTab.SETTINGS && currentRoute?.startsWith("${RootRoute.SETTINGS}/") == true),
                                 onSelected = { selectDestination(tab.route) },
-                                onLongClick = { tabMenuId = tab.id },
+                                onLongClick = null,
                                 menuExpanded = tabMenuId == tab.id,
                                 onMenuDismiss = { tabMenuId = null },
                                 onRemove = {
@@ -622,8 +644,7 @@ fun KArchiverRoot(
                                                     val moved = favoriteOrder.toMutableList().apply { add(to, removeAt(from)) }
                                                     drawerScope.launch { settingsRepo.setFavoriteOrder(moved) }
                                                 }
-                                            },
-                                            onItemClick = { path -> openFavorite(path) }
+                                            }
                                         ) { path, _, _ ->
                                             val name = File(path).name.ifEmpty { path }
                                             CustomNavigationDrawerItem(
@@ -659,16 +680,24 @@ fun KArchiverRoot(
                             )
                         }
                     }
+                        }
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(140.dp)
+                            .height(emptyAreaHeight)
                             .navigationBarsPadding()
+                            .onGloballyPositioned { emptyAreaCoords = it }
                             .pointerInput(Unit) {
                                 detectTapGestures(
                                     onLongPress = { offset ->
                                         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        restorePress = offset
+                                        val root = drawerRootCoords
+                                        val area = emptyAreaCoords
+                                        restorePress = if (root != null && area != null && root.isAttached && area.isAttached) {
+                                            root.localPositionOf(area, offset)
+                                        } else {
+                                            offset
+                                        }
                                         emptyMenu = true
                                     }
                                 )
@@ -1062,7 +1091,7 @@ private fun DrawerTabRow(
     tab: DrawerTab,
     selected: Boolean,
     onSelected: () -> Unit,
-    onLongClick: () -> Unit,
+    onLongClick: (() -> Unit)?,
     menuExpanded: Boolean,
     onMenuDismiss: () -> Unit,
     onRemove: () -> Unit

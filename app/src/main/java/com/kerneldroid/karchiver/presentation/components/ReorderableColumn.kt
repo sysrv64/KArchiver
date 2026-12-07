@@ -46,7 +46,7 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 
 private val DragSlop = 6.dp
-private val DragHandleZoneWidth = 56.dp
+private val LeftLongPressZoneWidth = 128.dp
 
 @Composable
 fun <T> ReorderableColumn(
@@ -57,7 +57,7 @@ fun <T> ReorderableColumn(
     itemSpacing: Dp,
     modifier: Modifier = Modifier,
     onDragMoveStarted: () -> Unit = {},
-    onItemClick: ((T) -> Unit)? = null,
+    onItemLongPress: ((T) -> Unit)? = null,
     content: @Composable ColumnScope.(item: T, index: Int, isDragging: Boolean) -> Unit
 ) {
     val microAnimations = LocalMicroAnimationsEnabled.current
@@ -65,9 +65,10 @@ fun <T> ReorderableColumn(
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
     val stepPx = with(density) { (itemHeight + itemSpacing).toPx() }
-    val dragZoneWidthPx = with(density) { DragHandleZoneWidth.toPx() }
+    val leftZonePx = with(density) { LeftLongPressZoneWidth.toPx() }
     val currentOnMove by rememberUpdatedState(onMove)
     val currentOnDragMoveStarted by rememberUpdatedState(onDragMoveStarted)
+    val currentOnItemLongPress by rememberUpdatedState(onItemLongPress)
     val currentCount by rememberUpdatedState(items.size)
 
     var draggingIndex by remember { mutableIntStateOf(-1) }
@@ -89,6 +90,7 @@ fun <T> ReorderableColumn(
 
     Column(modifier) {
         items.forEachIndexed { index, item ->
+            val currentItem by rememberUpdatedState(item)
             val isDragging = index == draggingIndex
             val shift = when {
                 draggingIndex < 0 || isDragging -> 0f
@@ -146,9 +148,6 @@ fun <T> ReorderableColumn(
                             val longPressMs = viewConfiguration.longPressTimeoutMillis
                             awaitEachGesture {
                                 val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                                if (down.position.x < size.width - dragZoneWidthPx) {
-                                    return@awaitEachGesture
-                                }
                                 val downPos = down.position
                                 val upOrMoved = withTimeoutOrNull(longPressMs) {
                                     while (true) {
@@ -166,6 +165,21 @@ fun <T> ReorderableColumn(
                                     return@awaitEachGesture
                                 }
 
+                                // Left zone (icon + label) triggers context menu immediately without entering drag mode.
+                                val longPressAction = currentOnItemLongPress
+                                if (longPressAction != null && downPos.x <= leftZonePx) {
+                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    longPressAction(currentItem)
+                                    while (true) {
+                                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                        change.consume()
+                                        if (change.changedToUpIgnoreConsumed()) break
+                                    }
+                                    return@awaitEachGesture
+                                }
+
+                                // Right zone (or all of row when no context menu exists) enters drag-to-reorder mode.
                                 settling = false
                                 draggingIndex = index
                                 dragOffset = 0f
