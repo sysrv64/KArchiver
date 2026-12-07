@@ -264,6 +264,7 @@ internal fun FileList(
     onItemLongClick: (FileItem) -> Unit,
     onNavigateUp: (() -> Unit)? = null,
     enableThumbnails: Boolean = true,
+    equalShapes: Boolean = false,
     onSelectionChange: (Set<String>) -> Unit = {},
     tabletGridState: LazyGridState = rememberLazyGridState()
 ) {
@@ -321,6 +322,7 @@ internal fun FileList(
                     },
                     onIconClick = { onItemLongClick(item) },
                     enableThumbnails = enableThumbnails,
+                    equalShapes = equalShapes,
                     modifier = Modifier.animateItem()
                 )
             }
@@ -369,6 +371,7 @@ internal fun FileList(
                 },
                 onIconClick = { onItemLongClick(item) },
                 enableThumbnails = enableThumbnails,
+                equalShapes = equalShapes,
                 modifier = Modifier.animateItem()
             )
         }
@@ -415,7 +418,11 @@ internal fun FileGrid(
     ) {
         if (onNavigateUp != null) {
             item(key = "parent-folder") {
-                ParentFolderCard(onClick = onNavigateUp, modifier = Modifier.animateItem())
+                ParentFolderCard(
+                    onClick = onNavigateUp,
+                    equalShapes = equalShapes,
+                    modifier = Modifier.animateItem()
+                )
             }
         }
         itemsIndexed(state.items, key = { _, item -> item.file.absolutePath }) { index, item ->
@@ -497,6 +504,7 @@ internal fun ParentFolderRow(
 @Composable
 internal fun ParentFolderCard(
     onClick: () -> Unit,
+    equalShapes: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val shape = RoundedCornerShape(16.dp)
@@ -506,12 +514,23 @@ internal fun ParentFolderCard(
         shape = shape,
         modifier = modifier
             .fillMaxWidth()
+            .then(if (equalShapes) Modifier.height(120.dp) else Modifier)
             .clip(shape)
             .combinedClickable(onClick = onClick)
     ) {
         Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = if (equalShapes) {
+                Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 12.dp, vertical = 10.dp)
+            } else {
+                Modifier.padding(14.dp)
+            },
+            verticalArrangement = if (equalShapes) {
+                Arrangement.spacedBy(6.dp, Alignment.CenterVertically)
+            } else {
+                Arrangement.spacedBy(8.dp)
+            },
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Box(
@@ -528,12 +547,17 @@ internal fun ParentFolderCard(
                     tint = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            Text(stringResource(R.string.browser_parent_folder_symbol), style = MaterialTheme.typography.labelMedium)
+            Text(
+                stringResource(R.string.browser_parent_folder_symbol),
+                style = MaterialTheme.typography.labelMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
             Text(
                 stringResource(R.string.browser_parent_folder),
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 2,
+                maxLines = if (equalShapes) 1 else 2,
                 overflow = TextOverflow.Ellipsis,
                 textAlign = androidx.compose.ui.text.style.TextAlign.Center
             )
@@ -552,6 +576,7 @@ internal fun FileRow(
     onLongClick: () -> Unit,
     onIconClick: (() -> Unit)? = null,
     enableThumbnails: Boolean = true,
+    equalShapes: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val quickIconSelect = LocalQuickIconSelect.current
@@ -627,7 +652,12 @@ internal fun FileRow(
                 item.name,
                 style = MaterialTheme.typography.titleMedium,
                 maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                overflow = TextOverflow.Ellipsis,
+                modifier = if (equalShapes) {
+                    Modifier.basicMarquee(initialDelayMillis = 1200, repeatDelayMillis = 2200)
+                } else {
+                    Modifier
+                }
             )
         }
 }
@@ -654,13 +684,23 @@ private fun FileGridCard(
         shape = shape,
         modifier = Modifier
             .fillMaxWidth()
-            .then(if (equalShapes) Modifier.height(160.dp) else Modifier)
+            .then(if (equalShapes) Modifier.height(120.dp) else Modifier)
             .clip(shape)
             .combinedClickable(onClick = onClick, onLongClick = onLongClick)
     ) {
         Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = if (equalShapes) {
+                Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 12.dp, vertical = 10.dp)
+            } else {
+                Modifier.padding(14.dp)
+            },
+            verticalArrangement = if (equalShapes) {
+                Arrangement.spacedBy(6.dp, Alignment.CenterVertically)
+            } else {
+                Arrangement.spacedBy(8.dp)
+            },
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Box(
@@ -693,14 +733,19 @@ private fun FileGridCard(
                 item.snippet ?: (if (item.isDirectory) stringResource(R.string.word_folder) else item.extension.uppercase()),
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 2,
+                maxLines = if (equalShapes) 1 else 2,
                 overflow = TextOverflow.Ellipsis,
                 textAlign = androidx.compose.ui.text.style.TextAlign.Center
             )
-            if (selected) {
-                Icon(AppSymbols.CheckCircle, stringResource(R.string.browser_selected), tint = MaterialTheme.colorScheme.primary)
-            }
         }
+    }
+    if (selected) {
+        Icon(
+            AppSymbols.CheckCircle,
+            stringResource(R.string.browser_selected),
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.align(Alignment.TopStart).padding(8.dp).size(18.dp)
+        )
     }
     if (favorite) {
         Icon(

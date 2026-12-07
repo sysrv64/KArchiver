@@ -11,7 +11,7 @@
     <string name="settings_category_storage">Storage</string>
     <string name="settings_category_storage_subtitle">Access mode, granted folders</string>
     <string name="settings_category_elevation">Elevation</string>
-    <string name="settings_category_elevation_subtitle">Shizuku or root access</string>
+    <string name="settings_category_elevation_subtitle">Shizuku, Nightzuku, or root access</string>
     <string name="settings_category_about">About</string>
     <string name="settings_category_about_subtitle">Version, diagnostics, links</string>
 
@@ -47,7 +47,7 @@
     <string name="settings_view_list">List</string>
     <string name="settings_view_grid">Grid</string>
     <string name="settings_equal_grid_cells">Equal grid cells</string>
-    <string name="settings_equal_grid_cells_subtitle">Give every grid cell the same size regardless of the name. Long names are clipped and scroll every few seconds.</string>
+    <string name="settings_equal_grid_cells_subtitle">Give every grid cell the same size regardless of the name. Long names are clipped and scroll smoothly in both Grid and List views.</string>
     <string name="settings_open_last_folder">Open last folder</string>
     <string name="settings_open_last_folder_subtitle">Return to the folder you were in when the app starts.</string>
     <string name="settings_auto_refresh">Auto-refresh folder</string>
@@ -80,7 +80,7 @@
     <string name="settings_elevation_root">Root</string>
     <string name="settings_elevation_shizuku_status">Shizuku · %1$s</string>
     <string name="settings_elevation_root_status">Root · %1$s</string>
-    <string name="settings_elevation_dialog_note">Shell-backed Shizuku cannot open app-private data (SELinux policy). Root-backed Shizuku and Root see everything.</string>
+    <string name="settings_elevation_dialog_note">Shell-backed Shizuku or Nightzuku cannot open app-private data (SELinux policy). Root-backed modes and Root see everything.</string>
     <string name="settings_elevation_request">Request</string>
     <string name="settings_elevation_recheck">Recheck</string>
     <string name="settings_browse_system_paths">Browse system paths</string>
@@ -94,6 +94,17 @@
     <string name="settings_root_denied">Root denied</string>
     <string name="settings_root_none">No root</string>
     <string name="settings_shizuku_not_running">Shizuku not running</string>
+    <string name="settings_elevation_nightzuku">Nightzuku</string>
+    <string name="settings_elevation_nightzuku_status">Nightzuku · %1$s</string>
+    <string name="settings_nightzuku_not_installed">Nightzuku not installed</string>
+    <string name="settings_nightzuku_not_running">Nightzuku not running</string>
+    <string name="settings_section_elevated_scopes">Permission scopes</string>
+    <string name="settings_scope_android_data">Android/data &amp; obb</string>
+    <string name="settings_scope_android_data_subtitle">Allow elevated access to Android/data and Android/obb directories.</string>
+    <string name="settings_scope_system_paths">System paths</string>
+    <string name="settings_scope_system_paths_subtitle">Allow elevated browsing of /, /data, /system, /vendor and other system paths.</string>
+    <string name="settings_scope_write_access">Write &amp; modify access</string>
+    <string name="settings_scope_write_access_subtitle">Allow elevated copy, move, delete, rename, and extract. Turn off for read-only elevated access.</string>
 
     <string name="settings_about_android">Android 8.0 or newer</string>
     <string name="settings_about_version">KArchiver %1$s</string>

@@ -66,6 +66,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
@@ -124,6 +126,12 @@ sealed interface ConflictRequest {
     ) : ConflictRequest
 }
 
+data class FolderSizeState(
+    val path: String = "",
+    val bytes: Long? = null,
+    val isCalculating: Boolean = false
+)
+
 data class BrowserUiState(
     val currentDir: File = Environment.getExternalStorageDirectory(),
     val items: List<FileItem> = emptyList(),
@@ -165,6 +173,16 @@ class BrowserViewModel(
 
     private val _refreshing = MutableStateFlow(false)
     val refreshing: StateFlow<Boolean> = _refreshing
+
+    private val _folderSize = MutableStateFlow(FolderSizeState())
+    val folderSize: StateFlow<FolderSizeState> = _folderSize
+
+    private var folderSizeJob: Job? = null
+    private var folderSizeRefreshNonce: Long = 0L
+    private val folderSizeCache = LinkedHashMap<Pair<String, Long>, Long>(16, 0.75f, true)
+
+    private var cachedDirPath: String? = null
+    private var cachedDirItems: List<FileItem>? = null
 
     private val _verifyActive = MutableStateFlow(false)
     val verifyActive: StateFlow<Boolean> = _verifyActive
@@ -355,6 +373,7 @@ class BrowserViewModel(
     private fun observeTask(taskId: Long, onDone: (Result<Unit>) -> Unit) {
         viewModelScope.launch {
             val task = TaskManager.await(taskId)
+            invalidateFolderSize(recompute = true)
             refresh()
             val result = when (task.status) {
                 TaskStatus.DONE -> Result.success(Unit)
@@ -485,6 +504,81 @@ class BrowserViewModel(
             }
         }
         refresh()
+        ensureFolderSize(dir)
+    }
+
+    fun ensureFolderSize(dir: File = _state.value.currentDir, forceRecompute: Boolean = false) {
+        val path = dir.absolutePath
+        if (forceRecompute) {
+            folderSizeRefreshNonce++
+            folderSizeCache.clear()
+        }
+        val nonce = folderSizeRefreshNonce
+        val cacheKey = path to nonce
+        val cached = folderSizeCache[cacheKey]
+        if (cached != null) {
+            folderSizeJob?.cancel()
+            folderSizeJob = null
+            _folderSize.value = FolderSizeState(path = path, bytes = cached, isCalculating = false)
+            return
+        }
+        if (!forceRecompute && folderSizeJob?.isActive == true && _folderSize.value.path == path) {
+            return
+        }
+        folderSizeJob?.cancel()
+        _folderSize.value = FolderSizeState(path = path, bytes = null, isCalculating = true)
+        folderSizeJob = viewModelScope.launch(Dispatchers.IO) {
+            val totalBytes = calculateRecursiveFolderSize(dir)
+            if (nonce == folderSizeRefreshNonce && _state.value.currentDir.absolutePath == path) {
+                synchronized(folderSizeCache) {
+                    folderSizeCache[cacheKey] = totalBytes
+                    if (folderSizeCache.size > 32) {
+                        val eldest = folderSizeCache.entries.firstOrNull()?.key
+                        if (eldest != null) folderSizeCache.remove(eldest)
+                    }
+                }
+                _folderSize.value = FolderSizeState(path = path, bytes = totalBytes, isCalculating = false)
+            }
+        }
+    }
+
+    private fun invalidateFolderSize(recompute: Boolean = true) {
+        folderSizeRefreshNonce++
+        synchronized(folderSizeCache) {
+            folderSizeCache.clear()
+        }
+        folderSizeJob?.cancel()
+        folderSizeJob = null
+        val dir = _state.value.currentDir
+        if (recompute) {
+            ensureFolderSize(dir, forceRecompute = false)
+        } else {
+            _folderSize.value = FolderSizeState(path = dir.absolutePath, bytes = null, isCalculating = false)
+        }
+    }
+
+    private suspend fun calculateRecursiveFolderSize(root: File): Long {
+        var total = 0L
+        val stack = ArrayDeque<File>()
+        stack.addLast(root)
+        while (stack.isNotEmpty()) {
+            coroutineContext.ensureActive()
+            val current = stack.removeLast()
+            val children = runCatching { current.listFiles() }.getOrNull() ?: continue
+            for (child in children) {
+                coroutineContext.ensureActive()
+                val isSymlink = runCatching {
+                    java.nio.file.Files.isSymbolicLink(child.toPath())
+                }.getOrDefault(false)
+                if (isSymlink) continue
+                if (runCatching { child.isDirectory }.getOrDefault(false)) {
+                    stack.addLast(child)
+                } else {
+                    total += runCatching { child.length() }.getOrDefault(0L)
+                }
+            }
+        }
+        return total
     }
 
     fun refreshVolumes() {
@@ -665,10 +759,11 @@ class BrowserViewModel(
             if (ancestor != null && ancestor.isDirectory) navigateTo(ancestor) else refresh()
             return
         }
+        invalidateFolderSize(recompute = true)
         refresh(silent = true)
     }
 
-    fun refresh(silent: Boolean = false) {
+    fun refresh(silent: Boolean = false, pullToRefresh: Boolean = false) {
         val s = _state.value
         val token = ++loadToken
         searchJob?.cancel()
@@ -687,7 +782,10 @@ class BrowserViewModel(
             searchScanned = 0,
             searchCapped = false
         )
-        if (!silent) _refreshing.value = true
+        if (pullToRefresh) {
+            _refreshing.value = true
+            ensureFolderSize(s.currentDir, forceRecompute = true)
+        }
         fun selectionFor(list: List<FileItem>): Set<String> = when {
             silent -> s.selected.filter { path -> list.any { it.file.absolutePath == path } }.toSet()
             s.isSelectionMode -> s.selected
@@ -731,6 +829,10 @@ class BrowserViewModel(
                         .filter { search.isEmpty || it.matchesSearch(search) }
                         .toList()
                     if (token != loadToken) return@launch
+                    if (search.isEmpty) {
+                        cachedDirPath = s.currentDir.absolutePath
+                        cachedDirItems = items
+                    }
                     val selected = selectionFor(items)
                     _state.update {
                         it.copy(
@@ -751,7 +853,7 @@ class BrowserViewModel(
                     _state.update { it.copy(isLoading = false) }
                 }
             } finally {
-                if (token == loadToken && !silent) _refreshing.value = false
+                if (token == loadToken && pullToRefresh) _refreshing.value = false
             }
         }
         searchJob = job
@@ -810,6 +912,10 @@ class BrowserViewModel(
     fun navigateTo(dir: File) {
         val allowed = dir.isDirectory || (canBrowseSystem() && dir.isAbsolute)
         if (!allowed) return
+        cachedDirPath = null
+        cachedDirItems = null
+        folderSizeJob?.cancel()
+        folderSizeJob = null
         _state.update {
             it.copy(
                 currentDir = dir,
@@ -820,6 +926,7 @@ class BrowserViewModel(
         }
         recordInteraction(dir)
         refresh()
+        ensureFolderSize(dir)
     }
 
     fun navigateUp(): Boolean {
@@ -911,11 +1018,40 @@ class BrowserViewModel(
     }
 
     fun setQuery(q: String) {
-        _state.update { it.copy(query = q) }
+        val prev = _state.value.query
+        if (prev == q) return
         searchDebounce?.cancel()
+        if (q.isEmpty()) {
+            searchJob?.cancel()
+            searchJob = null
+            val currentPath = _state.value.currentDir.absolutePath
+            val cached = if (cachedDirPath == currentPath) cachedDirItems else null
+            _state.update { s ->
+                s.copy(
+                    query = "",
+                    items = cached ?: s.items,
+                    isLoading = false,
+                    searchDeep = false,
+                    searchScanned = 0,
+                    searchCapped = false
+                )
+            }
+            refresh(silent = true)
+            return
+        }
+        _state.update { it.copy(query = q) }
         searchDebounce = viewModelScope.launch {
             delay(SEARCH_DEBOUNCE_MILLIS)
-            refresh()
+            val s = _state.value
+            val options = searchOptions(s)
+            val parsed = parseSearchQuery(s.query)
+            val search = if (!options.searchInArchives && parsed.archiveParts.isNotEmpty()) {
+                parsed.copy(nameParts = parsed.nameParts + parsed.archiveParts, archiveParts = emptyList())
+            } else {
+                parsed
+            }
+            val willBeDeep = search.requiresDeepSearch(options)
+            refresh(silent = !willBeDeep, pullToRefresh = false)
         }
     }
 
@@ -975,6 +1111,7 @@ class BrowserViewModel(
                 recordOp(if (move) ReversibleFileOp.Move(pairs) else ReversibleFileOp.Copy(pairs))
             }
             clipboard = null
+            invalidateFolderSize(recompute = true)
             refresh()
             maybeRequestGrant(r)
             onDone(r)
@@ -1108,7 +1245,7 @@ class BrowserViewModel(
                     repo.delete(files, elevated)
                 }
             }
-            clearSelection(); refresh(); maybeRequestGrant(r); onDone(r)
+            clearSelection(); invalidateFolderSize(recompute = true); refresh(); maybeRequestGrant(r); onDone(r)
         }
     }
 
@@ -1132,7 +1269,7 @@ class BrowserViewModel(
                     repo.delete(listOf(file), elevated)
                 }
             }
-            refresh(); onDone(r)
+            invalidateFolderSize(recompute = true); refresh(); onDone(r)
         }
     }
 
@@ -1142,7 +1279,7 @@ class BrowserViewModel(
         viewModelScope.launch {
             val r = repo.createDirectory(parent, trimmed, elevationEngine())
             if (r.isSuccess) recordOp(ReversibleFileOp.CreateFolder(File(parent, trimmed)))
-            refresh(); maybeRequestGrant(r); onDone(r)
+            invalidateFolderSize(recompute = true); refresh(); maybeRequestGrant(r); onDone(r)
         }
     }
 
@@ -1152,7 +1289,7 @@ class BrowserViewModel(
         viewModelScope.launch {
             val r = repo.createFile(parent, trimmed, elevationEngine())
             if (r.isSuccess) recordOp(ReversibleFileOp.CreateFile(File(parent, trimmed)))
-            refresh(); maybeRequestGrant(r); onDone(r)
+            invalidateFolderSize(recompute = true); refresh(); maybeRequestGrant(r); onDone(r)
         }
     }
 
@@ -1322,6 +1459,7 @@ class BrowserViewModel(
                 }
             }
             clearSelection()
+            invalidateFolderSize(recompute = true)
             refresh()
             onDone(result)
         }
@@ -1420,6 +1558,7 @@ class BrowserViewModel(
                 opHistory.pushUndo(op)
             }
             syncUndoRedoState()
+            invalidateFolderSize(recompute = true)
             refresh()
             onDone(r)
         }
@@ -1475,6 +1614,7 @@ class BrowserViewModel(
                         if (report.isComplete) {
                             opHistory.pushUndo(ReversibleFileOp.TrashDelete(report.trashed))
                             syncUndoRedoState()
+                            invalidateFolderSize(recompute = true)
                             refresh()
                             onDone(Result.success(Unit))
                             return@launch
@@ -1489,6 +1629,7 @@ class BrowserViewModel(
                     if (restaged != null && restaged.isNotEmpty()) {
                         opHistory.pushUndo(ReversibleFileOp.StageDelete(restaged))
                         syncUndoRedoState()
+                        invalidateFolderSize(recompute = true)
                         refresh()
                         onDone(Result.success(Unit))
                         return@launch
@@ -1503,6 +1644,7 @@ class BrowserViewModel(
                 opHistory.pushRedo(op)
             }
             syncUndoRedoState()
+            invalidateFolderSize(recompute = true)
             refresh()
             onDone(r)
         }
@@ -1511,7 +1653,9 @@ class BrowserViewModel(
     fun setFileModified(file: File, millis: Long, onDone: (Result<Unit>) -> Unit = {}) {
         viewModelScope.launch {
             val r = repo.setLastModified(file, millis, elevationEngine())
-            refresh()
+            if (r.isSuccess) {
+                refresh()
+            }
             onDone(r)
         }
     }

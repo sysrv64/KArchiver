@@ -7,11 +7,17 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.nio.file.Files
+import java.nio.file.attribute.FileTime
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.concurrent.TimeUnit
+import kotlin.math.abs
 
 class PrivilegedFSService : IPrivilegedFS.Stub() {
 
     companion object {
-        const val VERSION: Int = 3
+        const val VERSION: Int = 4
 
         private const val FAILURE = 1
         private const val SUCCESS = 0
@@ -156,10 +162,74 @@ class PrivilegedFSService : IPrivilegedFS.Stub() {
             if (path.isNullOrEmpty() || millis < 0L) return FAILURE
             val file = File(path)
             if (!file.isAbsolute || !file.exists()) return FAILURE
-            return if (file.setLastModified(millis)) SUCCESS else FAILURE
+            if (tryDirectMtime(file, millis)) return SUCCESS
+            if (runTouch(path, file, millis)) return SUCCESS
+            if (path.startsWith("/storage/emulated/") && runCatching { Os.getuid() == 0 }.getOrDefault(false)) {
+                val lowerPath = "/data/media/" + path.removePrefix("/storage/emulated/")
+                val lowerFile = File(lowerPath)
+                if (lowerFile.exists()) {
+                    if (tryDirectMtime(lowerFile, millis) && mtimeMatches(file, millis)) return SUCCESS
+                    if (runTouch(lowerPath, lowerFile, millis) && mtimeMatches(file, millis)) return SUCCESS
+                }
+            }
+            return FAILURE
         } catch (_: Throwable) {
             return FAILURE
         }
+    }
+
+    private fun tryDirectMtime(file: File, millis: Long): Boolean {
+        try {
+            Files.setLastModifiedTime(file.toPath(), FileTime.fromMillis(millis))
+            if (mtimeMatches(file, millis)) return true
+        } catch (_: Throwable) {
+        }
+        try {
+            if (file.setLastModified(millis) && mtimeMatches(file, millis)) return true
+        } catch (_: Throwable) {
+        }
+        return false
+    }
+
+    private fun runTouch(targetPath: String, verifyFile: File, millis: Long): Boolean {
+        val epochSec = millis / 1000L
+        val stamp = SimpleDateFormat("yyyyMMddHHmm.ss", Locale.US).format(Date(millis))
+        val commands = listOf(
+            listOf("touch", "-m", "-d", "@$epochSec", "--", targetPath),
+            listOf("touch", "-m", "-t", stamp, "--", targetPath),
+            listOf("touch", "-d", "@$epochSec", targetPath),
+            listOf("touch", "-t", stamp, targetPath)
+        )
+        for (cmd in commands) {
+            val exit = runCommandExitCode(cmd)
+            if (exit == 0 && mtimeMatches(verifyFile, millis)) return true
+        }
+        return false
+    }
+
+    private fun runCommandExitCode(cmd: List<String>): Int {
+        var proc: Process? = null
+        return try {
+            proc = ProcessBuilder(cmd).redirectErrorStream(true).start()
+            val finished = proc.waitFor(5L, TimeUnit.SECONDS)
+            if (!finished) {
+                proc.destroyForcibly()
+                return FAILURE
+            }
+            proc.exitValue()
+        } catch (_: Throwable) {
+            FAILURE
+        } finally {
+            try {
+                proc?.destroy()
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    private fun mtimeMatches(file: File, expectedMillis: Long): Boolean {
+        val actual = file.lastModified()
+        return actual > 0L && abs(actual - expectedMillis) <= 2_000L
     }
 
     private fun copyRecursively(src: File, dst: File): Boolean {

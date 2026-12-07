@@ -13,6 +13,7 @@ class CapsTest {
     fun capsForReturnsExpectedCapabilitiesPerMode() {
         assertEquals(setOf(Cap.READ_PROTECTED, Cap.WRITE_PROTECTED), capsFor("root"))
         assertEquals(setOf(Cap.READ_PROTECTED), capsFor("shizuku"))
+        assertEquals(setOf(Cap.READ_PROTECTED), capsFor("nightzuku"))
         assertEquals(emptySet<Cap>(), capsFor("off"))
         assertEquals(emptySet<Cap>(), capsFor(""))
         assertEquals(emptySet<Cap>(), capsFor("ROOT"))

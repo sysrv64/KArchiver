@@ -10,6 +10,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
+import com.kerneldroid.karchiver.data.elevation.ElevatedScopes
 import kotlinx.coroutines.flow.map
 
 private val Context.dataStore by preferencesDataStore(name = "karchiver_settings")
@@ -81,6 +82,9 @@ data class AppSettings(
     val thematicIcons: Boolean = true,
     val apkSvgPreviews: Boolean = true,
     val elevationMode: String = "off",
+    val elevatedAndroidData: Boolean = true,
+    val elevatedSystemPaths: Boolean = false,
+    val elevatedWriteAccess: Boolean = true,
     val safAutoFallback: Boolean = true,
     val seeDevicesInUi: Boolean = false,
     val autoRefresh: Boolean = false,
@@ -106,6 +110,13 @@ data class AppSettings(
 ) {
     val trashEnabled: Boolean get() = drawerTabs.contains(DRAWER_TAB_TRASH)
     val historyEnabled: Boolean get() = drawerTabs.contains(DRAWER_TAB_HISTORY)
+    val hasAnyElevation: Boolean get() = elevationMode != "off"
+    val elevatedScopes: ElevatedScopes
+        get() = ElevatedScopes(
+            androidData = elevatedAndroidData,
+            systemPaths = elevatedSystemPaths,
+            writeAccess = elevatedWriteAccess
+        )
 }
 
 fun AppSettings.defaultCompressFormatEnum(): CompressFormat =
@@ -134,6 +145,10 @@ class SettingsRepository(private val appContext: Context) {
         val CONFIRM_DELETE = booleanPreferencesKey("confirm_delete")
         val TRASH_ENABLED = booleanPreferencesKey("trash_enabled")
         val ELEVATION_MODE = stringPreferencesKey("elevation_mode")
+        val NIGHTZUKU_ENABLED = booleanPreferencesKey("nightzuku_enabled")
+        val ELEVATED_ANDROID_DATA = booleanPreferencesKey("elevated_android_data")
+        val ELEVATED_SYSTEM_PATHS = booleanPreferencesKey("elevated_system_paths")
+        val ELEVATED_WRITE_ACCESS = booleanPreferencesKey("elevated_write_access")
         val BAR_LIFTED = booleanPreferencesKey("bar_lifted")
         val THEMATIC_ICONS = booleanPreferencesKey("thematic_icons")
         val APK_SVG_PREVIEWS = booleanPreferencesKey("apk_svg_previews")
@@ -279,13 +294,19 @@ class SettingsRepository(private val appContext: Context) {
             barLifted = p[Keys.BAR_LIFTED] ?: false,
             thematicIcons = p[Keys.THEMATIC_ICONS] ?: true,
             apkSvgPreviews = p[Keys.APK_SVG_PREVIEWS] ?: true,
-            elevationMode = p[Keys.ELEVATION_MODE] ?: "off",
+            elevationMode = run {
+                val stored = p[Keys.ELEVATION_MODE] ?: "off"
+                if (stored == "off" && p[Keys.NIGHTZUKU_ENABLED] == true) "nightzuku" else stored
+            },
+            elevatedAndroidData = p[Keys.ELEVATED_ANDROID_DATA] ?: true,
+            elevatedSystemPaths = p[Keys.ELEVATED_SYSTEM_PATHS] ?: p[Keys.SYSTEM_BROWSING] ?: false,
+            elevatedWriteAccess = p[Keys.ELEVATED_WRITE_ACCESS] ?: true,
             safAutoFallback = p[Keys.SAF_AUTO_FALLBACK] ?: true,
             seeDevicesInUi = p[Keys.SEE_DEVICES_IN_UI] ?: false,
             autoRefresh = p[Keys.AUTO_REFRESH] ?: false,
             equalShapes = p[Keys.EQUAL_SHAPES] ?: false,
             copyPathQuotes = p[Keys.COPY_PATH_QUOTES] ?: false,
-            systemBrowsing = p[Keys.SYSTEM_BROWSING] ?: false,
+            systemBrowsing = p[Keys.ELEVATED_SYSTEM_PATHS] ?: p[Keys.SYSTEM_BROWSING] ?: false,
             drawerTabs = parseDrawerTabs(p[Keys.DRAWER_TABS]).ifEmpty {
                 migrateDrawerTabs(p[Keys.HISTORY_ENABLED] ?: true, p[Keys.TRASH_ENABLED] ?: false)
             },
@@ -357,7 +378,22 @@ class SettingsRepository(private val appContext: Context) {
     }
 
     suspend fun setElevationMode(value: String) =
-        appContext.dataStore.edit { it[Keys.ELEVATION_MODE] = value }
+        appContext.dataStore.edit {
+            it[Keys.ELEVATION_MODE] = value
+            it.remove(Keys.NIGHTZUKU_ENABLED)
+        }
+
+    suspend fun setElevatedAndroidData(value: Boolean) =
+        appContext.dataStore.edit { it[Keys.ELEVATED_ANDROID_DATA] = value }
+
+    suspend fun setElevatedSystemPaths(value: Boolean) =
+        appContext.dataStore.edit {
+            it[Keys.ELEVATED_SYSTEM_PATHS] = value
+            it[Keys.SYSTEM_BROWSING] = value
+        }
+
+    suspend fun setElevatedWriteAccess(value: Boolean) =
+        appContext.dataStore.edit { it[Keys.ELEVATED_WRITE_ACCESS] = value }
 
     suspend fun setSafAutoFallback(value: Boolean) =
         appContext.dataStore.edit { it[Keys.SAF_AUTO_FALLBACK] = value }
@@ -369,7 +405,10 @@ class SettingsRepository(private val appContext: Context) {
         appContext.dataStore.edit { it[Keys.AUTO_REFRESH] = value }
 
     suspend fun setSystemBrowsing(value: Boolean) =
-        appContext.dataStore.edit { it[Keys.SYSTEM_BROWSING] = value }
+        appContext.dataStore.edit {
+            it[Keys.SYSTEM_BROWSING] = value
+            it[Keys.ELEVATED_SYSTEM_PATHS] = value
+        }
 
     suspend fun setEqualShapes(value: Boolean) =
         appContext.dataStore.edit { it[Keys.EQUAL_SHAPES] = value }

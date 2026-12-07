@@ -568,11 +568,12 @@ internal fun ancestorsOf(
 internal fun FolderPullInfoCard(
     currentDir: File,
     items: List<FileItem>,
+    folderSizeBytes: Long?,
+    isCalculatingSize: Boolean,
     modifier: Modifier = Modifier
 ) {
     val folderCount = remember(items) { items.count { it.isDirectory } }
     val fileCount = remember(items) { items.count { !it.isDirectory } }
-    val filesSizeBytes = remember(items) { items.filter { !it.isDirectory }.sumOf { it.size } }
     val storageStats by produceState<Pair<Long, Long>?>(initialValue = null, currentDir.absolutePath) {
         value = withContext(Dispatchers.IO) {
             runCatching {
@@ -640,9 +641,26 @@ internal fun FolderPullInfoCard(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                if (filesSizeBytes > 0L) {
+                if (isCalculatingSize || folderSizeBytes == null) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(11.dp),
+                            strokeWidth = 1.5.dp,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = stringResource(R.string.browser_pull_folder_size_calculating),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1
+                        )
+                    }
+                } else {
                     Text(
-                        text = stringResource(R.string.browser_pull_folder_size, formatBytes(filesSizeBytes)),
+                        text = stringResource(R.string.browser_pull_folder_size, formatBytes(folderSizeBytes)),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.primary,
                         maxLines = 1

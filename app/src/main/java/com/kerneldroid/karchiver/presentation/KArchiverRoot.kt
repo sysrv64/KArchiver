@@ -87,6 +87,7 @@ import com.kerneldroid.karchiver.data.AppSettings
 import com.kerneldroid.karchiver.data.DEFAULT_DRAWER_TABS
 import com.kerneldroid.karchiver.data.NativeFallback
 import com.kerneldroid.karchiver.data.SettingsRepository
+import com.kerneldroid.karchiver.data.elevation.ElevatedPolicy
 import com.kerneldroid.karchiver.data.VolumeStats
 import com.kerneldroid.karchiver.data.formatBytes
 import com.kerneldroid.karchiver.data.history.HistoryEntry
@@ -368,13 +369,14 @@ fun KArchiverRoot(
             s.elevationMode,
             context.applicationContext,
             s.safAutoFallback,
-            s.systemBrowsing,
+            s.elevatedSystemPaths,
             s.defaultTypeFilter
         )
+        ElevatedPolicy.update(s.elevatedScopes)
         vm.syncSafPrefs(s.safAutoFallback)
         vm.setHideHidden(s.hideHidden)
         vm.setElevationMode(s.elevationMode)
-        vm.setSystemBrowsing(s.systemBrowsing)
+        vm.setSystemBrowsing(s.elevatedSystemPaths)
         vm.setAutoRefresh(s.autoRefresh)
         vm.setHistoryEnabled(s.historyEnabled)
         vm.setTrashEnabled(s.trashEnabled)

@@ -22,12 +22,12 @@ import com.kerneldroid.karchiver.data.FileSystemRepository
 import com.kerneldroid.karchiver.data.MediaScanHelper
 import com.kerneldroid.karchiver.data.RustBridge
 import com.kerneldroid.karchiver.data.normalizeArchiveName
-import com.kerneldroid.karchiver.data.elevation.RootEngine
+import com.kerneldroid.karchiver.data.SettingsRepository
+import com.kerneldroid.karchiver.data.elevation.elevationEngineFor
 import com.kerneldroid.karchiver.data.storage.SafBridge
 import com.kerneldroid.karchiver.data.storage.SafGrants
 import com.kerneldroid.karchiver.data.storage.loadAppVolumes
 import kotlinx.coroutines.flow.first
-import com.kerneldroid.karchiver.data.elevation.ShizukuEngine
 import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -371,11 +371,10 @@ class ArchiveService : Service() {
             repo.safVolumes = loadAppVolumes(applicationContext)
             repo.safPreferredVolumes = runCatching { grants.forcedSaf.first() }.getOrDefault(emptySet())
         }
-        val engine = when (spec.elevationMode) {
-            "shizuku" -> ShizukuEngine
-            "root" -> RootEngine
-            else -> null
+        runCatching {
+            repo.elevatedScopes = SettingsRepository(applicationContext).settings.first().elevatedScopes
         }
+        val engine = elevationEngineFor(spec.elevationMode)
         val passwordChars = PasswordVault.take(spec.taskId)
         val result = try {
             val password = passwordChars?.let { String(it) }

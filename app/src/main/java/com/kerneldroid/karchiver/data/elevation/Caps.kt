@@ -6,7 +6,7 @@ enum class Cap { READ_PROTECTED, WRITE_PROTECTED }
 
 fun capsFor(mode: String): Set<Cap> = when (mode) {
     "root" -> setOf(Cap.READ_PROTECTED, Cap.WRITE_PROTECTED)
-    "shizuku" -> setOf(Cap.READ_PROTECTED)
+    "shizuku", "nightzuku" -> setOf(Cap.READ_PROTECTED)
     else -> emptySet()
 }
 
@@ -19,9 +19,10 @@ fun isShizukuBlocked(path: String): Boolean {
 }
 
 fun requireCaps(path: File, mode: String, shizukuUid: Int? = null) {
-    if (mode != "shizuku") return
+    if (mode != "shizuku" && mode != "nightzuku") return
     if (shizukuUid == 0) return
     if (isShizukuBlocked(path.absolutePath)) {
-        error("Shizuku cannot access app-private data (SELinux policy). Use Root.")
+        val backend = if (mode == "nightzuku") "Nightzuku" else "Shizuku"
+        error("$backend cannot access app-private data (SELinux policy). Use Root.")
     }
 }

@@ -68,7 +68,11 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -113,6 +117,8 @@ import com.kerneldroid.karchiver.data.ThemeMode
 import com.kerneldroid.karchiver.data.elevation.RootEngine
 import com.kerneldroid.karchiver.data.elevation.RootStatus
 import com.kerneldroid.karchiver.data.elevation.ShizukuEngine
+import com.kerneldroid.karchiver.data.elevation.NightzukuEngine
+import com.kerneldroid.karchiver.data.elevation.NightzukuEngine.NightzukuStatus
 import com.kerneldroid.karchiver.data.elevation.ShizukuEngine.ShizukuStatus
 import com.kerneldroid.karchiver.data.storage.AppVolume
 import com.kerneldroid.karchiver.data.storage.VolumeKind
@@ -165,16 +171,50 @@ fun SettingsElevationScreen(
     showBack: Boolean = true
 ) {
     val scope = rememberCoroutineScope()
-    val activity = LocalContext.current as? Activity
+    val activity = LocalContext.current.findActivity()
+    val lifecycleOwner = LocalLifecycleOwner.current
     var showElevationDialog by remember { mutableStateOf(false) }
     val rootStatus by RootEngine.status.collectAsStateWithLifecycle(initialValue = RootStatus.Unknown)
     val shizukuStatus by ShizukuEngine.status.collectAsStateWithLifecycle(initialValue = ShizukuStatus.NoBinder)
+    val nightzukuStatus by NightzukuEngine.status.collectAsStateWithLifecycle(initialValue = NightzukuStatus.NotRunning)
+
+    LaunchedEffect(settings.elevationMode, showElevationDialog) {
+        if (showElevationDialog || settings.elevationMode == "nightzuku") {
+            NightzukuEngine.refresh()
+        }
+        if (showElevationDialog || settings.elevationMode == "shizuku") {
+            ShizukuEngine.refresh()
+        }
+        if (settings.elevationMode == "root") {
+            RootEngine.refresh()
+        }
+    }
+
+    DisposableEffect(lifecycleOwner, settings.elevationMode) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                scope.launch {
+                    when (settings.elevationMode) {
+                        "nightzuku" -> NightzukuEngine.refresh()
+                        "shizuku" -> ShizukuEngine.refresh()
+                        "root" -> RootEngine.refresh()
+                    }
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     SettingsScaffold(stringResource(R.string.settings_category_elevation), onBack, barLifted, onToggleBar, showBack = showBack) {
         SectionHeader(stringResource(R.string.settings_section_privileged_access))
+        val needsPermissionRequest =
+            (settings.elevationMode == "nightzuku" && nightzukuStatus == NightzukuStatus.PermissionRequired) ||
+                (settings.elevationMode == "shizuku" && shizukuStatus == ShizukuStatus.PermissionRequired)
         Column(verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
             SegmentedListItem(
                 onClick = { showElevationDialog = true },
-                shapes = ListItemDefaults.segmentedShapes(index = 0, count = 2),
+                shapes = ListItemDefaults.segmentedShapes(index = 0, count = 1),
                 colors = ListItemDefaults.segmentedColors(
                     containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
                 ),
@@ -183,23 +223,65 @@ fun SettingsElevationScreen(
                     Text(
                         when (settings.elevationMode) {
                             "shizuku" -> stringResource(R.string.settings_elevation_shizuku_status, shizukuStatusLabel(shizukuStatus))
+                            "nightzuku" -> stringResource(R.string.settings_elevation_nightzuku_status, nightzukuStatusLabel(nightzukuStatus))
                             "root" -> stringResource(R.string.settings_elevation_root_status, rootStatusLabel(rootStatus))
                             else -> stringResource(R.string.settings_elevation_off)
                         }
                     )
                 },
-                trailingContent = { Icon(AppSymbols.ChevronRight, null) }
+                trailingContent = {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (needsPermissionRequest) {
+                            TextButton(
+                                enabled = activity != null,
+                                onClick = {
+                                    activity?.let { act ->
+                                        if (settings.elevationMode == "nightzuku") {
+                                            NightzukuEngine.requestPermission(act)
+                                        } else {
+                                            ShizukuEngine.requestPermission(act)
+                                        }
+                                    }
+                                }
+                            ) {
+                                Text(stringResource(R.string.settings_elevation_request))
+                            }
+                        }
+                        Icon(AppSymbols.ChevronRight, null)
+                    }
+                }
             ) {
                 Text(stringResource(R.string.settings_category_elevation))
             }
-            SettingSwitch(
-                index = 1,
-                count = 2,
-                title = stringResource(R.string.settings_browse_system_paths),
-                subtitle = stringResource(R.string.settings_browse_system_paths_subtitle),
-                checked = settings.systemBrowsing,
-                onCheckedChange = { scope.launch { repo.setSystemBrowsing(it) } }
-            )
+        }
+        if (settings.elevationMode != "off") {
+            SectionHeader(stringResource(R.string.settings_section_elevated_scopes))
+            Column(verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
+                SettingSwitch(
+                    index = 0,
+                    count = 3,
+                    title = stringResource(R.string.settings_scope_android_data),
+                    subtitle = stringResource(R.string.settings_scope_android_data_subtitle),
+                    checked = settings.elevatedAndroidData,
+                    onCheckedChange = { scope.launch { repo.setElevatedAndroidData(it) } }
+                )
+                SettingSwitch(
+                    index = 1,
+                    count = 3,
+                    title = stringResource(R.string.settings_scope_system_paths),
+                    subtitle = stringResource(R.string.settings_scope_system_paths_subtitle),
+                    checked = settings.elevatedSystemPaths,
+                    onCheckedChange = { scope.launch { repo.setElevatedSystemPaths(it) } }
+                )
+                SettingSwitch(
+                    index = 2,
+                    count = 3,
+                    title = stringResource(R.string.settings_scope_write_access),
+                    subtitle = stringResource(R.string.settings_scope_write_access_subtitle),
+                    checked = settings.elevatedWriteAccess,
+                    onCheckedChange = { scope.launch { repo.setElevatedWriteAccess(it) } }
+                )
+            }
         }
     }
     if (showElevationDialog) {
@@ -219,13 +301,34 @@ fun SettingsElevationScreen(
                         selected = settings.elevationMode == "shizuku",
                         title = stringResource(R.string.settings_elevation_shizuku),
                         subtitle = shizukuStatusLabel(shizukuStatus),
-                        onSelect = { scope.launch { repo.setElevationMode("shizuku") } }
+                        onSelect = {
+                            scope.launch {
+                                repo.setElevationMode("shizuku")
+                                ShizukuEngine.refresh()
+                            }
+                        }
+                    )
+                    ChoiceRow(
+                        selected = settings.elevationMode == "nightzuku",
+                        title = stringResource(R.string.settings_elevation_nightzuku),
+                        subtitle = nightzukuStatusLabel(nightzukuStatus),
+                        onSelect = {
+                            scope.launch {
+                                repo.setElevationMode("nightzuku")
+                                NightzukuEngine.refresh()
+                            }
+                        }
                     )
                     ChoiceRow(
                         selected = settings.elevationMode == "root",
                         title = stringResource(R.string.settings_elevation_root),
                         subtitle = rootStatusLabel(rootStatus),
-                        onSelect = { scope.launch { repo.setElevationMode("root") } }
+                        onSelect = {
+                            scope.launch {
+                                repo.setElevationMode("root")
+                                RootEngine.refresh()
+                            }
+                        }
                     )
                     Text(
                         stringResource(R.string.settings_elevation_dialog_note),
@@ -240,14 +343,36 @@ fun SettingsElevationScreen(
             },
             dismissButton = {
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    if (settings.elevationMode == "shizuku" && shizukuStatus == ShizukuStatus.PermissionRequired) {
-                        TextButton(
-                            enabled = activity != null,
-                            onClick = { activity?.let { ShizukuEngine.requestPermission(it) } }
-                        ) { Text(stringResource(R.string.settings_elevation_request)) }
-                    }
-                    if (settings.elevationMode == "root") {
-                        TextButton(onClick = { scope.launch { RootEngine.refresh() } }) { Text(stringResource(R.string.settings_elevation_recheck)) }
+                    when (settings.elevationMode) {
+                        "shizuku" -> {
+                            if (shizukuStatus == ShizukuStatus.PermissionRequired) {
+                                TextButton(
+                                    enabled = activity != null,
+                                    onClick = { activity?.let { ShizukuEngine.requestPermission(it) } }
+                                ) { Text(stringResource(R.string.settings_elevation_request)) }
+                            } else if (shizukuStatus != ShizukuStatus.Ready) {
+                                TextButton(
+                                    onClick = { scope.launch { ShizukuEngine.refresh() } }
+                                ) { Text(stringResource(R.string.settings_elevation_recheck)) }
+                            }
+                        }
+                        "nightzuku" -> {
+                            if (nightzukuStatus == NightzukuStatus.PermissionRequired) {
+                                TextButton(
+                                    enabled = activity != null,
+                                    onClick = { activity?.let { NightzukuEngine.requestPermission(it) } }
+                                ) { Text(stringResource(R.string.settings_elevation_request)) }
+                            } else if (nightzukuStatus != NightzukuStatus.Ready) {
+                                TextButton(
+                                    onClick = { scope.launch { NightzukuEngine.refresh() } }
+                                ) { Text(stringResource(R.string.settings_elevation_recheck)) }
+                            }
+                        }
+                        "root" -> {
+                            TextButton(
+                                onClick = { scope.launch { RootEngine.refresh() } }
+                            ) { Text(stringResource(R.string.settings_elevation_recheck)) }
+                        }
                     }
                 }
             }
@@ -270,6 +395,15 @@ private fun shizukuStatusLabel(status: ShizukuStatus): String = when (status) {
     ShizukuStatus.PermissionRequired -> stringResource(R.string.settings_status_permission_required)
     ShizukuStatus.NoBinder -> stringResource(R.string.settings_shizuku_not_running)
     ShizukuStatus.Unavailable -> stringResource(R.string.settings_status_unavailable)
+}
+
+@Composable
+private fun nightzukuStatusLabel(status: NightzukuStatus): String = when (status) {
+    NightzukuStatus.Ready -> stringResource(R.string.settings_status_ready)
+    NightzukuStatus.PermissionRequired -> stringResource(R.string.settings_status_permission_required)
+    NightzukuStatus.NotInstalled -> stringResource(R.string.settings_nightzuku_not_installed)
+    NightzukuStatus.NotRunning -> stringResource(R.string.settings_nightzuku_not_running)
+    NightzukuStatus.Unavailable -> stringResource(R.string.settings_status_unavailable)
 }
 
 

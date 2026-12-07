@@ -270,7 +270,7 @@ object RootEngine : ElevatedFS {
             val epochSec = millis / 1000L
             val stamp = SimpleDateFormat("yyyyMMddHHmm.ss", Locale.US).format(Date(millis))
             val qPath = shellQuote(path.absolutePath)
-            runShellBool("(touch -m -d @$epochSec -- $qPath 2>/dev/null || touch -m -t $stamp -- $qPath)")
+            runShellBool("(touch -m -d @$epochSec -- $qPath 2>/dev/null || touch -m -t $stamp -- $qPath 2>/dev/null || touch -t $stamp $qPath)")
         } catch (_: Exception) {
             KLog.e(TAG, "setLastModified failed")
             false

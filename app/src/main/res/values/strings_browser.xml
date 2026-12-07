@@ -169,10 +169,17 @@
       <string name="browser_favorites_updated">Favorites updated</string>
       <string name="browser_pull_free_space">Free %1$s / %2$s</string>
       <string name="browser_pull_folder_size">Size %1$s</string>
+      <string name="browser_pull_folder_size_calculating">Calculating…</string>
       <string name="browser_pull_counts">%1$d folders • %2$d files</string>
     <string name="browser_invert_selection">Invert selection</string>
     <string name="browser_search_history_clear">Clear</string>
     <string name="browser_batch_rename_title">Batch rename (%1$d)</string>
+    <string name="browser_batch_rename_heading">Batch rename</string>
+    <string name="browser_batch_rename_reset">Reset</string>
+    <string name="browser_batch_rename_tab_pattern">Pattern</string>
+    <string name="browser_batch_rename_tab_replace">Replace</string>
+    <string name="browser_batch_rename_tab_format">Format</string>
+    <string name="browser_batch_rename_changed_count">%1$d/%2$d changed</string>
     <string name="browser_batch_rename_template">Template</string>
     <string name="browser_batch_rename_find">Find</string>
     <string name="browser_batch_rename_replace">Replace</string>

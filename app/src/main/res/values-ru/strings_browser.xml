@@ -187,10 +187,17 @@
       <string name="browser_favorites_updated">Избранное обновлено</string>
       <string name="browser_pull_free_space">Свободно %1$s / %2$s</string>
       <string name="browser_pull_folder_size">Размер %1$s</string>
+      <string name="browser_pull_folder_size_calculating">Подсчёт…</string>
       <string name="browser_pull_counts">%1$d папок • %2$d файлов</string>
     <string name="browser_invert_selection">Инвертировать выбор</string>
     <string name="browser_search_history_clear">Очистить</string>
     <string name="browser_batch_rename_title">Пакетное переименование (%1$d)</string>
+    <string name="browser_batch_rename_heading">Пакетное переименование</string>
+    <string name="browser_batch_rename_reset">Сбросить</string>
+    <string name="browser_batch_rename_tab_pattern">Шаблон</string>
+    <string name="browser_batch_rename_tab_replace">Замена</string>
+    <string name="browser_batch_rename_tab_format">Формат</string>
+    <string name="browser_batch_rename_changed_count">Изменено: %1$d/%2$d</string>
     <string name="browser_batch_rename_template">Шаблон</string>
     <string name="browser_batch_rename_find">Найти</string>
     <string name="browser_batch_rename_replace">Заменить</string>

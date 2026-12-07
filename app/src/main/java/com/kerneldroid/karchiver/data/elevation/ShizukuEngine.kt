@@ -68,23 +68,29 @@ object ShizukuEngine : ElevatedFS {
         appContext = context.applicationContext
         if (listenersRegistered.compareAndSet(false, true)) {
             try {
-                Shizuku.addBinderReceivedListenerSticky {
-                    scope.launch { refresh() }
-                }
-                Shizuku.addBinderDeadListener {
-                    scope.launch {
-                        bindMutex.withLock {
-                            cachedService = null
-                            unbindActiveLocked()
-                        }
-                        _status.value = ShizukuStatus.NoBinder
-                    }
-                }
-                Shizuku.addRequestPermissionResultListener { requestCode, _ ->
-                    if (requestCode == PERMISSION_REQUEST_CODE) {
+                Shizuku.addBinderReceivedListenerSticky(
+                    Shizuku.OnBinderReceivedListener {
                         scope.launch { refresh() }
                     }
-                }
+                )
+                Shizuku.addBinderDeadListener(
+                    Shizuku.OnBinderDeadListener {
+                        scope.launch {
+                            bindMutex.withLock {
+                                cachedService = null
+                                unbindActiveLocked()
+                            }
+                            _status.value = ShizukuStatus.NoBinder
+                        }
+                    }
+                )
+                Shizuku.addRequestPermissionResultListener(
+                    Shizuku.OnRequestPermissionResultListener { requestCode, _ ->
+                        if (requestCode == PERMISSION_REQUEST_CODE) {
+                            scope.launch { refresh() }
+                        }
+                    }
+                )
             } catch (_: Throwable) {
                 listenersRegistered.set(false)
                 KLog.e(TAG, "listener registration failed")

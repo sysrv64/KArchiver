@@ -12,6 +12,12 @@
 -keep class com.kerneldroid.karchiver.data.elevation.IPrivilegedFS$* { *; }
 -keep class com.kerneldroid.karchiver.data.elevation.PrivilegedFSService { *; }
 -keep class rikka.shizuku.ShizukuProvider { *; }
+-keep class kerneldroid.nightzuku.api.NightProvider { *; }
+-keep class kerneldroid.nightzuku.api.NightClient { *; }
+-keepnames class moe.shizuku.api.BinderContainer
+-keepclassmembers class moe.shizuku.api.BinderContainer {
+    public static final android.os.Parcelable$Creator CREATOR;
+}
 
 # Android entry points (Application, Activity, Foreground Service)
 -keep class com.kerneldroid.karchiver.KArchiverApp { *; }

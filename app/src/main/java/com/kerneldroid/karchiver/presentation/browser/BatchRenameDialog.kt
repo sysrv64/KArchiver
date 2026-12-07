@@ -2,20 +2,30 @@
 
 package com.kerneldroid.karchiver.presentation.browser
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -36,9 +46,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.kerneldroid.karchiver.R
 import com.kerneldroid.karchiver.data.BatchRenameCaseMode
 import com.kerneldroid.karchiver.data.BatchRenameConfig
@@ -48,6 +63,9 @@ import com.kerneldroid.karchiver.data.BatchRenamer
 import com.kerneldroid.karchiver.data.FileItem
 import com.kerneldroid.karchiver.presentation.components.AppSymbols
 import com.kerneldroid.karchiver.presentation.components.Icon
+import com.kerneldroid.karchiver.ui.theme.KArchiverMotion
+
+private enum class BatchRenameTab { PATTERN, REPLACE, FORMAT }
 
 @Composable
 internal fun BatchRenameDialog(
@@ -56,6 +74,7 @@ internal fun BatchRenameDialog(
     onApply: (List<BatchRenameItem>) -> Unit,
     onDismiss: () -> Unit
 ) {
+    var activeTab by remember { mutableStateOf(BatchRenameTab.PATTERN) }
     var template by remember { mutableStateOf("") }
     var find by remember { mutableStateOf("") }
     var replace by remember { mutableStateOf("") }
@@ -64,6 +83,11 @@ internal fun BatchRenameDialog(
     var prefix by remember { mutableStateOf("") }
     var suffix by remember { mutableStateOf("") }
     var caseMode by remember { mutableStateOf(BatchRenameCaseMode.UNCHANGED) }
+
+    val patternActive = template.isNotEmpty()
+    val replaceActive = find.isNotEmpty() || replace.isNotEmpty() || useRegex || !caseSensitive
+    val formatActive = prefix.isNotEmpty() || suffix.isNotEmpty() || caseMode != BatchRenameCaseMode.UNCHANGED
+    val hasAnyRule = patternActive || replaceActive || formatActive
 
     val config = remember(template, find, replace, useRegex, caseSensitive, prefix, suffix, caseMode) {
         BatchRenameConfig(
@@ -85,221 +109,471 @@ internal fun BatchRenameDialog(
     val changedCount = remember(preview) { preview.items.count { it.hasChanged } }
     val canApply = preview.regexError == null && conflictCount == 0 && changedCount > 0
 
-    AlertDialog(
+    Dialog(
         onDismissRequest = onDismiss,
-        icon = { Icon(AppSymbols.Edit, null) },
-        title = { Text(stringResource(R.string.browser_batch_rename_title, items.size)) },
-        text = {
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            shape = RoundedCornerShape(28.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            tonalElevation = 6.dp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .widthIn(max = 420.dp)
+        ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                    .padding(horizontal = 20.dp, vertical = 18.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                OutlinedTextField(
-                    value = template,
-                    onValueChange = { template = it },
-                    label = { Text(stringResource(R.string.browser_batch_rename_template)) },
-                    placeholder = { Text("{name}_{n:02}") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.fillMaxWidth()
-                )
+                // Compact single-row header
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    listOf("{name}", "{n:02}", "{date}").forEach { token ->
-                        AssistChip(
-                            onClick = { template += token },
-                            label = { Text(token) }
+                    Text(
+                        text = stringResource(R.string.browser_batch_rename_heading),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.primaryContainer
+                    ) {
+                        Text(
+                            text = items.size.toString(),
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
                         )
                     }
+                    Spacer(Modifier.weight(1f))
+                    AnimatedVisibility(
+                        visible = hasAnyRule,
+                        enter = fadeIn(KArchiverMotion.fastFade),
+                        exit = fadeOut(KArchiverMotion.fastFade)
+                    ) {
+                        TextButton(
+                            onClick = {
+                                template = ""
+                                find = ""
+                                replace = ""
+                                useRegex = false
+                                caseSensitive = true
+                                prefix = ""
+                                suffix = ""
+                                caseMode = BatchRenameCaseMode.UNCHANGED
+                            },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            modifier = Modifier.heightIn(min = 32.dp)
+                        ) {
+                            Text(
+                                text = stringResource(R.string.browser_batch_rename_reset),
+                                style = MaterialTheme.typography.labelMedium
+                            )
+                        }
+                    }
                 }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    OutlinedTextField(
-                        value = find,
-                        onValueChange = { find = it },
-                        label = { Text(stringResource(R.string.browser_batch_rename_find)) },
-                        singleLine = true,
-                        isError = preview.regexError != null,
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.weight(1f)
-                    )
-                    OutlinedTextField(
-                        value = replace,
-                        onValueChange = { replace = it },
-                        label = { Text(stringResource(R.string.browser_batch_rename_replace)) },
-                        singleLine = true,
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-                preview.regexError?.let { err ->
-                    Text(
-                        text = err,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.error
-                    )
-                }
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    FilterChip(
-                        selected = useRegex,
-                        onClick = { useRegex = !useRegex },
-                        label = { Text(stringResource(R.string.browser_batch_rename_regex)) }
-                    )
-                    FilterChip(
-                        selected = caseSensitive,
-                        onClick = { caseSensitive = !caseSensitive },
-                        label = { Text(stringResource(R.string.browser_batch_rename_case_sensitive)) }
-                    )
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    OutlinedTextField(
-                        value = prefix,
-                        onValueChange = { prefix = it },
-                        label = { Text(stringResource(R.string.browser_batch_rename_prefix)) },
-                        singleLine = true,
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.weight(1f)
-                    )
-                    OutlinedTextField(
-                        value = suffix,
-                        onValueChange = { suffix = it },
-                        label = { Text(stringResource(R.string.browser_batch_rename_suffix)) },
-                        singleLine = true,
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-                val caseOptions = listOf(
-                    BatchRenameCaseMode.UNCHANGED to R.string.browser_batch_rename_case_unchanged,
-                    BatchRenameCaseMode.LOWER to R.string.browser_batch_rename_case_lower,
-                    BatchRenameCaseMode.UPPER to R.string.browser_batch_rename_case_upper,
-                    BatchRenameCaseMode.TITLE to R.string.browser_batch_rename_case_title
+
+                // 3-tab segmented switcher (all 3 rule groups compose together)
+                val tabs = listOf(
+                    Triple(BatchRenameTab.PATTERN, R.string.browser_batch_rename_tab_pattern, patternActive),
+                    Triple(BatchRenameTab.REPLACE, R.string.browser_batch_rename_tab_replace, replaceActive),
+                    Triple(BatchRenameTab.FORMAT, R.string.browser_batch_rename_tab_format, formatActive)
                 )
                 SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                    caseOptions.forEachIndexed { index, (mode, labelRes) ->
+                    tabs.forEachIndexed { index, (tab, labelRes, isActive) ->
                         SegmentedButton(
-                            selected = caseMode == mode,
-                            onClick = { caseMode = mode },
-                            shape = SegmentedButtonDefaults.itemShape(index = index, count = caseOptions.size),
+                            selected = activeTab == tab,
+                            onClick = { activeTab = tab },
+                            shape = SegmentedButtonDefaults.itemShape(index = index, count = tabs.size),
+                            icon = {},
                             label = {
-                                Text(
-                                    stringResource(labelRes),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Text(
+                                        text = stringResource(labelRes),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    if (isActive) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(6.dp)
+                                                .clip(CircleShape)
+                                                .background(
+                                                    if (activeTab == tab) MaterialTheme.colorScheme.onSecondaryContainer
+                                                    else MaterialTheme.colorScheme.primary
+                                                )
+                                        )
+                                    }
+                                }
                             }
                         )
                     }
                 }
-                HorizontalDivider()
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        stringResource(R.string.browser_batch_rename_preview),
-                        style = MaterialTheme.typography.titleSmall
-                    )
-                    if (conflictCount > 0) {
-                        Text(
-                            stringResource(R.string.browser_batch_rename_conflicts, conflictCount),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.error
-                        )
-                    }
-                }
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 200.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    items(preview.items, key = { it.file.absolutePath }) { entry ->
-                        val hasConflict = entry.conflict != null
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = if (hasConflict) MaterialTheme.colorScheme.errorContainer
-                            else if (entry.hasChanged) MaterialTheme.colorScheme.surfaceContainerHigh
-                            else MaterialTheme.colorScheme.surfaceContainer,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
-                                Text(
-                                    text = entry.originalName,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (hasConflict) MaterialTheme.colorScheme.onErrorContainer
-                                    else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+
+                // Active rule section
+                AnimatedContent(
+                    targetState = activeTab,
+                    transitionSpec = {
+                        fadeIn(KArchiverMotion.fastFade) togetherWith
+                            fadeOut(KArchiverMotion.fastFade) using
+                            SizeTransform(clip = false) { _, _ -> KArchiverMotion.snappySize }
+                    },
+                    label = "batchRenameTab"
+                ) { tab ->
+                    when (tab) {
+                        BatchRenameTab.PATTERN -> {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                OutlinedTextField(
+                                    value = template,
+                                    onValueChange = { template = it },
+                                    label = { Text(stringResource(R.string.browser_batch_rename_template)) },
+                                    placeholder = { Text("{name}_{n:02}") },
+                                    singleLine = true,
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier.fillMaxWidth()
                                 )
                                 Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
-                                    if (hasConflict) {
-                                        Icon(
-                                            AppSymbols.Warning,
-                                            null,
-                                            modifier = Modifier.size(14.dp),
-                                            tint = MaterialTheme.colorScheme.error
+                                    listOf("{name}", "{n:02}", "{date}").forEach { token ->
+                                        AssistChip(
+                                            onClick = { template += token },
+                                            label = {
+                                                Text(
+                                                    text = token,
+                                                    style = MaterialTheme.typography.labelMedium
+                                                )
+                                            }
                                         )
                                     }
+                                }
+                            }
+                        }
+
+                        BatchRenameTab.REPLACE -> {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    OutlinedTextField(
+                                        value = find,
+                                        onValueChange = { find = it },
+                                        label = { Text(stringResource(R.string.browser_batch_rename_find)) },
+                                        singleLine = true,
+                                        isError = preview.regexError != null,
+                                        shape = RoundedCornerShape(14.dp),
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    OutlinedTextField(
+                                        value = replace,
+                                        onValueChange = { replace = it },
+                                        label = { Text(stringResource(R.string.browser_batch_rename_replace)) },
+                                        singleLine = true,
+                                        shape = RoundedCornerShape(14.dp),
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                                preview.regexError?.let { err ->
                                     Text(
-                                        text = entry.newName.ifBlank { "—" },
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = if (hasConflict) MaterialTheme.colorScheme.onErrorContainer
-                                        else if (entry.hasChanged) MaterialTheme.colorScheme.primary
-                                        else MaterialTheme.colorScheme.onSurface,
-                                        maxLines = 1,
+                                        text = err,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.error,
+                                        maxLines = 2,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 }
-                                entry.conflict?.let { conflict ->
-                                    val conflictRes = when (conflict) {
-                                        BatchRenameConflict.EMPTY -> R.string.browser_batch_rename_conflict_empty
-                                        BatchRenameConflict.INVALID_CHARS -> R.string.browser_batch_rename_conflict_invalid
-                                        BatchRenameConflict.DUPLICATE_TARGET -> R.string.browser_batch_rename_conflict_duplicate
-                                        BatchRenameConflict.ALREADY_EXISTS -> R.string.browser_batch_rename_conflict_exists
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    FilterChip(
+                                        selected = useRegex,
+                                        onClick = { useRegex = !useRegex },
+                                        label = { Text(stringResource(R.string.browser_batch_rename_regex)) }
+                                    )
+                                    FilterChip(
+                                        selected = caseSensitive,
+                                        onClick = { caseSensitive = !caseSensitive },
+                                        label = { Text(stringResource(R.string.browser_batch_rename_case_sensitive)) }
+                                    )
+                                }
+                            }
+                        }
+
+                        BatchRenameTab.FORMAT -> {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    OutlinedTextField(
+                                        value = prefix,
+                                        onValueChange = { prefix = it },
+                                        label = { Text(stringResource(R.string.browser_batch_rename_prefix)) },
+                                        singleLine = true,
+                                        shape = RoundedCornerShape(14.dp),
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    OutlinedTextField(
+                                        value = suffix,
+                                        onValueChange = { suffix = it },
+                                        label = { Text(stringResource(R.string.browser_batch_rename_suffix)) },
+                                        singleLine = true,
+                                        shape = RoundedCornerShape(14.dp),
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                                val caseOptions = listOf(
+                                    BatchRenameCaseMode.UNCHANGED to R.string.browser_batch_rename_case_unchanged,
+                                    BatchRenameCaseMode.LOWER to R.string.browser_batch_rename_case_lower,
+                                    BatchRenameCaseMode.UPPER to R.string.browser_batch_rename_case_upper,
+                                    BatchRenameCaseMode.TITLE to R.string.browser_batch_rename_case_title
+                                )
+                                SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                                    caseOptions.forEachIndexed { index, (mode, labelRes) ->
+                                        SegmentedButton(
+                                            selected = caseMode == mode,
+                                            onClick = { caseMode = mode },
+                                            shape = SegmentedButtonDefaults.itemShape(
+                                                index = index,
+                                                count = caseOptions.size
+                                            ),
+                                            icon = {},
+                                            label = {
+                                                Text(
+                                                    text = stringResource(labelRes),
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        )
                                     }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Crisp Preview section
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = stringResource(R.string.browser_batch_rename_preview),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        if (conflictCount > 0) {
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.errorContainer
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        AppSymbols.Warning,
+                                        null,
+                                        modifier = Modifier.size(12.dp),
+                                        tint = MaterialTheme.colorScheme.onErrorContainer
+                                    )
                                     Text(
-                                        text = stringResource(conflictRes),
+                                        text = stringResource(R.string.browser_batch_rename_conflicts, conflictCount),
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.error
+                                        color = MaterialTheme.colorScheme.onErrorContainer
+                                    )
+                                }
+                            }
+                        } else {
+                            Text(
+                                text = stringResource(
+                                    R.string.browser_batch_rename_changed_count,
+                                    changedCount,
+                                    preview.items.size
+                                ),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (changedCount > 0) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 160.dp),
+                            contentPadding = PaddingValues(vertical = 4.dp)
+                        ) {
+                            itemsIndexed(
+                                items = preview.items,
+                                key = { _, it -> it.file.absolutePath }
+                            ) { index, entry ->
+                                val hasConflict = entry.conflict != null
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .then(
+                                            if (hasConflict) Modifier.background(
+                                                MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f)
+                                            ) else Modifier
+                                        )
+                                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    when {
+                                        hasConflict -> {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                modifier = Modifier.fillMaxWidth()
+                                            ) {
+                                                Icon(
+                                                    AppSymbols.Warning,
+                                                    null,
+                                                    modifier = Modifier.size(14.dp),
+                                                    tint = MaterialTheme.colorScheme.error
+                                                )
+                                                Text(
+                                                    text = entry.originalName,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.8f),
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f, fill = false)
+                                                )
+                                                Icon(
+                                                    imageVector = AppSymbols.ArrowBack,
+                                                    contentDescription = null,
+                                                    modifier = Modifier
+                                                        .size(14.dp)
+                                                        .rotate(180f),
+                                                    tint = MaterialTheme.colorScheme.error
+                                                )
+                                                Text(
+                                                    text = entry.newName.ifBlank { "—" },
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    fontWeight = FontWeight.Medium,
+                                                    color = MaterialTheme.colorScheme.onErrorContainer,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f, fill = false)
+                                                )
+                                            }
+                                            val conflictRes = when (entry.conflict!!) {
+                                                BatchRenameConflict.EMPTY -> R.string.browser_batch_rename_conflict_empty
+                                                BatchRenameConflict.INVALID_CHARS -> R.string.browser_batch_rename_conflict_invalid
+                                                BatchRenameConflict.DUPLICATE_TARGET -> R.string.browser_batch_rename_conflict_duplicate
+                                                BatchRenameConflict.ALREADY_EXISTS -> R.string.browser_batch_rename_conflict_exists
+                                            }
+                                            Text(
+                                                text = stringResource(conflictRes),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.error,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+
+                                        entry.hasChanged -> {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                modifier = Modifier.fillMaxWidth()
+                                            ) {
+                                                Text(
+                                                    text = entry.originalName,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f, fill = false)
+                                                )
+                                                Icon(
+                                                    imageVector = AppSymbols.ArrowBack,
+                                                    contentDescription = null,
+                                                    modifier = Modifier
+                                                        .size(14.dp)
+                                                        .rotate(180f),
+                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                                Text(
+                                                    text = entry.newName,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    fontWeight = FontWeight.Medium,
+                                                    color = MaterialTheme.colorScheme.primary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f, fill = false)
+                                                )
+                                            }
+                                        }
+
+                                        else -> {
+                                            Text(
+                                                text = entry.originalName,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+                                if (index < preview.items.lastIndex && !hasConflict) {
+                                    HorizontalDivider(
+                                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
                                     )
                                 }
                             }
                         }
                     }
                 }
-            }
-        },
-        confirmButton = {
-            Button(
-                enabled = canApply,
-                onClick = { onApply(preview.items) }
-            ) {
-                Text(stringResource(R.string.browser_apply))
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(stringResource(R.string.action_cancel))
+
+                // Compact bottom action bar
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TextButton(onClick = onDismiss) {
+                        Text(stringResource(R.string.action_cancel))
+                    }
+                    Button(
+                        enabled = canApply,
+                        onClick = { onApply(preview.items) }
+                    ) {
+                        Text(stringResource(R.string.browser_apply))
+                    }
+                }
             }
         }
-    )
+    }
 }

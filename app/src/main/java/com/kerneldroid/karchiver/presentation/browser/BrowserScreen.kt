@@ -168,6 +168,7 @@ fun BrowserScreen(
     val quoteCopyPath = LocalQuoteCopyPath.current
     val state by vm.state.collectAsStateWithLifecycle()
     val refreshing by vm.refreshing.collectAsStateWithLifecycle()
+    val folderSize by vm.folderSize.collectAsStateWithLifecycle()
     val tasks by vm.tasks.collectAsStateWithLifecycle()
     val activeTaskCount by vm.activeTaskCount.collectAsStateWithLifecycle()
     val progressTaskId by vm.progressTaskId.collectAsStateWithLifecycle()
@@ -303,12 +304,15 @@ fun BrowserScreen(
         }
     }
 
+    fun closeSearch() {
+        if (state.query.isNotBlank()) vm.recordSearchHistory(state.query)
+        searchActive = false
+        if (state.query.isNotEmpty()) vm.setQuery("")
+    }
+
     BackHandler(enabled = searchActive || state.isSelectionMode || vm.canGoUp()) {
         when {
-            searchActive -> {
-                searchActive = false
-                vm.setQuery("")
-            }
+            searchActive -> closeSearch()
             state.isSelectionMode -> vm.clearSelection()
             else -> {
                 haptics.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate)
@@ -327,7 +331,7 @@ fun BrowserScreen(
                 }
                 event.key == Key.Escape -> {
                     when {
-                        searchActive -> { searchActive = false; vm.setQuery(""); true }
+                        searchActive -> { closeSearch(); true }
                         state.isSelectionMode -> { vm.clearSelection(); true }
                         else -> false
                     }
@@ -457,11 +461,7 @@ fun BrowserScreen(
                     searchActive = searchActive,
                     query = state.query,
                     onQueryChange = vm::setQuery,
-                    onCloseSearch = {
-                        if (state.query.isNotBlank()) vm.recordSearchHistory(state.query)
-                        searchActive = false
-                        vm.setQuery("")
-                    },
+                    onCloseSearch = ::closeSearch,
                     label = "browserSearchBar",
                     onSearch = { q -> vm.recordSearchHistory(q) }
                 ) {
@@ -542,7 +542,11 @@ fun BrowserScreen(
         },
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
-            if (searchActive && state.query.isBlank() && searchHistory.isNotEmpty()) {
+            AnimatedVisibility(
+                visible = searchActive && state.query.isBlank() && searchHistory.isNotEmpty(),
+                enter = fadeIn(KArchiverMotion.fastFade) + expandVertically(KArchiverMotion.snappySize),
+                exit = fadeOut(KArchiverMotion.fastFade) + shrinkVertically(KArchiverMotion.snappySize)
+            ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -594,7 +598,7 @@ fun BrowserScreen(
                     isRefreshing = refreshing,
                     onRefresh = {
                         haptics.performHapticFeedback(HapticFeedbackType.Confirm)
-                        vm.refresh()
+                        vm.refresh(pullToRefresh = true)
                     },
                     state = pullRefreshState,
                     modifier = Modifier.fillMaxSize(),
@@ -615,6 +619,7 @@ fun BrowserScreen(
                                 onItemClick = handleItemClick,
                                 onItemLongClick = handleItemLongClick,
                                 onNavigateUp = upAction,
+                                equalShapes = equalShapes,
                                 onSelectionChange = vm::setSelection,
                                 tabletGridState = tabletGridState
                             )
@@ -651,9 +656,12 @@ fun BrowserScreen(
                                 shrinkTowards = Alignment.Top
                             )
                     ) {
+                        val matchingSize = folderSize.path == state.currentDir.absolutePath
                         FolderPullInfoCard(
                             currentDir = state.currentDir,
                             items = state.items,
+                            folderSizeBytes = if (matchingSize) folderSize.bytes else null,
+                            isCalculatingSize = !matchingSize || folderSize.isCalculating,
                             modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 10.dp)
                         )
                     }

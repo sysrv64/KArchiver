@@ -121,8 +121,8 @@ dependencies {
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.kotlinx.coroutines.core)
     implementation(libs.kotlinx.coroutines.android)
-    implementation(libs.shizuku.api)
-    implementation(libs.shizuku.provider)
+    implementation(libs.nightzuku.api)
+    implementation(libs.nightzuku.provider)
 
     testImplementation(libs.junit)
     androidTestImplementation(libs.androidx.junit)

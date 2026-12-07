@@ -14,6 +14,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -26,6 +27,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
@@ -46,6 +50,8 @@ import androidx.compose.material3.MenuDefaults
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDatePickerState
@@ -68,6 +74,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
@@ -335,6 +342,8 @@ class ArchiveEntryPropertiesTarget(
     private val metadataEditable: Boolean,
     private val scope: CoroutineScope
 ) : PropertiesTarget {
+    private var currentModified: Long = modified
+
     override val title: String get() = displayName
     override val canRename: Boolean get() = writable
     override val canSetModified: Boolean get() = metadataEditable
@@ -346,7 +355,7 @@ class ArchiveEntryPropertiesTarget(
             path = "/" + path.trimStart('/'),
             isDir = isDir,
             sizeBytes = if (isDir) null else size,
-            modified = modified,
+            modified = currentModified,
             mime = if (isDir) "inode/directory"
             else FormatRegistry.forExtension(displayName.substringAfterLast('.', "")).mime,
             modeSymbolic = if (mode > 0) octalToSymbolic(mode) else null,
@@ -366,6 +375,7 @@ class ArchiveEntryPropertiesTarget(
     override fun setModified(millis: Long, onDone: (Result<Unit>) -> Unit) {
         scope.launch {
             val ok = vm.setEntryModified(path, millis)
+            if (ok) currentModified = millis
             onDone(if (ok) Result.success(Unit) else Result.failure(Exception("Could not change date")))
         }
     }
@@ -397,6 +407,7 @@ fun PropertiesSheet(
     var compareHash by remember(target) { mutableStateOf("") }
     var copiedLabel by remember(target) { mutableStateOf<String?>(null) }
     val checksumScope = rememberCoroutineScope()
+    val sheetSnackbarHostState = remember(target) { SnackbarHostState() }
     val context = LocalContext.current
     LaunchedEffect(target, reloadTick) {
         props = withContext(Dispatchers.IO) { runCatching { target.load() }.getOrNull() }
@@ -409,6 +420,7 @@ fun PropertiesSheet(
         sheetState = sheetState,
         contentWindowInsets = { WindowInsets(0, 0, 0, 0) }
     ) {
+        Box(modifier = Modifier.fillMaxWidth()) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -572,29 +584,60 @@ fun PropertiesSheet(
                     }
                     else -> {
                         val cs = checksums!!
+                        val hashEntries = remember(cs) {
+                            listOf(
+                                "MD5" to cs.md5,
+                                "SHA-1" to cs.sha1,
+                                "SHA-256" to cs.sha256
+                            )
+                        }
+                        val pagerState = rememberPagerState(pageCount = { hashEntries.size })
                         fun copyHash(label: String, value: String) {
                             val clipboard = context.getSystemService(ClipboardManager::class.java)
                             clipboard?.setPrimaryClip(ClipData.newPlainText(label, value))
                             copiedLabel = label
                         }
-                        ChecksumRow(
-                            label = "MD5",
-                            hash = cs.md5,
-                            copied = copiedLabel == "MD5",
-                            onClick = { copyHash("MD5", cs.md5) }
-                        )
-                        ChecksumRow(
-                            label = "SHA-1",
-                            hash = cs.sha1,
-                            copied = copiedLabel == "SHA-1",
-                            onClick = { copyHash("SHA-1", cs.sha1) }
-                        )
-                        ChecksumRow(
-                            label = "SHA-256",
-                            hash = cs.sha256,
-                            copied = copiedLabel == "SHA-256",
-                            onClick = { copyHash("SHA-256", cs.sha256) }
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            hashEntries.forEachIndexed { index, (label, _) ->
+                                val selected = pagerState.currentPage == index
+                                Surface(
+                                    shape = CircleShape,
+                                    color = if (selected) MaterialTheme.colorScheme.secondaryContainer
+                                    else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    contentColor = if (selected) MaterialTheme.colorScheme.onSecondaryContainer
+                                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .clickable {
+                                            checksumScope.launch { pagerState.animateScrollToPage(index) }
+                                        }
+                                ) {
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                    )
+                                }
+                            }
+                        }
+                        HorizontalPager(
+                            state = pagerState,
+                            pageSpacing = 8.dp,
+                            modifier = Modifier.fillMaxWidth()
+                        ) { page ->
+                            val (label, hash) = hashEntries[page]
+                            ChecksumRow(
+                                label = label,
+                                hash = hash,
+                                copied = copiedLabel == label,
+                                onClick = { copyHash(label, hash) }
+                            )
+                        }
                         OutlinedTextField(
                             value = compareHash,
                             onValueChange = { compareHash = it },
@@ -628,6 +671,13 @@ fun PropertiesSheet(
                     }
                 }
             }
+        }
+        SnackbarHost(
+            hostState = sheetSnackbarHostState,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+        )
         }
     }
     if (showRename) {
@@ -679,7 +729,18 @@ fun PropertiesSheet(
                     val selected = dateState.selectedDateMillis
                     showDatePicker = false
                     if (selected != null) {
-                        target.setModified(mergeDateKeepingTime(selected, currentModified)) { reloadTick++ }
+                        target.setModified(mergeDateKeepingTime(selected, currentModified)) { result ->
+                            result.fold(
+                                onSuccess = { reloadTick++ },
+                                onFailure = {
+                                    checksumScope.launch {
+                                        sheetSnackbarHostState.showSnackbar(
+                                            context.getString(R.string.browser_could_not_change_date)
+                                        )
+                                    }
+                                }
+                            )
+                        }
                     }
                 }) { Text(stringResource(R.string.browser_set_date)) }
             },
@@ -866,16 +927,22 @@ private fun ChecksumRow(
                     hash,
                     style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    minLines = 2,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            Icon(
-                AppSymbols.ContentCopy,
-                stringResource(R.string.action_copy),
-                modifier = Modifier.size(18.dp),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            IconButton(
+                onClick = onClick,
+                modifier = Modifier.size(36.dp)
+            ) {
+                Icon(
+                    AppSymbols.ContentCopy,
+                    stringResource(R.string.action_copy),
+                    modifier = Modifier.size(18.dp),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
         }
     }
 }

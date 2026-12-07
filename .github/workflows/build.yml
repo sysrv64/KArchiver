@@ -29,6 +29,7 @@ permissions:
   contents: write
   id-token: write
   attestations: write
+  packages: read
 
 concurrency:
   group: karchiver-${{ github.ref }}
@@ -124,11 +125,17 @@ jobs:
           } >> "$GITHUB_ENV"
 
       - name: Android JVM unit tests
+        env:
+          GITHUB_ACTOR: ${{ github.actor }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           chmod +x ./gradlew
           ./gradlew :app:testDebugUnitTest -x cargoBuild --no-daemon -x lint --stacktrace
 
       - name: Build debug APK
+        env:
+          GITHUB_ACTOR: ${{ github.actor }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           chmod +x ./gradlew
           ./gradlew :app:assembleDebug -x cargoBuild --no-daemon -x lint --stacktrace
@@ -136,6 +143,8 @@ jobs:
       - name: Build signed release APK
         if: github.event_name != 'pull_request'
         env:
+          GITHUB_ACTOR: ${{ github.actor }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           KEYSTORE_B64: ${{ secrets.KARCHIVER_KEYSTORE_BASE64 }}
           STORE_PASSWORD: ${{ secrets.KARCHIVER_STORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KARCHIVER_KEY_ALIAS }}
