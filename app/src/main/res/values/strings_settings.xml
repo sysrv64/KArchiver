@@ -170,6 +170,8 @@
     <string name="settings_section_interface">Interface</string>
     <string name="settings_elevated_top_bar">Elevated top bar</string>
     <string name="settings_elevated_top_bar_subtitle">Raise the top bar above the content surface. You can also long-press any top bar to toggle this.</string>
+    <string name="settings_micro_animations">Micro-animations</string>
+    <string name="settings_micro_animations_subtitle">Enable transitions, spring motion, and icon animations across the interface.</string>
     <string name="settings_reset_drawer_tabs">Reset drawer tabs</string>
     <string name="settings_reset_drawer_tabs_subtitle">Restore all default navigation drawer tabs and order.</string>
     <string name="settings_reset_drawer_tabs_title">Reset drawer tabs?</string>

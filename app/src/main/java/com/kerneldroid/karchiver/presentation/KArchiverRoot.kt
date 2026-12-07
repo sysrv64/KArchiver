@@ -1,6 +1,24 @@
 @file:OptIn(ExperimentalMaterial3ExpressiveApi::class)
 
 package com.kerneldroid.karchiver.presentation
+import com.kerneldroid.karchiver.ui.theme.LocalMicroAnimationsEnabled
+import androidx.compose.animation.core.snap
+
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 
 import com.kerneldroid.karchiver.presentation.components.AppSymbols
 import com.kerneldroid.karchiver.presentation.components.AppSymbol
@@ -433,17 +451,7 @@ fun KArchiverRoot(
                 val shownIds = drawerTabs.map { it.id }.toSet()
                 val restorable = DrawerTab.entries.filter { it.id !in shownIds && !it.mandatory }
                 Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .pointerInput(Unit) {
-                            detectTapGestures(
-                                onLongPress = { offset ->
-                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    restorePress = offset
-                                    emptyMenu = true
-                                }
-                            )
-                        }
+                    modifier = Modifier.fillMaxSize()
                 ) {
                     Column(
                         modifier = Modifier
@@ -464,7 +472,8 @@ fun KArchiverRoot(
                                     drawerScope.launch { settingsRepo.setDrawerTabs(drawerTabs.map { it.id }) }
                                 }
                             },
-                            onDragMoveStarted = { tabMenuId = null }
+                            onDragMoveStarted = { tabMenuId = null },
+                            onItemClick = { tab -> selectDestination(tab.route) }
                         ) { tab, _, _ ->
                             DrawerTabRow(
                                 tab = tab,
@@ -488,6 +497,10 @@ fun KArchiverRoot(
                                 favoriteOrder.associateWith { File(it).isDirectory }
                             }
                         }
+                        val microAnimations = LocalMicroAnimationsEnabled.current
+                        val favoritesCollapsed = settings?.favoritesCollapsed == true
+                        var favBadgeArrow by remember { mutableStateOf<Boolean?>(null) }
+                        var favBadgeJob by remember { mutableStateOf<Job?>(null) }
                         Surface(
                             shape = RoundedCornerShape(24.dp),
                             color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -495,11 +508,16 @@ fun KArchiverRoot(
                                 .fillMaxWidth()
                                 .padding(horizontal = 12.dp, vertical = 8.dp)
                         ) {
-                            Column(modifier = Modifier.padding(top = 12.dp, bottom = 6.dp)) {
+                            Column(
+                                modifier = Modifier.padding(
+                                    top = 10.dp,
+                                    bottom = if (favoritesCollapsed) 10.dp else 6.dp
+                                )
+                            ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp)
+                                    modifier = Modifier.padding(start = 16.dp, end = 8.dp, top = 2.dp, bottom = 2.dp)
                                 ) {
                                     SymbolIcon(
                                         symbol = AppSymbols.Star,
@@ -514,33 +532,109 @@ fun KArchiverRoot(
                                         color = MaterialTheme.colorScheme.primary,
                                         modifier = Modifier.weight(1f)
                                     )
-                                    Text(
-                                        text = favoriteOrder.size.toString(),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                                Spacer(Modifier.height(4.dp))
-                                ReorderableColumn(
-                                    items = favoriteOrder,
-                                    itemKey = { it },
-                                    itemHeight = DrawerTabHeight,
-                                    itemSpacing = DrawerTabSpacing,
-                                    onMove = { from, to ->
-                                        if (from in favoriteOrder.indices && to in favoriteOrder.indices) {
-                                            val moved = favoriteOrder.toMutableList().apply { add(to, removeAt(from)) }
-                                            drawerScope.launch { settingsRepo.setFavoriteOrder(moved) }
+                                    Box(
+                                        modifier = Modifier
+                                            .size(32.dp)
+                                            .clip(CircleShape)
+                                            .clickable {
+                                                val nextCollapsed = !favoritesCollapsed
+                                                haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
+                                                drawerScope.launch { settingsRepo.setFavoritesCollapsed(nextCollapsed) }
+                                                favBadgeJob?.cancel()
+                                                if (microAnimations) {
+                                                    favBadgeJob = drawerScope.launch {
+                                                        favBadgeArrow = nextCollapsed
+                                                        delay(480L)
+                                                        favBadgeArrow = null
+                                                    }
+                                                } else {
+                                                    favBadgeArrow = null
+                                                }
+                                            },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        AnimatedContent(
+                                            targetState = favBadgeArrow,
+                                            transitionSpec = {
+                                                if (microAnimations) {
+                                                    (fadeIn(tween(180)) + scaleIn(initialScale = 0.75f, animationSpec = tween(200))) togetherWith
+                                                        (fadeOut(tween(150)) + scaleOut(targetScale = 0.75f, animationSpec = tween(160)))
+                                                } else {
+                                                    fadeIn(snap()) togetherWith fadeOut(snap())
+                                                }
+                                            },
+                                            label = "favoritesCountArrowMorph"
+                                        ) { arrowUp ->
+                                            when (arrowUp) {
+                                                null -> Text(
+                                                    text = favoriteOrder.size.toString(),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                                true -> Icon(
+                                                    imageVector = AppSymbols.KeyboardArrowUp,
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                                false -> Icon(
+                                                    imageVector = AppSymbols.KeyboardArrowUp,
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.size(16.dp).rotate(180f)
+                                                )
+                                            }
                                         }
                                     }
-                                ) { path, _, _ ->
-                                    val name = File(path).name.ifEmpty { path }
-                                    CustomNavigationDrawerItem(
-                                        selected = false,
-                                        onSelected = { openFavorite(path) },
-                                        icon = if (favDirs[path] == true) AppSymbols.Folder
-                                        else AppSymbols.InsertDriveFile,
-                                        text = name
-                                    )
+                                }
+                                AnimatedVisibility(
+                                    visible = !favoritesCollapsed,
+                                    enter = if (microAnimations) {
+                                        expandVertically(
+                                            animationSpec = spring(
+                                                dampingRatio = Spring.DampingRatioNoBouncy,
+                                                stiffness = Spring.StiffnessMedium
+                                            )
+                                        ) + fadeIn(tween(140))
+                                    } else {
+                                        expandVertically(animationSpec = snap()) + fadeIn(snap())
+                                    },
+                                    exit = if (microAnimations) {
+                                        shrinkVertically(
+                                            animationSpec = spring(
+                                                dampingRatio = Spring.DampingRatioNoBouncy,
+                                                stiffness = Spring.StiffnessMedium
+                                            )
+                                        ) + fadeOut(tween(110))
+                                    } else {
+                                        shrinkVertically(animationSpec = snap()) + fadeOut(snap())
+                                    }
+                                ) {
+                                    Column {
+                                        Spacer(Modifier.height(4.dp))
+                                        ReorderableColumn(
+                                            items = favoriteOrder,
+                                            itemKey = { it },
+                                            itemHeight = DrawerTabHeight,
+                                            itemSpacing = DrawerTabSpacing,
+                                            onMove = { from, to ->
+                                                if (from in favoriteOrder.indices && to in favoriteOrder.indices) {
+                                                    val moved = favoriteOrder.toMutableList().apply { add(to, removeAt(from)) }
+                                                    drawerScope.launch { settingsRepo.setFavoriteOrder(moved) }
+                                                }
+                                            },
+                                            onItemClick = { path -> openFavorite(path) }
+                                        ) { path, _, _ ->
+                                            val name = File(path).name.ifEmpty { path }
+                                            CustomNavigationDrawerItem(
+                                                selected = false,
+                                                onSelected = { openFavorite(path) },
+                                                icon = if (favDirs[path] == true) AppSymbols.Folder
+                                                else AppSymbols.InsertDriveFile,
+                                                text = name
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -565,7 +659,21 @@ fun KArchiverRoot(
                             )
                         }
                     }
-                    Spacer(Modifier.navigationBarsPadding().height(16.dp))
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(140.dp)
+                            .navigationBarsPadding()
+                            .pointerInput(Unit) {
+                                detectTapGestures(
+                                    onLongPress = { offset ->
+                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        restorePress = offset
+                                        emptyMenu = true
+                                    }
+                                )
+                            }
+                    )
                     }
                     restorePress?.let { press ->
                         Box(
@@ -932,7 +1040,7 @@ fun KArchiverRoot(
     } else {
         ModalNavigationDrawer(
             drawerState = drawerState,
-            gesturesEnabled = !browserState.isSelectionMode,
+            gesturesEnabled = !browserState.isSelectionMode && !drawerState.isAnimationRunning,
             scrimColor = drawerScrimColor,
             drawerContent = {
                 ModalDrawerSheet(

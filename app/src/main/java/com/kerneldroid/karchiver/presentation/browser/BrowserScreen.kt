@@ -384,12 +384,11 @@ fun BrowserScreen(
                 Column(
                     modifier = Modifier.navigationBarsPadding(),
                     horizontalAlignment = Alignment.End,
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    if (!fabMenuExpanded && fabMenuHeight <= fabMenuCollapsedHeight) {
-                        ScrollTopButton(
-                            visible = showScrollTop,
-                            modifier = Modifier.padding(end = FabMenuEdgeInset),
+                    ScrollTopButton(
+                        visible = showScrollTop && !fabMenuExpanded && fabMenuHeight <= fabMenuCollapsedHeight,
+                        modifier = Modifier.padding(end = (FabMenuEdgeInset - 12.dp).coerceAtLeast(0.dp)),
                             onClick = {
                                 scope.launch {
                                     when {
@@ -415,7 +414,6 @@ fun BrowserScreen(
                                 }
                             }
                         )
-                    }
                     CreateFabMenu(
                         expanded = fabMenuExpanded,
                         onExpandedChange = { fabMenuExpanded = it },
@@ -580,7 +578,16 @@ fun BrowserScreen(
                     )
                 }
             }
-            if (state.isLoading) {
+            var showLoadingUi by remember { mutableStateOf(false) }
+            LaunchedEffect(state.isLoading) {
+                if (state.isLoading) {
+                    delay(140L)
+                    showLoadingUi = true
+                } else {
+                    showLoadingUi = false
+                }
+            }
+            if (showLoadingUi) {
                 LinearWavyProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 6.dp))
             }
             if (state.searchDeep && state.query.isNotBlank()) {
@@ -612,8 +619,11 @@ fun BrowserScreen(
                         } else {
                             null
                         }
+                        val accessIssue = state.accessIssue
                         when {
-                            state.isLoading && state.items.isEmpty() -> CenterLoading()
+                            showLoadingUi && state.items.isEmpty() -> CenterLoading()
+                            state.items.isEmpty() && upAction == null && accessIssue != null ->
+                                AccessBlockedState(issue = accessIssue)
                             state.items.isEmpty() && upAction == null -> EmptyState(query = state.query)
                             state.viewMode == ViewMode.LIST -> FileList(
                                 state = state,
@@ -1659,6 +1669,7 @@ fun BrowserScreen(
             preview = preview,
             viewMode = state.viewMode,
             elevationMode = state.elevationMode,
+            barLifted = barLifted,
             onDismiss = vm::closePreview,
             onExitToFolder = { vm.closePreview(); vm.navigateTo(it) },
             onUnlock = { password -> vm.openPreview(file, password) }

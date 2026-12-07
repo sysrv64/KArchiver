@@ -491,6 +491,7 @@ internal fun PreviewSheet(
     preview: ArchivePreviewUiState,
     viewMode: ViewMode,
     elevationMode: String = "off",
+    barLifted: Boolean = false,
     onDismiss: () -> Unit,
     onExitToFolder: (File) -> Unit,
     onUnlock: (String) -> Unit
@@ -498,14 +499,24 @@ internal fun PreviewSheet(
     val needsPassword = preview.error == R.string.browser_password_required || preview.error == R.string.browser_wrong_password
     if (!needsPassword && !preview.isLoading) {
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
+        val sheetBandColor = if (barLifted) {
+            MaterialTheme.colorScheme.surfaceContainer
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerLow
+        }
+        ModalBottomSheet(
+            onDismissRequest = onDismiss,
+            sheetState = sheetState,
+            shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp),
+            containerColor = sheetBandColor
+        ) {
             ArchiveExplorerRoute(
                 archive = archive,
                 password = preview.passwordUsed,
                 viewMode = viewMode,
                 elevationMode = elevationMode,
                 onClose = onDismiss,
-                modifier = Modifier.fillMaxHeight(),
+                modifier = Modifier.fillMaxHeight(0.88f),
                 onExitToFolder = onExitToFolder
             )
         }

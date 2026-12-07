@@ -34,6 +34,7 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.basicMarquee
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -104,6 +105,12 @@ import com.kerneldroid.karchiver.ui.theme.KArchiverMotion
 import com.kerneldroid.karchiver.data.CompressFormat
 import com.kerneldroid.karchiver.data.ConflictPolicy
 import com.kerneldroid.karchiver.data.FileItem
+import com.kerneldroid.karchiver.data.DirectoryAccessReason
+import com.kerneldroid.karchiver.data.DirectoryAccessIssue
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import com.kerneldroid.karchiver.data.formatBytes
 import com.kerneldroid.karchiver.data.FormatRegistry
 import com.kerneldroid.karchiver.data.FileSystemRepository
@@ -326,6 +333,24 @@ internal fun FileList(
                     modifier = Modifier.animateItem()
                 )
             }
+            if (state.items.isEmpty() && (!state.isLoading || state.accessIssue != null)) {
+                item(key = "empty-or-blocked", span = { GridItemSpan(maxLineSpan) }) {
+                    val issue = state.accessIssue
+                    if (issue != null) {
+                        AccessBlockedState(
+                            issue = issue,
+                            inlineInList = true,
+                            groupedWithParent = false,
+                            modifier = Modifier.fillMaxWidth().animateItem()
+                        )
+                    } else {
+                        EmptyState(
+                            query = state.query,
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 48.dp).animateItem()
+                        )
+                    }
+                }
+            }
         }
         return
     }
@@ -344,11 +369,12 @@ internal fun FileList(
         contentPadding = PaddingValues(start = 12.dp, top = 8.dp, end = 12.dp, bottom = 96.dp),
         verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)
     ) {
+        val hasInlineBlocked = state.items.isEmpty() && state.accessIssue != null
         if (onNavigateUp != null) {
             item(key = "parent-folder") {
                 ParentFolderRow(
                     index = 0,
-                    count = state.items.size + 1,
+                    count = if (hasInlineBlocked) 2 else state.items.size + 1,
                     onClick = onNavigateUp,
                     modifier = Modifier.animateItem()
                 )
@@ -374,6 +400,24 @@ internal fun FileList(
                 equalShapes = equalShapes,
                 modifier = Modifier.animateItem()
             )
+        }
+        if (state.items.isEmpty() && (!state.isLoading || state.accessIssue != null)) {
+            item(key = "empty-or-blocked") {
+                val issue = state.accessIssue
+                if (issue != null) {
+                    AccessBlockedState(
+                        issue = issue,
+                        inlineInList = true,
+                        groupedWithParent = onNavigateUp != null,
+                        modifier = Modifier.fillMaxWidth().animateItem()
+                    )
+                } else {
+                    EmptyState(
+                        query = state.query,
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 48.dp).animateItem()
+                    )
+                }
+            }
         }
         item { Spacer(Modifier.height(16.dp)) }
     }
@@ -441,6 +485,23 @@ internal fun FileGrid(
                 equalShapes = equalShapes,
                 modifier = Modifier.animateItem()
             )
+        }
+        if (state.items.isEmpty() && (!state.isLoading || state.accessIssue != null)) {
+            item(key = "empty-or-blocked", span = { GridItemSpan(maxLineSpan) }) {
+                val issue = state.accessIssue
+                if (issue != null) {
+                    AccessBlockedState(
+                        issue = issue,
+                        inlineInList = true,
+                        modifier = Modifier.fillMaxWidth().padding(top = 6.dp)
+                    )
+                } else {
+                    EmptyState(
+                        query = state.query,
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 48.dp)
+                    )
+                }
+            }
         }
         item { Spacer(Modifier.height(16.dp)) }
     }
@@ -766,8 +827,8 @@ internal fun CenterLoading() {
 }
 
 @Composable
-internal fun EmptyState(query: String) {
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+internal fun EmptyState(query: String, modifier: Modifier = Modifier.fillMaxSize()) {
+    Box(modifier, contentAlignment = Alignment.Center) {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -782,6 +843,123 @@ internal fun EmptyState(query: String) {
                 style = MaterialTheme.typography.titleMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+        }
+    }
+}
+
+@Composable
+internal fun AccessBlockedState(
+    issue: DirectoryAccessIssue,
+    modifier: Modifier = Modifier.fillMaxSize(),
+    inlineInList: Boolean = false,
+    groupedWithParent: Boolean = false
+) {
+    val backend = issue.backendName ?: stringResource(R.string.browser_access_backend_fallback)
+    val titleRes = when (issue.reason) {
+        DirectoryAccessReason.DIRECTORY_NOT_FOUND -> R.string.browser_access_not_found_title
+        DirectoryAccessReason.NOT_A_DIRECTORY -> R.string.browser_access_not_dir_title
+        DirectoryAccessReason.IO_ERROR -> R.string.browser_access_io_error_title
+        else -> R.string.browser_access_blocked_title
+    }
+    val reasonText = when (issue.reason) {
+        DirectoryAccessReason.ANDROID_DATA_SCOPED_STORAGE ->
+            stringResource(R.string.browser_access_reason_scoped_storage)
+        DirectoryAccessReason.ELEVATED_SCOPE_DISABLED ->
+            stringResource(R.string.browser_access_reason_scope_disabled, backend)
+        DirectoryAccessReason.SHIZUKU_SELINUX_APP_PRIVATE ->
+            stringResource(R.string.browser_access_reason_selinux_app_private, backend)
+        DirectoryAccessReason.MISSING_ALL_FILES_PERMISSION ->
+            stringResource(R.string.browser_access_reason_all_files_permission)
+        DirectoryAccessReason.ELEVATED_REQUIRED_SYSTEM ->
+            stringResource(R.string.browser_access_reason_system_protected)
+        DirectoryAccessReason.ELEVATED_BACKEND_UNAVAILABLE ->
+            stringResource(R.string.browser_access_reason_backend_unavailable, backend)
+        DirectoryAccessReason.POSIX_PERMISSION_DENIED ->
+            stringResource(R.string.browser_access_reason_posix_denied)
+        DirectoryAccessReason.DIRECTORY_NOT_FOUND ->
+            stringResource(R.string.browser_access_reason_not_found)
+        DirectoryAccessReason.NOT_A_DIRECTORY ->
+            stringResource(R.string.browser_access_reason_not_dir)
+        DirectoryAccessReason.IO_ERROR ->
+            stringResource(R.string.browser_access_reason_io_error)
+    }
+    val isMissingOrIo = issue.reason == DirectoryAccessReason.DIRECTORY_NOT_FOUND ||
+        issue.reason == DirectoryAccessReason.NOT_A_DIRECTORY ||
+        issue.reason == DirectoryAccessReason.IO_ERROR
+    val cardShape = if (groupedWithParent) {
+        ListItemDefaults.segmentedShapes(index = 1, count = 2).shape
+    } else {
+        ListItemDefaults.segmentedShapes(index = 0, count = 1).shape
+    }
+    val outerModifier = if (inlineInList) modifier else modifier.padding(horizontal = 12.dp, vertical = 12.dp)
+    Box(outerModifier, contentAlignment = if (inlineInList) Alignment.TopCenter else Alignment.Center) {
+        Surface(
+            shape = cardShape,
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 248.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp, vertical = 32.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = if (isMissingOrIo) {
+                        MaterialTheme.colorScheme.surfaceContainerHighest
+                    } else {
+                        MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.72f)
+                    },
+                    modifier = Modifier.size(52.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = if (isMissingOrIo) AppSymbols.ErrorOutline else AppSymbols.Lock,
+                            contentDescription = null,
+                            modifier = Modifier.size(26.dp),
+                            tint = if (isMissingOrIo) {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            } else {
+                                MaterialTheme.colorScheme.onErrorContainer
+                            }
+                        )
+                    }
+                }
+                Text(
+                    text = stringResource(titleRes),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    textAlign = TextAlign.Center
+                )
+                Text(
+                    text = reasonText,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center
+                )
+                val detail = issue.detail?.takeIf { it.isNotBlank() }
+                if (detail != null) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHighest
+                    ) {
+                        Text(
+                            text = detail,
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                        )
+                    }
+                }
+            }
         }
     }
 }

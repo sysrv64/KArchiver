@@ -16,6 +16,7 @@ import com.kerneldroid.karchiver.R
 import com.kerneldroid.karchiver.data.AppSettings
 import com.kerneldroid.karchiver.data.BatchRenameItem
 import com.kerneldroid.karchiver.data.CompressionLevels
+import com.kerneldroid.karchiver.data.DirectoryAccessIssue
 import com.kerneldroid.karchiver.data.FileItem
 import com.kerneldroid.karchiver.data.FileOpHistory
 import com.kerneldroid.karchiver.data.FileSystemRepository
@@ -154,7 +155,8 @@ data class BrowserUiState(
     val isSelectionMode: Boolean = false,
     val searchDeep: Boolean = false,
     val searchScanned: Int = 0,
-    val searchCapped: Boolean = false
+    val searchCapped: Boolean = false,
+    val accessIssue: DirectoryAccessIssue? = null
 )
 
 class BrowserViewModel(
@@ -810,19 +812,22 @@ class BrowserViewModel(
                             searchScanned = result.scanned,
                             searchCapped = result.capped,
                             selected = selected,
-                            isSelectionMode = if (silent) selected.isNotEmpty() else s.isSelectionMode
+                            isSelectionMode = if (silent) selected.isNotEmpty() else s.isSelectionMode,
+                            accessIssue = null
                         )
                     }
                 } else {
                     val elevated = elevationEngine()
-                    val items = repo.listDir(
+                    val listing = repo.listDirWithStatus(
                         s.currentDir,
                         s.sortBy,
                         s.ascending,
                         s.foldersFirst,
                         elevated,
-                        elevatedFirst = elevated != null && canBrowseSystem() && isSystemPath(s.currentDir)
+                        elevatedFirst = elevated != null && canBrowseSystem() && isSystemPath(s.currentDir),
+                        elevationMode = s.elevationMode
                     )
+                    val items = listing.items
                         .asSequence()
                         .filter { !s.hideHidden || !it.name.startsWith(".") }
                         .filter { matchesTypeFilter(it, s.typeFilter) }
@@ -842,7 +847,8 @@ class BrowserViewModel(
                             searchScanned = 0,
                             searchCapped = false,
                             selected = selected,
-                            isSelectionMode = if (silent) selected.isNotEmpty() else s.isSelectionMode
+                            isSelectionMode = if (silent) selected.isNotEmpty() else s.isSelectionMode,
+                            accessIssue = if (items.isEmpty()) listing.accessIssue else null
                         )
                     }
                 }

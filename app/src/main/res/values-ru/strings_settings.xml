@@ -170,6 +170,8 @@
     <string name="settings_section_interface">Интерфейс</string>
     <string name="settings_elevated_top_bar">Приподнятая верхняя панель</string>
     <string name="settings_elevated_top_bar_subtitle">Отделять верхнюю панель от содержимого. Также можно переключать долгим нажатием на любую верхнюю панель.</string>
+    <string name="settings_micro_animations">Микро-анимации</string>
+    <string name="settings_micro_animations_subtitle">Плавные переходы, пружинная физика и анимации иконок в интерфейсе.</string>
     <string name="settings_reset_drawer_tabs">Сбросить вкладки меню</string>
     <string name="settings_reset_drawer_tabs_subtitle">Восстановить стандартный набор и порядок вкладок в боковом меню.</string>
     <string name="settings_reset_drawer_tabs_title">Сбросить вкладки меню?</string>

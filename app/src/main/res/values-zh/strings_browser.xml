@@ -216,4 +216,19 @@
     <string name="browser_extract_limit_confirm">仍要解压</string>
     <string name="browser_set_time">设置时间</string>
     <string name="browser_permissions_managed_by_android">此存储上的权限由 Android 管理。</string>
+    <string name="browser_access_blocked_title">系统已阻止访问</string>
+    <string name="browser_access_not_found_title">文件夹不可用</string>
+    <string name="browser_access_not_dir_title">不是文件夹</string>
+    <string name="browser_access_io_error_title">无法读取文件夹</string>
+    <string name="browser_access_backend_fallback">提权后端</string>
+    <string name="browser_access_reason_scoped_storage">Android 分区存储限制访问 Android/data 和 Android/obb。请在设置 → 提权中启用 Shizuku、Nightzuku 或 Root，或授予 SAF 访问权限。</string>
+    <string name="browser_access_reason_scope_disabled">%1$s 已启用，但此路径范围的访问权限在设置 → 提权中已关闭。</string>
+    <string name="browser_access_reason_selinux_app_private">SELinux 策略阻止 %1$s 读取应用私有目录 /data/data 和 /data/user，需要 Root 权限。</string>
+    <string name="browser_access_reason_all_files_permission">尚未向 KArchiver 授予所有文件访问权限（MANAGE_EXTERNAL_STORAGE）。</string>
+    <string name="browser_access_reason_system_protected">这是受保护的 Android 系统目录。请在设置 → 提权中启用 Root、Shizuku 或 Nightzuku。</string>
+    <string name="browser_access_reason_backend_unavailable">%1$s 无法读取此文件夹。请检查服务是否正在运行并已授权。</string>
+    <string name="browser_access_reason_posix_denied">Android/Linux 目录权限或 SELinux 策略拒绝了访问。</string>
+    <string name="browser_access_reason_not_found">此路径已不存在，或对应的存储卷已卸载。</string>
+    <string name="browser_access_reason_not_dir">目标路径不是目录。</string>
+    <string name="browser_access_reason_io_error">读取此文件夹时系统返回了 I/O 错误。</string>
 </resources>

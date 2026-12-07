@@ -226,4 +226,19 @@
     <string name="browser_extract_limit_confirm">Extract anyway</string>
     <string name="browser_set_time">Set time</string>
     <string name="browser_permissions_managed_by_android">Android manages permissions on this storage.</string>
+    <string name="browser_access_blocked_title">System blocked access</string>
+    <string name="browser_access_not_found_title">Folder unavailable</string>
+    <string name="browser_access_not_dir_title">Not a folder</string>
+    <string name="browser_access_io_error_title">Could not read folder</string>
+    <string name="browser_access_backend_fallback">Elevated backend</string>
+    <string name="browser_access_reason_scoped_storage">Android Scoped Storage restricts access to Android/data and Android/obb. Enable Shizuku, Nightzuku, or Root in Settings → Elevation, or grant SAF access.</string>
+    <string name="browser_access_reason_scope_disabled">%1$s is enabled, but access to this path scope is turned off in Settings → Elevation.</string>
+    <string name="browser_access_reason_selinux_app_private">SELinux blocks %1$s from reading app-private /data/data and /data/user directories. Root access is required.</string>
+    <string name="browser_access_reason_all_files_permission">All Files Access permission (MANAGE_EXTERNAL_STORAGE) is not granted to KArchiver.</string>
+    <string name="browser_access_reason_system_protected">This is a protected Android system directory. Enable Root, Shizuku, or Nightzuku in Settings → Elevation.</string>
+    <string name="browser_access_reason_backend_unavailable">%1$s could not read this folder. Check that the service is running and permission is granted.</string>
+    <string name="browser_access_reason_posix_denied">Access was denied by Android/Linux directory permissions or SELinux policy.</string>
+    <string name="browser_access_reason_not_found">This path no longer exists or its storage volume was unmounted.</string>
+    <string name="browser_access_reason_not_dir">The target path is not a directory.</string>
+    <string name="browser_access_reason_io_error">The system returned an I/O error while reading this folder.</string>
 </resources>

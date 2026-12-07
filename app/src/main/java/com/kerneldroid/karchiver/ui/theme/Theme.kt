@@ -3,8 +3,10 @@ package com.kerneldroid.karchiver.ui.theme
 import android.app.Activity
 import android.graphics.drawable.ColorDrawable
 import android.os.Build
+import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.VisibilityThreshold
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
@@ -13,7 +15,9 @@ import androidx.compose.material3.MotionScheme
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
@@ -28,12 +32,25 @@ import com.materialkolor.rememberDynamicColorScheme
 
 val DefaultSeedColor = Color(0xFF6750A4)
 
+val LocalMicroAnimationsEnabled = staticCompositionLocalOf { true }
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+private object InstantMotionScheme : MotionScheme {
+    override fun <T> defaultSpatialSpec(): FiniteAnimationSpec<T> = snap()
+    override fun <T> fastSpatialSpec(): FiniteAnimationSpec<T> = snap()
+    override fun <T> slowSpatialSpec(): FiniteAnimationSpec<T> = snap()
+    override fun <T> defaultEffectsSpec(): FiniteAnimationSpec<T> = snap()
+    override fun <T> fastEffectsSpec(): FiniteAnimationSpec<T> = snap()
+    override fun <T> slowEffectsSpec(): FiniteAnimationSpec<T> = snap()
+}
+
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun KArchiverTheme(
     themeMode: ThemeMode = ThemeMode.SYSTEM,
     dynamicColor: Boolean = true,
     seedColor: Color? = null,
+    microAnimations: Boolean = true,
     content: @Composable () -> Unit
 ) {
     val context = LocalContext.current
@@ -80,41 +97,66 @@ fun KArchiverTheme(
         }
     }
 
-    MaterialExpressiveTheme(
-        colorScheme = colorScheme,
-        motionScheme = MotionScheme.expressive(),
-        typography = KArchiverTypography,
-        shapes = KArchiverShapes,
-        content = content
-    )
+    KArchiverMotion.enabled = microAnimations
+    CompositionLocalProvider(LocalMicroAnimationsEnabled provides microAnimations) {
+        MaterialExpressiveTheme(
+            colorScheme = colorScheme,
+            motionScheme = if (microAnimations) MotionScheme.expressive() else InstantMotionScheme,
+            typography = KArchiverTypography,
+            shapes = KArchiverShapes,
+            content = content
+        )
+    }
 }
 
 object KArchiverMotion {
     const val WIDTH_FRACTION = 0.25f
-    val spatialSpring = spring(
+
+    @Volatile
+    var enabled: Boolean = true
+
+    private val defaultSpatialSpring = spring(
         stiffness = Spring.StiffnessMedium,
         dampingRatio = Spring.DampingRatioNoBouncy,
         visibilityThreshold = IntOffset.VisibilityThreshold
     )
-    val snappySpatial = spring(
+    private val defaultSnappySpatial = spring(
         stiffness = Spring.StiffnessMedium,
         dampingRatio = Spring.DampingRatioNoBouncy,
         visibilityThreshold = IntOffset.VisibilityThreshold
     )
-    val snappySize = spring<IntSize>(
+    private val defaultSnappySize = spring<IntSize>(
         stiffness = Spring.StiffnessMedium,
         dampingRatio = Spring.DampingRatioNoBouncy
     )
-    val snappyFloat = spring<Float>(
+    private val defaultSnappyFloat = spring<Float>(
         stiffness = Spring.StiffnessMedium,
         dampingRatio = Spring.DampingRatioNoBouncy
     )
-    val fadeSpring = spring<Float>(
+    private val defaultFadeSpring = spring<Float>(
         stiffness = Spring.StiffnessMedium,
         dampingRatio = Spring.DampingRatioNoBouncy
     )
-    val fastFade = spring<Float>(
+    private val defaultFastFade = spring<Float>(
         stiffness = Spring.StiffnessHigh,
         dampingRatio = Spring.DampingRatioNoBouncy
     )
+
+    val spatialSpring: FiniteAnimationSpec<IntOffset>
+        get() = if (enabled) defaultSpatialSpring else snap()
+
+    val snappySpatial: FiniteAnimationSpec<IntOffset>
+        get() = if (enabled) defaultSnappySpatial else snap()
+
+    val snappySize: FiniteAnimationSpec<IntSize>
+        get() = if (enabled) defaultSnappySize else snap()
+
+    val snappyFloat: FiniteAnimationSpec<Float>
+        get() = if (enabled) defaultSnappyFloat else snap()
+
+    val fadeSpring: FiniteAnimationSpec<Float>
+        get() = if (enabled) defaultFadeSpring else snap()
+
+    val fastFade: FiniteAnimationSpec<Float>
+        get() = if (enabled) defaultFastFade else snap()
 }

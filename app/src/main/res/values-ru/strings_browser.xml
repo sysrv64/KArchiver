@@ -246,4 +246,19 @@
     <string name="browser_extract_limit_confirm">Распаковать всё равно</string>
     <string name="browser_set_time">Установить время</string>
     <string name="browser_permissions_managed_by_android">Правами на этом накопителе управляет Android.</string>
+    <string name="browser_access_blocked_title">Система заблокировала доступ</string>
+    <string name="browser_access_not_found_title">Папка недоступна</string>
+    <string name="browser_access_not_dir_title">Это не папка</string>
+    <string name="browser_access_io_error_title">Не удалось прочитать папку</string>
+    <string name="browser_access_backend_fallback">Привилегированный бэкенд</string>
+    <string name="browser_access_reason_scoped_storage">Android Scoped Storage ограничивает доступ к Android/data и Android/obb. Включите Shizuku, Nightzuku или Root в Настройки → Повышение прав либо выдайте доступ через SAF.</string>
+    <string name="browser_access_reason_scope_disabled">%1$s активен, но область доступа для этого пути отключена в Настройки → Повышение прав.</string>
+    <string name="browser_access_reason_selinux_app_private">Политика SELinux запрещает %1$s чтение приватных каталогов приложений /data/data и /data/user. Требуется Root.</string>
+    <string name="browser_access_reason_all_files_permission">Приложению KArchiver не выдано разрешение на доступ ко всем файлам (MANAGE_EXTERNAL_STORAGE).</string>
+    <string name="browser_access_reason_system_protected">Это защищённый системный каталог Android. Включите Root, Shizuku или Nightzuku в Настройки → Повышение прав.</string>
+    <string name="browser_access_reason_backend_unavailable">%1$s не смог прочитать эту папку. Проверьте, запущена ли служба и выдано ли разрешение.</string>
+    <string name="browser_access_reason_posix_denied">Доступ запрещён правами Android/Linux или политикой SELinux.</string>
+    <string name="browser_access_reason_not_found">Этот путь больше не существует или накопитель был отмонтирован.</string>
+    <string name="browser_access_reason_not_dir">Указанный путь не является каталогом.</string>
+    <string name="browser_access_reason_io_error">Система вернула ошибку ввода-вывода при чтении этой папки.</string>
 </resources>

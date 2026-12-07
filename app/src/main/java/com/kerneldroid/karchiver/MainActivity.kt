@@ -43,7 +43,8 @@ class MainActivity : ComponentActivity() {
             KArchiverTheme(
                 themeMode = prefs?.themeMode ?: ThemeMode.SYSTEM,
                 dynamicColor = prefs?.dynamicColor ?: true,
-                seedColor = prefs?.seedColor?.let { Color(it.toULong()) }
+                seedColor = prefs?.seedColor?.let { Color(it.toULong()) },
+                microAnimations = prefs?.microAnimations ?: true
             ) {
                 var hasPerm by remember { mutableStateOf(hasStoragePermission(this)) }
                 LifecycleResumeEffect(Unit) {

@@ -100,7 +100,9 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.kerneldroid.karchiver.R
+import androidx.compose.animation.core.snap
 import com.kerneldroid.karchiver.ui.theme.KArchiverMotion
+import com.kerneldroid.karchiver.ui.theme.LocalMicroAnimationsEnabled
 import com.kerneldroid.karchiver.data.CompressFormat
 import com.kerneldroid.karchiver.data.ConflictPolicy
 import com.kerneldroid.karchiver.data.FileItem
@@ -279,9 +281,11 @@ internal fun SelectionTopBar(
     onClose: () -> Unit,
     onSelectAll: () -> Unit,
     selectedSizeBytes: Long = 0L,
-    onInvertSelection: (() -> Unit)? = null
+    onInvertSelection: (() -> Unit)? = null,
+    windowInsets: WindowInsets = TopAppBarDefaults.windowInsets
 ) {
     TopAppBar(
+        windowInsets = windowInsets,
         colors = TopAppBarDefaults.topAppBarColors(
             containerColor = Color.Transparent,
             scrolledContainerColor = Color.Transparent
@@ -315,7 +319,7 @@ internal fun SelectionTopBar(
         actions = {
             if (onInvertSelection != null) {
                 IconButton(onClick = onInvertSelection) {
-                    Icon(AppSymbols.Refresh, stringResource(R.string.browser_invert_selection))
+                    Icon(AppSymbols.Contrast, stringResource(R.string.browser_invert_selection))
                 }
             }
             IconButton(onClick = onSelectAll) {
@@ -387,7 +391,7 @@ internal fun Breadcrumbs(
     if (onToggleFavorite != null) {
         val starTint by animateColorAsState(
             targetValue = if (isFavorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
-            animationSpec = KArchiverMotion.snappyFloat.let { androidx.compose.animation.core.tween(160) },
+            animationSpec = if (LocalMicroAnimationsEnabled.current) androidx.compose.animation.core.tween(160) else snap(),
             label = "starTint"
         )
         val starScale by animateFloatAsState(
@@ -459,7 +463,7 @@ internal fun SelectionBottomBar(
                         visible = canExtract,
                         enter = fadeIn(KArchiverMotion.fastFade) +
                             scaleIn(initialScale = 0.8f, animationSpec = KArchiverMotion.snappyFloat) +
-                            expandHorizontally(animationSpec = KArchiverMotion.snappySpatial.let { androidx.compose.animation.core.spring(stiffness = androidx.compose.animation.core.Spring.StiffnessMedium, dampingRatio = androidx.compose.animation.core.Spring.DampingRatioNoBouncy) }),
+                            expandHorizontally(animationSpec = if (LocalMicroAnimationsEnabled.current) androidx.compose.animation.core.spring(stiffness = androidx.compose.animation.core.Spring.StiffnessMedium, dampingRatio = androidx.compose.animation.core.Spring.DampingRatioNoBouncy) else snap()),
                         exit = fadeOut(KArchiverMotion.fastFade) +
                             scaleOut(targetScale = 0.8f, animationSpec = KArchiverMotion.snappyFloat) +
                             shrinkHorizontally(animationSpec = androidx.compose.animation.core.spring(stiffness = androidx.compose.animation.core.Spring.StiffnessMedium, dampingRatio = androidx.compose.animation.core.Spring.DampingRatioNoBouncy))

@@ -183,34 +183,86 @@ class FileSystemRepository {
         foldersFirst: Boolean = true,
         elevated: ElevatedFS? = null,
         elevatedFirst: Boolean = false
-    ): List<FileItem> = withContext(Dispatchers.IO) {
+    ): List<FileItem> = listDirWithStatus(
+        path = path,
+        sortBy = sortBy,
+        ascending = ascending,
+        foldersFirst = foldersFirst,
+        elevated = elevated,
+        elevatedFirst = elevatedFirst
+    ).items
+
+    suspend fun listDirWithStatus(
+        path: File,
+        sortBy: SortBy = SortBy.NAME,
+        ascending: Boolean = true,
+        foldersFirst: Boolean = true,
+        elevated: ElevatedFS? = null,
+        elevatedFirst: Boolean = false,
+        elevationMode: String = "off"
+    ): DirectoryListingResult = withContext(Dispatchers.IO) {
         val listed = path.listFiles()
         val safFirst = useSafFirst(path)
+        val scopes = elevatedScopes ?: ElevatedPolicy.currentScopes()
         val effectiveElevated = elevated?.takeIf { canUseElevatedForPath(path.absolutePath, write = false) }
+        var elevatedAttempted = false
+        var elevatedSucceeded = false
+        var safSucceeded = false
+
         val elevatedItems: suspend () -> List<FileItem>? = {
-            effectiveElevated?.listDetailed(path)?.map { entry ->
-                FileItem(
-                    file = entry.file,
-                    name = entry.file.name,
-                    isDirectory = entry.isDirectory,
-                    size = if (entry.isDirectory) 0 else entry.size,
-                    lastModified = entry.modified
-                )
+            if (effectiveElevated != null) {
+                elevatedAttempted = true
+                effectiveElevated.listDetailed(path)?.also { elevatedSucceeded = true }?.map { entry ->
+                    FileItem(
+                        file = entry.file,
+                        name = entry.file.name,
+                        isDirectory = entry.isDirectory,
+                        size = if (entry.isDirectory) 0 else entry.size,
+                        lastModified = entry.modified
+                    )
+                }
+            } else {
+                null
             }
         }
-        val raw = if (elevatedFirst && effectiveElevated != null) {
-            elevatedItems()
-                ?: (if (safFirst) safItemsFor(path) else null)
-                ?: listed?.map { FileItem(it) }
-                ?: (if (!safFirst) safItemsFor(path) else null)
-                ?: emptyList()
-        } else {
-            (if (safFirst) safItemsFor(path) else null)
-                ?: listed?.map { FileItem(it) }
-                ?: (if (!safFirst) safItemsFor(path) else null)
-                ?: elevatedItems()
-                ?: emptyList()
+        val safItems: suspend () -> List<FileItem>? = {
+            safItemsFor(path)?.also { safSucceeded = true }
         }
+
+        val raw: List<FileItem>? = if (elevatedFirst && effectiveElevated != null) {
+            elevatedItems()
+                ?: (if (safFirst) safItems() else null)
+                ?: listed?.map { FileItem(it) }
+                ?: (if (!safFirst) safItems() else null)
+        } else {
+            (if (safFirst) safItems() else null)
+                ?: listed?.map { FileItem(it) }
+                ?: (if (!safFirst) safItems() else null)
+                ?: elevatedItems()
+        }
+
+        val scopedStorageHiddenEmpty = raw != null &&
+            raw.isEmpty() &&
+            !safSucceeded &&
+            !elevatedSucceeded &&
+            isAndroidDataOrObbPath(path.absolutePath) &&
+            !isOwnAppExternalDataPath(path.absolutePath)
+
+        val accessIssue = if (raw == null || scopedStorageHiddenEmpty) {
+            val probe = probeDirectoryAccess(path)
+            classifyDirectoryAccessIssue(
+                path = path.absolutePath,
+                probe = probe,
+                elevationMode = elevationMode,
+                scopes = scopes,
+                elevatedUid = elevatedUidFor(elevated),
+                hasAllFilesPermission = hasAllFilesPermissionSafe(),
+                elevatedAttempted = elevatedAttempted
+            )
+        } else {
+            null
+        }
+
         val key: Comparator<FileItem> = when (sortBy) {
             SortBy.NAME -> compareBy { it.name.lowercase() }
             SortBy.DATE -> compareBy { it.lastModified }
@@ -219,7 +271,8 @@ class FileSystemRepository {
         }
         val direction = if (ascending) key else key.reversed()
         val comparator = if (foldersFirst) compareBy<FileItem> { !it.isDirectory }.then(direction) else direction
-        raw.filter { it.name != TRASH_DIR_NAME }.sortedWith(comparator)
+        val sorted = (raw ?: emptyList()).filter { it.name != TRASH_DIR_NAME }.sortedWith(comparator)
+        DirectoryListingResult(items = sorted, accessIssue = accessIssue)
     }
 
     suspend fun delete(files: List<File>, elevated: ElevatedFS? = null): Result<Unit> = withContext(Dispatchers.IO) {

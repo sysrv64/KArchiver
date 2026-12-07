@@ -57,6 +57,10 @@ import androidx.compose.material3.Text
 import androidx.compose.foundation.clickable
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.graphics.Color
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -479,7 +483,7 @@ fun ArchiveExplorerRoute(
         if (rowsByPath.containsKey(rel)) vm.toggleSelect(rel)
     }
 
-    Column(modifier = modifier.fillMaxHeight()) {
+    Column(modifier = modifier.fillMaxWidth()) {
         if (selectionMode) {
             SelectionTopBar(
                 count = state.selected.size,
@@ -493,17 +497,38 @@ fun ArchiveExplorerRoute(
                             if (!state.selected.contains(row.path)) vm.toggleSelect(row.path)
                         }
                     }
-                }
+                },
+                onInvertSelection = {
+                    val current = state.selected.toSet()
+                    vm.clearSelection()
+                    for (row in state.rows) {
+                        if (row.path !in current) vm.toggleSelect(row.path)
+                    }
+                },
+                windowInsets = WindowInsets(0, 0, 0, 0)
             )
         } else {
             TopAppBar(
+                windowInsets = WindowInsets(0, 0, 0, 0),
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = Color.Transparent,
+                    scrolledContainerColor = Color.Transparent
+                ),
                 title = {
-                    Text(
-                        text = archive.name,
-                        style = MaterialTheme.typography.titleLarge,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Column {
+                        Text(
+                            text = archive.name,
+                            style = MaterialTheme.typography.titleLarge,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = pluralStringResource(R.plurals.browser_item_count, items.size, items.size),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1
+                        )
+                    }
                 },
                 navigationIcon = {},
                 actions = {
@@ -527,6 +552,12 @@ fun ArchiveExplorerRoute(
             },
             onOpenVolumes = {}
         )
+        Surface(
+            modifier = Modifier.fillMaxWidth().weight(1f),
+            shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp),
+            color = MaterialTheme.colorScheme.surface
+        ) {
+            Column(modifier = Modifier.fillMaxSize()) {
         if (state.isLoading) {
             LinearWavyProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 6.dp))
         }
@@ -704,6 +735,8 @@ fun ArchiveExplorerRoute(
                         }
                     )
                 }
+            }
+        }
             }
         }
     }

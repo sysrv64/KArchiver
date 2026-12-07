@@ -12,6 +12,8 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.MaterialTheme
@@ -19,6 +21,7 @@ import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
 import com.kerneldroid.karchiver.R
 
 @Composable
@@ -30,32 +33,34 @@ fun ScrollTopButton(
     val motionScheme = MaterialTheme.motionScheme
     AnimatedVisibility(
         visible = visible,
+        modifier = modifier,
         enter = slideInVertically(
-            initialOffsetY = { it },
+            initialOffsetY = { it / 2 },
             animationSpec = motionScheme.fastSpatialSpec()
         ) + scaleIn(
-            initialScale = 0.8f,
+            initialScale = 0.82f,
             animationSpec = motionScheme.fastSpatialSpec()
         ) + fadeIn(
             animationSpec = motionScheme.fastEffectsSpec()
         ),
         exit = slideOutVertically(
-            targetOffsetY = { it },
+            targetOffsetY = { it / 2 },
             animationSpec = motionScheme.fastSpatialSpec()
         ) + scaleOut(
-            targetScale = 0.8f,
+            targetScale = 0.82f,
             animationSpec = motionScheme.fastSpatialSpec()
         ) + fadeOut(
             animationSpec = motionScheme.fastEffectsSpec()
         )
     ) {
-        SmallFloatingActionButton(
-            onClick = onClick,
-            modifier = modifier,
-            containerColor = MaterialTheme.colorScheme.tertiaryContainer,
-            contentColor = MaterialTheme.colorScheme.onTertiaryContainer
-        ) {
-            Icon(AppSymbols.KeyboardArrowUp, stringResource(R.string.browser_scroll_to_top))
+        Box(modifier = Modifier.padding(start = 12.dp, top = 12.dp, end = 12.dp, bottom = 6.dp)) {
+            SmallFloatingActionButton(
+                onClick = onClick,
+                containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                contentColor = MaterialTheme.colorScheme.onTertiaryContainer
+            ) {
+                Icon(AppSymbols.KeyboardArrowUp, stringResource(R.string.browser_scroll_to_top))
+            }
         }
     }
 }

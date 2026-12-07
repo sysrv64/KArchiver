@@ -79,6 +79,7 @@ data class AppSettings(
     val foldersFirst: Boolean = true,
     val confirmDelete: Boolean = true,
     val barLifted: Boolean = false,
+    val microAnimations: Boolean = true,
     val thematicIcons: Boolean = true,
     val apkSvgPreviews: Boolean = true,
     val elevationMode: String = "off",
@@ -93,6 +94,7 @@ data class AppSettings(
     val systemBrowsing: Boolean = false,
     val drawerTabs: List<String> = DEFAULT_DRAWER_TABS,
     val drawerTutorialSeen: Boolean = false,
+    val favoritesCollapsed: Boolean = false,
     val searchInContent: Boolean = false,
     val searchInArchives: Boolean = true,
     val searchCaseSensitive: Boolean = false,
@@ -150,6 +152,7 @@ class SettingsRepository(private val appContext: Context) {
         val ELEVATED_SYSTEM_PATHS = booleanPreferencesKey("elevated_system_paths")
         val ELEVATED_WRITE_ACCESS = booleanPreferencesKey("elevated_write_access")
         val BAR_LIFTED = booleanPreferencesKey("bar_lifted")
+        val MICRO_ANIMATIONS = booleanPreferencesKey("micro_animations")
         val THEMATIC_ICONS = booleanPreferencesKey("thematic_icons")
         val APK_SVG_PREVIEWS = booleanPreferencesKey("apk_svg_previews")
         val SAF_AUTO_FALLBACK = booleanPreferencesKey("saf_auto_fallback")
@@ -161,6 +164,7 @@ class SettingsRepository(private val appContext: Context) {
         val HISTORY_ENABLED = booleanPreferencesKey("history_enabled")
         val DRAWER_TABS = stringPreferencesKey("drawer_tabs")
         val DRAWER_TUTORIAL_SEEN = booleanPreferencesKey("drawer_tutorial_seen")
+        val FAVORITES_COLLAPSED = booleanPreferencesKey("favorites_collapsed")
         val SEARCH_IN_CONTENT = booleanPreferencesKey("search_in_content")
         val SEARCH_IN_ARCHIVES = booleanPreferencesKey("search_in_archives")
         val SEARCH_CASE_SENSITIVE = booleanPreferencesKey("search_case_sensitive")
@@ -292,6 +296,7 @@ class SettingsRepository(private val appContext: Context) {
             foldersFirst = p[Keys.FOLDERS_FIRST] ?: true,
             confirmDelete = p[Keys.CONFIRM_DELETE] ?: true,
             barLifted = p[Keys.BAR_LIFTED] ?: false,
+            microAnimations = p[Keys.MICRO_ANIMATIONS] ?: true,
             thematicIcons = p[Keys.THEMATIC_ICONS] ?: true,
             apkSvgPreviews = p[Keys.APK_SVG_PREVIEWS] ?: true,
             elevationMode = run {
@@ -315,6 +320,7 @@ class SettingsRepository(private val appContext: Context) {
             searchCaseSensitive = p[Keys.SEARCH_CASE_SENSITIVE] ?: false,
             searchMaxScanMb = p[Keys.SEARCH_MAX_SCAN_MB] ?: 5,
             drawerTutorialSeen = p[Keys.DRAWER_TUTORIAL_SEEN] ?: false,
+            favoritesCollapsed = p[Keys.FAVORITES_COLLAPSED] ?: false,
             defaultCompressFormat = p[Keys.DEFAULT_COMPRESS_FORMAT] ?: CompressFormat.ZIP.name,
             zipCompressionLevel = p[Keys.ZIP_COMPRESSION_LEVEL] ?: 6,
             sevenZCompressionLevel = p[Keys.SEVENZ_COMPRESSION_LEVEL] ?: 5,
@@ -446,7 +452,12 @@ class SettingsRepository(private val appContext: Context) {
         appContext.dataStore.edit { it[key] = clamped }
     }
 
+    suspend fun setFavoritesCollapsed(value: Boolean) =
+        appContext.dataStore.edit { it[Keys.FAVORITES_COLLAPSED] = value }
+
     suspend fun setBarLifted(value: Boolean) = appContext.dataStore.edit { it[Keys.BAR_LIFTED] = value }
+
+    suspend fun setMicroAnimations(value: Boolean) = appContext.dataStore.edit { it[Keys.MICRO_ANIMATIONS] = value }
 
     suspend fun setThematicIcons(value: Boolean) = appContext.dataStore.edit { it[Keys.THEMATIC_ICONS] = value }
 
