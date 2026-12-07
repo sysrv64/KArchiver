@@ -93,7 +93,7 @@ data class AppSettings(
     val copyPathQuotes: Boolean = false,
     val systemBrowsing: Boolean = false,
     val drawerTabs: List<String> = DEFAULT_DRAWER_TABS,
-    val drawerTutorialSeen: Boolean = false,
+    val drawerGuideCompleted: Boolean = false,
     val favoritesCollapsed: Boolean = false,
     val searchInContent: Boolean = false,
     val searchInArchives: Boolean = true,
@@ -163,7 +163,7 @@ class SettingsRepository(private val appContext: Context) {
         val SYSTEM_BROWSING = booleanPreferencesKey("system_browsing")
         val HISTORY_ENABLED = booleanPreferencesKey("history_enabled")
         val DRAWER_TABS = stringPreferencesKey("drawer_tabs")
-        val DRAWER_TUTORIAL_SEEN = booleanPreferencesKey("drawer_tutorial_seen")
+        val DRAWER_GUIDE_COMPLETED = booleanPreferencesKey("drawer_guide_completed")
         val FAVORITES_COLLAPSED = booleanPreferencesKey("favorites_collapsed")
         val SEARCH_IN_CONTENT = booleanPreferencesKey("search_in_content")
         val SEARCH_IN_ARCHIVES = booleanPreferencesKey("search_in_archives")
@@ -319,7 +319,7 @@ class SettingsRepository(private val appContext: Context) {
             searchInArchives = p[Keys.SEARCH_IN_ARCHIVES] ?: true,
             searchCaseSensitive = p[Keys.SEARCH_CASE_SENSITIVE] ?: false,
             searchMaxScanMb = p[Keys.SEARCH_MAX_SCAN_MB] ?: 5,
-            drawerTutorialSeen = p[Keys.DRAWER_TUTORIAL_SEEN] ?: false,
+            drawerGuideCompleted = p[Keys.DRAWER_GUIDE_COMPLETED] ?: false,
             favoritesCollapsed = p[Keys.FAVORITES_COLLAPSED] ?: false,
             defaultCompressFormat = p[Keys.DEFAULT_COMPRESS_FORMAT] ?: CompressFormat.ZIP.name,
             zipCompressionLevel = p[Keys.ZIP_COMPRESSION_LEVEL] ?: 6,
@@ -379,8 +379,10 @@ class SettingsRepository(private val appContext: Context) {
         p[Keys.DRAWER_TABS] = ids.map { it.trim() }.filter { it.isNotEmpty() }.distinct().joinToString("\n")
     }
 
-    suspend fun setDrawerTutorialSeen(value: Boolean) = appContext.dataStore.edit {
-        it[Keys.DRAWER_TUTORIAL_SEEN] = value
+    suspend fun resetAll() = appContext.dataStore.edit { it.clear() }
+
+    suspend fun setDrawerGuideCompleted(value: Boolean) = appContext.dataStore.edit {
+        it[Keys.DRAWER_GUIDE_COMPLETED] = value
     }
 
     suspend fun setElevationMode(value: String) =

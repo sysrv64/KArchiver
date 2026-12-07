@@ -123,6 +123,8 @@ import com.kerneldroid.karchiver.presentation.components.detectBarHold
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import androidx.compose.material3.ButtonDefaults
+import com.kerneldroid.karchiver.data.history.HistoryRepository
 
 private data class AboutLink(val label: String, val url: String, val icon: AppSymbol)
 
@@ -139,6 +141,9 @@ fun SettingsAboutScreen(
     val logScope = rememberCoroutineScope()
     var savingLogs by remember { mutableStateOf(false) }
     var logResult by remember { mutableStateOf<String?>(null) }
+    var showResetConfirm by remember { mutableStateOf(false) }
+    var resettingApp by remember { mutableStateOf(false) }
+    var resetDone by remember { mutableStateOf(false) }
     val links = listOf(
         AboutLink(stringResource(R.string.settings_link_source), "https://github.com/sysrv64/KArchiver", AppSymbols.Code),
         AboutLink(stringResource(R.string.settings_link_releases), "https://github.com/sysrv64/KArchiver/releases", AppSymbols.Download),
@@ -258,6 +263,39 @@ fun SettingsAboutScreen(
                 }
             }
         }
+        SectionHeader(stringResource(R.string.settings_section_reset))
+        Column(verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
+            SegmentedListItem(
+                onClick = { if (!resettingApp) showResetConfirm = true },
+                shapes = ListItemDefaults.segmentedShapes(index = 0, count = 1),
+                colors = ListItemDefaults.segmentedColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+                ),
+                leadingContent = {
+                    Icon(AppSymbols.Restore, null, tint = MaterialTheme.colorScheme.error)
+                },
+                supportingContent = {
+                    Text(
+                        text = if (resetDone) {
+                            stringResource(R.string.settings_reset_all_done)
+                        } else {
+                            stringResource(R.string.settings_reset_all_subtitle)
+                        },
+                        color = if (resetDone) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                },
+                trailingContent = {
+                    if (resettingApp) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                    } else {
+                        Icon(AppSymbols.ChevronRight, null, modifier = Modifier.size(20.dp))
+                    }
+                }
+            ) {
+                Text(stringResource(R.string.settings_reset_all_title))
+            }
+        }
         SectionHeader(stringResource(R.string.settings_section_links))
         Column(verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
             links.forEachIndexed { index, link ->
@@ -283,6 +321,42 @@ fun SettingsAboutScreen(
                 }
             }
         }
+    }
+    if (showResetConfirm) {
+        AlertDialog(
+            onDismissRequest = { showResetConfirm = false },
+            icon = { Icon(AppSymbols.Restore, null, tint = MaterialTheme.colorScheme.error) },
+            title = { Text(stringResource(R.string.settings_reset_all_confirm_title)) },
+            text = { Text(stringResource(R.string.settings_reset_all_confirm_message)) },
+            confirmButton = {
+                Button(
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    ),
+                    onClick = {
+                        showResetConfirm = false
+                        resettingApp = true
+                        resetDone = false
+                        logScope.launch {
+                            runCatching {
+                                SettingsRepository(context.applicationContext).resetAll()
+                                HistoryRepository.get(context.applicationContext).clear()
+                            }
+                            resettingApp = false
+                            resetDone = true
+                        }
+                    }
+                ) {
+                    Text(stringResource(R.string.settings_reset_all_confirm_action))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showResetConfirm = false }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            }
+        )
     }
 }
 

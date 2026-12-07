@@ -58,6 +58,8 @@ fun <T> ReorderableColumn(
     modifier: Modifier = Modifier,
     onDragMoveStarted: () -> Unit = {},
     onItemLongPress: ((T) -> Unit)? = null,
+    demoDragIndex: Int = -1,
+    demoDragOffsetPx: Float = 0f,
     content: @Composable ColumnScope.(item: T, index: Int, isDragging: Boolean) -> Unit
 ) {
     val microAnimations = LocalMicroAnimationsEnabled.current
@@ -77,9 +79,13 @@ fun <T> ReorderableColumn(
     var settling by remember { mutableStateOf(false) }
     val settleOffset = remember { Animatable(0f) }
 
+    val effectiveDraggingIndex = if (draggingIndex >= 0) draggingIndex else demoDragIndex
+    val effectiveDragOffset = if (draggingIndex >= 0) dragOffset else demoDragOffsetPx
+    val effectiveMoved = if (draggingIndex >= 0) moved else (demoDragIndex >= 0 && kotlin.math.abs(demoDragOffsetPx) > 1f)
+
     val targetIndex = when {
-        draggingIndex < 0 || !moved -> draggingIndex
-        else -> (draggingIndex + (dragOffset / stepPx).roundToInt()).coerceIn(0, items.lastIndex.coerceAtLeast(0))
+        effectiveDraggingIndex < 0 || !effectiveMoved -> effectiveDraggingIndex
+        else -> (effectiveDraggingIndex + (effectiveDragOffset / stepPx).roundToInt()).coerceIn(0, items.lastIndex.coerceAtLeast(0))
     }
 
     LaunchedEffect(targetIndex, draggingIndex) {
@@ -91,11 +97,11 @@ fun <T> ReorderableColumn(
     Column(modifier) {
         items.forEachIndexed { index, item ->
             val currentItem by rememberUpdatedState(item)
-            val isDragging = index == draggingIndex
+            val isDragging = index == effectiveDraggingIndex
             val shift = when {
-                draggingIndex < 0 || isDragging -> 0f
-                draggingIndex < targetIndex && index in (draggingIndex + 1)..targetIndex -> -stepPx
-                draggingIndex > targetIndex && index in targetIndex until draggingIndex -> stepPx
+                effectiveDraggingIndex < 0 || isDragging -> 0f
+                effectiveDraggingIndex < targetIndex && index in (effectiveDraggingIndex + 1)..targetIndex -> -stepPx
+                effectiveDraggingIndex > targetIndex && index in targetIndex until effectiveDraggingIndex -> stepPx
                 else -> 0f
             }
             val animatedShift by animateFloatAsState(
@@ -123,8 +129,8 @@ fun <T> ReorderableColumn(
                 label = "reorderElevation"
             )
             val translation = when {
-                isDragging && settling -> settleOffset.value
-                isDragging -> dragOffset
+                isDragging && settling && draggingIndex >= 0 -> settleOffset.value
+                isDragging -> effectiveDragOffset
                 else -> animatedShift
             }
 

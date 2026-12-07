@@ -179,4 +179,11 @@
     <string name="settings_reset_drawer_tabs_confirm">重置</string>
     <string name="settings_quick_icon_select">点击图标快速选择</string>
     <string name="settings_quick_icon_select_subtitle">在列表视图中点击文件或文件夹图标即可切换选中状态，无需长按。</string>
+    <string name="settings_section_reset">重置</string>
+    <string name="settings_reset_all_title">重置设置与历史记录</string>
+    <string name="settings_reset_all_subtitle">恢复默认设置、清空历史记录和收藏，并重新启用首次引导。</string>
+    <string name="settings_reset_all_done">已重置设置与历史记录。</string>
+    <string name="settings_reset_all_confirm_title">重置设置与历史记录？</string>
+    <string name="settings_reset_all_confirm_message">所有应用偏好设置、收藏夹、搜索历史、打开历史及首次引导标记都将被重置。存储中的文件不会受到影响。</string>
+    <string name="settings_reset_all_confirm_action">全部重置</string>
 </resources>

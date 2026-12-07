@@ -1,6 +1,9 @@
 @file:OptIn(ExperimentalMaterial3ExpressiveApi::class)
 
 package com.kerneldroid.karchiver.presentation
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.runtime.mutableIntStateOf
@@ -130,7 +133,8 @@ import com.kerneldroid.karchiver.presentation.browser.SearchSettings
 import com.kerneldroid.karchiver.presentation.browser.ViewMode
 import com.kerneldroid.karchiver.presentation.components.rememberAdaptiveLayoutInfo
 import com.kerneldroid.karchiver.presentation.components.CustomNavigationDrawerItem
-import com.kerneldroid.karchiver.presentation.components.DrawerTabsTutorialDialog
+import com.kerneldroid.karchiver.presentation.components.DrawerAnimatedGuideOverlay
+import com.kerneldroid.karchiver.presentation.components.DrawerGuidePromptDialog
 import com.kerneldroid.karchiver.presentation.components.NativeFallbackDialog
 import com.kerneldroid.karchiver.presentation.components.ReorderableColumn
 import com.kerneldroid.karchiver.presentation.history.HistoryScreen
@@ -308,14 +312,19 @@ fun KArchiverRoot(
     var emptyMenu by remember { mutableStateOf(false) }
     var restorePress by remember { mutableStateOf<Offset?>(null) }
     var externalSheetFile by remember { mutableStateOf<File?>(null) }
-    var showDrawerTutorial by remember { mutableStateOf(false) }
-    var drawerTutorialLaunched by remember { mutableStateOf(false) }
+    var showDrawerGuidePrompt by remember { mutableStateOf(false) }
+    var showDrawerGuideOverlay by remember { mutableStateOf(false) }
+    var lastGuideCompleted by remember { mutableStateOf<Boolean?>(null) }
+    var demoDragIndex by remember { mutableIntStateOf(-1) }
+    var demoDragOffsetPx by remember { mutableFloatStateOf(0f) }
 
-    LaunchedEffect(settings) {
-        val s = settings ?: return@LaunchedEffect
-        if (!s.drawerTutorialSeen && !drawerTutorialLaunched) {
-            drawerTutorialLaunched = true
-            showDrawerTutorial = true
+    LaunchedEffect(settings?.drawerGuideCompleted) {
+        val completed = settings?.drawerGuideCompleted ?: return@LaunchedEffect
+        if (lastGuideCompleted != completed) {
+            lastGuideCompleted = completed
+            if (!completed && !showDrawerGuideOverlay) {
+                showDrawerGuidePrompt = true
+            }
         }
     }
 
@@ -462,6 +471,8 @@ fun KArchiverRoot(
                 var drawerRootCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
                 var emptyAreaCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
                 var drawerItemsHeightPx by remember { mutableIntStateOf(0) }
+                val drawerTabRects = remember { mutableStateMapOf<Int, Rect>() }
+                var emptyAreaRect by remember { mutableStateOf<Rect?>(null) }
                 BoxWithConstraints(
                     modifier = Modifier
                         .fillMaxSize()
@@ -495,8 +506,20 @@ fun KArchiverRoot(
                                 }
                             },
                             onDragMoveStarted = { tabMenuId = null },
-                            onItemLongPress = { tab -> tabMenuId = tab.id }
-                        ) { tab, _, _ ->
+                            onItemLongPress = { tab -> tabMenuId = tab.id },
+                            demoDragIndex = demoDragIndex,
+                            demoDragOffsetPx = demoDragOffsetPx
+                        ) { tab, tabIndex, _ ->
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .onGloballyPositioned { coords ->
+                                        val root = drawerRootCoords
+                                        if (root != null && root.isAttached && coords.isAttached) {
+                                            drawerTabRects[tabIndex] = root.localBoundingBoxOf(coords, clipBounds = false)
+                                        }
+                                    }
+                            ) {
                             DrawerTabRow(
                                 tab = tab,
                                 selected = currentRoute == tab.route ||
@@ -512,6 +535,7 @@ fun KArchiverRoot(
                                     drawerScope.launch { settingsRepo.setDrawerTabs(drawerTabs.map { it.id }) }
                                 }
                             )
+                            }
                         }
                     if (favoriteOrder.isNotEmpty()) {
                         val favDirs by produceState(initialValue = emptyMap<String, Boolean>(), favoriteOrder) {
@@ -686,7 +710,13 @@ fun KArchiverRoot(
                             .fillMaxWidth()
                             .height(emptyAreaHeight)
                             .navigationBarsPadding()
-                            .onGloballyPositioned { emptyAreaCoords = it }
+                            .onGloballyPositioned { coords ->
+                                emptyAreaCoords = coords
+                                val root = drawerRootCoords
+                                if (root != null && root.isAttached && coords.isAttached) {
+                                    emptyAreaRect = root.localBoundingBoxOf(coords, clipBounds = false)
+                                }
+                            }
                             .pointerInput(Unit) {
                                 detectTapGestures(
                                     onLongPress = { offset ->
@@ -703,6 +733,39 @@ fun KArchiverRoot(
                                 )
                             }
                     )
+                    }
+                    if (showDrawerGuideOverlay) {
+                        val demoTab = drawerTabs.getOrNull(1) ?: drawerTabs.firstOrNull()
+                        DrawerAnimatedGuideOverlay(
+                            targetTabRect = drawerTabRects[1] ?: drawerTabRects[0],
+                            nextTabRect = drawerTabRects[2],
+                            emptyAreaRect = emptyAreaRect,
+                            onDemoDragUpdate = { idx, offset ->
+                                demoDragIndex = idx
+                                demoDragOffsetPx = offset
+                            },
+                            onDemoShowRemoveMenu = { show ->
+                                tabMenuId = if (show) demoTab?.id else null
+                            },
+                            onDemoShowAddMenu = { offset ->
+                                if (offset != null) {
+                                    restorePress = offset
+                                    emptyMenu = true
+                                } else {
+                                    emptyMenu = false
+                                    restorePress = null
+                                }
+                            },
+                            onFinished = {
+                                demoDragIndex = -1
+                                demoDragOffsetPx = 0f
+                                tabMenuId = null
+                                emptyMenu = false
+                                restorePress = null
+                                showDrawerGuideOverlay = false
+                                drawerScope.launch { drawerState.close() }
+                            }
+                        )
                     }
                     restorePress?.let { press ->
                         Box(
@@ -983,11 +1046,19 @@ fun KArchiverRoot(
     if (nativeFallbackActive) {
         NativeFallbackDialog(onDismiss = { NativeFallback.acknowledge() })
     }
-    if (showDrawerTutorial) {
-        DrawerTabsTutorialDialog(
-            onDismiss = {
-                showDrawerTutorial = false
-                drawerScope.launch { settingsRepo.setDrawerTutorialSeen(true) }
+    if (showDrawerGuidePrompt) {
+        DrawerGuidePromptDialog(
+            onStartGuide = {
+                showDrawerGuidePrompt = false
+                showDrawerGuideOverlay = true
+                drawerScope.launch {
+                    settingsRepo.setDrawerGuideCompleted(true)
+                    drawerState.open()
+                }
+            },
+            onSkip = {
+                showDrawerGuidePrompt = false
+                drawerScope.launch { settingsRepo.setDrawerGuideCompleted(true) }
             }
         )
     }

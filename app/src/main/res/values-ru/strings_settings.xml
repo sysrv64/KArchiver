@@ -179,4 +179,11 @@
     <string name="settings_reset_drawer_tabs_confirm">Сбросить</string>
     <string name="settings_quick_icon_select">Быстрый выбор по нажатию на значок</string>
     <string name="settings_quick_icon_select_subtitle">Нажимайте на значок файла или папки в списке для быстрого выделения без долгого нажатия.</string>
+    <string name="settings_section_reset">Сброс</string>
+    <string name="settings_reset_all_title">Сбросить настройки и историю</string>
+    <string name="settings_reset_all_subtitle">Вернуть настройки по умолчанию, очистить историю, избранное и сбросить гайд.</string>
+    <string name="settings_reset_all_done">Настройки и история сброшены.</string>
+    <string name="settings_reset_all_confirm_title">Сбросить настройки и историю?</string>
+    <string name="settings_reset_all_confirm_message">Все настройки приложения, избранное, история поиска, история открытий и флаги обучения будут сброшены. Ваши файлы на накопителе затронуты не будут.</string>
+    <string name="settings_reset_all_confirm_action">Сбросить всё</string>
 </resources>

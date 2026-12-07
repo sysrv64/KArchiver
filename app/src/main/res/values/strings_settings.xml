@@ -179,4 +179,11 @@
     <string name="settings_reset_drawer_tabs_confirm">Reset</string>
     <string name="settings_quick_icon_select">Quick select on icon tap</string>
     <string name="settings_quick_icon_select_subtitle">Tap a file or folder icon in list view to toggle its selection without long-pressing.</string>
+    <string name="settings_section_reset">Reset</string>
+    <string name="settings_reset_all_title">Reset settings &amp; history</string>
+    <string name="settings_reset_all_subtitle">Restore default settings, clear history, favorites, and replay first-run guides.</string>
+    <string name="settings_reset_all_done">Settings and history were reset.</string>
+    <string name="settings_reset_all_confirm_title">Reset settings &amp; history?</string>
+    <string name="settings_reset_all_confirm_message">All app preferences, favorites, search history, opening history, and first-run guide flags will be reset. Your files on storage will not be affected.</string>
+    <string name="settings_reset_all_confirm_action">Reset all</string>
 </resources>
