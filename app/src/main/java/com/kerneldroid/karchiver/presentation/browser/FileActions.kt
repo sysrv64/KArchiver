@@ -14,7 +14,9 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
+import com.kerneldroid.karchiver.ui.theme.LocalMicroAnimationsEnabled
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.verticalScroll
@@ -410,10 +412,18 @@ class ArchiveEntryPropertiesTarget(
 private fun PropertiesField(visible: Boolean, content: @Composable () -> Unit) {
     AnimatedVisibility(
         visible = visible,
-        enter = expandVertically(animationSpec = tween(160), expandFrom = Alignment.Top) +
-            fadeIn(animationSpec = tween(120)),
-        exit = shrinkVertically(animationSpec = tween(120), shrinkTowards = Alignment.Top) +
-            fadeOut(animationSpec = tween(90)),
+        enter = if (LocalMicroAnimationsEnabled.current) {
+            expandVertically(animationSpec = tween(160), expandFrom = Alignment.Top) +
+                fadeIn(animationSpec = tween(120))
+        } else {
+            expandVertically(animationSpec = snap(), expandFrom = Alignment.Top) + fadeIn(animationSpec = snap())
+        },
+        exit = if (LocalMicroAnimationsEnabled.current) {
+            shrinkVertically(animationSpec = tween(120), shrinkTowards = Alignment.Top) +
+                fadeOut(animationSpec = tween(90))
+        } else {
+            shrinkVertically(animationSpec = snap(), shrinkTowards = Alignment.Top) + fadeOut(animationSpec = snap())
+        },
     ) {
         content()
     }

@@ -373,7 +373,7 @@ fun BrowserScreen(
         snackbarHost = { DismissibleSnackbarHost(snackbar, Modifier.navigationBarsPadding()) },
         floatingActionButton = {
             AnimatedVisibility(
-                visible = !searchActive && !state.isSelectionMode && vm.clipboard == null,
+                visible = !searchActive && !state.isSelectionMode && vm.clipboard == null && state.accessIssue == null,
                 enter = fadeIn(KArchiverMotion.fastFade) +
                     scaleIn(initialScale = 0.8f, animationSpec = KArchiverMotion.snappyFloat) +
                     slideInVertically(KArchiverMotion.snappySpatial) { it / 3 },
@@ -541,17 +541,26 @@ fun BrowserScreen(
             }
         },
     ) { padding ->
-        Column(Modifier.fillMaxSize().padding(padding)) {
-            AnimatedVisibility(
-                visible = searchActive && state.query.isBlank() && searchHistory.isNotEmpty(),
-                enter = fadeIn(KArchiverMotion.fastFade) + expandVertically(KArchiverMotion.snappySize),
-                exit = fadeOut(KArchiverMotion.fastFade) + shrinkVertically(KArchiverMotion.snappySize)
-            ) {
+        val showSearchChips = searchActive && state.query.isBlank() && searchHistory.isNotEmpty()
+        LaunchedEffect(showSearchChips) {
+            if (showSearchChips) {
+                when {
+                    state.viewMode == ViewMode.LIST && adaptive.isExpanded ->
+                        if (tabletGridState.firstVisibleItemIndex <= 1) tabletGridState.scrollToItem(0)
+                    state.viewMode == ViewMode.LIST ->
+                        if (listState.firstVisibleItemIndex <= 1) listState.scrollToItem(0)
+                    else ->
+                        if (gridState.firstVisibleItemIndex <= 1) gridState.scrollToItem(0)
+                }
+            }
+        }
+        val searchChipsHeader: (@Composable () -> Unit)? = if (showSearchChips) {
+            {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                        .padding(horizontal = 4.dp, vertical = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -578,6 +587,10 @@ fun BrowserScreen(
                     )
                 }
             }
+        } else {
+            null
+        }
+        Column(Modifier.fillMaxSize().padding(padding)) {
             var showLoadingUi by remember { mutableStateOf(false) }
             LaunchedEffect(state.isLoading) {
                 if (state.isLoading) {
@@ -633,7 +646,8 @@ fun BrowserScreen(
                                 onNavigateUp = upAction,
                                 equalShapes = equalShapes,
                                 onSelectionChange = vm::setSelection,
-                                tabletGridState = tabletGridState
+                                tabletGridState = tabletGridState,
+                                headerContent = searchChipsHeader
                             )
                             else -> FileGrid(
                                 state = state,
@@ -642,7 +656,8 @@ fun BrowserScreen(
                                 onItemLongClick = handleItemLongClick,
                                 onNavigateUp = upAction,
                                 equalShapes = equalShapes,
-                                onSelectionChange = vm::setSelection
+                                onSelectionChange = vm::setSelection,
+                                headerContent = searchChipsHeader
                             )
                         }
                     }
@@ -837,7 +852,7 @@ fun BrowserScreen(
         val target = remember(file, state.elevationMode) {
             FilePropertiesTarget(
                 file = file,
-                repo = FileSystemRepository(),
+                repo = vm.repository,
                 elevated = state.elevationMode != "off",
                 onRenameRequest = { newName, onDone ->
                     vm.renameFile(file, newName) { r ->
@@ -1196,7 +1211,11 @@ fun BrowserScreen(
                             }
                         }
                     }
-                    AnimatedVisibility(visible = format == CompressFormat.ZIP) {
+                    AnimatedVisibility(
+                        visible = format == CompressFormat.ZIP,
+                        enter = fadeIn(KArchiverMotion.fastFade) + expandVertically(KArchiverMotion.snappySize),
+                        exit = fadeOut(KArchiverMotion.fastFade) + shrinkVertically(KArchiverMotion.snappySize)
+                    ) {
                         val splitOptions = listOf(
                             0L to R.string.browser_split_off,
                             10L * 1024L * 1024L to R.string.browser_split_10mb,

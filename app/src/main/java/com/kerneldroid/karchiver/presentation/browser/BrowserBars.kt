@@ -466,7 +466,7 @@ internal fun SelectionBottomBar(
                             expandHorizontally(animationSpec = if (LocalMicroAnimationsEnabled.current) androidx.compose.animation.core.spring(stiffness = androidx.compose.animation.core.Spring.StiffnessMedium, dampingRatio = androidx.compose.animation.core.Spring.DampingRatioNoBouncy) else snap()),
                         exit = fadeOut(KArchiverMotion.fastFade) +
                             scaleOut(targetScale = 0.8f, animationSpec = KArchiverMotion.snappyFloat) +
-                            shrinkHorizontally(animationSpec = androidx.compose.animation.core.spring(stiffness = androidx.compose.animation.core.Spring.StiffnessMedium, dampingRatio = androidx.compose.animation.core.Spring.DampingRatioNoBouncy))
+                            shrinkHorizontally(animationSpec = if (LocalMicroAnimationsEnabled.current) androidx.compose.animation.core.spring(stiffness = androidx.compose.animation.core.Spring.StiffnessMedium, dampingRatio = androidx.compose.animation.core.Spring.DampingRatioNoBouncy) else snap())
                     ) {
                         FilledTonalIconButton(
                             onClick = onExtract,
@@ -645,7 +645,7 @@ internal fun FolderPullInfoCard(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                if (isCalculatingSize || folderSizeBytes == null) {
+                if (isCalculatingSize) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp)
@@ -662,6 +662,13 @@ internal fun FolderPullInfoCard(
                             maxLines = 1
                         )
                     }
+                } else if (folderSizeBytes == null) {
+                    Text(
+                        text = stringResource(R.string.browser_pull_folder_size, "—"),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1
+                    )
                 } else {
                     Text(
                         text = stringResource(R.string.browser_pull_folder_size, formatBytes(folderSizeBytes)),

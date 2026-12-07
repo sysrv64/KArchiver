@@ -33,6 +33,8 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.IconButton
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import com.kerneldroid.karchiver.ui.theme.LocalMicroAnimationsEnabled
 import androidx.compose.material3.LinearWavyProgressIndicator
 import androidx.compose.material3.ProgressIndicatorDefaults
 import androidx.compose.material3.ListItemDefaults
@@ -236,7 +238,7 @@ private fun ActiveTaskRow(task: ArchiveTask, context: android.content.Context, i
             if (fraction != null) {
                 val animatedFraction by animateFloatAsState(
                     targetValue = fraction.coerceIn(0f, 1f),
-                    animationSpec = ProgressIndicatorDefaults.ProgressAnimationSpec,
+                    animationSpec = if (LocalMicroAnimationsEnabled.current) ProgressIndicatorDefaults.ProgressAnimationSpec else snap(),
                     label = "taskProgress"
                 )
                 LinearWavyProgressIndicator(

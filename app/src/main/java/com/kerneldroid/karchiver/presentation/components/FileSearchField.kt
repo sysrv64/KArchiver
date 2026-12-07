@@ -3,6 +3,9 @@ package com.kerneldroid.karchiver.presentation.components
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
+import com.kerneldroid.karchiver.ui.theme.LocalMicroAnimationsEnabled
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -47,6 +50,7 @@ internal fun FileSearchField(
     var focused by remember { mutableStateOf(false) }
     val sidePadding by animateDpAsState(
         targetValue = if (focused) 12.dp else 24.dp,
+        animationSpec = if (LocalMicroAnimationsEnabled.current) spring() else snap(),
         label = "searchFocusGrow"
     )
     LaunchedEffect(Unit) { focusRequester.requestFocus() }

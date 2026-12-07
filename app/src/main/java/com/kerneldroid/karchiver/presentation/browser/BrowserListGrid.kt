@@ -102,6 +102,7 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.kerneldroid.karchiver.R
 import com.kerneldroid.karchiver.ui.theme.KArchiverMotion
+import com.kerneldroid.karchiver.ui.theme.LocalMicroAnimationsEnabled
 import com.kerneldroid.karchiver.data.CompressFormat
 import com.kerneldroid.karchiver.data.ConflictPolicy
 import com.kerneldroid.karchiver.data.FileItem
@@ -273,14 +274,16 @@ internal fun FileList(
     enableThumbnails: Boolean = true,
     equalShapes: Boolean = false,
     onSelectionChange: (Set<String>) -> Unit = {},
-    tabletGridState: LazyGridState = rememberLazyGridState()
+    tabletGridState: LazyGridState = rememberLazyGridState(),
+    headerContent: (@Composable () -> Unit)? = null
 ) {
     val extra = if (onNavigateUp != null) 1 else 0
+    val dragOffset = extra + (if (headerContent != null) 1 else 0)
     val longPressTick = remember { mutableIntStateOf(0) }
     val anchorIndex = remember { mutableIntStateOf(0) }
     val baseSelection = remember { mutableStateOf<Set<String>>(emptySet()) }
     val latestSelected = rememberUpdatedState(state.selected)
-    val pathForIndex: (Int) -> String? = { i -> state.items.getOrNull(i - extra)?.file?.absolutePath }
+    val pathForIndex: (Int) -> String? = { i -> state.items.getOrNull(i - dragOffset)?.file?.absolutePath }
     val latestPathForIndex = rememberUpdatedState(pathForIndex)
     val latestOnSelectionChange = rememberUpdatedState(onSelectionChange)
     val adaptive = rememberAdaptiveLayoutInfo()
@@ -302,13 +305,18 @@ internal fun FileList(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            if (headerContent != null) {
+                item(key = "list-header", span = { GridItemSpan(maxLineSpan) }) {
+                    headerContent()
+                }
+            }
             if (onNavigateUp != null) {
                 item(key = "parent-folder") {
                     ParentFolderRow(
                         index = 0,
                         count = 1,
                         onClick = onNavigateUp,
-                        modifier = Modifier.animateItem()
+                        modifier = if (LocalMicroAnimationsEnabled.current) Modifier.animateItem() else Modifier
                     )
                 }
             }
@@ -323,14 +331,14 @@ internal fun FileList(
                     onClick = { onItemClick(item) },
                     onLongClick = {
                         baseSelection.value = latestSelected.value
-                        anchorIndex.value = index + extra
+                        anchorIndex.value = index + dragOffset
                         onItemLongClick(item)
                         longPressTick.value++
                     },
                     onIconClick = { onItemLongClick(item) },
                     enableThumbnails = enableThumbnails,
                     equalShapes = equalShapes,
-                    modifier = Modifier.animateItem()
+                    modifier = if (LocalMicroAnimationsEnabled.current) Modifier.animateItem() else Modifier
                 )
             }
             if (state.items.isEmpty() && (!state.isLoading || state.accessIssue != null)) {
@@ -341,12 +349,12 @@ internal fun FileList(
                             issue = issue,
                             inlineInList = true,
                             groupedWithParent = false,
-                            modifier = Modifier.fillMaxWidth().animateItem()
+                            modifier = Modifier.fillMaxWidth().let { if (LocalMicroAnimationsEnabled.current) it.animateItem() else it }
                         )
                     } else {
                         EmptyState(
                             query = state.query,
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 48.dp).animateItem()
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 48.dp).let { if (LocalMicroAnimationsEnabled.current) it.animateItem() else it }
                         )
                     }
                 }
@@ -369,6 +377,11 @@ internal fun FileList(
         contentPadding = PaddingValues(start = 12.dp, top = 8.dp, end = 12.dp, bottom = 96.dp),
         verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)
     ) {
+        if (headerContent != null) {
+            item(key = "list-header") {
+                headerContent()
+            }
+        }
         val hasInlineBlocked = state.items.isEmpty() && state.accessIssue != null
         if (onNavigateUp != null) {
             item(key = "parent-folder") {
@@ -376,7 +389,7 @@ internal fun FileList(
                     index = 0,
                     count = if (hasInlineBlocked) 2 else state.items.size + 1,
                     onClick = onNavigateUp,
-                    modifier = Modifier.animateItem()
+                    modifier = if (LocalMicroAnimationsEnabled.current) Modifier.animateItem() else Modifier
                 )
             }
         }
@@ -391,14 +404,14 @@ internal fun FileList(
                 onClick = { onItemClick(item) },
                 onLongClick = {
                     baseSelection.value = latestSelected.value
-                    anchorIndex.value = index + extra
+                    anchorIndex.value = index + dragOffset
                     onItemLongClick(item)
                     longPressTick.value++
                 },
                 onIconClick = { onItemLongClick(item) },
                 enableThumbnails = enableThumbnails,
                 equalShapes = equalShapes,
-                modifier = Modifier.animateItem()
+                modifier = if (LocalMicroAnimationsEnabled.current) Modifier.animateItem() else Modifier
             )
         }
         if (state.items.isEmpty() && (!state.isLoading || state.accessIssue != null)) {
@@ -409,12 +422,12 @@ internal fun FileList(
                         issue = issue,
                         inlineInList = true,
                         groupedWithParent = onNavigateUp != null,
-                        modifier = Modifier.fillMaxWidth().animateItem()
+                        modifier = Modifier.fillMaxWidth().let { if (LocalMicroAnimationsEnabled.current) it.animateItem() else it }
                     )
                 } else {
                     EmptyState(
                         query = state.query,
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 48.dp).animateItem()
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 48.dp).let { if (LocalMicroAnimationsEnabled.current) it.animateItem() else it }
                     )
                 }
             }
@@ -432,14 +445,16 @@ internal fun FileGrid(
     onNavigateUp: (() -> Unit)? = null,
     enableThumbnails: Boolean = true,
     equalShapes: Boolean = false,
-    onSelectionChange: (Set<String>) -> Unit = {}
+    onSelectionChange: (Set<String>) -> Unit = {},
+    headerContent: (@Composable () -> Unit)? = null
 ) {
     val extra = if (onNavigateUp != null) 1 else 0
+    val dragOffset = extra + (if (headerContent != null) 1 else 0)
     val longPressTick = remember { mutableIntStateOf(0) }
     val anchorIndex = remember { mutableIntStateOf(0) }
     val baseSelection = remember { mutableStateOf<Set<String>>(emptySet()) }
     val latestSelected = rememberUpdatedState(state.selected)
-    val pathForIndex: (Int) -> String? = { i -> state.items.getOrNull(i - extra)?.file?.absolutePath }
+    val pathForIndex: (Int) -> String? = { i -> state.items.getOrNull(i - dragOffset)?.file?.absolutePath }
     val latestPathForIndex = rememberUpdatedState(pathForIndex)
     val latestOnSelectionChange = rememberUpdatedState(onSelectionChange)
     val adaptiveGrid = rememberAdaptiveLayoutInfo()
@@ -460,12 +475,17 @@ internal fun FileGrid(
         verticalArrangement = Arrangement.spacedBy(8.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
+        if (headerContent != null) {
+            item(key = "list-header", span = { GridItemSpan(maxLineSpan) }) {
+                headerContent()
+            }
+        }
         if (onNavigateUp != null) {
             item(key = "parent-folder") {
                 ParentFolderCard(
                     onClick = onNavigateUp,
                     equalShapes = equalShapes,
-                    modifier = Modifier.animateItem()
+                    modifier = if (LocalMicroAnimationsEnabled.current) Modifier.animateItem() else Modifier
                 )
             }
         }
@@ -477,13 +497,13 @@ internal fun FileGrid(
                 onClick = { onItemClick(item) },
                 onLongClick = {
                     baseSelection.value = latestSelected.value
-                    anchorIndex.value = index + extra
+                    anchorIndex.value = index + dragOffset
                     onItemLongClick(item)
                     longPressTick.value++
                 },
                 enableThumbnails = enableThumbnails,
                 equalShapes = equalShapes,
-                modifier = Modifier.animateItem()
+                modifier = if (LocalMicroAnimationsEnabled.current) Modifier.animateItem() else Modifier
             )
         }
         if (state.items.isEmpty() && (!state.isLoading || state.accessIssue != null)) {

@@ -9,6 +9,8 @@ import android.os.StatFs
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import com.kerneldroid.karchiver.ui.theme.LocalMicroAnimationsEnabled
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -305,6 +307,7 @@ private fun CarouselIndicator(count: Int, current: Int, modifier: Modifier = Mod
             val selected = index == current
             val dotSize by animateDpAsState(
                 targetValue = if (selected) 8.dp else 6.dp,
+                animationSpec = if (LocalMicroAnimationsEnabled.current) androidx.compose.animation.core.spring() else snap(),
                 label = "carouselDot"
             )
             Box(
@@ -330,7 +333,7 @@ private fun StorageCard(
 ) {
     val progress by animateFloatAsState(
         targetValue = stats.usedFraction,
-        animationSpec = ProgressIndicatorDefaults.ProgressAnimationSpec,
+        animationSpec = if (LocalMicroAnimationsEnabled.current) ProgressIndicatorDefaults.ProgressAnimationSpec else snap(),
         label = "storageProgress"
     )
     val lowSpace = stats.totalBytes > 0 && stats.freeBytes < stats.totalBytes * 0.1

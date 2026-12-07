@@ -1,7 +1,9 @@
 package com.kerneldroid.karchiver.presentation.components
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
+import com.kerneldroid.karchiver.ui.theme.LocalMicroAnimationsEnabled
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -63,7 +65,7 @@ fun RoundedTopScaffold(
     val bandColor by animateColorAsState(
         targetValue = if (barLifted) MaterialTheme.colorScheme.surfaceContainer
         else MaterialTheme.colorScheme.surface,
-        animationSpec = tween(BAR_TINT_MILLIS),
+        animationSpec = if (LocalMicroAnimationsEnabled.current) tween(BAR_TINT_MILLIS) else snap(),
         label = "barBand"
     )
     Scaffold(

@@ -179,7 +179,7 @@ fun SettingsAppearanceScreen(
                     containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
                 ),
                 leadingContent = {
-                    AnimatedContent(themeOptions.first { it.mode == settings.themeMode }.icon) {
+                    AnimatedContent(themeOptions.first { it.mode == settings.themeMode }.icon, transitionSpec = { fadeIn(KArchiverMotion.fastFade) togetherWith fadeOut(KArchiverMotion.fastFade) }) {
                         Icon(it, null)
                     }
                 },
@@ -298,7 +298,7 @@ fun SettingsAppearanceScreen(
                                         .widthIn(min = 40.dp)
                                         .semantics { role = Role.RadioButton }
                                 ) {
-                                    AnimatedContent(selected) { isSelected ->
+                                    AnimatedContent(selected, transitionSpec = { fadeIn(KArchiverMotion.fastFade) togetherWith fadeOut(KArchiverMotion.fastFade) }) { isSelected ->
                                         if (isSelected) {
                                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                                 Icon(

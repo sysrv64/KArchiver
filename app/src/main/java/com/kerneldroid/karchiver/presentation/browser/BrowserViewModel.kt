@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Environment
+import android.os.StatFs
 import android.os.SystemClock
 import androidx.annotation.StringRes
 import androidx.compose.runtime.getValue
@@ -166,7 +167,12 @@ class BrowserViewModel(
     companion object {
         private const val WATCH_DEBOUNCE_MILLIS = 500L
         private const val WATCH_MAX_WAIT_MILLIS = 1800L
+        private const val MAX_FOLDER_SIZE_ENTRIES = 50_000
+        private const val MAX_UNDO_STAGE_COPY_BYTES = 128L * 1024L * 1024L
+        private const val MIN_CACHE_FREE_HEADROOM_BYTES = 64L * 1024L * 1024L
     }
+
+    val repository: FileSystemRepository get() = repo
 
     private val rootDir: File = Environment.getExternalStorageDirectory()
 
@@ -539,11 +545,13 @@ class BrowserViewModel(
         folderSizeJob = viewModelScope.launch(Dispatchers.IO) {
             val totalBytes = calculateRecursiveFolderSize(dir)
             if (nonce == folderSizeRefreshNonce && _state.value.currentDir.absolutePath == path) {
-                synchronized(folderSizeCache) {
-                    folderSizeCache[cacheKey] = totalBytes
-                    if (folderSizeCache.size > 32) {
-                        val eldest = folderSizeCache.entries.firstOrNull()?.key
-                        if (eldest != null) folderSizeCache.remove(eldest)
+                if (totalBytes != null) {
+                    synchronized(folderSizeCache) {
+                        folderSizeCache[cacheKey] = totalBytes
+                        if (folderSizeCache.size > 32) {
+                            val eldest = folderSizeCache.entries.firstOrNull()?.key
+                            if (eldest != null) folderSizeCache.remove(eldest)
+                        }
                     }
                 }
                 _folderSize.value = FolderSizeState(path = path, bytes = totalBytes, isCalculating = false)
@@ -566,16 +574,53 @@ class BrowserViewModel(
         }
     }
 
-    private suspend fun calculateRecursiveFolderSize(root: File): Long {
+    private suspend fun calculateRecursiveFolderSize(root: File): Long? {
+        val elevated = elevationEngine()?.takeIf { repo.canUseElevatedForPath(root.absolutePath, write = false) }
+        val rootDirect = runCatching { root.listFiles() }.getOrNull()
+        val rootBlockedByScoped = rootDirect != null &&
+            rootDirect.isEmpty() &&
+            com.kerneldroid.karchiver.data.elevation.isAndroidDataOrObbPath(root.absolutePath) &&
+            !com.kerneldroid.karchiver.data.isOwnAppExternalDataPath(root.absolutePath)
+        if (rootDirect == null || rootBlockedByScoped) {
+            if (elevated == null) return null
+            var total = 0L
+            var visited = 0
+            val stack = ArrayDeque<File>()
+            stack.addLast(root)
+            var readRoot = false
+            while (stack.isNotEmpty()) {
+                coroutineContext.ensureActive()
+                val current = stack.removeLast()
+                val entries = runCatching { elevated.listDetailed(current) }.getOrNull()
+                if (entries == null) {
+                    if (!readRoot) return null
+                    continue
+                }
+                readRoot = true
+                for (entry in entries) {
+                    coroutineContext.ensureActive()
+                    if (++visited > MAX_FOLDER_SIZE_ENTRIES) return null
+                    if (entry.isDirectory) {
+                        stack.addLast(entry.file)
+                    } else {
+                        total += entry.size.coerceAtLeast(0L)
+                    }
+                }
+            }
+            return total
+        }
+
         var total = 0L
+        var visited = 0
         val stack = ArrayDeque<File>()
         stack.addLast(root)
         while (stack.isNotEmpty()) {
             coroutineContext.ensureActive()
             val current = stack.removeLast()
-            val children = runCatching { current.listFiles() }.getOrNull() ?: continue
+            val children = if (current == root) rootDirect else runCatching { current.listFiles() }.getOrNull() ?: continue
             for (child in children) {
                 coroutineContext.ensureActive()
+                if (++visited > MAX_FOLDER_SIZE_ENTRIES) return null
                 val isSymlink = runCatching {
                     java.nio.file.Files.isSymbolicLink(child.toPath())
                 }.getOrDefault(false)
@@ -1200,14 +1245,21 @@ class BrowserViewModel(
             if (!file.exists()) return@withContext null
             val batchDir = File(root, java.util.UUID.randomUUID().toString()).apply { mkdirs() }
             val dst = File(batchDir, file.name)
-            val moved = file.renameTo(dst) || runCatching {
-                if (file.isDirectory) {
-                    file.copyRecursively(dst, overwrite = true) && file.deleteRecursively()
-                } else {
-                    file.copyTo(dst, overwrite = true)
-                    file.delete()
+            val moved = file.renameTo(dst) || run {
+                val neededBytes = estimateSizeCapped(file, MAX_UNDO_STAGE_COPY_BYTES) ?: return@run false
+                val availBytes = runCatching { StatFs(root.absolutePath).availableBytes }.getOrDefault(0L)
+                if (neededBytes > MAX_UNDO_STAGE_COPY_BYTES || availBytes < neededBytes + MIN_CACHE_FREE_HEADROOM_BYTES) {
+                    return@run false
                 }
-            }.getOrDefault(false)
+                runCatching {
+                    if (file.isDirectory) {
+                        file.copyRecursively(dst, overwrite = true) && file.deleteRecursively()
+                    } else {
+                        file.copyTo(dst, overwrite = true)
+                        file.delete()
+                    }
+                }.getOrDefault(false)
+            }
             if (!moved) {
                 for (prev in staged) {
                     runCatching { File(prev.stagedPath).renameTo(File(prev.originalPath)) }
@@ -1218,6 +1270,28 @@ class BrowserViewModel(
             staged.add(StagedDeleteItem(file.absolutePath, dst.absolutePath))
         }
         staged
+    }
+
+    private fun estimateSizeCapped(target: File, limitBytes: Long): Long? {
+        if (!target.isDirectory) return target.length().takeIf { it <= limitBytes }
+        var total = 0L
+        var count = 0
+        val stack = ArrayDeque<File>()
+        stack.addLast(target)
+        while (stack.isNotEmpty()) {
+            val dir = stack.removeLast()
+            val kids = dir.listFiles() ?: return null
+            for (kid in kids) {
+                if (++count > MAX_FOLDER_SIZE_ENTRIES) return null
+                if (kid.isDirectory) {
+                    stack.addLast(kid)
+                } else {
+                    total += kid.length()
+                    if (total > limitBytes) return null
+                }
+            }
+        }
+        return total
     }
 
     private fun purgeStagedDelete(items: List<StagedDeleteItem>) {
