@@ -46,8 +46,8 @@
     <string name="settings_default_view">Вид по умолчанию</string>
     <string name="settings_view_list">Список</string>
     <string name="settings_view_grid">Сетка</string>
-    <string name="settings_equal_grid_cells">Одинаковые ячейки сетки</string>
-    <string name="settings_equal_grid_cells_subtitle">Делать все ячейки сетки одинакового размера независимо от имени. Длинные имена обрезаются и плавно прокручиваются как в сетке, так и в списке.</string>
+    <string name="settings_file_name_display">Одинаковые ячейки и прокрутка имён</string>
+    <string name="settings_file_name_display_subtitle">Ячейки сетки одного размера. Длинные имена прокручиваются и в списке, и в сетке.</string>
     <string name="settings_open_last_folder">Открывать последнюю папку</string>
     <string name="settings_open_last_folder_subtitle">Возвращаться в папку, в которой вы были при запуске приложения.</string>
     <string name="settings_auto_refresh">Автообновление папки</string>

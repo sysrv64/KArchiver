@@ -46,8 +46,8 @@
     <string name="settings_default_view">Default view</string>
     <string name="settings_view_list">List</string>
     <string name="settings_view_grid">Grid</string>
-    <string name="settings_equal_grid_cells">Equal grid cells</string>
-    <string name="settings_equal_grid_cells_subtitle">Give every grid cell the same size regardless of the name. Long names are clipped and scroll smoothly in both Grid and List views.</string>
+    <string name="settings_file_name_display">Uniform tiles and scrolling names</string>
+    <string name="settings_file_name_display_subtitle">Use uniform tiles in Grid view and scroll long names in both List and Grid views.</string>
     <string name="settings_open_last_folder">Open last folder</string>
     <string name="settings_open_last_folder_subtitle">Return to the folder you were in when the app starts.</string>
     <string name="settings_auto_refresh">Auto-refresh folder</string>

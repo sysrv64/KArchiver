@@ -240,8 +240,8 @@ fun SettingsFilesScreen(
             SettingSwitch(
                 index = 3,
                 count = 4,
-                title = stringResource(R.string.settings_equal_grid_cells),
-                subtitle = stringResource(R.string.settings_equal_grid_cells_subtitle),
+                title = stringResource(R.string.settings_file_name_display),
+                subtitle = stringResource(R.string.settings_file_name_display_subtitle),
                 checked = settings.equalShapes,
                 onCheckedChange = { scope.launch { repo.setEqualShapes(it) } }
             )

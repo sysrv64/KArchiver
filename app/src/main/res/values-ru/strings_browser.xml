@@ -72,7 +72,6 @@
     <string name="browser_password_optional">Пароль (необязательно)</string>
     <string name="browser_password_aes_note">Защита паролем использует AES-256 для ZIP и 7Z.</string>
     <string name="browser_password_unsupported">Пароль не поддерживается для архивов %1$s.</string>
-    <string name="browser_password_will_fail">Сжатие с паролем не удастся для %1$s. Очистите пароль или выберите ZIP или 7Z.</string>
     <string name="browser_will_be_created">Будет создано: %1$s</string>
     <string name="browser_default_archive_name">архив.zip</string>
     <string name="browser_default_archive_base">архив</string>
@@ -245,4 +244,6 @@
     <string name="browser_extract_limit_message">Архив превысил стандартные ограничения по размеру, числу файлов или степени сжатия. Продолжайте только если доверяете этому файлу.</string>
     <string name="browser_extract_limit_protections_note">Защита от выхода за пределы каталога и символических ссылок остаётся активной.</string>
     <string name="browser_extract_limit_confirm">Распаковать всё равно</string>
+    <string name="browser_set_time">Установить время</string>
+    <string name="browser_permissions_managed_by_android">Правами на этом накопителе управляет Android.</string>
 </resources>

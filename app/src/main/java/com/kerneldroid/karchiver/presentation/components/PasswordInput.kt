@@ -55,13 +55,10 @@ fun classifyPasswordMessage(message: String?): PasswordErrorKind {
     }
 }
 
-/**
- * Renders password mask dots at a normal proportional size (11sp) instead of
- * Compose's oversized default bullet glyph.
- */
 object NormalDotPasswordTransformation : VisualTransformation {
-    private const val DOT = '\u2022'
-    private val dotStyle = SpanStyle(fontSize = 11.sp, letterSpacing = 1.5.sp)
+    // Keep the field’s font size so entering the first character preserves its line metrics.
+    private const val DOT = '\u00b7'
+    private val dotStyle = SpanStyle(letterSpacing = 1.5.sp)
 
     override fun filter(text: AnnotatedString): TransformedText {
         val masked = buildAnnotatedString {

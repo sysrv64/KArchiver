@@ -100,6 +100,8 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.kerneldroid.karchiver.R
@@ -841,30 +843,8 @@ fun BrowserScreen(
                         onDone(r.map { })
                     }
                 },
-                onSetModifiedRequest = { millis, onDone ->
-                    vm.setFileModified(file, millis) { r ->
-                        scope.launch {
-                            snackbar.showSnackbar(
-                                context.getString(
-                                    if (r.isSuccess) R.string.browser_date_updated else R.string.browser_could_not_change_date
-                                )
-                            )
-                        }
-                        onDone(r)
-                    }
-                },
-                onChmodRequest = { mode, onDone ->
-                    vm.chmodFile(file, mode) { r ->
-                        scope.launch {
-                            snackbar.showSnackbar(
-                                context.getString(
-                                    if (r.isSuccess) R.string.browser_permissions_updated else R.string.browser_could_not_set_permissions
-                                )
-                            )
-                        }
-                        onDone(r)
-                    }
-                }
+                onSetModifiedRequest = { millis, onDone -> vm.setFileModified(file, millis, onDone) },
+                onChmodRequest = { mode, onDone -> vm.chmodFile(file, mode, onDone) },
             )
         }
         PropertiesSheet(target = target, onDismiss = { propsFile = null })
@@ -1070,9 +1050,14 @@ fun BrowserScreen(
             suggestedArchiveName(selectedItems.map { it.name }, defaultCompressFormat, defaultArchiveBase)
         }
         var name by rememberSaveable(initialArchiveName) { mutableStateOf(initialArchiveName) }
-        var password by remember { mutableStateOf("") }
+        val compressionPassword = remember { TextFieldState() }
         var format by remember { mutableStateOf(defaultCompressFormat) }
-        var encryptHeader by rememberSaveable { mutableStateOf(true) }
+        var encryptFileList by remember { mutableStateOf(true) }
+        val hasPassword by remember { derivedStateOf { compressionPassword.text.isNotEmpty() } }
+        LaunchedEffect(hasPassword) {
+            if (!hasPassword) encryptFileList = true
+        }
+        val encryptHeader = format == CompressFormat.SEVEN_Z && hasPassword && encryptFileList
         var compressDestDir by remember(state.currentDir.absolutePath) { mutableStateOf(state.currentDir) }
         var showCompressFolderPicker by remember { mutableStateOf(false) }
         var selectedLevel by remember(format) { mutableIntStateOf(vm.defaultCompressionLevelFor(format)) }
@@ -1098,6 +1083,8 @@ fun BrowserScreen(
         }
         val levelSpec = CompressionLevels.spec(format)
         AlertDialog(
+            modifier = Modifier.imePadding(),
+            properties = DialogProperties(decorFitsSystemWindows = false),
             onDismissRequest = { showCompressDialog = false },
             icon = { Icon(AppSymbols.Archive, null) },
             title = { Text(stringResource(R.string.browser_compress_title)) },
@@ -1250,43 +1237,19 @@ fun BrowserScreen(
                             }
                         }
                     }
-                    PasswordField(
-                        value = password,
-                        onValueChange = { password = it },
+                    CompressionPasswordField(
+                        state = compressionPassword,
                         label = stringResource(R.string.browser_password_optional)
                     )
-                    AnimatedVisibility(visible = format == CompressFormat.SEVEN_Z) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .clickable {
-                                    haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
-                                    encryptHeader = !encryptHeader
-                                }
-                                .padding(horizontal = 4.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                                Text(
-                                    stringResource(R.string.browser_encrypt_file_list),
-                                    style = MaterialTheme.typography.bodyMedium
-                                )
-                                Text(
-                                    stringResource(R.string.browser_encrypt_file_list_sub),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
+                    if (format == CompressFormat.SEVEN_Z) {
+                        EncryptFileListOption(
+                            checked = encryptHeader,
+                            enabled = hasPassword,
+                            onCheckedChange = {
+                                haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
+                                encryptFileList = it
                             }
-                            Switch(
-                                checked = encryptHeader,
-                                onCheckedChange = {
-                                    haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
-                                    encryptHeader = it
-                                }
-                            )
-                        }
+                        )
                     }
                     if (format.supportsPassword) {
                         Text(
@@ -1298,14 +1261,8 @@ fun BrowserScreen(
                         Text(
                             stringResource(R.string.browser_password_unsupported, format.label),
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    if (!format.supportsPassword && password.isNotEmpty()) {
-                        Text(
-                            stringResource(R.string.browser_password_will_fail, format.label),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.error
+                            color = if (hasPassword) MaterialTheme.colorScheme.error
+                            else MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                     Text(
@@ -1318,7 +1275,7 @@ fun BrowserScreen(
             confirmButton = {
                 Button(onClick = {
                     val chosenName = finalName
-                    val chosenPassword = password
+                    val chosenPassword = compressionPassword.text.toString()
                     val chosenFormat = format
                     val chosenEncryptHeader = encryptHeader
                     val chosenDestDir = compressDestDir

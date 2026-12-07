@@ -164,15 +164,18 @@ class ElevatedScopesTest {
         // Write ops blocked when writeAccess = false
         val tmpDir = Files.createTempDirectory("karchiver-ro-test").toFile()
         val file = File(tmpDir, "a.txt").apply { writeText("hi") }
-        val chmodResult = runBlocking { repo.chmod(file, 0x1A4, elevated = engine) }
+        val chmodResult = runBlocking { repo.chmod(file, 0x1A0, elevated = engine) }
         assertTrue(chmodResult.isSuccess)
+        assertEquals("rw-r-----", java.nio.file.attribute.PosixFilePermissions.toString(
+            Files.getPosixFilePermissions(file.toPath())
+        ))
         assertFalse(engine.ops.any { it.startsWith("chmod:") })
 
         // Flip systemPaths = true and writeAccess = true
         repo.elevatedScopes = ElevatedScopes(androidData = false, systemPaths = true, writeAccess = true)
         assertFalse(repo.canUseElevatedForPath(fakeAndroidData.absolutePath, write = false))
         assertTrue(repo.canUseElevatedForPath(fakeSystemDir.absolutePath, write = true))
-        val chmodAllowed = runBlocking { repo.chmod(file, 0x1A4, elevated = engine) }
+        val chmodAllowed = runBlocking { repo.chmod(file, 0x1A0, elevated = engine) }
         assertTrue(chmodAllowed.isSuccess)
         assertTrue(engine.ops.any { it.startsWith("chmod:") })
     }

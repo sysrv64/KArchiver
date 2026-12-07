@@ -11,7 +11,6 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -46,7 +45,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -84,10 +82,9 @@ internal fun BatchRenameDialog(
     var suffix by remember { mutableStateOf("") }
     var caseMode by remember { mutableStateOf(BatchRenameCaseMode.UNCHANGED) }
 
-    val patternActive = template.isNotEmpty()
-    val replaceActive = find.isNotEmpty() || replace.isNotEmpty() || useRegex || !caseSensitive
-    val formatActive = prefix.isNotEmpty() || suffix.isNotEmpty() || caseMode != BatchRenameCaseMode.UNCHANGED
-    val hasAnyRule = patternActive || replaceActive || formatActive
+    val hasAnyRule = template.isNotEmpty() || find.isNotEmpty() || replace.isNotEmpty() ||
+        useRegex || !caseSensitive || prefix.isNotEmpty() || suffix.isNotEmpty() ||
+        caseMode != BatchRenameCaseMode.UNCHANGED
 
     val config = remember(template, find, replace, useRegex, caseSensitive, prefix, suffix, caseMode) {
         BatchRenameConfig(
@@ -130,7 +127,7 @@ internal fun BatchRenameDialog(
             ) {
                 // Compact single-row header
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
@@ -182,43 +179,26 @@ internal fun BatchRenameDialog(
                     }
                 }
 
-                // 3-tab segmented switcher (all 3 rule groups compose together)
                 val tabs = listOf(
-                    Triple(BatchRenameTab.PATTERN, R.string.browser_batch_rename_tab_pattern, patternActive),
-                    Triple(BatchRenameTab.REPLACE, R.string.browser_batch_rename_tab_replace, replaceActive),
-                    Triple(BatchRenameTab.FORMAT, R.string.browser_batch_rename_tab_format, formatActive)
+                    BatchRenameTab.PATTERN to R.string.browser_batch_rename_tab_pattern,
+                    BatchRenameTab.REPLACE to R.string.browser_batch_rename_tab_replace,
+                    BatchRenameTab.FORMAT to R.string.browser_batch_rename_tab_format,
                 )
                 SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
-                    tabs.forEachIndexed { index, (tab, labelRes, isActive) ->
+                    tabs.forEachIndexed { index, (tab, labelRes) ->
                         SegmentedButton(
                             selected = activeTab == tab,
                             onClick = { activeTab = tab },
                             shape = SegmentedButtonDefaults.itemShape(index = index, count = tabs.size),
                             icon = {},
                             label = {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                ) {
-                                    Text(
-                                        text = stringResource(labelRes),
-                                        style = MaterialTheme.typography.labelMedium,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    if (isActive) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(6.dp)
-                                                .clip(CircleShape)
-                                                .background(
-                                                    if (activeTab == tab) MaterialTheme.colorScheme.onSecondaryContainer
-                                                    else MaterialTheme.colorScheme.primary
-                                                )
-                                        )
-                                    }
-                                }
-                            }
+                                Text(
+                                    text = stringResource(labelRes),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            },
                         )
                     }
                 }

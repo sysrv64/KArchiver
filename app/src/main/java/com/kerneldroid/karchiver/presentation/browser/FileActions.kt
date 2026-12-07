@@ -9,6 +9,12 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ResolveInfo
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.verticalScroll
@@ -28,8 +34,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerDefaults
 import androidx.compose.foundation.pager.rememberPagerState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
@@ -37,6 +43,10 @@ import androidx.compose.material3.DatePicker
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.ButtonGroup
+import androidx.compose.material3.ButtonGroupDefaults
+import androidx.compose.material3.ToggleButton
+import androidx.compose.material3.ToggleButtonSize
 import androidx.compose.material3.Surface
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.DropdownMenuGroup
@@ -55,6 +65,9 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDatePickerState
+import androidx.compose.material3.TimeInput
+import androidx.compose.material3.rememberTimePickerState
+import androidx.compose.material3.isInputValid
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -66,15 +79,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
@@ -91,6 +106,7 @@ import com.kerneldroid.karchiver.data.formatBytes
 import java.io.File
 import java.text.SimpleDateFormat
 import java.time.Instant
+import java.time.LocalTime
 import java.time.ZoneId
 import java.time.ZoneOffset
 import java.util.Date
@@ -343,6 +359,7 @@ class ArchiveEntryPropertiesTarget(
     private val scope: CoroutineScope
 ) : PropertiesTarget {
     private var currentModified: Long = modified
+    private var currentMode: Int? = mode.takeIf { it > 0 }
 
     override val title: String get() = displayName
     override val canRename: Boolean get() = writable
@@ -358,8 +375,8 @@ class ArchiveEntryPropertiesTarget(
             modified = currentModified,
             mime = if (isDir) "inode/directory"
             else FormatRegistry.forExtension(displayName.substringAfterLast('.', "")).mime,
-            modeSymbolic = if (mode > 0) octalToSymbolic(mode) else null,
-            modeOctal = mode.takeIf { it > 0 },
+            modeSymbolic = currentMode?.let(::octalToSymbolic),
+            modeOctal = currentMode,
             canModify = writable,
             elevated = false
         )
@@ -383,12 +400,26 @@ class ArchiveEntryPropertiesTarget(
     override fun chmod(mode: Int, onDone: (Result<Unit>) -> Unit) {
         scope.launch {
             val ok = vm.setEntryMode(path, mode)
+            if (ok) currentMode = mode
             onDone(if (ok) Result.success(Unit) else Result.failure(Exception("Could not set permissions")))
         }
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun PropertiesField(visible: Boolean, content: @Composable () -> Unit) {
+    AnimatedVisibility(
+        visible = visible,
+        enter = expandVertically(animationSpec = tween(160), expandFrom = Alignment.Top) +
+            fadeIn(animationSpec = tween(120)),
+        exit = shrinkVertically(animationSpec = tween(120), shrinkTowards = Alignment.Top) +
+            fadeOut(animationSpec = tween(90)),
+    ) {
+        content()
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun PropertiesSheet(
     target: PropertiesTarget,
@@ -401,9 +432,12 @@ fun PropertiesSheet(
     var reloadTick by remember(target) { mutableStateOf(0) }
     var showRename by remember(target) { mutableStateOf(false) }
     var showDatePicker by remember(target) { mutableStateOf(false) }
+    var selectedDate by remember(target) { mutableStateOf<Long?>(null) }
+    var savingMetadata by remember(target) { mutableStateOf(false) }
     var checksums by remember(target) { mutableStateOf<FileChecksums?>(null) }
     var checksumComputing by remember(target) { mutableStateOf(false) }
     var checksumError by remember(target) { mutableStateOf(false) }
+    var compareOpen by remember(target) { mutableStateOf(false) }
     var compareHash by remember(target) { mutableStateOf("") }
     var copiedLabel by remember(target) { mutableStateOf<String?>(null) }
     val checksumScope = rememberCoroutineScope()
@@ -424,8 +458,8 @@ fun PropertiesSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .then(if (!showRename) Modifier.imePadding() else Modifier)
                 .verticalScroll(rememberScrollState())
-                .then(if (editMode && !showRename) Modifier.imePadding() else Modifier)
                 .navigationBarsPadding()
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 20.dp),
@@ -438,8 +472,8 @@ fun PropertiesSheet(
                 return@Column
             }
             val canRename = p.canModify && target.canRename
-            val canSetDate = p.canModify && target.canSetModified
-            val canEditMode = p.canModify && target.canChmod
+            val canSetDate = p.canModify && target.canSetModified && !savingMetadata
+            val canEditMode = p.canEditPermissions && target.canChmod
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text(stringResource(R.string.word_name), style = MaterialTheme.typography.titleSmall)
@@ -497,51 +531,66 @@ fun PropertiesSheet(
                     )
                     Text(
                         stringResource(
-                            if (p.elevated) R.string.browser_elevated_access_note
-                            else if (p.canModify) R.string.browser_permissions_editable
+                            if (p.permissionsManagedByAndroid) R.string.browser_permissions_managed_by_android
+                            else if (canEditMode && p.elevated) R.string.browser_elevated_access_note
+                            else if (canEditMode) R.string.browser_permissions_editable
                             else R.string.browser_read_only_location
                         ),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                if (canEditMode && p.modeOctal != null) {
-                    IconButton(onClick = {
-                        octalText = p.modeOctal.toString(8).padStart(3, '0')
+                if (canEditMode) {
+                    IconButton(enabled = !savingMetadata, onClick = {
+                        octalText = p.modeOctal?.toString(8)?.padStart(3, '0').orEmpty()
                         editMode = !editMode
                     }) { Icon(AppSymbols.Edit, stringResource(R.string.browser_edit_permissions)) }
                 }
             }
-            if (editMode) {
-                val parsed = octalText.toIntOrNull(8)?.takeIf { it in 0..0x1FF }
-                OutlinedTextField(
-                    value = octalText,
-                    onValueChange = { v ->
-                        if (v.length <= 3 && v.all { it in '0'..'7' }) octalText = v
-                    },
-                    label = { Text(stringResource(R.string.browser_octal_mode)) },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    singleLine = true,
-                    supportingText = {
-                        Text(parsed?.let { octalToSymbolic(it) } ?: stringResource(R.string.browser_three_octal_digits))
-                    },
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    TextButton(onClick = { editMode = false }) { Text(stringResource(R.string.action_cancel)) }
-                    TextButton(
-                        enabled = parsed != null,
-                        onClick = {
-                            val mode = parsed
-                            if (mode != null) {
-                                editMode = false
-                                target.chmod(mode) { reloadTick++ }
+            PropertiesField(visible = editMode && canEditMode) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val parsed = octalText.toIntOrNull(8)?.takeIf { it in 0..0x1FF }
+                    OutlinedTextField(
+                        value = octalText,
+                        onValueChange = { v ->
+                            if (v.length <= 3 && v.all { it in '0'..'7' }) octalText = v
+                        },
+                        label = { Text(stringResource(R.string.browser_octal_mode)) },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        supportingText = {
+                            Text(parsed?.let { octalToSymbolic(it) } ?: stringResource(R.string.browser_three_octal_digits))
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        TextButton(onClick = { editMode = false }) { Text(stringResource(R.string.action_cancel)) }
+                        TextButton(
+                            enabled = parsed != null && !savingMetadata,
+                            onClick = {
+                                val mode = parsed
+                                if (mode != null) {
+                                    savingMetadata = true
+                                    target.chmod(mode) { result ->
+                                        savingMetadata = false
+                                        if (result.isSuccess) {
+                                            editMode = false
+                                            reloadTick++
+                                        }
+                                        checksumScope.launch {
+                                            sheetSnackbarHostState.showSnackbar(context.getString(
+                                                if (result.isSuccess) R.string.browser_permissions_updated
+                                                else R.string.browser_could_not_set_permissions
+                                            ))
+                                        }
+                                    }
+                                }
                             }
-                        }
-                    ) { Text(stringResource(R.string.browser_apply)) }
+                        ) { Text(stringResource(R.string.browser_apply)) }
+                    }
                 }
             }
             val fileForChecksum = target.checksumFile
@@ -597,38 +646,54 @@ fun PropertiesSheet(
                             clipboard?.setPrimaryClip(ClipData.newPlainText(label, value))
                             copiedLabel = label
                         }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                        val pageAnimation = remember { tween<Float>(durationMillis = 240) }
+                        ButtonGroup(
+                            overflowIndicator = { ButtonGroupDefaults.OverflowIndicator(it) },
+                            expandedRatio = 0f,
+                            horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
                         ) {
                             hashEntries.forEachIndexed { index, (label, _) ->
-                                val selected = pagerState.currentPage == index
-                                Surface(
-                                    shape = CircleShape,
-                                    color = if (selected) MaterialTheme.colorScheme.secondaryContainer
-                                    else MaterialTheme.colorScheme.surfaceContainerHigh,
-                                    contentColor = if (selected) MaterialTheme.colorScheme.onSecondaryContainer
-                                    else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier
-                                        .clip(CircleShape)
-                                        .clickable {
-                                            checksumScope.launch { pagerState.animateScrollToPage(index) }
-                                        }
-                                ) {
-                                    Text(
-                                        text = label,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                                    )
+                                val selectPage: () -> Unit = {
+                                    checksumScope.launch {
+                                        pagerState.animateScrollToPage(index, animationSpec = pageAnimation)
+                                    }
                                 }
+                                customItem(
+                                    buttonGroupContent = {
+                                        val shapes = when (index) {
+                                            0 -> ButtonGroupDefaults.connectedLeadingButtonShapes()
+                                            hashEntries.lastIndex -> ButtonGroupDefaults.connectedTrailingButtonShapes()
+                                            else -> ButtonGroupDefaults.connectedMiddleButtonShapes()
+                                        }
+                                        ToggleButton(
+                                            checked = pagerState.currentPage == index,
+                                            onCheckedChange = { selectPage() },
+                                            buttonSize = ToggleButtonSize.ExtraSmall,
+                                            shapes = shapes,
+                                        ) {
+                                            Text(label, maxLines = 1)
+                                        }
+                                    },
+                                    menuContent = { menuState ->
+                                        DropdownMenuItem(
+                                            text = { Text(label) },
+                                            onClick = {
+                                                menuState.dismiss()
+                                                selectPage()
+                                            },
+                                        )
+                                    },
+                                )
                             }
                         }
                         HorizontalPager(
                             state = pagerState,
+                            beyondViewportPageCount = hashEntries.lastIndex,
                             pageSpacing = 8.dp,
-                            modifier = Modifier.fillMaxWidth()
+                            verticalAlignment = Alignment.Top,
+                            flingBehavior = PagerDefaults.flingBehavior(pagerState, snapAnimationSpec = pageAnimation),
+                            overscrollEffect = null,
+                            modifier = Modifier.fillMaxWidth().clipToBounds()
                         ) { page ->
                             val (label, hash) = hashEntries[page]
                             ChecksumRow(
@@ -638,34 +703,59 @@ fun PropertiesSheet(
                                 onClick = { copyHash(label, hash) }
                             )
                         }
-                        OutlinedTextField(
-                            value = compareHash,
-                            onValueChange = { compareHash = it },
-                            label = { Text(stringResource(R.string.browser_checksums_compare_label)) },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        if (compareHash.isNotBlank()) {
-                            val matched = ChecksumCalculator.matchesHash(compareHash, cs.md5) ||
-                                ChecksumCalculator.matchesHash(compareHash, cs.sha1) ||
-                                ChecksumCalculator.matchesHash(compareHash, cs.sha256)
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Icon(
-                                    if (matched) AppSymbols.CheckCircle else AppSymbols.ErrorOutline,
-                                    null,
-                                    modifier = Modifier.size(18.dp),
-                                    tint = if (matched) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
+                        PropertiesField(visible = !compareOpen) {
+                            TextButton(onClick = { compareOpen = true }) {
+                                Text(stringResource(R.string.browser_checksums_compare_label))
+                            }
+                        }
+                        PropertiesField(visible = compareOpen) {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                val compareFocus = remember { FocusRequester() }
+                                val focusManager = LocalFocusManager.current
+                                val keyboard = LocalSoftwareKeyboardController.current
+                                LaunchedEffect(Unit) {
+                                    kotlinx.coroutines.delay(160)
+                                    compareFocus.requestFocus()
+                                }
+                                OutlinedTextField(
+                                    value = compareHash,
+                                    onValueChange = { compareHash = it },
+                                    label = { Text(stringResource(R.string.browser_checksums_compare_label)) },
+                                    singleLine = true,
+                                    trailingIcon = {
+                                        IconButton(onClick = {
+                                            focusManager.clearFocus()
+                                            keyboard?.hide()
+                                            compareOpen = false
+                                        }) {
+                                            Icon(AppSymbols.Close, stringResource(R.string.action_close))
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth().focusRequester(compareFocus)
                                 )
-                                Text(
-                                    stringResource(
-                                        if (matched) R.string.browser_checksums_match else R.string.browser_checksums_mismatch
-                                    ),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = if (matched) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
-                                )
+                                if (compareHash.isNotBlank()) {
+                                    val matched = ChecksumCalculator.matchesHash(compareHash, cs.md5) ||
+                                        ChecksumCalculator.matchesHash(compareHash, cs.sha1) ||
+                                        ChecksumCalculator.matchesHash(compareHash, cs.sha256)
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Icon(
+                                            if (matched) AppSymbols.CheckCircle else AppSymbols.ErrorOutline,
+                                            null,
+                                            modifier = Modifier.size(18.dp),
+                                            tint = if (matched) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
+                                        )
+                                        Text(
+                                            stringResource(
+                                                if (matched) R.string.browser_checksums_match else R.string.browser_checksums_mismatch
+                                            ),
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = if (matched) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -721,40 +811,64 @@ fun PropertiesSheet(
     }
     val currentModified = props?.modified
     if (showDatePicker && currentModified != null) {
-        val dateState = rememberDatePickerState(initialSelectedDateMillis = currentModified)
+        val localDate = Instant.ofEpochMilli(currentModified).atZone(ZoneId.systemDefault()).toLocalDate()
+        val dateState = rememberDatePickerState(
+            initialSelectedDateMillis = localDate.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+        )
         DatePickerDialog(
             onDismissRequest = { showDatePicker = false },
             confirmButton = {
-                TextButton(onClick = {
-                    val selected = dateState.selectedDateMillis
-                    showDatePicker = false
-                    if (selected != null) {
-                        target.setModified(mergeDateKeepingTime(selected, currentModified)) { result ->
-                            result.fold(
-                                onSuccess = { reloadTick++ },
-                                onFailure = {
-                                    checksumScope.launch {
-                                        sheetSnackbarHostState.showSnackbar(
-                                            context.getString(R.string.browser_could_not_change_date)
-                                        )
-                                    }
-                                }
-                            )
-                        }
+                TextButton(
+                    enabled = dateState.selectedDateMillis != null,
+                    onClick = {
+                        selectedDate = dateState.selectedDateMillis
+                        showDatePicker = false
                     }
-                }) { Text(stringResource(R.string.browser_set_date)) }
+                ) { Text(stringResource(R.string.browser_set_time)) }
             },
             dismissButton = { TextButton(onClick = { showDatePicker = false }) { Text(stringResource(R.string.action_cancel)) } }
         ) {
             DatePicker(state = dateState)
         }
     }
-}
-
-private fun mergeDateKeepingTime(utcDateMillis: Long, previousMillis: Long): Long {
-    val date = Instant.ofEpochMilli(utcDateMillis).atZone(ZoneOffset.UTC).toLocalDate()
-    val time = Instant.ofEpochMilli(previousMillis).atZone(ZoneId.systemDefault()).toLocalTime()
-    return date.atTime(time).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+    val dateMillis = selectedDate
+    if (dateMillis != null && currentModified != null) {
+        val zone = ZoneId.systemDefault()
+        val original = Instant.ofEpochMilli(currentModified).atZone(zone)
+        val timeState = rememberTimePickerState(
+            initialHour = original.hour,
+            initialMinute = original.minute,
+            is24Hour = android.text.format.DateFormat.is24HourFormat(context),
+        )
+        AlertDialog(
+            onDismissRequest = { selectedDate = null },
+            title = { Text(stringResource(R.string.browser_set_time)) },
+            text = { TimeInput(state = timeState) },
+            confirmButton = {
+                TextButton(enabled = timeState.isInputValid, onClick = {
+                    val date = Instant.ofEpochMilli(dateMillis).atZone(ZoneOffset.UTC).toLocalDate()
+                    val oldTime = original.toLocalTime()
+                    val time = if (timeState.hour == oldTime.hour && timeState.minute == oldTime.minute) oldTime
+                    else LocalTime.of(timeState.hour, timeState.minute)
+                    selectedDate = null
+                    savingMetadata = true
+                    target.setModified(date.atTime(time).atZone(zone).toInstant().toEpochMilli()) { result ->
+                        savingMetadata = false
+                        if (result.isSuccess) reloadTick++
+                        checksumScope.launch {
+                            sheetSnackbarHostState.showSnackbar(context.getString(
+                                if (result.isSuccess) R.string.browser_date_updated
+                                else R.string.browser_could_not_change_date
+                            ))
+                        }
+                    }
+                }) { Text(stringResource(R.string.browser_apply)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { selectedDate = null }) { Text(stringResource(R.string.action_cancel)) }
+            },
+        )
+    }
 }
 
 @Composable

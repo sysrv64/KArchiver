@@ -1,5 +1,6 @@
 package com.kerneldroid.karchiver.data
 
+import android.system.Os
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -7,6 +8,7 @@ import java.io.File
 import java.util.UUID
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
+import java.nio.file.attribute.PosixFilePermissions
 import com.kerneldroid.karchiver.data.elevation.ElevatedFS
 import com.kerneldroid.karchiver.data.elevation.isAndroidDataOrObbPath
 import com.kerneldroid.karchiver.data.elevation.isAndroidSystemPath
@@ -134,7 +136,9 @@ data class FileProperties(
     val modeSymbolic: String?,
     val modeOctal: Int?,
     val canModify: Boolean,
-    val elevated: Boolean
+    val elevated: Boolean,
+    val canEditPermissions: Boolean = canModify,
+    val permissionsManagedByAndroid: Boolean = false,
 )
 
 data class TestReport(
@@ -251,8 +255,18 @@ class FileSystemRepository {
 
     suspend fun chmod(path: File, mode: Int, elevated: ElevatedFS? = null): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
-            if (elevated != null && canUseElevatedForPath(path.absolutePath, write = true) && elevated.chmod(path, mode)) return@runCatching
-            applyModeBits(path, mode)
+            require(mode in 0..0x1FF) { "Invalid permission mode" }
+            check(!hasEmulatedPermissions(path)) { "Android manages these permissions" }
+            val changed = elevated != null && canUseElevatedForPath(path.absolutePath, write = true)
+                && elevated.chmod(path, mode)
+            val nioPath = path.toPath()
+            val requested = PosixFilePermissions.fromString(octalToSymbolicString(mode))
+            if (!changed) Files.setPosixFilePermissions(nioPath, requested)
+            val actual = runCatching { Files.getPosixFilePermissions(nioPath) }.getOrElse {
+                if (!changed) throw it
+                null
+            }
+            check(actual == null || actual == requested) { "Permission mode did not change" }
         }
     }
 
@@ -343,15 +357,16 @@ class FileSystemRepository {
     }
 
     private fun mtimeMatches(file: File, expectedMillis: Long): Boolean {
-        val actual = file.lastModified()
-        return actual > 0L && kotlin.math.abs(actual - expectedMillis) <= 2_000L
+        val actual = runCatching { Files.getLastModifiedTime(file.toPath()).toMillis() }.getOrNull()
+            ?: return false
+        return kotlin.math.abs(actual - expectedMillis) <= 2_000L
     }
 
-    private fun applyModeBits(path: File, mode: Int) {
-        val ownerOnly = false
-        if (!path.setReadable(mode and 0x124 != 0, ownerOnly)) error("Could not set mode")
-        if (!path.setWritable(mode and 0x92 != 0, ownerOnly)) error("Could not set mode")
-        if (!path.setExecutable(mode and 0x49 != 0, ownerOnly)) error("Could not set mode")
+    private fun hasEmulatedPermissions(file: File): Boolean {
+        val path = runCatching { file.canonicalPath }.getOrDefault(file.absolutePath)
+        return path == "/sdcard" || path.startsWith("/sdcard/") ||
+            path == "/storage/emulated" || path.startsWith("/storage/emulated/") ||
+            path.startsWith("/mnt/user/") && "/emulated/" in path
     }
 
     suspend fun loadProperties(file: File, elevated: Boolean = false): FileProperties = withContext(Dispatchers.IO) {
@@ -382,6 +397,9 @@ class FileSystemRepository {
                 }
             }
         }
+        val canWriteElevated = elevated && canUseElevatedForPath(file.absolutePath, write = true)
+        val ownsFile = runCatching { Os.stat(file.absolutePath).st_uid == Os.getuid() }.getOrDefault(false)
+        val managedPermissions = hasEmulatedPermissions(file)
         FileProperties(
             name = file.name.ifEmpty { file.absolutePath },
             path = file.absolutePath,
@@ -391,8 +409,10 @@ class FileSystemRepository {
             mime = if (isDir) "inode/directory" else FormatRegistry.forExtension(file.extension).mime,
             modeSymbolic = symbolic,
             modeOctal = octal,
-            canModify = file.canWrite() || (elevated && canUseElevatedForPath(file.absolutePath, write = true)),
-            elevated = elevated
+            canModify = file.canWrite() || canWriteElevated,
+            elevated = elevated,
+            canEditPermissions = !managedPermissions && (ownsFile || canWriteElevated),
+            permissionsManagedByAndroid = managedPermissions,
         )
     }
 

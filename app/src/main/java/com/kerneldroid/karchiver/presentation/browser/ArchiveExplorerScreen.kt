@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -49,18 +50,17 @@ import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.material3.Switch
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.foundation.clickable
-import androidx.compose.material3.Switch
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -76,6 +76,8 @@ import androidx.compose.ui.res.stringResource
 import com.kerneldroid.karchiver.presentation.components.KArchiverPasswordField
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.foundation.text.input.TextFieldState
 import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -733,16 +735,26 @@ fun ArchiveExplorerRoute(
         val defaultName = stringResource(R.string.archive_default_name_pattern, firstBase)
         var name by rememberSaveable(firstBase) { mutableStateOf(defaultName) }
         var format by remember { mutableStateOf(defaultCompressFormatFor(settings)) }
-        var compressPassword by remember { mutableStateOf("") }
-        var encryptHeader by rememberSaveable { mutableStateOf(true) }
+        val compressionPassword = remember { TextFieldState() }
+        var encryptFileList by remember { mutableStateOf(true) }
+        val hasPassword by remember { derivedStateOf { compressionPassword.text.isNotEmpty() } }
+        LaunchedEffect(hasPassword) {
+            if (!hasPassword) encryptFileList = true
+        }
+        val encryptHeader = format == CompressFormat.SEVEN_Z && hasPassword && encryptFileList
         val formatScroll = rememberScrollState()
         val finalName = normalizeArchiveName(name.ifBlank { defaultBase }, format)
         AlertDialog(
+            modifier = Modifier.imePadding(),
+            properties = DialogProperties(decorFitsSystemWindows = false),
             onDismissRequest = { showCompressDialog = false },
             icon = { Icon(AppSymbols.Archive, null) },
             title = { Text(stringResource(R.string.archive_compress_title)) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
                     Row(
                         modifier = Modifier.fillMaxWidth().horizontalScroll(formatScroll),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -765,36 +777,18 @@ fun ArchiveExplorerRoute(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
-                    KArchiverPasswordField(
-                        value = compressPassword,
-                        onValueChange = { compressPassword = it },
+                    CompressionPasswordField(
+                        state = compressionPassword,
                         label = stringResource(R.string.archive_password_optional)
                     )
                     if (format == CompressFormat.SEVEN_Z) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { encryptHeader = !encryptHeader }
-                                .padding(vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                                Text(
-                                    stringResource(R.string.browser_encrypt_file_list),
-                                    style = MaterialTheme.typography.bodyMedium
-                                )
-                                Text(
-                                    stringResource(R.string.browser_encrypt_file_list_sub),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
+                        EncryptFileListOption(
+                            checked = encryptHeader,
+                            enabled = hasPassword,
+                            onCheckedChange = {
+                                encryptFileList = it
                             }
-                            Switch(
-                                checked = encryptHeader,
-                                onCheckedChange = { encryptHeader = it }
-                            )
-                        }
+                        )
                     }
                     Text(
                         stringResource(R.string.archive_will_be_created, "${archive.parentFile?.absolutePath}/$finalName"),
@@ -807,7 +801,7 @@ fun ArchiveExplorerRoute(
                 Button(onClick = {
                     val chosenName = finalName
                     val chosenFormat = format
-                    val chosenPassword = compressPassword
+                    val chosenPassword = compressionPassword.text.toString()
                     val chosenEncryptHeader = encryptHeader
                     showCompressDialog = false
                     scope.launch {

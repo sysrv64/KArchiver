@@ -46,8 +46,8 @@
     <string name="settings_default_view">默认视图</string>
     <string name="settings_view_list">列表</string>
     <string name="settings_view_grid">网格</string>
-    <string name="settings_equal_grid_cells">等大网格单元</string>
-    <string name="settings_equal_grid_cells_subtitle">无论名称如何，每个网格单元大小相同。过长的名称会在网格和列表视图中裁剪并平滑滚动。</string>
+    <string name="settings_file_name_display">等大网格与滚动文件名</string>
+    <string name="settings_file_name_display_subtitle">网格使用等大的单元格，列表和网格中的长文件名都会滚动显示。</string>
     <string name="settings_open_last_folder">打开上次的文件夹</string>
     <string name="settings_open_last_folder_subtitle">启动应用时返回上次所在的文件夹。</string>
     <string name="settings_auto_refresh">自动刷新文件夹</string>

@@ -54,7 +54,6 @@
     <string name="browser_password_optional">密码（可选）</string>
     <string name="browser_password_aes_note">密码保护对 ZIP 和 7Z 使用 AES-256。</string>
     <string name="browser_password_unsupported">%1$s 压缩包不支持密码。</string>
-    <string name="browser_password_will_fail">使用密码压缩 %1$s 将失败。请清除密码或选择 ZIP 或 7Z。</string>
     <string name="browser_will_be_created">将创建：%1$s</string>
     <string name="browser_default_archive_name">压缩包.zip</string>
     <string name="browser_default_archive_base">压缩包</string>
@@ -215,4 +214,6 @@
     <string name="browser_extract_limit_message">此压缩包超出了默认大小、条目数量或压缩比限制。仅在您信任此文件时继续。</string>
     <string name="browser_extract_limit_protections_note">路径遍历和符号链接保护仍保持开启。</string>
     <string name="browser_extract_limit_confirm">仍要解压</string>
+    <string name="browser_set_time">设置时间</string>
+    <string name="browser_permissions_managed_by_android">此存储上的权限由 Android 管理。</string>
 </resources>
