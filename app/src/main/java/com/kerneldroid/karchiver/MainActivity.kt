@@ -11,6 +11,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.graphics.Color
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
 import com.kerneldroid.karchiver.data.IncomingUriResolver
 import com.kerneldroid.karchiver.data.LocaleStore
 import com.kerneldroid.karchiver.data.SettingsRepository
@@ -20,10 +21,15 @@ import com.kerneldroid.karchiver.presentation.onboard.OnboardScreen
 import com.kerneldroid.karchiver.presentation.onboard.hasStoragePermission
 import com.kerneldroid.karchiver.ui.theme.KArchiverTheme
 import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
 
     private val incomingFile = mutableStateOf<File?>(null)
+    private var incomingJob: Job? = null
 
     override fun attachBaseContext(newBase: Context) {
         super.attachBaseContext(LocaleStore.wrap(newBase))
@@ -36,7 +42,7 @@ class MainActivity : ComponentActivity() {
             window.isNavigationBarContrastEnforced = false
         }
         super.onCreate(savedInstanceState)
-        incomingFile.value = resolveIncoming(intent)
+        resolveIncomingAsync(intent)
         setContent {
             val settingsRepo = remember { SettingsRepository(applicationContext) }
             val prefs by settingsRepo.settings.collectAsStateWithLifecycle(initialValue = null)
@@ -67,12 +73,20 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        incomingFile.value = resolveIncoming(intent)
+        resolveIncomingAsync(intent)
     }
 
-    private fun resolveIncoming(intent: Intent?): File? {
-        if (intent?.action != Intent.ACTION_VIEW) return null
-        val uri = intent.data ?: return null
-        return IncomingUriResolver.resolve(this, uri)
+    private fun resolveIncomingAsync(intent: Intent?) {
+        if (intent?.action != Intent.ACTION_VIEW) return
+        val uri = intent.data ?: return
+        incomingJob?.cancel()
+        incomingJob = lifecycleScope.launch {
+            val resolved = withContext(Dispatchers.IO) {
+                IncomingUriResolver.resolve(applicationContext, uri)
+            }
+            if (resolved != null) {
+                incomingFile.value = resolved
+            }
+        }
     }
 }

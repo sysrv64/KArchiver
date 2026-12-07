@@ -123,7 +123,7 @@ fun ArchiveExplorerRoute(
     val vm: ArchiveExplorerViewModel = viewModel(
         key = "explorer:" + archive.absolutePath + ":" + password + ":" + elevationMode
     ) {
-        ArchiveExplorerViewModel(archive, password, elevationMode = elevationMode, tempDir = context.cacheDir)
+        ArchiveExplorerViewModel(archive, password, elevationMode = elevationMode, tempDir = context.cacheDir, appContext = context.applicationContext)
     }
     val quoteCopyPath = LocalQuoteCopyPath.current
     val state by vm.state.collectAsStateWithLifecycle()
@@ -240,14 +240,7 @@ fun ArchiveExplorerRoute(
     }
 
     suspend fun extractPaths(paths: List<String>, destDir: File): Boolean {
-        if (paths.isEmpty()) return false
-        val prev = vm.state.value.selected.toList()
-        vm.clearSelection()
-        for (path in paths) vm.toggleSelect(path)
-        val ok = vm.extractSelected(destDir)
-        vm.clearSelection()
-        for (path in prev) vm.toggleSelect(path)
-        return ok
+        return vm.extractPaths(paths, destDir)
     }
 
     suspend fun stageSelectionToCache(tag: String): File? {
@@ -258,7 +251,7 @@ fun ArchiveExplorerRoute(
 
     fun openStagedFile(file: File) {
         val ext = file.extension.lowercase()
-        if (FormatRegistry.isArchive(ext)) return
+        if (FormatRegistry.isArchiveFile(file.name)) return
         val mime = FormatRegistry.forExtension(ext).mime
         val uri = try {
             FileProvider.getUriForFile(context, "${context.packageName}.provider", file)
@@ -559,7 +552,19 @@ fun ArchiveExplorerRoute(
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
         if (state.isLoading) {
-            LinearWavyProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 6.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                LinearWavyProgressIndicator(Modifier.weight(1f))
+                IconButton(
+                    onClick = { vm.cancelActiveOperation() },
+                    modifier = Modifier.size(32.dp)
+                ) {
+                    Icon(AppSymbols.Close, stringResource(R.string.archive_cancel), Modifier.size(18.dp))
+                }
+            }
         }
         val errorText = state.error?.let { stringResource(it) } ?: addError
         if (errorText != null) {
@@ -823,6 +828,20 @@ fun ArchiveExplorerRoute(
                             }
                         )
                     }
+                    if (format.supportsPassword) {
+                        Text(
+                            stringResource(R.string.browser_password_aes_note),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else {
+                        Text(
+                            stringResource(R.string.browser_password_unsupported, format.label),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (hasPassword) MaterialTheme.colorScheme.error
+                            else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                     Text(
                         stringResource(R.string.archive_will_be_created, "${archive.parentFile?.absolutePath}/$finalName"),
                         style = MaterialTheme.typography.labelSmall,
@@ -846,7 +865,8 @@ fun ArchiveExplorerRoute(
                             } ?: emptyList()
                             if (files.isNotEmpty()) {
                                 val dest = File(archive.parentFile, chosenName)
-                                compressTaskId = TaskManager.startCompress(context, files, dest, chosenFormat, chosenPassword.ifEmpty { null }, "off", level = compressionLevelFor(settings, chosenFormat), encryptHeader = chosenEncryptHeader)
+                                val effectivePassword = if (chosenFormat.supportsPassword) chosenPassword.ifEmpty { null } else null
+                                compressTaskId = TaskManager.startCompress(context, files, dest, chosenFormat, effectivePassword, elevationMode, level = compressionLevelFor(settings, chosenFormat), encryptHeader = chosenEncryptHeader)
                                 compressStage = staging
                                 compressRunning = true
                             } else {
@@ -916,7 +936,7 @@ fun ArchiveExplorerRoute(
     propsTarget?.let { target ->
         val entry = rowsByPath[target]
         val targetProps = remember(target, entry, canEdit) {
-            ArchiveEntryPropertiesTarget(
+            val base = ArchiveEntryPropertiesTarget(
                 vm = vm,
                 path = target,
                 displayName = entry?.displayName ?: target.trimEnd('/').substringAfterLast('/'),
@@ -928,6 +948,10 @@ fun ArchiveExplorerRoute(
                 metadataEditable = canEdit && supportsEntryMetadata(archive),
                 scope = scope
             )
+            object : PropertiesTarget by base {
+                override val canSetModified: Boolean get() = canEdit && supportsEntryDate(archive)
+                override val canChmod: Boolean get() = canEdit && supportsEntryMode(archive)
+            }
         }
         PropertiesSheet(target = targetProps, onDismiss = { propsTarget = null })
     }
@@ -944,12 +968,21 @@ fun ArchiveExplorerRoute(
     }
 }
 
-private fun supportsEntryMetadata(archive: File): Boolean {
+private fun supportsEntryMetadata(archive: File): Boolean =
+    supportsEntryDate(archive) || supportsEntryMode(archive)
+
+private fun supportsEntryDate(archive: File): Boolean {
+    val name = archive.name.lowercase()
+    if (name.endsWith(".7z")) return true
+    return supportsEntryMode(archive)
+}
+
+private fun supportsEntryMode(archive: File): Boolean {
     val name = archive.name.lowercase()
     if (name.endsWith(".zip") || name.endsWith(".cbz")) return true
     val tarSuffixes = listOf(
-        ".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tbz2",
-        ".tar.xz", ".txz", ".tar.zst", ".tar.lz4"
+        ".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tbz2", ".tbz",
+        ".tar.xz", ".txz", ".tar.zst", ".tzst", ".tar.lz4", ".tlz4"
     )
     return tarSuffixes.any { name.endsWith(it) }
 }

@@ -112,8 +112,15 @@ import com.kerneldroid.karchiver.data.SortBy
 import com.kerneldroid.karchiver.data.ThemeMode
 import com.kerneldroid.karchiver.data.elevation.RootEngine
 import com.kerneldroid.karchiver.data.elevation.RootStatus
+import coil3.SingletonImageLoader
+import com.kerneldroid.karchiver.data.elevation.NightzukuEngine
 import com.kerneldroid.karchiver.data.elevation.ShizukuEngine
 import com.kerneldroid.karchiver.data.elevation.ShizukuEngine.ShizukuStatus
+import com.kerneldroid.karchiver.data.storage.SafGrants
+import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
 import com.kerneldroid.karchiver.data.storage.AppVolume
 import com.kerneldroid.karchiver.data.storage.VolumeKind
 import com.kerneldroid.karchiver.presentation.components.RoundedTopScaffold
@@ -339,9 +346,38 @@ fun SettingsAboutScreen(
                         resettingApp = true
                         resetDone = false
                         logScope.launch {
+                            val appCtx = context.applicationContext
+                            withContext(Dispatchers.IO) {
+                                runCatching { SettingsRepository(appCtx).resetAll() }
+                                runCatching { HistoryRepository.get(appCtx).clear() }
+                                runCatching {
+                                    val safGrants = SafGrants(appCtx)
+                                    val grantIds = safGrants.grants.first().keys.toList()
+                                    for (volumeId in grantIds) {
+                                        runCatching { safGrants.forget(volumeId) }
+                                    }
+                                    val forcedIds = safGrants.forcedSaf.first().toList()
+                                    for (volumeId in forcedIds) {
+                                        runCatching { safGrants.setForcedSaf(volumeId, false) }
+                                    }
+                                }
+                                runCatching { RootEngine.closeShell() }
+                                runCatching { ShizukuEngine.disconnect() }
+                                runCatching { NightzukuEngine.disconnect() }
+                                runCatching { File(appCtx.cacheDir, "undo-delete").deleteRecursively() }
+                                runCatching { File(appCtx.cacheDir, "incoming").deleteRecursively() }
+                                runCatching { File(appCtx.cacheDir, "apk_icon_tmp").deleteRecursively() }
+                                runCatching {
+                                    val loader = SingletonImageLoader.get(appCtx)
+                                    loader.memoryCache?.clear()
+                                    loader.diskCache?.clear()
+                                }
+                            }
                             runCatching {
-                                SettingsRepository(context.applicationContext).resetAll()
-                                HistoryRepository.get(context.applicationContext).clear()
+                                val activity = context.findActivity()
+                                if (activity != null) {
+                                    LocaleStore.applyLanguage(activity, AppLanguage.SYSTEM)
+                                }
                             }
                             resettingApp = false
                             resetDone = true

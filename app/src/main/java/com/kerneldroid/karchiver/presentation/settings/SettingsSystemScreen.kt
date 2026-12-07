@@ -295,7 +295,14 @@ fun SettingsElevationScreen(
                         selected = settings.elevationMode == "off",
                         title = stringResource(R.string.settings_elevation_off),
                         subtitle = stringResource(R.string.settings_elevation_off_subtitle),
-                        onSelect = { scope.launch { repo.setElevationMode("off") } }
+                        onSelect = {
+                            scope.launch {
+                                repo.setElevationMode("off")
+                                runCatching { RootEngine.closeShell() }
+                                runCatching { ShizukuEngine.disconnect() }
+                                runCatching { NightzukuEngine.disconnect() }
+                            }
+                        }
                     )
                     ChoiceRow(
                         selected = settings.elevationMode == "shizuku",
@@ -304,6 +311,8 @@ fun SettingsElevationScreen(
                         onSelect = {
                             scope.launch {
                                 repo.setElevationMode("shizuku")
+                                runCatching { RootEngine.closeShell() }
+                                runCatching { NightzukuEngine.disconnect() }
                                 ShizukuEngine.refresh()
                             }
                         }
@@ -315,6 +324,8 @@ fun SettingsElevationScreen(
                         onSelect = {
                             scope.launch {
                                 repo.setElevationMode("nightzuku")
+                                runCatching { RootEngine.closeShell() }
+                                runCatching { ShizukuEngine.disconnect() }
                                 NightzukuEngine.refresh()
                             }
                         }
@@ -326,6 +337,8 @@ fun SettingsElevationScreen(
                         onSelect = {
                             scope.launch {
                                 repo.setElevationMode("root")
+                                runCatching { ShizukuEngine.disconnect() }
+                                runCatching { NightzukuEngine.disconnect() }
                                 RootEngine.refresh()
                             }
                         }

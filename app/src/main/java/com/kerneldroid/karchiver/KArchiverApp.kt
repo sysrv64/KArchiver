@@ -12,8 +12,16 @@ import com.kerneldroid.karchiver.data.elevation.NightzukuEngine
 import com.kerneldroid.karchiver.data.elevation.ShizukuEngine
 import com.kerneldroid.karchiver.data.log.KLog
 import com.kerneldroid.karchiver.data.log.LogReport
+import java.io.File
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 
 class KArchiverApp : Application(), SingletonImageLoader.Factory {
+
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
     override fun onCreate() {
         super.onCreate()
         TaskManager.attach(this)
@@ -29,6 +37,30 @@ class KArchiverApp : Application(), SingletonImageLoader.Factory {
             KLog.e("Crash", "Uncaught exception in ${thread.name}", throwable)
             previous?.uncaughtException(thread, throwable)
         }
+        appScope.launch {
+            cleanupStaleCaches()
+        }
+    }
+
+    private fun cleanupStaleCaches() {
+        val now = System.currentTimeMillis()
+        val incomingCutoff = now - INCOMING_STALE_MS
+        runCatching {
+            File(cacheDir, "undo-delete").deleteRecursively()
+        }
+        runCatching {
+            File(cacheDir, "apk_icon_tmp").deleteRecursively()
+        }
+        runCatching {
+            val incomingDir = File(cacheDir, "incoming")
+            if (incomingDir.isDirectory) {
+                incomingDir.listFiles()?.forEach { child ->
+                    if (child.lastModified() in 1L until incomingCutoff) {
+                        runCatching { child.deleteRecursively() }
+                    }
+                }
+            }
+        }
     }
 
     override fun newImageLoader(context: PlatformContext): ImageLoader =
@@ -38,4 +70,8 @@ class KArchiverApp : Application(), SingletonImageLoader.Factory {
                 add(VideoFrameDecoder.Factory())
             }
             .build()
+
+    companion object {
+        private const val INCOMING_STALE_MS = 15L * 60L * 1000L
+    }
 }

@@ -61,6 +61,7 @@ class ArchiveService : Service() {
         const val DONE_CHANNEL_ID = "archive_done"
         const val NOTIFICATION_ID = 1
         private const val STALL_TIMEOUT_MS = 5L * 60L * 1000L
+        private const val WAKELOCK_TIMEOUT_MS = 60L * 60L * 1000L
 
         fun startExtractTask(
             context: Context,
@@ -93,6 +94,7 @@ class ArchiveService : Service() {
                 context.startForegroundService(intent)
             } catch (t: Throwable) {
                 PasswordVault.wipe(taskId)
+                TaskManager.markFinished(taskId, TaskStatus.FAILED, t.message)
                 throw t
             }
         }
@@ -130,6 +132,7 @@ class ArchiveService : Service() {
                 context.startForegroundService(intent)
             } catch (t: Throwable) {
                 PasswordVault.wipe(taskId)
+                TaskManager.markFinished(taskId, TaskStatus.FAILED, t.message)
                 throw t
             }
         }
@@ -211,11 +214,15 @@ class ArchiveService : Service() {
     private val stalledIds = HashSet<Long>()
     private var pollJob: Job? = null
     private var foregroundStarted = false
+    private var lastStartId: Int = -1
     private var wakeLock: PowerManager.WakeLock? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        synchronized(lock) {
+            lastStartId = startId
+        }
         when (intent?.action) {
             ACTION_CANCEL -> {
                 val taskId = intent.getLongExtra(EXTRA_TASK_ID, 0L)
@@ -230,8 +237,12 @@ class ArchiveService : Service() {
                 val spec = parseSpec(intent)
                 if (spec == null) {
                     val invalidId = intent.getLongExtra(EXTRA_TASK_ID, 0L)
-                    if (invalidId > 0L) PasswordVault.wipe(invalidId)
-                    stopSelf()
+                    if (invalidId > 0L) {
+                        PasswordVault.wipe(invalidId)
+                        TaskManager.markFinished(invalidId, TaskStatus.FAILED, getString(R.string.archive_operation_failed))
+                    }
+                    ensureForeground()
+                    maybeStopIfIdle()
                     return START_NOT_STICKY
                 }
                 synchronized(lock) {
@@ -246,7 +257,10 @@ class ArchiveService : Service() {
                 pump()
                 return START_NOT_STICKY
             }
-            else -> return START_NOT_STICKY
+            else -> {
+                maybeStopIfIdle()
+                return START_NOT_STICKY
+            }
         }
     }
 
@@ -351,6 +365,7 @@ class ArchiveService : Service() {
             }
             finishTask(spec, outcome)
         } finally {
+            PasswordVault.wipe(id)
             synchronized(lock) {
                 jobs.remove(id)
                 specs.remove(id)
@@ -372,7 +387,9 @@ class ArchiveService : Service() {
             repo.safPreferredVolumes = runCatching { grants.forcedSaf.first() }.getOrDefault(emptySet())
         }
         runCatching {
-            repo.elevatedScopes = SettingsRepository(applicationContext).settings.first().elevatedScopes
+            val appSettings = SettingsRepository(applicationContext).settings.first()
+            repo.elevatedScopes = appSettings.elevatedScopes
+            repo.safAutoFallback = appSettings.safAutoFallback
         }
         val engine = elevationEngineFor(spec.elevationMode)
         val passwordChars = PasswordVault.take(spec.taskId)
@@ -387,7 +404,17 @@ class ArchiveService : Service() {
                     } catch (_: Exception) {
                         CompressFormat.ZIP
                     }
-                    repo.compress(sources, dest, format, password, spec.taskId, spec.level, spec.encryptHeader, spec.splitSizeBytes)
+                    repo.compress(
+                        sources = sources,
+                        dest = dest,
+                        format = format,
+                        password = password,
+                        taskId = spec.taskId,
+                        level = spec.level,
+                        encryptHeader = spec.encryptHeader,
+                        splitSizeBytes = spec.splitSizeBytes,
+                        elevated = engine
+                    )
                 }
                 OpKind.EXTRACT -> {
                     repo.extract(
@@ -430,6 +457,8 @@ class ArchiveService : Service() {
         }
     }
 
+
+
     private fun finishTask(spec: OpSpec, outcome: OpOutcome) {
         val wasActive = TaskManager.tasks.value.firstOrNull { it.id == spec.taskId }?.isActive == true
         if (!wasActive) return
@@ -458,6 +487,7 @@ class ArchiveService : Service() {
     private fun pollOnce() {
         val ids = synchronized(lock) { jobs.keys.toList() }
         if (ids.isEmpty()) return
+        acquireWakeLock()
         val now = SystemClock.elapsedRealtime()
         for (id in ids) {
             val progress = readTaskProgress(id)
@@ -577,8 +607,12 @@ class ArchiveService : Service() {
                 }
                 foregroundStarted = false
             }
+            if (lastStartId > 0) {
+                stopSelfResult(lastStartId)
+            } else {
+                stopSelf()
+            }
         }
-        stopSelf()
     }
 
     private fun recordSample(id: Long, doneBytes: Long): Double? {
@@ -674,26 +708,35 @@ class ArchiveService : Service() {
     }
 
     private fun acquireWakeLock() {
-        if (wakeLock != null) return
-        try {
-            val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
-            val lock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "karchiver:archive-op")
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                lock.setReferenceCounted(false)
+        synchronized(lock) {
+            try {
+                val existing = wakeLock
+                if (existing != null) {
+                    if (!existing.isHeld) {
+                        existing.acquire(WAKELOCK_TIMEOUT_MS)
+                    }
+                    return
+                }
+                val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+                val wl = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "karchiver:archive-op")
+                wl.setReferenceCounted(false)
+                wl.acquire(WAKELOCK_TIMEOUT_MS)
+                wakeLock = wl
+            } catch (_: Throwable) {
+                wakeLock = null
             }
-            lock.acquire()
-            wakeLock = lock
-        } catch (_: Throwable) {
-            wakeLock = null
         }
     }
 
     private fun releaseWakeLock() {
-        val lock = wakeLock ?: return
-        wakeLock = null
+        val wl = synchronized(lock) {
+            val current = wakeLock
+            wakeLock = null
+            current
+        } ?: return
         try {
-            if (lock.isHeld) {
-                lock.release()
+            if (wl.isHeld) {
+                wl.release()
             }
         } catch (_: Throwable) {
         }

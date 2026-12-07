@@ -32,9 +32,8 @@ import com.kerneldroid.karchiver.data.conflictsAmong
 import com.kerneldroid.karchiver.data.topLevelNames
 import com.kerneldroid.karchiver.data.uniqueName
 import com.kerneldroid.karchiver.data.FormatRegistry
-import com.kerneldroid.karchiver.data.RarAccessException
-import com.kerneldroid.karchiver.data.RarDisabledException
-import com.kerneldroid.karchiver.data.RarWriteLockedException
+import com.kerneldroid.karchiver.data.elevation.isAndroidDataOrObbPath
+import com.kerneldroid.karchiver.data.isOwnAppExternalDataPath
 import com.kerneldroid.karchiver.data.elevation.ElevatedFS
 import com.kerneldroid.karchiver.data.elevation.elevationEngineFor
 import com.kerneldroid.karchiver.data.history.HistoryRepository
@@ -312,14 +311,30 @@ class BrowserViewModel(
         _preview.value = ArchivePreviewUiState()
     }
 
+    private var verifyJob: Job? = null
+    @Volatile private var verifyTaskId: Long = 0L
+
     fun verifyArchive(file: File, password: String = "") {
         recordInteraction(file)
+        val prevTaskId = verifyTaskId
+        if (prevTaskId != 0L) {
+            runCatching { RustBridge.cancelTask(prevTaskId) }
+        }
+        verifyJob?.cancel()
         val token = ++verifyToken
+        val taskId = 0x4000_0000L + token
+        verifyTaskId = taskId
         _verify.value = VerifyUiState(file = file, isLoading = true, passwordUsed = password)
-        viewModelScope.launch {
+        verifyJob = viewModelScope.launch {
             _verifyActive.value = true
             try {
-                val result = repo.testArchive(file, password.ifEmpty { null }, elevationEngine(), _state.value.elevationMode)
+                val result = repo.testArchive(
+                    file,
+                    password.ifEmpty { null },
+                    elevationEngine(),
+                    _state.value.elevationMode,
+                    taskId = taskId
+                )
                 result.fold(
                     onSuccess = { report ->
                         if (token == verifyToken) {
@@ -332,23 +347,32 @@ class BrowserViewModel(
                         }
                     }
                 )
+            } catch (e: CancellationException) {
+                throw e
             } finally {
-                if (token == verifyToken) _verifyActive.value = false
+                if (token == verifyToken) {
+                    _verifyActive.value = false
+                    verifyTaskId = 0L
+                }
             }
         }
     }
 
     fun closeVerify() {
         verifyToken++
+        val tid = verifyTaskId
+        verifyTaskId = 0L
+        if (tid != 0L) {
+            runCatching { RustBridge.cancelTask(tid) }
+        }
+        verifyJob?.cancel()
+        verifyJob = null
         _verify.value = VerifyUiState()
         _verifyActive.value = false
     }
 
     @StringRes
     private fun verifyMessage(e: Throwable): Int {
-        if (e is RarDisabledException) return R.string.browser_rar_disabled
-        if (e is RarWriteLockedException) return R.string.browser_rar_packing_locked
-        if (e is RarAccessException) return R.string.browser_rar_disabled
         val msg = e.message ?: ""
         return when {
             msg.contains("wrong password", ignoreCase = true) -> R.string.browser_wrong_password
@@ -360,9 +384,6 @@ class BrowserViewModel(
 
     @StringRes
     fun archiveOpMessage(e: Throwable?, @StringRes successText: Int, @StringRes failureText: Int): Int {
-        if (e is RarDisabledException) return R.string.browser_rar_disabled
-        if (e is RarWriteLockedException) return R.string.browser_rar_packing_locked
-        if (e is RarAccessException) return failureText
         val msg = e?.message ?: ""
         return when {
             e == null -> successText
@@ -375,6 +396,17 @@ class BrowserViewModel(
     }
 
     fun cancelArchiveOp() {
+        val tid = verifyTaskId
+        if (tid != 0L) {
+            runCatching { RustBridge.cancelTask(tid) }
+        }
+        verifyJob?.cancel()
+        if (_verify.value.isLoading) {
+            verifyToken++
+            verifyTaskId = 0L
+            _verify.value = VerifyUiState()
+            _verifyActive.value = false
+        }
         try {
             RustBridge.cancel()
         } catch (_: Throwable) {
@@ -463,6 +495,7 @@ class BrowserViewModel(
         initialPath: String?,
         hideHidden: Boolean,
         sortBy: SortBy = SortBy.NAME,
+        ascending: Boolean = true,
         viewMode: ViewMode = ViewMode.LIST,
         foldersFirst: Boolean = true,
         elevationMode: String = "off",
@@ -485,6 +518,7 @@ class BrowserViewModel(
             currentDir = dir,
             hideHidden = hideHidden,
             sortBy = sortBy,
+            ascending = ascending,
             typeFilter = typeFilter,
             viewMode = viewMode,
             foldersFirst = foldersFirst,
@@ -524,13 +558,18 @@ class BrowserViewModel(
 
     fun ensureFolderSize(dir: File = _state.value.currentDir, forceRecompute: Boolean = false) {
         val path = dir.absolutePath
-        if (forceRecompute) {
-            folderSizeRefreshNonce++
-            folderSizeCache.clear()
+        val nonce: Long
+        val cacheKey: Pair<String, Long>
+        val cached: Long?
+        synchronized(folderSizeCache) {
+            if (forceRecompute) {
+                folderSizeRefreshNonce++
+                folderSizeCache.clear()
+            }
+            nonce = folderSizeRefreshNonce
+            cacheKey = path to nonce
+            cached = folderSizeCache[cacheKey]
         }
-        val nonce = folderSizeRefreshNonce
-        val cacheKey = path to nonce
-        val cached = folderSizeCache[cacheKey]
         if (cached != null) {
             folderSizeJob?.cancel()
             folderSizeJob = null
@@ -870,13 +909,15 @@ class BrowserViewModel(
                     }
                 } else {
                     val elevated = elevationEngine()
+                    val isRestrictedAndroid = isAndroidDataOrObbPath(s.currentDir.absolutePath) &&
+                        !isOwnAppExternalDataPath(s.currentDir.absolutePath)
                     val listing = repo.listDirWithStatus(
                         s.currentDir,
                         s.sortBy,
                         s.ascending,
                         s.foldersFirst,
                         elevated,
-                        elevatedFirst = elevated != null && canBrowseSystem() && isSystemPath(s.currentDir),
+                        elevatedFirst = elevated != null && ((canBrowseSystem() && isSystemPath(s.currentDir)) || isRestrictedAndroid),
                         elevationMode = s.elevationMode
                     )
                     val items = listing.items
@@ -1158,15 +1199,25 @@ class BrowserViewModel(
     ) {
         viewModelScope.launch {
             _state.update { it.copy(isLoading = true) }
+            val elevated = elevationEngine()
             val plan = buildCopyPlan(files, existingNames, policy)
             val r = if (move) {
-                repo.cut(files, destDir, policy, existingNames)
+                repo.cut(files, destDir, policy, existingNames, elevated)
             } else {
-                repo.copy(files, destDir, policy, existingNames)
+                repo.copy(files, destDir, policy, existingNames, elevated)
             }
             if (r.isSuccess && plan.isNotEmpty()) {
-                val pairs = plan.map { it.source to File(destDir, it.destName) }
-                recordOp(if (move) ReversibleFileOp.Move(pairs) else ReversibleFileOp.Copy(pairs))
+                val pairs = plan.mapNotNull { item ->
+                    val dst = File(destDir, item.destName)
+                    val sameFile = runCatching { item.source.canonicalPath == dst.canonicalPath }
+                        .getOrElse { item.source.absolutePath == dst.absolutePath }
+                    if (sameFile) return@mapNotNull null
+                    if (!move && existingNames.contains(item.destName)) return@mapNotNull null
+                    item.source to dst
+                }
+                if (pairs.isNotEmpty()) {
+                    recordOp(if (move) ReversibleFileOp.Move(pairs) else ReversibleFileOp.Copy(pairs))
+                }
             }
             clipboard = null
             invalidateFolderSize(recompute = true)
@@ -1429,7 +1480,7 @@ class BrowserViewModel(
         relaxLimits: Boolean = false,
         onDone: (Result<Unit>) -> Unit = {}
     ) {
-        if (!FormatRegistry.isArchive(file.extension)) {
+        if (!FormatRegistry.isArchiveFile(file.name)) {
             onDone(Result.failure(IllegalArgumentException("Not archive"))); return
         }
         viewModelScope.launch {
@@ -1527,48 +1578,55 @@ class BrowserViewModel(
                         staged.add(Triple(entry.file, tmpFile, entry.newName.trim()))
                     }
                     // Phase 2: move each temp file to its final target name
-                    var renamedCount = 0
                     val donePairs = ArrayList<Pair<File, File>>(staged.size)
-                    for ((orig, tmpFile, targetName) in staged) {
+                    for (idx in staged.indices) {
+                        val (orig, tmpFile, targetName) = staged[idx]
                         val finalRes = repo.renameFile(tmpFile, targetName, elevated)
                         val finalFile = finalRes.getOrElse { err ->
-                            // Roll back current temp to original
-                            runCatching { repo.renameFile(tmpFile, orig.name, elevated) }
+                            // Roll back current and all remaining temp files to their original names
+                            for (rem in idx until staged.size) {
+                                val (remOrig, remTmp, _) = staged[rem]
+                                runCatching { repo.renameFile(remTmp, remOrig.name, elevated) }
+                            }
+                            // Roll back already-renamed phase-2 files to their original names
+                            for ((prevOrig, prevFinal) in donePairs.asReversed()) {
+                                runCatching { repo.renameFile(prevFinal, prevOrig.name, elevated) }
+                            }
                             throw err
                         }
                         donePairs.add(orig to finalFile)
-                        renamedCount++
                     }
-                    if (donePairs.isNotEmpty()) {
-                        recordOp(ReversibleFileOp.Move(donePairs))
-                    }
-                    renamedCount
+                    donePairs
                 }
+            }
+            result.getOrNull()?.takeIf { it.isNotEmpty() }?.let { pairs ->
+                recordOp(ReversibleFileOp.Move(pairs))
             }
             clearSelection()
             invalidateFolderSize(recompute = true)
             refresh()
-            onDone(result)
+            onDone(result.map { it.size })
         }
     }
 
     private fun recordOp(op: ReversibleFileOp) {
-        opHistory.record(op)
+        synchronized(opHistory) { opHistory.record(op) }
         syncUndoRedoState()
     }
 
     private fun syncUndoRedoState(bumpRevision: Boolean = true) {
+        val (canU, canR) = synchronized(opHistory) { opHistory.canUndo to opHistory.canRedo }
         _state.update {
             it.copy(
-                canUndo = opHistory.canUndo,
-                canRedo = opHistory.canRedo,
+                canUndo = canU,
+                canRedo = canR,
                 opRevision = if (bumpRevision) it.opRevision + 1L else it.opRevision
             )
         }
     }
 
     fun undo(onDone: (Result<Unit>) -> Unit = {}) {
-        val op = opHistory.popUndo() ?: return
+        val op = synchronized(opHistory) { opHistory.popUndo() } ?: return
         syncUndoRedoState()
         viewModelScope.launch {
             val elevated = elevationEngine()
@@ -1594,14 +1652,14 @@ class BrowserViewModel(
                         val res = if (origParent == movedDst.parentFile) {
                             repo.renameFile(movedDst, origSrc.name, elevated).map { }
                         } else {
-                            repo.cut(listOf(movedDst), origParent, ConflictPolicy.REPLACE)
+                            repo.moveExact(movedDst, origSrc, elevated)
                         }
                         if (res.isFailure) failed = res.exceptionOrNull()
                     }
                     if (failed == null) Result.success(Unit) else Result.failure(failed)
                 }
                 is ReversibleFileOp.Copy -> {
-                    val created = op.pairs.map { it.second }.filter { it.exists() }
+                    val created = op.pairs.map { it.second }.filter { elevated != null || it.exists() }
                     if (created.isEmpty()) Result.success(Unit) else repo.delete(created, elevated)
                 }
                 is ReversibleFileOp.TrashDelete -> {
@@ -1639,10 +1697,12 @@ class BrowserViewModel(
                     }
                 }
             }
-            if (r.isSuccess) {
-                opHistory.pushRedo(op)
-            } else {
-                opHistory.pushUndo(op)
+            synchronized(opHistory) {
+                if (r.isSuccess) {
+                    opHistory.pushRedo(op)
+                } else {
+                    opHistory.pushUndo(op)
+                }
             }
             syncUndoRedoState()
             invalidateFolderSize(recompute = true)
@@ -1652,7 +1712,7 @@ class BrowserViewModel(
     }
 
     fun redo(onDone: (Result<Unit>) -> Unit = {}) {
-        val op = opHistory.popRedo() ?: return
+        val op = synchronized(opHistory) { opHistory.popRedo() } ?: return
         syncUndoRedoState()
         viewModelScope.launch {
             val elevated = elevationEngine()
@@ -1676,7 +1736,7 @@ class BrowserViewModel(
                         val res = if (destParent == origSrc.parentFile) {
                             repo.renameFile(origSrc, movedDst.name, elevated).map { }
                         } else {
-                            repo.cut(listOf(origSrc), destParent, ConflictPolicy.REPLACE)
+                            repo.moveExact(origSrc, movedDst, elevated)
                         }
                         if (res.isFailure) failed = res.exceptionOrNull()
                     }
@@ -1685,8 +1745,7 @@ class BrowserViewModel(
                 is ReversibleFileOp.Copy -> {
                     var failed: Throwable? = null
                     for ((origSrc, createdDst) in op.pairs) {
-                        val destParent = createdDst.parentFile ?: continue
-                        val res = repo.copy(listOf(origSrc), destParent, ConflictPolicy.REPLACE)
+                        val res = repo.copyExact(origSrc, createdDst, elevated)
                         if (res.isFailure) failed = res.exceptionOrNull()
                     }
                     if (failed == null) Result.success(Unit) else Result.failure(failed)
@@ -1699,7 +1758,7 @@ class BrowserViewModel(
                         val files = op.entries.map { File(it.originalPath) }.filter { it.exists() }
                         val report = trash.trash(files, elevated)
                         if (report.isComplete) {
-                            opHistory.pushUndo(ReversibleFileOp.TrashDelete(report.trashed))
+                            synchronized(opHistory) { opHistory.pushUndo(ReversibleFileOp.TrashDelete(report.trashed)) }
                             syncUndoRedoState()
                             invalidateFolderSize(recompute = true)
                             refresh()
@@ -1714,7 +1773,7 @@ class BrowserViewModel(
                     val files = op.items.map { File(it.originalPath) }.filter { it.exists() }
                     val restaged = stageForUndoDelete(files)
                     if (restaged != null && restaged.isNotEmpty()) {
-                        opHistory.pushUndo(ReversibleFileOp.StageDelete(restaged))
+                        synchronized(opHistory) { opHistory.pushUndo(ReversibleFileOp.StageDelete(restaged)) }
                         syncUndoRedoState()
                         invalidateFolderSize(recompute = true)
                         refresh()
@@ -1725,10 +1784,12 @@ class BrowserViewModel(
                     }
                 }
             }
-            if (r.isSuccess) {
-                opHistory.pushUndo(op)
-            } else {
-                opHistory.pushRedo(op)
+            synchronized(opHistory) {
+                if (r.isSuccess) {
+                    opHistory.pushUndo(op)
+                } else {
+                    opHistory.pushRedo(op)
+                }
             }
             syncUndoRedoState()
             invalidateFolderSize(recompute = true)
@@ -1750,15 +1811,17 @@ class BrowserViewModel(
     suspend fun listSubfolders(dir: File): List<File> = withContext(Dispatchers.IO) {
         runCatching {
             val elevated = elevationEngine()
+            val isRestrictedAndroid = isAndroidDataOrObbPath(dir.absolutePath) &&
+                !isOwnAppExternalDataPath(dir.absolutePath)
             repo.listDir(
                 dir,
                 SortBy.NAME,
                 ascending = true,
                 foldersFirst = true,
                 elevated = elevated,
-                elevatedFirst = elevated != null && canBrowseSystem() && isSystemPath(dir)
+                elevatedFirst = elevated != null && ((canBrowseSystem() && isSystemPath(dir)) || isRestrictedAndroid)
             )
-                .filter { it.isDirectory && (! _state.value.hideHidden || !it.name.startsWith(".")) }
+                .filter { it.isDirectory && (!_state.value.hideHidden || !it.name.startsWith(".")) }
                 .map { it.file }
         }.getOrDefault(emptyList())
     }
@@ -1770,8 +1833,7 @@ class BrowserViewModel(
 
     fun openFile(context: Context, file: File) {
         if (file.isDirectory) { navigateTo(file); return }
-        val ext = file.extension.lowercase()
-        if (FormatRegistry.isArchive(ext)) return
+        if (FormatRegistry.isArchiveFile(file.name)) return
         recordInteraction(file)
         if (file.canRead() && shareFile(context, file)) return
         viewModelScope.launch {
@@ -1808,7 +1870,7 @@ class BrowserViewModel(
     }
 
     override fun onCleared() {
-        opHistory.clear()
+        synchronized(opHistory) { opHistory.clear() }
         super.onCleared()
         stopWatching()
         volumeMonitor?.stop()
@@ -1818,7 +1880,6 @@ class BrowserViewModel(
 
 @StringRes
 internal fun previewArchiveError(e: Throwable): Int {
-    if (e is RarAccessException) return R.string.browser_rar_disabled
     val msg = e.message ?: ""
     return when {
         msg.contains("wrong password", ignoreCase = true) -> R.string.browser_wrong_password

@@ -117,6 +117,9 @@ import com.kerneldroid.karchiver.data.DEFAULT_DRAWER_TABS
 import com.kerneldroid.karchiver.data.NativeFallback
 import com.kerneldroid.karchiver.data.SettingsRepository
 import com.kerneldroid.karchiver.data.elevation.ElevatedPolicy
+import com.kerneldroid.karchiver.data.elevation.NightzukuEngine
+import com.kerneldroid.karchiver.data.elevation.RootEngine
+import com.kerneldroid.karchiver.data.elevation.ShizukuEngine
 import com.kerneldroid.karchiver.data.VolumeStats
 import com.kerneldroid.karchiver.data.formatBytes
 import com.kerneldroid.karchiver.data.history.HistoryEntry
@@ -152,6 +155,7 @@ import com.kerneldroid.karchiver.presentation.settings.SettingsScreen
 import com.kerneldroid.karchiver.presentation.settings.SettingsSearchScreen
 import com.kerneldroid.karchiver.presentation.settings.SettingsStorageScreen
 import com.kerneldroid.karchiver.presentation.trash.TrashScreen
+import android.widget.Toast
 import java.io.File
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
@@ -364,16 +368,26 @@ fun KArchiverRoot(
     fun openFavorite(path: String) {
         haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
         val target = File(path)
-        val dir = if (target.isDirectory) target else target.parentFile
-        if (dir == null || !dir.exists()) {
-            drawerScope.launch {
-                settingsRepo.removeFavorite(path)
-                drawerState.close()
-            }
-        } else {
+        val dir = when {
+            target.isDirectory -> target
+            target.exists() -> target.parentFile
+            else -> null
+        }
+        if (dir != null && dir.exists()) {
             vm.navigateTo(dir)
             selectDestination(RootRoute.BROWSER)
+            return
         }
+        val elevatedActive = settings?.elevationMode?.let { it != "off" } == true
+        if (elevatedActive && target.isAbsolute) {
+            vm.navigateTo(target)
+            if (vm.state.value.currentDir == target) {
+                selectDestination(RootRoute.BROWSER)
+                return
+            }
+        }
+        Toast.makeText(context, R.string.browser_access_reason_not_found, Toast.LENGTH_SHORT).show()
+        drawerScope.launch { drawerState.close() }
     }
 
     fun openHistoryEntry(entry: HistoryEntry): Boolean {
@@ -396,16 +410,17 @@ fun KArchiverRoot(
     LaunchedEffect(settings) {
         val s = settings ?: return@LaunchedEffect
         vm.initialize(
-            s.lastPath.takeIf { s.openLastFolder },
-            s.hideHidden,
-            s.defaultSort,
-            if (s.defaultView == "grid") ViewMode.GRID else ViewMode.LIST,
-            s.foldersFirst,
-            s.elevationMode,
-            context.applicationContext,
-            s.safAutoFallback,
-            s.elevatedSystemPaths,
-            s.defaultTypeFilter
+            initialPath = s.lastPath.takeIf { s.openLastFolder },
+            hideHidden = s.hideHidden,
+            sortBy = s.defaultSort,
+            ascending = s.defaultAscending,
+            viewMode = if (s.defaultView == "grid") ViewMode.GRID else ViewMode.LIST,
+            foldersFirst = s.foldersFirst,
+            elevationMode = s.elevationMode,
+            appContext = context.applicationContext,
+            safAutoFallback = s.safAutoFallback,
+            systemBrowsing = s.elevatedSystemPaths,
+            typeFilter = s.defaultTypeFilter
         )
         ElevatedPolicy.update(s.elevatedScopes)
         vm.syncSafPrefs(s.safAutoFallback)
@@ -424,6 +439,13 @@ fun KArchiverRoot(
             )
         )
         ready = true
+    }
+
+    LaunchedEffect(settings?.elevationMode) {
+        val mode = settings?.elevationMode ?: return@LaunchedEffect
+        if (mode != "root") runCatching { RootEngine.closeShell() }
+        if (mode != "shizuku") runCatching { ShizukuEngine.disconnect() }
+        if (mode != "nightzuku") runCatching { NightzukuEngine.disconnect() }
     }
 
     LaunchedEffect(

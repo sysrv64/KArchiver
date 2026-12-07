@@ -141,6 +141,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import android.os.StatFs
 import java.io.File
+import java.nio.file.Files
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
@@ -239,6 +240,9 @@ fun BrowserScreen(
     var extractDest by remember { mutableStateOf(ExtractDest.NEW_FOLDER) }
     var extractCustomDir by remember { mutableStateOf<File?>(null) }
     var extractDeleteAfter by remember { mutableStateOf(false) }
+    LaunchedEffect(pendingExtract) {
+        extractDeleteAfter = false
+    }
     var showFolderPicker by remember { mutableStateOf(false) }
     var createKind by remember { mutableStateOf<CreateKind?>(null) }
     var fabMenuExpanded by rememberSaveable { mutableStateOf(false) }
@@ -265,13 +269,13 @@ fun BrowserScreen(
     val selectedSizeBytes = remember(selectedItems) {
         selectedItems.filter { !it.isDirectory }.sumOf { it.size }
     }
-    val singleArchive = selectedItems.singleOrNull()?.takeIf { FormatRegistry.isArchive(it.extension) }
+    val singleArchive = selectedItems.singleOrNull()?.takeIf { FormatRegistry.isArchiveFile(it.name) }
 
     fun openItem(item: FileItem) {
         when {
             state.isSelectionMode -> vm.toggleSelect(item.file.absolutePath)
             item.isDirectory -> vm.navigateTo(item.file)
-            FormatRegistry.isArchive(item.extension) -> {
+            FormatRegistry.isArchiveFile(item.name) -> {
                 vm.recordInteraction(item.file)
                 pendingExtract = item.file
             }
@@ -854,6 +858,7 @@ fun BrowserScreen(
                 file = file,
                 repo = vm.repository,
                 elevated = state.elevationMode != "off",
+                elevatedFs = com.kerneldroid.karchiver.data.elevation.elevationEngineFor(state.elevationMode),
                 onRenameRequest = { newName, onDone ->
                     vm.renameFile(file, newName) { r ->
                         scope.launch {
@@ -1096,7 +1101,7 @@ fun BrowserScreen(
                 runCatching {
                     val needed = selectedItems.sumOf { item ->
                         if (item.isDirectory) {
-                            item.file.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+                            safeDirSizeBytes(item.file)
                         } else {
                             item.size
                         }
@@ -1646,7 +1651,7 @@ fun BrowserScreen(
                     overflow = TextOverflow.Ellipsis
                 )
                 Spacer(Modifier.height(8.dp))
-                if (FormatRegistry.isArchive(file.extension)) {
+                if (FormatRegistry.isArchiveFile(file.name)) {
                     SheetActionRow(AppSymbols.Visibility, stringResource(R.string.browser_preview)) {
                         onExternalHandled()
                         vm.openPreview(file)
@@ -1902,4 +1907,27 @@ internal fun isResourceLimitError(e: Throwable?): Boolean {
         msg.contains("exceeds limit", ignoreCase = true) ||
         msg.contains("entry limit", ignoreCase = true) ||
         msg.contains("total size", ignoreCase = true)
+}
+
+private fun safeDirSizeBytes(root: File, maxEntries: Int = 25_000): Long {
+    var total = 0L
+    var visited = 0
+    val stack = ArrayDeque<File>()
+    stack.addLast(root)
+    while (stack.isNotEmpty() && visited < maxEntries) {
+        val current = stack.removeLast()
+        val isSymlink = runCatching { Files.isSymbolicLink(current.toPath()) }.getOrDefault(false)
+        if (isSymlink) continue
+        visited++
+        if (current.isFile) {
+            total += current.length().coerceAtLeast(0L)
+        } else if (current.isDirectory) {
+            val children = current.listFiles() ?: continue
+            for (child in children) {
+                if (visited + stack.size >= maxEntries) break
+                stack.addLast(child)
+            }
+        }
+    }
+    return total
 }

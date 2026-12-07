@@ -88,7 +88,7 @@ fun RecentsScreen(
     var archivesOnly by rememberSaveable { mutableStateOf(false) }
     val items = remember(rawItems, browserState.sortBy, browserState.ascending, browserState.typeFilter, archivesOnly) {
         val base = if (archivesOnly) {
-            rawItems.filter { !it.isDirectory && FormatRegistry.isArchive(it.extension) }
+            rawItems.filter { !it.isDirectory && FormatRegistry.isArchiveFile(it.name) }
         } else {
             rawItems
         }
@@ -121,7 +121,7 @@ fun RecentsScreen(
                 vm.navigateTo(item.file)
                 onOpenBrowser()
             }
-            FormatRegistry.isArchive(item.extension) -> {
+            FormatRegistry.isArchiveFile(item.name) -> {
                 val parent = item.file.parentFile
                 if (parent != null) {
                     vm.navigateTo(parent)

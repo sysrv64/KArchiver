@@ -1,18 +1,26 @@
 package com.kerneldroid.karchiver.presentation.browser
 
+import android.content.Context
+import android.os.PowerManager
 import androidx.annotation.StringRes
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.kerneldroid.karchiver.R
 import com.kerneldroid.karchiver.data.FileSystemRepository
-import com.kerneldroid.karchiver.data.elevation.elevationEngineFor
 import com.kerneldroid.karchiver.data.PreviewListing
+import com.kerneldroid.karchiver.data.RustBridge
+import com.kerneldroid.karchiver.data.elevation.elevationEngineFor
 import com.kerneldroid.karchiver.presentation.components.PasswordErrorKind
 import com.kerneldroid.karchiver.presentation.components.classifyPasswordError
+import java.io.File
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
-import java.io.File
 
 data class ExplorerRow(
     val path: String,
@@ -38,15 +46,21 @@ class ArchiveExplorerViewModel(
     initialPassword: String = "",
     private val repo: FileSystemRepository = FileSystemRepository(),
     private val elevationMode: String = "off",
-    tempDir: File? = null
+    tempDir: File? = null,
+    appContext: Context? = null
 ) : ViewModel() {
 
+    private val appCtx: Context? = appContext?.applicationContext
     private val _state = MutableStateFlow(ExplorerUiState(archiveName = archive.name, isLoading = true))
     val state: StateFlow<ExplorerUiState> = _state
     val uiState: StateFlow<ExplorerUiState> = _state
 
     private var currentPassword: String = initialPassword
     private var cachedListing: PreviewListing? = null
+
+    @Volatile
+    private var activeTaskId: Long = 0L
+    private val activeOpJob = AtomicReference<Job?>(null)
 
     init {
         if (tempDir != null && repo.tempDir == null) {
@@ -59,6 +73,27 @@ class ArchiveExplorerViewModel(
         viewModelScope.launch {
             doLoad()
         }
+    }
+
+    fun cancelActiveOperation() {
+        val taskId = activeTaskId
+        activeTaskId = 0L
+        if (taskId > 0L) {
+            runCatching {
+                if (RustBridge.isLoaded()) {
+                    RustBridge.cancelTask(taskId)
+                }
+            }
+        }
+        activeOpJob.getAndSet(null)?.cancel()
+        if (_state.value.isLoading) {
+            _state.value = _state.value.copy(isLoading = false)
+        }
+    }
+
+    override fun onCleared() {
+        cancelActiveOperation()
+        super.onCleared()
     }
 
     fun openDir(path: String) {
@@ -108,7 +143,17 @@ class ArchiveExplorerViewModel(
         }
     }
 
+    private fun isCancellationFailure(e: Throwable): Boolean {
+        if (e is CancellationException) return true
+        val msg = e.message ?: return false
+        return msg.contains("code=2") || msg.contains("ancell", ignoreCase = true)
+    }
+
     private fun handleFailure(e: Throwable, @StringRes fallback: Int) {
+        if (isCancellationFailure(e)) {
+            _state.value = _state.value.copy(isLoading = false)
+            return
+        }
         when (classifyPasswordError(e)) {
             PasswordErrorKind.WRONG -> {
                 _state.value = _state.value.copy(
@@ -130,22 +175,72 @@ class ArchiveExplorerViewModel(
         }
     }
 
+    private suspend fun <T> runHeavyOp(
+        withTaskId: Boolean,
+        block: suspend (taskId: Long) -> T
+    ): T {
+        val taskId = if (withTaskId) nextExplorerTaskId.incrementAndGet() else 0L
+        val wl = acquireTimedWakeLock()
+        return try {
+            coroutineScope {
+                val job = coroutineContext[Job]
+                activeOpJob.set(job)
+                if (taskId > 0L) activeTaskId = taskId
+                try {
+                    block(taskId)
+                } finally {
+                    if (taskId > 0L && activeTaskId == taskId) {
+                        activeTaskId = 0L
+                    }
+                    activeOpJob.compareAndSet(job, null)
+                }
+            }
+        } finally {
+            releaseWakeLock(wl)
+        }
+    }
+
+    private fun acquireTimedWakeLock(): PowerManager.WakeLock? {
+        val ctx = appCtx ?: return null
+        return runCatching {
+            val pm = ctx.getSystemService(Context.POWER_SERVICE) as PowerManager
+            pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "karchiver:explorer-op").apply {
+                setReferenceCounted(false)
+                acquire(WAKELOCK_TIMEOUT_MS)
+            }
+        }.getOrNull()
+    }
+
+    private fun releaseWakeLock(wl: PowerManager.WakeLock?) {
+        if (wl == null) return
+        runCatching {
+            if (wl.isHeld) wl.release()
+        }
+    }
+
     suspend fun deleteSelected(): Boolean {
         val selected = _state.value.selected
         if (selected.isEmpty()) return false
         _state.value = _state.value.copy(isLoading = true, error = null)
-        val result = repo.deleteArchiveEntries(archive, selected.toList(), currentPassword.ifEmpty { null })
-        return result.fold(
-            onSuccess = {
-                _state.value = _state.value.copy(selected = emptySet())
-                doLoad()
-                true
-            },
-            onFailure = { e ->
-                handleFailure(e, R.string.archive_update_failed)
-                false
+        return try {
+            val result = runHeavyOp(withTaskId = false) {
+                repo.deleteArchiveEntries(archive, selected.toList(), currentPassword.ifEmpty { null })
             }
-        )
+            result.fold(
+                onSuccess = {
+                    _state.value = _state.value.copy(selected = emptySet())
+                    doLoad()
+                    true
+                },
+                onFailure = { e ->
+                    handleFailure(e, R.string.archive_update_failed)
+                    false
+                }
+            )
+        } catch (_: CancellationException) {
+            _state.value = _state.value.copy(isLoading = false)
+            false
+        }
     }
 
     suspend fun renameEntry(from: String, newName: String): Boolean {
@@ -162,17 +257,24 @@ class ArchiveExplorerViewModel(
         val target = base + clean
         if (target == from) return true
         _state.value = _state.value.copy(isLoading = true, error = null)
-        val result = repo.renameArchiveEntry(archive, from, target, currentPassword.ifEmpty { null })
-        return result.fold(
-            onSuccess = {
-                doLoad()
-                true
-            },
-            onFailure = { e ->
-                handleFailure(e, R.string.archive_update_failed)
-                false
+        return try {
+            val result = runHeavyOp(withTaskId = false) {
+                repo.renameArchiveEntry(archive, from, target, currentPassword.ifEmpty { null })
             }
-        )
+            result.fold(
+                onSuccess = {
+                    doLoad()
+                    true
+                },
+                onFailure = { e ->
+                    handleFailure(e, R.string.archive_update_failed)
+                    false
+                }
+            )
+        } catch (_: CancellationException) {
+            _state.value = _state.value.copy(isLoading = false)
+            false
+        }
     }
 
     suspend fun setEntryModified(path: String, millis: Long): Boolean {
@@ -181,17 +283,24 @@ class ArchiveExplorerViewModel(
             return false
         }
         _state.value = _state.value.copy(isLoading = true, error = null)
-        val result = repo.setArchiveEntryMeta(archive, path, millis, -1, currentPassword.ifEmpty { null })
-        return result.fold(
-            onSuccess = {
-                doLoad()
-                true
-            },
-            onFailure = { e ->
-                handleFailure(e, R.string.archive_update_failed)
-                false
+        return try {
+            val result = runHeavyOp(withTaskId = false) {
+                repo.setArchiveEntryMeta(archive, path, millis, -1, currentPassword.ifEmpty { null })
             }
-        )
+            result.fold(
+                onSuccess = {
+                    doLoad()
+                    true
+                },
+                onFailure = { e ->
+                    handleFailure(e, R.string.archive_update_failed)
+                    false
+                }
+            )
+        } catch (_: CancellationException) {
+            _state.value = _state.value.copy(isLoading = false)
+            false
+        }
     }
 
     suspend fun setEntryMode(path: String, mode: Int): Boolean {
@@ -200,64 +309,110 @@ class ArchiveExplorerViewModel(
             return false
         }
         _state.value = _state.value.copy(isLoading = true, error = null)
-        val result = repo.setArchiveEntryMeta(archive, path, -1L, mode, currentPassword.ifEmpty { null })
-        return result.fold(
-            onSuccess = {
-                doLoad()
-                true
-            },
-            onFailure = { e ->
-                handleFailure(e, R.string.archive_update_failed)
-                false
+        return try {
+            val result = runHeavyOp(withTaskId = false) {
+                repo.setArchiveEntryMeta(archive, path, -1L, mode, currentPassword.ifEmpty { null })
             }
-        )
+            result.fold(
+                onSuccess = {
+                    doLoad()
+                    true
+                },
+                onFailure = { e ->
+                    handleFailure(e, R.string.archive_update_failed)
+                    false
+                }
+            )
+        } catch (_: CancellationException) {
+            _state.value = _state.value.copy(isLoading = false)
+            false
+        }
     }
 
     suspend fun addFiles(sources: List<File>) {
         if (sources.isEmpty()) return
         _state.value = _state.value.copy(isLoading = true, error = null)
         val dest = _state.value.insidePath
-        val result = repo.addFilesToArchive(archive, sources, dest, currentPassword.ifEmpty { null })
-        result.fold(
-            onSuccess = {
-                doLoad()
-            },
-            onFailure = { e ->
-                handleFailure(e, R.string.archive_update_failed)
+        try {
+            val result = runHeavyOp(withTaskId = false) {
+                repo.addFilesToArchive(archive, sources, dest, currentPassword.ifEmpty { null })
             }
-        )
+            result.fold(
+                onSuccess = {
+                    doLoad()
+                },
+                onFailure = { e ->
+                    handleFailure(e, R.string.archive_update_failed)
+                }
+            )
+        } catch (_: CancellationException) {
+            _state.value = _state.value.copy(isLoading = false)
+        }
+    }
+
+    suspend fun extractPaths(paths: List<String>, destDir: File): Boolean {
+        if (paths.isEmpty()) return false
+        _state.value = _state.value.copy(isLoading = true, error = null)
+        return try {
+            val result = runHeavyOp(withTaskId = true) { taskId ->
+                repo.extract(
+                    archive = archive,
+                    destDir = destDir,
+                    password = currentPassword.ifEmpty { null },
+                    elevated = elevationEngineFor(elevationMode),
+                    elevationMode = elevationMode,
+                    onlyNames = paths,
+                    taskId = taskId
+                )
+            }
+            result.fold(
+                onSuccess = {
+                    _state.value = _state.value.copy(isLoading = false)
+                    true
+                },
+                onFailure = { e ->
+                    handleFailure(e, R.string.archive_extract_entries_failed)
+                    false
+                }
+            )
+        } catch (_: CancellationException) {
+            _state.value = _state.value.copy(isLoading = false)
+            false
+        }
     }
 
     suspend fun extractSelected(destDir: File): Boolean {
-        val selected = _state.value.selected
-        if (selected.isEmpty()) return false
-        _state.value = _state.value.copy(isLoading = true, error = null)
-        val result = repo.extractArchiveEntries(archive, selected.toList(), destDir, currentPassword.ifEmpty { null })
-        return result.fold(
-            onSuccess = {
-                _state.value = _state.value.copy(isLoading = false)
-                true
-            },
-            onFailure = { e ->
-                handleFailure(e, R.string.archive_extract_entries_failed)
-                false
-            }
-        )
+        val selected = _state.value.selected.toList()
+        return extractPaths(selected, destDir)
     }
 
     suspend fun extractAll(destDir: File): Boolean {
         _state.value = _state.value.copy(isLoading = true, error = null)
-        val result = repo.extract(archive, destDir, currentPassword.ifEmpty { null }, elevationEngineFor(elevationMode), elevationMode)
-        return result.fold(
-            onSuccess = {
-                _state.value = _state.value.copy(isLoading = false)
-                true
-            },
-            onFailure = { e ->
-                handleFailure(e, R.string.archive_extract_archive_failed)
-                false
+        return try {
+            val result = runHeavyOp(withTaskId = true) { taskId ->
+                repo.extract(
+                    archive = archive,
+                    destDir = destDir,
+                    password = currentPassword.ifEmpty { null },
+                    elevated = elevationEngineFor(elevationMode),
+                    elevationMode = elevationMode,
+                    taskId = taskId
+                )
             }
-        )
+            result.fold(
+                onSuccess = {
+                    _state.value = _state.value.copy(isLoading = false)
+                    true
+                },
+                onFailure = { e ->
+                    handleFailure(e, R.string.archive_extract_archive_failed)
+                    false
+                }
+            )
+        } catch (_: CancellationException) {
+            _state.value = _state.value.copy(isLoading = false)
+            false
+        }
     }
 
     private suspend fun doLoad() {
@@ -338,5 +493,10 @@ class ArchiveExplorerViewModel(
                 mode = entryMeta?.second ?: 0
             )
         }.sortedWith(compareBy<ExplorerRow> { !it.isDir }.thenBy { it.displayName.lowercase() }.thenBy { it.displayName })
+    }
+
+    companion object {
+        private const val WAKELOCK_TIMEOUT_MS = 30L * 60L * 1000L
+        private val nextExplorerTaskId = AtomicLong(1_000_000L)
     }
 }

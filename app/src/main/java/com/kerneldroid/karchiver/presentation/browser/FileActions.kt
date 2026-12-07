@@ -332,14 +332,15 @@ class FilePropertiesTarget(
     private val elevated: Boolean,
     private val onRenameRequest: (String, (Result<Unit>) -> Unit) -> Unit,
     private val onSetModifiedRequest: (Long, (Result<Unit>) -> Unit) -> Unit,
-    private val onChmodRequest: (Int, (Result<Unit>) -> Unit) -> Unit
+    private val onChmodRequest: (Int, (Result<Unit>) -> Unit) -> Unit,
+    private val elevatedFs: com.kerneldroid.karchiver.data.elevation.ElevatedFS? = null
 ) : PropertiesTarget {
     override val title: String get() = file.name
     override val canRename: Boolean get() = true
     override val canSetModified: Boolean get() = true
     override val canChmod: Boolean get() = true
     override val checksumFile: File? get() = file.takeIf { it.isFile }
-    override suspend fun load(): FileProperties = repo.loadProperties(file, elevated)
+    override suspend fun load(): FileProperties = repo.loadProperties(file, elevated, elevatedFs)
     override fun rename(newName: String, onDone: (Result<Unit>) -> Unit) =
         onRenameRequest(newName) { r -> onDone(r.map { }) }
     override fun setModified(millis: Long, onDone: (Result<Unit>) -> Unit) =
