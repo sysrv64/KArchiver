@@ -156,4 +156,14 @@
     <string name="settings_thematic_icons_subtitle">Показывать тематические иконки для папок Download, Music, Pictures, Movies, Documents и Android.</string>
     <string name="settings_apk_svg_previews">Иконки APK и SVG</string>
     <string name="settings_apk_svg_previews_subtitle">Показывать иконки приложений для APK/APKS/APKM/XAPK и превью для SVG-файлов.</string>
+    <string name="settings_section_interface">Интерфейс</string>
+    <string name="settings_elevated_top_bar">Приподнятая верхняя панель</string>
+    <string name="settings_elevated_top_bar_subtitle">Отделять верхнюю панель от содержимого. Также можно переключать долгим нажатием на любую верхнюю панель.</string>
+    <string name="settings_reset_drawer_tabs">Сбросить вкладки меню</string>
+    <string name="settings_reset_drawer_tabs_subtitle">Восстановить стандартный набор и порядок вкладок в боковом меню.</string>
+    <string name="settings_reset_drawer_tabs_title">Сбросить вкладки меню?</string>
+    <string name="settings_reset_drawer_tabs_message">Боковое меню будет возвращено к стандартным вкладкам и порядку.</string>
+    <string name="settings_reset_drawer_tabs_confirm">Сбросить</string>
+    <string name="settings_quick_icon_select">Быстрый выбор по нажатию на значок</string>
+    <string name="settings_quick_icon_select_subtitle">Нажимайте на значок файла или папки в списке для быстрого выделения без долгого нажатия.</string>
 </resources>

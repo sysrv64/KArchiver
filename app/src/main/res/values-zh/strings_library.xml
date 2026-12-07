@@ -118,4 +118,5 @@
     <string name="library_native_fallback_title">受限模式</string>
     <string name="library_native_fallback_message">原生压缩引擎未能加载，KArchiver 已切换到受限的内置后备方案。它只能创建和打开普通 ZIP 压缩包，不支持加密压缩包。</string>
     <string name="library_native_fallback_ok">知道了</string>
+    <string name="library_recents_filter_archives">全部压缩包</string>
 </resources>

@@ -14,6 +14,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.kerneldroid.karchiver.R
 import com.kerneldroid.karchiver.data.AppSettings
+import com.kerneldroid.karchiver.data.BatchRenameItem
 import com.kerneldroid.karchiver.data.CompressionLevels
 import com.kerneldroid.karchiver.data.FileItem
 import com.kerneldroid.karchiver.data.FileOpHistory
@@ -118,7 +119,8 @@ sealed interface ConflictRequest {
         val topLevel: List<String>,
         override val destDir: File,
         override val existingNames: Set<String>,
-        override val names: List<String>
+        override val names: List<String>,
+        val relaxLimits: Boolean = false
     ) : ConflictRequest
 }
 
@@ -137,8 +139,6 @@ data class BrowserUiState(
     val favorites: Set<String> = emptySet(),
     val hideHidden: Boolean = false,
     val foldersFirst: Boolean = true,
-    val rarEnabled: Boolean = true,
-    val rarWriteEnabled: Boolean = true,
     val trashEnabled: Boolean = false,
     val systemBrowsing: Boolean = false,
     val elevationMode: String = "off",
@@ -202,7 +202,12 @@ class BrowserViewModel(
     private val _defaultCompressFormat = MutableStateFlow(CompressFormat.ZIP)
     val defaultCompressFormat: StateFlow<CompressFormat> = _defaultCompressFormat
 
+    private val _searchHistory = MutableStateFlow<List<String>>(emptyList())
+    val searchHistory: StateFlow<List<String>> = _searchHistory
+
     private var appSettings: AppSettings = AppSettings()
+
+    fun defaultCompressionLevelFor(format: CompressFormat): Int = compressionLevelFor(format)
 
     private fun compressionLevelFor(format: CompressFormat): Int {
         if (CompressionLevels.spec(format) == null) return -1
@@ -222,6 +227,7 @@ class BrowserViewModel(
             repo.settings.collect { value ->
                 appSettings = value
                 _defaultCompressFormat.value = value.defaultCompressFormatEnum()
+                _searchHistory.value = value.searchHistory
             }
         }
     }
@@ -238,11 +244,19 @@ class BrowserViewModel(
     suspend fun invertFavorites(paths: Collection<String>): Pair<Int, Int> =
         settingsRepo?.invertFavorites(paths) ?: (0 to 0)
 
+    fun recordSearchHistory(query: String) {
+        val repo = settingsRepo ?: return
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) return
+        viewModelScope.launch { repo.addSearchHistory(trimmed) }
+    }
+
+    fun clearSearchHistory() {
+        val repo = settingsRepo ?: return
+        viewModelScope.launch { repo.clearSearchHistory() }
+    }
+
     fun openPreview(file: File, password: String = "") {
-        if (isRarArchive(file) && !_state.value.rarEnabled) {
-            _preview.value = ArchivePreviewUiState(file = file, error = R.string.browser_rar_disabled)
-            return
-        }
         recordInteraction(file)
         val token = ++previewToken
         _preview.value = ArchivePreviewUiState(file = file, isLoading = true, passwordUsed = password)
@@ -266,10 +280,6 @@ class BrowserViewModel(
     }
 
     fun verifyArchive(file: File, password: String = "") {
-        if (isRarArchive(file) && !_state.value.rarEnabled) {
-            _verify.value = VerifyUiState(file = file, error = R.string.browser_rar_disabled)
-            return
-        }
         recordInteraction(file)
         val token = ++verifyToken
         _verify.value = VerifyUiState(file = file, isLoading = true, passwordUsed = password)
@@ -421,12 +431,11 @@ class BrowserViewModel(
         sortBy: SortBy = SortBy.NAME,
         viewMode: ViewMode = ViewMode.LIST,
         foldersFirst: Boolean = true,
-        rarEnabled: Boolean = true,
-        rarWriteEnabled: Boolean = true,
         elevationMode: String = "off",
         appContext: Context,
         safAutoFallback: Boolean = true,
-        systemBrowsing: Boolean = false
+        systemBrowsing: Boolean = false,
+        typeFilter: TypeFilter = TypeFilter.ALL
     ) {
         if (initialized) return
         initialized = true
@@ -442,10 +451,9 @@ class BrowserViewModel(
             currentDir = dir,
             hideHidden = hideHidden,
             sortBy = sortBy,
+            typeFilter = typeFilter,
             viewMode = viewMode,
             foldersFirst = foldersFirst,
-            rarEnabled = rarEnabled,
-            rarWriteEnabled = rarWriteEnabled,
             elevationMode = elevationMode,
             systemBrowsing = systemBrowsing
         )
@@ -591,15 +599,6 @@ class BrowserViewModel(
 
     private fun elevationEngine(): ElevatedFS? = elevationEngineFor(_state.value.elevationMode)
 
-    fun setRarEnabled(value: Boolean) {
-        if (_state.value.rarEnabled == value) return
-        _state.value = _state.value.copy(rarEnabled = value)
-    }
-
-    fun setRarWriteEnabled(value: Boolean) {
-        if (_state.value.rarWriteEnabled == value) return
-        _state.value = _state.value.copy(rarWriteEnabled = value)
-    }
 
     fun applyExplorerPrefs(sortBy: SortBy, ascending: Boolean, viewMode: ViewMode, foldersFirst: Boolean) {
         val s = _state.value
@@ -703,10 +702,11 @@ class BrowserViewModel(
                         }
                     }
                     if (token != loadToken) return@launch
-                    val selected = selectionFor(result.items)
+                    val filteredDeep = result.items.filter { matchesTypeFilter(it, s.typeFilter) }
+                    val selected = selectionFor(filteredDeep)
                     _state.update {
                         it.copy(
-                            items = result.items,
+                            items = filteredDeep,
                             isLoading = false,
                             searchDeep = true,
                             searchScanned = result.scanned,
@@ -727,6 +727,7 @@ class BrowserViewModel(
                     )
                         .asSequence()
                         .filter { !s.hideHidden || !it.name.startsWith(".") }
+                        .filter { matchesTypeFilter(it, s.typeFilter) }
                         .filter { search.isEmpty || it.matchesSearch(search) }
                         .toList()
                     if (token != loadToken) return@launch
@@ -754,6 +755,12 @@ class BrowserViewModel(
             }
         }
         searchJob = job
+    }
+
+    private fun matchesTypeFilter(item: FileItem, filter: TypeFilter): Boolean = when (filter) {
+        TypeFilter.ALL -> true
+        TypeFilter.FOLDERS -> item.isDirectory
+        TypeFilter.FILES -> !item.isDirectory
     }
 
     private fun searchOptions(s: BrowserUiState): SearchOptions = SearchOptions(
@@ -845,6 +852,14 @@ class BrowserViewModel(
             return
         }
         _state.value = s.copy(selected = all, isSelectionMode = true)
+    }
+
+    fun invertSelection() {
+        _state.update { s ->
+            val all = s.items.map { it.file.absolutePath }.toSet()
+            val inverted = all - s.selected
+            s.copy(selected = inverted, isSelectionMode = inverted.isNotEmpty())
+        }
     }
 
     fun clearSelection() {
@@ -993,7 +1008,7 @@ class BrowserViewModel(
                 }
                 when (policy) {
                     ConflictPolicy.REPLACE -> performExtract(
-                        context, request.archive, request.destDir, request.password, null, done
+                        context, request.archive, request.destDir, request.password, null, done, request.relaxLimits
                     )
                     ConflictPolicy.SKIP -> {
                         val only = request.topLevel.filterNot { request.existingNames.contains(it) }
@@ -1002,7 +1017,7 @@ class BrowserViewModel(
                             return
                         }
                         performExtract(
-                            context, request.archive, request.destDir, request.password, only, done
+                            context, request.archive, request.destDir, request.password, only, done, request.relaxLimits
                         )
                     }
                     ConflictPolicy.KEEP_BOTH -> {
@@ -1011,7 +1026,7 @@ class BrowserViewModel(
                             val taken = repo.listNames(parent, elevationEngine())
                             val renamed = uniqueName(request.destDir.name, taken)
                             performExtract(
-                                context, request.archive, File(parent, renamed), request.password, null, done
+                                context, request.archive, File(parent, renamed), request.password, null, done, request.relaxLimits
                             )
                         }
                     }
@@ -1141,22 +1156,45 @@ class BrowserViewModel(
         }
     }
 
-    fun startCompress(context: Context, name: String = "archive.zip", format: CompressFormat = CompressFormat.ZIP, password: String = "", encryptHeader: Boolean = true, onDone: (Result<Unit>) -> Unit = {}) {
+    fun startCompress(
+        context: Context,
+        name: String = "archive.zip",
+        format: CompressFormat = CompressFormat.ZIP,
+        password: String = "",
+        encryptHeader: Boolean = true,
+        destDir: File = _state.value.currentDir,
+        levelOverride: Int? = null,
+        splitSizeBytes: Long = 0L,
+        onDone: (Result<Unit>) -> Unit = {}
+    ) {
         val files = selectedFiles(); if (files.isEmpty()) return
-        if (format == CompressFormat.RAR && !_state.value.rarWriteEnabled) {
-            onDone(Result.failure(RarWriteLockedException()))
-            return
-        }
         val safeName = normalizeArchiveName(name, format)
-        val dest = File(_state.value.currentDir, safeName)
+        val dest = File(destDir, safeName)
+        val effectiveLevel = levelOverride ?: compressionLevelFor(format)
         clearSelection()
-        val taskId = TaskManager.startCompress(context, files, dest, format, password.ifEmpty { null }, _state.value.elevationMode, level = compressionLevelFor(format), encryptHeader = encryptHeader)
+        val taskId = TaskManager.startCompress(
+            context,
+            files,
+            dest,
+            format,
+            password.ifEmpty { null },
+            _state.value.elevationMode,
+            level = effectiveLevel,
+            encryptHeader = encryptHeader,
+            splitSizeBytes = splitSizeBytes
+        )
         progressTaskId.value = taskId
         observeTask(taskId, onDone)
     }
 
-    fun startExtract(context: Context, file: File, password: String = "", onDone: (Result<Unit>) -> Unit = {}) {
-        startExtractTo(context, file, File(file.parentFile, nameWithoutArchiveExtension(file.name)), password, onDone)
+    fun startExtract(
+        context: Context,
+        file: File,
+        password: String = "",
+        relaxLimits: Boolean = false,
+        onDone: (Result<Unit>) -> Unit = {}
+    ) {
+        startExtractTo(context, file, File(file.parentFile, nameWithoutArchiveExtension(file.name)), password, relaxLimits, onDone)
     }
 
     fun startExtractTo(
@@ -1164,12 +1202,9 @@ class BrowserViewModel(
         file: File,
         destDir: File,
         password: String = "",
+        relaxLimits: Boolean = false,
         onDone: (Result<Unit>) -> Unit = {}
     ) {
-        if (isRarArchive(file) && !_state.value.rarEnabled) {
-            onDone(Result.failure(RarDisabledException()))
-            return
-        }
         if (!FormatRegistry.isArchive(file.extension)) {
             onDone(Result.failure(IllegalArgumentException("Not archive"))); return
         }
@@ -1197,11 +1232,12 @@ class BrowserViewModel(
                     topLevel = topLevel,
                     destDir = dest,
                     existingNames = existing,
-                    names = conflicts
+                    names = conflicts,
+                    relaxLimits = relaxLimits
                 )
                 return@launch
             }
-            performExtract(context, file, dest, password, null, onDone)
+            performExtract(context, file, dest, password, null, onDone, relaxLimits)
         }
     }
 
@@ -1211,9 +1247,10 @@ class BrowserViewModel(
         destDir: File,
         password: String,
         onlyNames: List<String>?,
-        onDone: (Result<Unit>) -> Unit
+        onDone: (Result<Unit>) -> Unit,
+        relaxLimits: Boolean = false
     ) {
-        val taskId = TaskManager.startExtract(context, file, destDir, password.ifEmpty { null }, _state.value.elevationMode, onlyNames)
+        val taskId = TaskManager.startExtract(context, file, destDir, password.ifEmpty { null }, _state.value.elevationMode, onlyNames, relaxLimits = relaxLimits)
         progressTaskId.value = taskId
         observeTask(taskId, onDone)
     }
@@ -1237,6 +1274,56 @@ class BrowserViewModel(
             }
             refresh()
             onDone(r)
+        }
+    }
+
+    fun batchRename(items: List<BatchRenameItem>, onDone: (Result<Int>) -> Unit = {}) {
+        val changed = items.filter { it.hasChanged && it.conflict == null }
+        if (changed.isEmpty()) {
+            onDone(Result.success(0))
+            return
+        }
+        viewModelScope.launch {
+            val elevated = elevationEngine()
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val staged = ArrayList<Triple<File, File, String>>(changed.size)
+                    // Phase 1: move each source to a unique temporary sibling to avoid collisions/swaps
+                    for (entry in changed) {
+                        val parent = entry.file.parentFile ?: error("Cannot rename root")
+                        val tmpName = ".karchiver_batch_${java.util.UUID.randomUUID()}"
+                        val tmpRes = repo.renameFile(entry.file, tmpName, elevated)
+                        val tmpFile = tmpRes.getOrElse { err ->
+                            // Roll back previously staged files
+                            for ((orig, prevTmp, _) in staged.asReversed()) {
+                                runCatching { repo.renameFile(prevTmp, orig.name, elevated) }
+                            }
+                            throw err
+                        }
+                        staged.add(Triple(entry.file, tmpFile, entry.newName.trim()))
+                    }
+                    // Phase 2: move each temp file to its final target name
+                    var renamedCount = 0
+                    val donePairs = ArrayList<Pair<File, File>>(staged.size)
+                    for ((orig, tmpFile, targetName) in staged) {
+                        val finalRes = repo.renameFile(tmpFile, targetName, elevated)
+                        val finalFile = finalRes.getOrElse { err ->
+                            // Roll back current temp to original
+                            runCatching { repo.renameFile(tmpFile, orig.name, elevated) }
+                            throw err
+                        }
+                        donePairs.add(orig to finalFile)
+                        renamedCount++
+                    }
+                    if (donePairs.isNotEmpty()) {
+                        recordOp(ReversibleFileOp.Move(donePairs))
+                    }
+                    renamedCount
+                }
+            }
+            clearSelection()
+            refresh()
+            onDone(result)
         }
     }
 

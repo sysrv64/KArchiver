@@ -46,6 +46,24 @@ internal fun parseDrawerTabs(raw: String?): List<String> = raw
     ?.distinct()
     ?: emptyList()
 
+internal fun parseSearchHistory(raw: String?): List<String> = raw
+    ?.split('\n')
+    ?.map { it.trim() }
+    ?.filter { it.isNotEmpty() }
+    ?.distinct()
+    ?.take(SettingsRepository.MAX_SEARCH_HISTORY)
+    ?: emptyList()
+
+internal fun updateSearchHistory(
+    current: List<String>,
+    query: String,
+    maxSize: Int = SettingsRepository.MAX_SEARCH_HISTORY
+): List<String> {
+    val trimmed = query.trim().replace('\n', ' ').replace('\r', ' ').trim()
+    if (trimmed.isEmpty()) return current
+    return (listOf(trimmed) + current.filterNot { it == trimmed }).take(maxSize)
+}
+
 data class AppSettings(
     val openLastFolder: Boolean = true,
     val hideHidden: Boolean = false,
@@ -59,8 +77,6 @@ data class AppSettings(
     val defaultAscending: Boolean = true,
     val foldersFirst: Boolean = true,
     val confirmDelete: Boolean = true,
-    val rarEnabled: Boolean = true,
-    val rarWriteEnabled: Boolean = true,
     val barLifted: Boolean = false,
     val thematicIcons: Boolean = true,
     val apkSvgPreviews: Boolean = true,
@@ -84,7 +100,9 @@ data class AppSettings(
     val tarBz2CompressionLevel: Int = 6,
     val tarXzCompressionLevel: Int = 6,
     val tarZstCompressionLevel: Int = 3,
-    val rarCompressionLevel: Int = 3
+    val rarCompressionLevel: Int = 3,
+    val quickIconSelect: Boolean = false,
+    val searchHistory: List<String> = emptyList()
 ) {
     val trashEnabled: Boolean get() = drawerTabs.contains(DRAWER_TAB_TRASH)
     val historyEnabled: Boolean get() = drawerTabs.contains(DRAWER_TAB_HISTORY)
@@ -97,6 +115,7 @@ class SettingsRepository(private val appContext: Context) {
 
     companion object {
         const val MAX_RECENT_FOLDERS = 5
+        const val MAX_SEARCH_HISTORY = 10
     }
 
     private object Keys {
@@ -114,9 +133,7 @@ class SettingsRepository(private val appContext: Context) {
         val FOLDERS_FIRST = booleanPreferencesKey("folders_first")
         val CONFIRM_DELETE = booleanPreferencesKey("confirm_delete")
         val TRASH_ENABLED = booleanPreferencesKey("trash_enabled")
-        val RAR_ENABLED = booleanPreferencesKey("rar_enabled")
         val ELEVATION_MODE = stringPreferencesKey("elevation_mode")
-        val RAR_WRITE_ENABLED = booleanPreferencesKey("rar_write_enabled")
         val BAR_LIFTED = booleanPreferencesKey("bar_lifted")
         val THEMATIC_ICONS = booleanPreferencesKey("thematic_icons")
         val APK_SVG_PREVIEWS = booleanPreferencesKey("apk_svg_previews")
@@ -143,6 +160,8 @@ class SettingsRepository(private val appContext: Context) {
         val RAR_COMPRESSION_LEVEL = intPreferencesKey("rar_compression_level")
         val FAVORITES = stringSetPreferencesKey("favorite_paths")
         val FAVORITE_ORDER = stringPreferencesKey("favorite_order")
+        val QUICK_ICON_SELECT = booleanPreferencesKey("quick_icon_select")
+        val SEARCH_HISTORY = stringPreferencesKey("search_history")
     }
 
     val favoriteOrder: Flow<List<String>> = appContext.dataStore.data.map { p ->
@@ -257,8 +276,6 @@ class SettingsRepository(private val appContext: Context) {
             defaultAscending = p[Keys.DEFAULT_ASCENDING] ?: true,
             foldersFirst = p[Keys.FOLDERS_FIRST] ?: true,
             confirmDelete = p[Keys.CONFIRM_DELETE] ?: true,
-            rarEnabled = true,
-            rarWriteEnabled = true,
             barLifted = p[Keys.BAR_LIFTED] ?: false,
             thematicIcons = p[Keys.THEMATIC_ICONS] ?: true,
             apkSvgPreviews = p[Keys.APK_SVG_PREVIEWS] ?: true,
@@ -284,7 +301,9 @@ class SettingsRepository(private val appContext: Context) {
             tarBz2CompressionLevel = p[Keys.TAR_BZ2_COMPRESSION_LEVEL] ?: 6,
             tarXzCompressionLevel = p[Keys.TAR_XZ_COMPRESSION_LEVEL] ?: 6,
             tarZstCompressionLevel = p[Keys.TAR_ZST_COMPRESSION_LEVEL] ?: 3,
-            rarCompressionLevel = p[Keys.RAR_COMPRESSION_LEVEL] ?: 3
+            rarCompressionLevel = p[Keys.RAR_COMPRESSION_LEVEL] ?: 3,
+            quickIconSelect = p[Keys.QUICK_ICON_SELECT] ?: false,
+            searchHistory = parseSearchHistory(p[Keys.SEARCH_HISTORY])
         )
     }
 
@@ -336,18 +355,6 @@ class SettingsRepository(private val appContext: Context) {
     suspend fun setDrawerTutorialSeen(value: Boolean) = appContext.dataStore.edit {
         it[Keys.DRAWER_TUTORIAL_SEEN] = value
     }
-
-    suspend fun setRarEnabled(value: Boolean) =
-        appContext.dataStore.edit {
-            it[Keys.RAR_ENABLED] = value
-            if (!value) it[Keys.RAR_WRITE_ENABLED] = false
-        }
-
-    suspend fun setRarWriteEnabled(value: Boolean) =
-        appContext.dataStore.edit {
-            it[Keys.RAR_WRITE_ENABLED] = value
-            if (value) it[Keys.RAR_ENABLED] = true
-        }
 
     suspend fun setElevationMode(value: String) =
         appContext.dataStore.edit { it[Keys.ELEVATION_MODE] = value }
@@ -405,5 +412,19 @@ class SettingsRepository(private val appContext: Context) {
     suspend fun setThematicIcons(value: Boolean) = appContext.dataStore.edit { it[Keys.THEMATIC_ICONS] = value }
 
     suspend fun setApkSvgPreviews(value: Boolean) = appContext.dataStore.edit { it[Keys.APK_SVG_PREVIEWS] = value }
+
+    suspend fun setQuickIconSelect(value: Boolean) = appContext.dataStore.edit { it[Keys.QUICK_ICON_SELECT] = value }
+
+    suspend fun addSearchHistory(query: String) = appContext.dataStore.edit { p ->
+        val current = parseSearchHistory(p[Keys.SEARCH_HISTORY])
+        val updated = updateSearchHistory(current, query)
+        if (updated != current) {
+            p[Keys.SEARCH_HISTORY] = updated.joinToString("\n")
+        }
+    }
+
+    suspend fun clearSearchHistory() = appContext.dataStore.edit { p ->
+        p.remove(Keys.SEARCH_HISTORY)
+    }
 
 }

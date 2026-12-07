@@ -24,8 +24,8 @@ use crate::error::{ArchiveError, CANCEL_MARKER, LIMIT_MARKER, Result, classify_i
 use crate::io_util::{
     IO_BUF_CAP,
     AtomicFile, LimitState, Limits, check_cancelled, create_dir_all_checked, create_output_file,
-    is_cancelled, log_warn, reject_symlink_ancestors, safe_join, sanitize_entry_name,
-    set_file_mode,
+    apply_dir_mtimes_bottom_up, is_cancelled, log_warn, reject_symlink_ancestors, safe_join,
+    sanitize_entry_name, set_file_mode, set_file_mtime,
 };
 
 type RarsError = rars::Error;
@@ -93,11 +93,141 @@ fn map_err(e: RarsError, have_password: bool) -> ArchiveError {
     }
 }
 
-fn open_archive(archive: &Path, password: Option<&[u8]>, limits: &Limits) -> Result<rars::Archive> {
+/// Parse a `.part<N>.rar` filename (case-insensitive), returning `(base_lower, digit_width)`.
+fn parse_rar_part_name(lower: &str) -> Option<(String, usize)> {
+    let stem = lower.strip_suffix(".rar")?;
+    let dot_part = stem.rfind(".part")?;
+    let base = &stem[..dot_part];
+    let digits = &stem[dot_part + 5..];
+    if base.is_empty()
+        || digits.is_empty()
+        || !digits.bytes().all(|b| b.is_ascii_digit())
+        || digits.parse::<u32>().is_err()
+    {
+        return None;
+    }
+    Some((base.to_string(), digits.len()))
+}
+
+/// Discover all volume paths for a multi-volume `.partN.rar` set if `archive`
+/// follows the `.part<N>.rar` naming convention.
+fn resolve_rar_part_volumes(archive: &Path) -> Result<Option<Vec<PathBuf>>> {
+    let dir: PathBuf = archive
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(|| PathBuf::from("."));
+    let name = archive
+        .file_name()
+        .map(|n| n.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    let Some((base, width)) = parse_rar_part_name(&name) else {
+        return Ok(None);
+    };
+
+    let mut parts: HashMap<u32, PathBuf> = HashMap::new();
+    if let Ok(entries) = std::fs::read_dir(&dir) {
+        for entry in entries.flatten() {
+            let lower = entry.file_name().to_string_lossy().to_ascii_lowercase();
+            if let Some((b, _)) = parse_rar_part_name(&lower)
+                && b == base
+            {
+                let stem = &lower[..lower.len() - 4];
+                let digits = &stem[base.len() + 5..];
+                if let Ok(idx) = digits.parse::<u32>() {
+                    parts.insert(idx, entry.path());
+                }
+            }
+        }
+    }
+    if parts.is_empty() {
+        return Ok(None);
+    }
+
+    let mut indices: Vec<u32> = parts.keys().copied().collect();
+    indices.sort_unstable();
+    if indices[0] != 1 {
+        return Err(ArchiveError::invalid(format!(
+            "missing RAR volume: {}",
+            dir.join(format!("{base}.part{:0width$}.rar", 1)).display()
+        )));
+    }
+    for w in indices.windows(2) {
+        if w[1] != w[0] + 1 {
+            return Err(ArchiveError::invalid(format!(
+                "missing RAR volume: {}",
+                dir.join(format!("{base}.part{:0width$}.rar", w[0].saturating_add(1)))
+                    .display()
+            )));
+        }
+    }
+    Ok(Some(indices.iter().map(|i| parts[i].clone()).collect()))
+}
+
+fn open_volumes(
+    archive: &Path,
+    password: Option<&[u8]>,
+    limits: &Limits,
+) -> Result<Vec<rars::Archive>> {
     let have_password = password.is_some_and(|p| !p.is_empty());
     let clean = if have_password { password } else { None };
-    ArchiveReader::read_path_with_options(archive, read_options(clean, limits))
-        .map_err(|e| map_err(e, have_password))
+
+    if let Some(paths) = resolve_rar_part_volumes(archive)? {
+        let mut out = Vec::with_capacity(paths.len());
+        for p in paths {
+            check_cancelled()?;
+            let vol = ArchiveReader::read_path_with_options(&p, read_options(clean, limits))
+                .map_err(|e| map_err(e, have_password))?;
+            out.push(vol);
+        }
+        return Ok(out);
+    }
+
+    let first = ArchiveReader::read_path_with_options(archive, read_options(clean, limits))
+        .map_err(|e| map_err(e, have_password))?;
+    if !first.is_volume() {
+        return Ok(vec![first]);
+    }
+
+    // Old-style `.rar`, `.r00`, `.r01`... volume discovery via rars::Archive::volume_path.
+    let mut volumes = vec![first];
+    let mut index = 1usize;
+    loop {
+        check_cancelled()?;
+        let Some(next_path) = volumes[0].volume_path(archive, index) else {
+            break;
+        };
+        if !next_path.exists() {
+            break;
+        }
+        let vol = ArchiveReader::read_path_with_options(&next_path, read_options(clean, limits))
+            .map_err(|e| map_err(e, have_password))?;
+        volumes.push(vol);
+        index += 1;
+    }
+    Ok(volumes)
+}
+
+fn collect_members(volumes: &[rars::Archive], have_password: bool) -> Result<Vec<rars::ArchiveMember>> {
+    if volumes.len() == 1 {
+        Ok(volumes[0].members().collect())
+    } else {
+        rars::volume_members(volumes).map_err(|e| map_err(e, have_password))
+    }
+}
+
+fn member_mtime_millis(member: &rars::ArchiveMember) -> u64 {
+    let ts = member
+        .times()
+        .ok()
+        .and_then(|t| t.modified)
+        .or_else(|| member.meta.modification_time());
+    ts.map(|ts| {
+        (ts.unix_seconds().max(0) as u64)
+            .saturating_mul(1_000)
+            .saturating_add(u64::from(ts.nanoseconds() / 1_000_000))
+    })
+    .unwrap_or(0)
 }
 
 fn is_symlink(meta: &ExtractedEntryMeta) -> bool {
@@ -109,6 +239,8 @@ struct Shared {
     abort: Option<ArchiveError>,
     records: Vec<EntryRecord>,
     written: HashMap<usize, u64>,
+    file_mtimes: Vec<(PathBuf, u64)>,
+    dir_mtimes: Vec<(PathBuf, u64)>,
     total_written: u64,
     max_total: u64,
     max_read: u64,
@@ -357,12 +489,16 @@ fn extract_impl(
 ) -> Result<()> {
     std::fs::create_dir_all(dest)?;
     let dest_root = std::fs::canonicalize(dest)?;
-    let parsed = open_archive(archive, password, limits)?;
+    let clean = password.filter(|p| !p.is_empty());
+    let have_password = clean.is_some();
+    let volumes = open_volumes(archive, clean, limits)?;
+    let all_members = collect_members(&volumes, have_password)?;
     let mut sizes: HashMap<Vec<u8>, VecDeque<u64>> = HashMap::new();
+    let mut mtimes: HashMap<Vec<u8>, VecDeque<u64>> = HashMap::new();
     let mut members: usize = 0;
     let mut total: u64 = 0;
     let ratio_state = LimitState::new(limits);
-    for member in parsed.members() {
+    for member in &all_members {
         check_cancelled()?;
         members += 1;
         if members > limits.max_entries {
@@ -374,6 +510,11 @@ fn extract_impl(
         if filter.is_some_and(|f| !crate::backend::filter_matches(&member.meta.name_lossy(), f)) {
             continue;
         }
+        let mtime_ms = member_mtime_millis(member);
+        mtimes
+            .entry(member.meta.name.clone())
+            .or_default()
+            .push_back(mtime_ms);
         if member.meta.is_directory {
             continue;
         }
@@ -399,7 +540,7 @@ fn extract_impl(
     let mut warnings: Vec<String> = Vec::new();
     let mut counter: usize = 0;
 
-    let result = parsed.extract_to(password.filter(|p| !p.is_empty()), |meta| {
+    let mut open_cb = |meta: &ExtractedEntryMeta| {
         if filter.is_some_and(|f| !crate::backend::filter_matches(&meta.name_lossy(), f)) {
             return Ok(Box::new(Discard {
                 shared: Rc::clone(&shared),
@@ -411,10 +552,17 @@ fn extract_impl(
             &mut state,
             &shared,
             &mut sizes,
+            &mut mtimes,
             &mut warnings,
             &mut counter,
         )
-    });
+    };
+
+    let result = if volumes.len() == 1 {
+        volumes[0].extract_to_with_options(read_options(clean, limits), open_cb)
+    } else {
+        rars::extract_volumes_to_with_options(&volumes, read_options(clean, limits), &mut open_cb)
+    };
 
     if let Some(fatal) = shared.borrow_mut().abort.take() {
         return Err(fatal);
@@ -422,31 +570,45 @@ fn extract_impl(
     match result {
         Ok(()) => {}
         Err(e) => {
-            return Err(map_err(e, password.is_some_and(|p| !p.is_empty())));
+            return Err(map_err(e, have_password));
         }
     }
-    let shared_ref = shared.borrow();
-    for (index, record) in shared_ref.records.iter().enumerate() {
-        let written = shared_ref.written.get(&index).copied().unwrap_or(0);
-        if let Err(e) = state.finish_entry(&record.name, record.declared, written) {
-            if e.is_fatal() {
-                return Err(e);
+    let (file_mtimes, dir_mtimes) = {
+        let mut shared_mut = shared.borrow_mut();
+        for (index, record) in shared_mut.records.iter().enumerate() {
+            let written = shared_mut.written.get(&index).copied().unwrap_or(0);
+            if let Err(e) = state.finish_entry(&record.name, record.declared, written) {
+                if e.is_fatal() {
+                    return Err(e);
+                }
+                warnings.push(format!("{}: {e}", record.name));
             }
-            warnings.push(format!("{}: {e}", record.name));
+        }
+        (
+            std::mem::take(&mut shared_mut.file_mtimes),
+            std::mem::take(&mut shared_mut.dir_mtimes),
+        )
+    };
+    for (path, mtime_ms) in file_mtimes {
+        if mtime_ms > 0 {
+            let _ = set_file_mtime(&path, mtime_ms);
         }
     }
+    apply_dir_mtimes_bottom_up(dir_mtimes);
     for w in &warnings {
         log_warn(format!("rar entry skipped: {w}"));
     }
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn open_entry(
     meta: &ExtractedEntryMeta,
     dest_root: &Path,
     state: &mut LimitState,
     shared: &Rc<RefCell<Shared>>,
     sizes: &mut HashMap<Vec<u8>, VecDeque<u64>>,
+    mtimes: &mut HashMap<Vec<u8>, VecDeque<u64>>,
     warnings: &mut Vec<String>,
     counter: &mut usize,
 ) -> RarsResult<Box<dyn Write>> {
@@ -457,6 +619,10 @@ fn open_entry(
         }));
     }
     let declared = sizes.get_mut(&meta.name).and_then(VecDeque::pop_front);
+    let mtime_ms = mtimes
+        .get_mut(&meta.name)
+        .and_then(VecDeque::pop_front)
+        .unwrap_or(0);
     let name = match sanitize_entry_name(&meta.name_lossy()) {
         Ok(n) => n,
         Err(e) => {
@@ -467,8 +633,15 @@ fn open_entry(
         }
     };
     if meta.is_directory {
-        match safe_join(dest_root, &name).and_then(|out| create_dir_all_checked(dest_root, &out)) {
-            Ok(()) => {}
+        match safe_join(dest_root, &name).and_then(|out| {
+            create_dir_all_checked(dest_root, &out)?;
+            Ok(out)
+        }) {
+            Ok(out) => {
+                if mtime_ms > 0 {
+                    shared.borrow_mut().dir_mtimes.push((out, mtime_ms));
+                }
+            }
             Err(e) => warnings.push(format!("{name}: {e}")),
         }
         return Ok(Box::new(Discard {
@@ -533,10 +706,13 @@ fn open_entry(
     }
     let index = *counter;
     *counter += 1;
-    shared
-        .borrow_mut()
-        .records
-        .push(EntryRecord { name, declared });
+    {
+        let mut s = shared.borrow_mut();
+        s.records.push(EntryRecord { name, declared });
+        if mtime_ms > 0 {
+            s.file_mtimes.push((out, mtime_ms));
+        }
+    }
     Ok(Box::new(BudgetWriter {
         inner: BufWriter::with_capacity(IO_BUF_CAP, file),
         allowance,
@@ -548,9 +724,10 @@ fn open_entry(
 }
 
 pub fn list(archive: &Path) -> Result<Vec<String>> {
-    let parsed = open_archive(archive, None, &Limits::default())?;
-    let mut out = Vec::new();
-    for member in parsed.members() {
+    let volumes = open_volumes(archive, None, &Limits::default())?;
+    let members = collect_members(&volumes, false)?;
+    let mut out = Vec::with_capacity(members.len());
+    for member in members {
         check_cancelled()?;
         out.push(member.meta.name_lossy());
     }
@@ -569,20 +746,15 @@ pub fn list_detailed_with_password(archive: &Path, password: &str) -> Result<Pre
 }
 
 fn list_detailed_impl(archive: &Path, password: Option<&[u8]>) -> Result<PreviewListing> {
-    let parsed = open_archive(archive, password, &Limits::default())?;
-    let mut out = Vec::new();
-    for member in parsed.members() {
+    let have_password = password.is_some_and(|p| !p.is_empty());
+    let volumes = open_volumes(archive, password, &Limits::default())?;
+    let members = collect_members(&volumes, have_password)?;
+    let mut out = Vec::with_capacity(members.len());
+    for member in &members {
         check_cancelled()?;
         let meta = &member.meta;
         let is_dir = meta.is_directory;
-        let modified = meta
-            .modification_time()
-            .map(|ts| {
-                (ts.unix_seconds().max(0) as u64)
-                    .saturating_mul(1_000)
-                    .saturating_add(u64::from(ts.nanoseconds() / 1_000_000))
-            })
-            .unwrap_or(0);
+        let modified = member_mtime_millis(member);
         out.push(PreviewEntry {
             name: meta.name_lossy(),
             size: if is_dir { 0 } else { meta.unpacked_size },
@@ -605,25 +777,30 @@ pub fn search_content(
     let limits = Limits::default();
     let clean = password.filter(|p| !p.is_empty()).map(|p| p.as_bytes());
     let have_password = clean.is_some();
-    let parsed = open_archive(archive, clean, &limits)?;
+    let volumes = open_volumes(archive, clean, &limits)?;
     let out: Rc<RefCell<Vec<ContentMatch>>> = Rc::new(RefCell::new(Vec::new()));
     let needle = needle.to_string();
-    let result = parsed.extract_to(clean, |meta| {
+    let mut open_cb = |meta: &ExtractedEntryMeta| {
         if is_cancelled() {
             return Err(rars::Error::Cancelled);
         }
         if meta.is_directory || is_symlink(meta) {
-            return Ok(Box::new(io::sink()));
+            return Ok(Box::new(io::sink()) as Box<dyn Write>);
         }
         match Scanner::new(&needle, case_sensitive, max_bytes) {
             Some(scanner) => Ok(Box::new(SearchWriter {
                 scanner,
                 name: meta.name_lossy(),
                 out: Rc::clone(&out),
-            })),
-            None => Ok(Box::new(io::sink())),
+            }) as Box<dyn Write>),
+            None => Ok(Box::new(io::sink()) as Box<dyn Write>),
         }
-    });
+    };
+    let result = if volumes.len() == 1 {
+        volumes[0].extract_to_with_options(read_options(clean, &limits), open_cb)
+    } else {
+        rars::extract_volumes_to_with_options(&volumes, read_options(clean, &limits), &mut open_cb)
+    };
     if is_cancelled() {
         return Err(ArchiveError::Cancelled);
     }
@@ -678,10 +855,13 @@ pub fn test_with_password(archive: &Path, limits: &Limits, password: &str) -> Re
 
 fn test_impl(archive: &Path, limits: &Limits, password: Option<&[u8]>) -> Result<TestReport> {
     crate::io_util::progress_reset(0);
-    let parsed = open_archive(archive, password, limits)?;
+    let clean = password.filter(|p| !p.is_empty());
+    let have_password = clean.is_some();
+    let volumes = open_volumes(archive, clean, limits)?;
+    let members = collect_members(&volumes, have_password)?;
     let mut entries = 0usize;
     let mut total_size = 0u64;
-    for member in parsed.members() {
+    for member in &members {
         check_cancelled()?;
         entries += 1;
         if entries > limits.max_entries {
@@ -694,9 +874,12 @@ fn test_impl(archive: &Path, limits: &Limits, password: Option<&[u8]>) -> Result
             total_size = total_size.saturating_add(member.meta.unpacked_size);
         }
     }
-    let clean = password.filter(|p| !p.is_empty());
-    let have_password = clean.is_some();
-    match parsed.test(clean) {
+    let test_res = if volumes.len() == 1 {
+        volumes[0].test_with_options(read_options(clean, limits))
+    } else {
+        rars::test_volumes_with_options(&volumes, read_options(clean, limits))
+    };
+    match test_res {
         Ok(()) => Ok(TestReport {
             entries,
             total_size,

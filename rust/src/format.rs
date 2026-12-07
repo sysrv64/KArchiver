@@ -86,6 +86,9 @@ impl Format {
         if is_split_zip_suffix(&lower) {
             return Some(Format::Zip);
         }
+        if is_split_7z_suffix(&lower) {
+            return Some(Format::SevenZ);
+        }
         // Ordered longest / most specific first.
         for (suffix, format) in [
             (".tar.gz", Format::TarGz),
@@ -154,6 +157,16 @@ impl Format {
         }
         None
     }
+}
+
+fn is_split_7z_suffix(lower: &str) -> bool {
+    if let Some(i) = lower.rfind(".7z.") {
+        let tail = &lower[i + 4..];
+        if !tail.is_empty() && tail.bytes().all(|b| b.is_ascii_digit()) {
+            return true;
+        }
+    }
+    false
 }
 
 fn is_split_zip_suffix(lower: &str) -> bool {
@@ -235,6 +248,8 @@ mod tests {
         assert_eq!(Format::from_extension("a.tar.gz"), Some(Format::TarGz));
         assert_eq!(Format::from_extension("a.TGZ"), Some(Format::TarGz));
         assert_eq!(Format::from_extension("a.7z"), Some(Format::SevenZ));
+        assert_eq!(Format::from_extension("a.7z.001"), Some(Format::SevenZ));
+        assert_eq!(Format::from_extension("a.7z.002"), Some(Format::SevenZ));
         assert_eq!(Format::from_extension("a.gz"), Some(Format::Gzip));
         assert_eq!(Format::from_extension("a.unknown"), None);
     }

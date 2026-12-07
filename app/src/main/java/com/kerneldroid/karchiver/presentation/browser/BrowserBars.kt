@@ -277,7 +277,9 @@ internal fun SelectionTopBar(
     count: Int,
     allSelected: Boolean,
     onClose: () -> Unit,
-    onSelectAll: () -> Unit
+    onSelectAll: () -> Unit,
+    selectedSizeBytes: Long = 0L,
+    onInvertSelection: (() -> Unit)? = null
 ) {
     TopAppBar(
         colors = TopAppBarDefaults.topAppBarColors(
@@ -288,19 +290,34 @@ internal fun SelectionTopBar(
             IconButton(onClick = onClose) { Icon(AppSymbols.Close, stringResource(R.string.action_cancel)) }
         },
         title = {
-            AnimatedContent(
-                targetState = count,
-                transitionSpec = {
-                    val dir = if (targetState > initialState) 1 else -1
-                    (fadeIn(KArchiverMotion.fastFade) + slideInVertically(KArchiverMotion.snappySpatial) { dir * it / 2 }) togetherWith
-                        (fadeOut(KArchiverMotion.fastFade) + slideOutVertically(KArchiverMotion.snappySpatial) { -dir * it / 2 })
-                },
-                label = "selectedCount"
-            ) { n ->
-                Text(stringResource(R.string.browser_selected_count, n), style = MaterialTheme.typography.titleLarge)
+            Column {
+                AnimatedContent(
+                    targetState = count,
+                    transitionSpec = {
+                        val dir = if (targetState > initialState) 1 else -1
+                        (fadeIn(KArchiverMotion.fastFade) + slideInVertically(KArchiverMotion.snappySpatial) { dir * it / 2 }) togetherWith
+                            (fadeOut(KArchiverMotion.fastFade) + slideOutVertically(KArchiverMotion.snappySpatial) { -dir * it / 2 })
+                    },
+                    label = "selectedCount"
+                ) { n ->
+                    Text(stringResource(R.string.browser_selected_count, n), style = MaterialTheme.typography.titleLarge)
+                }
+                if (selectedSizeBytes > 0L) {
+                    Text(
+                        text = formatBytes(selectedSizeBytes),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1
+                    )
+                }
             }
         },
         actions = {
+            if (onInvertSelection != null) {
+                IconButton(onClick = onInvertSelection) {
+                    Icon(AppSymbols.Refresh, stringResource(R.string.browser_invert_selection))
+                }
+            }
             IconButton(onClick = onSelectAll) {
                 if (allSelected) {
                     Icon(AppSymbols.Deselect, stringResource(R.string.browser_deselect_all))

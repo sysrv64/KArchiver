@@ -27,8 +27,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DatePicker
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.Surface
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.DropdownMenuGroup
 import androidx.compose.material3.DropdownMenuItem
@@ -50,18 +55,28 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import androidx.core.graphics.drawable.toBitmap
 import com.kerneldroid.karchiver.R
+import com.kerneldroid.karchiver.data.ChecksumCalculator
+import com.kerneldroid.karchiver.data.FileChecksums
 import com.kerneldroid.karchiver.data.FileProperties
 import com.kerneldroid.karchiver.data.FileSystemRepository
 import com.kerneldroid.karchiver.data.FormatRegistry
@@ -90,6 +105,8 @@ fun FileOverflowMenu(
     onAddFavorites: (() -> Unit)? = null,
     onRemoveFavorites: (() -> Unit)? = null,
     onInvertFavorites: (() -> Unit)? = null,
+    onRename: (() -> Unit)? = null,
+    onBatchRename: (() -> Unit)? = null,
     onProperties: () -> Unit,
     onShare: () -> Unit,
     onOpenWith: () -> Unit,
@@ -100,7 +117,7 @@ fun FileOverflowMenu(
         if (!expanded) showFavSubmenu = false
     }
     val hasFavActions = favoriteState != null && onAddFavorites != null && onRemoveFavorites != null
-    val showTopGroup = single || hasFavActions
+    val showTopGroup = single || (!single && onBatchRename != null) || hasFavActions
     DropdownMenuPopup(
         expanded = expanded && !showFavSubmenu,
         onDismissRequest = onDismiss
@@ -109,6 +126,20 @@ fun FileOverflowMenu(
             DropdownMenuGroup(
                 shapes = MenuDefaults.groupShape(index = 0, count = 2)
             ) {
+                if (single && onRename != null) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.action_rename)) },
+                        trailingIcon = { Icon(AppSymbols.Edit, null, Modifier.size(20.dp)) },
+                        onClick = { onDismiss(); onRename() }
+                    )
+                }
+                if (!single && onBatchRename != null) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.action_batch_rename)) },
+                        trailingIcon = { Icon(AppSymbols.Edit, null, Modifier.size(20.dp)) },
+                        onClick = { onDismiss(); onBatchRename() }
+                    )
+                }
                 if (single) {
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.action_properties)) },
@@ -252,11 +283,18 @@ private fun octalToSymbolic(mode: Int): String {
     return bits.joinToString("") { (mask, c) -> if (mode and mask != 0) c.toString() else "-" }
 }
 
+internal fun initialRenameSelection(name: String, isDirectory: Boolean): TextRange {
+    if (isDirectory || name.isEmpty()) return TextRange(0, name.length)
+    val dot = name.lastIndexOf('.')
+    return if (dot > 0) TextRange(0, dot) else TextRange(0, name.length)
+}
+
 interface PropertiesTarget {
     val title: String
     val canRename: Boolean get() = false
     val canSetModified: Boolean get() = false
     val canChmod: Boolean get() = false
+    val checksumFile: File? get() = null
     suspend fun load(): FileProperties
     fun rename(newName: String, onDone: (Result<Unit>) -> Unit) = onDone(Result.failure(UnsupportedOperationException()))
     fun setModified(millis: Long, onDone: (Result<Unit>) -> Unit) = onDone(Result.failure(UnsupportedOperationException()))
@@ -275,6 +313,7 @@ class FilePropertiesTarget(
     override val canRename: Boolean get() = true
     override val canSetModified: Boolean get() = true
     override val canChmod: Boolean get() = true
+    override val checksumFile: File? get() = file.takeIf { it.isFile }
     override suspend fun load(): FileProperties = repo.loadProperties(file, elevated)
     override fun rename(newName: String, onDone: (Result<Unit>) -> Unit) =
         onRenameRequest(newName) { r -> onDone(r.map { }) }
@@ -352,6 +391,13 @@ fun PropertiesSheet(
     var reloadTick by remember(target) { mutableStateOf(0) }
     var showRename by remember(target) { mutableStateOf(false) }
     var showDatePicker by remember(target) { mutableStateOf(false) }
+    var checksums by remember(target) { mutableStateOf<FileChecksums?>(null) }
+    var checksumComputing by remember(target) { mutableStateOf(false) }
+    var checksumError by remember(target) { mutableStateOf(false) }
+    var compareHash by remember(target) { mutableStateOf("") }
+    var copiedLabel by remember(target) { mutableStateOf<String?>(null) }
+    val checksumScope = rememberCoroutineScope()
+    val context = LocalContext.current
     LaunchedEffect(target, reloadTick) {
         props = withContext(Dispatchers.IO) { runCatching { target.load() }.getOrNull() }
         loaded = true
@@ -486,10 +532,117 @@ fun PropertiesSheet(
                     ) { Text(stringResource(R.string.browser_apply)) }
                 }
             }
+            val fileForChecksum = target.checksumFile
+            if (fileForChecksum != null) {
+                HorizontalDivider()
+                Text(stringResource(R.string.browser_checksums_title), style = MaterialTheme.typography.titleSmall)
+                when {
+                    checksumComputing -> {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        Text(
+                            stringResource(R.string.browser_checksums_calculating),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    checksums == null -> {
+                        if (checksumError) {
+                            Text(
+                                stringResource(R.string.browser_checksums_failed),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
+                        FilledTonalButton(
+                            onClick = {
+                                checksumComputing = true
+                                checksumError = false
+                                checksumScope.launch {
+                                    val res = runCatching { ChecksumCalculator.compute(fileForChecksum) }
+                                    checksumComputing = false
+                                    res.fold(
+                                        onSuccess = { checksums = it },
+                                        onFailure = { checksumError = true }
+                                    )
+                                }
+                            }
+                        ) {
+                            Text(stringResource(R.string.browser_checksums_calculate))
+                        }
+                    }
+                    else -> {
+                        val cs = checksums!!
+                        fun copyHash(label: String, value: String) {
+                            val clipboard = context.getSystemService(ClipboardManager::class.java)
+                            clipboard?.setPrimaryClip(ClipData.newPlainText(label, value))
+                            copiedLabel = label
+                        }
+                        ChecksumRow(
+                            label = "MD5",
+                            hash = cs.md5,
+                            copied = copiedLabel == "MD5",
+                            onClick = { copyHash("MD5", cs.md5) }
+                        )
+                        ChecksumRow(
+                            label = "SHA-1",
+                            hash = cs.sha1,
+                            copied = copiedLabel == "SHA-1",
+                            onClick = { copyHash("SHA-1", cs.sha1) }
+                        )
+                        ChecksumRow(
+                            label = "SHA-256",
+                            hash = cs.sha256,
+                            copied = copiedLabel == "SHA-256",
+                            onClick = { copyHash("SHA-256", cs.sha256) }
+                        )
+                        OutlinedTextField(
+                            value = compareHash,
+                            onValueChange = { compareHash = it },
+                            label = { Text(stringResource(R.string.browser_checksums_compare_label)) },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        if (compareHash.isNotBlank()) {
+                            val matched = ChecksumCalculator.matchesHash(compareHash, cs.md5) ||
+                                ChecksumCalculator.matchesHash(compareHash, cs.sha1) ||
+                                ChecksumCalculator.matchesHash(compareHash, cs.sha256)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    if (matched) AppSymbols.CheckCircle else AppSymbols.ErrorOutline,
+                                    null,
+                                    modifier = Modifier.size(18.dp),
+                                    tint = if (matched) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
+                                )
+                                Text(
+                                    stringResource(
+                                        if (matched) R.string.browser_checksums_match else R.string.browser_checksums_mismatch
+                                    ),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (matched) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
+                                )
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
     if (showRename) {
-        var draft by remember(props?.path) { mutableStateOf(props?.name.orEmpty()) }
+        val currentName = props?.name.orEmpty()
+        val isDir = props?.isDir == true
+        var draft by remember(props?.path) {
+            mutableStateOf(
+                TextFieldValue(
+                    text = currentName,
+                    selection = initialRenameSelection(currentName, isDir)
+                )
+            )
+        }
+        val focusRequester = remember { FocusRequester() }
+        LaunchedEffect(Unit) { focusRequester.requestFocus() }
         AlertDialog(
             onDismissRequest = { showRename = false },
             icon = { Icon(AppSymbols.Edit, null) },
@@ -499,14 +652,15 @@ fun PropertiesSheet(
                     value = draft,
                     onValueChange = { draft = it },
                     label = { Text(stringResource(R.string.word_name)) },
-                    singleLine = true
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().focusRequester(focusRequester)
                 )
             },
             confirmButton = {
                 TextButton(
-                    enabled = draft.isNotBlank() && draft.trim() != props?.name,
+                    enabled = draft.text.isNotBlank() && draft.text.trim() != props?.name,
                     onClick = {
-                        val name = draft.trim()
+                        val name = draft.text.trim()
                         showRename = false
                         target.rename(name) { reloadTick++ }
                     }
@@ -671,5 +825,57 @@ private fun PropRow(label: String, value: String) {
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
+    }
+}
+
+@Composable
+private fun ChecksumRow(
+    label: String,
+    hash: String,
+    copied: Boolean,
+    onClick: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Column(Modifier.weight(1f)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(label, style = MaterialTheme.typography.labelMedium)
+                    if (copied) {
+                        Text(
+                            stringResource(R.string.browser_checksums_copied),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+                Text(
+                    hash,
+                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Icon(
+                AppSymbols.ContentCopy,
+                stringResource(R.string.action_copy),
+                modifier = Modifier.size(18.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
     }
 }

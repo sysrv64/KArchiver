@@ -156,4 +156,14 @@
     <string name="settings_thematic_icons_subtitle">为 Download、Music、Pictures、Movies、Documents 和 Android 文件夹显示分类图标。</string>
     <string name="settings_apk_svg_previews">APK 和 SVG 图标</string>
     <string name="settings_apk_svg_previews_subtitle">加载 APK/APKS/APKM/XAPK 应用图标以及 SVG 文件预览。</string>
+    <string name="settings_section_interface">界面</string>
+    <string name="settings_elevated_top_bar">悬浮顶栏</string>
+    <string name="settings_elevated_top_bar_subtitle">将顶栏抬高于内容区域。也可以长按任意顶栏快速切换。</string>
+    <string name="settings_reset_drawer_tabs">重置侧边栏标签</string>
+    <string name="settings_reset_drawer_tabs_subtitle">恢复默认的导航抽屉标签及顺序。</string>
+    <string name="settings_reset_drawer_tabs_title">重置侧边栏标签？</string>
+    <string name="settings_reset_drawer_tabs_message">导航抽屉将恢复为默认标签和顺序。</string>
+    <string name="settings_reset_drawer_tabs_confirm">重置</string>
+    <string name="settings_quick_icon_select">点击图标快速选择</string>
+    <string name="settings_quick_icon_select_subtitle">在列表视图中点击文件或文件夹图标即可切换选中状态，无需长按。</string>
 </resources>

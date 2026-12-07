@@ -27,6 +27,8 @@ pub struct CompressionOptions {
     /// Encrypt archive headers (file list) when password-protecting 7z archives.
     /// Defaults to `true`.
     pub encrypt_header: bool,
+    /// Optional split segment size in bytes for split ZIP creation.
+    pub split_size_bytes: Option<u64>,
 }
 
 impl Default for CompressionOptions {
@@ -34,6 +36,7 @@ impl Default for CompressionOptions {
         Self {
             level: None,
             encrypt_header: true,
+            split_size_bytes: None,
         }
     }
 }

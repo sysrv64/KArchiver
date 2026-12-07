@@ -39,6 +39,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingToolbarDefaults
 import androidx.compose.material3.HorizontalFloatingToolbar
 import androidx.compose.material3.IconButton
@@ -49,6 +50,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.foundation.clickable
@@ -732,7 +735,7 @@ fun ArchiveExplorerRoute(
         var format by remember { mutableStateOf(defaultCompressFormatFor(settings)) }
         var compressPassword by remember { mutableStateOf("") }
         var encryptHeader by rememberSaveable { mutableStateOf(true) }
-        var formatMenu by remember { mutableStateOf(false) }
+        val formatScroll = rememberScrollState()
         val finalName = normalizeArchiveName(name.ifBlank { defaultBase }, format)
         AlertDialog(
             onDismissRequest = { showCompressDialog = false },
@@ -740,6 +743,21 @@ fun ArchiveExplorerRoute(
             title = { Text(stringResource(R.string.archive_compress_title)) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(formatScroll),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        CompressFormat.entries.forEach { entry ->
+                            FilterChip(
+                                selected = format == entry,
+                                onClick = {
+                                    format = entry
+                                    name = normalizeArchiveName(name.ifBlank { defaultBase }, entry)
+                                },
+                                label = { Text(entry.label) }
+                            )
+                        }
+                    }
                     OutlinedTextField(
                         value = name,
                         onValueChange = { name = it },
@@ -747,21 +765,6 @@ fun ArchiveExplorerRoute(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
-                    Box {
-                        TextButton(onClick = { formatMenu = true }) {
-                            Text(stringResource(if (format == CompressFormat.ZIP) R.string.archive_zip else R.string.archive_7z))
-                        }
-                        DropdownMenu(expanded = formatMenu, onDismissRequest = { formatMenu = false }) {
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.archive_zip)) },
-                                onClick = { format = CompressFormat.ZIP; formatMenu = false }
-                            )
-                            DropdownMenuItem(
-                                text = { Text(stringResource(R.string.archive_7z)) },
-                                onClick = { format = CompressFormat.SEVEN_Z; formatMenu = false }
-                            )
-                        }
-                    }
                     KArchiverPasswordField(
                         value = compressPassword,
                         onValueChange = { compressPassword = it },
@@ -960,10 +963,8 @@ private fun compressionLevelFor(settings: AppSettings?, format: CompressFormat):
     return CompressionLevels.clamp(format, settings.compressionLevel(format))
 }
 
-private fun defaultCompressFormatFor(settings: AppSettings?): CompressFormat {
-    val chosen = settings?.defaultCompressFormatEnum() ?: CompressFormat.ZIP
-    return if (chosen == CompressFormat.ZIP || chosen == CompressFormat.SEVEN_Z) chosen else CompressFormat.ZIP
-}
+private fun defaultCompressFormatFor(settings: AppSettings?): CompressFormat =
+    settings?.defaultCompressFormatEnum() ?: CompressFormat.ZIP
 
 private fun treeUriToPrimaryPath(uri: Uri): File? {
     return try {

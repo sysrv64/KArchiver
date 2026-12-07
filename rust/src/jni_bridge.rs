@@ -18,7 +18,7 @@ use serde::Serialize;
 use crate::backend;
 use crate::error::{ArchiveError, Result};
 use crate::format;
-use crate::io_util::{CODE_CANCELLED, CODE_OK, Limits, clear_cancel, request_cancel};
+use crate::io_util::{CODE_CANCELLED, CODE_OK, Limits, TaskGuard, request_cancel};
 
 fn throw(env: &mut Env, msg: impl AsRef<str>) {
     let _ = env.throw_new(
@@ -56,9 +56,22 @@ fn compression_options(level: jint) -> backend::CompressionOptions {
 }
 
 fn compression_options_with_header(level: jint, encrypt_header: bool) -> backend::CompressionOptions {
+    compression_options_full(level, encrypt_header, 0)
+}
+
+fn compression_options_full(
+    level: jint,
+    encrypt_header: bool,
+    split_size_bytes: jlong,
+) -> backend::CompressionOptions {
     backend::CompressionOptions {
         level: if level < 0 { None } else { Some(level) },
         encrypt_header,
+        split_size_bytes: if split_size_bytes > 0 {
+            Some(split_size_bytes as u64)
+        } else {
+            None
+        },
     }
 }
 
@@ -191,7 +204,7 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_compress(
     let mut guard = unsafe { AttachGuard::from_unowned(env.as_raw()) };
     let env = guard.borrow_env_mut();
     let outcome = catch_unwind(AssertUnwindSafe(|| -> Result<()> {
-        let _guard = crate::io_util::TaskGuard::new(task_id as u64);
+        let _guard = TaskGuard::new(task_id);
         let sources = read_sources(env, &src_array)?;
         let dest = PathBuf::from(read_string(env, &dest_str)?);
         let format = format::format_for_destination(&dest)?;
@@ -218,7 +231,7 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_extract(
     let mut guard = unsafe { AttachGuard::from_unowned(env.as_raw()) };
     let env = guard.borrow_env_mut();
     let outcome = catch_unwind(AssertUnwindSafe(|| -> Result<()> {
-        let _guard = crate::io_util::TaskGuard::new(task_id as u64);
+        let _guard = TaskGuard::new(task_id);
         let archive = PathBuf::from(read_string(env, &archive_str)?);
         let dest = PathBuf::from(read_string(env, &dest_str)?);
         let format = format::detect(&archive)?;
@@ -239,7 +252,7 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_extractFil
     let mut guard = unsafe { AttachGuard::from_unowned(env.as_raw()) };
     let env = guard.borrow_env_mut();
     let outcome = catch_unwind(AssertUnwindSafe(|| -> Result<()> {
-        let _guard = crate::io_util::TaskGuard::new(task_id as u64);
+        let _guard = TaskGuard::new(task_id);
         let archive = PathBuf::from(read_string(env, &archive_str)?);
         let dest = PathBuf::from(read_string(env, &dest_str)?);
         let names = read_strings(env, &names_array)?;
@@ -262,7 +275,7 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_extractFil
     let mut guard = unsafe { AttachGuard::from_unowned(env.as_raw()) };
     let env = guard.borrow_env_mut();
     let outcome = catch_unwind(AssertUnwindSafe(|| -> Result<()> {
-        let _guard = crate::io_util::TaskGuard::new(task_id as u64);
+        let _guard = TaskGuard::new(task_id);
         let archive = PathBuf::from(read_string(env, &archive_str)?);
         let dest = PathBuf::from(read_string(env, &dest_str)?);
         let names = read_strings(env, &names_array)?;
@@ -283,7 +296,7 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_listArchiv
     let mut guard = unsafe { AttachGuard::from_unowned(env.as_raw()) };
     let env = guard.borrow_env_mut();
     let outcome = catch_unwind(AssertUnwindSafe(|| -> Result<Vec<String>> {
-        clear_cancel();
+        let _guard = TaskGuard::ephemeral();
         let archive = PathBuf::from(read_string(env, &archive_str)?);
         let format = format::detect(&archive)?;
         backend::list(&archive, format)
@@ -374,7 +387,7 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_listArchiv
     let mut guard = unsafe { AttachGuard::from_unowned(env.as_raw()) };
     let env = guard.borrow_env_mut();
     let outcome = catch_unwind(AssertUnwindSafe(|| -> Result<String> {
-        clear_cancel();
+        let _guard = TaskGuard::ephemeral();
         let archive = PathBuf::from(read_string(env, &archive_str)?);
         let format = format::detect(&archive)?;
         let listing = backend::list_detailed(&archive, format)?;
@@ -413,7 +426,7 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_cancelTask
     _class: JClass,
     task_id: jlong,
 ) {
-    crate::io_util::task_request_cancel(task_id as u64);
+    crate::io_util::task_request_cancel(task_id);
 }
 
 #[unsafe(no_mangle)]
@@ -442,7 +455,7 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_getTaskPro
 ) -> JLongArray<'local> {
     let mut guard = unsafe { AttachGuard::from_unowned(env.as_raw()) };
     let env = guard.borrow_env_mut();
-    let (done, total) = crate::io_util::task_progress_get(task_id as u64);
+    let (done, total) = crate::io_util::task_progress_get(task_id);
     let vals = [done as jlong, total as jlong];
     match JLongArray::new(env, 2) {
         Ok(arr) => match arr.set_region(env, 0, &vals) {
@@ -467,7 +480,7 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_compressWi
     let mut guard = unsafe { AttachGuard::from_unowned(env.as_raw()) };
     let env = guard.borrow_env_mut();
     let outcome = catch_unwind(AssertUnwindSafe(|| -> Result<()> {
-        let _guard = crate::io_util::TaskGuard::new(task_id as u64);
+        let _guard = TaskGuard::new(task_id);
         let sources = read_sources(env, &src_array)?;
         let dest = PathBuf::from(read_string(env, &dest_str)?);
         let password = read_password(env, &password_bytes)?;
@@ -498,7 +511,7 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_compressWi
     let mut guard = unsafe { AttachGuard::from_unowned(env.as_raw()) };
     let env = guard.borrow_env_mut();
     let outcome = catch_unwind(AssertUnwindSafe(|| -> Result<()> {
-        let _guard = crate::io_util::TaskGuard::new(task_id as u64);
+        let _guard = TaskGuard::new(task_id);
         let sources = read_sources(env, &src_array)?;
         let dest = PathBuf::from(read_string(env, &dest_str)?);
         let password = read_password(env, &password_bytes)?;
@@ -528,7 +541,7 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_extractWit
     let mut guard = unsafe { AttachGuard::from_unowned(env.as_raw()) };
     let env = guard.borrow_env_mut();
     let outcome = catch_unwind(AssertUnwindSafe(|| -> Result<()> {
-        let _guard = crate::io_util::TaskGuard::new(task_id as u64);
+        let _guard = TaskGuard::new(task_id);
         let archive = PathBuf::from(read_string(env, &archive_str)?);
         let dest = PathBuf::from(read_string(env, &dest_str)?);
         let password = read_password(env, &password_bytes)?;
@@ -551,7 +564,7 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_listArchiv
     let mut guard = unsafe { AttachGuard::from_unowned(env.as_raw()) };
     let env = guard.borrow_env_mut();
     let outcome = catch_unwind(AssertUnwindSafe(|| -> Result<String> {
-        clear_cancel();
+        let _guard = TaskGuard::ephemeral();
         let archive = PathBuf::from(read_string(env, &archive_str)?);
         let password = read_password(env, &password_bytes)?;
         let pw = password_str(&password)?;
@@ -593,7 +606,7 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_testArchiv
     let mut guard = unsafe { AttachGuard::from_unowned(env.as_raw()) };
     let env = guard.borrow_env_mut();
     let outcome = catch_unwind(AssertUnwindSafe(|| -> Result<String> {
-        clear_cancel();
+        let _guard = TaskGuard::ephemeral();
         let archive = PathBuf::from(read_string(env, &archive_str)?);
         let password = read_password(env, &password_bytes)?;
         let pw = password_str(&password)?;
@@ -661,7 +674,7 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_testArchiv
     let mut guard = unsafe { AttachGuard::from_unowned(env.as_raw()) };
     let env = guard.borrow_env_mut();
     let outcome = catch_unwind(AssertUnwindSafe(|| -> Result<String> {
-        clear_cancel();
+        let _guard = TaskGuard::ephemeral();
         let archive = PathBuf::from(read_string(env, &archive_str)?);
         let format = format::detect(&archive)?;
         match backend::test_archive(&archive, format, &Limits::default()) {
@@ -839,7 +852,7 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_extractFd(
     let mut guard = unsafe { AttachGuard::from_unowned(env.as_raw()) };
     let env = guard.borrow_env_mut();
     let outcome = catch_unwind(AssertUnwindSafe(|| -> Result<()> {
-        let _guard = crate::io_util::TaskGuard::new(task_id as u64);
+        let _guard = TaskGuard::new(task_id);
         let archive = fdPath(fd);
         let dest = PathBuf::from(read_string(env, &dest_str)?);
         do_extract(&archive, &dest, None)
@@ -860,7 +873,7 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_extractWit
     let mut guard = unsafe { AttachGuard::from_unowned(env.as_raw()) };
     let env = guard.borrow_env_mut();
     let outcome = catch_unwind(AssertUnwindSafe(|| -> Result<()> {
-        let _guard = crate::io_util::TaskGuard::new(task_id as u64);
+        let _guard = TaskGuard::new(task_id);
         let archive = fdPath(fd);
         let dest = PathBuf::from(read_string(env, &dest_str)?);
         let password = read_password(env, &password_bytes)?;
@@ -882,7 +895,7 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_listArchiv
     let mut guard = unsafe { AttachGuard::from_unowned(env.as_raw()) };
     let env = guard.borrow_env_mut();
     let outcome = catch_unwind(AssertUnwindSafe(|| -> Result<String> {
-        clear_cancel();
+        let _guard = TaskGuard::ephemeral();
         let archive = fdPath(fd);
         do_preview(&archive, None)
     }));
@@ -902,7 +915,7 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_listArchiv
     let mut guard = unsafe { AttachGuard::from_unowned(env.as_raw()) };
     let env = guard.borrow_env_mut();
     let outcome = catch_unwind(AssertUnwindSafe(|| -> Result<String> {
-        clear_cancel();
+        let _guard = TaskGuard::ephemeral();
         let archive = fdPath(fd);
         let password = read_password(env, &password_bytes)?;
         let pw = password_str(&password)?;
@@ -921,7 +934,7 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_testArchiv
     let mut guard = unsafe { AttachGuard::from_unowned(env.as_raw()) };
     let env = guard.borrow_env_mut();
     let outcome = catch_unwind(AssertUnwindSafe(|| -> Result<String> {
-        clear_cancel();
+        let _guard = TaskGuard::ephemeral();
         let archive = fdPath(fd);
         do_test(&archive, None)
     }));
@@ -941,7 +954,7 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_testArchiv
     let mut guard = unsafe { AttachGuard::from_unowned(env.as_raw()) };
     let env = guard.borrow_env_mut();
     let outcome = catch_unwind(AssertUnwindSafe(|| -> Result<String> {
-        clear_cancel();
+        let _guard = TaskGuard::ephemeral();
         let archive = fdPath(fd);
         let password = read_password(env, &password_bytes)?;
         let pw = password_str(&password)?;
@@ -965,7 +978,7 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_searchArch
     let mut guard = unsafe { AttachGuard::from_unowned(env.as_raw()) };
     let env = guard.borrow_env_mut();
     let outcome = catch_unwind(AssertUnwindSafe(|| -> Result<String> {
-        clear_cancel();
+        let _guard = TaskGuard::ephemeral();
         let archive = PathBuf::from(read_string(env, &archive_str)?);
         let needle = read_string(env, &needle_str)?;
         let password = read_password(env, &password_bytes)?;
@@ -1000,7 +1013,7 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_searchArch
     let mut guard = unsafe { AttachGuard::from_unowned(env.as_raw()) };
     let env = guard.borrow_env_mut();
     let outcome = catch_unwind(AssertUnwindSafe(|| -> Result<String> {
-        clear_cancel();
+        let _guard = TaskGuard::ephemeral();
         let archive = fdPath(fd);
         let needle = read_string(env, &needle_str)?;
         let password = read_password(env, &password_bytes)?;
@@ -1030,7 +1043,7 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_deleteArch
     let mut guard = unsafe { AttachGuard::from_unowned(env.as_raw()) };
     let env = guard.borrow_env_mut();
     let outcome = catch_unwind(AssertUnwindSafe(|| -> Result<()> {
-        clear_cancel();
+        let _guard = TaskGuard::ephemeral();
         let archive = PathBuf::from(read_string(env, &archive_str)?);
         let names = read_strings(env, &names_array)?;
         let format = format::detect(&archive)?;
@@ -1050,7 +1063,7 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_deleteArch
     let mut guard = unsafe { AttachGuard::from_unowned(env.as_raw()) };
     let env = guard.borrow_env_mut();
     let outcome = catch_unwind(AssertUnwindSafe(|| -> Result<()> {
-        clear_cancel();
+        let _guard = TaskGuard::ephemeral();
         let archive = PathBuf::from(read_string(env, &archive_str)?);
         let names = read_strings(env, &names_array)?;
         let password = read_password(env, &password_bytes)?;
@@ -1071,7 +1084,7 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_renameArch
     let mut guard = unsafe { AttachGuard::from_unowned(env.as_raw()) };
     let env = guard.borrow_env_mut();
     let outcome = catch_unwind(AssertUnwindSafe(|| -> Result<()> {
-        clear_cancel();
+        let _guard = TaskGuard::ephemeral();
         let archive = PathBuf::from(read_string(env, &archive_str)?);
         let from = read_string(env, &from_str)?;
         let to = read_string(env, &to_str)?;
@@ -1093,7 +1106,7 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_renameArch
     let mut guard = unsafe { AttachGuard::from_unowned(env.as_raw()) };
     let env = guard.borrow_env_mut();
     let outcome = catch_unwind(AssertUnwindSafe(|| -> Result<()> {
-        clear_cancel();
+        let _guard = TaskGuard::ephemeral();
         let archive = PathBuf::from(read_string(env, &archive_str)?);
         let from = read_string(env, &from_str)?;
         let to = read_string(env, &to_str)?;
@@ -1115,7 +1128,7 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_addFilesTo
     let mut guard = unsafe { AttachGuard::from_unowned(env.as_raw()) };
     let env = guard.borrow_env_mut();
     let outcome = catch_unwind(AssertUnwindSafe(|| -> Result<()> {
-        clear_cancel();
+        let _guard = TaskGuard::ephemeral();
         let archive = PathBuf::from(read_string(env, &archive_str)?);
         let sources = read_sources(env, &src_array)?;
         let dest_dir = read_string(env, &dest_str)?;
@@ -1137,7 +1150,7 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_addFilesTo
     let mut guard = unsafe { AttachGuard::from_unowned(env.as_raw()) };
     let env = guard.borrow_env_mut();
     let outcome = catch_unwind(AssertUnwindSafe(|| -> Result<()> {
-        clear_cancel();
+        let _guard = TaskGuard::ephemeral();
         let archive = PathBuf::from(read_string(env, &archive_str)?);
         let sources = read_sources(env, &src_array)?;
         let dest_dir = read_string(env, &dest_str)?;
@@ -1180,7 +1193,7 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_setArchive
     let mut guard = unsafe { AttachGuard::from_unowned(env.as_raw()) };
     let env = guard.borrow_env_mut();
     let outcome = catch_unwind(AssertUnwindSafe(|| -> Result<()> {
-        clear_cancel();
+        let _guard = TaskGuard::ephemeral();
         let archive = PathBuf::from(read_string(env, &archive_str)?);
         let name = read_string(env, &name_str)?;
         let password = read_password(env, &password_bytes)?;
@@ -1204,7 +1217,7 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_setArchive
     let mut guard = unsafe { AttachGuard::from_unowned(env.as_raw()) };
     let env = guard.borrow_env_mut();
     let outcome = catch_unwind(AssertUnwindSafe(|| -> Result<()> {
-        clear_cancel();
+        let _guard = TaskGuard::ephemeral();
         let archive = fdPath(fd);
         let name = read_string(env, &name_str)?;
         let password = read_password(env, &password_bytes)?;
@@ -1213,4 +1226,70 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_setArchive
         do_set_entry_meta(&archive, &name, modified, mode, pw)
     }));
     finish_void(env, "setArchiveEntryMetaFd", outcome)
+}
+
+/// `compressWithFullOptions(taskId: Long, srcPaths: Array<String>, destPath: String, level: Int, password: ByteArray, encryptHeader: Boolean, splitSizeBytes: Long): Int`
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_compressWithFullOptions(
+    env: EnvUnowned,
+    _class: JClass,
+    task_id: jlong,
+    src_array: JObjectArray,
+    dest_str: JString,
+    level: jint,
+    password_bytes: JByteArray,
+    encrypt_header: jboolean,
+    split_size_bytes: jlong,
+) -> jint {
+    let mut guard = unsafe { AttachGuard::from_unowned(env.as_raw()) };
+    let env = guard.borrow_env_mut();
+    let outcome = catch_unwind(AssertUnwindSafe(|| -> Result<()> {
+        let _guard = TaskGuard::new(task_id);
+        let sources = read_sources(env, &src_array)?;
+        let dest = PathBuf::from(read_string(env, &dest_str)?);
+        let password = if password_bytes.is_null() {
+            WipedBytes(Vec::new())
+        } else {
+            read_password(env, &password_bytes)?
+        };
+        let pw = password_str(&password)?;
+        let format = format::format_for_destination(&dest)?;
+        let opts = compression_options_full(level, encrypt_header, split_size_bytes);
+        backend::compress_with_password(&sources, &dest, format, &Limits::default(), pw, &opts)
+    }));
+    finish_int(env, "compressWithFullOptions", outcome)
+}
+
+/// `extractWithLimits(archivePath: String, destDir: String, password: ByteArray, taskId: Long, relaxLimits: Boolean): Int`
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_extractWithLimits(
+    env: EnvUnowned,
+    _class: JClass,
+    archive_str: JString,
+    dest_str: JString,
+    password_bytes: JByteArray,
+    task_id: jlong,
+    relax_limits: jboolean,
+) -> jint {
+    let mut guard = unsafe { AttachGuard::from_unowned(env.as_raw()) };
+    let env = guard.borrow_env_mut();
+    let outcome = catch_unwind(AssertUnwindSafe(|| -> Result<()> {
+        let _guard = TaskGuard::new(task_id);
+        let archive = PathBuf::from(read_string(env, &archive_str)?);
+        let dest = PathBuf::from(read_string(env, &dest_str)?);
+        let password = if password_bytes.is_null() {
+            WipedBytes(Vec::new())
+        } else {
+            read_password(env, &password_bytes)?
+        };
+        let pw = password_str(&password)?;
+        let format = format::detect(&archive)?;
+        let limits = if relax_limits {
+            Limits::relaxed()
+        } else {
+            Limits::default()
+        };
+        backend::extract_with_password(&archive, &dest, format, &limits, pw)
+    }));
+    finish_int(env, "extractWithLimits", outcome)
 }

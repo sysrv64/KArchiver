@@ -170,3 +170,107 @@ fn split_extension_routes_to_zip() {
     assert_eq!(Format::from_extension("arch.zip"), Some(Format::Zip));
     assert_eq!(Format::from_extension("arch.7z"), Some(Format::SevenZ));
 }
+
+fn pseudo_random_bytes(len: usize) -> Vec<u8> {
+    let mut state: u64 = 0x9E37_79B9_7F4A_7C15;
+    let mut out = Vec::with_capacity(len);
+    for _ in 0..len {
+        state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        out.push((state >> 56) as u8);
+    }
+    out
+}
+
+#[test]
+fn create_split_zip_roundtrip_extract() {
+    let dir = tempdir().unwrap();
+    let src = dir.path().join("payload");
+    fs::create_dir_all(src.join("nested")).unwrap();
+    let blob = pseudo_random_bytes(160 * 1024);
+    fs::write(src.join("nested/data.bin"), &blob).unwrap();
+    fs::write(src.join("note.txt"), b"split creation roundtrip").unwrap();
+
+    let dest = dir.path().join("split_out.zip");
+    let chunk = 64 * 1024;
+    let opts = CompressionOptions {
+        level: Some(1),
+        split_size_bytes: Some(chunk),
+        ..Default::default()
+    };
+    backend::compress(&[src], &dest, Format::Zip, &Limits::default(), &opts).unwrap();
+
+    let z01 = dir.path().join("split_out.z01");
+    let z02 = dir.path().join("split_out.z02");
+    assert!(z01.exists(), "expected split_out.z01 to be created");
+    assert!(z02.exists(), "expected split_out.z02 to be created");
+    assert!(dest.exists(), "expected final split_out.zip to be created");
+    assert_eq!(fs::metadata(&z01).unwrap().len(), chunk);
+    assert_eq!(fs::metadata(&z02).unwrap().len(), chunk);
+
+    let names = backend::list(&z01, Format::Zip).unwrap();
+    assert!(names.iter().any(|n| n.ends_with("data.bin")));
+    assert!(names.iter().any(|n| n.ends_with("note.txt")));
+
+    let report = backend::test_archive(&dest, Format::Zip, &Limits::default()).unwrap();
+    assert!(report.ok(), "failures: {:?}", report.failures);
+
+    let out = dir.path().join("extracted");
+    backend::extract(&z01, &out, Format::Zip, &Limits::default()).unwrap();
+    assert_eq!(fs::read(out.join("payload/nested/data.bin")).unwrap(), blob);
+    assert_eq!(
+        fs::read_to_string(out.join("payload/note.txt")).unwrap(),
+        "split creation roundtrip"
+    );
+}
+
+#[test]
+fn create_split_zip_rejects_over_100_parts_and_cleans_up() {
+    let dir = tempdir().unwrap();
+    let src = dir.path().join("big.bin");
+    // 102 * 64 KiB of incompressible data guarantees > 100 segments at 64 KiB each.
+    let blob = pseudo_random_bytes(102 * 64 * 1024);
+    fs::write(&src, &blob).unwrap();
+
+    let out_dir = dir.path().join("out");
+    fs::create_dir_all(&out_dir).unwrap();
+    let dest = out_dir.join("too_many.zip");
+    let opts = CompressionOptions {
+        level: Some(1),
+        split_size_bytes: Some(64 * 1024),
+        ..Default::default()
+    };
+    let err = backend::compress(&[src], &dest, Format::Zip, &Limits::default(), &opts)
+        .unwrap_err();
+    assert!(
+        matches!(err, ArchiveError::Invalid(_)),
+        "expected Invalid, got {err:?}"
+    );
+    assert!(
+        err.to_string().contains("100 parts"),
+        "unexpected error message: {err}"
+    );
+    let leftovers: Vec<_> = fs::read_dir(&out_dir)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name())
+        .collect();
+    assert!(
+        leftovers.is_empty(),
+        "partial files must be deleted on >100 parts abort, found: {leftovers:?}"
+    );
+}
+
+#[test]
+fn create_split_zip_rejects_chunk_below_minimum() {
+    let dir = tempdir().unwrap();
+    let src = dir.path().join("a.txt");
+    fs::write(&src, b"hello").unwrap();
+    let dest = dir.path().join("small.zip");
+    let opts = CompressionOptions {
+        split_size_bytes: Some(1024),
+        ..Default::default()
+    };
+    let err = backend::compress(&[src], &dest, Format::Zip, &Limits::default(), &opts)
+        .unwrap_err();
+    assert!(matches!(err, ArchiveError::Invalid(_)));
+}

@@ -136,4 +136,5 @@
     <string name="library_native_fallback_title">Ограниченный режим</string>
     <string name="library_native_fallback_message">Нативный архивный движок не загрузился, поэтому KArchiver перешёл на ограниченный встроенный резерв. Он создаёт и открывает только обычные ZIP-архивы, а архивы с паролем не поддерживаются.</string>
     <string name="library_native_fallback_ok">Понятно</string>
+    <string name="library_recents_filter_archives">Все архивы</string>
 </resources>

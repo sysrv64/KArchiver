@@ -399,6 +399,15 @@ internal data class ExtractPasswordRetry(
     @androidx.annotation.StringRes val errorRes: Int,
 )
 
+internal data class ExtractLimitRetry(
+    val file: File,
+    val dest: File,
+    val password: String,
+    val isNewFolder: Boolean,
+    val deleteAfter: Boolean,
+    val reason: String,
+)
+
 @Composable
 internal fun PasswordField(
     value: String,
@@ -428,8 +437,7 @@ internal fun PreviewSheet(
     onExitToFolder: (File) -> Unit,
     onUnlock: (String) -> Unit
 ) {
-    val needsPassword = preview.error == R.string.browser_password_required || preview.error == R.string.browser_wrong_password ||
-        (preview.listing != null && preview.listing.encrypted && preview.passwordUsed.isEmpty())
+    val needsPassword = preview.error == R.string.browser_password_required || preview.error == R.string.browser_wrong_password
     if (!needsPassword && !preview.isLoading) {
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {

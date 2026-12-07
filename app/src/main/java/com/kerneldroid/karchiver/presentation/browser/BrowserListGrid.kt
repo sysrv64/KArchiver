@@ -264,7 +264,8 @@ internal fun FileList(
     onItemLongClick: (FileItem) -> Unit,
     onNavigateUp: (() -> Unit)? = null,
     enableThumbnails: Boolean = true,
-    onSelectionChange: (Set<String>) -> Unit = {}
+    onSelectionChange: (Set<String>) -> Unit = {},
+    tabletGridState: LazyGridState = rememberLazyGridState()
 ) {
     val extra = if (onNavigateUp != null) 1 else 0
     val longPressTick = remember { mutableIntStateOf(0) }
@@ -276,11 +277,19 @@ internal fun FileList(
     val latestOnSelectionChange = rememberUpdatedState(onSelectionChange)
     val adaptive = rememberAdaptiveLayoutInfo()
     if (adaptive.isExpanded) {
-        val tabletGridState = rememberLazyGridState()
         LazyVerticalGrid(
             columns = GridCells.Adaptive(minSize = 340.dp),
             state = tabletGridState,
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .dragSelectGrid(
+                    gridState = tabletGridState,
+                    longPressTick = longPressTick,
+                    anchorIndex = anchorIndex,
+                    baseSelection = baseSelection,
+                    pathForIndex = latestPathForIndex,
+                    onSelectionChange = latestOnSelectionChange
+                ),
             contentPadding = PaddingValues(start = 16.dp, top = 12.dp, end = 16.dp, bottom = 96.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -304,7 +313,13 @@ internal fun FileList(
                     selected = state.selected.contains(item.file.absolutePath),
                     favorite = state.favorites.contains(item.file.absolutePath),
                     onClick = { onItemClick(item) },
-                    onLongClick = { onItemLongClick(item) },
+                    onLongClick = {
+                        baseSelection.value = latestSelected.value
+                        anchorIndex.value = index + extra
+                        onItemLongClick(item)
+                        longPressTick.value++
+                    },
+                    onIconClick = { onItemLongClick(item) },
                     enableThumbnails = enableThumbnails,
                     modifier = Modifier.animateItem()
                 )
@@ -352,6 +367,7 @@ internal fun FileList(
                     onItemLongClick(item)
                     longPressTick.value++
                 },
+                onIconClick = { onItemLongClick(item) },
                 enableThumbnails = enableThumbnails,
                 modifier = Modifier.animateItem()
             )
@@ -534,9 +550,11 @@ internal fun FileRow(
     favorite: Boolean = false,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
+    onIconClick: (() -> Unit)? = null,
     enableThumbnails: Boolean = true,
     modifier: Modifier = Modifier
 ) {
+    val quickIconSelect = LocalQuickIconSelect.current
     SegmentedListItem(
         onClick = onClick,
         onLongClick = onLongClick,
@@ -555,6 +573,13 @@ internal fun FileRow(
                         .background(
                             if (selected) MaterialTheme.colorScheme.primary
                             else MaterialTheme.colorScheme.surfaceContainerHighest
+                        )
+                        .then(
+                            if (quickIconSelect && onIconClick != null) {
+                                Modifier.clickable(onClick = onIconClick)
+                            } else {
+                                Modifier
+                            }
                         ),
                     contentAlignment = Alignment.Center
                 ) {

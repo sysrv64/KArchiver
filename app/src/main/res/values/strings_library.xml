@@ -124,4 +124,5 @@
     <string name="library_native_fallback_title">Limited mode</string>
     <string name="library_native_fallback_message">The native archive engine could not be loaded, so KArchiver switched to a limited built-in fallback. It only creates and opens plain ZIP archives, and password-protected archives are not supported.</string>
     <string name="library_native_fallback_ok">Got it</string>
+    <string name="library_recents_filter_archives">All archives</string>
 </resources>

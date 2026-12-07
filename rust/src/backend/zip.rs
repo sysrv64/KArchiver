@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
+use std::io::{self, BufReader, BufWriter, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 
 use crate::backend::collect_sources;
@@ -16,7 +16,8 @@ use crate::io_util::{
     IO_BUF_CAP, fast_copy,
     AtomicFile, LimitState, LimitedReader, Limits, check_cancelled, create_dir_all_checked,
     create_output_file, log_warn, progress_add, progress_reset, reject_symlink_ancestors,
-    safe_join, safe_link_target, sanitize_entry_name, set_file_mode,
+    ConcatReader, apply_dir_mtimes_bottom_up, safe_join, safe_link_target, sanitize_entry_name,
+    set_file_mode, set_file_mtime,
 };
 use ::zip::read::{HasZipMetadata, ZipFile};
 use ::zip::result::ZipError;
@@ -173,90 +174,6 @@ fn resolve_dotted(dir: &Path, base: &str) -> Result<Option<Vec<PathBuf>>> {
     Ok(Some(indices.iter().map(|i| parts[i].clone()).collect()))
 }
 
-struct ConcatReader {
-    files: Vec<File>,
-    sizes: Vec<u64>,
-    pos: u64,
-    total: u64,
-}
-
-impl ConcatReader {
-    fn open(paths: &[PathBuf]) -> io::Result<Self> {
-        let mut files = Vec::with_capacity(paths.len());
-        let mut sizes = Vec::with_capacity(paths.len());
-        let mut total = 0u64;
-        for p in paths {
-            let f = File::open(p)?;
-            let len = f.metadata()?.len();
-            total = total.saturating_add(len);
-            files.push(f);
-            sizes.push(len);
-        }
-        Ok(Self {
-            files,
-            sizes,
-            pos: 0,
-            total,
-        })
-    }
-
-    fn locate(&self) -> (usize, u64) {
-        let mut base = 0u64;
-        for (i, s) in self.sizes.iter().enumerate() {
-            if self.pos < base.saturating_add(*s) {
-                return (i, self.pos.saturating_sub(base));
-            }
-            base = base.saturating_add(*s);
-        }
-        let last = self.files.len().saturating_sub(1);
-        (last, *self.sizes.last().unwrap_or(&0))
-    }
-}
-
-impl Read for ConcatReader {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        if buf.is_empty() || self.pos >= self.total || self.files.is_empty() {
-            return Ok(0);
-        }
-        let mut done = 0usize;
-        while done < buf.len() && self.pos < self.total {
-            let (idx, off) = self.locate();
-            let end = self.sizes[idx];
-            if off >= end {
-                break;
-            }
-            self.files[idx].seek(SeekFrom::Start(off))?;
-            let room = buf.len() - done;
-            let cap = (end - off).min(room as u64) as usize;
-            let n = self.files[idx].read(&mut buf[done..done + cap])?;
-            if n == 0 {
-                break;
-            }
-            done += n;
-            self.pos = self.pos.saturating_add(n as u64);
-        }
-        Ok(done)
-    }
-}
-
-impl Seek for ConcatReader {
-    fn seek(&mut self, style: SeekFrom) -> io::Result<u64> {
-        let target: i128 = match style {
-            SeekFrom::Start(n) => n as i128,
-            SeekFrom::End(n) => self.total as i128 + n as i128,
-            SeekFrom::Current(n) => self.pos as i128 + n as i128,
-        };
-        if target < 0 || target > self.total as i128 {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "seek outside split archive",
-            ));
-        }
-        self.pos = target as u64;
-        Ok(self.pos)
-    }
-}
-
 fn open_single(archive: &Path) -> Result<ZipArchive<BufReader<File>>> {
     let file = File::open(archive)?;
     ZipArchive::new(BufReader::with_capacity(IO_BUF_CAP, file)).map_err(ArchiveError::backend)
@@ -381,6 +298,88 @@ pub fn compress_with_password(
     compress_impl(sources, dest, limits, Some(password), options)
 }
 
+/// Minimum allowed segment size when creating a split ZIP archive (64 KiB).
+pub const MIN_SPLIT_SIZE_BYTES: u64 = 64 * 1024;
+/// Maximum allowed number of segments when creating a split ZIP archive.
+pub const MAX_SPLIT_PARTS: usize = 100;
+
+fn split_zip_segments(src_path: &Path, dest: &Path, chunk: u64) -> Result<bool> {
+    let mut reader = BufReader::with_capacity(IO_BUF_CAP, File::open(src_path)?);
+    let total_len = reader.get_ref().metadata()?.len();
+    let num_parts = if total_len == 0 {
+        1
+    } else {
+        total_len.div_ceil(chunk)
+    };
+    if num_parts > MAX_SPLIT_PARTS as u64 {
+        return Err(ArchiveError::invalid(
+            "split archive would exceed 100 parts",
+        ));
+    }
+    if num_parts <= 1 {
+        return Ok(false);
+    }
+
+    let dir = dest
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let file_name = dest
+        .file_name()
+        .ok_or_else(|| ArchiveError::invalid("destination has no file name"))?
+        .to_string_lossy();
+    let stem = if file_name.to_ascii_lowercase().ends_with(".zip") && file_name.len() > 4 {
+        &file_name[..file_name.len() - 4]
+    } else {
+        &file_name
+    };
+
+    let mut created: Vec<PathBuf> = Vec::with_capacity(num_parts as usize);
+    let mut buf = vec![0u8; IO_BUF_CAP];
+    let write_res = (|| -> Result<()> {
+        for part_idx in 1..=num_parts {
+            check_cancelled()?;
+            let part_path = if part_idx < num_parts {
+                dir.join(format!("{stem}.z{part_idx:02}"))
+            } else {
+                dir.join(format!("{stem}.zip"))
+            };
+            let part_file = File::create(&part_path)?;
+            created.push(part_path);
+            let mut out = BufWriter::with_capacity(IO_BUF_CAP, part_file);
+            let mut remaining = if part_idx < num_parts {
+                chunk
+            } else {
+                total_len.saturating_sub(chunk.saturating_mul(num_parts - 1))
+            };
+            while remaining > 0 {
+                check_cancelled()?;
+                let to_read = (buf.len() as u64).min(remaining) as usize;
+                let n = reader.read(&mut buf[..to_read])?;
+                if n == 0 {
+                    break;
+                }
+                out.write_all(&buf[..n])?;
+                remaining -= n as u64;
+            }
+            out.flush()?;
+            let inner = out
+                .into_inner()
+                .map_err(|e| ArchiveError::Io(e.into_error()))?;
+            inner.sync_all()?;
+        }
+        Ok(())
+    })();
+
+    if let Err(e) = write_res {
+        for path in created {
+            let _ = std::fs::remove_file(path);
+        }
+        return Err(e);
+    }
+    Ok(true)
+}
+
 fn compress_impl(
     sources: &[PathBuf],
     dest: &Path,
@@ -388,6 +387,13 @@ fn compress_impl(
     password: Option<&[u8]>,
     options: &CompressionOptions,
 ) -> Result<()> {
+    if let Some(chunk) = options.split_size_bytes
+        && chunk < MIN_SPLIT_SIZE_BYTES
+    {
+        return Err(ArchiveError::invalid(format!(
+            "split size must be at least {MIN_SPLIT_SIZE_BYTES} bytes"
+        )));
+    }
     let af = AtomicFile::new(dest)?;
     let entries = collect_sources(sources, &[dest, af.path()], limits)?;
     let file = File::options()
@@ -423,9 +429,17 @@ fn compress_impl(
     }
 
     let buffered = writer.finish().map_err(ArchiveError::backend)?;
-    buffered
+    let out_file = buffered
         .into_inner()
         .map_err(|e| ArchiveError::Io(e.into_error()))?;
+    drop(out_file);
+
+    if let Some(chunk) = options.split_size_bytes
+        && split_zip_segments(af.path(), dest, chunk)?
+    {
+        // Split segments written (including final .zip); drop temp file without committing.
+        return Ok(());
+    }
     af.commit()
 }
 
@@ -522,6 +536,7 @@ fn extract_entries<R: Read + Seek>(
 ) -> Result<()> {
     let mut state = LimitState::new(limits);
     let mut warnings: Vec<String> = Vec::new();
+    let mut dir_mtimes: Vec<(PathBuf, u64)> = Vec::new();
 
     for i in 0..zip.len() {
         check_cancelled()?;
@@ -535,6 +550,10 @@ fn extract_entries<R: Read + Seek>(
         };
         let name = zip_entry_name(&entry);
         let declared = entry.size();
+        let mtime_millis = entry
+            .last_modified()
+            .map(zip_datetime_to_millis)
+            .unwrap_or(0);
 
         if filter.is_some_and(|f| !crate::backend::filter_matches(&name, f)) {
             continue;
@@ -542,10 +561,15 @@ fn extract_entries<R: Read + Seek>(
 
         if entry.is_dir() {
             state.begin_entry(&name, Some(0))?;
-            match safe_join(dest_root, &name)
-                .and_then(|out| create_dir_all_checked(dest_root, &out))
-            {
-                Ok(()) => {}
+            match safe_join(dest_root, &name).and_then(|out| {
+                create_dir_all_checked(dest_root, &out)?;
+                Ok(out)
+            }) {
+                Ok(out) => {
+                    if mtime_millis > 0 {
+                        dir_mtimes.push((out, mtime_millis));
+                    }
+                }
                 Err(e) if e.is_fatal() => return Err(e),
                 Err(e) => warnings.push(format!("{name}: {e}")),
             }
@@ -588,6 +612,9 @@ fn extract_entries<R: Read + Seek>(
             writer.flush()?;
             drop(writer);
             set_file_mode(&out)?;
+            if mtime_millis > 0 {
+                let _ = set_file_mtime(&out, mtime_millis);
+            }
             state.finish_entry(&name, Some(declared), limited.count())
         })();
 
@@ -602,6 +629,8 @@ fn extract_entries<R: Read + Seek>(
             }
         }
     }
+
+    apply_dir_mtimes_bottom_up(dir_mtimes);
 
     for w in &warnings {
         log_warn(format!("zip entry skipped: {w}"));

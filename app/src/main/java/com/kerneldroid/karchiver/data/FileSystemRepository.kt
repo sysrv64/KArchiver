@@ -4,6 +4,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.UUID
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import com.kerneldroid.karchiver.data.elevation.ElevatedFS
@@ -249,12 +250,54 @@ class FileSystemRepository {
             val parent = file.parentFile ?: error("Cannot rename root")
             val target = File(parent, trimmed)
             if (target.absolutePath == file.absolutePath) return@runCatching file
-            if (target.exists()) error("Already exists")
+            val isCaseOnly = file.name.equals(trimmed, ignoreCase = true) && file.name != trimmed
+            if (target.exists()) {
+                val sameUnderlying = isCaseOnly && isSameUnderlyingFile(file, target)
+                if (!sameUnderlying) error("Already exists")
+            }
+            if (isCaseOnly) {
+                val tmp = uniqueRenameTempSibling(parent)
+                if (twoPhaseRename(file, target, tmp) { from, to -> from.renameTo(to) }) {
+                    return@runCatching target
+                }
+                if (elevated != null && twoPhaseRename(file, target, tmp) { from, to -> elevated.rename(from, to) }) {
+                    return@runCatching target
+                }
+                if (trySafRename(file, trimmed)) return@runCatching target
+                error("Rename failed")
+            }
             if (file.renameTo(target)) return@runCatching target
             if (elevated != null && elevated.rename(file, target)) return@runCatching target
             if (trySafRename(file, trimmed)) return@runCatching target
             error("Rename failed")
         }
+    }
+
+    private fun isSameUnderlyingFile(a: File, b: File): Boolean {
+        return runCatching { Files.isSameFile(a.toPath(), b.toPath()) }.getOrElse {
+            runCatching { a.canonicalFile == b.canonicalFile }.getOrDefault(false)
+        }
+    }
+
+    private fun uniqueRenameTempSibling(parent: File): File {
+        repeat(16) {
+            val candidate = File(parent, ".karchiver_rename_${UUID.randomUUID()}")
+            if (!candidate.exists()) return candidate
+        }
+        return File(parent, ".karchiver_rename_${UUID.randomUUID()}_${System.nanoTime()}")
+    }
+
+    internal suspend fun twoPhaseRename(
+        source: File,
+        target: File,
+        temp: File,
+        mover: suspend (File, File) -> Boolean
+    ): Boolean {
+        if (!mover(source, temp)) return false
+        if (mover(temp, target)) return true
+        // Roll back to original name if step 2 fails
+        runCatching { mover(temp, source) }
+        return false
     }
 
     suspend fun setLastModified(file: File, millis: Long, elevated: ElevatedFS? = null): Result<Unit> = withContext(Dispatchers.IO) {
@@ -540,7 +583,7 @@ class FileSystemRepository {
         }
     }
 
-    suspend fun compress(sources: List<File>, dest: File, format: CompressFormat = CompressFormat.ZIP, password: String? = null, taskId: Long = 0L, level: Int = -1, encryptHeader: Boolean = true): Result<Unit> = withContext(Dispatchers.IO) {
+    suspend fun compress(sources: List<File>, dest: File, format: CompressFormat = CompressFormat.ZIP, password: String? = null, taskId: Long = 0L, level: Int = -1, encryptHeader: Boolean = true, splitSizeBytes: Long = 0L): Result<Unit> = withContext(Dispatchers.IO) {
         val fixed = File(dest.parentFile, normalizeArchiveName(dest.name, format))
         val bridge = if (safAutoFallback) safBridge else null
         val tmp = tempDir
@@ -592,7 +635,11 @@ class FileSystemRepository {
                 fallbackZip(effectiveSources, outFile)
             } else {
                 val srcPaths = effectiveSources.map { it.absolutePath }.toTypedArray()
-                val code = if (password.isNullOrEmpty()) {
+                val code = if (splitSizeBytes > 0L) {
+                    withWipedPassword(password.orEmpty()) {
+                        RustBridge.compressWithFullOptions(taskId, srcPaths, outFile.absolutePath, level, it, encryptHeader, splitSizeBytes)
+                    }
+                } else if (password.isNullOrEmpty()) {
                     RustBridge.compress(taskId, srcPaths, outFile.absolutePath, level)
                 } else {
                     withWipedPassword(password) { RustBridge.compressWithPasswordOptions(taskId, srcPaths, outFile.absolutePath, level, it, encryptHeader) }
@@ -625,17 +672,18 @@ class FileSystemRepository {
         elevated: ElevatedFS? = null,
         elevationMode: String = "off",
         onlyNames: List<String>? = null,
-        taskId: Long = 0L
+        taskId: Long = 0L,
+        relaxLimits: Boolean = false
     ): Result<Unit> = withContext(Dispatchers.IO) {
         if (onlyNames != null && onlyNames.isEmpty()) return@withContext Result.success(Unit)
         runCatching {
-            normalExtract(archive, destDir, password, onlyNames, taskId)
+            normalExtract(archive, destDir, password, onlyNames, taskId, relaxLimits)
         }.recoverCatching { e ->
-            if (onlyNames == null && tryPfdExtract(archive, destDir, password, taskId)) return@recoverCatching
-            if (trySafExtract(archive, destDir, password, onlyNames, taskId)) return@recoverCatching
+            if (onlyNames == null && !relaxLimits && tryPfdExtract(archive, destDir, password, taskId)) return@recoverCatching
+            if (trySafExtract(archive, destDir, password, onlyNames, taskId, relaxLimits)) return@recoverCatching
             val eng = elevated ?: throw e
             if (archive.canRead()) throw e
-            extractElevated(archive, destDir, password, eng, elevationMode, onlyNames, taskId).getOrThrow()
+            extractElevated(archive, destDir, password, eng, elevationMode, onlyNames, taskId, relaxLimits).getOrThrow()
         }
     }
 
@@ -667,7 +715,8 @@ class FileSystemRepository {
         destDir: File,
         password: String?,
         onlyNames: List<String>? = null,
-        taskId: Long = 0L
+        taskId: Long = 0L,
+        relaxLimits: Boolean = false
     ): Boolean {
         if (!safAutoFallback) return false
         val bridge = safBridge ?: return false
@@ -681,7 +730,7 @@ class FileSystemRepository {
                 val effective = bridge.stageArchiveIn(archive, safVolumes, staging) ?: archive
                 if (destDir.canWrite()) {
                     try {
-                        normalExtract(effective, destDir, password, onlyNames, taskId)
+                        normalExtract(effective, destDir, password, onlyNames, taskId, relaxLimits)
                         true
                     } catch (_: Exception) {
                         false
@@ -691,7 +740,7 @@ class FileSystemRepository {
                     work.mkdirs()
                     if (!work.isDirectory) return false
                     try {
-                        normalExtract(effective, work, password, onlyNames, taskId)
+                        normalExtract(effective, work, password, onlyNames, taskId, relaxLimits)
                     } catch (_: Exception) {
                         return false
                     }
@@ -713,7 +762,8 @@ class FileSystemRepository {
         destDir: File,
         password: String?,
         onlyNames: List<String>? = null,
-        taskId: Long = 0L
+        taskId: Long = 0L,
+        relaxLimits: Boolean = false
     ) {
         destDir.mkdirs()
         if (onlyNames != null) {
@@ -724,7 +774,11 @@ class FileSystemRepository {
             if (!password.isNullOrEmpty()) error("Password protection requires the native engine")
             fallbackUnzip(archive, destDir)
         } else {
-            val code = if (password.isNullOrEmpty()) {
+            val code = if (relaxLimits) {
+                withWipedPassword(password.orEmpty()) {
+                    RustBridge.extractWithLimits(archive.absolutePath, destDir.absolutePath, it, taskId, true)
+                }
+            } else if (password.isNullOrEmpty()) {
                 RustBridge.extract(taskId, archive.absolutePath, destDir.absolutePath)
             } else {
                 withWipedPassword(password) { RustBridge.extractWithPassword(taskId, archive.absolutePath, destDir.absolutePath, it) }
@@ -740,7 +794,8 @@ class FileSystemRepository {
         eng: ElevatedFS,
         mode: String,
         onlyNames: List<String>? = null,
-        taskId: Long = 0L
+        taskId: Long = 0L,
+        relaxLimits: Boolean = false
     ): Result<Unit> {
         try {
             requireCaps(archive, mode, (eng as? ShizukuEngine)?.shizukuUid())
@@ -760,7 +815,7 @@ class FileSystemRepository {
                             val staged = stagePfd(pfd, tempDir ?: error("No temp dir"), "elevated-" + archive.name)
                                 ?: error("Cannot read file")
                             try {
-                                normalExtract(staged, destDir, password, onlyNames, taskId)
+                                normalExtract(staged, destDir, password, onlyNames, taskId, relaxLimits)
                             } finally {
                                 try { staged.delete() } catch (_: Exception) {
                                 }
@@ -776,7 +831,7 @@ class FileSystemRepository {
                     val staged = File(tmp, "elevated-" + archive.name)
                     if (!eng.copyInto(archive, staged)) error("Cannot read file")
                     try {
-                        normalExtract(staged, destDir, password, onlyNames, taskId)
+                        normalExtract(staged, destDir, password, onlyNames, taskId, relaxLimits)
                     } finally {
                         staged.delete()
                     }
@@ -1374,8 +1429,10 @@ object RustBridge {
     @JvmStatic external fun compress(taskId: Long, srcPaths: Array<String>, destPath: String, level: Int): Int
     @JvmStatic external fun compressWithPassword(taskId: Long, srcPaths: Array<String>, destPath: String, level: Int, password: ByteArray): Int
     @JvmStatic external fun compressWithPasswordOptions(taskId: Long, srcPaths: Array<String>, destPath: String, level: Int, password: ByteArray, encryptHeader: Boolean): Int
+    @JvmStatic external fun compressWithFullOptions(taskId: Long, srcPaths: Array<String>, destPath: String, level: Int, password: ByteArray, encryptHeader: Boolean, splitSizeBytes: Long): Int
     @JvmStatic external fun extract(taskId: Long, archivePath: String, destDir: String): Int
     @JvmStatic external fun extractWithPassword(taskId: Long, archivePath: String, destDir: String, password: ByteArray): Int
+    @JvmStatic external fun extractWithLimits(archivePath: String, destDir: String, password: ByteArray, taskId: Long, relaxLimits: Boolean): Int
     @JvmStatic external fun extractFiltered(taskId: Long, archivePath: String, destDir: String, names: Array<String>): Int
     @JvmStatic external fun extractFilteredWithPassword(taskId: Long, archivePath: String, destDir: String, names: Array<String>, password: ByteArray): Int
     @JvmStatic external fun listArchive(archivePath: String): Array<String>

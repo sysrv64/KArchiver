@@ -50,12 +50,13 @@ class ArchiveService : Service() {
         const val EXTRA_ARCHIVE = "extra_archive"
         const val EXTRA_DEST = "extra_dest"
         const val EXTRA_FORMAT = "extra_format"
-        const val EXTRA_PASSWORD = "extra_password"
         const val EXTRA_ELEVATION = "extra_elevation"
         const val EXTRA_ONLY_NAMES = "extra_only_names"
         const val EXTRA_TASK_ID = "extra_task_id"
         const val EXTRA_LEVEL = "extra_level"
         const val EXTRA_ENCRYPT_HEADER = "extra_encrypt_header"
+        const val EXTRA_SPLIT_SIZE_BYTES = "extra_split_size_bytes"
+        const val EXTRA_RELAX_LIMITS = "extra_relax_limits"
         const val CHANNEL_ID = "archive_ops"
         const val DONE_CHANNEL_ID = "archive_done"
         const val NOTIFICATION_ID = 1
@@ -68,7 +69,8 @@ class ArchiveService : Service() {
             destDir: File,
             password: String?,
             elevationMode: String,
-            onlyNames: List<String>? = null
+            onlyNames: List<String>? = null,
+            relaxLimits: Boolean = false
         ) {
             val intent = Intent(context, ArchiveService::class.java)
             intent.action = ACTION_START
@@ -77,12 +79,22 @@ class ArchiveService : Service() {
             intent.putExtra(EXTRA_LABEL, archive.name)
             intent.putExtra(EXTRA_ARCHIVE, archive.absolutePath)
             intent.putExtra(EXTRA_DEST, destDir.absolutePath)
-            intent.putExtra(EXTRA_PASSWORD, password)
             intent.putExtra(EXTRA_ELEVATION, elevationMode)
             if (onlyNames != null) {
                 intent.putExtra(EXTRA_ONLY_NAMES, onlyNames.toTypedArray())
             }
-            context.startForegroundService(intent)
+            if (relaxLimits) {
+                intent.putExtra(EXTRA_RELAX_LIMITS, true)
+            }
+            if (!password.isNullOrEmpty()) {
+                PasswordVault.put(taskId, password)
+            }
+            try {
+                context.startForegroundService(intent)
+            } catch (t: Throwable) {
+                PasswordVault.wipe(taskId)
+                throw t
+            }
         }
 
         fun startCompressTask(
@@ -94,7 +106,8 @@ class ArchiveService : Service() {
             password: String?,
             elevationMode: String,
             level: Int = -1,
-            encryptHeader: Boolean = true
+            encryptHeader: Boolean = true,
+            splitSizeBytes: Long = 0L
         ) {
             val intent = Intent(context, ArchiveService::class.java)
             intent.action = ACTION_START
@@ -104,11 +117,21 @@ class ArchiveService : Service() {
             intent.putExtra(EXTRA_SOURCES, sources.map { it.absolutePath }.toTypedArray())
             intent.putExtra(EXTRA_DEST, dest.absolutePath)
             intent.putExtra(EXTRA_FORMAT, format.name)
-            intent.putExtra(EXTRA_PASSWORD, password)
             intent.putExtra(EXTRA_ELEVATION, elevationMode)
             intent.putExtra(EXTRA_LEVEL, level)
             intent.putExtra(EXTRA_ENCRYPT_HEADER, encryptHeader)
-            context.startForegroundService(intent)
+            if (splitSizeBytes > 0L) {
+                intent.putExtra(EXTRA_SPLIT_SIZE_BYTES, splitSizeBytes)
+            }
+            if (!password.isNullOrEmpty()) {
+                PasswordVault.put(taskId, password)
+            }
+            try {
+                context.startForegroundService(intent)
+            } catch (t: Throwable) {
+                PasswordVault.wipe(taskId)
+                throw t
+            }
         }
 
         fun cancelTask(context: Context, taskId: Long) {
@@ -132,10 +155,11 @@ class ArchiveService : Service() {
             password: String?,
             elevationMode: String,
             level: Int = -1,
-            encryptHeader: Boolean = true
+            encryptHeader: Boolean = true,
+            splitSizeBytes: Long = 0L
         ) {
             val taskId = TaskManager.create(TaskKind.COMPRESS, dest.name, dest.name)
-            startCompressTask(context, taskId, sources, dest, format, password, elevationMode, level, encryptHeader)
+            startCompressTask(context, taskId, sources, dest, format, password, elevationMode, level, encryptHeader, splitSizeBytes)
         }
 
         fun startExtract(
@@ -144,10 +168,11 @@ class ArchiveService : Service() {
             destDir: File,
             password: String?,
             elevationMode: String,
-            onlyNames: List<String>? = null
+            onlyNames: List<String>? = null,
+            relaxLimits: Boolean = false
         ) {
             val taskId = TaskManager.create(TaskKind.EXTRACT, archive.name, destDir.absolutePath)
-            startExtractTask(context, taskId, archive, destDir, password, elevationMode, onlyNames)
+            startExtractTask(context, taskId, archive, destDir, password, elevationMode, onlyNames, relaxLimits)
         }
 
         fun cancel(context: Context) {
@@ -168,11 +193,12 @@ class ArchiveService : Service() {
         val archivePath: String?,
         val destPath: String,
         val formatName: String?,
-        val password: String?,
         val elevationMode: String,
         val onlyNames: List<String>?,
         val level: Int = -1,
-        val encryptHeader: Boolean = true
+        val encryptHeader: Boolean = true,
+        val splitSizeBytes: Long = 0L,
+        val relaxLimits: Boolean = false
     )
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -203,6 +229,8 @@ class ArchiveService : Service() {
             ACTION_START -> {
                 val spec = parseSpec(intent)
                 if (spec == null) {
+                    val invalidId = intent.getLongExtra(EXTRA_TASK_ID, 0L)
+                    if (invalidId > 0L) PasswordVault.wipe(invalidId)
                     stopSelf()
                     return START_NOT_STICKY
                 }
@@ -232,7 +260,6 @@ class ArchiveService : Service() {
             return null
         }
         val label = intent.getStringExtra(EXTRA_LABEL) ?: ""
-        val password = intent.getStringExtra(EXTRA_PASSWORD)
         val elevationMode = intent.getStringExtra(EXTRA_ELEVATION) ?: "off"
         val dest = intent.getStringExtra(EXTRA_DEST) ?: return null
         return when (kind) {
@@ -248,11 +275,11 @@ class ArchiveService : Service() {
                     archivePath = null,
                     destPath = dest,
                     formatName = formatName,
-                    password = password,
                     elevationMode = elevationMode,
                     onlyNames = null,
                     level = intent.getIntExtra(EXTRA_LEVEL, -1),
-                    encryptHeader = intent.getBooleanExtra(EXTRA_ENCRYPT_HEADER, true)
+                    encryptHeader = intent.getBooleanExtra(EXTRA_ENCRYPT_HEADER, true),
+                    splitSizeBytes = intent.getLongExtra(EXTRA_SPLIT_SIZE_BYTES, 0L)
                 )
             }
             OpKind.EXTRACT -> {
@@ -266,9 +293,9 @@ class ArchiveService : Service() {
                     archivePath = archive,
                     destPath = dest,
                     formatName = null,
-                    password = password,
                     elevationMode = elevationMode,
-                    onlyNames = onlyNames
+                    onlyNames = onlyNames,
+                    relaxLimits = intent.getBooleanExtra(EXTRA_RELAX_LIMITS, false)
                 )
             }
         }
@@ -349,28 +376,36 @@ class ArchiveService : Service() {
             "root" -> RootEngine
             else -> null
         }
-        val result = when (spec.kind) {
-            OpKind.COMPRESS -> {
-                val sources = spec.srcPaths.orEmpty().map { File(it) }
-                val dest = File(spec.destPath)
-                val format = try {
-                    CompressFormat.valueOf(spec.formatName ?: CompressFormat.ZIP.name)
-                } catch (_: Exception) {
-                    CompressFormat.ZIP
+        val passwordChars = PasswordVault.take(spec.taskId)
+        val result = try {
+            val password = passwordChars?.let { String(it) }
+            when (spec.kind) {
+                OpKind.COMPRESS -> {
+                    val sources = spec.srcPaths.orEmpty().map { File(it) }
+                    val dest = File(spec.destPath)
+                    val format = try {
+                        CompressFormat.valueOf(spec.formatName ?: CompressFormat.ZIP.name)
+                    } catch (_: Exception) {
+                        CompressFormat.ZIP
+                    }
+                    repo.compress(sources, dest, format, password, spec.taskId, spec.level, spec.encryptHeader, spec.splitSizeBytes)
                 }
-                repo.compress(sources, dest, format, spec.password, spec.taskId, spec.level, spec.encryptHeader)
+                OpKind.EXTRACT -> {
+                    repo.extract(
+                        File(spec.archivePath ?: ""),
+                        File(spec.destPath),
+                        password,
+                        engine,
+                        spec.elevationMode,
+                        spec.onlyNames,
+                        spec.taskId,
+                        spec.relaxLimits
+                    )
+                }
             }
-            OpKind.EXTRACT -> {
-                repo.extract(
-                    File(spec.archivePath ?: ""),
-                    File(spec.destPath),
-                    spec.password,
-                    engine,
-                    spec.elevationMode,
-                    spec.onlyNames,
-                    spec.taskId
-                )
-            }
+        } finally {
+            PasswordVault.wipeChars(passwordChars)
+            PasswordVault.wipe(spec.taskId)
         }
         if (result.isSuccess) {
             when (spec.kind) {
@@ -479,6 +514,7 @@ class ArchiveService : Service() {
             }
         }
         if (removedQueued) {
+            PasswordVault.wipe(id)
             TaskManager.markFinished(id, TaskStatus.CANCELLED)
             updateAggregateNotification()
             maybeStopIfIdle()
@@ -508,6 +544,7 @@ class ArchiveService : Service() {
             running = jobs.keys.toList()
         }
         for (id in queued) {
+            PasswordVault.wipe(id)
             TaskManager.markFinished(id, TaskStatus.CANCELLED)
             synchronized(lock) { specs.remove(id) }
         }
@@ -777,6 +814,7 @@ class ArchiveService : Service() {
             queue.clear()
         }
         for (id in pending) {
+            PasswordVault.wipe(id)
             TaskManager.markFinished(id, TaskStatus.CANCELLED)
             try {
                 if (RustBridge.isLoaded()) {

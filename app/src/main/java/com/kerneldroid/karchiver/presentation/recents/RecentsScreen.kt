@@ -12,7 +12,9 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -22,6 +24,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.IconButton
 import androidx.compose.foundation.layout.Box
 import androidx.compose.material3.LinearWavyProgressIndicator
@@ -41,6 +44,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -81,11 +85,17 @@ fun RecentsScreen(
     val showScrollTop by remember { derivedStateOf { listState.firstVisibleItemIndex > 3 } }
     val rawItems by vm.recents.collectAsStateWithLifecycle()
     val browserState by vm.state.collectAsStateWithLifecycle()
-    val items = remember(rawItems, browserState.sortBy, browserState.ascending, browserState.typeFilter) {
+    var archivesOnly by rememberSaveable { mutableStateOf(false) }
+    val items = remember(rawItems, browserState.sortBy, browserState.ascending, browserState.typeFilter, archivesOnly) {
+        val base = if (archivesOnly) {
+            rawItems.filter { !it.isDirectory && FormatRegistry.isArchive(it.extension) }
+        } else {
+            rawItems
+        }
         val typed = when (browserState.typeFilter) {
-            TypeFilter.ALL -> rawItems
-            TypeFilter.FOLDERS -> rawItems.filter { it.isDirectory }
-            TypeFilter.FILES -> rawItems.filter { !it.isDirectory }
+            TypeFilter.ALL -> base
+            TypeFilter.FOLDERS -> base.filter { it.isDirectory }
+            TypeFilter.FILES -> base.filter { !it.isDirectory }
         }
         val cmp: Comparator<FileItem> = when (browserState.sortBy) {
             SortBy.NAME -> compareBy(String.CASE_INSENSITIVE_ORDER) { it.name }
@@ -153,6 +163,22 @@ fun RecentsScreen(
     ) { padding ->
         val pullRefreshState = rememberPullToRefreshState()
         Column(Modifier.fillMaxSize().padding(padding)) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FilterChip(
+                    selected = archivesOnly,
+                    onClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
+                        archivesOnly = !archivesOnly
+                    },
+                    label = { Text(stringResource(R.string.library_recents_filter_archives)) },
+                    leadingIcon = { Icon(AppSymbols.FolderZip, null, Modifier.size(18.dp)) }
+                )
+            }
             if (scanning) {
                 LinearWavyProgressIndicator(
                     modifier = Modifier

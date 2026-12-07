@@ -66,11 +66,12 @@ object TaskManager {
         password: String?,
         elevationMode: String,
         onlyNames: List<String>? = null,
-        title: String? = null
+        title: String? = null,
+        relaxLimits: Boolean = false
     ): Long {
         attach(context)
         val id = create(TaskKind.EXTRACT, title ?: archive.name, destDir.absolutePath)
-        ArchiveService.startExtractTask(context, id, archive, destDir, password, elevationMode, onlyNames)
+        ArchiveService.startExtractTask(context, id, archive, destDir, password, elevationMode, onlyNames, relaxLimits)
         return id
     }
 
@@ -83,11 +84,12 @@ object TaskManager {
         elevationMode: String,
         title: String? = null,
         level: Int = -1,
-        encryptHeader: Boolean = true
+        encryptHeader: Boolean = true,
+        splitSizeBytes: Long = 0L
     ): Long {
         attach(context)
         val id = create(TaskKind.COMPRESS, title ?: dest.name, dest.name)
-        ArchiveService.startCompressTask(context, id, sources, dest, format, password, elevationMode, level, encryptHeader)
+        ArchiveService.startCompressTask(context, id, sources, dest, format, password, elevationMode, level, encryptHeader, splitSizeBytes)
         return id
     }
 

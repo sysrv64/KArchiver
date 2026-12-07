@@ -31,4 +31,5 @@
     <string name="word_loading">加载中…</string>
     <string name="word_password">密码</string>
     <string name="word_permissions">权限</string>
+    <string name="action_batch_rename">批量重命名</string>
 </resources>

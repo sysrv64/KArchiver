@@ -39,7 +39,8 @@ internal fun FileSearchField(
     query: String,
     onQueryChange: (String) -> Unit,
     onClose: () -> Unit,
-    placeholder: String? = null
+    placeholder: String? = null,
+    onSearch: ((String) -> Unit)? = null
 ) {
     val focusRequester = remember { FocusRequester() }
     val focusManager = LocalFocusManager.current
@@ -55,7 +56,7 @@ internal fun FileSearchField(
             SearchBarDefaults.InputField(
                 query = query,
                 onQueryChange = onQueryChange,
-                onSearch = { focusManager.clearFocus() },
+                onSearch = { q -> focusManager.clearFocus(); onSearch?.invoke(q) },
                 expanded = false,
                 onExpandedChange = {},
                 modifier = Modifier
@@ -91,6 +92,7 @@ internal fun SearchableTopBar(
     onCloseSearch: () -> Unit,
     placeholder: String? = null,
     label: String = "searchableTopBar",
+    onSearch: ((String) -> Unit)? = null,
     normalContent: @Composable () -> Unit
 ) {
     AnimatedContent(
@@ -110,7 +112,8 @@ internal fun SearchableTopBar(
                 query = query,
                 onQueryChange = onQueryChange,
                 onClose = onCloseSearch,
-                placeholder = placeholder
+                placeholder = placeholder,
+                onSearch = onSearch
             )
         } else {
             normalContent()

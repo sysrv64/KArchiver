@@ -240,6 +240,7 @@ fn sevenz_aes_unencrypted_header_lists_without_password_but_protects_data() {
     let opts = CompressionOptions {
         level: None,
         encrypt_header: false,
+        ..Default::default()
     };
     backend::compress_with_password(
         std::slice::from_ref(&src),
@@ -251,10 +252,17 @@ fn sevenz_aes_unencrypted_header_lists_without_password_but_protects_data() {
     )
     .unwrap();
 
-    // Header is NOT encrypted, so listing without password succeeds.
+    // Header is NOT encrypted, so listing without password succeeds (Issue #25).
     let listing = backend::list_detailed(&dest, Format::SevenZ).unwrap();
     assert!(!listing.entries.is_empty());
     assert!(listing.encrypted);
+    let file_entries: Vec<_> = listing.entries.iter().filter(|e| !e.is_dir).collect();
+    assert!(!file_entries.is_empty());
+    assert!(
+        file_entries.iter().all(|e| e.encrypted),
+        "all file entries in data-encrypted 7z must report encrypted=true: {:?}",
+        file_entries
+    );
 
     // Extraction without password must fail with PasswordRequired.
     let out_no_pw = dir.path().join("out_no_pw");

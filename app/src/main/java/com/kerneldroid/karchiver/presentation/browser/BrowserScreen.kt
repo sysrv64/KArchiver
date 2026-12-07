@@ -94,6 +94,9 @@ import com.kerneldroid.karchiver.presentation.components.DismissibleSnackbarHost
 import com.kerneldroid.karchiver.presentation.components.KArchiverPasswordField
 import com.kerneldroid.karchiver.presentation.components.PasswordErrorKind
 import com.kerneldroid.karchiver.presentation.components.classifyPasswordError
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -102,6 +105,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.kerneldroid.karchiver.R
 import com.kerneldroid.karchiver.ui.theme.KArchiverMotion
 import com.kerneldroid.karchiver.data.CompressFormat
+import com.kerneldroid.karchiver.data.CompressionLevels
 import com.kerneldroid.karchiver.data.ConflictPolicy
 import com.kerneldroid.karchiver.data.FileItem
 import com.kerneldroid.karchiver.data.formatBytes
@@ -151,7 +155,6 @@ private val FabMenuEdgeInset = 16.dp
 fun BrowserScreen(
     vm: BrowserViewModel,
     confirmDelete: Boolean = true,
-    rarEnabled: Boolean = true,
     autoRefresh: Boolean = false,
     equalShapes: Boolean = false,
     externalFile: File? = null,
@@ -178,6 +181,7 @@ fun BrowserScreen(
     val volumes by vm.volumes.collectAsStateWithLifecycle()
     val grantRequest by vm.grantRequest.collectAsStateWithLifecycle()
     val defaultCompressFormat by vm.defaultCompressFormat.collectAsStateWithLifecycle()
+    val searchHistory by vm.searchHistory.collectAsStateWithLifecycle()
     val haptics = LocalHapticFeedback.current
     val context = LocalContext.current
     val snackbar = remember { SnackbarHostState() }
@@ -222,10 +226,13 @@ fun BrowserScreen(
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var showOverflow by remember { mutableStateOf(false) }
     var propsFile by remember { mutableStateOf<File?>(null) }
+    var renameFile by remember { mutableStateOf<File?>(null) }
+    var showBatchRename by remember { mutableStateOf(false) }
     var openWithFile by remember { mutableStateOf<File?>(null) }
     var openWithApps by remember { mutableStateOf<List<ResolveInfo>>(emptyList()) }
     var pendingExtract by remember { mutableStateOf<File?>(null) }
     var extractPasswordRetry by remember { mutableStateOf<ExtractPasswordRetry?>(null) }
+    var extractLimitRetry by remember { mutableStateOf<ExtractLimitRetry?>(null) }
     var extractDest by remember { mutableStateOf(ExtractDest.NEW_FOLDER) }
     var extractCustomDir by remember { mutableStateOf<File?>(null) }
     var extractDeleteAfter by remember { mutableStateOf(false) }
@@ -237,35 +244,33 @@ fun BrowserScreen(
     val pullRefreshState = rememberPullToRefreshState()
     val listState = rememberLazyListState()
     val gridState = rememberLazyGridState()
+    val tabletGridState = rememberLazyGridState()
+    val adaptive = rememberAdaptiveLayoutInfo()
     val showScrollTop by remember {
         derivedStateOf {
-            if (state.viewMode == ViewMode.LIST) listState.firstVisibleItemIndex > 3
-            else gridState.firstVisibleItemIndex > 5
+            when {
+                state.viewMode == ViewMode.LIST && adaptive.isExpanded -> tabletGridState.firstVisibleItemIndex > 3
+                state.viewMode == ViewMode.LIST -> listState.firstVisibleItemIndex > 3
+                else -> gridState.firstVisibleItemIndex > 5
+            }
         }
     }
 
     val selectedItems = remember(state.items, state.selected) {
         state.items.filter { state.selected.contains(it.file.absolutePath) }
     }
-    val singleArchive = selectedItems.singleOrNull()?.takeIf { FormatRegistry.isArchive(it.extension) }
-
-    fun notifyRarDisabled() {
-        scope.launch {
-            val res = snackbar.showSnackbar(context.getString(R.string.browser_rar_disabled), actionLabel = context.getString(R.string.action_settings))
-            if (res == SnackbarResult.ActionPerformed) onOpenSettings()
-        }
+    val selectedSizeBytes = remember(selectedItems) {
+        selectedItems.filter { !it.isDirectory }.sumOf { it.size }
     }
+    val singleArchive = selectedItems.singleOrNull()?.takeIf { FormatRegistry.isArchive(it.extension) }
 
     fun openItem(item: FileItem) {
         when {
             state.isSelectionMode -> vm.toggleSelect(item.file.absolutePath)
             item.isDirectory -> vm.navigateTo(item.file)
             FormatRegistry.isArchive(item.extension) -> {
-                if (isRarArchive(item.file) && !rarEnabled) notifyRarDisabled()
-                else {
-                    vm.recordInteraction(item.file)
-                    pendingExtract = item.file
-                }
+                vm.recordInteraction(item.file)
+                pendingExtract = item.file
             }
             else -> vm.openFile(context, item.file)
         }
@@ -381,16 +386,25 @@ fun BrowserScreen(
                             modifier = Modifier.padding(end = FabMenuEdgeInset),
                             onClick = {
                                 scope.launch {
-                                    if (state.viewMode == ViewMode.LIST) {
-                                        if (listState.firstVisibleItemIndex > SCROLL_TOP_JUMP_THRESHOLD) {
-                                            listState.scrollToItem(SCROLL_TOP_JUMP_THRESHOLD)
+                                    when {
+                                        state.viewMode == ViewMode.LIST && adaptive.isExpanded -> {
+                                            if (tabletGridState.firstVisibleItemIndex > SCROLL_TOP_JUMP_THRESHOLD) {
+                                                tabletGridState.scrollToItem(SCROLL_TOP_JUMP_THRESHOLD)
+                                            }
+                                            tabletGridState.animateScrollToItem(0)
                                         }
-                                        listState.animateScrollToItem(0)
-                                    } else {
-                                        if (gridState.firstVisibleItemIndex > SCROLL_TOP_JUMP_THRESHOLD) {
-                                            gridState.scrollToItem(SCROLL_TOP_JUMP_THRESHOLD)
+                                        state.viewMode == ViewMode.LIST -> {
+                                            if (listState.firstVisibleItemIndex > SCROLL_TOP_JUMP_THRESHOLD) {
+                                                listState.scrollToItem(SCROLL_TOP_JUMP_THRESHOLD)
+                                            }
+                                            listState.animateScrollToItem(0)
                                         }
-                                        gridState.animateScrollToItem(0)
+                                        else -> {
+                                            if (gridState.firstVisibleItemIndex > SCROLL_TOP_JUMP_THRESHOLD) {
+                                                gridState.scrollToItem(SCROLL_TOP_JUMP_THRESHOLD)
+                                            }
+                                            gridState.animateScrollToItem(0)
+                                        }
                                     }
                                 }
                             }
@@ -434,15 +448,22 @@ fun BrowserScreen(
                     count = state.selected.size,
                     allSelected = state.items.isNotEmpty() && state.items.all { it.file.absolutePath in state.selected },
                     onClose = vm::clearSelection,
-                    onSelectAll = vm::selectAll
+                    onSelectAll = vm::selectAll,
+                    selectedSizeBytes = selectedSizeBytes,
+                    onInvertSelection = vm::invertSelection
                 )
             } else {
                 SearchableTopBar(
                     searchActive = searchActive,
                     query = state.query,
                     onQueryChange = vm::setQuery,
-                    onCloseSearch = { searchActive = false; vm.setQuery("") },
-                    label = "browserSearchBar"
+                    onCloseSearch = {
+                        if (state.query.isNotBlank()) vm.recordSearchHistory(state.query)
+                        searchActive = false
+                        vm.setQuery("")
+                    },
+                    label = "browserSearchBar",
+                    onSearch = { q -> vm.recordSearchHistory(q) }
                 ) {
                 Column {
                     BrowserTopBar(
@@ -521,6 +542,38 @@ fun BrowserScreen(
         },
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
+            if (searchActive && state.query.isBlank() && searchHistory.isNotEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    searchHistory.forEach { recentQuery ->
+                        SuggestionChip(
+                            onClick = {
+                                vm.setQuery(recentQuery)
+                                vm.recordSearchHistory(recentQuery)
+                            },
+                            label = {
+                                Text(
+                                    recentQuery,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            },
+                            icon = { Icon(AppSymbols.History, null, Modifier.size(16.dp)) }
+                        )
+                    }
+                    AssistChip(
+                        onClick = { vm.clearSearchHistory() },
+                        label = { Text(stringResource(R.string.browser_search_history_clear)) },
+                        leadingIcon = { Icon(AppSymbols.Close, null, Modifier.size(16.dp)) }
+                    )
+                }
+            }
             if (state.isLoading) {
                 LinearWavyProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 6.dp))
             }
@@ -562,7 +615,8 @@ fun BrowserScreen(
                                 onItemClick = handleItemClick,
                                 onItemLongClick = handleItemLongClick,
                                 onNavigateUp = upAction,
-                                onSelectionChange = vm::setSelection
+                                onSelectionChange = vm::setSelection,
+                                tabletGridState = tabletGridState
                             )
                             else -> FileGrid(
                                 state = state,
@@ -648,9 +702,7 @@ fun BrowserScreen(
                     },
                     onCompress = { showCompressDialog = true },
                     onExtract = {
-                        val target = singleArchive?.file
-                        if (target != null && isRarArchive(target) && !rarEnabled) notifyRarDisabled()
-                        else pendingExtract = target
+                        pendingExtract = singleArchive?.file
                     },
                     onOpenOverflow = { showOverflow = true },
                     overflowContent = {
@@ -690,6 +742,8 @@ fun BrowserScreen(
                                     snackbar.showSnackbar(context.getString(R.string.browser_favorites_updated))
                                 }
                             },
+                            onRename = if (single != null) { { renameFile = single } } else null,
+                            onBatchRename = if (files.size > 1) { { showBatchRename = true } } else null,
                             onProperties = { if (single != null) propsFile = single },
                             onShare = {
                                 shareFiles(context, files).onFailure {
@@ -806,6 +860,82 @@ fun BrowserScreen(
             )
         }
         PropertiesSheet(target = target, onDismiss = { propsFile = null })
+    }
+
+    renameFile?.let { file ->
+        var draft by remember(file.absolutePath) {
+            mutableStateOf(
+                TextFieldValue(
+                    text = file.name,
+                    selection = initialRenameSelection(file.name, file.isDirectory)
+                )
+            )
+        }
+        val focusRequester = remember { FocusRequester() }
+        LaunchedEffect(Unit) { focusRequester.requestFocus() }
+        AlertDialog(
+            onDismissRequest = { renameFile = null },
+            icon = { Icon(AppSymbols.Edit, null) },
+            title = { Text(stringResource(R.string.action_rename)) },
+            text = {
+                OutlinedTextField(
+                    value = draft,
+                    onValueChange = { draft = it },
+                    label = { Text(stringResource(R.string.word_name)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().focusRequester(focusRequester)
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = draft.text.isNotBlank() && draft.text.trim() != file.name,
+                    onClick = {
+                        val newName = draft.text.trim()
+                        renameFile = null
+                        vm.clearSelection()
+                        vm.renameFile(file, newName) { r ->
+                            scope.launch {
+                                snackbar.showSnackbar(
+                                    if (r.isSuccess) context.getString(R.string.browser_renamed_to, r.getOrNull()?.name ?: newName)
+                                    else context.getString(
+                                        vm.archiveOpMessage(r.exceptionOrNull(), R.string.browser_renamed, R.string.browser_could_not_rename)
+                                    )
+                                )
+                            }
+                        }
+                    }
+                ) { Text(stringResource(R.string.action_rename)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { renameFile = null }) { Text(stringResource(R.string.action_cancel)) }
+            }
+        )
+    }
+
+    if (showBatchRename && selectedItems.size > 1) {
+        val existingNames = remember(state.items) { state.items.map { it.name }.toSet() }
+        BatchRenameDialog(
+            items = selectedItems,
+            existingNames = existingNames,
+            onApply = { planned ->
+                showBatchRename = false
+                vm.batchRename(planned) { r ->
+                    scope.launch {
+                        snackbar.showSnackbar(
+                            r.fold(
+                                onSuccess = { count ->
+                                    context.resources.getQuantityString(R.plurals.browser_batch_renamed_count, count, count)
+                                },
+                                onFailure = {
+                                    context.getString(R.string.browser_could_not_rename)
+                                }
+                            )
+                        )
+                    }
+                }
+            },
+            onDismiss = { showBatchRename = false }
+        )
     }
 
     val openWithTarget = openWithFile
@@ -935,14 +1065,39 @@ fun BrowserScreen(
         var password by remember { mutableStateOf("") }
         var format by remember { mutableStateOf(defaultCompressFormat) }
         var encryptHeader by rememberSaveable { mutableStateOf(true) }
+        var compressDestDir by remember(state.currentDir.absolutePath) { mutableStateOf(state.currentDir) }
+        var showCompressFolderPicker by remember { mutableStateOf(false) }
+        var selectedLevel by remember(format) { mutableIntStateOf(vm.defaultCompressionLevelFor(format)) }
+        var splitSizeBytes by remember { mutableStateOf(0L) }
         val formatScroll = rememberScrollState()
+        val levelScroll = rememberScrollState()
+        val splitScroll = rememberScrollState()
         val finalName = normalizeArchiveName(name.ifBlank { defaultArchiveBase }, format)
+        val spaceCheck by produceState<Pair<Long, Long>?>(initialValue = null, selectedItems, compressDestDir.absolutePath) {
+            value = withContext(Dispatchers.IO) {
+                runCatching {
+                    val needed = selectedItems.sumOf { item ->
+                        if (item.isDirectory) {
+                            item.file.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+                        } else {
+                            item.size
+                        }
+                    }
+                    val stat = StatFs(compressDestDir.absolutePath)
+                    needed to stat.availableBytes
+                }.getOrNull()
+            }
+        }
+        val levelSpec = CompressionLevels.spec(format)
         AlertDialog(
             onDismissRequest = { showCompressDialog = false },
             icon = { Icon(AppSymbols.Archive, null) },
             title = { Text(stringResource(R.string.browser_compress_title)) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
                     Row(
                         modifier = Modifier.fillMaxWidth().horizontalScroll(formatScroll),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -953,6 +1108,7 @@ fun BrowserScreen(
                                 onClick = {
                                     format = entry
                                     name = normalizeArchiveName(name.ifBlank { defaultArchiveBase }, entry)
+                                    if (entry != CompressFormat.ZIP) splitSizeBytes = 0L
                                 },
                                 label = { Text(entry.label) }
                             )
@@ -966,6 +1122,126 @@ fun BrowserScreen(
                         shape = RoundedCornerShape(16.dp),
                         modifier = Modifier.fillMaxWidth()
                     )
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable { showCompressFolderPicker = true }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                AppSymbols.FolderOpen,
+                                null,
+                                modifier = Modifier.size(20.dp),
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    stringResource(R.string.browser_destination),
+                                    style = MaterialTheme.typography.labelMedium
+                                )
+                                Text(
+                                    compressDestDir.absolutePath,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Icon(
+                                AppSymbols.ChevronRight,
+                                null,
+                                modifier = Modifier.size(18.dp),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    if (levelSpec != null) {
+                        val fastLevel = maxOf(levelSpec.min, 1)
+                        val levelPresets = listOf(
+                            0 to R.string.browser_compress_level_store,
+                            fastLevel to R.string.browser_compress_level_fast,
+                            levelSpec.default to R.string.browser_compress_level_normal,
+                            levelSpec.max to R.string.browser_compress_level_best
+                        ).distinctBy { it.first }
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                stringResource(R.string.browser_compress_level_label),
+                                style = MaterialTheme.typography.labelMedium
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth().horizontalScroll(levelScroll),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                levelPresets.forEach { (lvl, labelRes) ->
+                                    FilterChip(
+                                        selected = selectedLevel == lvl,
+                                        onClick = { selectedLevel = lvl },
+                                        label = { Text(stringResource(labelRes)) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    AnimatedVisibility(visible = format == CompressFormat.ZIP) {
+                        val splitOptions = listOf(
+                            0L to R.string.browser_split_off,
+                            10L * 1024L * 1024L to R.string.browser_split_10mb,
+                            50L * 1024L * 1024L to R.string.browser_split_50mb,
+                            100L * 1024L * 1024L to R.string.browser_split_100mb,
+                            500L * 1024L * 1024L to R.string.browser_split_500mb
+                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                stringResource(R.string.browser_split_zip_label),
+                                style = MaterialTheme.typography.labelMedium
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth().horizontalScroll(splitScroll),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                splitOptions.forEach { (bytes, labelRes) ->
+                                    FilterChip(
+                                        selected = splitSizeBytes == bytes,
+                                        onClick = { splitSizeBytes = bytes },
+                                        label = { Text(stringResource(labelRes)) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    spaceCheck?.let { (neededBytes, freeBytes) ->
+                        if (neededBytes > freeBytes && freeBytes >= 0L) {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.errorContainer,
+                                contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(AppSymbols.Warning, null, Modifier.size(18.dp))
+                                    Text(
+                                        text = stringResource(
+                                            R.string.browser_low_space_warning,
+                                            formatBytes(neededBytes),
+                                            formatBytes(freeBytes)
+                                        ),
+                                        style = MaterialTheme.typography.labelSmall
+                                    )
+                                }
+                            }
+                        }
+                    }
                     PasswordField(
                         value = password,
                         onValueChange = { password = it },
@@ -1025,7 +1301,7 @@ fun BrowserScreen(
                         )
                     }
                     Text(
-                        stringResource(R.string.browser_will_be_created, "${state.currentDir.absolutePath}/$finalName"),
+                        stringResource(R.string.browser_will_be_created, "${compressDestDir.absolutePath}/$finalName"),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -1037,8 +1313,20 @@ fun BrowserScreen(
                     val chosenPassword = password
                     val chosenFormat = format
                     val chosenEncryptHeader = encryptHeader
+                    val chosenDestDir = compressDestDir
+                    val chosenLevel = if (levelSpec != null) selectedLevel else null
+                    val chosenSplit = if (chosenFormat == CompressFormat.ZIP) splitSizeBytes else 0L
                     showCompressDialog = false
-                    vm.startCompress(context, chosenName, chosenFormat, chosenPassword, chosenEncryptHeader) { r ->
+                    vm.startCompress(
+                        context = context,
+                        name = chosenName,
+                        format = chosenFormat,
+                        password = chosenPassword,
+                        encryptHeader = chosenEncryptHeader,
+                        destDir = chosenDestDir,
+                        levelOverride = chosenLevel,
+                        splitSizeBytes = chosenSplit
+                    ) { r ->
                         scope.launch {
                             snackbar.showSnackbar(
                                 context.getString(
@@ -1051,6 +1339,17 @@ fun BrowserScreen(
             },
             dismissButton = { TextButton(onClick = { showCompressDialog = false }) { Text(stringResource(R.string.action_cancel)) } }
         )
+        if (showCompressFolderPicker) {
+            FolderPickerDialog(
+                startDir = compressDestDir,
+                vm = vm,
+                onPick = {
+                    compressDestDir = it
+                    showCompressFolderPicker = false
+                },
+                onDismiss = { showCompressFolderPicker = false }
+            )
+        }
     }
 
     pendingExtract?.let { file ->
@@ -1139,6 +1438,18 @@ fun BrowserScreen(
                                     R.string.browser_password_required
                                 }
                                 extractPasswordRetry = ExtractPasswordRetry(file, dest, isNewFolder, deleteAfter, errRes)
+                            } else if (isResourceLimitError(err)) {
+                                if (isNewFolder && dest.isDirectory && dest.listFiles()?.isEmpty() == true) {
+                                    runCatching { dest.delete() }
+                                }
+                                extractLimitRetry = ExtractLimitRetry(
+                                    file = file,
+                                    dest = dest,
+                                    password = chosenPassword,
+                                    isNewFolder = isNewFolder,
+                                    deleteAfter = deleteAfter,
+                                    reason = err?.message.orEmpty()
+                                )
                             } else {
                                 if (r.isSuccess && deleteAfter) {
                                     vm.deleteFile(file) { }
@@ -1191,6 +1502,18 @@ fun BrowserScreen(
                         R.string.browser_password_required
                     }
                     extractPasswordRetry = retry.copy(errorRes = errRes)
+                } else if (isResourceLimitError(err)) {
+                    if (retry.isNewFolder && retry.dest.isDirectory && retry.dest.listFiles()?.isEmpty() == true) {
+                        runCatching { retry.dest.delete() }
+                    }
+                    extractLimitRetry = ExtractLimitRetry(
+                        file = retry.file,
+                        dest = retry.dest,
+                        password = entered,
+                        isNewFolder = retry.isNewFolder,
+                        deleteAfter = retry.deleteAfter,
+                        reason = err?.message.orEmpty()
+                    )
                 } else {
                     if (r.isSuccess && retry.deleteAfter) {
                         vm.deleteFile(retry.file) { }
@@ -1233,6 +1556,57 @@ fun BrowserScreen(
             },
             dismissButton = {
                 TextButton(onClick = { extractPasswordRetry = null }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            }
+        )
+    }
+
+    extractLimitRetry?.let { retry ->
+        AlertDialog(
+            onDismissRequest = { extractLimitRetry = null },
+            icon = { Icon(AppSymbols.Warning, null) },
+            title = { Text(stringResource(R.string.browser_extract_limit_title)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = stringResource(R.string.browser_extract_limit_message),
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    if (retry.reason.isNotBlank()) {
+                        Text(
+                            text = retry.reason,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Text(
+                        text = stringResource(R.string.browser_extract_limit_protections_note),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    val req = retry
+                    extractLimitRetry = null
+                    vm.startExtractTo(context, req.file, req.dest, req.password, relaxLimits = true) { r ->
+                        if (r.isSuccess && req.deleteAfter) {
+                            vm.deleteFile(req.file) { }
+                        }
+                        scope.launch {
+                            snackbar.showSnackbar(
+                                context.getString(
+                                    vm.archiveOpMessage(r.exceptionOrNull(), R.string.browser_extracted, R.string.browser_extraction_failed)
+                                )
+                            )
+                        }
+                    }
+                }) { Text(stringResource(R.string.browser_extract_limit_confirm)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { extractLimitRetry = null }) {
                     Text(stringResource(R.string.action_cancel))
                 }
             }
@@ -1524,3 +1898,11 @@ fun BrowserScreen(
     }
 }
 
+
+internal fun isResourceLimitError(e: Throwable?): Boolean {
+    val msg = e?.message ?: return false
+    return msg.contains("compression ratio", ignoreCase = true) ||
+        msg.contains("exceeds limit", ignoreCase = true) ||
+        msg.contains("entry limit", ignoreCase = true) ||
+        msg.contains("total size", ignoreCase = true)
+}

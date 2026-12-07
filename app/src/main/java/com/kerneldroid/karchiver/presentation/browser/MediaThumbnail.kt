@@ -29,6 +29,7 @@ import com.kerneldroid.karchiver.presentation.components.Icon
 
 val LocalThematicIcons = compositionLocalOf { true }
 val LocalApkSvgPreviews = compositionLocalOf { true }
+val LocalQuickIconSelect = compositionLocalOf { false }
 
 internal fun thematicFolderSymbol(folderName: String): AppSymbol? =
     when (folderName.trim().lowercase()) {

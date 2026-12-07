@@ -1,8 +1,8 @@
 //! 7-Zip backend (pure-Rust `sevenz-rust2`).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
-use std::io::{self, BufReader, BufWriter, Read, Write};
+use std::io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use sevenz_rust2::encoder_options::{AesEncoderOptions, Lzma2Options};
@@ -19,7 +19,8 @@ use crate::io_util::{
     IO_BUF_CAP, fast_copy,
     AtomicFile, CancelReader, LimitState, LimitedReader, Limits, check_cancelled,
     create_dir_all_checked, create_output_file, is_cancelled, log_warn, progress_add,
-    progress_reset, reject_symlink_ancestors, safe_join, sanitize_entry_name, set_file_mode,
+    ConcatReader, apply_dir_mtimes_bottom_up, progress_reset, reject_symlink_ancestors, safe_join,
+    sanitize_entry_name, set_file_mode, set_file_mtime,
 };
 
 fn map_err(e: sevenz_rust2::Error) -> ArchiveError {
@@ -33,10 +34,6 @@ fn map_err(e: sevenz_rust2::Error) -> ArchiveError {
         }
     }
     ArchiveError::backend(e)
-}
-
-fn map_open_err(e: sevenz_rust2::Error) -> ArchiveError {
-    map_open_err_pw(e, false)
 }
 
 fn map_open_err_pw(e: sevenz_rust2::Error, have_password: bool) -> ArchiveError {
@@ -60,6 +57,139 @@ fn password_of(password: &str) -> (Password, bool) {
         (Password::empty(), false)
     } else {
         (Password::new(password), true)
+    }
+}
+
+fn split_7z_base(lower: &str) -> Option<(String, usize)> {
+    if let Some(i) = lower.rfind(".7z.") {
+        let tail = &lower[i + 4..];
+        if !tail.is_empty() && tail.bytes().all(|b| b.is_ascii_digit()) {
+            return Some((lower[..i + 3].to_string(), tail.len()));
+        }
+    }
+    if let Some(i) = lower.rfind('.') {
+        let base = &lower[..i];
+        let tail = &lower[i + 1..];
+        if !base.is_empty()
+            && tail.len() >= 3
+            && tail.bytes().all(|b| b.is_ascii_digit())
+            && tail.parse::<u32>().is_ok_and(|n| n >= 1)
+        {
+            return Some((base.to_string(), tail.len()));
+        }
+    }
+    None
+}
+
+fn resolve_split_segments(path: &Path) -> Result<Option<Vec<PathBuf>>> {
+    let dir: PathBuf = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(|| PathBuf::from("."));
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    let Some((base, width)) = split_7z_base(&name) else {
+        return Ok(None);
+    };
+
+    let mut siblings: HashMap<String, PathBuf> = HashMap::new();
+    if let Ok(entries) = std::fs::read_dir(&dir) {
+        for entry in entries.flatten() {
+            let lower = entry.file_name().to_string_lossy().to_ascii_lowercase();
+            siblings.insert(lower, entry.path());
+        }
+    }
+
+    let mut parts: HashMap<u32, PathBuf> = HashMap::new();
+    for (lower, full) in &siblings {
+        if lower.len() > base.len() + 1 && lower.starts_with(&base) {
+            let rest = &lower[base.len()..];
+            if let Some(digits) = rest.strip_prefix('.')
+                && !digits.is_empty()
+                && digits.bytes().all(|b| b.is_ascii_digit())
+                && let Ok(v) = digits.parse::<u32>()
+            {
+                parts.insert(v, full.clone());
+            }
+        }
+    }
+    if parts.is_empty() {
+        return Ok(None);
+    }
+
+    let mut indices: Vec<u32> = parts.keys().copied().collect();
+    indices.sort_unstable();
+    let pad = width.max(3);
+    if indices[0] != 1 {
+        return Err(ArchiveError::invalid(format!(
+            "missing split 7z segment: {}",
+            dir.join(format!("{base}.{:0pad$}", 1)).display()
+        )));
+    }
+    for w in indices.windows(2) {
+        if w[1] != w[0] + 1 {
+            return Err(ArchiveError::invalid(format!(
+                "missing split 7z segment: {}",
+                dir.join(format!("{base}.{:0pad$}", w[0].saturating_add(1)))
+                    .display()
+            )));
+        }
+    }
+    Ok(Some(indices.iter().map(|i| parts[i].clone()).collect()))
+}
+
+enum SevenZSource {
+    Single(BufReader<File>),
+    Split(BufReader<ConcatReader>),
+}
+
+impl Read for SevenZSource {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Self::Single(r) => r.read(buf),
+            Self::Split(r) => r.read(buf),
+        }
+    }
+}
+
+impl Seek for SevenZSource {
+    fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+        match self {
+            Self::Single(r) => r.seek(pos),
+            Self::Split(r) => r.seek(pos),
+        }
+    }
+}
+
+fn open_reader(
+    archive: &Path,
+    pw: Password,
+    have_password: bool,
+) -> Result<ArchiveReader<SevenZSource>> {
+    let source = match resolve_split_segments(archive)? {
+        Some(segments) => {
+            let concat = ConcatReader::open(&segments)?;
+            SevenZSource::Split(BufReader::with_capacity(IO_BUF_CAP, concat))
+        }
+        None => {
+            let file = File::open(archive)?;
+            SevenZSource::Single(BufReader::with_capacity(IO_BUF_CAP, file))
+        }
+    };
+    ArchiveReader::new(source, pw).map_err(|e| map_open_err_pw(e, have_password))
+}
+
+fn entry_mtime_millis(entry: &ArchiveEntry) -> u64 {
+    if entry.has_last_modified_date {
+        let st: std::time::SystemTime = entry.last_modified_date().into();
+        st.duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0)
+    } else {
+        0
     }
 }
 
@@ -207,13 +337,18 @@ fn extract_entry(
     data: &mut dyn Read,
     root: &Path,
     state: &mut LimitState,
+    dir_mtimes: &mut Vec<(PathBuf, u64)>,
 ) -> Result<()> {
     check_cancelled()?;
     let name = entry.name().to_string();
+    let mtime_millis = entry_mtime_millis(entry);
     if entry.is_directory() {
         state.begin_entry(&name, Some(0))?;
         let out = safe_join(root, &name)?;
         create_dir_all_checked(root, &out)?;
+        if mtime_millis > 0 {
+            dir_mtimes.push((out, mtime_millis));
+        }
         return Ok(());
     }
 
@@ -236,6 +371,9 @@ fn extract_entry(
         writer.flush()?;
         drop(writer);
         set_file_mode(&out)?;
+        if mtime_millis > 0 {
+            let _ = set_file_mtime(&out, mtime_millis);
+        }
         state.finish_entry(&name, Some(declared), limited.count())?;
         partial = false;
         Ok(())
@@ -306,8 +444,7 @@ fn extract_impl(
         Some(p) => password_of(p),
         None => (Password::empty(), false),
     };
-    let mut reader =
-        ArchiveReader::open(archive, pw).map_err(|e| map_open_err_pw(e, have_password))?;
+    let mut reader = open_reader(archive, pw, have_password)?;
     let total = reader
         .archive()
         .files
@@ -328,6 +465,7 @@ fn extract_impl(
     };
     let mut state = LimitState::new(limits);
     let mut warnings: Vec<String> = Vec::new();
+    let mut dir_mtimes: Vec<(PathBuf, u64)> = Vec::new();
     let mut fatal: Option<ArchiveError> = None;
 
     let result = reader.for_each_entries(|entry, data| {
@@ -353,7 +491,7 @@ fn extract_impl(
             fatal = Some(ArchiveError::password_required("archive requires a password"));
             return Err(sevenz_rust2::Error::Unsupported("karchiver fatal".into()));
         }
-        match extract_entry(entry, &mut *data, &dest_root, &mut state) {
+        match extract_entry(entry, &mut *data, &dest_root, &mut state, &mut dir_mtimes) {
             Ok(()) => Ok(true),
             Err(e) if e.is_fatal() => {
                 fatal = Some(e);
@@ -381,6 +519,8 @@ fn extract_impl(
     }
     result.map_err(|e| map_open_err_pw(e, have_password))?;
 
+    apply_dir_mtimes_bottom_up(dir_mtimes);
+
     for w in &warnings {
         log_warn(format!("7z entry skipped: {w}"));
     }
@@ -389,7 +529,7 @@ fn extract_impl(
 
 /// List entry names inside a 7z archive.
 pub fn list(archive: &Path) -> Result<Vec<String>> {
-    let reader = ArchiveReader::open(archive, Password::empty()).map_err(map_open_err)?;
+    let reader = open_reader(archive, Password::empty(), false)?;
     Ok(reader
         .archive()
         .files
@@ -429,7 +569,7 @@ fn list_detailed_impl(archive: &Path, password: Option<&str>) -> Result<PreviewL
         Some(p) => password_of(p),
         None => (Password::empty(), false),
     };
-    let reader = ArchiveReader::open(archive, pw).map_err(|e| map_open_err_pw(e, have_password))?;
+    let reader = open_reader(archive, pw, have_password)?;
     let parsed = reader.archive();
     let mut out = Vec::with_capacity(parsed.files.len());
     for (index, f) in parsed.files.iter().enumerate() {
@@ -466,8 +606,7 @@ pub fn search_content(
         Some(p) => password_of(p),
         None => (Password::empty(), false),
     };
-    let mut reader =
-        ArchiveReader::open(archive, pw).map_err(|e| map_open_err_pw(e, have_password))?;
+    let mut reader = open_reader(archive, pw, have_password)?;
     let mut out: Vec<ContentMatch> = Vec::new();
     let mut fatal: Option<ArchiveError> = None;
     let needle = needle.to_string();
@@ -531,8 +670,7 @@ fn test_impl(archive: &Path, limits: &Limits, password: Option<&str>) -> Result<
         Some(p) => password_of(p),
         None => (Password::empty(), false),
     };
-    let mut reader =
-        ArchiveReader::open(archive, pw).map_err(|e| map_open_err_pw(e, have_password))?;
+    let mut reader = open_reader(archive, pw, have_password)?;
     let encrypted_names: HashSet<String> = {
         let parsed = reader.archive();
         parsed
@@ -766,6 +904,11 @@ fn edit_impl(
     kind: EditKind,
     additions: &[SourceEntry],
 ) -> Result<()> {
+    if resolve_split_segments(archive)?.is_some() {
+        return Err(ArchiveError::Unsupported(
+            "Editing split 7z archives is not supported".to_string(),
+        ));
+    }
     let (pw, have_password) = match password {
         Some(p) => password_of(p),
         None => (Password::empty(), false),

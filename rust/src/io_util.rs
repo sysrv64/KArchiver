@@ -6,7 +6,7 @@
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::fs::{self, File};
-use std::io::{self, BufWriter, Read, Write};
+use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
 
 /// 256 KiB I/O buffer size used across archive readers, writers, and streaming
 /// copies (32x larger than Rust's 8 KiB default) to reduce syscall and atomic
@@ -39,9 +39,9 @@ pub fn worker_threads() -> u32 {
         .unwrap_or(2)
 }
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::error::{ArchiveError, CANCEL_MARKER, LIMIT_MARKER, Result};
 
@@ -54,9 +54,24 @@ pub const CANCEL_CHECK_INTERVAL: u64 = 65536;
 pub const CODE_OK: i32 = 0;
 pub const CODE_CANCELLED: i32 = 2;
 
-/// Identifier for an in-flight compress/extract task. `0` is the default task
-/// used by the list/test/delete/rename/add/meta entry points.
-pub type TaskId = u64;
+/// Identifier for an in-flight compress/extract task. Positive IDs are assigned
+/// by Kotlin; negative IDs are allocated ephemerally for non-task operations
+/// (list/test/edit/search) so concurrent calls never collide on task `0`.
+pub type TaskId = i64;
+
+static NEXT_EPHEMERAL_TASK_ID: AtomicI64 = AtomicI64::new(-1);
+
+/// Allocate a unique negative [`TaskId`] that never collides with positive
+/// Kotlin task IDs or the default task `0`.
+pub fn next_ephemeral_task_id() -> TaskId {
+    let id = NEXT_EPHEMERAL_TASK_ID.fetch_sub(1, Ordering::Relaxed);
+    if id >= 0 {
+        NEXT_EPHEMERAL_TASK_ID.store(-2, Ordering::Relaxed);
+        -1
+    } else {
+        id
+    }
+}
 
 /// Progress and cancellation state for a single task.
 #[derive(Default)]
@@ -190,6 +205,17 @@ impl TaskGuard {
         state.reset(0);
         Self(id)
     }
+
+    /// Allocate a unique negative ephemeral [`TaskId`] and bind the calling
+    /// thread to it for the lifetime of the guard.
+    pub fn ephemeral() -> Self {
+        Self::new(next_ephemeral_task_id())
+    }
+
+    /// Return the [`TaskId`] bound by this guard.
+    pub fn id(&self) -> TaskId {
+        self.0
+    }
 }
 
 impl Drop for TaskGuard {
@@ -295,6 +321,24 @@ impl Default for Limits {
             max_entries: 200_000,
             max_compression_ratio: 1000,
             read_budget: 64 * 1024 * 1024 * 1024,
+        }
+    }
+}
+
+impl Limits {
+    /// Relaxed resource limits for user-confirmed huge legitimate archives
+    /// (e.g. VM disk images, sparse backups, or high-ratio logs).
+    ///
+    /// Path-safety (`sanitize_entry_name`, `safe_join`) and symlink protections
+    /// (`safe_link_target`, `reject_symlink_ancestors`) remain strictly enforced
+    /// regardless of these limits.
+    pub fn relaxed() -> Self {
+        Self {
+            max_entry_size: 256 * 1024 * 1024 * 1024,
+            max_total_size: 1024 * 1024 * 1024 * 1024,
+            max_entries: 5_000_000,
+            max_compression_ratio: u64::MAX,
+            read_budget: 1024 * 1024 * 1024 * 1024,
         }
     }
 }
@@ -672,6 +716,127 @@ pub fn set_dir_mode(path: &Path) -> Result<()> {
     set_mode(path, DIR_MODE)
 }
 
+/// Set the modification time (Unix epoch milliseconds) on a file or directory.
+/// Zero timestamps are treated as "unspecified" and ignored.
+pub fn set_file_mtime(path: &Path, modified_millis: u64) -> io::Result<()> {
+    if modified_millis == 0 {
+        return Ok(());
+    }
+    let target = UNIX_EPOCH + Duration::from_millis(modified_millis);
+    let file = File::open(path)?;
+    file.set_modified(target)
+}
+
+/// Restore directory modification times bottom-up (deepest paths first) so that
+/// writing child files or subdirectories during extraction does not clobber
+/// parent directory mtimes.
+pub fn apply_dir_mtimes_bottom_up(mut entries: Vec<(PathBuf, u64)>) {
+    entries.sort_by(|a, b| {
+        b.0.components()
+            .count()
+            .cmp(&a.0.components().count())
+            .then_with(|| b.0.cmp(&a.0))
+    });
+    for (path, mtime_millis) in entries {
+        if mtime_millis == 0 {
+            continue;
+        }
+        if let Err(e) = set_file_mtime(&path, mtime_millis) {
+            log_warn(format!(
+                "failed to restore directory mtime for {}: {e}",
+                path.display()
+            ));
+        }
+    }
+}
+
+/// Virtual concatenated `Read + Seek` view across ordered multi-volume segment
+/// files (used by split ZIP `.z01`/`.zip.001` and multi-volume 7z `.7z.001`).
+pub struct ConcatReader {
+    files: Vec<File>,
+    sizes: Vec<u64>,
+    pos: u64,
+    total: u64,
+}
+
+impl ConcatReader {
+    /// Open an ordered list of segment files as one contiguous seekable stream.
+    pub fn open(paths: &[PathBuf]) -> io::Result<Self> {
+        let mut files = Vec::with_capacity(paths.len());
+        let mut sizes = Vec::with_capacity(paths.len());
+        let mut total = 0u64;
+        for p in paths {
+            let f = File::open(p)?;
+            let len = f.metadata()?.len();
+            total = total.saturating_add(len);
+            files.push(f);
+            sizes.push(len);
+        }
+        Ok(Self {
+            files,
+            sizes,
+            pos: 0,
+            total,
+        })
+    }
+
+    fn locate(&self) -> (usize, u64) {
+        let mut base = 0u64;
+        for (i, s) in self.sizes.iter().enumerate() {
+            if self.pos < base.saturating_add(*s) {
+                return (i, self.pos.saturating_sub(base));
+            }
+            base = base.saturating_add(*s);
+        }
+        let last = self.files.len().saturating_sub(1);
+        (last, *self.sizes.last().unwrap_or(&0))
+    }
+}
+
+impl Read for ConcatReader {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if buf.is_empty() || self.pos >= self.total || self.files.is_empty() {
+            return Ok(0);
+        }
+        let mut done = 0usize;
+        while done < buf.len() && self.pos < self.total {
+            let (idx, off) = self.locate();
+            let end = self.sizes[idx];
+            if off >= end {
+                break;
+            }
+            self.files[idx].seek(SeekFrom::Start(off))?;
+            let room = buf.len() - done;
+            let cap = (end - off).min(room as u64) as usize;
+            let n = self.files[idx].read(&mut buf[done..done + cap])?;
+            if n == 0 {
+                break;
+            }
+            done += n;
+            self.pos = self.pos.saturating_add(n as u64);
+        }
+        Ok(done)
+    }
+}
+
+impl Seek for ConcatReader {
+    fn seek(&mut self, style: SeekFrom) -> io::Result<u64> {
+        let target: i128 = match style {
+            SeekFrom::Start(n) => n as i128,
+            SeekFrom::End(n) => self.total as i128 + n as i128,
+            SeekFrom::Current(n) => self.pos as i128 + n as i128,
+        };
+        if target < 0 || target > self.total as i128 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "seek outside split archive",
+            ));
+        }
+        self.pos = target as u64;
+        Ok(self.pos)
+    }
+}
+
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// A temporary file next to the destination that is renamed into place on
@@ -919,6 +1084,7 @@ mod tests {
     #[test]
     fn progress_reset_add_get_saturates() {
         let _guard = PROGRESS_TEST_LOCK.lock().unwrap();
+        let _task = TaskGuard::ephemeral();
         progress_reset(100);
         assert_eq!(progress_get(), (0, 100));
         progress_add(30);
@@ -932,6 +1098,7 @@ mod tests {
     #[test]
     fn limited_reader_advances_progress() {
         let _guard = PROGRESS_TEST_LOCK.lock().unwrap();
+        let _task = TaskGuard::ephemeral();
         progress_reset(1000);
         let data = [7u8; 64];
         let mut r = LimitedReader::new(std::io::Cursor::new(&data[..]), 64);
@@ -994,5 +1161,84 @@ mod tests {
         assert_eq!(current_task(), 0);
 
         task_unregister(b);
+    }
+
+    #[test]
+    fn ephemeral_task_guards_allocate_negative_ids_and_isolate_cancel() {
+        let _guard = PROGRESS_TEST_LOCK.lock().unwrap();
+        let id1: TaskId;
+        let id2: TaskId;
+        {
+            let g1 = TaskGuard::ephemeral();
+            id1 = g1.id();
+            assert!(id1 < 0, "ephemeral id must be negative, got {id1}");
+            assert_eq!(current_task(), id1);
+
+            let handle = std::thread::spawn(move || {
+                let g2 = TaskGuard::ephemeral();
+                let tid = g2.id();
+                assert!(tid < 0 && tid != id1);
+                task_request_cancel(id1);
+                assert!(!is_cancelled(), "cancelling task 1 must not cancel task 2");
+                tid
+            });
+            id2 = handle.join().unwrap();
+            assert!(is_cancelled(), "task 1 must observe its own cancel");
+        }
+        assert_eq!(current_task(), 0);
+        assert!(task_state(id1).is_none());
+        assert!(task_state(id2).is_none());
+    }
+
+    #[test]
+    fn apply_dir_mtimes_bottom_up_preserves_parent_and_child_mtimes() {
+        let dir = tempfile::tempdir().unwrap();
+        let parent = dir.path().join("a");
+        let child = parent.join("b");
+        let leaf = child.join("c");
+        fs::create_dir_all(&leaf).unwrap();
+        fs::write(leaf.join("file.txt"), b"hello").unwrap();
+
+        let t_parent = 1_600_000_000_000u64;
+        let t_child = 1_650_000_000_000u64;
+        let t_leaf = 1_700_000_000_000u64;
+
+        // Pass in top-down order intentionally to verify bottom-up sorting.
+        apply_dir_mtimes_bottom_up(vec![
+            (parent.clone(), t_parent),
+            (child.clone(), t_child),
+            (leaf.clone(), t_leaf),
+        ]);
+
+        let mtime_ms = |p: &Path| {
+            fs::metadata(p)
+                .unwrap()
+                .modified()
+                .unwrap()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_millis() as u64
+        };
+        assert_eq!(mtime_ms(&parent), t_parent);
+        assert_eq!(mtime_ms(&child), t_child);
+        assert_eq!(mtime_ms(&leaf), t_leaf);
+    }
+
+    #[test]
+    fn relaxed_limits_raises_quotas_but_keeps_path_safety_strict() {
+        let def = Limits::default();
+        let rel = Limits::relaxed();
+        assert!(rel.max_compression_ratio > def.max_compression_ratio);
+        assert!(rel.max_total_size > def.max_total_size);
+        assert!(rel.max_entries > def.max_entries);
+
+        let state = LimitState::new(&rel);
+        state
+            .check_ratio("huge-zeroes.img", 1024, 100 * 1024 * 1024)
+            .expect("relaxed limits must allow high compression ratio");
+        assert!(matches!(
+            safe_join(&root(), "../escape.txt"),
+            Err(ArchiveError::Security(_))
+        ));
     }
 }

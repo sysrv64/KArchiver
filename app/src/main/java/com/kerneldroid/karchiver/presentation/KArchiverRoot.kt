@@ -96,6 +96,7 @@ import com.kerneldroid.karchiver.data.storage.AppVolume
 import com.kerneldroid.karchiver.data.storage.VolumeKind
 import com.kerneldroid.karchiver.presentation.browser.BrowserScreen
 import com.kerneldroid.karchiver.presentation.browser.LocalApkSvgPreviews
+import com.kerneldroid.karchiver.presentation.browser.LocalQuickIconSelect
 import com.kerneldroid.karchiver.presentation.browser.LocalThematicIcons
 import com.kerneldroid.karchiver.presentation.browser.BrowserViewModel
 import com.kerneldroid.karchiver.presentation.browser.SearchSettings
@@ -364,17 +365,14 @@ fun KArchiverRoot(
             s.defaultSort,
             if (s.defaultView == "grid") ViewMode.GRID else ViewMode.LIST,
             s.foldersFirst,
-            s.rarEnabled,
-            s.rarWriteEnabled,
             s.elevationMode,
             context.applicationContext,
             s.safAutoFallback,
-            s.systemBrowsing
+            s.systemBrowsing,
+            s.defaultTypeFilter
         )
         vm.syncSafPrefs(s.safAutoFallback)
         vm.setHideHidden(s.hideHidden)
-        vm.setRarEnabled(s.rarEnabled)
-        vm.setRarWriteEnabled(s.rarWriteEnabled)
         vm.setElevationMode(s.elevationMode)
         vm.setSystemBrowsing(s.systemBrowsing)
         vm.setAutoRefresh(s.autoRefresh)
@@ -618,7 +616,8 @@ fun KArchiverRoot(
     CompositionLocalProvider(
         LocalQuoteCopyPath provides (settings?.copyPathQuotes == true),
         LocalThematicIcons provides (settings?.thematicIcons != false),
-        LocalApkSvgPreviews provides (settings?.apkSvgPreviews != false)
+        LocalApkSvgPreviews provides (settings?.apkSvgPreviews != false),
+        LocalQuickIconSelect provides (settings?.quickIconSelect == true)
     ) {
     Surface(
         modifier = Modifier.fillMaxSize(),
@@ -665,7 +664,6 @@ fun KArchiverRoot(
             BrowserScreen(
                 vm = vm,
                 confirmDelete = settings?.confirmDelete != false,
-                rarEnabled = true,
                 autoRefresh = settings?.autoRefresh == true,
                 equalShapes = settings?.equalShapes == true,
                 externalFile = externalSheetFile,

@@ -156,4 +156,14 @@
     <string name="settings_thematic_icons_subtitle">Show category icons for Download, Music, Pictures, Movies, Documents and Android folders.</string>
     <string name="settings_apk_svg_previews">APK and SVG icons</string>
     <string name="settings_apk_svg_previews_subtitle">Load app icons for APK/APKS/APKM/XAPK packages and previews for SVG files.</string>
+    <string name="settings_section_interface">Interface</string>
+    <string name="settings_elevated_top_bar">Elevated top bar</string>
+    <string name="settings_elevated_top_bar_subtitle">Raise the top bar above the content surface. You can also long-press any top bar to toggle this.</string>
+    <string name="settings_reset_drawer_tabs">Reset drawer tabs</string>
+    <string name="settings_reset_drawer_tabs_subtitle">Restore all default navigation drawer tabs and order.</string>
+    <string name="settings_reset_drawer_tabs_title">Reset drawer tabs?</string>
+    <string name="settings_reset_drawer_tabs_message">Your navigation drawer will be restored to the default tabs and order.</string>
+    <string name="settings_reset_drawer_tabs_confirm">Reset</string>
+    <string name="settings_quick_icon_select">Quick select on icon tap</string>
+    <string name="settings_quick_icon_select_subtitle">Tap a file or folder icon in list view to toggle its selection without long-pressing.</string>
 </resources>

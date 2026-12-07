@@ -27,7 +27,8 @@ use crate::io_util::{
     IO_BUF_CAP, fast_copy, worker_threads,
     AtomicFile, LimitState, LimitedReader, Limits, check_cancelled, create_dir_all_checked,
     create_output_file, finish_bufwriter, log_warn, progress_add, progress_reset,
-    reject_symlink_ancestors, safe_join, safe_link_target, sanitize_entry_name, set_file_mode,
+    apply_dir_mtimes_bottom_up, reject_symlink_ancestors, safe_join, safe_link_target,
+    sanitize_entry_name, set_file_mode, set_file_mtime,
 };
 
 fn source_mtime(path: &Path) -> u64 {
@@ -243,9 +244,16 @@ fn extract_entry<R: Read>(
     root: &Path,
     state: &mut LimitState,
     filter: Option<&[String]>,
+    dir_mtimes: &mut Vec<(PathBuf, u64)>,
 ) -> Result<()> {
     check_cancelled()?;
     let entry_type = entry.header().entry_type();
+    let mtime_millis = entry
+        .header()
+        .mtime()
+        .ok()
+        .map(|s| s.saturating_mul(1_000))
+        .unwrap_or(0);
     let name = entry
         .path()
         .map(|p| p.to_string_lossy().into_owned())
@@ -259,6 +267,9 @@ fn extract_entry<R: Read>(
         state.begin_entry(&name, Some(0))?;
         let out = safe_join(root, &name)?;
         create_dir_all_checked(root, &out)?;
+        if mtime_millis > 0 {
+            dir_mtimes.push((out, mtime_millis));
+        }
         return Ok(());
     }
 
@@ -325,6 +336,9 @@ fn extract_entry<R: Read>(
         writer.flush()?;
         drop(writer);
         set_file_mode(&out)?;
+        if mtime_millis > 0 {
+            let _ = set_file_mtime(&out, mtime_millis);
+        }
         state.finish_entry(&name, Some(declared), limited.count())?;
         partial = false;
         Ok(())
@@ -369,6 +383,7 @@ fn extract_impl(
     let entries = tar.entries().map_err(ArchiveError::backend)?;
     let mut state = LimitState::new(limits);
     let mut warnings: Vec<String> = Vec::new();
+    let mut dir_mtimes: Vec<(PathBuf, u64)> = Vec::new();
 
     for entry in entries {
         check_cancelled()?;
@@ -379,13 +394,15 @@ fn extract_impl(
                 continue;
             }
         };
-        let result = extract_entry(&mut entry, &dest_root, &mut state, filter);
+        let result = extract_entry(&mut entry, &dest_root, &mut state, filter, &mut dir_mtimes);
         match result {
             Ok(()) => {}
             Err(e) if e.is_fatal() => return Err(e),
             Err(e) => warnings.push(format!("{e}")),
         }
     }
+
+    apply_dir_mtimes_bottom_up(dir_mtimes);
 
     for w in &warnings {
         log_warn(format!("tar entry skipped: {w}"));
