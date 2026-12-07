@@ -3,6 +3,7 @@ package com.kerneldroid.karchiver.data.trash
 import android.content.Context
 import com.kerneldroid.karchiver.R
 import com.kerneldroid.karchiver.data.elevation.ElevatedFS
+import com.kerneldroid.karchiver.data.elevation.canUseElevatedForPath
 import com.kerneldroid.karchiver.data.storage.loadAppVolumes
 import com.kerneldroid.karchiver.data.uniqueName
 import java.io.File
@@ -41,34 +42,63 @@ class TrashRepository private constructor(
         TrashReport(trashed, failed)
     }
 
+    private fun elevatedForWrite(elevated: ElevatedFS?, vararg paths: File): ElevatedFS? {
+        if (elevated == null) return null
+        return if (paths.all { canUseElevatedForPath(it.absolutePath, write = true) }) elevated else null
+    }
+
+    private fun elevatedForRead(elevated: ElevatedFS?, path: File): ElevatedFS? {
+        if (elevated == null) return null
+        return if (canUseElevatedForPath(path.absolutePath, write = false)) elevated else null
+    }
+
     private suspend fun trashOne(
         file: File,
         volumeRoots: List<File>,
         fallback: File,
         elevated: ElevatedFS?
     ): TrashEntry {
-        if (!file.exists()) error(appContext.getString(R.string.data_trash_not_accessible))
+        val elevatedStat = if (!file.exists()) {
+            elevatedForWrite(elevated, file)?.stat(file.absolutePath)
+        } else {
+            null
+        }
+        if (!file.exists() && elevatedStat == null) {
+            error(appContext.getString(R.string.data_trash_not_accessible))
+        }
         val id = UUID.randomUUID().toString()
         val root = trashRootFor(file, volumeRoots, fallback)
         val entryDir = File(root, id)
         if (!entryDir.exists() && !entryDir.mkdirs()) {
-            if (elevated?.mkdirs(entryDir) != true) error(appContext.getString(R.string.data_trash_could_not_create))
+            if (elevatedForWrite(elevated, entryDir)?.mkdirs(entryDir) != true) {
+                error(appContext.getString(R.string.data_trash_could_not_create))
+            }
         }
         val marker = File(root, ".nomedia")
         if (!marker.exists()) runCatching { marker.createNewFile() }
         val name = file.name.ifEmpty { id }
         val dest = File(entryDir, name)
         if (!relocate(file, dest, elevated)) {
-            runCatching { entryDir.deleteRecursively() }
+            val cleaned = runCatching { entryDir.deleteRecursively() }.getOrDefault(false)
+            if (!cleaned && entryDir.exists()) {
+                elevatedForWrite(elevated, entryDir)?.deleteRecursively(listOf(entryDir))
+            }
             error(appContext.getString(R.string.data_trash_could_not_move))
+        }
+        val destVisible = dest.exists()
+        val isDir = if (destVisible) dest.isDirectory else (elevatedStat?.isDirectory ?: false)
+        val size = when {
+            isDir -> 0L
+            destVisible -> dest.length()
+            else -> elevatedStat?.size ?: 0L
         }
         val entry = TrashEntry(
             id = id,
             originalPath = file.absolutePath,
             storedPath = dest.absolutePath,
             name = name,
-            isDirectory = dest.isDirectory,
-            size = if (dest.isDirectory) 0L else dest.length(),
+            isDirectory = isDir,
+            size = size,
             deletedAt = System.currentTimeMillis()
         )
         dao.insert(entry)
@@ -78,21 +108,25 @@ class TrashRepository private constructor(
     suspend fun restore(entry: TrashEntry, elevated: ElevatedFS? = null): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
             val stored = File(entry.storedPath)
-            if (!stored.exists()) error(appContext.getString(R.string.data_trash_item_missing))
+            val storedExists = stored.exists() || elevatedForWrite(elevated, stored)?.stat(stored.absolutePath) != null
+            if (!storedExists) error(appContext.getString(R.string.data_trash_item_missing))
             val original = File(entry.originalPath)
             val parent = original.parentFile ?: error(appContext.getString(R.string.data_trash_cannot_restore_location))
             if (!parent.exists()) {
-                val made = parent.mkdirs() || elevated?.mkdirs(parent) == true
-                if (!made && !parent.exists()) error(appContext.getString(R.string.data_trash_cannot_create_folder))
+                val made = parent.mkdirs() || elevatedForWrite(elevated, parent)?.mkdirs(parent) == true
+                if (!made && !parent.exists() && elevatedForWrite(elevated, parent)?.stat(parent.absolutePath) == null) {
+                    error(appContext.getString(R.string.data_trash_cannot_create_folder))
+                }
             }
-            val dest = if (original.exists()) {
+            val originalExists = original.exists() || elevatedForRead(elevated, original)?.stat(original.absolutePath) != null
+            val dest = if (originalExists) {
                 File(parent, uniqueName(entry.name, namesIn(parent, elevated)))
             } else {
                 original
             }
             if (!relocate(stored, dest, elevated)) error(appContext.getString(R.string.data_trash_could_not_restore))
             if (stored.exists()) error(appContext.getString(R.string.data_trash_could_not_restore))
-            removeEntryDir(entry)
+            removeEntryDir(entry, elevated)
             dao.remove(entry.id)
             dest
         }
@@ -101,15 +135,19 @@ class TrashRepository private constructor(
     suspend fun deletePermanently(entry: TrashEntry, elevated: ElevatedFS? = null): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
             val stored = File(entry.storedPath)
-            if (stored.exists()) {
+            val storedExists = stored.exists() || elevatedForWrite(elevated, stored)?.stat(stored.absolutePath) != null
+            if (storedExists) {
                 val deleted = runCatching {
                     if (stored.isDirectory) stored.deleteRecursively() else stored.delete()
                 }.getOrDefault(false)
-                if (!deleted && stored.exists()) {
-                    if (elevated?.deleteRecursively(listOf(stored)) != true) error(appContext.getString(R.string.data_trash_could_not_delete))
+                val stillThere = stored.exists() || elevatedForWrite(elevated, stored)?.stat(stored.absolutePath) != null
+                if (!deleted && stillThere) {
+                    if (elevatedForWrite(elevated, stored)?.deleteRecursively(listOf(stored)) != true) {
+                        error(appContext.getString(R.string.data_trash_could_not_delete))
+                    }
                 }
             }
-            removeEntryDir(entry)
+            removeEntryDir(entry, elevated)
             dao.remove(entry.id)
         }
     }
@@ -133,10 +171,13 @@ class TrashRepository private constructor(
 
     private suspend fun relocate(src: File, dst: File, elevated: ElevatedFS?): Boolean {
         dst.parentFile?.let { parent ->
-            if (!parent.exists() && !parent.mkdirs() && elevated?.mkdirs(parent) != true) return false
+            if (!parent.exists() && !parent.mkdirs() && elevatedForWrite(elevated, parent)?.mkdirs(parent) != true) {
+                return false
+            }
         }
         if (src.renameTo(dst)) return true
-        if (elevated != null && elevated.rename(src, dst)) return true
+        val writeElevated = elevatedForWrite(elevated, src, dst)
+        if (writeElevated != null && writeElevated.rename(src, dst)) return true
         val copied = runCatching {
             if (src.isDirectory) {
                 val part = File(dst.parentFile, ".${dst.name}.karchiver-part")
@@ -184,13 +225,19 @@ class TrashRepository private constructor(
     private suspend fun namesIn(parent: File, elevated: ElevatedFS?): Set<String> {
         val listed = parent.list()
         if (listed != null) return listed.toHashSet()
-        return elevated?.listFiles(parent)?.mapTo(HashSet()) { it.name } ?: emptySet()
+        return elevatedForRead(elevated, parent)?.listFiles(parent)?.mapTo(HashSet()) { it.name } ?: emptySet()
     }
 
-    private suspend fun removeEntryDir(entry: TrashEntry) {
+    private suspend fun removeEntryDir(entry: TrashEntry, elevated: ElevatedFS? = null) {
         val dir = File(entry.storedPath).parentFile ?: return
         if (dir.name != entry.id) return
-        runCatching { if (dir.list()?.isEmpty() == true) dir.delete() }
+        val removed = runCatching { if (dir.list()?.isEmpty() == true) dir.delete() else false }.getOrDefault(false)
+        if (!removed && dir.exists()) {
+            val remaining = elevatedForRead(elevated, dir)?.listFiles(dir)
+            if (remaining != null && remaining.isEmpty()) {
+                elevatedForWrite(elevated, dir)?.deleteRecursively(listOf(dir))
+            }
+        }
     }
 
     companion object {

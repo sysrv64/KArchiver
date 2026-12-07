@@ -77,13 +77,36 @@ class FileSearchTest {
 
     @Test
     fun todayAndYesterday() {
+        val zone = ZoneId.systemDefault()
+        val localToday = LocalDate.now(zone)
+        val todayStart = localToday.atStartOfDay(zone).toInstant().toEpochMilli()
+        val tomorrowStart = localToday.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+        val yesterdayStart = localToday.minusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+
         val now = System.currentTimeMillis()
         val today = parseSearchQuery("date:today", now)
-        assertTrue(today.matches("a", "", false, 0, now))
-        assertFalse(today.matches("a", "", false, 0, now - 2 * 86_400_000L))
+        assertEquals(todayStart, today.modifiedAfter)
+        assertEquals(tomorrowStart, today.modifiedBefore)
+        assertTrue(today.matches("a", "", false, 0, todayStart))
+        assertTrue(today.matches("a", "", false, 0, tomorrowStart - 1L))
+        assertFalse(today.matches("a", "", false, 0, tomorrowStart))
+        assertFalse(today.matches("a", "", false, 0, yesterdayStart))
+
         val yesterday = parseSearchQuery("date:yesterday", now)
-        assertTrue(yesterday.matches("a", "", false, 0, now - 86_400_000L))
-        assertFalse(yesterday.matches("a", "", false, 0, now))
+        assertEquals(yesterdayStart, yesterday.modifiedAfter)
+        assertEquals(todayStart, yesterday.modifiedBefore)
+        assertTrue(yesterday.matches("a", "", false, 0, yesterdayStart))
+        assertTrue(yesterday.matches("a", "", false, 0, todayStart - 1L))
+        assertFalse(yesterday.matches("a", "", false, 0, todayStart))
+    }
+
+    @Test
+    fun monthDateFilterMatchesFullMonth() {
+        val q = parseSearchQuery("date:2026-09")
+        assertTrue(q.matches("a", "", false, 0, dayStartMs("2026-09-01")))
+        assertTrue(q.matches("a", "", false, 0, dayStartMs("2026-09-30")))
+        assertFalse(q.matches("a", "", false, 0, dayStartMs("2026-10-01")))
+        assertFalse(q.matches("a", "", false, 0, dayStartMs("2026-08-31")))
     }
 
     @Test

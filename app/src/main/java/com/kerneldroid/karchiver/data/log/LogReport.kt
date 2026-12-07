@@ -6,6 +6,7 @@ import android.os.Environment
 import android.os.Process
 import com.kerneldroid.karchiver.data.RustBridge
 import java.io.File
+import java.io.RandomAccessFile
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -15,6 +16,7 @@ import kotlinx.coroutines.withContext
 object LogReport {
 
     private const val RUST_LOG_NAME = "karchiver-rust.log"
+    internal const val MAX_RUST_LOG_BYTES: Int = 256 * 1024
 
     fun rustLogFile(context: Context): File = File(context.cacheDir, RUST_LOG_NAME)
 
@@ -36,7 +38,7 @@ object LogReport {
             appendLine(KLog.dump().ifBlank { "(empty)" })
             appendLine()
             appendLine("===== rust log =====")
-            appendLine(readFile(rustLogFile(appContext)).ifBlank { "(empty)" })
+            appendLine(readTail(rustLogFile(appContext)).ifBlank { "(empty)" })
         }
     }
 
@@ -67,7 +69,27 @@ object LogReport {
         text.trim()
     }.getOrDefault("(logcat unavailable)")
 
-    private fun readFile(file: File): String = runCatching {
-        if (file.isFile) file.readText().trim() else ""
+    internal fun readTail(file: File, maxBytes: Int = MAX_RUST_LOG_BYTES): String = runCatching {
+        if (!file.isFile || maxBytes <= 0) return@runCatching ""
+        val length = file.length()
+        if (length <= 0L) return@runCatching ""
+        RandomAccessFile(file, "r").use { raf ->
+            val truncated = length > maxBytes.toLong()
+            val toRead = minOf(length, maxBytes.toLong()).toInt()
+            if (truncated) {
+                raf.seek(length - toRead)
+            }
+            val buf = ByteArray(toRead)
+            raf.readFully(buf)
+            val raw = String(buf, Charsets.UTF_8)
+            val body = if (truncated) {
+                val nl = raw.indexOf('\n')
+                val clean = if (nl >= 0 && nl + 1 < raw.length) raw.substring(nl + 1) else raw
+                "... (truncated, showing last $maxBytes bytes of $length) ...\n$clean"
+            } else {
+                raw
+            }
+            body.trim()
+        }
     }.getOrDefault("")
 }

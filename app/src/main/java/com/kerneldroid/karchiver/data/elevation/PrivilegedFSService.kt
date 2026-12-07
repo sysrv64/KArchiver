@@ -17,13 +17,32 @@ import kotlin.math.abs
 class PrivilegedFSService : IPrivilegedFS.Stub() {
 
     companion object {
-        const val VERSION: Int = 4
+        const val VERSION: Int = 5
+
+        const val OPEN_MODE_READ = 0
+        const val OPEN_MODE_WRITE_TRUNCATE = 1
+        const val OPEN_MODE_CREATE_EXCLUSIVE = 2
 
         private const val FAILURE = 1
         private const val SUCCESS = 0
         private const val FIELD_SEPARATOR = '\u0000'
         private const val PERMISSION_MASK = 0xFFF
         private const val COPY_BUFFER_SIZE = 65536
+        private const val CREATE_FILE_MODE = 0x1A4 // 0644
+        private const val MAX_CACHED_SNAPSHOTS = 8
+        private const val SNAPSHOT_TTL_MS = 10_000L
+    }
+
+    private data class DirSnapshot(
+        val entries: List<String>,
+        val createdAtMs: Long
+    )
+
+    private val snapshotLock = Any()
+    private val snapshotCache = object : LinkedHashMap<String, DirSnapshot>(MAX_CACHED_SNAPSHOTS, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, DirSnapshot>?): Boolean {
+            return size > MAX_CACHED_SNAPSHOTS
+        }
     }
 
     override fun destroy() {
@@ -40,18 +59,63 @@ class PrivilegedFSService : IPrivilegedFS.Stub() {
     override fun listDirPaged(path: String?, offset: Int, limit: Int): List<String>? {
         try {
             if (path.isNullOrEmpty() || offset < 0 || limit <= 0) return null
-            val dir = File(path)
-            if (!dir.isDirectory) return null
-            val children = dir.listFiles() ?: return null
-            if (offset >= children.size) return emptyList()
-            val end = (offset.toLong() + limit.toLong()).coerceAtMost(children.size.toLong()).toInt()
+            val key = normalizeElevatedPath(path)
+            val entries = getOrBuildSnapshot(key, path, forceRefresh = offset == 0) ?: return null
+            if (offset >= entries.size) {
+                evictSnapshot(key)
+                return emptyList()
+            }
+            val end = (offset.toLong() + limit.toLong()).coerceAtMost(entries.size.toLong()).toInt()
             val out = ArrayList<String>(end - offset)
             for (i in offset until end) {
-                encodeEntry(children[i])?.let { out.add(it) }
+                out.add(entries[i])
+            }
+            if (end >= entries.size) {
+                evictSnapshot(key)
             }
             return out
         } catch (_: Throwable) {
             return null
+        }
+    }
+
+    private fun getOrBuildSnapshot(key: String, rawPath: String, forceRefresh: Boolean): List<String>? {
+        val now = System.currentTimeMillis()
+        if (!forceRefresh) {
+            synchronized(snapshotLock) {
+                val cached = snapshotCache[key]
+                if (cached != null && now - cached.createdAtMs <= SNAPSHOT_TTL_MS) {
+                    return cached.entries
+                }
+            }
+        }
+        val dir = File(rawPath)
+        if (!dir.isDirectory) return null
+        val children = dir.listFiles() ?: return null
+        children.sortWith(compareBy { it.name })
+        val encoded = ArrayList<String>(children.size)
+        for (child in children) {
+            encodeEntry(child)?.let { encoded.add(it) }
+        }
+        synchronized(snapshotLock) {
+            snapshotCache[key] = DirSnapshot(encoded, now)
+        }
+        return encoded
+    }
+
+    private fun evictSnapshot(key: String) {
+        synchronized(snapshotLock) {
+            snapshotCache.remove(key)
+        }
+    }
+
+    private fun invalidateSnapshotsFor(path: String?) {
+        if (path.isNullOrEmpty()) return
+        val norm = normalizeElevatedPath(path)
+        val parent = File(norm).parent?.let { normalizeElevatedPath(it) }
+        synchronized(snapshotLock) {
+            snapshotCache.remove(norm)
+            if (parent != null) snapshotCache.remove(parent)
         }
     }
 
@@ -61,6 +125,7 @@ class PrivilegedFSService : IPrivilegedFS.Stub() {
             for (raw in paths) {
                 if (raw.isNullOrEmpty()) return FAILURE
                 if (!removeRecursively(File(raw))) return FAILURE
+                invalidateSnapshotsFor(raw)
             }
             return SUCCESS
         } catch (_: Throwable) {
@@ -73,7 +138,10 @@ class PrivilegedFSService : IPrivilegedFS.Stub() {
             if (path.isNullOrEmpty()) return FAILURE
             val dir = File(path)
             if (dir.isDirectory) return SUCCESS
-            if (dir.mkdirs()) return SUCCESS
+            if (dir.mkdirs()) {
+                invalidateSnapshotsFor(path)
+                return SUCCESS
+            }
             return if (dir.isDirectory) SUCCESS else FAILURE
         } catch (_: Throwable) {
             return FAILURE
@@ -95,14 +163,39 @@ class PrivilegedFSService : IPrivilegedFS.Stub() {
             if (path.isNullOrEmpty()) return null
             val file = File(path)
             if (!file.isAbsolute) return null
-            if (mode == 1) {
+            if (mode == OPEN_MODE_WRITE_TRUNCATE || mode == OPEN_MODE_CREATE_EXCLUSIVE) {
                 file.parentFile?.let { parent ->
                     if (!parent.exists()) parent.mkdirs()
                 }
             }
+            if (mode == OPEN_MODE_CREATE_EXCLUSIVE) {
+                if (file.exists()) return null
+                val rawFd = Os.open(
+                    path,
+                    OsConstants.O_RDWR or OsConstants.O_CREAT or OsConstants.O_EXCL,
+                    CREATE_FILE_MODE
+                )
+                try {
+                    val pfd = ParcelFileDescriptor.dup(rawFd)
+                    if (pfd.fd <= 0) {
+                        try {
+                            pfd.close()
+                        } catch (_: Throwable) {
+                        }
+                        return null
+                    }
+                    invalidateSnapshotsFor(path)
+                    return pfd
+                } finally {
+                    try {
+                        Os.close(rawFd)
+                    } catch (_: Throwable) {
+                    }
+                }
+            }
             val modeFlags = when (mode) {
-                0 -> ParcelFileDescriptor.MODE_READ_ONLY
-                1 -> ParcelFileDescriptor.MODE_READ_WRITE or
+                OPEN_MODE_READ -> ParcelFileDescriptor.MODE_READ_ONLY
+                OPEN_MODE_WRITE_TRUNCATE -> ParcelFileDescriptor.MODE_READ_WRITE or
                     ParcelFileDescriptor.MODE_CREATE or
                     ParcelFileDescriptor.MODE_TRUNCATE
                 else -> return null
@@ -114,6 +207,9 @@ class PrivilegedFSService : IPrivilegedFS.Stub() {
                 } catch (_: Throwable) {
                 }
                 return null
+            }
+            if (mode == OPEN_MODE_WRITE_TRUNCATE) {
+                invalidateSnapshotsFor(path)
             }
             return pfd
         } catch (_: Throwable) {
@@ -130,13 +226,21 @@ class PrivilegedFSService : IPrivilegedFS.Stub() {
             dstFile.parentFile?.let { parent ->
                 if (!parent.exists()) parent.mkdirs()
             }
-            if (srcFile.renameTo(dstFile)) return SUCCESS
+            if (srcFile.renameTo(dstFile)) {
+                invalidateSnapshotsFor(src)
+                invalidateSnapshotsFor(dst)
+                return SUCCESS
+            }
             try {
                 Os.rename(src, dst)
+                invalidateSnapshotsFor(src)
+                invalidateSnapshotsFor(dst)
                 return SUCCESS
             } catch (_: Throwable) {
             }
             if (copyRecursively(srcFile, dstFile) && removeRecursively(srcFile)) {
+                invalidateSnapshotsFor(src)
+                invalidateSnapshotsFor(dst)
                 return SUCCESS
             }
             return FAILURE
@@ -151,7 +255,9 @@ class PrivilegedFSService : IPrivilegedFS.Stub() {
             val srcFile = File(src)
             val dstFile = File(dst)
             if (!srcFile.isAbsolute || !dstFile.isAbsolute) return FAILURE
-            return if (copyRecursively(srcFile, dstFile)) SUCCESS else FAILURE
+            val ok = copyRecursively(srcFile, dstFile)
+            if (ok) invalidateSnapshotsFor(dst)
+            return if (ok) SUCCESS else FAILURE
         } catch (_: Throwable) {
             return FAILURE
         }

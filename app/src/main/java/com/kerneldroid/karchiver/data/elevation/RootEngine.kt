@@ -229,12 +229,37 @@ object RootEngine : ElevatedFS {
         }
     }
 
+    override suspend fun createEmptyFileExclusive(path: File): Boolean {
+        return try {
+            val qPath = shellQuote(path.absolutePath)
+            val parent = path.parentFile?.let { "mkdir -p -- ${shellQuote(it.absolutePath)} && " } ?: ""
+            runShellBool("${parent}(set -C; : > $qPath)")
+        } catch (_: Exception) {
+            KLog.e(TAG, "createEmptyFileExclusive failed")
+            false
+        }
+    }
+
+    private fun isOwnAppDataPath(path: String): Boolean {
+        val pkg = com.kerneldroid.karchiver.BuildConfig.APPLICATION_ID
+        val norm = normalizeElevatedPath(path)
+        return norm.startsWith("/data/user/0/$pkg/") ||
+            norm.startsWith("/data/data/$pkg/") ||
+            norm.startsWith("/storage/emulated/0/Android/data/$pkg/")
+    }
+
     override suspend fun copyInto(src: File, dst: File): Boolean {
         return try {
             val qSrc = shellQuote(src.absolutePath)
             val qDst = shellQuote(dst.absolutePath)
             val parent = dst.parentFile?.let { "mkdir -p -- ${shellQuote(it.absolutePath)} && " } ?: ""
-            runShellBool("${parent}(cp -a -- $qSrc $qDst 2>/dev/null || cp -r -- $qSrc $qDst)", timeoutMs = 120_000L)
+            val copyCmd = "(if [ -d $qSrc ]; then mkdir -p -- $qDst && cp -r -- $qSrc/. $qDst/; else rm -f -- $qDst 2>/dev/null; (cp -f -- $qSrc $qDst 2>/dev/null || cat -- $qSrc > $qDst); fi)"
+            val ownStaging = isOwnAppDataPath(dst.absolutePath)
+            val uid = if (ownStaging) runCatching { android.os.Process.myUid() }.getOrDefault(-1) else -1
+            val chownPart = if (ownStaging && uid > 0) " && (chown -R $uid:$uid -- $qDst 2>/dev/null || true)" else ""
+            val permsPart = if (ownStaging) " && (if [ -d $qDst ]; then chmod -R u+rwX,go+rX -- $qDst; else chmod 0644 -- $qDst; fi 2>/dev/null || true)" else ""
+            val selinuxPart = if (ownStaging) " && (restorecon -R $qDst 2>/dev/null || true)" else ""
+            runShellBool("${parent}${copyCmd}${chownPart}${permsPart}${selinuxPart}", timeoutMs = 120_000L)
         } catch (_: Exception) {
             KLog.e(TAG, "copyInto failed")
             false
@@ -720,6 +745,41 @@ object RootEngine : ElevatedFS {
         return "'" + value.replace("'", "'\\''") + "'"
     }
 
+    override suspend fun stat(path: String): ElevatedEntry? {
+        return try {
+            if (isFreshNegative()) return null
+            val file = File(path)
+            val qPath = shellQuote(file.absolutePath)
+            when (val outcome = runInteractive("ls -ld -- $qPath 2>/dev/null")) {
+                is ExecOutcome.Done -> {
+                    noteSuccess()
+                    if (outcome.exitCode != 0 || outcome.stdout.isBlank()) return null
+                    val symlinks = extractLsSymlinkNames(outcome.stdout)
+                    val symlinkDirs = if (symlinks.isNotEmpty() && runShellBool("[ -d $qPath ]")) {
+                        symlinks.toSet()
+                    } else {
+                        emptySet()
+                    }
+                    val parent = file.parentFile ?: File("/")
+                    parseLsLong(parent, outcome.stdout, symlinkDirs = symlinkDirs)
+                        .firstOrNull()
+                        ?.copy(file = file)
+                }
+                is ExecOutcome.Missing -> {
+                    noteMissing()
+                    null
+                }
+                is ExecOutcome.Failed -> {
+                    invalidate()
+                    null
+                }
+            }
+        } catch (_: Exception) {
+            KLog.e(TAG, "stat failed")
+            null
+        }
+    }
+
     override suspend fun listDetailed(dir: File): List<ElevatedEntry>? {
         return try {
             if (isFreshNegative()) return null
@@ -731,7 +791,13 @@ object RootEngine : ElevatedFS {
                     } else if (outcome.stdout.isBlank()) {
                         emptyList()
                     } else {
-                        val parsed = parseLsLong(dir, outcome.stdout)
+                        val symlinks = extractLsSymlinkNames(outcome.stdout)
+                        val symlinkDirs = if (symlinks.isNotEmpty()) {
+                            resolveSymlinkDirs(dir, symlinks)
+                        } else {
+                            emptySet()
+                        }
+                        val parsed = parseLsLong(dir, outcome.stdout, symlinkDirs = symlinkDirs)
                         if (parsed.isNotEmpty()) parsed else listNamesDetailed(dir)
                     }
                 }
@@ -748,6 +814,25 @@ object RootEngine : ElevatedFS {
             KLog.e(TAG, "listDetailed failed")
             null
         }
+    }
+
+    private suspend fun resolveSymlinkDirs(dir: File, names: List<String>): Set<String> {
+        val result = HashSet<String>()
+        val qDir = shellQuote(dir.absolutePath)
+        for (chunk in names.chunked(200)) {
+            val quotedNames = chunk.joinToString(" ") { shellQuote(it) }
+            val cmd = "cd -- $qDir && for n in $quotedNames; do [ -d \"\$n\" ] && printf \'%s\\n\' \"\$n\"; done"
+            when (val outcome = runInteractive(cmd)) {
+                is ExecOutcome.Done -> {
+                    for (raw in outcome.stdout.split('\n')) {
+                        val line = raw.trimEnd('\r')
+                        if (line.isNotEmpty()) result.add(line)
+                    }
+                }
+                else -> {}
+            }
+        }
+        return result
     }
 
     private suspend fun listNamesDetailed(dir: File): List<ElevatedEntry> {

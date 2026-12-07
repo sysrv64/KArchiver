@@ -100,8 +100,17 @@ interface ElevatedFS {
     suspend fun chmod(path: File, mode: Int): Boolean
     suspend fun rename(src: File, dst: File): Boolean = false
     suspend fun setLastModified(path: File, millis: Long): Boolean = false
+    suspend fun stat(path: String): ElevatedEntry? {
+        val target = File(path)
+        val parent = target.parentFile ?: return null
+        val name = target.name
+        if (name.isEmpty()) return null
+        return listDetailed(parent)?.firstOrNull { it.file.name == name }
+    }
     suspend fun openReadFd(path: String): ParcelFileDescriptor? = null
     suspend fun openWriteFd(path: String): ParcelFileDescriptor? = null
+    suspend fun openCreateExclusiveFd(path: String): ParcelFileDescriptor? = null
+    suspend fun createEmptyFileExclusive(path: File): Boolean = false
     suspend fun copyInto(src: File, dst: File): Boolean = false
 }
 

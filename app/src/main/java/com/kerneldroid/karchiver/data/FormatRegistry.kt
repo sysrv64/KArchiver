@@ -2,6 +2,7 @@ package com.kerneldroid.karchiver.data
 
 import com.kerneldroid.karchiver.presentation.components.AppSymbols
 import com.kerneldroid.karchiver.presentation.components.AppSymbol
+import java.util.Locale
 
 
 enum class FormatCategory { ARCHIVE, APP, IMAGE, AUDIO, VIDEO, SUBTITLE, DOCUMENT, CODE, SYSTEM, UNKNOWN }
@@ -50,8 +51,24 @@ object FormatRegistry {
     fun isArchive(ext: String): Boolean = forExtension(ext).category == FormatCategory.ARCHIVE
     fun isApp(ext: String): Boolean = forExtension(ext).category == FormatCategory.APP
 
+    /**
+     * Unified archive predicate operating on a full file name (or path).
+     * Covers all single-file archive extensions, compound `.tar.*`, shorthand
+     * `.tgz`/`.tbz2`/`.tbz`/`.txz`/`.tzst`/`.tlz4`, comic archives (`.cbz`, `.cbr`),
+     * and split volumes (`.zip.001`, `.7z.001`, `.z01`, etc.).
+     */
+    fun isArchiveFile(name: String): Boolean {
+        val base = name.substringAfterLast('/').substringAfterLast('\\').trim().lowercase(Locale.US)
+        if (base.isEmpty()) return false
+        if (isSplitArchiveName(base)) return true
+        val dot = base.lastIndexOf('.')
+        if (dot <= 0 || dot == base.lastIndex) return false
+        val ext = base.substring(dot + 1)
+        return isArchive(ext) || ext == "cbz" || ext == "cbr"
+    }
+
     fun isSplitArchiveName(name: String): Boolean {
-        val lower = name.lowercase()
+        val lower = name.lowercase(Locale.US)
         val zipIdx = lower.lastIndexOf(".zip.")
         if (zipIdx >= 0) {
             val tail = lower.substring(zipIdx + 5)

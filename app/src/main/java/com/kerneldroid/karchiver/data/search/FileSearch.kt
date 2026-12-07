@@ -141,12 +141,16 @@ fun applyDate(q: SearchQuery, value: String, now: Long): SearchQuery? {
     val v = value.trim().lowercase()
     if (v.isEmpty()) return null
     if (v == "today") {
-        val start = LocalDate.now(zone).atStartOfDay(zone).toInstant().toEpochMilli()
-        return q.copy(modifiedAfter = start, modifiedBefore = minOf(now + 1, start + 86_400_000))
+        val today = LocalDate.now(zone)
+        val start = today.atStartOfDay(zone).toInstant().toEpochMilli()
+        val end = today.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+        return q.copy(modifiedAfter = start, modifiedBefore = end)
     }
     if (v == "yesterday") {
-        val start = LocalDate.now(zone).minusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
-        return q.copy(modifiedAfter = start, modifiedBefore = start + 86_400_000)
+        val today = LocalDate.now(zone)
+        val start = today.minusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+        val end = today.atStartOfDay(zone).toInstant().toEpochMilli()
+        return q.copy(modifiedAfter = start, modifiedBefore = end)
     }
     val range = v.split("..")
     if (range.size == 2) {
@@ -185,11 +189,6 @@ fun dayStart(value: String, zone: ZoneId): Long? {
     }
     try {
         return LocalDate.parse(value + "-01", dateFormatter).atStartOfDay(zone).toInstant().toEpochMilli()
-    } catch (_: DateTimeParseException) {
-    }
-    try {
-        val month = java.time.YearMonth.parse(value, monthFormatter)
-        return month.atDay(1).atStartOfDay(zone).toInstant().toEpochMilli()
     } catch (_: DateTimeParseException) {
     }
     return null

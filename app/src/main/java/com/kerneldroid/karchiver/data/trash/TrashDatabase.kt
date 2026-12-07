@@ -8,7 +8,7 @@ import androidx.room.RoomDatabase
 @Database(
     entities = [TrashEntry::class],
     version = 1,
-    exportSchema = false
+    exportSchema = true
 )
 abstract class TrashDatabase : RoomDatabase() {
 

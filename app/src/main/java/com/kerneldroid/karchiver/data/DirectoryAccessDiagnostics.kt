@@ -5,11 +5,13 @@ import android.os.Environment
 import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
+import com.kerneldroid.karchiver.BuildConfig
 import com.kerneldroid.karchiver.data.elevation.ElevatedScopes
 import com.kerneldroid.karchiver.data.elevation.isAndroidDataOrObbPath
 import com.kerneldroid.karchiver.data.elevation.isAndroidSystemPath
 import com.kerneldroid.karchiver.data.elevation.isShizukuBlocked
 import java.io.File
+import java.util.Locale
 import java.nio.file.AccessDeniedException
 import java.nio.file.Files
 import java.nio.file.NoSuchFileException
@@ -65,7 +67,7 @@ internal fun isExternalStoragePath(path: String): Boolean {
         path.startsWith("/mnt/sdcard")
 }
 
-internal fun isOwnAppExternalDataPath(path: String, packageName: String = "com.kerneldroid.karchiver"): Boolean {
+internal fun isOwnAppExternalDataPath(path: String, packageName: String = BuildConfig.APPLICATION_ID): Boolean {
     val norm = path.replace(Regex("/+"), "/").trimEnd('/')
     return norm.endsWith("/Android/data/$packageName", ignoreCase = true) ||
         norm.contains("/Android/data/$packageName/", ignoreCase = true) ||
@@ -81,7 +83,7 @@ internal fun formatPosixModeShort(modeOctal: Int): String {
             append(if (modeOctal and bits[i] != 0) chars[i] else '-')
         }
     }
-    return String.format("%04o (%s)", modeOctal and 0xFFF, sym)
+    return String.format(Locale.US, "%04o (%s)", modeOctal and 0xFFF, sym)
 }
 
 internal fun probeDirectoryAccess(dir: File): DirectoryOsProbe {

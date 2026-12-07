@@ -124,4 +124,58 @@ class FormatRegistryTest {
         assertEquals(FormatCategory.UNKNOWN, FormatInfo.DIRECTORY.category)
         assertEquals(AppSymbols.Folder, FormatInfo.DIRECTORY.icon)
     }
+
+    @Test
+    fun isArchiveFileCoversSingleCompoundComicAndSplitArchives() {
+        val archives = listOf(
+            "archive.zip",
+            "ARCHIVE.ZIP",
+            "backup.7z",
+            "release.rar",
+            "bundle.tar",
+            "data.gz",
+            "data.bz2",
+            "data.xz",
+            "data.zst",
+            "data.lz4",
+            "backup.tar.gz",
+            "backup.tar.bz2",
+            "backup.tar.xz",
+            "backup.tar.zst",
+            "backup.tar.lz4",
+            "short.tgz",
+            "short.tbz2",
+            "short.tbz",
+            "short.txz",
+            "short.tzst",
+            "short.tlz4",
+            "comic.cbz",
+            "manga.CBR",
+            "split.zip.001",
+            "split.7z.001",
+            "split.z01",
+            "SPLIT.Z12",
+            "/storage/emulated/0/Download/nested.tar.zst"
+        )
+        for (name in archives) {
+            assertTrue("Expected $name to be recognized as archive file", FormatRegistry.isArchiveFile(name))
+        }
+
+        val nonArchives = listOf(
+            "",
+            "   ",
+            "noext",
+            ".zip",
+            "trailing.",
+            "notes.txt",
+            "photo.jpg",
+            "app.apk",
+            "book.epub",
+            "split.zip.abc",
+            "split.7z.part"
+        )
+        for (name in nonArchives) {
+            assertFalse("Expected '$name' not to be recognized as archive file", FormatRegistry.isArchiveFile(name))
+        }
+    }
 }

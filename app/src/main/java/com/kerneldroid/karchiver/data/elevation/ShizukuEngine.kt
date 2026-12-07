@@ -295,7 +295,13 @@ object ShizukuEngine : ElevatedFS {
 
     override suspend fun openWriteFd(path: String): ParcelFileDescriptor? = withContext(Dispatchers.IO) {
         withServiceRetry("openWriteFd") { service ->
-            validateFd(service.openFile(path, 1))
+            validateFd(service.openFile(path, PrivilegedFSService.OPEN_MODE_WRITE_TRUNCATE))
+        }
+    }
+
+    override suspend fun openCreateExclusiveFd(path: String): ParcelFileDescriptor? = withContext(Dispatchers.IO) {
+        withServiceRetry("openCreateExclusiveFd") { service ->
+            validateFd(service.openFile(path, PrivilegedFSService.OPEN_MODE_CREATE_EXCLUSIVE))
         }
     }
 

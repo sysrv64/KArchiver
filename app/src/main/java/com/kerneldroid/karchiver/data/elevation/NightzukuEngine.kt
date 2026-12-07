@@ -297,7 +297,13 @@ object NightzukuEngine : ElevatedFS {
     }
 
     override suspend fun openWriteFd(path: String): ParcelFileDescriptor? = withContext(Dispatchers.IO) {
-        withServiceRetry("openWriteFd") { validateFd(it.openFile(path, 1)) }
+        withServiceRetry("openWriteFd") { validateFd(it.openFile(path, PrivilegedFSService.OPEN_MODE_WRITE_TRUNCATE)) }
+    }
+
+    override suspend fun openCreateExclusiveFd(path: String): ParcelFileDescriptor? = withContext(Dispatchers.IO) {
+        withServiceRetry("openCreateExclusiveFd") {
+            validateFd(it.openFile(path, PrivilegedFSService.OPEN_MODE_CREATE_EXCLUSIVE))
+        }
     }
 
     private fun validateFd(pfd: ParcelFileDescriptor?): ParcelFileDescriptor? {

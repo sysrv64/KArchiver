@@ -1,0 +1,159 @@
+package com.kerneldroid.karchiver.data
+
+import com.kerneldroid.karchiver.data.elevation.ElevatedEntry
+import com.kerneldroid.karchiver.data.elevation.ElevatedFS
+import com.kerneldroid.karchiver.data.elevation.ElevatedScopes
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+import java.nio.file.Files
+
+class FileSystemRepositoryAuditFixesTest {
+
+    @get:Rule
+    val tmp = TemporaryFolder()
+
+    private class FakeElevatedFS : ElevatedFS {
+        var openWriteCalled = false
+        var openCreateExclusiveCalled = false
+        var setLastModifiedCalled = false
+        var mkdirsCalled = false
+
+        override suspend fun listFiles(dir: File): List<File>? = dir.listFiles()?.toList()
+        override suspend fun listDetailed(dir: File): List<ElevatedEntry>? =
+            dir.listFiles()?.map { ElevatedEntry(it, it.isDirectory, it.length(), it.lastModified(), 0) }
+        override suspend fun deleteRecursively(targets: List<File>): Boolean = false
+        override suspend fun rename(src: File, dst: File): Boolean = false
+        override suspend fun mkdirs(dir: File): Boolean {
+            mkdirsCalled = true
+            return true
+        }
+        override suspend fun chmod(path: File, mode: Int): Boolean = false
+        override suspend fun setLastModified(path: File, millis: Long): Boolean {
+            setLastModifiedCalled = true
+            return true
+        }
+        override suspend fun copyInto(src: File, dst: File): Boolean = false
+        override suspend fun openWriteFd(path: String): android.os.ParcelFileDescriptor? {
+            openWriteCalled = true
+            return null
+        }
+        override suspend fun openCreateExclusiveFd(path: String): android.os.ParcelFileDescriptor? {
+            openCreateExclusiveCalled = true
+            return null
+        }
+    }
+
+    @Test
+    fun createFile_existingFile_doesNotTruncateOrInvokeElevated() = runBlocking {
+        val dir = tmp.newFolder("dir")
+        val existing = File(dir, "important.txt").apply { writeText("keep-me") }
+        val fakeElevated = FakeElevatedFS()
+        val repo = FileSystemRepository().apply {
+            elevatedScopes = ElevatedScopes(androidData = true, systemPaths = true, writeAccess = true)
+        }
+
+        val res = repo.createFile(dir, "important.txt", fakeElevated)
+
+        assertTrue("Expected failure on existing file", res.isFailure)
+        assertEquals("keep-me", existing.readText())
+        assertFalse("Must not openWriteFd on existing file", fakeElevated.openWriteCalled)
+        assertFalse("Must not openCreateExclusiveFd on existing file", fakeElevated.openCreateExclusiveCalled)
+        assertFalse("Must not touch mtime on existing file", fakeElevated.setLastModifiedCalled)
+    }
+
+    @Test
+    fun createDirectory_existingDir_failsAndDoesNotInvokeElevated() = runBlocking {
+        val dir = tmp.newFolder("dir2")
+        val existing = File(dir, "sub").apply { mkdirs() }
+        assertTrue(existing.isDirectory)
+        val fakeElevated = FakeElevatedFS()
+        val repo = FileSystemRepository().apply {
+            elevatedScopes = ElevatedScopes(androidData = true, systemPaths = true, writeAccess = true)
+        }
+
+        val res = repo.createDirectory(dir, "sub", fakeElevated)
+
+        assertTrue("Expected failure on existing directory", res.isFailure)
+        assertFalse("Must not call elevated mkdirs on existing dir", fakeElevated.mkdirsCalled)
+    }
+
+    @Test
+    fun cut_sameDirectoryReplace_preservesFile() = runBlocking {
+        val dir = tmp.newFolder("same_dir")
+        val file = File(dir, "doc.txt").apply { writeText("hello world") }
+        val repo = FileSystemRepository()
+
+        val res = repo.cut(listOf(file), dir, ConflictPolicy.REPLACE)
+
+        assertTrue("Expected success (no-op)", res.isSuccess)
+        assertTrue("File must not be deleted", file.exists())
+        assertEquals("hello world", file.readText())
+    }
+
+    @Test
+    fun copy_dirIntoItself_failsCleanly() = runBlocking {
+        val root = tmp.newFolder("parent")
+        val a = File(root, "A").apply { mkdirs() }
+        val sub = File(a, "sub").apply { mkdirs() }
+        File(a, "file.txt").writeText("data")
+        val repo = FileSystemRepository()
+
+        val res = repo.copy(listOf(a), sub, ConflictPolicy.REPLACE)
+
+        assertTrue("Copying directory into its descendant must fail", res.isFailure)
+        assertFalse("Descendant copy must not be created", File(sub, "A").exists())
+    }
+
+    @Test
+    fun cut_dirIntoItself_failsCleanly() = runBlocking {
+        val root = tmp.newFolder("parent_cut")
+        val a = File(root, "A").apply { mkdirs() }
+        val sub = File(a, "sub").apply { mkdirs() }
+        val f = File(a, "file.txt").apply { writeText("data") }
+        val repo = FileSystemRepository()
+
+        val res = repo.cut(listOf(a), sub, ConflictPolicy.REPLACE)
+
+        assertTrue("Moving directory into its descendant must fail", res.isFailure)
+        assertTrue("Original file must remain intact", f.exists())
+    }
+
+    @Test
+    fun copyExact_and_moveExact_preserveCustomDestName() = runBlocking {
+        val srcDir = tmp.newFolder("src")
+        val dstDir = tmp.newFolder("dst")
+        val orig = File(srcDir, "a.txt").apply { writeText("orig") }
+        val existing = File(dstDir, "a.txt").apply { writeText("existing") }
+        val keepBothDst = File(dstDir, "a (1).txt")
+        val repo = FileSystemRepository()
+
+        val copyRes = repo.copyExact(orig, keepBothDst)
+        assertTrue(copyRes.isSuccess)
+        assertEquals("existing", existing.readText())
+        assertEquals("orig", keepBothDst.readText())
+
+        val backPath = File(srcDir, "a_restored.txt")
+        val moveRes = repo.moveExact(keepBothDst, backPath)
+        assertTrue(moveRes.isSuccess)
+        assertFalse(keepBothDst.exists())
+        assertEquals("orig", backPath.readText())
+        assertEquals("existing", existing.readText())
+    }
+
+    @Test
+    fun dirSizeCapped_skipsSymlinkLoops() = runBlocking {
+        val dir = tmp.newFolder("sym_loop")
+        File(dir, "real.txt").writeBytes(ByteArray(123))
+        Files.createSymbolicLink(File(dir, "loop").toPath(), dir.toPath())
+        val repo = FileSystemRepository()
+
+        val props = repo.loadProperties(dir, elevated = false)
+        assertEquals(123L, props.sizeBytes)
+    }
+}

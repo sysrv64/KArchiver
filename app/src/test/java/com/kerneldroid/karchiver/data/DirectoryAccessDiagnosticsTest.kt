@@ -1,6 +1,8 @@
 package com.kerneldroid.karchiver.data
 
+import com.kerneldroid.karchiver.BuildConfig
 import com.kerneldroid.karchiver.data.elevation.ElevatedScopes
+import java.util.Locale
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -113,6 +115,18 @@ class DirectoryAccessDiagnosticsTest {
 
     @Test
     fun ownAppExternalDataPathIsRecognized() {
-        assertTrue(isOwnAppExternalDataPath("/storage/emulated/0/Android/data/com.kerneldroid.karchiver/files"))
+        assertTrue(isOwnAppExternalDataPath("/storage/emulated/0/Android/data/${BuildConfig.APPLICATION_ID}/files"))
+    }
+
+    @Test
+    fun formatPosixModeShortUsesAsciiDigitsUnderNonUsLocale() {
+        val prev = Locale.getDefault()
+        try {
+            Locale.setDefault(Locale.forLanguageTag("ar-EG"))
+            assertEquals("0755 (rwxr-xr-x)", formatPosixModeShort(0x1ED))
+            assertEquals("0644 (rw-r--r--)", formatPosixModeShort(0x1A4))
+        } finally {
+            Locale.setDefault(prev)
+        }
     }
 }

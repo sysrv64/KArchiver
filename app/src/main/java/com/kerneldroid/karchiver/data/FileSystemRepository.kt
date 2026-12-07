@@ -35,14 +35,6 @@ data class FileItem(
 
 enum class SortBy { NAME, DATE, SIZE, TYPE }
 
-const val RAR_DISABLED_MESSAGE = "RAR support is disabled. Enable it in Settings."
-
-open class RarAccessException(msg: String) : Exception(msg)
-
-class RarDisabledException : RarAccessException(RAR_DISABLED_MESSAGE)
-
-class RarWriteLockedException : RarAccessException("RAR packing is locked. Hold the RAR row in Settings to unlock it.")
-
 fun isRarArchive(file: File): Boolean = file.extension.lowercase() in setOf("rar", "cbr")
 
 enum class CompressFormat(val extension: String, val label: String, val supportsPassword: Boolean) {
@@ -201,13 +193,15 @@ class FileSystemRepository {
         elevatedFirst: Boolean = false,
         elevationMode: String = "off"
     ): DirectoryListingResult = withContext(Dispatchers.IO) {
-        val listed = path.listFiles()
         val safFirst = useSafFirst(path)
         val scopes = elevatedScopes ?: ElevatedPolicy.currentScopes()
         val effectiveElevated = elevated?.takeIf { canUseElevatedForPath(path.absolutePath, write = false) }
+        val isRestrictedAndroidDir = isAndroidDataOrObbPath(path.absolutePath) && !isOwnAppExternalDataPath(path.absolutePath)
+        val preferElevated = effectiveElevated != null && (elevatedFirst || isRestrictedAndroidDir)
         var elevatedAttempted = false
         var elevatedSucceeded = false
         var safSucceeded = false
+        val listed by lazy { path.listFiles() }
 
         val elevatedItems: suspend () -> List<FileItem>? = {
             if (effectiveElevated != null) {
@@ -229,16 +223,20 @@ class FileSystemRepository {
             safItemsFor(path)?.also { safSucceeded = true }
         }
 
-        val raw: List<FileItem>? = if (elevatedFirst && effectiveElevated != null) {
+        val raw: List<FileItem>? = if (preferElevated) {
             elevatedItems()
                 ?: (if (safFirst) safItems() else null)
                 ?: listed?.map { FileItem(it) }
                 ?: (if (!safFirst) safItems() else null)
         } else {
-            (if (safFirst) safItems() else null)
+            val primary = (if (safFirst) safItems() else null)
                 ?: listed?.map { FileItem(it) }
                 ?: (if (!safFirst) safItems() else null)
-                ?: elevatedItems()
+            if (primary == null || (isRestrictedAndroidDir && primary.isEmpty() && !safSucceeded)) {
+                elevatedItems() ?: primary
+            } else {
+                primary
+            }
         }
 
         val scopedStorageHiddenEmpty = raw != null &&
@@ -294,14 +292,29 @@ class FileSystemRepository {
         if (file.isDirectory) file.deleteRecursively() else file.delete()
 
     suspend fun createDirectory(parent: File, name: String, elevated: ElevatedFS? = null): Result<Unit> = withContext(Dispatchers.IO) {
+        val dir = File(parent, name)
+        if (dir.exists()) return@withContext Result.failure(java.nio.file.FileAlreadyExistsException(dir.absolutePath))
         runCatching {
-            if (useSafFirst(parent) && trySafMakeDir(parent, name)) return@runCatching
-            val dir = File(parent, name)
-            if (dir.exists()) error("Already exists")
+            if (useSafFirst(parent)) {
+                if (safItemsFor(parent)?.any { it.name == name } == true) {
+                    throw java.nio.file.FileAlreadyExistsException(dir.absolutePath)
+                }
+                if (trySafMakeDir(parent, name)) return@runCatching
+            }
             if (!dir.mkdirs()) error("Could not create directory")
         }.recoverCatching { e ->
-            val targetDir = File(parent, name)
-            if (elevated != null && canUseElevatedForPath(targetDir.absolutePath, write = true) && elevated.mkdirs(targetDir)) return@recoverCatching
+            if (e is java.nio.file.FileAlreadyExistsException || dir.exists()) {
+                throw java.nio.file.FileAlreadyExistsException(dir.absolutePath)
+            }
+            if (elevated != null && canUseElevatedForPath(dir.absolutePath, write = true)) {
+                if (runCatching { elevated.stat(dir.absolutePath) }.getOrNull() != null) {
+                    throw java.nio.file.FileAlreadyExistsException(dir.absolutePath)
+                }
+                if (elevated.mkdirs(dir)) return@recoverCatching
+            }
+            if (safItemsFor(parent)?.any { it.name == name } == true) {
+                throw java.nio.file.FileAlreadyExistsException(dir.absolutePath)
+            }
             if (!trySafMakeDir(parent, name)) throw e
         }
     }
@@ -422,7 +435,11 @@ class FileSystemRepository {
             path.startsWith("/mnt/user/") && "/emulated/" in path
     }
 
-    suspend fun loadProperties(file: File, elevated: Boolean = false): FileProperties = withContext(Dispatchers.IO) {
+    suspend fun loadProperties(
+        file: File,
+        elevated: Boolean = false,
+        elevatedFs: ElevatedFS? = null
+    ): FileProperties = withContext(Dispatchers.IO) {
         var isDir = file.isDirectory
         var sizeBytes = if (isDir) dirSizeCapped(file) else file.length().takeIf { file.exists() }
         var modified = file.lastModified()
@@ -437,7 +454,7 @@ class FileSystemRepository {
         if (allowElevatedRead && (octal == null || (!file.exists() && modified == 0L))) {
             val parent = file.parentFile
             if (parent != null) {
-                val engine: ElevatedFS = preferredActiveEngine()
+                val engine: ElevatedFS = elevatedFs ?: preferredActiveEngine()
                 val entry = runCatching { engine.listDetailed(parent)?.firstOrNull { it.file.name == file.name } }.getOrNull()
                 if (entry != null) {
                     isDir = entry.isDirectory
@@ -479,6 +496,8 @@ class FileSystemRepository {
             val kids = dir.listFiles() ?: return null
             for (kid in kids) {
                 if (++count > maxEntries) return null
+                val isSymlink = runCatching { Files.isSymbolicLink(kid.toPath()) }.getOrDefault(false)
+                if (isSymlink) continue
                 if (kid.isDirectory) stack.add(kid) else total += kid.length()
             }
         }
@@ -505,20 +524,23 @@ class FileSystemRepository {
     }
 
     suspend fun createFile(parent: File, name: String, elevated: ElevatedFS? = null): Result<Unit> = withContext(Dispatchers.IO) {
+        val target = File(parent, name)
+        if (target.exists()) return@withContext Result.failure(java.nio.file.FileAlreadyExistsException(target.absolutePath))
         runCatching {
             if (useSafFirst(parent) && trySafCreateFile(parent, name)) return@runCatching
-            val file = File(parent, name)
-            if (file.exists()) error("Already exists")
-            if (!file.createNewFile()) error("Could not create file")
+            if (!target.createNewFile()) error("Could not create file")
         }.recoverCatching { e ->
-            val target = File(parent, name)
+            if (target.exists()) throw java.nio.file.FileAlreadyExistsException(target.absolutePath)
             if (elevated != null && canUseElevatedForPath(target.absolutePath, write = true)) {
-                val pfd = elevated.openWriteFd(target.absolutePath)
+                if (runCatching { elevated.stat(target.absolutePath) }.getOrNull() != null) {
+                    throw java.nio.file.FileAlreadyExistsException(target.absolutePath)
+                }
+                val pfd = elevated.openCreateExclusiveFd(target.absolutePath)
                 if (pfd != null) {
                     closeQuietly(pfd)
                     return@recoverCatching
                 }
-                if (elevated.setLastModified(target, System.currentTimeMillis())) {
+                if (elevated.createEmptyFileExclusive(target)) {
                     return@recoverCatching
                 }
             }
@@ -570,19 +592,90 @@ class FileSystemRepository {
         }
     }
 
+    private fun canonicalPathSafe(file: File): String =
+        runCatching { file.canonicalPath }.getOrElse { file.absolutePath }
+
+    private fun isDescendantOrSameDir(sourceDir: File, dest: File): Boolean {
+        if (!sourceDir.isDirectory) return false
+        val srcCanon = canonicalPathSafe(sourceDir)
+        val dstCanon = canonicalPathSafe(dest)
+        return dstCanon == srcCanon || dstCanon.startsWith(srcCanon + File.separator)
+    }
+
+    private fun validateCopyPlan(plan: List<CopyItem>, destDir: File): List<CopyItem> {
+        val filtered = ArrayList<CopyItem>(plan.size)
+        for (item in plan) {
+            val dst = File(destDir, item.destName)
+            if (canonicalPathSafe(item.source) == canonicalPathSafe(dst)) {
+                continue
+            }
+            if (isDescendantOrSameDir(item.source, dst)) {
+                throw IllegalArgumentException("Cannot copy or move a folder into itself: ${item.source.name}")
+            }
+            filtered.add(item)
+        }
+        return filtered
+    }
+
+    private fun tryAtomicMove(src: File, dst: File): Boolean {
+        val parent = dst.parentFile ?: dst.absoluteFile.parentFile
+        parent?.mkdirs()
+        if (!dst.exists() && src.renameTo(dst)) return true
+        return runCatching {
+            val sameStore = parent != null && Files.getFileStore(src.toPath()) == Files.getFileStore(parent.toPath())
+            if (!sameStore) return false
+            if (dst.exists() && dst.isDirectory && dst.listFiles()?.isNotEmpty() == true) return false
+            Files.move(src.toPath(), dst.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            true
+        }.getOrDefault(false)
+    }
+
+    private suspend fun tryElevatedCopyOrMove(
+        plan: List<CopyItem>,
+        destDir: File,
+        move: Boolean,
+        elevated: ElevatedFS?
+    ): Boolean {
+        if (elevated == null) return false
+        if (!canUseElevatedForPath(destDir.absolutePath, write = true)) return false
+        if (move && !plan.all { canUseElevatedForPath(it.source.absolutePath, write = true) }) return false
+        if (!move && !plan.all { it.source.canRead() || canUseElevatedForPath(it.source.absolutePath, write = false) }) return false
+        elevated.mkdirs(destDir)
+        for (item in plan) {
+            val dst = File(destDir, item.destName)
+            if (move && !dst.exists() && elevated.rename(item.source, dst)) {
+                continue
+            }
+            if (!elevated.copyInto(item.source, dst)) {
+                return false
+            }
+            if (move && !elevated.deleteRecursively(listOf(item.source))) {
+                return false
+            }
+        }
+        return true
+    }
+
     suspend fun copy(
         sources: List<File>,
         destDir: File,
         policy: ConflictPolicy = ConflictPolicy.REPLACE,
-        existingNames: Set<String>? = null
+        existingNames: Set<String>? = null,
+        elevated: ElevatedFS? = null
     ): Result<Unit> = withContext(Dispatchers.IO) {
-        val present = existingNames ?: listNames(destDir)
-        val plan = buildCopyPlan(sources, present, policy)
+        val present = existingNames ?: listNames(destDir, elevated)
+        val rawPlan = buildCopyPlan(sources, present, policy)
+        val plan = try {
+            validateCopyPlan(rawPlan, destDir)
+        } catch (e: Exception) {
+            return@withContext Result.failure(e)
+        }
         if (plan.isEmpty()) return@withContext Result.success(Unit)
         runCatching {
             if (useSafFirst(destDir) && trySafCopy(plan, destDir, move = false)) return@runCatching
             nativeCopy(plan, destDir)
         }.recoverCatching { e ->
+            if (tryElevatedCopyOrMove(plan, destDir, move = false, elevated = elevated)) return@recoverCatching
             if (!trySafCopy(plan, destDir, move = false)) throw e
         }
     }
@@ -591,17 +684,84 @@ class FileSystemRepository {
         sources: List<File>,
         destDir: File,
         policy: ConflictPolicy = ConflictPolicy.REPLACE,
-        existingNames: Set<String>? = null
+        existingNames: Set<String>? = null,
+        elevated: ElevatedFS? = null
     ): Result<Unit> = withContext(Dispatchers.IO) {
-        val present = existingNames ?: listNames(destDir)
-        val plan = buildCopyPlan(sources, present, policy)
+        val present = existingNames ?: listNames(destDir, elevated)
+        val rawPlan = buildCopyPlan(sources, present, policy)
+        val plan = try {
+            validateCopyPlan(rawPlan, destDir)
+        } catch (e: Exception) {
+            return@withContext Result.failure(e)
+        }
+        if (plan.isEmpty()) return@withContext Result.success(Unit)
+        val pending = ArrayList<CopyItem>(plan)
+        runCatching {
+            if (useSafFirst(destDir) && trySafCopy(pending, destDir, move = true)) {
+                pending.clear()
+                return@runCatching
+            }
+            val notMoved = ArrayList<CopyItem>()
+            for (item in pending) {
+                val dst = File(destDir, item.destName)
+                if (!tryAtomicMove(item.source, dst)) {
+                    notMoved.add(item)
+                }
+            }
+            pending.clear()
+            pending.addAll(notMoved)
+            if (pending.isNotEmpty()) {
+                nativeCopy(pending, destDir)
+                nativeDelete(pending.map { it.source })
+                pending.clear()
+            }
+        }.recoverCatching { e ->
+            if (pending.isEmpty()) return@recoverCatching
+            if (tryElevatedCopyOrMove(pending, destDir, move = true, elevated = elevated)) return@recoverCatching
+            if (!trySafCopy(pending, destDir, move = true)) throw e
+        }
+    }
+
+    suspend fun copyExact(src: File, dst: File, elevated: ElevatedFS? = null): Result<Unit> = withContext(Dispatchers.IO) {
+        val parent = dst.parentFile ?: return@withContext Result.failure(IllegalArgumentException("No parent directory"))
+        val plan = try {
+            validateCopyPlan(listOf(CopyItem(src, dst.name)), parent)
+        } catch (e: Exception) {
+            return@withContext Result.failure(e)
+        }
         if (plan.isEmpty()) return@withContext Result.success(Unit)
         runCatching {
-            if (useSafFirst(destDir) && trySafCopy(plan, destDir, move = true)) return@runCatching
-            nativeCopy(plan, destDir)
-            nativeDelete(plan.map { it.source })
+            if (useSafFirst(parent) && trySafCopy(plan, parent, move = false)) return@runCatching
+            nativeCopy(plan, parent)
         }.recoverCatching { e ->
-            if (!trySafCopy(plan, destDir, move = true)) throw e
+            if (tryElevatedCopyOrMove(plan, parent, move = false, elevated = elevated)) return@recoverCatching
+            if (!trySafCopy(plan, parent, move = false)) throw e
+        }
+    }
+
+    suspend fun moveExact(src: File, dst: File, elevated: ElevatedFS? = null): Result<Unit> = withContext(Dispatchers.IO) {
+        val parent = dst.parentFile ?: return@withContext Result.failure(IllegalArgumentException("No parent directory"))
+        val plan = try {
+            validateCopyPlan(listOf(CopyItem(src, dst.name)), parent)
+        } catch (e: Exception) {
+            return@withContext Result.failure(e)
+        }
+        if (plan.isEmpty()) return@withContext Result.success(Unit)
+        var moved = false
+        runCatching {
+            if (useSafFirst(parent) && trySafCopy(plan, parent, move = true)) {
+                moved = true
+                return@runCatching
+            }
+            if (!tryAtomicMove(src, dst)) {
+                nativeCopy(plan, parent)
+                nativeDelete(listOf(src))
+            }
+            moved = true
+        }.recoverCatching { e ->
+            if (moved) return@recoverCatching
+            if (tryElevatedCopyOrMove(plan, parent, move = true, elevated = elevated)) return@recoverCatching
+            if (!trySafCopy(plan, parent, move = true)) throw e
         }
     }
 
@@ -620,7 +780,7 @@ class FileSystemRepository {
     private fun transactionalCopy(src: File, dst: File) {
         val parent = dst.parentFile ?: dst.absoluteFile.parentFile
         parent?.mkdirs()
-        val part = File(parent, ".${dst.name}.karchiver-part")
+        val part = File(parent, ".${dst.name}.${UUID.randomUUID()}.karchiver-part")
         try {
             Files.copy(src.toPath(), part.toPath(), StandardCopyOption.REPLACE_EXISTING)
             Files.move(part.toPath(), dst.toPath(), StandardCopyOption.REPLACE_EXISTING)
@@ -697,7 +857,17 @@ class FileSystemRepository {
         }
     }
 
-    suspend fun compress(sources: List<File>, dest: File, format: CompressFormat = CompressFormat.ZIP, password: String? = null, taskId: Long = 0L, level: Int = -1, encryptHeader: Boolean = true, splitSizeBytes: Long = 0L): Result<Unit> = withContext(Dispatchers.IO) {
+    suspend fun compress(
+        sources: List<File>,
+        dest: File,
+        format: CompressFormat = CompressFormat.ZIP,
+        password: String? = null,
+        taskId: Long = 0L,
+        level: Int = -1,
+        encryptHeader: Boolean = true,
+        splitSizeBytes: Long = 0L,
+        elevated: ElevatedFS? = null
+    ): Result<Unit> = withContext(Dispatchers.IO) {
         val fixed = File(dest.parentFile, normalizeArchiveName(dest.name, format))
         val bridge = if (safAutoFallback) safBridge else null
         val tmp = tempDir
@@ -705,6 +875,42 @@ class FileSystemRepository {
         var effectiveSources = sources
         var outFile = fixed
         var destViaSaf = false
+        var destViaElevated = false
+        if (elevated != null && tmp != null) {
+            val needElevatedSrc = sources.any { !it.canRead() && canUseElevatedForPath(it.absolutePath, write = false) }
+            if (needElevatedSrc) {
+                tmp.mkdirs()
+                stagingRoot = File(tmp, "elevated-compress-" + System.nanoTime()).apply { mkdirs() }
+                val staged = ArrayList<File>(sources.size)
+                var ok = true
+                for (srcFile in sources) {
+                    if (srcFile.canRead()) {
+                        staged.add(srcFile)
+                    } else if (canUseElevatedForPath(srcFile.absolutePath, write = false)) {
+                        val dstStage = File(stagingRoot, srcFile.name)
+                        if (elevated.copyInto(srcFile, dstStage) && dstStage.exists()) {
+                            staged.add(dstStage)
+                        } else {
+                            ok = false
+                            break
+                        }
+                    } else {
+                        ok = false
+                        break
+                    }
+                }
+                if (ok) effectiveSources = staged
+            }
+            val destParent = fixed.parentFile
+            if (destParent != null && !destParent.canWrite() && canUseElevatedForPath(fixed.absolutePath, write = true)) {
+                if (stagingRoot == null) {
+                    tmp.mkdirs()
+                    stagingRoot = File(tmp, "elevated-compress-" + System.nanoTime()).apply { mkdirs() }
+                }
+                outFile = File(stagingRoot, fixed.name)
+                destViaElevated = true
+            }
+        }
         if (bridge != null && tmp != null) {
             try {
                 if (sources.any { bridge.needsStaging(it) }) {
@@ -761,10 +967,31 @@ class FileSystemRepository {
                 if (code != 0) error("Rust compress failed code=$code")
             }
         }
-        val final = if (result.isSuccess && destViaSaf) {
+        val producedFiles: List<File> = if (result.isSuccess && (destViaElevated || destViaSaf)) {
+            if (outFile.exists()) {
+                listOf(outFile)
+            } else {
+                val prefix = outFile.name + "."
+                outFile.parentFile?.listFiles()
+                    ?.filter { it.isFile && it.name.startsWith(prefix) }
+                    ?.sortedBy { it.name }
+                    .orEmpty()
+            }
+        } else {
+            emptyList()
+        }
+        val final = if (result.isSuccess && destViaElevated && elevated != null) {
             val destParent = fixed.parentFile
-            val pushed = if (bridge == null || destParent == null) false else try {
-                bridge.copyInTree(listOf(CopyItem(outFile, outFile.name)), destParent, false, safVolumes)
+            val pushed = if (producedFiles.isEmpty() || destParent == null) false else runCatching {
+                elevated.mkdirs(destParent)
+                producedFiles.all { f -> elevated.copyInto(f, File(destParent, f.name)) }
+            }.getOrDefault(false)
+            if (pushed) Result.success(Unit) else Result.failure(Exception("Could not write file"))
+        } else if (result.isSuccess && destViaSaf) {
+            val destParent = fixed.parentFile
+            val pushed = if (bridge == null || destParent == null || producedFiles.isEmpty()) false else try {
+                val items = producedFiles.map { f -> CopyItem(f, f.name) }
+                bridge.copyInTree(items, destParent, false, safVolumes)
             } catch (_: Exception) {
                 false
             }
@@ -777,6 +1004,18 @@ class FileSystemRepository {
         } catch (_: Exception) {
         }
         final
+    }
+
+    private fun isNonRetryableArchiveError(e: Throwable): Boolean {
+        if (e is CancellationException) return true
+        val msg = e.message.orEmpty()
+        return msg.contains("wrong password", ignoreCase = true) ||
+            msg.contains("password required", ignoreCase = true) ||
+            msg.contains("cancel", ignoreCase = true) ||
+            msg.contains("code=2", ignoreCase = true) ||
+            msg.contains("limit", ignoreCase = true) ||
+            msg.contains("ratio", ignoreCase = true) ||
+            msg.contains("bomb", ignoreCase = true)
     }
 
     suspend fun extract(
@@ -793,10 +1032,13 @@ class FileSystemRepository {
         runCatching {
             normalExtract(archive, destDir, password, onlyNames, taskId, relaxLimits)
         }.recoverCatching { e ->
+            if (isNonRetryableArchiveError(e)) throw e
             if (onlyNames == null && !relaxLimits && tryPfdExtract(archive, destDir, password, taskId)) return@recoverCatching
             if (trySafExtract(archive, destDir, password, onlyNames, taskId, relaxLimits)) return@recoverCatching
             val eng = elevated ?: throw e
-            if (archive.canRead()) throw e
+            val needElevatedRead = !archive.canRead()
+            val needElevatedWrite = !(destDir.canWrite() || (!destDir.exists() && destDir.parentFile?.canWrite() == true))
+            if (!needElevatedRead && !needElevatedWrite) throw e
             extractElevated(archive, destDir, password, eng, elevationMode, onlyNames, taskId, relaxLimits).getOrThrow()
         }
     }
@@ -812,9 +1054,9 @@ class FileSystemRepository {
         val pfd = bridge.openReadFdFor(archive, safVolumes) ?: return false
         return try {
             val code = if (password.isNullOrEmpty()) {
-                RustBridge.extractFd(taskId, pfd.fd, destDir.absolutePath)
+                RustBridge.extractFd(taskId, pfd.fd, destDir.absolutePath, archive.name)
             } else {
-                withWipedPassword(password) { RustBridge.extractWithPasswordFd(taskId, pfd.fd, destDir.absolutePath, it) }
+                withWipedPassword(password) { RustBridge.extractWithPasswordFd(taskId, pfd.fd, destDir.absolutePath, it, archive.name) }
             }
             code == 0
         } catch (_: Exception) {
@@ -881,7 +1123,7 @@ class FileSystemRepository {
     ) {
         destDir.mkdirs()
         if (onlyNames != null) {
-            extractFilteredLocal(archive, onlyNames, destDir, password, taskId)
+            extractFilteredLocal(archive, onlyNames, destDir, password, taskId, relaxLimits)
             return
         }
         if (!RustBridge.isLoaded()) {
@@ -911,46 +1153,70 @@ class FileSystemRepository {
         taskId: Long = 0L,
         relaxLimits: Boolean = false
     ): Result<Unit> {
+        var stagedOut: File? = null
         try {
-            if (!canUseElevatedForPath(archive.absolutePath, write = true) ||
-                !canUseElevatedForPath(destDir.absolutePath, write = true)
-            ) {
+            val needElevatedRead = !archive.canRead()
+            val destDirectlyWritable = destDir.canWrite() || (!destDir.exists() && destDir.parentFile?.canWrite() == true)
+            if (needElevatedRead && !canUseElevatedForPath(archive.absolutePath, write = false)) {
+                error("Elevated read access is disabled for this path")
+            }
+            if (!destDirectlyWritable && !canUseElevatedForPath(destDir.absolutePath, write = true)) {
                 error("Elevated write access is disabled for this path")
             }
-            requireCaps(archive, mode, elevatedUidFor(eng))
+            if (needElevatedRead) {
+                requireCaps(archive, mode, elevatedUidFor(eng))
+            }
             if (!RustBridge.isLoaded()) error("Native engine required")
-            val pfd = eng.openReadFd(archive.absolutePath)
-            if (pfd != null) {
-                try {
-                    if (onlyNames == null) {
-                        val code = if (password.isNullOrEmpty()) {
-                            RustBridge.extractFd(taskId, pfd.fd, destDir.absolutePath)
-                        } else {
-                            withWipedPassword(password) { RustBridge.extractWithPasswordFd(taskId, pfd.fd, destDir.absolutePath, it) }
-                        }
-                        if (code != 0) error("Rust extract failed code=$code")
-                    } else {
-                        val staged = stagePfd(pfd, tempDir ?: error("No temp dir"), "elevated-" + archive.name)
-                            ?: error("Cannot read file")
-                        try {
-                            normalExtract(staged, destDir, password, onlyNames, taskId, relaxLimits)
-                        } finally {
-                            try { staged.delete() } catch (_: Exception) {
-                            }
-                        }
-                    }
-                } finally {
-                    closeQuietly(pfd)
-                }
+            val effectiveDest = if (destDirectlyWritable) {
+                destDir
             } else {
                 val tmp = tempDir ?: error("No temp dir")
                 tmp.mkdirs()
-                val staged = File(tmp, "elevated-" + archive.name)
-                if (!eng.copyInto(archive, staged)) error("Cannot read file")
-                try {
-                    normalExtract(staged, destDir, password, onlyNames, taskId, relaxLimits)
-                } finally {
-                    staged.delete()
+                File(tmp, "elevated-out-" + UUID.randomUUID()).apply { mkdirs() }.also { stagedOut = it }
+            }
+            if (!needElevatedRead) {
+                normalExtract(archive, effectiveDest, password, onlyNames, taskId, relaxLimits)
+            } else {
+                val pfd = eng.openReadFd(archive.absolutePath)
+                if (pfd != null) {
+                    try {
+                        if (onlyNames == null && !relaxLimits) {
+                            val code = if (password.isNullOrEmpty()) {
+                                RustBridge.extractFd(taskId, pfd.fd, effectiveDest.absolutePath, archive.name)
+                            } else {
+                                withWipedPassword(password) { RustBridge.extractWithPasswordFd(taskId, pfd.fd, effectiveDest.absolutePath, it, archive.name) }
+                            }
+                            if (code != 0) error("Rust extract failed code=$code")
+                        } else {
+                            val staged = stagePfd(pfd, tempDir ?: error("No temp dir"), "elevated-" + archive.name)
+                                ?: error("Cannot read file")
+                            try {
+                                normalExtract(staged, effectiveDest, password, onlyNames, taskId, relaxLimits)
+                            } finally {
+                                try { staged.delete() } catch (_: Exception) {}
+                            }
+                        }
+                    } finally {
+                        closeQuietly(pfd)
+                    }
+                } else {
+                    val tmp = tempDir ?: error("No temp dir")
+                    tmp.mkdirs()
+                    val staged = File(tmp, "elevated-" + archive.name)
+                    if (!eng.copyInto(archive, staged)) error("Cannot read file")
+                    try {
+                        normalExtract(staged, effectiveDest, password, onlyNames, taskId, relaxLimits)
+                    } finally {
+                        staged.delete()
+                    }
+                }
+            }
+            if (stagedOut != null) {
+                eng.mkdirs(destDir)
+                val kids = stagedOut!!.listFiles().orEmpty()
+                for (kid in kids) {
+                    val target = File(destDir, kid.name)
+                    if (!eng.copyInto(kid, target)) error("Could not copy extracted files to destination")
                 }
             }
             return Result.success(Unit)
@@ -958,6 +1224,8 @@ class FileSystemRepository {
             throw e
         } catch (e: Exception) {
             return Result.failure(e)
+        } finally {
+            runCatching { stagedOut?.deleteRecursively() }
         }
     }
 
@@ -1004,9 +1272,9 @@ class FileSystemRepository {
         val pfd = bridge.openReadFdFor(archive, safVolumes) ?: return null
         return try {
             val json = if (password.isNullOrEmpty()) {
-                RustBridge.listArchiveDetailedFd(pfd.fd)
+                RustBridge.listArchiveDetailedFd(pfd.fd, archive.name)
             } else {
-                withWipedPassword(password) { RustBridge.listArchiveDetailedWithPasswordFd(pfd.fd, it) }
+                withWipedPassword(password) { RustBridge.listArchiveDetailedWithPasswordFd(pfd.fd, it, archive.name) }
             }
             parsePreviewJson(json)
         } catch (_: Exception) {
@@ -1044,9 +1312,9 @@ class FileSystemRepository {
             val out: PreviewListing = if (pfd != null) {
                 try {
                     val json = if (password.isNullOrEmpty()) {
-                        RustBridge.listArchiveDetailedFd(pfd.fd)
+                        RustBridge.listArchiveDetailedFd(pfd.fd, archive.name)
                     } else {
-                        withWipedPassword(password) { RustBridge.listArchiveDetailedWithPasswordFd(pfd.fd, it) }
+                        withWipedPassword(password) { RustBridge.listArchiveDetailedWithPasswordFd(pfd.fd, it, archive.name) }
                     }
                     parsePreviewJson(json)
                 } finally {
@@ -1109,7 +1377,7 @@ class FileSystemRepository {
         if (archiveReadable) return null
         val pfd = bridge.openReadFdFor(archive, safVolumes) ?: return null
         return try {
-            parseSearchJson(withWipedPassword("") { RustBridge.searchArchiveContentFd(pfd.fd, needle, caseSensitive, maxBytes, it) })
+            parseSearchJson(withWipedPassword("") { RustBridge.searchArchiveContentFd(pfd.fd, needle, caseSensitive, maxBytes, it, archive.name) })
         } catch (_: Exception) {
             null
         } finally {
@@ -1138,19 +1406,21 @@ class FileSystemRepository {
         archive: File,
         password: String? = null,
         elevated: ElevatedFS? = null,
-        elevationMode: String = "off"
+        elevationMode: String = "off",
+        taskId: Long = 0L
     ): Result<TestReport> = withContext(Dispatchers.IO) {
         runCatching {
-            normalTest(archive, password)
+            normalTest(archive, password, taskId)
         }.recoverCatching { e ->
-            tryPfdTest(archive, password)?.let { return@recoverCatching it }
+            if (isNonRetryableArchiveError(e)) throw e
+            tryPfdTest(archive, password, taskId)?.let { return@recoverCatching it }
             val eng = elevated ?: throw e
             if (archive.canRead()) throw e
-            testElevated(archive, password, eng, elevationMode).getOrThrow()
+            testElevated(archive, password, eng, elevationMode, taskId).getOrThrow()
         }
     }
 
-    private suspend fun tryPfdTest(archive: File, password: String?): TestReport? {
+    private suspend fun tryPfdTest(archive: File, password: String?, taskId: Long = 0L): TestReport? {
         if (!safAutoFallback) return null
         val bridge = safBridge ?: return null
         if (!RustBridge.isLoaded()) return null
@@ -1159,9 +1429,9 @@ class FileSystemRepository {
         val pfd = bridge.openReadFdFor(archive, safVolumes) ?: return null
         return try {
             val json = if (password.isNullOrEmpty()) {
-                RustBridge.testArchiveFd(pfd.fd)
+                RustBridge.testArchiveFd(taskId, pfd.fd, archive.name)
             } else {
-                withWipedPassword(password) { RustBridge.testArchiveWithPasswordFd(pfd.fd, it) }
+                withWipedPassword(password) { RustBridge.testArchiveWithPasswordFd(taskId, pfd.fd, it, archive.name) }
             }
             parseTestJson(json)
         } catch (_: Exception) {
@@ -1171,14 +1441,14 @@ class FileSystemRepository {
         }
     }
 
-    private fun normalTest(archive: File, password: String?): TestReport {
+    private fun normalTest(archive: File, password: String?, taskId: Long = 0L): TestReport {
         if (!RustBridge.isLoaded()) {
             return fallbackTest(archive)
         }
         val json = if (password.isNullOrEmpty()) {
-            RustBridge.testArchive(archive.absolutePath)
+            RustBridge.testArchive(taskId, archive.absolutePath)
         } else {
-            withWipedPassword(password) { RustBridge.testArchiveWithPassword(archive.absolutePath, it) }
+            withWipedPassword(password) { RustBridge.testArchiveWithPassword(taskId, archive.absolutePath, it) }
         }
         return parseTestJson(json)
     }
@@ -1187,7 +1457,8 @@ class FileSystemRepository {
         archive: File,
         password: String?,
         eng: ElevatedFS,
-        mode: String
+        mode: String,
+        taskId: Long = 0L
     ): Result<TestReport> {
         return try {
             if (!canUseElevatedForPath(archive.absolutePath, write = false)) {
@@ -1199,9 +1470,9 @@ class FileSystemRepository {
             val out: TestReport = if (pfd != null) {
                 try {
                     val json = if (password.isNullOrEmpty()) {
-                        RustBridge.testArchiveFd(pfd.fd)
+                        RustBridge.testArchiveFd(taskId, pfd.fd, archive.name)
                     } else {
-                        withWipedPassword(password) { RustBridge.testArchiveWithPasswordFd(pfd.fd, it) }
+                        withWipedPassword(password) { RustBridge.testArchiveWithPasswordFd(taskId, pfd.fd, it, archive.name) }
                     }
                     parseTestJson(json)
                 } finally {
@@ -1213,7 +1484,7 @@ class FileSystemRepository {
                 val staged = File(tmp, "elevated-" + archive.name)
                 if (!eng.copyInto(archive, staged)) error("Cannot read file")
                 try {
-                    normalTest(staged, password)
+                    normalTest(staged, password, taskId)
                 } finally {
                     staged.delete()
                 }
@@ -1336,15 +1607,66 @@ class FileSystemRepository {
         }
     }
 
+    private fun rejectSymlinkAncestors(root: File, target: File) {
+        val rootPath = root.canonicalFile.toPath()
+        var cur: java.nio.file.Path? = target.toPath()
+        while (cur != null && cur != rootPath) {
+            if (Files.exists(cur, java.nio.file.LinkOption.NOFOLLOW_LINKS) && Files.isSymbolicLink(cur)) {
+                error("Archive entry traverses a symbolic link")
+            }
+            cur = cur.parent
+        }
+    }
+
     private fun fallbackUnzip(zip: File, destDir: File) {
         NativeFallback.report()
+        val maxEntries = 100_000
+        val maxEntryBytes = 8L * 1024 * 1024 * 1024
+        val maxTotalBytes = 64L * 1024 * 1024 * 1024
+        val maxRatio = 100.0
+        val ratioThresholdBytes = 1024L * 1024L
+        val archiveSize = zip.length().coerceAtLeast(1L)
+        var entryCount = 0
+        var totalWritten = 0L
+        val buf = ByteArray(65536)
         java.util.zip.ZipInputStream(zip.inputStream().buffered()).use { zis ->
             var entry = zis.nextEntry
             while (entry != null) {
+                entryCount++
+                if (entryCount > maxEntries) error("Archive limit exceeded: too many entries")
                 val out = safeArchiveEntryTarget(destDir, entry.name)
-                if (entry.isDirectory) out.mkdirs() else {
+                rejectSymlinkAncestors(destDir, out)
+                if (entry.isDirectory) {
+                    out.mkdirs()
+                } else {
                     out.parentFile?.mkdirs()
-                    out.outputStream().use { zis.copyTo(it) }
+                    rejectSymlinkAncestors(destDir, out)
+                    var entryWritten = 0L
+                    try {
+                        out.outputStream().use { os ->
+                            while (true) {
+                                val n = zis.read(buf)
+                                if (n < 0) break
+                                entryWritten += n
+                                totalWritten += n
+                                if (entryWritten > maxEntryBytes || totalWritten > maxTotalBytes) {
+                                    error("Archive limit exceeded: uncompressed size")
+                                }
+                                if (totalWritten > ratioThresholdBytes && totalWritten.toDouble() / archiveSize.toDouble() > maxRatio) {
+                                    error("Archive limit exceeded: compression ratio")
+                                }
+                                os.write(buf, 0, n)
+                            }
+                        }
+                    } catch (t: Throwable) {
+                        runCatching { out.delete() }
+                        throw t
+                    }
+                    val comp = entry.compressedSize
+                    if (comp > 0L && entryWritten > ratioThresholdBytes && entryWritten.toDouble() / comp.toDouble() > maxRatio) {
+                        out.delete()
+                        error("Archive limit exceeded: compression ratio")
+                    }
                 }
                 zis.closeEntry()
                 entry = zis.nextEntry
@@ -1402,41 +1724,50 @@ class FileSystemRepository {
         runCatching {
             if (isRarArchive(archive)) error("Editing RAR archives is not supported")
             if (!archive.isFile || !archive.canWrite()) error("Editing requires a writable local file")
-            if (password.isNullOrEmpty()) {
-                withWipedPassword("") { RustBridge.setArchiveEntryMeta(archive.absolutePath, entryName, modifiedMillis, mode, it) }
-            } else {
-                withWipedPassword(password) { RustBridge.setArchiveEntryMeta(archive.absolutePath, entryName, modifiedMillis, mode, it) }
+            withWipedPassword(password.orEmpty()) {
+                RustBridge.setArchiveEntryMeta(archive.absolutePath, entryName, modifiedMillis, mode, it)
             }
         }.recoverCatching { e ->
-            tryPfdSetArchiveEntryMeta(archive, entryName, modifiedMillis, mode, password)?.let { return@recoverCatching it }
+            if (isNonRetryableArchiveError(e)) throw e
+            if (trySafSetArchiveEntryMeta(archive, entryName, modifiedMillis, mode, password)) return@recoverCatching
             throw e
         }
     }
 
-    private suspend fun tryPfdSetArchiveEntryMeta(
+    private suspend fun trySafSetArchiveEntryMeta(
         archive: File,
         entryName: String,
         modifiedMillis: Long,
         mode: Int,
         password: String?
-    ): Unit? {
-        if (!safAutoFallback) return null
-        val bridge = safBridge ?: return null
-        if (!RustBridge.isLoaded()) return null
-        val archiveReadable = try { archive.canRead() } catch (_: Exception) { false }
-        if (archiveReadable) return null
-        val pfd = bridge.openReadFdFor(archive, safVolumes) ?: return null
+    ): Boolean {
+        if (!safAutoFallback) return false
+        val bridge = safBridge ?: return false
+        val tmp = tempDir ?: return false
+        val parent = archive.parentFile ?: return false
+        if (!RustBridge.isLoaded()) return false
+        val staging = File(tmp, "saf-meta-" + UUID.randomUUID()).apply { mkdirs() }
         return try {
-            withWipedPassword(password ?: "") { RustBridge.setArchiveEntryMetaFd(pfd.fd, entryName, modifiedMillis, mode, it) }
-            Unit
+            val staged = bridge.stageArchiveIn(archive, safVolumes, staging) ?: return false
+            withWipedPassword(password.orEmpty()) {
+                RustBridge.setArchiveEntryMeta(staged.absolutePath, entryName, modifiedMillis, mode, it)
+            }
+            bridge.copyInTree(listOf(CopyItem(staged, archive.name)), parent, false, safVolumes)
         } catch (_: Exception) {
-            null
+            false
         } finally {
-            closeQuietly(pfd)
+            runCatching { staging.deleteRecursively() }
         }
     }
 
-    suspend fun extractArchiveEntries(archive: File, names: List<String>, destDir: File, password: String?): Result<Unit> = withContext(Dispatchers.IO) {
+    suspend fun extractArchiveEntries(
+        archive: File,
+        names: List<String>,
+        destDir: File,
+        password: String?,
+        taskId: Long = 0L,
+        relaxLimits: Boolean = false
+    ): Result<Unit> = withContext(Dispatchers.IO) {
         if (names.isEmpty()) return@withContext Result.success(Unit)
         runCatching {
             if (!archive.isFile || !archive.canRead()) error("Extraction requires a readable archive")
@@ -1445,22 +1776,34 @@ class FileSystemRepository {
             }
             val bridge = if (safAutoFallback) safBridge else null
             if (destDir.canWrite()) {
-                extractFilteredLocal(archive, names, destDir, password, 0L)
-            } else if (bridge != null && trySafExtractEntries(archive, names, destDir, password, bridge)) {
+                extractFilteredLocal(archive, names, destDir, password, taskId, relaxLimits)
+            } else if (bridge != null && trySafExtractEntries(archive, names, destDir, password, bridge, taskId, relaxLimits)) {
                 return@runCatching
             } else {
-                extractFilteredLocal(archive, names, destDir, password, 0L)
+                extractFilteredLocal(archive, names, destDir, password, taskId, relaxLimits)
             }
         }
     }
 
-    private fun extractFilteredLocal(archive: File, names: List<String>, destDir: File, password: String?, taskId: Long = 0L) {
+    private fun extractFilteredLocal(
+        archive: File,
+        names: List<String>,
+        destDir: File,
+        password: String?,
+        taskId: Long = 0L,
+        relaxLimits: Boolean = false
+    ) {
         if (RustBridge.isLoaded()) {
-            if (password.isNullOrEmpty()) {
+            val code = if (relaxLimits) {
+                withWipedPassword(password.orEmpty()) {
+                    RustBridge.extractFilteredWithLimits(taskId, archive.absolutePath, destDir.absolutePath, names.toTypedArray(), it, true)
+                }
+            } else if (password.isNullOrEmpty()) {
                 RustBridge.extractFiltered(taskId, archive.absolutePath, destDir.absolutePath, names.toTypedArray())
             } else {
                 withWipedPassword(password) { RustBridge.extractFilteredWithPassword(taskId, archive.absolutePath, destDir.absolutePath, names.toTypedArray(), it) }
             }
+            if (code != 0) error("Rust extract failed code=$code")
             return
         }
         if (!password.isNullOrEmpty()) error("Password protection requires the native engine")
@@ -1496,7 +1839,9 @@ class FileSystemRepository {
         names: List<String>,
         destDir: File,
         password: String?,
-        bridge: SafBridge
+        bridge: SafBridge,
+        taskId: Long = 0L,
+        relaxLimits: Boolean = false
     ): Boolean {
         if (!RustBridge.isLoaded()) return false
         val tmp = tempDir ?: return false
@@ -1510,11 +1855,16 @@ class FileSystemRepository {
                 val work = File(staging, "out")
                 work.mkdirs()
                 if (!work.isDirectory) return false
-                if (password.isNullOrEmpty()) {
-                    RustBridge.extractFiltered(0L, effective.absolutePath, work.absolutePath, names.toTypedArray())
+                val code = if (relaxLimits) {
+                    withWipedPassword(password.orEmpty()) {
+                        RustBridge.extractFilteredWithLimits(taskId, effective.absolutePath, work.absolutePath, names.toTypedArray(), it, true)
+                    }
+                } else if (password.isNullOrEmpty()) {
+                    RustBridge.extractFiltered(taskId, effective.absolutePath, work.absolutePath, names.toTypedArray())
                 } else {
-                    withWipedPassword(password) { RustBridge.extractFilteredWithPassword(0L, effective.absolutePath, work.absolutePath, names.toTypedArray(), it) }
+                    withWipedPassword(password) { RustBridge.extractFilteredWithPassword(taskId, effective.absolutePath, work.absolutePath, names.toTypedArray(), it) }
                 }
+                if (code != 0) return false
                 bridge.copyStagedOut(work, destDir, safVolumes)
             } finally {
                 try {
@@ -1548,19 +1898,20 @@ object RustBridge {
     @JvmStatic external fun extractWithLimits(archivePath: String, destDir: String, password: ByteArray, taskId: Long, relaxLimits: Boolean): Int
     @JvmStatic external fun extractFiltered(taskId: Long, archivePath: String, destDir: String, names: Array<String>): Int
     @JvmStatic external fun extractFilteredWithPassword(taskId: Long, archivePath: String, destDir: String, names: Array<String>, password: ByteArray): Int
+    @JvmStatic external fun extractFilteredWithLimits(taskId: Long, archivePath: String, destDir: String, names: Array<String>, password: ByteArray, relaxLimits: Boolean): Int
     @JvmStatic external fun listArchive(archivePath: String): Array<String>
     @JvmStatic external fun listArchiveDetailed(archivePath: String): String
     @JvmStatic external fun listArchiveDetailedWithPassword(archivePath: String, password: ByteArray): String
-    @JvmStatic external fun testArchive(archivePath: String): String
-    @JvmStatic external fun testArchiveWithPassword(archivePath: String, password: ByteArray): String
-    @JvmStatic external fun extractFd(taskId: Long, fd: Int, destDir: String): Int
-    @JvmStatic external fun extractWithPasswordFd(taskId: Long, fd: Int, destDir: String, password: ByteArray): Int
-    @JvmStatic external fun listArchiveDetailedFd(fd: Int): String
-    @JvmStatic external fun listArchiveDetailedWithPasswordFd(fd: Int, password: ByteArray): String
-    @JvmStatic external fun testArchiveFd(fd: Int): String
-    @JvmStatic external fun testArchiveWithPasswordFd(fd: Int, password: ByteArray): String
+    @JvmStatic external fun testArchive(taskId: Long, archivePath: String): String
+    @JvmStatic external fun testArchiveWithPassword(taskId: Long, archivePath: String, password: ByteArray): String
+    @JvmStatic external fun extractFd(taskId: Long, fd: Int, destDir: String, nameHint: String): Int
+    @JvmStatic external fun extractWithPasswordFd(taskId: Long, fd: Int, destDir: String, password: ByteArray, nameHint: String): Int
+    @JvmStatic external fun listArchiveDetailedFd(fd: Int, nameHint: String): String
+    @JvmStatic external fun listArchiveDetailedWithPasswordFd(fd: Int, password: ByteArray, nameHint: String): String
+    @JvmStatic external fun testArchiveFd(taskId: Long, fd: Int, nameHint: String): String
+    @JvmStatic external fun testArchiveWithPasswordFd(taskId: Long, fd: Int, password: ByteArray, nameHint: String): String
     @JvmStatic external fun searchArchiveContent(archivePath: String, needle: String, caseSensitive: Boolean, maxBytes: Long, password: ByteArray): String
-    @JvmStatic external fun searchArchiveContentFd(fd: Int, needle: String, caseSensitive: Boolean, maxBytes: Long, password: ByteArray): String
+    @JvmStatic external fun searchArchiveContentFd(fd: Int, needle: String, caseSensitive: Boolean, maxBytes: Long, password: ByteArray, nameHint: String): String
     @JvmStatic external fun deleteArchiveEntries(archivePath: String, names: Array<String>)
     @JvmStatic external fun deleteArchiveEntriesWithPassword(archivePath: String, names: Array<String>, password: ByteArray)
     @JvmStatic external fun renameArchiveEntry(archivePath: String, from: String, to: String)
@@ -1568,7 +1919,6 @@ object RustBridge {
     @JvmStatic external fun addFilesToArchive(archivePath: String, srcPaths: Array<String>, destDir: String)
     @JvmStatic external fun addFilesToArchiveWithPassword(archivePath: String, srcPaths: Array<String>, destDir: String, password: ByteArray)
     @JvmStatic external fun setArchiveEntryMeta(archivePath: String, name: String, modifiedMillis: Long, mode: Int, password: ByteArray)
-    @JvmStatic external fun setArchiveEntryMetaFd(fd: Int, name: String, modifiedMillis: Long, mode: Int, password: ByteArray)
     @JvmStatic external fun getProgress(): LongArray
     @JvmStatic external fun getTaskProgress(taskId: Long): LongArray
     @JvmStatic external fun cancel()

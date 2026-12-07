@@ -572,7 +572,7 @@ object SafFs {
                     DocumentsContract.createDocument(
                         resolver,
                         parentUri,
-                        mimeOf(destName),
+                        "application/octet-stream",
                         tempName
                     )
                 } catch (_: Exception) {
@@ -621,7 +621,7 @@ object SafFs {
                     } catch (_: Exception) {
                         null
                     }
-                    if (finalId == null || !finalId.endsWith("/" + destName)) {
+                    if (finalId == null || !matchesRenamedDocId(finalId, destName)) {
                         try {
                             DocumentsContract.deleteDocument(resolver, finalUri)
                         } catch (_: Exception) {
@@ -778,6 +778,9 @@ object SafFs {
             false
         }
     }
+
+    internal fun matchesRenamedDocId(finalId: String, destName: String): Boolean =
+        finalId.endsWith("/$destName") || finalId.endsWith(":$destName") || finalId == destName
 
     private fun mimeOf(name: String): String {
         return try {

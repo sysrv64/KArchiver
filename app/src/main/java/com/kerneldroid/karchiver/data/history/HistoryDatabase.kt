@@ -8,7 +8,7 @@ import androidx.room.RoomDatabase
 @Database(
     entities = [HistoryEntry::class],
     version = 1,
-    exportSchema = false
+    exportSchema = true
 )
 abstract class HistoryDatabase : RoomDatabase() {
 

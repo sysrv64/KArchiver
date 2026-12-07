@@ -4,7 +4,11 @@ import com.kerneldroid.karchiver.data.FileItem
 import com.kerneldroid.karchiver.data.FileSystemRepository
 import com.kerneldroid.karchiver.data.FormatRegistry
 import com.kerneldroid.karchiver.data.SortBy
+import android.os.ParcelFileDescriptor
 import com.kerneldroid.karchiver.data.elevation.ElevatedFS
+import com.kerneldroid.karchiver.data.elevation.canUseElevatedForPath
+import com.kerneldroid.karchiver.data.elevation.isAndroidDataOrObbPath
+import com.kerneldroid.karchiver.data.elevation.isAndroidSystemPath
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import java.io.File
@@ -53,8 +57,18 @@ class DeepSearch(private val repo: FileSystemRepository) {
             val dir = stack.removeLast()
             val canonical = runCatching { dir.canonicalPath }.getOrDefault(dir.absolutePath)
             if (!seen.add(canonical)) continue
+            val useElevatedFirst = elevated != null &&
+                (isAndroidDataOrObbPath(dir.absolutePath) || isAndroidSystemPath(dir.absolutePath)) &&
+                canUseElevatedForPath(dir.absolutePath, write = false)
             val entries = runCatching {
-                repo.listDir(dir, SortBy.NAME, ascending = true, foldersFirst = true, elevated = elevated)
+                repo.listDir(
+                    path = dir,
+                    sortBy = SortBy.NAME,
+                    ascending = true,
+                    foldersFirst = true,
+                    elevated = elevated,
+                    elevatedFirst = useElevatedFirst
+                )
             }.getOrDefault(emptyList())
             for (entry in entries) {
                 currentCoroutineContext().ensureActive()
@@ -94,7 +108,7 @@ class DeepSearch(private val repo: FileSystemRepository) {
             return result(item, root, null)
         }
 
-        val isArchive = FormatRegistry.isArchive(item.extension)
+        val isArchive = FormatRegistry.isArchiveFile(item.name)
         if (query.archiveParts.isNotEmpty() && !isArchive) return null
 
         val nameMatched = query.nameParts.all { item.name.contains(it, ignoreCase = true) }
@@ -105,7 +119,7 @@ class DeepSearch(private val repo: FileSystemRepository) {
         }
         var contentMatch: ContentMatch? = null
         if (contentNeedles.isNotEmpty()) {
-            contentMatch = probeContent(item, contentNeedles, options, scanner)
+            contentMatch = probeContent(item, contentNeedles, options, scanner, elevated)
             if (contentMatch == null && (query.contentParts.isNotEmpty() || !nameMatched)) return null
         } else if (!nameMatched && query.nameParts.isNotEmpty()) {
             return null
@@ -127,11 +141,12 @@ class DeepSearch(private val repo: FileSystemRepository) {
         item: FileItem,
         needles: List<String>,
         options: SearchOptions,
-        scanner: ContentScanner
+        scanner: ContentScanner,
+        elevated: ElevatedFS?
     ): ContentMatch? {
         val distinct = needles.filter { it.isNotEmpty() }.distinct()
         if (distinct.isEmpty()) return null
-        if (options.searchInArchives && FormatRegistry.isArchive(item.extension)) {
+        if (options.searchInArchives && FormatRegistry.isArchiveFile(item.name)) {
             var snippet: String? = null
             var line = 0
             for (needle in distinct) {
@@ -145,7 +160,19 @@ class DeepSearch(private val repo: FileSystemRepository) {
             }
             return ContentMatch(line, snippet.orEmpty())
         }
-        return runCatching { scanner.scan(item.file.inputStream(), distinct) }.getOrNull()
+        val direct = runCatching { scanner.scan(item.file.inputStream(), distinct) }.getOrNull()
+        if (direct != null) return direct
+        if (elevated != null && canUseElevatedForPath(item.file.absolutePath, write = false)) {
+            val pfd = runCatching { elevated.openReadFd(item.file.absolutePath) }.getOrNull()
+            if (pfd != null) {
+                return runCatching {
+                    ParcelFileDescriptor.AutoCloseInputStream(pfd).use { ins ->
+                        scanner.scan(ins, distinct)
+                    }
+                }.getOrNull()
+            }
+        }
+        return null
     }
 
     private suspend fun archiveEntryNames(

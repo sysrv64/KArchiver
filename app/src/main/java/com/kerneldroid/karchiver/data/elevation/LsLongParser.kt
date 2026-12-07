@@ -5,9 +5,32 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
 
-private val LsLongLine = Regex("""^(\S+)\s+\d+\s+\S+\s+\S+\s+([\d,]+)\s+(.*)$""")
+private val LsLongLine = Regex("""^(\S+)\s+\d+\s+\S+\s+\S+\s+(\d+(?:,\s*\d+)?)\s+(.*)$""")
 
-internal fun parseLsLong(dir: File, output: String, now: Long = System.currentTimeMillis()): List<ElevatedEntry> {
+internal fun extractLsSymlinkNames(output: String): List<String> {
+    val names = ArrayList<String>()
+    for (raw in output.split('\n')) {
+        val line = raw.trimEnd('\r')
+        if (line.isBlank() || line.startsWith("total")) continue
+        val match = LsLongLine.matchEntire(line) ?: continue
+        val perms = match.groupValues[1]
+        if (perms.firstOrNull() != 'l') continue
+        val parsed = splitDateAndName(match.groupValues[3]) ?: continue
+        var name = parsed.third
+        val arrow = name.indexOf(" -> ")
+        if (arrow >= 0) name = name.substring(0, arrow)
+        if (name.isEmpty() || name == "." || name == "..") continue
+        names.add(name)
+    }
+    return names
+}
+
+internal fun parseLsLong(
+    dir: File,
+    output: String,
+    now: Long = System.currentTimeMillis(),
+    symlinkDirs: Set<String> = emptySet()
+): List<ElevatedEntry> {
     val result = ArrayList<ElevatedEntry>()
     for (raw in output.split('\n')) {
         val line = raw.trimEnd('\r')
@@ -17,15 +40,20 @@ internal fun parseLsLong(dir: File, output: String, now: Long = System.currentTi
         val perms = match.groupValues[1]
         val type = perms.firstOrNull() ?: continue
         if (type !in "dl-cpsb?-") continue
-        val size = match.groupValues[2].substringBefore(',').toLongOrNull() ?: 0L
+        val rawSize = match.groupValues[2]
+        val size = if (type == 'c' || type == 'b' || rawSize.contains(',')) {
+            0L
+        } else {
+            rawSize.toLongOrNull() ?: 0L
+        }
         val parsed = splitDateAndName(match.groupValues[3]) ?: continue
-        val isDir = type == 'd'
         var name = parsed.third
         if (type == 'l') {
             val arrow = name.indexOf(" -> ")
             if (arrow >= 0) name = name.substring(0, arrow)
         }
         if (name.isEmpty() || name == "." || name == "..") continue
+        val isDir = type == 'd' || (type == 'l' && name in symlinkDirs)
         result.add(
             ElevatedEntry(
                 file = File(dir, name),

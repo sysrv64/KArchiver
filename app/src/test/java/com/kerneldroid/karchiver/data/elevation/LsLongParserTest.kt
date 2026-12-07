@@ -74,4 +74,45 @@ class LsLongParserTest {
     fun unparsableLinesAreSkipped() {
         assertTrue(parseLsLong(dir, "garbage\n\n", now = 0L).isEmpty())
     }
+
+    @Test
+    fun resolvesSymlinksToDirectoriesWhenMarkedInSymlinkDirs() {
+        val output =
+            "lrwxrwxrwx 1 root root 21 2026-09-18 12:34 sdcard -> /storage/self/primary\n" +
+            "lrwxrwxrwx 1 root root 11 2026-09-18 12:34 etc -> /system/etc\n" +
+            "lrwxrwxrwx 1 root root 15 2026-09-18 12:34 link.txt -> /tmp/real.txt\n"
+        val symlinks = extractLsSymlinkNames(output)
+        assertEquals(listOf("sdcard", "etc", "link.txt"), symlinks)
+
+        val entries = parseLsLong(
+            File("/"),
+            output,
+            now = 0L,
+            symlinkDirs = setOf("sdcard", "etc")
+        )
+        assertEquals(3, entries.size)
+        assertTrue(entries[0].isDirectory)
+        assertEquals(0L, entries[0].size)
+        assertEquals("sdcard", entries[0].file.name)
+        assertTrue(entries[1].isDirectory)
+        assertEquals(0L, entries[1].size)
+        assertEquals("etc", entries[1].file.name)
+        assertFalse(entries[2].isDirectory)
+        assertEquals(15L, entries[2].size)
+        assertEquals("link.txt", entries[2].file.name)
+    }
+
+    @Test
+    fun parsesDevDeviceNodesWithSpaceAfterComma() {
+        val output =
+            "crw-rw-rw- 1 root root 1, 3 2026-09-18 12:34 null\n" +
+            "brw------- 1 root root 253,   0 2026-09-18 12:34 dm-0\n" +
+            "crw-rw-rw- 1 root root 1,5 Sep 18 12:34 zero\n"
+        val entries = parseLsLong(File("/dev"), output, now = 1_700_000_000_000L)
+        assertEquals(listOf("null", "dm-0", "zero"), entries.map { it.file.name })
+        for (entry in entries) {
+            assertFalse(entry.isDirectory)
+            assertEquals(0L, entry.size)
+        }
+    }
 }
