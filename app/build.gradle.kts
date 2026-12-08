@@ -27,11 +27,17 @@ android {
 
     signingConfigs {
         if (releaseKeystore != null) {
+            val storePass = envValue("KARCHIVER_STORE_PASSWORD")
+            val keyAliasVal = envValue("KARCHIVER_KEY_ALIAS")
+            val keyPass = envValue("KARCHIVER_KEY_PASSWORD")
+            require(!storePass.isNullOrBlank() && !keyAliasVal.isNullOrBlank() && !keyPass.isNullOrBlank()) {
+                "KARCHIVER_KEYSTORE is set, but KARCHIVER_STORE_PASSWORD, KARCHIVER_KEY_ALIAS, and KARCHIVER_KEY_PASSWORD must all be non-blank."
+            }
             create("release") {
                 storeFile = file(releaseKeystore)
-                storePassword = envValue("KARCHIVER_STORE_PASSWORD")
-                keyAlias = envValue("KARCHIVER_KEY_ALIAS")
-                keyPassword = envValue("KARCHIVER_KEY_PASSWORD")
+                storePassword = storePass
+                keyAlias = keyAliasVal
+                keyPassword = keyPass
             }
         }
         if (ephemeralDebugKeystore != null) {
@@ -142,20 +148,26 @@ dependencies {
 tasks.register<Exec>("cargoBuild") {
     val rustDir = layout.projectDirectory.dir("../rust")
     val outDirProvider = generatedJniLibsDir
+    val abiFiltersList = listOf("arm64-v8a", "x86_64")
     val resolvedNdkPath: String? = envValue("ANDROID_NDK_HOME")
-        ?: runCatching {
-            androidComponents.sdkComponents.ndkDirectory.orNull?.asFile?.takeIf { it.exists() }?.absolutePath
-        }.getOrNull()
     workingDir = rustDir.asFile
-    inputs.dir(rustDir.dir("src"))
+    inputs.dir(rustDir.dir("src")).withPathSensitivity(PathSensitivity.RELATIVE)
     inputs.files(
         rustDir.file("Cargo.toml"),
         rustDir.file("Cargo.lock"),
         rustDir.file("rust-toolchain.toml"),
-    )
+    ).withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.property("abiFilters", abiFiltersList)
+    inputs.property("ndkVersion", android.ndkVersion)
     outputs.dir(outDirProvider)
     if (resolvedNdkPath != null) {
         environment("ANDROID_NDK_HOME", resolvedNdkPath)
+    }
+    doFirst {
+        val outDir = outDirProvider.get().asFile
+        if (outDir.isDirectory) {
+            outDir.walkBottomUp().filter { it.isFile && it.extension == "so" }.forEach { it.delete() }
+        }
     }
     executable = "cargo"
     argumentProviders.add(

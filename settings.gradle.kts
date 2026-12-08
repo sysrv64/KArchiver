@@ -10,7 +10,11 @@ dependencyResolutionManagement {
     repositories {
         google()
         mavenCentral()
-        mavenLocal()
+        mavenLocal {
+            content {
+                includeGroup("io.github.kerneldroid")
+            }
+        }
         val gprUser = providers.gradleProperty("gpr.user").orNull ?: providers.environmentVariable("GITHUB_ACTOR").orNull
         val gprKey = providers.gradleProperty("gpr.key").orNull ?: providers.environmentVariable("GITHUB_TOKEN").orNull
         if (!gprUser.isNullOrBlank() && !gprKey.isNullOrBlank()) {

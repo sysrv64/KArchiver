@@ -33,8 +33,10 @@ FORBIDDEN_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("Linux home path", re.compile(r"/" + r"home/[A-Za-z0-9._-]+")),
     ("macOS home path", re.compile(r"/" + r"Users/[A-Za-z0-9._-]+")),
     ("Windows home path", re.compile(r"[A-Za-z]:\\" + r"Users\\[A-Za-z0-9._-]+")),
-    ("Private LAN IP (192.168.x.x)", re.compile(r"\b192" + r"\.168\.\d{1,3}\.\d{1,3}\b")),
-    ("Private overlay IP (100.77.x.x)", re.compile(r"\b100" + r"\.77\.\d{1,3}\.\d{1,3}\b")),
+    ("Private LAN IP (10.x.x.x)", re.compile(r"\b10" + r"\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\b")),
+    ("Private LAN IP (172.16-31.x.x)", re.compile(r"\b172" + r"\.(?:1[6-9]|2\d|3[01])\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\b")),
+    ("Private LAN IP (192.168.x.x)", re.compile(r"\b192" + r"\.168\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\b")),
+    ("CGNAT/overlay IP (100.64-127.x.x)", re.compile(r"\b100" + r"\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\b")),
 ]
 
 SKIP_DIRS = {".git", ".gradle", ".kotlin", "build", "target", "__pycache__"}
@@ -186,6 +188,19 @@ class TestRepoHygiene(unittest.TestCase):
         self.assertTrue(res_ref.startswith("@xml/"), f"Unexpected FileProvider resource ref: {res_ref!r}")
         xml_path = RES_DIR / "xml" / f"{res_ref.removeprefix('@xml/')}.xml"
         self.assertTrue(xml_path.is_file(), f"Missing FileProvider paths resource: {xml_path.relative_to(REPO_ROOT)}")
+
+    def test_no_internet_permission_in_manifest(self) -> None:
+        self.assertTrue(MANIFEST_PATH.is_file(), "AndroidManifest.xml not found")
+        root = ET.parse(MANIFEST_PATH).getroot()
+        permissions = {
+            elem.attrib.get(f"{ANDROID_NS}name")
+            for elem in root.findall("uses-permission")
+        }
+        self.assertNotIn(
+            "android.permission.INTERNET",
+            permissions,
+            "AndroidManifest.xml must NOT declare android.permission.INTERNET (offline-first app)",
+        )
 
     def test_no_personal_paths_or_lan_ips_in_tracked_files(self) -> None:
         files = iter_repo_text_files()
