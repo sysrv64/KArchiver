@@ -1,5 +1,6 @@
 package com.kerneldroid.karchiver.data.watch
 
+import android.os.Build
 import android.os.FileObserver
 import java.io.File
 
@@ -30,10 +31,18 @@ class DirectoryWatcher(
         if (!dir.isDirectory) return false
         val path = dir.absolutePath
         val created = try {
-            @Suppress("DEPRECATION")
-            object : FileObserver(path, MASK) {
-                override fun onEvent(event: Int, name: String?) {
-                    runCatching { onChange() }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                object : FileObserver(dir, MASK) {
+                    override fun onEvent(event: Int, name: String?) {
+                        runCatching { onChange() }
+                    }
+                }
+            } else {
+                @Suppress("DEPRECATION")
+                object : FileObserver(path, MASK) {
+                    override fun onEvent(event: Int, name: String?) {
+                        runCatching { onChange() }
+                    }
                 }
             }
         } catch (_: Throwable) {

@@ -12,7 +12,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 
 internal object ApkIconLoader {
@@ -76,9 +78,12 @@ internal object ApkIconLoader {
                         !entry.name.contains('/') &&
                         (entry.name.equals("icon.png", true) || entry.name.equals("icon.webp", true))
                 }
-            if (directIcon != null && directIcon.size in 1..MAX_ICON_ENTRY_BYTES) {
-                val bytes = zip.getInputStream(directIcon).use { it.readBytes() }
-                decodeBoundedBitmap(bytes)?.let { return it }
+            if (directIcon != null) {
+                if (directIcon.size > MAX_ICON_ENTRY_BYTES) return null
+                val bytes = readEntryCapped(zip, directIcon, MAX_ICON_ENTRY_BYTES) ?: return null
+                if (bytes.isNotEmpty()) {
+                    decodeBoundedBitmap(bytes)?.let { return it }
+                }
             }
 
             val baseEntry = zip.getEntry("base.apk")
@@ -109,6 +114,22 @@ internal object ApkIconLoader {
             } finally {
                 tmpApk.delete()
             }
+        }
+    }
+
+    private fun readEntryCapped(zip: ZipFile, entry: ZipEntry, maxBytes: Long): ByteArray? {
+        zip.getInputStream(entry).use { input ->
+            val out = ByteArrayOutputStream()
+            val buf = ByteArray(16 * 1024)
+            var total = 0L
+            while (true) {
+                val n = input.read(buf)
+                if (n <= 0) break
+                total += n
+                if (total > maxBytes) return null
+                out.write(buf, 0, n)
+            }
+            return out.toByteArray()
         }
     }
 

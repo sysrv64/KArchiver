@@ -27,6 +27,7 @@ class KArchiverApp : Application(), SingletonImageLoader.Factory {
         TaskManager.attach(this)
         ShizukuEngine.init(this)
         NightzukuEngine.init(this)
+        runCatching { android.system.Os.setenv("TMPDIR", cacheDir.absolutePath, true) }
         try {
             System.loadLibrary("karchiver_rs")
         } catch (_: UnsatisfiedLinkError) {

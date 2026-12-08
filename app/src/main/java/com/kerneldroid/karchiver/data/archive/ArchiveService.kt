@@ -12,9 +12,13 @@ import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
 import android.os.SystemClock
-import android.text.format.Formatter
+import android.content.BroadcastReceiver
+import android.content.IntentFilter
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
+import com.kerneldroid.karchiver.data.formatBytes
+import com.kerneldroid.karchiver.data.storage.AppVolume
 import com.kerneldroid.karchiver.MainActivity
 import com.kerneldroid.karchiver.R
 import com.kerneldroid.karchiver.data.CompressFormat
@@ -150,37 +154,6 @@ class ArchiveService : Service() {
             context.startService(intent)
         }
 
-        fun startCompress(
-            context: Context,
-            sources: List<File>,
-            dest: File,
-            format: CompressFormat,
-            password: String?,
-            elevationMode: String,
-            level: Int = -1,
-            encryptHeader: Boolean = true,
-            splitSizeBytes: Long = 0L
-        ) {
-            val taskId = TaskManager.create(TaskKind.COMPRESS, dest.name, dest.name)
-            startCompressTask(context, taskId, sources, dest, format, password, elevationMode, level, encryptHeader, splitSizeBytes)
-        }
-
-        fun startExtract(
-            context: Context,
-            archive: File,
-            destDir: File,
-            password: String?,
-            elevationMode: String,
-            onlyNames: List<String>? = null,
-            relaxLimits: Boolean = false
-        ) {
-            val taskId = TaskManager.create(TaskKind.EXTRACT, archive.name, destDir.absolutePath)
-            startExtractTask(context, taskId, archive, destDir, password, elevationMode, onlyNames, relaxLimits)
-        }
-
-        fun cancel(context: Context) {
-            cancelAll(context)
-        }
     }
 
     private class StallTracker(var lastChangeElapsed: Long) {
@@ -216,6 +189,47 @@ class ArchiveService : Service() {
     private var foregroundStarted = false
     private var lastStartId: Int = -1
     private var wakeLock: PowerManager.WakeLock? = null
+    private lateinit var sharedRepo: FileSystemRepository
+    private lateinit var sharedGrants: SafGrants
+    private lateinit var sharedSettings: SettingsRepository
+    @Volatile private var cachedVolumes: List<AppVolume> = emptyList()
+    @Volatile private var cachedVolumesAtMs: Long = 0L
+    private var cancelReceiverRegistered = false
+    private val cancelReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action != ACTION_CANCEL) return
+            val taskId = intent.getLongExtra(EXTRA_TASK_ID, 0L)
+            if (taskId > 0L) cancelTask(taskId) else cancelAll()
+        }
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        sharedGrants = SafGrants(applicationContext)
+        sharedSettings = SettingsRepository(applicationContext)
+        sharedRepo = FileSystemRepository().apply {
+            tempDir = cacheDir
+            safBridge = SafBridge(applicationContext, sharedGrants)
+        }
+        runCatching {
+            ContextCompat.registerReceiver(
+                this,
+                cancelReceiver,
+                IntentFilter(ACTION_CANCEL),
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
+            cancelReceiverRegistered = true
+        }
+    }
+
+    private fun freshVolumes(): List<AppVolume> {
+        val now = SystemClock.elapsedRealtime()
+        if (cachedVolumes.isEmpty() || now - cachedVolumesAtMs > 5_000L) {
+            cachedVolumes = runCatching { loadAppVolumes(applicationContext) }.getOrDefault(cachedVolumes)
+            cachedVolumesAtMs = now
+        }
+        return cachedVolumes
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -378,23 +392,19 @@ class ArchiveService : Service() {
     }
 
     private suspend fun executeOp(spec: OpSpec): OpOutcome {
-        val repo = FileSystemRepository()
-        repo.tempDir = cacheDir
+        val repo = sharedRepo
         runCatching {
-            val grants = SafGrants(applicationContext)
-            repo.safBridge = SafBridge(applicationContext, grants)
-            repo.safVolumes = loadAppVolumes(applicationContext)
-            repo.safPreferredVolumes = runCatching { grants.forcedSaf.first() }.getOrDefault(emptySet())
+            repo.safVolumes = freshVolumes()
+            repo.safPreferredVolumes = runCatching { sharedGrants.forcedSaf.first() }.getOrDefault(emptySet())
         }
         runCatching {
-            val appSettings = SettingsRepository(applicationContext).settings.first()
+            val appSettings = sharedSettings.settings.first()
             repo.elevatedScopes = appSettings.elevatedScopes
             repo.safAutoFallback = appSettings.safAutoFallback
         }
         val engine = elevationEngineFor(spec.elevationMode)
         val passwordChars = PasswordVault.take(spec.taskId)
         val result = try {
-            val password = passwordChars?.let { String(it) }
             when (spec.kind) {
                 OpKind.COMPRESS -> {
                     val sources = spec.srcPaths.orEmpty().map { File(it) }
@@ -408,24 +418,26 @@ class ArchiveService : Service() {
                         sources = sources,
                         dest = dest,
                         format = format,
-                        password = password,
+                        password = null,
                         taskId = spec.taskId,
                         level = spec.level,
                         encryptHeader = spec.encryptHeader,
                         splitSizeBytes = spec.splitSizeBytes,
-                        elevated = engine
+                        elevated = engine,
+                        passwordChars = passwordChars
                     )
                 }
                 OpKind.EXTRACT -> {
                     repo.extract(
                         File(spec.archivePath ?: ""),
                         File(spec.destPath),
-                        password,
+                        null,
                         engine,
                         spec.elevationMode,
                         spec.onlyNames,
                         spec.taskId,
-                        spec.relaxLimits
+                        spec.relaxLimits,
+                        passwordChars = passwordChars
                     )
                 }
             }
@@ -444,7 +456,23 @@ class ArchiveService : Service() {
                         CompressFormat.ZIP
                     }
                     val normalized = File(rawDest.parentFile, normalizeArchiveName(rawDest.name, format))
-                    MediaScanHelper.scanTree(applicationContext, if (normalized.exists()) normalized else rawDest)
+                    val prefix = normalized.name + "."
+                    val splitParts = if (spec.splitSizeBytes > 0L) {
+                        normalized.parentFile?.listFiles()
+                            ?.filter { f ->
+                                f.isFile && f.name.startsWith(prefix) &&
+                                    f.name.removePrefix(prefix).let { tail -> tail.isNotEmpty() && tail.all(Char::isDigit) }
+                            }
+                            ?.sortedBy { it.name }
+                            .orEmpty()
+                    } else {
+                        emptyList()
+                    }
+                    when {
+                        splitParts.isNotEmpty() -> splitParts.forEach { MediaScanHelper.scanTree(applicationContext, it) }
+                        normalized.exists() -> MediaScanHelper.scanTree(applicationContext, normalized)
+                        else -> MediaScanHelper.scanTree(applicationContext, rawDest)
+                    }
                 }
             }
             return OpOutcome.Success
@@ -644,7 +672,7 @@ class ArchiveService : Service() {
     }
 
     private fun formatSpeed(speed: Double): String {
-        return getString(R.string.archive_speed_format, Formatter.formatShortFileSize(this, speed.toLong()))
+        return getString(R.string.archive_speed_format, formatBytes(speed.toLong()))
     }
 
     private fun formatEta(total: Long, done: Long, speed: Double?): String? {
@@ -771,12 +799,12 @@ class ArchiveService : Service() {
         val indeterminate = total <= 0L
         val text = if (indeterminate) {
             if (done > 0L) {
-                getString(R.string.archive_processed_size, Formatter.formatShortFileSize(this, done))
+                getString(R.string.archive_processed_size, formatBytes(done))
             } else {
                 getString(R.string.archive_working)
             }
         } else {
-            getString(R.string.archive_progress_of, Formatter.formatShortFileSize(this, done), Formatter.formatShortFileSize(this, total))
+            getString(R.string.archive_progress_of, formatBytes(done), formatBytes(total))
         }
         val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle(title)
@@ -794,10 +822,9 @@ class ArchiveService : Service() {
                 builder.setProgress(total.toInt(), done.coerceAtMost(total).toInt(), false)
             }
         }
-        val cancelIntent = Intent(this, ArchiveService::class.java)
-        cancelIntent.action = ACTION_CANCEL
+        val cancelIntent = Intent(ACTION_CANCEL).setPackage(packageName)
         val pendingFlags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        val cancelPending = PendingIntent.getService(this, 2, cancelIntent, pendingFlags)
+        val cancelPending = PendingIntent.getBroadcast(this, 2, cancelIntent, pendingFlags)
         builder.addAction(android.R.drawable.ic_menu_close_clear_cancel, getString(R.string.archive_notif_cancel_all), cancelPending)
         return builder.build()
     }
@@ -850,6 +877,10 @@ class ArchiveService : Service() {
     }
 
     override fun onDestroy() {
+        if (cancelReceiverRegistered) {
+            cancelReceiverRegistered = false
+            runCatching { unregisterReceiver(cancelReceiver) }
+        }
         val pending: Set<Long>
         synchronized(lock) {
             pending = HashSet<Long>(queue).apply { addAll(jobs.keys) }

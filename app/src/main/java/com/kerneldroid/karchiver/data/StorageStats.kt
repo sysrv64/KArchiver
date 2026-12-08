@@ -5,6 +5,7 @@ import android.os.Environment
 import android.os.StatFs
 import com.kerneldroid.karchiver.R
 import java.io.File
+import java.util.Locale
 
 data class VolumeStats(
     val label: String,
@@ -34,13 +35,13 @@ fun loadVolumeStats(context: Context): List<VolumeStats> {
 }
 
 fun formatBytes(bytes: Long): String {
-    if (bytes < 1024) return "$bytes B"
-    val kb = bytes / 1024.0
-    if (kb < 1024) return String.format("%.1f KB", kb)
-    val mb = kb / 1024.0
-    if (mb < 1024) return String.format("%.1f MB", mb)
-    val gb = mb / 1024.0
-    return String.format("%.2f GB", gb)
+    if (bytes < 1000L) return "$bytes B"
+    val kb = bytes / 1000.0
+    if (kb < 1000.0) return String.format(Locale.US, "%.1f KB", kb)
+    val mb = kb / 1000.0
+    if (mb < 1000.0) return String.format(Locale.US, "%.1f MB", mb)
+    val gb = mb / 1000.0
+    return String.format(Locale.US, "%.2f GB", gb)
 }
 
 private fun statOf(label: String, root: File): VolumeStats? {

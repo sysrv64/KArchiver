@@ -25,21 +25,29 @@ class StorageStatsTest {
     fun formatBytesHandlesZeroNegativeAndByteUpperBound() {
         assertEquals("0 B", formatBytes(0L))
         assertEquals("1 B", formatBytes(1L))
-        assertEquals("1023 B", formatBytes(1023L))
+        assertEquals("999 B", formatBytes(999L))
         assertEquals("-1 B", formatBytes(-1L))
-        assertEquals("-2048 B", formatBytes(-2048L))
+        assertEquals("-2000 B", formatBytes(-2000L))
     }
 
     @Test
-    fun formatBytesTransitionsAcrossKbMbAndGbBoundaries() {
-        assertEquals("1.0 KB", formatBytes(1024L))
-        assertEquals("1.5 KB", formatBytes(1536L))
-        assertEquals("1024.0 KB", formatBytes(1024L * 1024L - 1L))
-        assertEquals("1.0 MB", formatBytes(1024L * 1024L))
-        assertEquals("2.5 MB", formatBytes(2L * 1024L * 1024L + 512L * 1024L))
-        assertEquals("1.00 GB", formatBytes(1024L * 1024L * 1024L))
-        assertEquals("2.50 GB", formatBytes(2L * 1024L * 1024L * 1024L + 512L * 1024L * 1024L))
-        assertEquals("2048.00 GB", formatBytes(2048L * 1024L * 1024L * 1024L))
+    fun formatBytesTransitionsAcrossSiKbMbAndGbBoundaries() {
+        assertEquals("1.0 KB", formatBytes(1_000L))
+        assertEquals("1.5 KB", formatBytes(1_500L))
+        assertEquals("1000.0 KB", formatBytes(999_999L))
+        assertEquals("1.0 MB", formatBytes(1_000_000L))
+        assertEquals("2.5 MB", formatBytes(2_500_000L))
+        assertEquals("1.00 GB", formatBytes(1_000_000_000L))
+        assertEquals("2.50 GB", formatBytes(2_500_000_000L))
+        assertEquals("2000.00 GB", formatBytes(2_000_000_000_000L))
+    }
+
+    @Test
+    fun formatBytesUsesUsLocaleRegardlessOfDefaultLocale() {
+        Locale.setDefault(Locale.FRANCE)
+        assertEquals("1.5 KB", formatBytes(1_500L))
+        assertEquals("2.5 MB", formatBytes(2_500_000L))
+        assertEquals("2.50 GB", formatBytes(2_500_000_000L))
     }
 
     @Test

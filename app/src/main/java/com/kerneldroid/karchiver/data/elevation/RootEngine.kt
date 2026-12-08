@@ -240,20 +240,19 @@ object RootEngine : ElevatedFS {
         }
     }
 
-    private fun isOwnAppDataPath(path: String): Boolean {
-        val pkg = com.kerneldroid.karchiver.BuildConfig.APPLICATION_ID
-        val norm = normalizeElevatedPath(path)
-        return norm.startsWith("/data/user/0/$pkg/") ||
-            norm.startsWith("/data/data/$pkg/") ||
-            norm.startsWith("/storage/emulated/0/Android/data/$pkg/")
-    }
+    private fun isOwnAppDataPath(path: String): Boolean =
+        isOwnAppDataPathForPackage(path, com.kerneldroid.karchiver.BuildConfig.APPLICATION_ID)
 
     override suspend fun copyInto(src: File, dst: File): Boolean {
         return try {
+            if (isSameOrDescendantPath(src, dst)) {
+                KLog.e(TAG, "copyInto rejected: destination is same as or inside source")
+                return false
+            }
             val qSrc = shellQuote(src.absolutePath)
             val qDst = shellQuote(dst.absolutePath)
             val parent = dst.parentFile?.let { "mkdir -p -- ${shellQuote(it.absolutePath)} && " } ?: ""
-            val copyCmd = "(if [ -d $qSrc ]; then mkdir -p -- $qDst && cp -r -- $qSrc/. $qDst/; else rm -f -- $qDst 2>/dev/null; (cp -f -- $qSrc $qDst 2>/dev/null || cat -- $qSrc > $qDst); fi)"
+            val copyCmd = "(if [ ! -L $qSrc ] && [ -d $qSrc ]; then mkdir -p -- $qDst && cp -rP -- $qSrc/. $qDst/; else rm -f -- $qDst 2>/dev/null; (cp -Pf -- $qSrc $qDst 2>/dev/null || cp -f -- $qSrc $qDst 2>/dev/null || cat -- $qSrc > $qDst); fi)"
             val ownStaging = isOwnAppDataPath(dst.absolutePath)
             val uid = if (ownStaging) runCatching { android.os.Process.myUid() }.getOrDefault(-1) else -1
             val chownPart = if (ownStaging && uid > 0) " && (chown -R $uid:$uid -- $qDst 2>/dev/null || true)" else ""
@@ -847,10 +846,11 @@ object RootEngine : ElevatedFS {
         }
     }
 
-    private fun parseLsDetailed(dir: File, output: String): List<ElevatedEntry> {
-        if (output.isEmpty()) return emptyList()
-        val result = ArrayList<ElevatedEntry>()
-        for (raw in output.split('\n').dropLast(1)) {
+    internal fun parseLsDetailed(dir: File, output: String): List<ElevatedEntry> {
+        val lines = splitLsLines(output)
+        if (lines.isEmpty()) return emptyList()
+        val result = ArrayList<ElevatedEntry>(lines.size)
+        for (raw in lines) {
             if (raw.isEmpty()) continue
             val line = if (raw.endsWith('\r')) raw.dropLast(1) else raw
             if (line.isEmpty()) continue
@@ -863,10 +863,9 @@ object RootEngine : ElevatedFS {
         return result
     }
 
-    private fun parseLsOutput(dir: File, output: String): List<File> {
-        if (output.isEmpty()) return emptyList()
-        val lines = output.split('\n')
-        val names = lines.dropLast(1)
+    internal fun parseLsOutput(dir: File, output: String): List<File> {
+        val names = splitLsLines(output)
+        if (names.isEmpty()) return emptyList()
         val result = ArrayList<File>(names.size)
         for (raw in names) {
             if (raw.isEmpty()) continue
@@ -928,4 +927,25 @@ object RootEngine : ElevatedFS {
 internal fun parseMarkedExitCode(line: String, mark: String): Int? {
     if (!line.contains(mark)) return null
     return line.substringAfter(mark).trim().toIntOrNull() ?: 1
+}
+
+internal fun isOwnAppDataPathForPackage(path: String, pkg: String): Boolean {
+    val norm = normalizeElevatedPath(path)
+    val pkgEsc = Regex.escape(pkg)
+    return Regex("^/data/user/\\d+/$pkgEsc/").containsMatchIn(norm) ||
+        Regex("^/data/data/$pkgEsc/").containsMatchIn(norm) ||
+        Regex("^/storage/emulated/\\d+/Android/data/$pkgEsc/").containsMatchIn(norm)
+}
+
+internal fun isSameOrDescendantPath(parent: File, candidate: File): Boolean {
+    val parentCanon = runCatching { parent.canonicalPath }.getOrElse { parent.absolutePath }.trimEnd('/')
+    val candidateCanon = runCatching { candidate.canonicalPath }.getOrElse { candidate.absolutePath }.trimEnd('/')
+    if (parentCanon.isEmpty()) return true
+    return candidateCanon == parentCanon || candidateCanon.startsWith("$parentCanon/")
+}
+
+internal fun splitLsLines(output: String): List<String> {
+    if (output.isEmpty()) return emptyList()
+    val lines = output.split('\n')
+    return if (lines.last().isEmpty()) lines.dropLast(1) else lines
 }
