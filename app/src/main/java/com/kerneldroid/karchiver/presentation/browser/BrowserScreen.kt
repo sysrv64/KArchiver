@@ -1274,6 +1274,9 @@ fun BrowserScreen(
                             add(levelSpec.default to R.string.browser_compress_level_normal)
                             add(levelSpec.max to R.string.browser_compress_level_best)
                         }.distinctBy { it.first }
+                        val configuredLevel = remember(format) { vm.defaultCompressionLevelFor(format) }
+                        val presetLevels = remember(levelPresets) { levelPresets.map { it.first }.toSet() }
+                        val customLevel = configuredLevel.takeIf { it !in presetLevels }
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(
                                 stringResource(R.string.browser_compress_level_label),
@@ -1288,6 +1291,14 @@ fun BrowserScreen(
                                         selected = selectedLevel == lvl,
                                         onClick = { selectedLevel = lvl },
                                         label = { Text(stringResource(labelRes)) }
+                                    )
+                                }
+                                if (customLevel != null) {
+                                    val customLabel = stringResource(R.string.settings_palette_custom)
+                                    FilterChip(
+                                        selected = selectedLevel == customLevel,
+                                        onClick = { selectedLevel = customLevel },
+                                        label = { Text("$customLabel ($customLevel)") }
                                     )
                                 }
                             }
@@ -1429,6 +1440,26 @@ fun BrowserScreen(
         }
     }
 
+    fun cleanupEmptyExtractDir(dir: File, isNewFolder: Boolean) {
+        if (!isNewFolder) return
+        scope.launch(Dispatchers.IO) {
+            runCatching {
+                if (dir.isDirectory && dir.listFiles()?.isEmpty() == true) {
+                    dir.delete()
+                }
+            }
+        }
+    }
+
+    fun deleteArchiveWithSplitVolumes(target: File) {
+        scope.launch {
+            val volumes = withContext(Dispatchers.IO) { collectSplitArchiveVolumes(target) }
+            if (volumes.isNotEmpty()) {
+                vm.deleteFiles(volumes)
+            }
+        }
+    }
+
     pendingExtract?.let { file ->
         var password by remember(file.absolutePath) { mutableStateOf("") }
         val newFolder = remember(file.absolutePath) {
@@ -1506,9 +1537,7 @@ fun BrowserScreen(
                             val err = r.exceptionOrNull()
                             val pwKind = classifyPasswordError(err)
                             if (pwKind != PasswordErrorKind.NONE) {
-                                if (isNewFolder && dest.isDirectory && dest.listFiles()?.isEmpty() == true) {
-                                    runCatching { dest.delete() }
-                                }
+                                cleanupEmptyExtractDir(dest, isNewFolder)
                                 val errRes = if (pwKind == PasswordErrorKind.WRONG) {
                                     R.string.browser_wrong_password
                                 } else {
@@ -1516,9 +1545,7 @@ fun BrowserScreen(
                                 }
                                 extractPasswordRetry = ExtractPasswordRetry(file, dest, isNewFolder, deleteAfter, errRes)
                             } else if (isResourceLimitError(err)) {
-                                if (isNewFolder && dest.isDirectory && dest.listFiles()?.isEmpty() == true) {
-                                    runCatching { dest.delete() }
-                                }
+                                cleanupEmptyExtractDir(dest, isNewFolder)
                                 extractLimitRetry = ExtractLimitRetry(
                                     file = file,
                                     dest = dest,
@@ -1529,7 +1556,7 @@ fun BrowserScreen(
                                 )
                             } else {
                                 if (r.isSuccess && deleteAfter) {
-                                    vm.deleteFile(file) { }
+                                    deleteArchiveWithSplitVolumes(file)
                                 }
                                 scope.launch {
                                     snackbar.showSnackbar(
@@ -1570,9 +1597,7 @@ fun BrowserScreen(
                 val err = r.exceptionOrNull()
                 val pwKind = classifyPasswordError(err)
                 if (pwKind != PasswordErrorKind.NONE) {
-                    if (retry.isNewFolder && retry.dest.isDirectory && retry.dest.listFiles()?.isEmpty() == true) {
-                        runCatching { retry.dest.delete() }
-                    }
+                    cleanupEmptyExtractDir(retry.dest, retry.isNewFolder)
                     val errRes = if (pwKind == PasswordErrorKind.WRONG) {
                         R.string.browser_wrong_password
                     } else {
@@ -1580,9 +1605,7 @@ fun BrowserScreen(
                     }
                     extractPasswordRetry = retry.copy(errorRes = errRes)
                 } else if (isResourceLimitError(err)) {
-                    if (retry.isNewFolder && retry.dest.isDirectory && retry.dest.listFiles()?.isEmpty() == true) {
-                        runCatching { retry.dest.delete() }
-                    }
+                    cleanupEmptyExtractDir(retry.dest, retry.isNewFolder)
                     extractLimitRetry = ExtractLimitRetry(
                         file = retry.file,
                         dest = retry.dest,
@@ -1593,7 +1616,7 @@ fun BrowserScreen(
                     )
                 } else {
                     if (r.isSuccess && retry.deleteAfter) {
-                        vm.deleteFile(retry.file) { }
+                        deleteArchiveWithSplitVolumes(retry.file)
                     }
                     scope.launch {
                         snackbar.showSnackbar(
@@ -1670,7 +1693,7 @@ fun BrowserScreen(
                     extractLimitRetry = null
                     vm.startExtractTo(context, req.file, req.dest, req.password, relaxLimits = true) { r ->
                         if (r.isSuccess && req.deleteAfter) {
-                            vm.deleteFile(req.file) { }
+                            deleteArchiveWithSplitVolumes(req.file)
                         }
                         scope.launch {
                             snackbar.showSnackbar(
@@ -2008,3 +2031,71 @@ private fun safeDirSizeBytes(root: File, maxEntries: Int = 25_000): Long {
     return total
 }
 
+internal fun collectSplitArchiveVolumes(file: File): List<File> {
+    val parent = file.parentFile ?: return listOf(file)
+    val siblings = parent.listFiles()?.filter { it.isFile } ?: return listOf(file)
+    val name = file.name
+    val lower = name.lowercase(java.util.Locale.US)
+    val matched = LinkedHashMap<String, File>()
+
+    fun addAll(predicate: (String) -> Boolean) {
+        for (candidate in siblings) {
+            if (predicate(candidate.name.lowercase(java.util.Locale.US))) {
+                matched[candidate.absolutePath] = candidate
+            }
+        }
+    }
+
+    val zipDotIdx = lower.lastIndexOf(".zip.")
+    val sevenDotIdx = lower.lastIndexOf(".7z.")
+    val partRarMatch = Regex("^(.+)\\.part\\d+\\.rar$").matchEntire(lower)
+    val zSplitMatch = Regex("^(.+)\\.z\\d+$").matchEntire(lower)
+    val rSplitMatch = Regex("^(.+)\\.r\\d{2,}$").matchEntire(lower)
+
+    when {
+        zipDotIdx >= 0 && lower.substring(zipDotIdx + 5).let { it.isNotEmpty() && it.all(Char::isDigit) } -> {
+            val prefix = lower.substring(0, zipDotIdx + 5)
+            addAll { n -> n.startsWith(prefix) && n.substring(prefix.length).let { it.isNotEmpty() && it.all(Char::isDigit) } }
+        }
+        sevenDotIdx >= 0 && lower.substring(sevenDotIdx + 4).let { it.isNotEmpty() && it.all(Char::isDigit) } -> {
+            val prefix = lower.substring(0, sevenDotIdx + 4)
+            addAll { n -> n.startsWith(prefix) && n.substring(prefix.length).let { it.isNotEmpty() && it.all(Char::isDigit) } }
+        }
+        partRarMatch != null -> {
+            val base = Regex.escape(partRarMatch.groupValues[1])
+            val siblingRegex = Regex("^$base\\.part\\d+\\.rar$")
+            addAll { n -> siblingRegex.matches(n) }
+        }
+        zSplitMatch != null -> {
+            val base = zSplitMatch.groupValues[1]
+            val zRegex = Regex("^${Regex.escape(base)}\\.z\\d+$")
+            addAll { n -> zRegex.matches(n) || n == "$base.zip" }
+        }
+        lower.endsWith(".zip") -> {
+            val base = lower.removeSuffix(".zip")
+            val zRegex = Regex("^${Regex.escape(base)}\\.z\\d+$")
+            val hasZParts = siblings.any { zRegex.matches(it.name.lowercase(java.util.Locale.US)) }
+            if (hasZParts) {
+                addAll { n -> zRegex.matches(n) || n == lower }
+            }
+        }
+        rSplitMatch != null -> {
+            val base = rSplitMatch.groupValues[1]
+            val rRegex = Regex("^${Regex.escape(base)}\\.r\\d{2,}$")
+            addAll { n -> rRegex.matches(n) || n == "$base.rar" }
+        }
+        lower.endsWith(".rar") -> {
+            val base = lower.removeSuffix(".rar")
+            val rRegex = Regex("^${Regex.escape(base)}\\.r\\d{2,}$")
+            val hasRParts = siblings.any { rRegex.matches(it.name.lowercase(java.util.Locale.US)) }
+            if (hasRParts) {
+                addAll { n -> rRegex.matches(n) || n == lower }
+            }
+        }
+    }
+
+    if (file.absolutePath !in matched) {
+        matched[file.absolutePath] = file
+    }
+    return matched.values.toList()
+}

@@ -63,6 +63,7 @@ import kotlinx.coroutines.withContext
 import com.kerneldroid.karchiver.presentation.components.SectionHeader
 import kotlinx.coroutines.launch
 import androidx.compose.material3.ButtonDefaults
+import com.kerneldroid.karchiver.data.archive.TaskManager
 import com.kerneldroid.karchiver.data.history.HistoryRepository
 
 private data class AboutLink(val label: String, val url: String, val icon: AppSymbol)
@@ -73,7 +74,8 @@ fun SettingsAboutScreen(
     onBack: () -> Unit,
     barLifted: Boolean = false,
     onToggleBar: () -> Unit = {},
-    showBack: Boolean = true
+    showBack: Boolean = true,
+    onClearBrowserSession: () -> Unit = {}
 ) {
     val uriHandler = LocalUriHandler.current
     val context = LocalContext.current
@@ -299,12 +301,28 @@ fun SettingsAboutScreen(
                                 runCatching { File(appCtx.cacheDir, "undo-delete").deleteRecursively() }
                                 runCatching { File(appCtx.cacheDir, "incoming").deleteRecursively() }
                                 runCatching { File(appCtx.cacheDir, "apk_icon_tmp").deleteRecursively() }
+                                runCatching { File(appCtx.cacheDir, "karchiver-rust.log").delete() }
+                                runCatching { File(appCtx.cacheDir, "karchiver-rust.log.1").delete() }
+                                runCatching { File(appCtx.cacheDir, "open").deleteRecursively() }
+                                runCatching {
+                                    appCtx.cacheDir.listFiles()?.forEach { child ->
+                                        val name = child.name
+                                        if (name.startsWith("explorer-") ||
+                                            name.startsWith("elevated-") ||
+                                            name.startsWith("saf-")
+                                        ) {
+                                            runCatching { child.deleteRecursively() }
+                                        }
+                                    }
+                                }
+                                runCatching { TaskManager.clearFinished() }
                                 runCatching {
                                     val loader = SingletonImageLoader.get(appCtx)
                                     loader.memoryCache?.clear()
                                     loader.diskCache?.clear()
                                 }
                             }
+                            runCatching { onClearBrowserSession() }
                             runCatching {
                                 val activity = context.findActivity()
                                 if (activity != null) {

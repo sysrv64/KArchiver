@@ -297,7 +297,8 @@ fun SettingsTwoPaneScreen(
     onGrantPicked: (Uri, String) -> Unit,
     onBack: () -> Unit,
     barLifted: Boolean = false,
-    onToggleBar: () -> Unit = {}
+    onToggleBar: () -> Unit = {},
+    onClearBrowserSession: () -> Unit = {}
 ) {
     var selected by remember { mutableStateOf(SettingsCategory.APPEARANCE) }
     BackHandler { onBack() }
@@ -454,7 +455,8 @@ fun SettingsTwoPaneScreen(
                         onBack = onBack,
                         barLifted = barLifted,
                         onToggleBar = onToggleBar,
-                        showBack = false
+                        showBack = false,
+                        onClearBrowserSession = onClearBrowserSession
                     )
                 }
             }

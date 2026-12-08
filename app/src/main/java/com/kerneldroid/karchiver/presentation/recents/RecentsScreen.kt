@@ -59,8 +59,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.kerneldroid.karchiver.R
 import com.kerneldroid.karchiver.data.FileItem
 import com.kerneldroid.karchiver.data.FormatRegistry
-import com.kerneldroid.karchiver.data.SortBy
-import com.kerneldroid.karchiver.data.TypeFilter
 import com.kerneldroid.karchiver.data.formatBytes
 import com.kerneldroid.karchiver.data.history.relativeTime
 import com.kerneldroid.karchiver.presentation.browser.BrowserViewModel
@@ -84,29 +82,14 @@ fun RecentsScreen(
     val listState = rememberLazyListState()
     val showScrollTop by remember { derivedStateOf { listState.firstVisibleItemIndex > 3 } }
     val rawItems by vm.recents.collectAsStateWithLifecycle()
-    val browserState by vm.state.collectAsStateWithLifecycle()
     var archivesOnly by rememberSaveable { mutableStateOf(false) }
-    var sortBy by rememberSaveable { mutableStateOf(SortBy.DATE) }
-    var ascending by rememberSaveable { mutableStateOf(false) }
-    val items = remember(rawItems, sortBy, ascending, browserState.typeFilter, archivesOnly) {
+    val items = remember(rawItems, archivesOnly) {
         val base = if (archivesOnly) {
             rawItems.filter { !it.isDirectory && FormatRegistry.isArchiveFile(it.name) }
         } else {
             rawItems
         }
-        val typed = when (browserState.typeFilter) {
-            TypeFilter.ALL -> base
-            TypeFilter.FOLDERS -> base.filter { it.isDirectory }
-            TypeFilter.FILES -> base.filter { !it.isDirectory }
-        }
-        val cmp: Comparator<FileItem> = when (sortBy) {
-            SortBy.NAME -> compareBy(String.CASE_INSENSITIVE_ORDER) { it.name }
-            SortBy.DATE -> compareBy { it.lastModified }
-            SortBy.SIZE -> compareBy { it.size }
-            SortBy.TYPE -> compareBy<FileItem> { if (it.isDirectory) "" else it.extension.lowercase() }
-                .thenBy(String.CASE_INSENSITIVE_ORDER) { it.name }
-        }
-        if (ascending) typed.sortedWith(cmp) else typed.sortedWith(cmp.reversed())
+        base.sortedByDescending { it.lastModified }
     }
     val scanning by vm.recentsScanning.collectAsStateWithLifecycle()
     val scanned by vm.recentsScanned.collectAsStateWithLifecycle()

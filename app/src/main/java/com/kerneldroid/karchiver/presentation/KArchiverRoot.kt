@@ -278,16 +278,14 @@ fun KArchiverRoot(
     val recents by settingsRepo.recentFolders.collectAsStateWithLifecycle(initialValue = emptyList())
     var ready by remember { mutableStateOf(false) }
     var historyPrimed by remember { mutableStateOf(false) }
-    val barLifted = settings?.barLifted == true
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val adaptive = rememberAdaptiveLayoutInfo()
     val drawerScope = rememberCoroutineScope()
     val toggleBar: () -> Unit = {
-        drawerScope.launch { settingsRepo.setBarLifted(!barLifted) }
+        drawerScope.launch { settingsRepo.setBarLifted(settings?.barLifted != true) }
     }
     val haptics = LocalHapticFeedback.current
     val backStack by navController.currentBackStackEntryAsState()
-    val currentRoute = backStack?.destination?.route
     val tasks by vm.tasks.collectAsStateWithLifecycle()
     val activeTaskCount by vm.activeTaskCount.collectAsStateWithLifecycle()
     val progressTaskId by vm.progressTaskId.collectAsStateWithLifecycle()
@@ -483,6 +481,20 @@ fun KArchiverRoot(
         val s = settings ?: return@LaunchedEffect
         if (!ready) return@LaunchedEffect
         vm.setTypeFilter(s.defaultTypeFilter)
+    }
+
+    var lastElevatedScopes by remember { mutableStateOf<Pair<Boolean, Boolean>?>(null) }
+    LaunchedEffect(settings?.elevatedAndroidData, settings?.elevatedSystemPaths, ready) {
+        val s = settings ?: return@LaunchedEffect
+        if (!ready) return@LaunchedEffect
+        val current = s.elevatedAndroidData to s.elevatedSystemPaths
+        val previous = lastElevatedScopes
+        lastElevatedScopes = current
+        if (previous != null && previous != current) {
+            ElevatedPolicy.update(s.elevatedScopes)
+            vm.setSystemBrowsing(s.elevatedSystemPaths)
+            vm.refresh()
+        }
     }
 
     LaunchedEffect(Unit) {
@@ -858,7 +870,10 @@ fun KArchiverRoot(
                 }
         }
     }
-    val mainScaffoldContent: @Composable () -> Unit = {
+    val mainScaffoldContent = remember {
+        movableContentOf<Boolean> { isExpanded ->
+        val currentBarLifted = settings?.barLifted == true
+        val activeRoute = backStack?.destination?.route
     CompositionLocalProvider(
         LocalQuoteCopyPath provides (settings?.copyPathQuotes == true),
         LocalThematicIcons provides (settings?.thematicIcons != false),
@@ -914,9 +929,9 @@ fun KArchiverRoot(
                 equalShapes = settings?.equalShapes == true,
                 externalFile = externalSheetFile,
                 onExternalHandled = { externalSheetFile = null },
-                barLifted = barLifted,
+                barLifted = currentBarLifted,
                 onToggleBar = toggleBar,
-                showMenuButton = !adaptive.isExpanded,
+                showMenuButton = !isExpanded,
                 onOpenDrawer = ::openDrawer
             )
         }
@@ -935,15 +950,16 @@ fun KArchiverRoot(
                 appVolumes = storageVolumes,
                 historyEnabled = settings?.historyEnabled != false,
                 onOpenHistory = { navController.navigate(RootRoute.HISTORY) },
-                barLifted = barLifted,
-                onToggleBar = toggleBar
+                barLifted = currentBarLifted,
+                onToggleBar = toggleBar,
+                showMenuButton = !isExpanded
             )
         }
         composable(RootRoute.HISTORY) {
             HistoryScreen(
                 onBack = { navController.popBackStack() },
                 onOpenEntry = ::openHistoryEntry,
-                barLifted = barLifted,
+                barLifted = currentBarLifted,
                 onToggleBar = toggleBar
             )
         }
@@ -951,7 +967,7 @@ fun KArchiverRoot(
             TrashScreen(
                 onBack = { navController.popBackStack() },
                 elevationMode = settings?.elevationMode ?: "off",
-                barLifted = barLifted,
+                barLifted = currentBarLifted,
                 onToggleBar = toggleBar
             )
         }
@@ -966,19 +982,19 @@ fun KArchiverRoot(
                         restoreState = true
                     }
                 },
-                barLifted = barLifted,
+                barLifted = currentBarLifted,
                 onToggleBar = toggleBar
             )
         }
         composable(RootRoute.PROCESSES) {
             ProcessesScreen(
                 onBack = { navController.popBackStack() },
-                barLifted = barLifted,
+                barLifted = currentBarLifted,
                 onToggleBar = toggleBar
             )
         }
         composable(RootRoute.SETTINGS) {
-            if (adaptive.isExpanded) {
+            if (isExpanded) {
                 SettingsTwoPaneScreen(
                     settings = settings ?: AppSettings(),
                     repo = settingsRepo,
@@ -998,14 +1014,15 @@ fun KArchiverRoot(
                         drawerScope.launch { vm.onTreeGranted(uri, volumeId) }
                     },
                     onBack = { navController.popBackStack() },
-                    barLifted = barLifted,
-                    onToggleBar = toggleBar
+                    barLifted = currentBarLifted,
+                    onToggleBar = toggleBar,
+                    onClearBrowserSession = vm::clearSessionState
                 )
             } else {
                 SettingsScreen(
                     onBack = { navController.popBackStack() },
                     onOpen = { category -> navController.navigate(category.route) },
-                    barLifted = barLifted,
+                    barLifted = currentBarLifted,
                     onToggleBar = toggleBar
                 )
             }
@@ -1015,7 +1032,7 @@ fun KArchiverRoot(
                 settings = settings ?: AppSettings(),
                 repo = settingsRepo,
                 onBack = { navController.popBackStack() },
-                barLifted = barLifted,
+                barLifted = currentBarLifted,
                 onToggleBar = toggleBar
             )
         }
@@ -1024,7 +1041,7 @@ fun KArchiverRoot(
                 settings = settings ?: AppSettings(),
                 repo = settingsRepo,
                 onBack = { navController.popBackStack() },
-                barLifted = barLifted,
+                barLifted = currentBarLifted,
                 onToggleBar = toggleBar
             )
         }
@@ -1033,7 +1050,7 @@ fun KArchiverRoot(
                 settings = settings ?: AppSettings(),
                 repo = settingsRepo,
                 onBack = { navController.popBackStack() },
-                barLifted = barLifted,
+                barLifted = currentBarLifted,
                 onToggleBar = toggleBar
             )
         }
@@ -1055,7 +1072,7 @@ fun KArchiverRoot(
                     drawerScope.launch { vm.onTreeGranted(uri, volumeId) }
                 },
                 onBack = { navController.popBackStack() },
-                barLifted = barLifted,
+                barLifted = currentBarLifted,
                 onToggleBar = toggleBar
             )
         }
@@ -1064,7 +1081,7 @@ fun KArchiverRoot(
                 settings = settings ?: AppSettings(),
                 repo = settingsRepo,
                 onBack = { navController.popBackStack() },
-                barLifted = barLifted,
+                barLifted = currentBarLifted,
                 onToggleBar = toggleBar
             )
         }
@@ -1073,15 +1090,16 @@ fun KArchiverRoot(
                 settings = settings ?: AppSettings(),
                 repo = settingsRepo,
                 onBack = { navController.popBackStack() },
-                barLifted = barLifted,
+                barLifted = currentBarLifted,
                 onToggleBar = toggleBar
             )
         }
         composable(SettingsCategory.ABOUT.route) {
             SettingsAboutScreen(
                 onBack = { navController.popBackStack() },
-                barLifted = barLifted,
-                onToggleBar = toggleBar
+                barLifted = currentBarLifted,
+                onToggleBar = toggleBar,
+                onClearBrowserSession = vm::clearSessionState
             )
         }
     }
@@ -1104,7 +1122,7 @@ fun KArchiverRoot(
             }
         )
     }
-    if (activeTaskCount > 0 && progressTaskId == null && currentRoute != RootRoute.BROWSER) {
+    if (activeTaskCount > 0 && progressTaskId == null && activeRoute != RootRoute.BROWSER) {
         val op = tasks.firstOrNull { it.isActive }
         if (op != null) {
             val fraction = op.fraction
@@ -1164,6 +1182,7 @@ fun KArchiverRoot(
     }
     }
     }
+        }
     }
     if (adaptive.isExpanded) {
         PermanentNavigationDrawer(
@@ -1177,7 +1196,7 @@ fun KArchiverRoot(
                     drawerInnerContent()
                 }
             },
-            content = mainScaffoldContent
+            content = { mainScaffoldContent(adaptive.isExpanded) }
         )
     } else {
         ModalNavigationDrawer(
@@ -1194,7 +1213,7 @@ fun KArchiverRoot(
                     drawerInnerContent()
                 }
             },
-            content = mainScaffoldContent
+            content = { mainScaffoldContent(adaptive.isExpanded) }
         )
     }
 }

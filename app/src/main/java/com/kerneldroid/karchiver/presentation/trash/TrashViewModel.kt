@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import com.kerneldroid.karchiver.data.SettingsRepository
 import com.kerneldroid.karchiver.data.SortBy
 import com.kerneldroid.karchiver.data.TypeFilter
+import com.kerneldroid.karchiver.data.elevation.canUseElevatedForPath
 import com.kerneldroid.karchiver.data.elevation.elevationEngineFor
 import com.kerneldroid.karchiver.data.search.parseSearchQuery
 import com.kerneldroid.karchiver.data.trash.TrashEntry
@@ -60,13 +61,25 @@ class TrashViewModel(application: Application) : AndroidViewModel(application) {
         .map { it.isNotEmpty() }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
 
-    val missing: StateFlow<Set<String>> = stored
-        .map { list ->
-            withContext(Dispatchers.IO) {
-                list.filter { !File(it.storedPath).exists() }.mapTo(HashSet()) { it.id }
+    private val elevationModeFlow: StateFlow<String> = settingsRepo.settings
+        .map { it.elevationMode }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), "off")
+
+    val missing: StateFlow<Set<String>> = combine(stored, elevationModeFlow) { list, elevationMode ->
+        withContext(Dispatchers.IO) {
+            val elevated = if (elevationMode != "off") elevationEngineFor(elevationMode) else null
+            val out = HashSet<String>()
+            for (entry in list) {
+                if (File(entry.storedPath).exists()) continue
+                if (elevated != null && canUseElevatedForPath(entry.storedPath, write = false)) {
+                    val stat = runCatching { elevated.stat(entry.storedPath) }.getOrNull()
+                    if (stat != null) continue
+                }
+                out.add(entry.id)
             }
+            out
         }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptySet())
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptySet())
 
     private val _busy = MutableStateFlow(false)
     val busy: StateFlow<Boolean> = _busy

@@ -64,6 +64,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 
@@ -181,6 +183,7 @@ class BrowserViewModel(
     private var cachedDirItems: List<FileItem>? = null
 
     private val undoRedo = UndoRedoManager()
+    private val undoRedoMutex = Mutex()
     private val recentsController = RecentsController(viewModelScope, repo, rootDir)
     private val previewCoordinator = ArchivePreviewCoordinator(viewModelScope, repo)
     private val safVolumeController = SafVolumeController(viewModelScope, repo, rootDir)
@@ -946,6 +949,12 @@ class BrowserViewModel(
 
     fun cancelClipboard() { clipboard = null }
 
+    fun clearSessionState() {
+        clipboard = null
+        undoRedo.clear()
+        syncUndoRedoState(bumpRevision = false)
+    }
+
     fun paste(onDone: (Result<Unit>) -> Unit = {}) {
         val (files, isCut) = clipboard ?: return
         viewModelScope.launch {
@@ -1106,24 +1115,31 @@ class BrowserViewModel(
         }
     }
 
-    fun deleteFile(file: File, onDone: (Result<Unit>) -> Unit = {}) {
+    fun deleteFile(file: File, onDone: (Result<Unit>) -> Unit = {}) =
+        deleteFiles(listOf(file), onDone)
+
+    fun deleteFiles(files: List<File>, onDone: (Result<Unit>) -> Unit = {}) {
+        if (files.isEmpty()) {
+            onDone(Result.success(Unit))
+            return
+        }
         viewModelScope.launch {
             val trash = trashRepo
             val elevated = elevationEngine()
             val r = if (_state.value.trashEnabled && trash != null) {
-                val report = trash.trash(listOf(file), elevated)
+                val report = trash.trash(files, elevated)
                 if (report.trashed.isNotEmpty()) {
                     recordOp(ReversibleFileOp.TrashDelete(report.trashed))
                 }
                 if (report.isComplete) Result.success(Unit)
                 else Result.failure(Exception("Could not move to Trash"))
             } else {
-                val staged = if (elevated == null) stageForUndoDelete(listOf(file)) else null
+                val staged = if (elevated == null) stageForUndoDelete(files) else null
                 if (staged != null && staged.isNotEmpty()) {
                     recordOp(ReversibleFileOp.StageDelete(staged))
                     Result.success(Unit)
                 } else {
-                    repo.delete(listOf(file), elevated)
+                    repo.delete(files, elevated)
                 }
             }
             invalidateFolderSize(recompute = false); refresh(); onDone(r)
@@ -1167,36 +1183,46 @@ class BrowserViewModel(
         clearSelection()
         viewModelScope.launch {
             val taken = repo.listNames(destDir, elevationEngine())
-            val finalName = if (taken.contains(safeName) || File(destDir, safeName).exists()) {
+            val existsLocal = withContext(Dispatchers.IO) { File(destDir, safeName).exists() }
+            val finalName = if (taken.contains(safeName) || existsLocal) {
                 uniqueName(safeName, taken + safeName)
             } else {
                 safeName
             }
             val dest = File(destDir, finalName)
-            val taskId = TaskManager.startCompress(
-                context,
-                files,
-                dest,
-                format,
-                password.ifEmpty { null },
-                _state.value.elevationMode,
-                level = effectiveLevel,
-                encryptHeader = encryptHeader,
-                splitSizeBytes = splitSizeBytes
+            val startRes = runCatching {
+                TaskManager.startCompress(
+                    context,
+                    files,
+                    dest,
+                    format,
+                    password.ifEmpty { null },
+                    _state.value.elevationMode,
+                    level = effectiveLevel,
+                    encryptHeader = encryptHeader,
+                    splitSizeBytes = splitSizeBytes
+                )
+            }
+            startRes.fold(
+                onSuccess = { taskId ->
+                    progressTaskId.value = taskId
+                    observeTask(taskId, onDone)
+                },
+                onFailure = { err -> onDone(Result.failure(err)) }
             )
-            progressTaskId.value = taskId
-            observeTask(taskId, onDone)
         }
     }
 
-    fun startExtract(
-        context: Context,
-        file: File,
-        password: String = "",
-        relaxLimits: Boolean = false,
-        onDone: (Result<Unit>) -> Unit = {}
-    ) {
-        startExtractTo(context, file, File(file.parentFile, nameWithoutArchiveExtension(file.name)), password, relaxLimits, onDone)
+    private fun isStreamingTarOrSingleArchive(name: String): Boolean {
+        val lower = name.lowercase()
+        return lower.endsWith(".tar") ||
+            lower.endsWith(".tar.gz") || lower.endsWith(".tgz") ||
+            lower.endsWith(".tar.bz2") || lower.endsWith(".tbz2") || lower.endsWith(".tbz") ||
+            lower.endsWith(".tar.xz") || lower.endsWith(".txz") ||
+            lower.endsWith(".tar.zst") || lower.endsWith(".tzst") ||
+            lower.endsWith(".tar.lz4") || lower.endsWith(".tlz4") ||
+            lower.endsWith(".gz") || lower.endsWith(".bz2") ||
+            lower.endsWith(".xz") || lower.endsWith(".zst") || lower.endsWith(".lz4")
     }
 
     fun startExtractTo(
@@ -1213,7 +1239,7 @@ class BrowserViewModel(
         viewModelScope.launch {
             val dest = destDir
             val existing = repo.listNames(dest, elevationEngine())
-            val topLevel = if (existing.isEmpty()) {
+            val topLevel = if (existing.isEmpty() || isStreamingTarOrSingleArchive(file.name)) {
                 emptyList()
             } else {
                 val listing = repo.previewArchive(
@@ -1252,9 +1278,16 @@ class BrowserViewModel(
         onDone: (Result<Unit>) -> Unit,
         relaxLimits: Boolean = false
     ) {
-        val taskId = TaskManager.startExtract(context, file, destDir, password.ifEmpty { null }, _state.value.elevationMode, onlyNames, relaxLimits = relaxLimits)
-        progressTaskId.value = taskId
-        observeTask(taskId, onDone)
+        val startRes = runCatching {
+            TaskManager.startExtract(context, file, destDir, password.ifEmpty { null }, _state.value.elevationMode, onlyNames, relaxLimits = relaxLimits)
+        }
+        startRes.fold(
+            onSuccess = { taskId ->
+                progressTaskId.value = taskId
+                observeTask(taskId, onDone)
+            },
+            onFailure = { err -> onDone(Result.failure(err)) }
+        )
     }
 
     fun chmodFile(file: File, mode: Int, onDone: (Result<Unit>) -> Unit = {}) {
@@ -1287,47 +1320,13 @@ class BrowserViewModel(
         }
         viewModelScope.launch {
             val elevated = elevationEngine()
-            val result = withContext(Dispatchers.IO) {
-                runCatching {
-                    val staged = ArrayList<Triple<File, File, String>>(changed.size)
-                    // Phase 1: move each source to a unique temporary sibling to avoid collisions/swaps
-                    for (entry in changed) {
-                        val parent = entry.file.parentFile ?: error("Cannot rename root")
-                        val tmpName = ".karchiver_batch_${java.util.UUID.randomUUID()}"
-                        val tmpRes = repo.renameFile(entry.file, tmpName, elevated)
-                        val tmpFile = tmpRes.getOrElse { err ->
-                            // Roll back previously staged files
-                            for ((orig, prevTmp, _) in staged.asReversed()) {
-                                runCatching { repo.renameFile(prevTmp, orig.name, elevated) }
-                            }
-                            throw err
-                        }
-                        staged.add(Triple(entry.file, tmpFile, entry.newName.trim()))
-                    }
-                    // Phase 2: move each temp file to its final target name
-                    val donePairs = ArrayList<Pair<File, File>>(staged.size)
-                    for (idx in staged.indices) {
-                        val (orig, tmpFile, targetName) = staged[idx]
-                        val finalRes = repo.renameFile(tmpFile, targetName, elevated)
-                        val finalFile = finalRes.getOrElse { err ->
-                            // Roll back current and all remaining temp files to their original names
-                            for (rem in idx until staged.size) {
-                                val (remOrig, remTmp, _) = staged[rem]
-                                runCatching { repo.renameFile(remTmp, remOrig.name, elevated) }
-                            }
-                            // Roll back already-renamed phase-2 files to their original names
-                            for ((prevOrig, prevFinal) in donePairs.asReversed()) {
-                                runCatching { repo.renameFile(prevFinal, prevOrig.name, elevated) }
-                            }
-                            throw err
-                        }
-                        donePairs.add(orig to finalFile)
-                    }
-                    donePairs
-                }
+            val pairs = changed.mapNotNull { entry ->
+                val parent = entry.file.parentFile ?: return@mapNotNull null
+                entry.file to File(parent, entry.newName.trim())
             }
-            result.getOrNull()?.takeIf { it.isNotEmpty() }?.let { pairs ->
-                recordOp(ReversibleFileOp.Move(pairs))
+            val result = repo.twoPhaseBatchRename(pairs, elevated)
+            result.getOrNull()?.takeIf { it.isNotEmpty() }?.let { donePairs ->
+                recordOp(ReversibleFileOp.Move(donePairs))
             }
             clearSelection()
             invalidateFolderSize(recompute = false)
@@ -1361,43 +1360,7 @@ class BrowserViewModel(
             src.parentFile != null && src.parentFile == dst.parentFile
         }
         if (allSameParent) {
-            return withContext(Dispatchers.IO) {
-                runCatching {
-                    val staged = ArrayList<Triple<File, File, String>>(pairs.size)
-                    for ((src, dst) in pairs) {
-                        val tmpName = ".karchiver_batch_${java.util.UUID.randomUUID()}"
-                        val tmpFile = repo.renameFile(src, tmpName, elevated).getOrElse { err ->
-                            for ((orig, prevTmp, _) in staged.asReversed()) {
-                                runCatching { repo.renameFile(prevTmp, orig.name, elevated) }
-                            }
-                            throw err
-                        }
-                        staged.add(Triple(src, tmpFile, dst.name))
-                    }
-                    val done = ArrayList<Pair<File, File>>(staged.size)
-                    for (idx in staged.indices) {
-                        val (orig, tmpFile, targetName) = staged[idx]
-                        val finalFile = repo.renameFile(tmpFile, targetName, elevated).getOrElse { err ->
-                            // Phase-2 rollback must itself be two-phase to avoid collisions on overlapping/cyclic renames
-                            val rollbackTemps = ArrayList<Pair<File, File>>(staged.size)
-                            for ((prevOrig, prevFinal) in done) {
-                                val rbTmp = ".karchiver_rb_${java.util.UUID.randomUUID()}"
-                                val movedBack = runCatching { repo.renameFile(prevFinal, rbTmp, elevated).getOrNull() }.getOrNull()
-                                if (movedBack != null) rollbackTemps.add(prevOrig to movedBack)
-                            }
-                            for (rem in idx until staged.size) {
-                                val (remOrig, remTmp, _) = staged[rem]
-                                rollbackTemps.add(remOrig to remTmp)
-                            }
-                            for ((origFile, tempFile) in rollbackTemps) {
-                                runCatching { repo.renameFile(tempFile, origFile.name, elevated) }
-                            }
-                            throw err
-                        }
-                        done.add(orig to finalFile)
-                    }
-                }
-            }
+            return repo.twoPhaseBatchRename(pairs, elevated).map { }
         }
         var failed: Throwable? = null
         for ((src, dst) in pairs) {
@@ -1412,9 +1375,10 @@ class BrowserViewModel(
     }
 
     fun undo(onDone: (Result<Unit>) -> Unit = {}) {
-        val op = undoRedo.popUndo() ?: return
-        syncUndoRedoState()
         viewModelScope.launch {
+            undoRedoMutex.withLock {
+                val op = undoRedo.popUndo() ?: return@withLock
+                syncUndoRedoState()
             val elevated = elevationEngine()
             val r: Result<Unit> = when (op) {
                 is ReversibleFileOp.Rename -> {
@@ -1469,17 +1433,19 @@ class BrowserViewModel(
             } else {
                 undoRedo.pushUndo(op)
             }
-            syncUndoRedoState()
-            invalidateFolderSize(recompute = false)
-            refresh()
-            onDone(r)
+                syncUndoRedoState()
+                invalidateFolderSize(recompute = false)
+                refresh()
+                onDone(r)
+            }
         }
     }
 
     fun redo(onDone: (Result<Unit>) -> Unit = {}) {
-        val op = undoRedo.popRedo() ?: return
-        syncUndoRedoState()
         viewModelScope.launch {
+            undoRedoMutex.withLock {
+                val op = undoRedo.popRedo() ?: return@withLock
+                syncUndoRedoState()
             val elevated = elevationEngine()
             val r: Result<Unit> = when (op) {
                 is ReversibleFileOp.Rename -> {
@@ -1518,7 +1484,7 @@ class BrowserViewModel(
                             invalidateFolderSize(recompute = false)
                             refresh()
                             onDone(Result.success(Unit))
-                            return@launch
+                            return@withLock
                         } else {
                             Result.failure(Exception("Could not move to Trash"))
                         }
@@ -1533,7 +1499,7 @@ class BrowserViewModel(
                         invalidateFolderSize(recompute = false)
                         refresh()
                         onDone(Result.success(Unit))
-                        return@launch
+                        return@withLock
                     } else {
                         Result.failure(Exception("Could not redo delete"))
                     }
@@ -1548,6 +1514,7 @@ class BrowserViewModel(
             invalidateFolderSize(recompute = false)
             refresh()
             onDone(r)
+            }
         }
     }
 

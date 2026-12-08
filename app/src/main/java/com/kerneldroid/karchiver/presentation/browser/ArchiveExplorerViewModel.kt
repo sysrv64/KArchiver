@@ -27,6 +27,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 data class ExplorerRow(
     val path: String,
@@ -42,6 +43,7 @@ data class ExplorerUiState(
     val rows: List<ExplorerRow> = emptyList(),
     val selected: Set<String> = emptySet(),
     val isLoading: Boolean = false,
+    val isWritable: Boolean = false,
     @StringRes val error: Int? = null,
     @StringRes val passwordPromptError: Int? = null,
     val archiveName: String = ""
@@ -59,7 +61,6 @@ class ArchiveExplorerViewModel(
     private val appCtx: Context? = appContext?.applicationContext
     private val _state = MutableStateFlow(ExplorerUiState(archiveName = archive.name, isLoading = true))
     val state: StateFlow<ExplorerUiState> = _state
-    val uiState: StateFlow<ExplorerUiState> = _state
 
     private var currentPassword: String = initialPassword
     private var elevationMode: String = elevationMode
@@ -497,13 +498,17 @@ class ArchiveExplorerViewModel(
 
     private suspend fun doLoad() {
         _state.value = _state.value.copy(isLoading = true, error = null)
+        val writable = withContext(Dispatchers.IO) {
+            runCatching { archive.isFile && archive.canWrite() }.getOrDefault(false)
+        }
+        _state.value = _state.value.copy(isWritable = writable)
         ensureSafConfigured()
         val result = repo.previewArchive(archive, currentPassword.ifEmpty { null }, elevationEngineFor(elevationMode), elevationMode)
         result.fold(
             onSuccess = { listing ->
                 cachedListing = listing
                 val rows = buildRows(_state.value.insidePath, listing)
-                _state.value = _state.value.copy(rows = rows, isLoading = false, error = null)
+                _state.value = _state.value.copy(rows = rows, isLoading = false, isWritable = writable, error = null)
             },
             onFailure = { e ->
                 handleFailure(e, previewArchiveError(e)) {

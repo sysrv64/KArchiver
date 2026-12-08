@@ -95,6 +95,8 @@ import com.kerneldroid.karchiver.data.FormatRegistry
 import com.kerneldroid.karchiver.data.MediaScanHelper
 import com.kerneldroid.karchiver.data.SettingsRepository
 import com.kerneldroid.karchiver.data.archive.TaskManager
+import com.kerneldroid.karchiver.data.archive.TaskStatus
+import com.kerneldroid.karchiver.data.uniqueName
 import com.kerneldroid.karchiver.data.compressionLevel
 import com.kerneldroid.karchiver.data.defaultCompressFormatEnum
 import com.kerneldroid.karchiver.data.isRarArchive
@@ -135,7 +137,7 @@ fun ArchiveExplorerRoute(
     val scope = rememberCoroutineScope()
     val haptics = LocalHapticFeedback.current
 
-    val writable = archive.isFile && archive.canWrite()
+    val writable = state.isWritable
     val canEdit = writable && FormatRegistry.isEditableArchiveName(archive.name)
     val selectionMode = state.selected.isNotEmpty()
 
@@ -180,10 +182,16 @@ fun ArchiveExplorerRoute(
     }
 
     val compressTask = compressTaskId?.let { id -> allTasks.firstOrNull { it.id == id } }
-    LaunchedEffect(compressTask?.status) {
-        if (compressTask?.isActive == true) {
+    LaunchedEffect(compressTask?.status, compressTaskId) {
+        val status = compressTask?.status
+        if (status == TaskStatus.QUEUED || status == TaskStatus.RUNNING) {
             if (compressStage != null) compressRunning = true
-        } else if (compressRunning) {
+        } else if (
+            status == TaskStatus.DONE ||
+            status == TaskStatus.FAILED ||
+            status == TaskStatus.CANCELLED ||
+            (compressRunning && compressTask == null && compressTaskId != null)
+        ) {
             val dir = compressStage
             compressStage = null
             compressRunning = false
@@ -197,6 +205,23 @@ fun ArchiveExplorerRoute(
             val dir = openWithDir
             openWithDir = null
             if (dir != null && openWithFile == null) deleteStaged(dir)
+            val activeCompressDir = compressStage
+            val activeCompressId = compressTaskId
+            if (activeCompressDir != null) {
+                compressStage = null
+                compressRunning = false
+                compressTaskId = null
+                if (activeCompressId != null &&
+                    TaskManager.tasks.value.firstOrNull { it.id == activeCompressId }?.isActive == true
+                ) {
+                    cleanupScope.launch {
+                        runCatching { TaskManager.await(activeCompressId) }
+                        runCatching { activeCompressDir.deleteRecursively() }
+                    }
+                } else {
+                    trackStaged(activeCompressDir)
+                }
+            }
             val pending = stagedForLater.toList()
             stagedForLater.clear()
             pending.forEach { deleteStaged(it) }
@@ -597,7 +622,7 @@ fun ArchiveExplorerRoute(
                 }
             }
         }
-        if (!writable) {
+        if (!writable && !state.isLoading) {
             Surface(
                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
                 contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -769,13 +794,16 @@ fun ArchiveExplorerRoute(
 
     if (showCompressDialog) {
         val defaultBase = stringResource(R.string.archive_default_base)
+        val initialFormat = remember(settings) { defaultCompressFormatFor(settings) }
+        var format by remember { mutableStateOf(initialFormat) }
         val firstBase = remember(state.selected, defaultBase) {
             state.rows.firstOrNull { state.selected.contains(it.path) }
                 ?.displayName?.substringBeforeLast('.')?.ifBlank { defaultBase } ?: defaultBase
         }
-        val defaultName = stringResource(R.string.archive_default_name_pattern, firstBase)
-        var name by rememberSaveable(firstBase) { mutableStateOf(defaultName) }
-        var format by remember { mutableStateOf(defaultCompressFormatFor(settings)) }
+        val defaultName = remember(firstBase, initialFormat) {
+            normalizeArchiveName(firstBase, initialFormat)
+        }
+        var name by rememberSaveable(defaultName) { mutableStateOf(defaultName) }
         val compressionPassword = remember { TextFieldState() }
         var encryptFileList by remember { mutableStateOf(true) }
         val hasPassword by remember { derivedStateOf { format.supportsPassword && compressionPassword.text.isNotEmpty() } }
@@ -871,11 +899,45 @@ fun ArchiveExplorerRoute(
                                 staging.listFiles()?.toList()
                             } ?: emptyList()
                             if (files.isNotEmpty()) {
-                                val dest = File(archive.parentFile, chosenName)
+                                val dest = withContext(Dispatchers.IO) {
+                                    val parentDir = archive.parentFile
+                                    val existingNames = parentDir?.list()?.toSet().orEmpty() + archive.name
+                                    val safeName = uniqueName(chosenName, existingNames)
+                                    File(parentDir, safeName)
+                                }
+                                val prevDir = compressStage
+                                val prevId = compressTaskId
+                                if (prevDir != null) {
+                                    if (prevId != null && TaskManager.tasks.value.firstOrNull { it.id == prevId }?.isActive == true) {
+                                        cleanupScope.launch {
+                                            runCatching { TaskManager.await(prevId) }
+                                            runCatching { prevDir.deleteRecursively() }
+                                        }
+                                    } else {
+                                        deleteStaged(prevDir)
+                                    }
+                                }
                                 val effectivePassword = if (chosenFormat.supportsPassword) chosenPassword.ifEmpty { null } else null
-                                compressTaskId = TaskManager.startCompress(context, files, dest, chosenFormat, effectivePassword, elevationMode, level = compressionLevelFor(settings, chosenFormat), encryptHeader = chosenEncryptHeader)
-                                compressStage = staging
-                                compressRunning = true
+                                val startedId = runCatching {
+                                    TaskManager.startCompress(
+                                        context,
+                                        files,
+                                        dest,
+                                        chosenFormat,
+                                        effectivePassword,
+                                        elevationMode,
+                                        level = compressionLevelFor(settings, chosenFormat),
+                                        encryptHeader = chosenEncryptHeader
+                                    )
+                                }
+                                startedId.onSuccess { taskId ->
+                                    compressTaskId = taskId
+                                    compressStage = staging
+                                    compressRunning = true
+                                }.onFailure { err ->
+                                    addError = err.message ?: context.getString(R.string.archive_nothing_to_compress)
+                                    withContext(Dispatchers.IO) { runCatching { staging.deleteRecursively() } }
+                                }
                             } else {
                                 addError = context.getString(R.string.archive_nothing_to_compress)
                                 withContext(Dispatchers.IO) { runCatching { staging.deleteRecursively() } }

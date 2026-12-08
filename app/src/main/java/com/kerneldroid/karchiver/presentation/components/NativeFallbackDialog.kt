@@ -14,7 +14,7 @@ import com.kerneldroid.karchiver.R
 fun NativeFallbackDialog(onDismiss: () -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        icon = { Icon(AppSymbols.WarningAmber, null) },
+        icon = { Icon(AppSymbols.Warning, null) },
         title = { Text(stringResource(R.string.library_native_fallback_title)) },
         text = { Text(stringResource(R.string.library_native_fallback_message)) },
         confirmButton = {

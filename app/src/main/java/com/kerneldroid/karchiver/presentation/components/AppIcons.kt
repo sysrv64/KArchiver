@@ -191,5 +191,4 @@ object AppSymbols {
     val Visibility = AppSymbol("visibility")
     val VisibilityOff = AppSymbol("visibility_off")
     val Warning = AppSymbol("warning")
-    val WarningAmber = AppSymbol("warning")
 }

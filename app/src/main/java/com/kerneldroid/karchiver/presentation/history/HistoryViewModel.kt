@@ -4,7 +4,6 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.kerneldroid.karchiver.data.SettingsRepository
-import com.kerneldroid.karchiver.data.SortBy
 import com.kerneldroid.karchiver.data.TypeFilter
 import com.kerneldroid.karchiver.data.history.HistoryEntry
 import com.kerneldroid.karchiver.data.history.HistoryRepository
@@ -35,16 +34,8 @@ class HistoryViewModel(application: Application) : AndroidViewModel(application)
         .map { it.defaultTypeFilter }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), TypeFilter.ALL)
 
-    private val sortState = MutableStateFlow(SortBy.DATE to false)
-    val sortBy: StateFlow<SortBy> = sortState
-        .map { it.first }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), SortBy.DATE)
-    val ascending: StateFlow<Boolean> = sortState
-        .map { it.second }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
-
     val entries: StateFlow<List<HistoryEntry>> =
-        combine(stored, query, typeFilter, sortState) { entries, q, filter, (sortBy, ascending) ->
+        combine(stored, query, typeFilter) { entries, q, filter ->
             val mappedFilter = when (filter) {
                 TypeFilter.ALL -> HistoryTypeFilter.ALL
                 TypeFilter.FOLDERS -> HistoryTypeFilter.FOLDERS
@@ -52,19 +43,8 @@ class HistoryViewModel(application: Application) : AndroidViewModel(application)
             }
             val effective = parseSearchQuery(q).forHistory(mappedFilter)
             val filtered = if (effective.isEmpty) entries else entries.filter { effective.matches(it) }
-            val cmp: Comparator<HistoryEntry> = when (sortBy) {
-                SortBy.NAME -> compareBy(String.CASE_INSENSITIVE_ORDER) { it.name }
-                SortBy.DATE -> compareBy { it.lastVisitedAt }
-                SortBy.SIZE -> compareBy { it.size }
-                SortBy.TYPE -> compareBy<HistoryEntry> { if (it.isDirectory) "" else it.extension.lowercase() }
-                    .thenBy(String.CASE_INSENSITIVE_ORDER) { it.name }
-            }
-            if (ascending) filtered.sortedWith(cmp) else filtered.sortedWith(cmp.reversed())
+            filtered.sortedByDescending { it.lastVisitedAt }
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
-
-    fun setSort(sortBy: SortBy, ascending: Boolean) {
-        sortState.value = sortBy to ascending
-    }
 
     val hasAnyEntries: StateFlow<Boolean> = stored
         .map { it.isNotEmpty() }

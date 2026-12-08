@@ -447,6 +447,7 @@ fun PropertiesSheet(
     var savingMetadata by remember(target) { mutableStateOf(false) }
     var checksums by remember(target) { mutableStateOf<FileChecksums?>(null) }
     var checksumComputing by remember(target) { mutableStateOf(false) }
+    var checksumProgress by remember(target) { mutableStateOf<Float?>(null) }
     var checksumError by remember(target) { mutableStateOf(false) }
     var compareOpen by remember(target) { mutableStateOf(false) }
     var compareHash by remember(target) { mutableStateOf("") }
@@ -610,12 +611,25 @@ fun PropertiesSheet(
                 Text(stringResource(R.string.browser_checksums_title), style = MaterialTheme.typography.titleSmall)
                 when {
                     checksumComputing -> {
-                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                        Text(
-                            stringResource(R.string.browser_checksums_calculating),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        val progress = checksumProgress
+                        if (progress != null) {
+                            LinearProgressIndicator(
+                                progress = { progress },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Text(
+                                "${stringResource(R.string.browser_checksums_calculating)} (${(progress * 100).toInt()}%)",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        } else {
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                            Text(
+                                stringResource(R.string.browser_checksums_calculating),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
                     checksums == null -> {
                         if (checksumError) {
@@ -628,10 +642,26 @@ fun PropertiesSheet(
                         FilledTonalButton(
                             onClick = {
                                 checksumComputing = true
+                                checksumProgress = null
                                 checksumError = false
                                 checksumScope.launch {
-                                    val res = runCatching { ChecksumCalculator.compute(fileForChecksum) }
+                                    var lastReportedAt = 0L
+                                    val res = runCatching {
+                                        ChecksumCalculator.compute(fileForChecksum) { bytesRead, totalBytes ->
+                                            if (totalBytes > 0L) {
+                                                val now = android.os.SystemClock.uptimeMillis()
+                                                if (bytesRead >= totalBytes || now - lastReportedAt >= 50L) {
+                                                    lastReportedAt = now
+                                                    val fraction = (bytesRead.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
+                                                    checksumScope.launch(Dispatchers.Main.immediate) {
+                                                        checksumProgress = fraction
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
                                     checksumComputing = false
+                                    checksumProgress = null
                                     res.fold(
                                         onSuccess = { checksums = it },
                                         onFailure = { checksumError = true }
@@ -973,7 +1003,10 @@ fun copyPaths(context: Context, files: List<File>, quote: Boolean = false) {
 }
 
 internal fun joinPaths(files: List<File>, quote: Boolean): String =
-    files.joinToString(" ") { if (quote) "'${it.absolutePath}'" else it.absolutePath }
+    files.joinToString(" ") { file ->
+        val path = file.absolutePath
+        if (quote) "'" + path.replace("'", "'\\''") + "'" else path
+    }
 
 suspend fun queryOpenWith(context: Context, file: File, mime: String): List<ResolveInfo> =
     withContext(Dispatchers.IO) {

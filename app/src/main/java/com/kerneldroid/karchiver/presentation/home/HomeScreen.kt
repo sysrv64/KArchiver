@@ -90,7 +90,8 @@ fun HomeScreen(
     historyEnabled: Boolean = true,
     onOpenHistory: () -> Unit = {},
     barLifted: Boolean = false,
-    onToggleBar: () -> Unit = {}
+    onToggleBar: () -> Unit = {},
+    showMenuButton: Boolean = true
 ) {
     BackHandler { onBack() }
     val context = LocalContext.current
@@ -114,12 +115,23 @@ fun HomeScreen(
     val kindByPath = remember(appVolumes) {
         appVolumes.associate { it.root.absolutePath to it.kind }
     }
-    val mergedVolumes = remember(volumes, appVolumes, extraVolumeStats, kindByPath) {
-        val known = volumes.map { it.path }.toSet()
+    val appVolumeByPath = remember(appVolumes) {
+        appVolumes.associateBy { it.root.absolutePath }
+    }
+    val mergedVolumes = remember(volumes, appVolumes, extraVolumeStats, kindByPath, appVolumeByPath) {
+        val normalizedVolumes = volumes.map { stat ->
+            val matched = appVolumeByPath[stat.path]
+            if (matched != null && matched.label.isNotBlank()) {
+                stat.copy(label = matched.label)
+            } else {
+                stat
+            }
+        }
+        val known = normalizedVolumes.map { it.path }.toSet()
         val extras = appVolumes
             .filter { it.root.absolutePath !in known }
             .mapNotNull { extraVolumeStats[it.root.absolutePath] }
-        (volumes + extras).sortedBy { kindRank(kindByPath[it.path]) }
+        (normalizedVolumes + extras).sortedBy { kindRank(kindByPath[it.path]) }
     }
 
     RoundedTopScaffold(
@@ -136,8 +148,10 @@ fun HomeScreen(
                 ),
                 title = { Text(stringResource(R.string.library_home_title)) },
                 navigationIcon = {
-                    IconButton(onClick = onOpenDrawer) {
-                        Icon(AppSymbols.Menu, stringResource(R.string.library_desc_menu))
+                    if (showMenuButton) {
+                        IconButton(onClick = onOpenDrawer) {
+                            Icon(AppSymbols.Menu, stringResource(R.string.library_desc_menu))
+                        }
                     }
                 }
             )

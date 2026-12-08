@@ -21,7 +21,7 @@ internal object ApkIconLoader {
     private const val ICON_PX = 96
     private const val MAX_CACHE_ENTRIES = 64
     private const val MAX_ICON_ENTRY_BYTES = 2L * 1024L * 1024L
-    private const val MAX_BASE_APK_BYTES = 64L * 1024L * 1024L
+    private const val MAX_BASE_APK_BYTES = 8L * 1024L * 1024L
 
     private val cache = LruCache<String, Bitmap>(MAX_CACHE_ENTRIES)
     private val gate = Semaphore(permits = 2)
