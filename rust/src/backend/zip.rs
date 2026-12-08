@@ -15,7 +15,7 @@ use crate::error::{ArchiveError, Result, classify_io};
 use crate::io_util::{
     IO_BUF_CAP, fast_copy,
     AtomicFile, CancelReader, LimitState, LimitedReader, Limits, check_cancelled, create_dir_all_checked,
-    create_output_file, log_warn, progress_add, progress_reset, reject_symlink_ancestors,
+    PendingOutput, log_warn, progress_add, progress_reset, reject_symlink_ancestors,
     ConcatReader, apply_dir_mtimes_bottom_up, safe_join, safe_link_target, sanitize_entry_name,
     set_file_mode, set_file_mtime,
 };
@@ -384,7 +384,7 @@ fn split_zip_segments(src_path: &Path, dest: &Path, chunk: u64) -> Result<bool> 
                 let to_read = (buf.len() as u64).min(remaining) as usize;
                 let n = reader.read(&mut buf[..to_read])?;
                 if n == 0 {
-                    break;
+                    return Err(ArchiveError::invalid("split source ended before its declared size"));
                 }
                 out.write_all(&buf[..n])?;
                 remaining -= n as u64;
@@ -398,18 +398,7 @@ fn split_zip_segments(src_path: &Path, dest: &Path, chunk: u64) -> Result<bool> 
         }
         Ok(())
     })?;
-    let mut committed_paths: Vec<PathBuf> = Vec::with_capacity(atomic_parts.len());
-    for (part_path, af) in atomic_parts {
-        match af.commit() {
-            Ok(()) => committed_paths.push(part_path),
-            Err(e) => {
-                for p in &committed_paths {
-                    let _ = std::fs::remove_file(p);
-                }
-                return Err(e);
-            }
-        }
-    }
+    publish_split_parts(dir, atomic_parts)?;
     // Remove stale higher-numbered tail volumes (e.g. .004, .005) left over
     // from an earlier larger split archive at the same destination.
     let prefix_lower = format!("{}.", base_name.to_ascii_lowercase());
@@ -427,6 +416,75 @@ fn split_zip_segments(src_path: &Path, dest: &Path, chunk: u64) -> Result<bool> 
         }
     }
     Ok(true)
+}
+
+/// Replace a set of volumes without discarding an older set if a later rename
+/// fails. Every backup lives on the same filesystem as the destination.
+fn publish_split_parts(dir: &Path, parts: Vec<(PathBuf, AtomicFile)>) -> Result<()> {
+    use std::fs;
+
+    // Detect predictable destination conflicts before moving any old data.
+    for (path, _) in &parts {
+        match fs::symlink_metadata(path) {
+            Ok(md) if md.is_file() => {}
+            Ok(_) => return Err(ArchiveError::invalid(format!(
+                "split destination is not a regular file: {}", path.display()
+            ))),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    check_cancelled()?;
+    let backup_dir = tempfile::Builder::new()
+        .prefix(".karchiver-split-backup-")
+        .tempdir_in(dir)?;
+    let mut backups = Vec::new();
+    let mut published = Vec::new();
+    let result = (|| -> Result<()> {
+        // Once publication starts, finish or roll back the entire set even if
+        // the task is cancelled concurrently.
+        for (index, (path, part)) in parts.into_iter().enumerate() {
+            match fs::symlink_metadata(&path) {
+                Ok(md) if md.is_file() => {
+                    let backup = backup_dir.path().join(index.to_string());
+                    fs::rename(&path, &backup)?;
+                    backups.push((path.clone(), backup));
+                }
+                Ok(_) => return Err(ArchiveError::invalid(format!(
+                    "split destination is not a regular file: {}", path.display()
+                ))),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e.into()),
+            }
+            part.commit()?;
+            published.push(path);
+        }
+        Ok(())
+    })();
+    if let Err(error) = result {
+        let mut rollback_errors = Vec::new();
+        for path in published.iter().rev() {
+            if let Err(e) = fs::remove_file(path)
+                && e.kind() != io::ErrorKind::NotFound
+            {
+                rollback_errors.push(format!("remove {}: {e}", path.display()));
+            }
+        }
+        for (path, backup) in backups.iter().rev() {
+            if let Err(e) = fs::rename(backup, path) {
+                rollback_errors.push(format!("restore {}: {e}", path.display()));
+            }
+        }
+        if !rollback_errors.is_empty() {
+            let recovery = backup_dir.keep();
+            return Err(ArchiveError::backend(format!(
+                "split publication failed: {error}; rollback incomplete: {}; backups retained at {}",
+                rollback_errors.join("; "), recovery.display()
+            )));
+        }
+        return Err(error);
+    }
+    Ok(())
 }
 
 fn compress_impl(
@@ -676,8 +734,7 @@ fn extract_entries<R: Read + Seek>(
         }
 
         let out = safe_join(dest_root, &name)?;
-        let mut created = false;
-        let result = (|| -> Result<()> {
+        {
             let parent = out
                 .parent()
                 .ok_or_else(|| ArchiveError::invalid("entry has no parent"))?;
@@ -693,8 +750,8 @@ fn extract_entries<R: Read + Seek>(
                 )?;
             }
 
-            let mut writer = BufWriter::with_capacity(IO_BUF_CAP, create_output_file(&out)?);
-            created = true;
+            let (pending, file) = PendingOutput::new(&out)?;
+            let mut writer = BufWriter::with_capacity(IO_BUF_CAP, file);
             let archive_ratio_rem = if archive_compressed > 0 {
                 state
                     .ratio_allowance(archive_compressed)
@@ -720,9 +777,9 @@ fn extract_entries<R: Read + Seek>(
             }
             writer.flush()?;
             drop(writer);
-            set_file_mode(&out)?;
+            set_file_mode(pending.path())?;
             if mtime_millis > 0 {
-                let _ = set_file_mtime(&out, mtime_millis);
+                let _ = set_file_mtime(pending.path(), mtime_millis);
             }
             if archive_compressed > 0 {
                 state.check_ratio(
@@ -731,14 +788,8 @@ fn extract_entries<R: Read + Seek>(
                     state.total_out().saturating_add(written),
                 )?;
             }
-            state.finish_entry(&name, Some(declared), written)
-        })();
-
-        if let Err(e) = result {
-            if created {
-                let _ = std::fs::remove_file(&out);
-            }
-            return Err(e);
+            state.finish_entry(&name, Some(declared), written)?;
+            pending.commit()?;
         }
     }
 
@@ -2006,6 +2057,28 @@ pub fn set_entry_meta(
 #[cfg(test)]
 mod edit_tests {
     use super::*;
+
+    #[test]
+    fn split_publication_restores_old_parts_after_late_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = dir.path().join("archive.zip.001");
+        let second = dir.path().join("archive.zip.002");
+        std::fs::write(&first, b"old first").unwrap();
+        std::fs::write(&second, b"old second").unwrap();
+        let first_stage = AtomicFile::new(&first).unwrap();
+        let second_stage = AtomicFile::new(&second).unwrap();
+        std::fs::write(first_stage.path(), b"new first").unwrap();
+        // Deliberately omit the second staged file to trigger a late rename
+        // failure, after both original destinations have been backed up.
+        let result = publish_split_parts(
+            dir.path(),
+            vec![(first.clone(), first_stage), (second.clone(), second_stage)],
+        );
+        assert!(result.is_err());
+        assert_eq!(std::fs::read(&first).unwrap(), b"old first");
+        assert_eq!(std::fs::read(&second).unwrap(), b"old second");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
+    }
     use crate::backend::list_detailed;
     use crate::format::Format;
     use tempfile::tempdir;

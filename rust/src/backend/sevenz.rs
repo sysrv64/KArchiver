@@ -20,7 +20,7 @@ use crate::error::{ArchiveError, CANCEL_MARKER, LIMIT_MARKER, Result, classify_i
 use crate::io_util::{
     IO_BUF_CAP, fast_copy,
     AtomicFile, CancelReader, LimitState, LimitedReader, Limits, check_cancelled,
-    create_dir_all_checked, create_output_file, is_cancelled, progress_add,
+    create_dir_all_checked, PendingOutput, is_cancelled, progress_add,
     ConcatReader, apply_dir_mtimes_bottom_up, progress_reset, reject_symlink_ancestors, safe_join,
     sanitize_entry_name, set_file_mode, set_file_mtime,
 };
@@ -428,9 +428,8 @@ fn extract_entry(
             state.total_out().saturating_add(declared),
         )?;
     }
-    let file = create_output_file(&out)?;
-    let mut partial = true;
-    let result = (|| -> Result<()> {
+    let (pending, file) = PendingOutput::new(&out)?;
+    {
         let mut writer = BufWriter::with_capacity(IO_BUF_CAP, file);
         let ratio_rem = if archive_compressed > 0 {
             state
@@ -444,9 +443,9 @@ fn extract_entry(
         fast_copy(&mut limited, &mut writer).map_err(classify_io)?;
         writer.flush()?;
         drop(writer);
-        set_file_mode(&out)?;
+        set_file_mode(pending.path())?;
         if mtime_millis > 0 {
-            let _ = set_file_mtime(&out, mtime_millis);
+            let _ = set_file_mtime(pending.path(), mtime_millis);
         }
         let written = limited.count();
         if archive_compressed > 0 {
@@ -457,13 +456,8 @@ fn extract_entry(
             )?;
         }
         state.finish_entry(&name, Some(declared), written)?;
-        partial = false;
-        Ok(())
-    })();
-    if partial {
-        let _ = std::fs::remove_file(&out);
     }
-    result
+    pending.commit()
 }
 
 /// Extract a 7z archive into `dest`.
@@ -587,6 +581,10 @@ fn extract_with_reader(
         let name = entry.name().to_string();
         let is_enc = encrypted_names.contains(&name);
         if filter.is_some_and(|f| !crate::backend::filter_matches(&name, f)) {
+            if let Err(e) = state.begin_entry(&name, Some(entry.size())) {
+                fatal = Some(e);
+                return Err(sevenz_rust2::Error::Unsupported("karchiver fatal".into()));
+            }
             if !entry.is_directory() {
                 let declared = entry.size();
                 if archive_compressed > 0
@@ -632,7 +630,7 @@ fn extract_with_reader(
                     fatal = Some(e);
                     return Err(sevenz_rust2::Error::Unsupported("karchiver fatal".into()));
                 }
-                if let Err(e) = state.account_bytes(drained) {
+                if let Err(e) = state.finish_entry(&name, Some(declared), drained) {
                     fatal = Some(e);
                     return Err(sevenz_rust2::Error::Unsupported("karchiver fatal".into()));
                 }

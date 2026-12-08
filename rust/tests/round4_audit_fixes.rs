@@ -62,6 +62,71 @@ fn zip_extract_returns_err_on_corrupt_crc_and_cleans_partial_file() {
         !out.join("corrupt.bin").exists(),
         "partial corrupt output file must be removed"
     );
+    fs::write(out.join("corrupt.bin"), b"existing data").unwrap();
+    assert!(backend::extract(&archive, &out, Format::Zip, &Limits::default()).is_err());
+    assert_eq!(fs::read(out.join("corrupt.bin")).unwrap(), b"existing data");
+    assert_eq!(fs::read_dir(&out).unwrap().count(), 2);
+}
+
+#[test]
+fn failed_extraction_preserves_existing_output_across_backends() {
+    let dir = tempdir().unwrap();
+    let src = dir.path().join("payload");
+    let data = vec![b'x'; 32 * 1024];
+    fs::write(&src, &data).unwrap();
+    let limits = Limits { read_budget: 1024, ..Limits::default() };
+    for (ext, fmt) in [
+        ("zip", Format::Zip),
+        ("tar", Format::Tar),
+        ("7z", Format::SevenZ),
+        ("rar", Format::Rar),
+        ("gz", Format::Gzip),
+    ] {
+        let archive = dir.path().join(format!("payload.{ext}"));
+        backend::compress(
+            std::slice::from_ref(&src),
+            &archive,
+            fmt,
+            &Limits::default(),
+            &CompressionOptions::default(),
+        ).unwrap();
+        let out = dir.path().join(format!("out-{ext}"));
+        fs::create_dir(&out).unwrap();
+        let target = out.join("payload");
+        fs::write(&target, b"existing data").unwrap();
+        assert!(backend::extract(&archive, &out, fmt, &limits).is_err(), "{ext}");
+        assert_eq!(fs::read(&target).unwrap(), b"existing data", "{ext}");
+        assert_eq!(fs::read_dir(&out).unwrap().count(), 1, "{ext}");
+        backend::extract(&archive, &out, fmt, &Limits::default()).unwrap();
+        assert_eq!(fs::read(&target).unwrap(), data, "{ext}");
+        assert_eq!(fs::read_dir(&out).unwrap().count(), 1, "{ext}");
+    }
+}
+
+#[test]
+fn filtered_sevenz_counts_unselected_entries() {
+    let dir = tempdir().unwrap();
+    let first = dir.path().join("first.txt");
+    let second = dir.path().join("second.txt");
+    fs::write(&first, b"first").unwrap();
+    fs::write(&second, b"second").unwrap();
+    let archive = dir.path().join("archive.7z");
+    backend::compress(
+        &[first, second],
+        &archive,
+        Format::SevenZ,
+        &Limits::default(),
+        &CompressionOptions::default(),
+    ).unwrap();
+    let result = backend::extract_filtered_with_limits(
+        &archive,
+        Format::SevenZ,
+        &["second.txt".into()],
+        &dir.path().join("out"),
+        &Limits { max_entries: 1, ..Limits::default() },
+        b"",
+    );
+    assert!(matches!(result, Err(ArchiveError::LimitExceeded(_))));
 }
 
 #[test]

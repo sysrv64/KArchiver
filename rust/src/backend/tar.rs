@@ -26,7 +26,7 @@ use crate::format::Format;
 use crate::io_util::{
     IO_BUF_CAP, fast_copy, worker_threads,
     AtomicFile, CancelReader, LimitState, LimitedReader, Limits, check_cancelled, create_dir_all_checked,
-    create_output_file, finish_bufwriter, log_warn, progress_add, progress_reset,
+    PendingOutput, finish_bufwriter, log_warn, progress_add, progress_reset,
     apply_dir_mtimes_bottom_up, reject_symlink_ancestors, safe_join, safe_link_target,
     sanitize_entry_name, set_file_mode, set_file_mtime,
 };
@@ -337,9 +337,8 @@ fn link_or_copy(
             };
             let allowance = state.allowance(Some(src_len)).min(ratio_rem);
 
-            let dst_file = create_output_file(out)?;
-            let mut partial = true;
-            let copy_res = (|| -> Result<()> {
+            let (pending, dst_file) = PendingOutput::new(out)?;
+            {
                 let mut writer = BufWriter::with_capacity(IO_BUF_CAP, dst_file);
                 let mut limited = LimitedReader::new(CancelReader::new(src_file), allowance);
                 match fast_copy(&mut limited, &mut writer).map_err(classify_io) {
@@ -351,18 +350,16 @@ fn link_or_copy(
                     Err(copy_err) => {
                         let _ = state.account_bytes(limited.count());
                         drop(writer);
-                        let _ = std::fs::remove_file(out);
                         log_warn(format!(
                             "skipping hardlink {}: {link_err} (copy failed: {copy_err})",
                             out.display()
                         ));
-                        partial = false;
                         return Ok(());
                     }
                 }
                 writer.flush()?;
                 drop(writer);
-                set_file_mode(out)?;
+                set_file_mode(pending.path())?;
                 let written = limited.count();
                 if archive_compressed > 0 {
                     state.check_ratio(
@@ -371,14 +368,9 @@ fn link_or_copy(
                         state.total_out().saturating_add(written),
                     )?;
                 }
-                state.account_bytes(written)?;
-                partial = false;
-                Ok(())
-            })();
-            if partial {
-                let _ = std::fs::remove_file(out);
+                state.finish_entry(name, Some(src_len), written)?;
             }
-            copy_res
+            pending.commit()
         }
     }
 }
@@ -438,7 +430,7 @@ fn extract_entry<R: Read>(
                     state.total_out().saturating_add(drained),
                 )?;
             }
-            state.account_bytes(drained)?;
+            state.finish_entry(&name, Some(declared), drained)?;
         }
         return Ok(());
     }
@@ -525,9 +517,8 @@ fn extract_entry<R: Read>(
             state.total_out().saturating_add(declared),
         )?;
     }
-    let file = create_output_file(&out)?;
-    let mut partial = true;
-    let result = (|| -> Result<()> {
+    let (pending, file) = PendingOutput::new(&out)?;
+    {
         let mut writer = BufWriter::with_capacity(IO_BUF_CAP, file);
         let ratio_rem = if archive_compressed > 0 {
             state
@@ -541,9 +532,9 @@ fn extract_entry<R: Read>(
         fast_copy(&mut limited, &mut writer).map_err(classify_io)?;
         writer.flush()?;
         drop(writer);
-        set_file_mode(&out)?;
+        set_file_mode(pending.path())?;
         if mtime_millis > 0 {
-            let _ = set_file_mtime(&out, mtime_millis);
+            let _ = set_file_mtime(pending.path(), mtime_millis);
         }
         let written = limited.count();
         if archive_compressed > 0 {
@@ -554,13 +545,8 @@ fn extract_entry<R: Read>(
             )?;
         }
         state.finish_entry(&name, Some(declared), written)?;
-        partial = false;
-        Ok(())
-    })();
-    if partial {
-        let _ = std::fs::remove_file(&out);
     }
-    result
+    pending.commit()
 }
 
 /// Extract a tar (or wrapped tar) into `dest`.

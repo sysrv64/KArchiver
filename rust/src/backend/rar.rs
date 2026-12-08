@@ -25,7 +25,7 @@ use crate::content_search::{MAX_SEARCH_MATCHES, Scanner};
 use crate::error::{ArchiveError, CANCEL_MARKER, LIMIT_MARKER, Result, classify_io};
 use crate::io_util::{
     IO_BUF_CAP,
-    AtomicFile, LimitState, Limits, check_cancelled, create_dir_all_checked, create_output_file,
+    AtomicFile, LimitState, Limits, PendingOutput, check_cancelled, create_dir_all_checked,
     apply_dir_mtimes_bottom_up, is_cancelled, log_warn, reject_symlink_ancestors, safe_join,
     sanitize_entry_name, set_file_mode, set_file_mtime,
 };
@@ -243,10 +243,7 @@ struct Shared {
     abort: Option<ArchiveError>,
     records: Vec<EntryRecord>,
     written: HashMap<usize, u64>,
-    file_mtimes: Vec<(PathBuf, u64)>,
     dir_mtimes: Vec<(PathBuf, u64)>,
-    current_output: Option<PathBuf>,
-    failed_paths: Vec<PathBuf>,
     total_written: u64,
     max_total: u64,
     max_read: u64,
@@ -292,8 +289,9 @@ impl Shared {
 
 struct EntryRecord {
     name: String,
-    path: PathBuf,
+    output: PendingOutput,
     declared: Option<u64>,
+    mtime_ms: u64,
 }
 
 struct BudgetWriter<W: Write> {
@@ -331,7 +329,7 @@ impl<W: Write> Write for BudgetWriter<W> {
         }
         let n = self
             .inner
-            .write(&buf[..buf.len().min(remaining as usize)])?;
+            .write(&buf[..(buf.len() as u64).min(remaining) as usize])?;
         self.count += n as u64;
         crate::io_util::progress_add(n as u64);
         self.since_cancel_check += n as u64;
@@ -356,9 +354,6 @@ impl<W: Write> Drop for BudgetWriter<W> {
             let mut s = self.shared.borrow_mut();
             if s.abort.is_none() {
                 s.abort = Some(classify_io(e));
-            }
-            if let Some(path) = s.records.get(self.index).map(|r| r.path.clone()) {
-                s.failed_paths.push(path);
             }
         }
     }
@@ -672,54 +667,28 @@ fn extract_impl(
         rars::extract_volumes_to_with_options(&volumes, read_options(clean, limits), &mut open_cb)
     };
 
-    let (fatal, partial, failed_paths) = {
-        let mut s = shared.borrow_mut();
-        (
-            s.abort.take(),
-            s.current_output.take(),
-            std::mem::take(&mut s.failed_paths),
-        )
-    };
-    if let Some(fatal) = fatal {
-        if let Some(partial) = partial {
-            let _ = std::fs::remove_file(partial);
-        }
-        for fp in failed_paths {
-            let _ = std::fs::remove_file(fp);
-        }
+    if let Some(fatal) = shared.borrow_mut().abort.take() {
         return Err(fatal);
     }
-    match result {
-        Ok(()) => {}
-        Err(e) => {
-            if let Some(partial) = partial {
-                let _ = std::fs::remove_file(partial);
-            }
-            for fp in failed_paths {
-                let _ = std::fs::remove_file(fp);
-            }
-            return Err(map_err(e, have_password));
-        }
-    }
-    let (file_mtimes, dir_mtimes) = {
+    result.map_err(|e| map_err(e, have_password))?;
+    let (records, dir_mtimes) = {
         let mut shared_mut = shared.borrow_mut();
-        shared_mut.current_output = None;
         for (index, record) in shared_mut.records.iter().enumerate() {
             let written = shared_mut.written.get(&index).copied().unwrap_or(0);
-            if let Err(e) = state.finish_entry(&record.name, record.declared, written) {
-                let _ = std::fs::remove_file(&record.path);
-                return Err(e);
-            }
+            state.finish_entry(&record.name, record.declared, written)?;
         }
         (
-            std::mem::take(&mut shared_mut.file_mtimes),
+            std::mem::take(&mut shared_mut.records),
             std::mem::take(&mut shared_mut.dir_mtimes),
         )
     };
-    for (path, mtime_ms) in file_mtimes {
-        if mtime_ms > 0 {
-            let _ = set_file_mtime(&path, mtime_ms);
+    // The RAR API reports decoder errors after callbacks have returned. Publish
+    // staged entries only after it has verified the archive and all sizes.
+    for record in records {
+        if record.mtime_ms > 0 {
+            let _ = set_file_mtime(record.output.path(), record.mtime_ms);
         }
+        record.output.commit()?;
     }
     apply_dir_mtimes_bottom_up(dir_mtimes);
     for w in &warnings {
@@ -809,29 +778,26 @@ fn open_entry(
         .allowance(declared)
         .min(shared.borrow().max_total.saturating_sub(used))
         .min(shared.borrow().max_read.saturating_sub(used));
-    let file = match create_output_file(&out) {
+    let (output, file) = match PendingOutput::new(&out) {
         Ok(f) => f,
         Err(e) => {
             shared.borrow_mut().abort = Some(e);
             return Err(rars::Error::Cancelled);
         }
     };
-    if set_file_mode(&out).is_err() {
+    if set_file_mode(output.path()).is_err() {
         // Non-fatal: permissions stay restrictive by default.
     }
     let index = *counter;
     *counter += 1;
     {
         let mut s = shared.borrow_mut();
-        s.current_output = Some(out.clone());
         s.records.push(EntryRecord {
             name,
-            path: out.clone(),
+            output,
             declared,
+            mtime_ms,
         });
-        if mtime_ms > 0 {
-            s.file_mtimes.push((out, mtime_ms));
-        }
     }
     Ok(Box::new(BudgetWriter {
         inner: BufWriter::with_capacity(IO_BUF_CAP, file),

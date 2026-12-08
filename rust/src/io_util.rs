@@ -598,7 +598,7 @@ impl LimitState {
     pub fn finish_entry(&mut self, name: &str, declared: Option<u64>, written: u64) -> Result<()> {
         self.account_bytes(written)?;
         if let Some(d) = declared
-            && written > d
+            && written != d
         {
             return Err(ArchiveError::invalid(format!(
                 "entry '{name}' produced {written} bytes but declared {d}"
@@ -669,6 +669,9 @@ impl<R: Read> LimitedReader<R> {
 
 impl<R: Read> Read for LimitedReader<R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
         if self.task.is_cancelled() {
             return Err(cancel_error());
         }
@@ -927,8 +930,7 @@ pub fn create_dir_all_checked(root: &Path, dir: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Create (or truncate) an output file, refusing symlinks and directories.
-pub fn create_output_file(path: &Path) -> Result<File> {
+fn validate_output_path(path: &Path) -> Result<()> {
     match fs::symlink_metadata(path) {
         Ok(md) if md.file_type().is_symlink() => {
             return Err(ArchiveError::security(format!(
@@ -936,15 +938,54 @@ pub fn create_output_file(path: &Path) -> Result<File> {
                 path.display()
             )));
         }
-        Ok(md) if md.is_dir() => {
+        Ok(md) if !md.is_file() => {
             return Err(ArchiveError::invalid(format!(
-                "path is a directory: {}",
+                "path is not a regular file: {}",
                 path.display()
             )));
         }
-        _ => {}
+        Ok(_) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.into()),
     }
+    Ok(())
+}
+
+/// Create (or truncate) an output file, refusing non-regular files.
+pub fn create_output_file(path: &Path) -> Result<File> {
+    validate_output_path(path)?;
     Ok(File::create(path)?)
+}
+
+/// Keep an extracted entry separate from its destination until its data has
+/// been decoded, flushed and validated. Dropping it removes only the temporary
+/// file, preserving any existing destination on failure.
+pub(crate) struct PendingOutput {
+    temp: tempfile::TempPath,
+    dest: PathBuf,
+}
+
+impl PendingOutput {
+    pub(crate) fn new(dest: &Path) -> Result<(Self, File)> {
+        validate_output_path(dest)?;
+        let parent = dest.parent().ok_or_else(|| ArchiveError::invalid("entry has no parent"))?;
+        let (file, temp) = tempfile::Builder::new()
+            .prefix(".karchiver-entry-")
+            .tempfile_in(parent)?
+            .into_parts();
+        Ok((Self { temp, dest: dest.to_path_buf() }, file))
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        &self.temp
+    }
+
+    pub(crate) fn commit(self) -> Result<()> {
+        check_cancelled()?;
+        validate_output_path(&self.dest)?;
+        self.temp.persist(&self.dest).map_err(|e| e.error)?;
+        Ok(())
+    }
 }
 
 /// True when `chmod(2)` failed only because the underlying filesystem does not
@@ -1690,6 +1731,26 @@ mod tests {
         // Exceeding max_total_size returns fatal LimitExceeded even if declared was smaller.
         let err2 = state.finish_entry("b", Some(10), 50).unwrap_err();
         assert!(matches!(err2, ArchiveError::LimitExceeded(_)));
+    }
+
+    #[test]
+    fn finish_entry_rejects_short_output_and_accounts_it() {
+        let mut state = LimitState::new(&Limits::default());
+        state.begin_entry("short", Some(10)).unwrap();
+        assert!(matches!(
+            state.finish_entry("short", Some(10), 4),
+            Err(ArchiveError::Invalid(_))
+        ));
+        assert_eq!(state.total_out(), 4);
+    }
+
+    #[test]
+    fn empty_read_does_not_consume_over_budget_probe() {
+        let mut reader = LimitedReader::without_progress(&b"x"[..], 0);
+        assert_eq!(reader.read(&mut []).unwrap(), 0);
+        assert!(!reader.limit_hit());
+        assert!(reader.read(&mut [0]).is_err());
+        assert!(reader.limit_hit());
     }
 
     #[test]

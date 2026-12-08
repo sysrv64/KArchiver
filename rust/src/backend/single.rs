@@ -24,7 +24,7 @@ use crate::error::{ArchiveError, Result, classify_io};
 use crate::format::Format;
 use crate::io_util::{
     IO_BUF_CAP, fast_copy, worker_threads,
-    AtomicFile, LimitState, LimitedReader, Limits, check_cancelled, create_output_file,
+    AtomicFile, LimitState, LimitedReader, Limits, PendingOutput, check_cancelled,
     finish_bufwriter, progress_reset, reject_symlink_ancestors, safe_join, set_file_mode,
 };
 
@@ -199,21 +199,16 @@ fn extract_with_reader(
         .allowance(None)
         .min(state.ratio_allowance(compressed));
     let mut limited = LimitedReader::new(reader, allowance);
-    let file = create_output_file(&out)?;
-    let result = (|| -> Result<()> {
-        let mut writer = BufWriter::with_capacity(IO_BUF_CAP, file);
-        fast_copy(&mut limited, &mut writer).map_err(classify_io)?;
-        writer.flush()?;
-        drop(writer);
-        set_file_mode(&out)?;
-        let written = limited.count();
-        state.check_ratio(&name, compressed, written)?;
-        state.finish_entry(&name, None, written)
-    })();
-    if result.is_err() {
-        let _ = std::fs::remove_file(&out);
-    }
-    result
+    let (pending, file) = PendingOutput::new(&out)?;
+    let mut writer = BufWriter::with_capacity(IO_BUF_CAP, file);
+    fast_copy(&mut limited, &mut writer).map_err(classify_io)?;
+    writer.flush()?;
+    drop(writer);
+    set_file_mode(pending.path())?;
+    let written = limited.count();
+    state.check_ratio(&name, compressed, written)?;
+    state.finish_entry(&name, None, written)?;
+    pending.commit()
 }
 
 /// Decompress a single stream into `dest`.
