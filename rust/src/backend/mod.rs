@@ -503,8 +503,26 @@ pub(crate) fn normalize_filter_names(names: &[String]) -> Result<Vec<String>> {
     Ok(out)
 }
 
+fn normalize_entry_for_filter(entry: &str) -> String {
+    if let Ok(clean) = sanitize_entry_name(entry) {
+        return clean.trim_end_matches('/').to_string();
+    }
+    let normalized = entry.replace('\\', "/");
+    let mut s = normalized.as_str();
+    loop {
+        if let Some(rest) = s.strip_prefix("./") {
+            s = rest;
+        } else if let Some(rest) = s.strip_prefix('/') {
+            s = rest;
+        } else {
+            break;
+        }
+    }
+    s.trim_end_matches('/').to_string()
+}
+
 pub(crate) fn filter_matches(entry: &str, filters: &[String]) -> bool {
-    let entry = entry.trim_end_matches('/');
+    let entry = normalize_entry_for_filter(entry);
     filters.iter().any(|filter| {
         let filter = filter.trim_end_matches('/');
         !filter.is_empty() && (entry == filter || entry.starts_with(&format!("{filter}/")))
@@ -1045,5 +1063,101 @@ mod tests {
         )
         .unwrap();
         assert!(entries_c.is_empty(), "direct file source must be excluded across alias");
+    }
+
+    #[test]
+    fn filter_matches_normalizes_dot_slash_and_backslashes() {
+        let file_filter = normalize_filter_names(&["dir/file.txt".to_string()]).unwrap();
+        let dir_filter = normalize_filter_names(&["dir".to_string()]).unwrap();
+
+        assert!(filter_matches("./file.txt", &["file.txt".to_string()]));
+        assert!(filter_matches("./dir/file.txt", &file_filter));
+        assert!(filter_matches("./dir/file.txt", &dir_filter));
+        assert!(filter_matches(".\\dir\\file.txt", &file_filter));
+        assert!(filter_matches("dir\\file.txt", &file_filter));
+        assert!(filter_matches("dir\\sub\\file.txt", &dir_filter));
+        assert!(!filter_matches("dir\\other.txt", &file_filter));
+        assert!(!filter_matches("./", &dir_filter));
+        assert!(!filter_matches("dir2/file.txt", &dir_filter));
+    }
+
+    #[test]
+    fn extract_filtered_tar_with_dot_slash_prefix() {
+        let dir = tempdir().unwrap();
+        let archive = dir.path().join("dot_slash.tar");
+        {
+            let file = fs::File::create(&archive).unwrap();
+            let mut builder = ::tar::Builder::new(file);
+
+            for (entry_name, data) in [
+                ("./dir/file.txt", b"hello tar".as_slice()),
+                ("./dir/other.txt", b"skip me".as_slice()),
+            ] {
+                let mut header = ::tar::Header::new_gnu();
+                header.set_size(data.len() as u64);
+                header.set_mode(0o644);
+                header.set_cksum();
+                builder.append_data(&mut header, entry_name, data).unwrap();
+            }
+            builder.finish().unwrap();
+        }
+
+        let out_file = dir.path().join("out_file");
+        extract_filtered(&archive, Format::Tar, &["dir/file.txt".to_string()], &out_file).unwrap();
+        assert_eq!(
+            fs::read_to_string(out_file.join("dir/file.txt")).unwrap(),
+            "hello tar"
+        );
+        assert!(!out_file.join("dir/other.txt").exists());
+
+        let out_dir = dir.path().join("out_dir");
+        extract_filtered(&archive, Format::Tar, &["dir".to_string()], &out_dir).unwrap();
+        assert_eq!(
+            fs::read_to_string(out_dir.join("dir/file.txt")).unwrap(),
+            "hello tar"
+        );
+        assert_eq!(
+            fs::read_to_string(out_dir.join("dir/other.txt")).unwrap(),
+            "skip me"
+        );
+    }
+
+    #[test]
+    fn extract_filtered_zip_with_backslash_separators() {
+        use std::io::Write;
+        let dir = tempdir().unwrap();
+        let archive = dir.path().join("windows_sep.zip");
+        {
+            let file = fs::File::create(&archive).unwrap();
+            let mut writer = ::zip::ZipWriter::new(file);
+            let opts = ::zip::write::SimpleFileOptions::default();
+
+            writer.start_file("dir\\file.txt", opts).unwrap();
+            writer.write_all(b"hello zip").unwrap();
+
+            writer.start_file("dir\\other.txt", opts).unwrap();
+            writer.write_all(b"skip me").unwrap();
+
+            writer.finish().unwrap();
+        }
+
+        let out_file = dir.path().join("out_file");
+        extract_filtered(&archive, Format::Zip, &["dir/file.txt".to_string()], &out_file).unwrap();
+        assert_eq!(
+            fs::read_to_string(out_file.join("dir/file.txt")).unwrap(),
+            "hello zip"
+        );
+        assert!(!out_file.join("dir/other.txt").exists());
+
+        let out_dir = dir.path().join("out_dir");
+        extract_filtered(&archive, Format::Zip, &["dir".to_string()], &out_dir).unwrap();
+        assert_eq!(
+            fs::read_to_string(out_dir.join("dir/file.txt")).unwrap(),
+            "hello zip"
+        );
+        assert_eq!(
+            fs::read_to_string(out_dir.join("dir/other.txt")).unwrap(),
+            "skip me"
+        );
     }
 }

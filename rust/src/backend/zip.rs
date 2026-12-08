@@ -509,8 +509,7 @@ fn compress_impl(
     af.commit()
 }
 
-/// Extract a ZIP into `dest`, skipping per-entry failures and aborting only on
-/// security / limit violations.
+/// Extract a ZIP into `dest`, propagating entry, security, and limit errors.
 pub fn extract(archive: &Path, dest: &Path, limits: &Limits) -> Result<()> {
     extract_impl(archive, dest, limits, None, None)
 }

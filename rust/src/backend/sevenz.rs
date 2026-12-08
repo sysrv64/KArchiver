@@ -1129,7 +1129,9 @@ fn test_with_reader(
                 fatal = Some(e);
                 Err(sevenz_rust2::Error::Unsupported("karchiver fatal".into()))
             }
-            Err(ArchiveError::Io(_)) if is_enc && have_password => {
+            Err(ArchiveError::Io(ref io_err))
+                if is_enc && have_password && is_likely_decrypt_io(io_err) =>
+            {
                 fatal = Some(ArchiveError::wrong_password("incorrect password"));
                 Err(sevenz_rust2::Error::Unsupported("karchiver fatal".into()))
             }
@@ -1261,9 +1263,47 @@ fn validate_rename(existing: &[String], from: &str, to: &str) -> Result<()> {
     Ok(())
 }
 
-fn drain_entry(data: &mut dyn Read) -> Result<()> {
-    let mut cancellable = CancelReader::new(data);
-    let drained = fast_copy(&mut cancellable, &mut io::sink()).map_err(classify_io)?;
+fn drain_entry(
+    data: &mut dyn Read,
+    state: &mut LimitState,
+    archive_compressed: u64,
+    name: &str,
+    declared: u64,
+) -> Result<()> {
+    state.begin_entry(name, Some(declared))?;
+    if archive_compressed > 0 {
+        state.check_ratio(
+            name,
+            archive_compressed,
+            state.total_out().saturating_add(declared),
+        )?;
+    }
+    let ratio_rem = if archive_compressed > 0 {
+        state
+            .ratio_allowance(archive_compressed)
+            .saturating_sub(state.total_out())
+    } else {
+        u64::MAX
+    };
+    let allowance = state.allowance(Some(declared)).min(ratio_rem);
+    let mut limited = LimitedReader::without_progress(CancelReader::new(data), allowance);
+    let drain_res = fast_copy(&mut limited, &mut io::sink()).map_err(classify_io);
+    let drained = limited.count();
+    if let Err(e) = drain_res {
+        state.account_bytes(drained)?;
+        if archive_compressed > 0 {
+            state.check_ratio(name, archive_compressed, state.total_out())?;
+        }
+        return Err(e);
+    }
+    if archive_compressed > 0 {
+        state.check_ratio(
+            name,
+            archive_compressed,
+            state.total_out().saturating_add(drained),
+        )?;
+    }
+    state.finish_entry(name, Some(declared), drained)?;
     progress_add(drained);
     Ok(())
 }
@@ -1273,6 +1313,16 @@ fn edit_impl(
     password: Option<&str>,
     kind: EditKind,
     additions: &[SourceEntry],
+) -> Result<()> {
+    edit_impl_with_limits(archive, password, kind, additions, &Limits::default())
+}
+
+fn edit_impl_with_limits(
+    archive: &Path,
+    password: Option<&str>,
+    kind: EditKind,
+    additions: &[SourceEntry],
+    limits: &Limits,
 ) -> Result<()> {
     if resolve_split_segments(archive)?.is_some() {
         return Err(ArchiveError::Unsupported(
@@ -1317,10 +1367,9 @@ fn edit_impl(
         return Err(ArchiveError::invalid(format!("entry '{target}' not found")));
     }
 
-    let limits = Limits::default();
     let archive_compressed = archive_compressed_size(archive);
     let af = AtomicFile::new(archive)?;
-    let mut state = LimitState::new(&limits);
+    let mut state = LimitState::new(limits);
     let mut writer = ArchiveWriter::create(af.path()).map_err(map_err)?;
     if let Some(pw) = password.filter(|p| !p.is_empty()) {
         writer.set_encrypt_header(true);
@@ -1351,9 +1400,13 @@ fn edit_impl(
         match &kind {
             EditKind::Delete(targets) => {
                 if targets.iter().any(|t| entry_matches(&name, t)) {
-                    return match drain_entry(data) {
+                    let declared = entry.size();
+                    return match drain_entry(data, &mut state, archive_compressed, &name, declared)
+                    {
                         Ok(()) => Ok(()),
-                        Err(ArchiveError::Io(_)) if is_enc && have_password => {
+                        Err(ArchiveError::Io(ref io_err))
+                            if is_enc && have_password && is_likely_decrypt_io(io_err) =>
+                        {
                             Err(ArchiveError::wrong_password("incorrect password"))
                         }
                         Err(e) => Err(e),
@@ -1362,9 +1415,13 @@ fn edit_impl(
             }
             EditKind::Add { replace } => {
                 if replace.contains(&trimmed) {
-                    return match drain_entry(data) {
+                    let declared = entry.size();
+                    return match drain_entry(data, &mut state, archive_compressed, &name, declared)
+                    {
                         Ok(()) => Ok(()),
-                        Err(ArchiveError::Io(_)) if is_enc && have_password => {
+                        Err(ArchiveError::Io(ref io_err))
+                            if is_enc && have_password && is_likely_decrypt_io(io_err) =>
+                        {
                             Err(ArchiveError::wrong_password("incorrect password"))
                         }
                         Err(e) => Err(e),
@@ -2197,6 +2254,68 @@ mod edit_tests {
         assert!(
             matches!(err, ArchiveError::Invalid(_)),
             "expected Invalid when actual > declared, got {err:?}"
+        );
+    }
+
+    #[test]
+    fn edit_impl_enforces_limits_when_draining_oversized_entry() {
+        let dir = tempdir().unwrap();
+        let src = dir.path().join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(src.join("big.bin"), vec![b'A'; 4096]).unwrap();
+        std::fs::write(src.join("keep.txt"), b"ok").unwrap();
+        let archive = dir.path().join("oversized.7z");
+        crate::backend::compress(
+            std::slice::from_ref(&src),
+            &archive,
+            Format::SevenZ,
+            &Limits::default(),
+            &CompressionOptions::default(),
+        )
+        .unwrap();
+
+        let tight = Limits {
+            max_entry_size: 1024,
+            max_total_size: 2048,
+            ..Limits::default()
+        };
+
+        let del_err = edit_impl_with_limits(
+            &archive,
+            None,
+            EditKind::Delete(vec!["src/big.bin".to_string()]),
+            &[],
+            &tight,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(del_err, ArchiveError::LimitExceeded(_)),
+            "expected Limit when deleting oversized entry, got {del_err:?}"
+        );
+
+        let replace_err = edit_impl_with_limits(
+            &archive,
+            None,
+            EditKind::Add {
+                replace: HashSet::from(["src/big.bin".to_string()]),
+            },
+            &[],
+            &tight,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(replace_err, ArchiveError::LimitExceeded(_)),
+            "expected Limit when replacing oversized entry, got {replace_err:?}"
+        );
+
+        // Also verify drain_entry catches streams that exceed declared/allowance bytes.
+        let mut state = LimitState::new(&tight);
+        let mut oversized_stream = io::Cursor::new(vec![b'B'; 2048]);
+        let drain_err =
+            drain_entry(&mut oversized_stream, &mut state, 0, "bomb.bin", 64).unwrap_err();
+        assert!(
+            matches!(drain_err, ArchiveError::LimitExceeded(_)),
+            "expected Limit when drained stream exceeds allowance, got {drain_err:?}"
         );
     }
 }
