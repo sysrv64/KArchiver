@@ -2,6 +2,7 @@ package com.kerneldroid.karchiver
 
 import android.content.Context
 import android.os.Environment
+import android.os.ParcelFileDescriptor
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.kerneldroid.karchiver.data.RustBridge
@@ -13,6 +14,7 @@ import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
@@ -39,8 +41,7 @@ class RustArchiveInstrumentedTest {
         context = ApplicationProvider.getApplicationContext()
         assertTrue("libkarchiver_rs.so failed to load", RustBridge.isLoaded())
         // App-specific external files dir sits on Android FUSE / emulated storage (/storage/emulated/0/Android/data/...)
-        val base = context.getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS)
-            ?: context.filesDir
+        val base = requireNotNull(context.getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS))
         externalWorkDir = File(base, "rust_instrumented_${System.currentTimeMillis()}").apply {
             mkdirs()
         }
@@ -145,13 +146,13 @@ class RustArchiveInstrumentedTest {
     }
 
     @Test
-    fun compressAndExtractRoundTrip7zAndTarZstOnEmulatedStorage() {
+    fun compressAndExtractAllWritableFormatsOnEmulatedStorage() {
         val srcDir = File(externalWorkDir, "src_data").apply { mkdirs() }
         File(srcDir, "a.txt").writeText("alpha 12345")
         File(srcDir, "nested").apply { mkdirs() }
         File(srcDir, "nested/b.txt").writeText("beta 67890")
 
-        for (ext in listOf("7z", "tar.zst", "zip")) {
+        for (ext in listOf("7z", "tar", "tar.gz", "tar.bz2", "tar.xz", "tar.zst", "zip", "rar")) {
             val outArchive = File(externalWorkDir, "roundtrip.$ext")
             val cCode = RustBridge.compress(
                 1010L,
@@ -162,12 +163,130 @@ class RustArchiveInstrumentedTest {
             assertEquals("compress $ext failed", RustBridge.CODE_OK, cCode)
             assertTrue("archive $ext missing", outArchive.isFile && outArchive.length() > 0)
 
+            val listing = JSONObject(RustBridge.listArchiveDetailed(outArchive.absolutePath))
+            val entries = listing.getJSONArray("entries")
+            assertTrue("listing $ext missing file", (0 until entries.length()).any {
+                entries.getJSONObject(it).getString("name").endsWith("nested/b.txt")
+            })
+            assertTrue("verify $ext failed", JSONObject(RustBridge.testArchive(1012L, outArchive.absolutePath)).getBoolean("ok"))
+
             val dest = File(externalWorkDir, "out_$ext").apply { mkdirs() }
             val eCode = RustBridge.extract(1011L, outArchive.absolutePath, dest.absolutePath)
             assertEquals("extract $ext failed", RustBridge.CODE_OK, eCode)
             assertEquals("alpha 12345", File(dest, "src_data/a.txt").readText())
             assertEquals("beta 67890", File(dest, "src_data/nested/b.txt").readText())
         }
+    }
+
+    @Test
+    fun filteredExtractionAndDescriptorAccessPreserveContent() {
+        val first = File(externalWorkDir, "first.txt").apply { writeText("Unique needle\n") }
+        val second = File(externalWorkDir, "second.txt").apply { writeText("other content\n") }
+        val archive = File(externalWorkDir, "filtered.zip")
+        assertEquals(RustBridge.CODE_OK, RustBridge.compress(1020L, arrayOf(first.absolutePath, second.absolutePath), archive.absolutePath, 3))
+        val dest = File(externalWorkDir, "filtered_out").apply { mkdirs() }
+        assertEquals(RustBridge.CODE_OK, RustBridge.extractFiltered(1021L, archive.absolutePath, dest.absolutePath, arrayOf(first.name)))
+        assertEquals(first.readText(), File(dest, first.name).readText())
+        assertFalse(File(dest, second.name).exists())
+
+        ParcelFileDescriptor.open(archive, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
+            val listing = JSONObject(RustBridge.listArchiveDetailedFd(pfd.fd, archive.name))
+            assertEquals(2, listing.getJSONArray("entries").length())
+        }
+        ParcelFileDescriptor.open(archive, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
+            assertTrue(JSONObject(RustBridge.testArchiveFd(1022L, pfd.fd, archive.name)).getBoolean("ok"))
+        }
+        ParcelFileDescriptor.open(archive, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
+            val matches = JSONObject(RustBridge.searchArchiveContentFd(pfd.fd, "needle", true, 4096, byteArrayOf(), archive.name)).getJSONArray("matches")
+            assertEquals(1, matches.length())
+            assertEquals(first.name, matches.getJSONObject(0).getString("name"))
+        }
+        val fdDest = File(externalWorkDir, "fd_out").apply { mkdirs() }
+        ParcelFileDescriptor.open(archive, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
+            assertEquals(RustBridge.CODE_OK, RustBridge.extractFd(1023L, pfd.fd, fdDest.absolutePath, archive.name))
+        }
+        assertEquals(second.readText(), File(fdDest, second.name).readText())
+    }
+
+    @Test
+    fun archiveEditsRoundTripAcrossWritableFormats() {
+        val initial = File(externalWorkDir, "initial.txt").apply { writeText("original content") }
+        val extra = File(externalWorkDir, "extra.txt").apply { writeText("additional content") }
+        for (ext in listOf("zip", "7z", "tar", "tar.gz", "tar.bz2", "tar.xz", "tar.zst")) {
+            val archive = File(externalWorkDir, "edit.$ext")
+            assertEquals("compress $ext", RustBridge.CODE_OK, RustBridge.compress(1030L, arrayOf(initial.absolutePath), archive.absolutePath, 3))
+            RustBridge.renameArchiveEntryWithTask(1031L, archive.absolutePath, initial.name, "renamed.txt", byteArrayOf())
+            RustBridge.addFilesToArchiveWithTask(1032L, archive.absolutePath, arrayOf(extra.absolutePath), "", byteArrayOf())
+            RustBridge.deleteArchiveEntriesWithTask(1033L, archive.absolutePath, arrayOf("renamed.txt"), byteArrayOf())
+            assertTrue("verify edited $ext", JSONObject(RustBridge.testArchive(1034L, archive.absolutePath)).getBoolean("ok"))
+            val dest = File(externalWorkDir, "edit_out_$ext").apply { mkdirs() }
+            assertEquals(RustBridge.CODE_OK, RustBridge.extract(1035L, archive.absolutePath, dest.absolutePath))
+            assertFalse(File(dest, initial.name).exists())
+            assertFalse(File(dest, "renamed.txt").exists())
+            assertEquals(extra.readText(), File(dest, extra.name).readText())
+        }
+    }
+
+    @Test
+    fun encryptedArchivesRequirePasswordAndRoundTrip() {
+        val source = File(externalWorkDir, "secret.txt").apply { writeText("encrypted payload") }
+        val password = "test-only-password".toByteArray()
+        try {
+            for (ext in listOf("zip", "7z", "rar")) {
+                val archive = File(externalWorkDir, "encrypted.$ext")
+                assertEquals("compress encrypted $ext", RustBridge.CODE_OK, RustBridge.compressWithPasswordOptions(1040L, arrayOf(source.absolutePath), archive.absolutePath, 3, password, ext == "7z"))
+                val withoutPassword = JSONObject(RustBridge.testArchive(1041L, archive.absolutePath))
+                assertFalse("unencrypted test unexpectedly passed for $ext", withoutPassword.getBoolean("ok"))
+                assertTrue("password test failed for $ext", JSONObject(RustBridge.testArchiveWithPassword(1042L, archive.absolutePath, password)).getBoolean("ok"))
+                val dest = File(externalWorkDir, "encrypted_out_$ext").apply { mkdirs() }
+                assertEquals(RustBridge.CODE_OK, RustBridge.extractWithPassword(1043L, archive.absolutePath, dest.absolutePath, password))
+                assertEquals(source.readText(), File(dest, source.name).readText())
+            }
+        } finally {
+            password.fill(0)
+        }
+    }
+
+    @Test
+    fun splitZipRoundTripAndIntegrityOnEmulatedStorage() {
+        val payload = ByteArray(192 * 1024).also { java.util.Random(42L).nextBytes(it) }
+        val source = File(externalWorkDir, "split-payload.bin").apply { writeBytes(payload) }
+        val archive = File(externalWorkDir, "volumes.zip")
+        assertEquals(RustBridge.CODE_OK, RustBridge.compressWithFullOptions(1050L, arrayOf(source.absolutePath), archive.absolutePath, 3, byteArrayOf(), false, 64 * 1024L))
+        val first = File(externalWorkDir, "volumes.zip.001")
+        assertTrue(first.isFile)
+        assertTrue(File(externalWorkDir, "volumes.zip.002").isFile)
+        assertTrue(JSONObject(RustBridge.testArchive(1051L, first.absolutePath)).getBoolean("ok"))
+        val destination = File(externalWorkDir, "split_out").apply { mkdirs() }
+        assertEquals(RustBridge.CODE_OK, RustBridge.extract(1052L, first.absolutePath, destination.absolutePath))
+        assertTrue(payload.contentEquals(File(destination, source.name).readBytes()))
+    }
+
+    @Test
+    fun corruptZipDoesNotReplaceExistingDestination() {
+        val source = File(externalWorkDir, "existing.txt")
+        val payload = "new archive contents".toByteArray()
+        val archive = File(externalWorkDir, "corrupt.zip")
+        ZipOutputStream(archive.outputStream()).use { out ->
+            out.putNextEntry(ZipEntry(source.name).apply {
+                method = ZipEntry.STORED
+                size = payload.size.toLong()
+                compressedSize = size
+                crc = CRC32().apply { update(payload) }.value
+            })
+            out.write(payload)
+            out.closeEntry()
+        }
+        val bytes = archive.readBytes()
+        val offset = 30 + source.name.toByteArray().size
+        bytes[offset] = (bytes[offset].toInt() xor 1).toByte()
+        archive.writeBytes(bytes)
+        val destination = File(externalWorkDir, "corrupt_out").apply { mkdirs() }
+        val original = File(destination, source.name).apply { writeText("original") }
+        val result = runCatching { RustBridge.extract(1053L, archive.absolutePath, destination.absolutePath) }
+        assertTrue(result.isFailure || result.getOrNull() != RustBridge.CODE_OK)
+        assertEquals("original", original.readText())
+        assertEquals(listOf(source.name), destination.list()?.toList())
     }
 
     private fun writeTarEntry(
