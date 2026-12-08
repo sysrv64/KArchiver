@@ -156,4 +156,62 @@ class FileSystemRepositoryAuditFixesTest {
         val props = repo.loadProperties(dir, elevated = false)
         assertEquals(123L, props.sizeBytes)
     }
+
+    @Test
+    fun delete_brokenSymlink_removesSymlink() = runBlocking {
+        val dir = tmp.newFolder("broken_sym")
+        val missingTarget = File(dir, "does_not_exist.txt")
+        val link = File(dir, "dangling_link")
+        Files.createSymbolicLink(link.toPath(), missingTarget.toPath())
+        assertTrue(Files.exists(link.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS))
+        assertFalse(link.exists())
+
+        val repo = FileSystemRepository()
+        val res = repo.delete(listOf(link))
+
+        assertTrue(res.isSuccess)
+        assertFalse(Files.exists(link.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS))
+    }
+
+    @Test
+    fun delete_elevatedOnlyPath_invokesElevatedDeleteRecursively() = runBlocking {
+        val dir = tmp.newFolder("elev_del")
+        val invisible = File(dir, "hidden_by_selinux.txt") // does not exist to unprivileged File.exists()
+        val deletedByElevated = mutableListOf<File>()
+        val fakeElevated = object : ElevatedFS {
+            override suspend fun listFiles(dir: File): List<File>? = emptyList()
+            override suspend fun stat(path: String): ElevatedEntry? =
+                if (path == invisible.absolutePath) ElevatedEntry(invisible, false, 42L, 0L, 0) else null
+            override suspend fun deleteRecursively(targets: List<File>): Boolean {
+                deletedByElevated.addAll(targets)
+                return true
+            }
+            override suspend fun mkdirs(dir: File): Boolean = false
+            override suspend fun chmod(path: File, mode: Int): Boolean = false
+        }
+        val repo = FileSystemRepository().apply {
+            elevatedScopes = ElevatedScopes(androidData = true, systemPaths = true, writeAccess = true)
+        }
+
+        val res = repo.delete(listOf(invisible), fakeElevated)
+
+        assertTrue(res.isSuccess)
+        assertEquals(listOf(invisible), deletedByElevated)
+    }
+
+    @Test
+    fun twoPhaseBatchRename_cyclicRename_succeedsWithoutCollision() = runBlocking {
+        val dir = tmp.newFolder("cyclic")
+        val a = File(dir, "a.txt").apply { writeText("A") }
+        val b = File(dir, "b.txt").apply { writeText("B") }
+        val c = File(dir, "c.txt").apply { writeText("C") }
+        val repo = FileSystemRepository()
+
+        val res = repo.twoPhaseBatchRename(listOf(a to b, b to c, c to a))
+
+        assertTrue(res.isSuccess)
+        assertEquals("C", File(dir, "a.txt").readText())
+        assertEquals("A", File(dir, "b.txt").readText())
+        assertEquals("B", File(dir, "c.txt").readText())
+    }
 }

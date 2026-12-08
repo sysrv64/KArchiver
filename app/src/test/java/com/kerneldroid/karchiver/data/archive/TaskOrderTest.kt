@@ -58,4 +58,39 @@ class TaskOrderTest {
     fun fractionIsNullWhenTotalIsZero() {
         assertNull(task(1L, TaskStatus.RUNNING, 1L).fraction)
     }
+
+    @Test
+    fun finishedTasksAreCappedAtMaxFinishedTasks() {
+        TaskManager.clearFinished()
+        try {
+            val total = TaskManager.MAX_FINISHED_TASKS + 10
+            for (i in 1..total) {
+                val id = TaskManager.create(TaskKind.EXTRACT, "t-$i", "sub")
+                TaskManager.markFinished(id, TaskStatus.DONE)
+            }
+            val finishedCount = TaskManager.tasks.value.count { !it.isActive }
+            assertEquals(TaskManager.MAX_FINISHED_TASKS, finishedCount)
+        } finally {
+            TaskManager.clearFinished()
+        }
+    }
+
+    @Test
+    fun cancelHooksInvokeInProcessCallbacks() {
+        var cancelledId: Long? = null
+        var cancelledAll = false
+        val prevSingle = TaskManager.onCancelTask
+        val prevAll = TaskManager.onCancelAll
+        try {
+            TaskManager.onCancelTask = { cancelledId = it }
+            TaskManager.onCancelAll = { cancelledAll = true }
+            TaskManager.cancel(42L)
+            TaskManager.cancelAll()
+            assertEquals(42L, cancelledId)
+            assertEquals(true, cancelledAll)
+        } finally {
+            TaskManager.onCancelTask = prevSingle
+            TaskManager.onCancelAll = prevAll
+        }
+    }
 }

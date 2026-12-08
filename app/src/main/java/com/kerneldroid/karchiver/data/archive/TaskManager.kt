@@ -34,6 +34,13 @@ data class ArchiveTask(
 
 object TaskManager {
     const val MAX_PARALLEL = 2
+    const val MAX_FINISHED_TASKS = 50
+
+    @Volatile
+    var onCancelTask: ((Long) -> Unit)? = null
+
+    @Volatile
+    var onCancelAll: (() -> Unit)? = null
 
     private val lock = Any()
     private val nextId = AtomicLong(0L)
@@ -94,29 +101,27 @@ object TaskManager {
     }
 
     fun cancel(id: Long) {
-        val context = appContext
-        if (context != null) {
+        val hook = onCancelTask
+        if (hook != null) {
             try {
-                ArchiveService.cancelTask(context, id)
+                hook(id)
+                return
             } catch (_: Throwable) {
-                markFinished(id, TaskStatus.CANCELLED)
             }
-        } else {
-            markFinished(id, TaskStatus.CANCELLED)
         }
+        markFinished(id, TaskStatus.CANCELLED)
     }
 
     fun cancelAll() {
-        val context = appContext
-        if (context != null) {
+        val hook = onCancelAll
+        if (hook != null) {
             try {
-                ArchiveService.cancelAll(context)
+                hook()
+                return
             } catch (_: Throwable) {
-                cancelLocally()
             }
-        } else {
-            cancelLocally()
         }
+        cancelLocally()
     }
 
     fun remove(id: Long) {
@@ -181,18 +186,25 @@ object TaskManager {
 
     fun markFinished(id: Long, status: TaskStatus, message: String? = null) {
         if (status == TaskStatus.QUEUED || status == TaskStatus.RUNNING) return
-        update(id) { task ->
-            if (!task.isActive) task
-            else task.copy(
-                status = status,
-                message = message,
-                finishedAtMillis = System.currentTimeMillis()
-            )
+        val finished: ArchiveTask?
+        val evicted: List<Long>
+        synchronized(lock) {
+            val task = byId[id]
+            if (task != null && task.isActive) {
+                byId[id] = task.copy(
+                    status = status,
+                    message = message,
+                    finishedAtMillis = System.currentTimeMillis()
+                )
+            }
+            finished = byId[id]
+            evicted = pruneFinishedLocked()
+            publishLocked()
         }
-        val finished = synchronized(lock) { byId[id] }
         if (finished != null && !finished.isActive) {
             completions[id]?.complete(finished)
         }
+        evicted.forEach { completions.remove(it) }
     }
 
     suspend fun await(id: Long): ArchiveTask {
@@ -218,6 +230,7 @@ object TaskManager {
 
     private fun cancelLocally() {
         val finished: List<ArchiveTask>
+        val evicted: List<Long>
         synchronized(lock) {
             val now = System.currentTimeMillis()
             val activeIds = byId.values.filter { it.isActive }.map { it.id }
@@ -228,10 +241,27 @@ object TaskManager {
                     finishedAtMillis = now
                 )
             }
-            publishLocked()
             finished = activeIds.mapNotNull { byId[it] }
+            evicted = pruneFinishedLocked()
+            publishLocked()
         }
         finished.forEach { completions[it.id]?.complete(it) }
+        evicted.forEach { completions.remove(it) }
+    }
+
+    private fun pruneFinishedLocked(): List<Long> {
+        val finishedTasks = byId.values
+            .filter { !it.isActive }
+            .sortedWith(
+                compareByDescending<ArchiveTask> { it.finishedAtMillis ?: it.createdAtMillis }
+                    .thenByDescending { it.id }
+            )
+        if (finishedTasks.size <= MAX_FINISHED_TASKS) return emptyList()
+        val toEvict = finishedTasks.drop(MAX_FINISHED_TASKS).map { it.id }
+        for (evictedId in toEvict) {
+            byId.remove(evictedId)
+        }
+        return toEvict
     }
 
     private inline fun update(id: Long, transform: (ArchiveTask) -> ArchiveTask) {

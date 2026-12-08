@@ -90,7 +90,9 @@ object BatchRenamer {
 
         val rawTargets = items.mapIndexed { idx, item ->
             val indexNumber = config.startIndex + idx
-            computeNewName(item, config, indexNumber, compiledRegex, zoneId)
+            computeNewName(item, config, indexNumber, compiledRegex, zoneId) { err ->
+                if (regexError == null) regexError = err
+            }
         }
 
         val targetCounts = HashMap<String, Int>(rawTargets.size)
@@ -102,6 +104,7 @@ object BatchRenamer {
             }
         }
 
+        val batchSourcesLower = items.mapTo(HashSet(items.size)) { it.name.lowercase(Locale.ROOT) }
         val existingLower = existingNames.mapTo(HashSet(existingNames.size)) { it.lowercase(Locale.ROOT) }
 
         val previewItems = items.mapIndexed { idx, item ->
@@ -110,7 +113,8 @@ object BatchRenamer {
                 originalName = item.name,
                 newName = candidate,
                 targetCounts = targetCounts,
-                existingLower = existingLower
+                existingLower = existingLower,
+                batchSourcesLower = batchSourcesLower
             )
             BatchRenameItem(
                 file = item.file,
@@ -133,7 +137,8 @@ object BatchRenamer {
         config: BatchRenameConfig,
         indexNumber: Int,
         compiledRegex: Regex?,
-        zoneId: ZoneId
+        zoneId: ZoneId,
+        onRegexError: (String) -> Unit
     ): String {
         val (origBase, origExt) = splitNameAndExtension(item.name, item.isDirectory)
         val dateStr = Instant.ofEpochMilli(item.lastModified).atZone(zoneId).format(DATE_FORMATTER)
@@ -148,7 +153,15 @@ object BatchRenamer {
         if (config.find.isNotEmpty()) {
             working = if (config.useRegex) {
                 if (compiledRegex != null) {
-                    runCatching { compiledRegex.replace(working, config.replace) }.getOrDefault(working)
+                    try {
+                        compiledRegex.replace(working, config.replace)
+                    } catch (e: IllegalArgumentException) {
+                        onRegexError(e.message ?: "Invalid replacement syntax")
+                        working
+                    } catch (e: IndexOutOfBoundsException) {
+                        onRegexError(e.message ?: "Invalid replacement group reference")
+                        working
+                    }
                 } else {
                     working
                 }
@@ -234,7 +247,8 @@ object BatchRenamer {
         originalName: String,
         newName: String,
         targetCounts: Map<String, Int>,
-        existingLower: Set<String>
+        existingLower: Set<String>,
+        batchSourcesLower: Set<String>
     ): BatchRenameConflict? {
         val trimmed = newName.trim()
         if (trimmed.isEmpty()) return BatchRenameConflict.EMPTY
@@ -244,7 +258,7 @@ object BatchRenamer {
         if ((targetCounts[targetLower] ?: 0) > 1) return BatchRenameConflict.DUPLICATE_TARGET
 
         val originalLower = originalName.lowercase(Locale.ROOT)
-        if (targetLower in existingLower && targetLower != originalLower) {
+        if (targetLower in existingLower && targetLower != originalLower && targetLower !in batchSourcesLower) {
             return BatchRenameConflict.ALREADY_EXISTS
         }
         return null

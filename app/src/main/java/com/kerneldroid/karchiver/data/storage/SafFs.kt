@@ -4,11 +4,15 @@ import android.content.Context
 import android.net.Uri
 import android.provider.DocumentsContract
 import android.webkit.MimeTypeMap
+import com.kerneldroid.karchiver.data.log.KLog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.nio.file.Files
 
 object SafFs {
+
+    private const val TAG = "SafFs"
 
     data class SafEntry(
         val name: String,
@@ -475,6 +479,15 @@ object SafFs {
         destName: String = src.name
     ): Boolean {
         return try {
+            val isSymlink = try {
+                Files.isSymbolicLink(src.toPath())
+            } catch (_: Exception) {
+                false
+            }
+            if (isSymlink) {
+                KLog.w(TAG, "copyInRecursive skipped symlink: ${src.name}")
+                return true
+            }
             val resolver = context.contentResolver
             if (src.isDirectory) {
                 val kids = src.listFiles() ?: return false
@@ -590,7 +603,8 @@ object SafFs {
                         }
                         writeOk = true
                     }
-                } catch (_: Exception) {
+                } catch (e: Exception) {
+                    KLog.w(TAG, "copyInRecursive write failed for $destName: ${e.message}")
                     writeOk = false
                 }
                 if (!writeOk) {
@@ -638,7 +652,8 @@ object SafFs {
                 }
                 true
             }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            KLog.w(TAG, "copyInRecursive failed for $destName: ${e.message}")
             false
         }
     }

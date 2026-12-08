@@ -1,6 +1,7 @@
 package com.kerneldroid.karchiver.data.search
 
 import com.kerneldroid.karchiver.data.FileItem
+import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -141,13 +142,13 @@ fun applyDate(q: SearchQuery, value: String, now: Long): SearchQuery? {
     val v = value.trim().lowercase()
     if (v.isEmpty()) return null
     if (v == "today") {
-        val today = LocalDate.now(zone)
+        val today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
         val start = today.atStartOfDay(zone).toInstant().toEpochMilli()
         val end = today.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
         return q.copy(modifiedAfter = start, modifiedBefore = end)
     }
     if (v == "yesterday") {
-        val today = LocalDate.now(zone)
+        val today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
         val start = today.minusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
         val end = today.atStartOfDay(zone).toInstant().toEpochMilli()
         return q.copy(modifiedAfter = start, modifiedBefore = end)

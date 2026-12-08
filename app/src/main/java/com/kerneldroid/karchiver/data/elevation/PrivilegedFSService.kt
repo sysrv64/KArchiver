@@ -22,6 +22,7 @@ class PrivilegedFSService : IPrivilegedFS.Stub() {
         const val OPEN_MODE_READ = 0
         const val OPEN_MODE_WRITE_TRUNCATE = 1
         const val OPEN_MODE_CREATE_EXCLUSIVE = 2
+        const val PAGE_SIZE = 200
 
         private const val FAILURE = 1
         private const val SUCCESS = 0

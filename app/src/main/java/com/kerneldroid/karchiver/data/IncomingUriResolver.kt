@@ -192,8 +192,24 @@ object IncomingUriResolver {
         }
     }.getOrNull()
 
+    private val PACKAGE_NAME_REGEX = Regex("^[a-zA-Z0-9_]+(\\.[a-zA-Z0-9_]+)+$")
+
+    private fun resolveAuthorityPackage(context: Context, authority: String?): String? {
+        if (authority.isNullOrBlank()) return null
+        val resolved = runCatching {
+            context.packageManager.resolveContentProvider(authority, 0)?.packageName
+        }.getOrNull()
+        if (!resolved.isNullOrBlank()) return resolved
+        val stripped = authority
+            .removeSuffix(".fileprovider")
+            .removeSuffix(".file_provider")
+            .removeSuffix(".provider")
+        return stripped.takeIf { PACKAGE_NAME_REGEX.matches(it) }
+    }
+
     internal fun resolveFileProviderPath(context: Context, uri: Uri): File? = runCatching {
         val rawPath = uri.encodedPath?.let { URLDecoder.decode(it, "UTF-8") } ?: uri.path ?: return null
+        if (rawPath.split('/').any { it == ".." }) return null
         val externalRoot = Environment.getExternalStorageDirectory()
         val candidates = ArrayList<File>()
 
@@ -208,21 +224,22 @@ object IncomingUriResolver {
             val tail = strippedLeading.substring(slashIdx + 1)
             when (prefix) {
                 "root", "root_path", "root-path" -> candidates.add(File("/$tail"))
-                "external", "external_path", "external-path", "external_files", "my_external", "sdcard", "storage" -> {
+                "external", "external_path", "external-path", "my_external", "sdcard", "storage" -> {
                     candidates.add(File(externalRoot, tail))
                     candidates.add(File("/$tail"))
+                }
+                "external_files", "external-files-path" -> {
+                    val pkg = resolveAuthorityPackage(context, uri.authority)
+                    if (pkg != null) {
+                        candidates.add(File(externalRoot, "Android/data/$pkg/files/$tail"))
+                    }
                 }
                 "downloads", "download" -> {
                     candidates.add(File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), tail))
                     candidates.add(File(externalRoot, "Download/$tail"))
                 }
-                else -> {
-                    candidates.add(File(externalRoot, tail))
-                    candidates.add(File("/$tail"))
-                }
             }
         }
-        candidates.add(File(externalRoot, strippedLeading))
         for (candidate in candidates) {
             if (candidate.isFile) return candidate
         }

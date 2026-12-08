@@ -205,6 +205,8 @@ class SafGrants(private val context: Context) {
     }
 
     fun hasWritePermission(treeUri: Uri): Boolean {
+        val cached = persistedSnapshot()
+        if (cached != null) return cached.any { it.uri == treeUri && it.write }
         return try {
             appContext.contentResolver.persistedUriPermissions.any {
                 it.uri == treeUri && it.isWritePermission

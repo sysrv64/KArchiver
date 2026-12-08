@@ -75,9 +75,8 @@ class DeepSearch(private val repo: FileSystemRepository) {
                 if (options.hideHidden && entry.name.startsWith(".")) continue
                 if (entry.isDirectory) {
                     stack.addLast(entry.file)
-                } else {
-                    scanned++
                 }
+                scanned++
                 val matched = evaluate(entry, root, query, options, scanner, elevated)
                 if (matched != null) results.add(matched)
                 if (results.size >= options.maxResults || scanned >= options.maxScanned) {
@@ -150,7 +149,7 @@ class DeepSearch(private val repo: FileSystemRepository) {
             var snippet: String? = null
             var line = 0
             for (needle in distinct) {
-                val matches = repo.searchArchiveContent(item.file, needle, options.caseSensitive, options.maxScanBytes)
+                val matches = repo.searchArchiveContent(item.file, needle, options.caseSensitive, options.maxScanBytes, elevated)
                     .getOrDefault(emptyList())
                 if (matches.isEmpty()) return null
                 if (snippet == null) {

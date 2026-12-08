@@ -48,6 +48,17 @@ class LsLongParserTest {
     }
 
     @Test
+    fun preservesLeadingSpacesInFilename() {
+        val isoOutput = "-rw-r--r-- 1 root root 5 2026-09-18 12:34   leading.txt\n"
+        val isoEntry = parseLsLong(dir, isoOutput, now = 0L).single()
+        assertEquals("  leading.txt", isoEntry.file.name)
+
+        val legacyOutput = "-rw-r--r-- 1 root root 5 Sep  8 12:34  spaced.txt\n"
+        val legacyEntry = parseLsLong(dir, legacyOutput, now = 1_700_000_000_000L).single()
+        assertEquals(" spaced.txt", legacyEntry.file.name)
+    }
+
+    @Test
     fun skipsTotalAndDotEntries() {
         val output = "total 32\n" +
             "drwxr-xr-x 2 root root 4096 2026-09-18 12:34 .\n" +

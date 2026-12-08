@@ -185,6 +185,7 @@ class ArchiveService : Service() {
     private val speedWindows = HashMap<Long, ArrayDeque<Pair<Long, Long>>>()
     private val stallTrackers = HashMap<Long, StallTracker>()
     private val stalledIds = HashSet<Long>()
+    private val cancelledIds = HashSet<Long>()
     private var pollJob: Job? = null
     private var foregroundStarted = false
     private var lastStartId: Int = -1
@@ -220,6 +221,8 @@ class ArchiveService : Service() {
             )
             cancelReceiverRegistered = true
         }
+        TaskManager.onCancelTask = { id -> cancelTask(id) }
+        TaskManager.onCancelAll = { cancelAll() }
     }
 
     private fun freshVolumes(): List<AppVolume> {
@@ -373,8 +376,12 @@ class ArchiveService : Service() {
             } catch (e: Exception) {
                 mapFailure(e.message)
             }
-            val stalled = synchronized(lock) { stalledIds.remove(id) }
-            if (stalled) {
+            val (stalled, wasCancelled) = synchronized(lock) {
+                stalledIds.remove(id) to cancelledIds.remove(id)
+            }
+            if (wasCancelled) {
+                outcome = OpOutcome.Cancelled
+            } else if (stalled) {
                 outcome = OpOutcome.Failed(getString(R.string.archive_stalled))
             }
             finishTask(spec, outcome)
@@ -386,6 +393,7 @@ class ArchiveService : Service() {
                 speedWindows.remove(id)
                 stallTrackers.remove(id)
                 stalledIds.remove(id)
+                cancelledIds.remove(id)
             }
             pump()
         }
@@ -577,8 +585,9 @@ class ArchiveService : Service() {
             maybeStopIfIdle()
             return
         }
-        val job = synchronized(lock) { jobs[id] }
-        TaskManager.markFinished(id, TaskStatus.CANCELLED)
+        val job = synchronized(lock) {
+            jobs[id]?.also { cancelledIds.add(id) }
+        }
         if (job != null) {
             try {
                 if (RustBridge.isLoaded()) {
@@ -587,6 +596,8 @@ class ArchiveService : Service() {
             } catch (_: Throwable) {
             }
             job.cancel()
+        } else {
+            TaskManager.markFinished(id, TaskStatus.CANCELLED)
         }
         updateAggregateNotification()
         maybeStopIfIdle()
@@ -599,6 +610,7 @@ class ArchiveService : Service() {
             queued = queue.toList()
             queue.clear()
             running = jobs.keys.toList()
+            cancelledIds.addAll(running)
         }
         for (id in queued) {
             PasswordVault.wipe(id)
@@ -606,7 +618,6 @@ class ArchiveService : Service() {
             synchronized(lock) { specs.remove(id) }
         }
         for (id in running) {
-            TaskManager.markFinished(id, TaskStatus.CANCELLED)
             try {
                 if (RustBridge.isLoaded()) {
                     RustBridge.cancelTask(id)
@@ -887,6 +898,8 @@ class ArchiveService : Service() {
     }
 
     override fun onDestroy() {
+        TaskManager.onCancelTask = null
+        TaskManager.onCancelAll = null
         if (cancelReceiverRegistered) {
             cancelReceiverRegistered = false
             runCatching { unregisterReceiver(cancelReceiver) }

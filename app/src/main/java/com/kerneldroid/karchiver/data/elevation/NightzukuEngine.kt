@@ -46,7 +46,7 @@ object NightzukuEngine : ElevatedFS {
     private const val TAG = "NightzukuEngine"
     private const val PERMISSION_REQUEST_CODE = 9918
     private const val BIND_TIMEOUT_MS = 8_000L
-    private const val PAGE_SIZE = 500
+    private const val PAGE_SIZE = PrivilegedFSService.PAGE_SIZE
     private const val USER_SERVICE_TAG = "karchiver-nightzuku-fs-v1"
     private const val USER_SERVICE_PROCESS_TAG = "nightzuku-fs"
     private const val ACTION_REQUEST_BINDER = "kerneldroid.nightzuku.intent.action.REQUEST_BINDER"
@@ -191,7 +191,7 @@ object NightzukuEngine : ElevatedFS {
             NightzukuStatus.PermissionRequired
         } else {
             val uid = NightClient.getUid()
-            if (uid == 0 || uid == 2000 || uid < 0) NightzukuStatus.Ready else NightzukuStatus.Unavailable
+            if (uid == 0 || uid == 2000) NightzukuStatus.Ready else NightzukuStatus.Unavailable
         }
     } catch (_: Throwable) {
         KLog.e(TAG, "status probe failed")

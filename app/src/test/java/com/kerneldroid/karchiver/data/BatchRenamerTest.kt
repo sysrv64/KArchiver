@@ -140,4 +140,66 @@ class BatchRenamerTest {
         assertNull(preview.single().conflict)
         assertTrue(preview.single().hasChanged)
     }
+
+    @Test
+    fun indexShiftWithinBatchIsNotFlaggedAsAlreadyExists() {
+        val items = listOf(item("photo_1.jpg"), item("photo_2.jpg"))
+        val preview = BatchRenamer.preview(
+            items,
+            BatchRenameConfig(template = "photo_{n}", startIndex = 2),
+            existingNames = setOf("photo_1.jpg", "photo_2.jpg", "other.jpg")
+        )
+        assertEquals(listOf("photo_2.jpg", "photo_3.jpg"), preview.map { it.newName })
+        assertTrue(preview.all { it.conflict == null })
+    }
+
+    @Test
+    fun swapWithinBatchIsNotFlaggedAsAlreadyExists() {
+        val items = listOf(item("a.txt"), item("b.txt"))
+        val preview = BatchRenamer.preview(
+            items,
+            BatchRenameConfig(find = "^(a|b)$", replace = "\$1", useRegex = true)
+        )
+        assertEquals(listOf("a.txt", "b.txt"), preview.map { it.newName })
+
+        val swapped = BatchRenamer.preview(
+            listOf(item("b.txt"), item("a.txt")),
+            BatchRenameConfig(template = "{n}"),
+            existingNames = setOf("a.txt", "b.txt", "1.txt", "2.txt")
+        )
+        assertEquals(listOf(BatchRenameConflict.ALREADY_EXISTS, BatchRenameConflict.ALREADY_EXISTS), swapped.map { it.conflict })
+
+        val trueSwap = BatchRenamer.preview(
+            listOf(item("item_1.txt"), item("item_2.txt")),
+            BatchRenameConfig(find = "item_1", replace = "item_2"),
+            existingNames = setOf("item_1.txt", "item_2.txt")
+        )
+        // item_1 -> item_2, item_2 stays item_2 => DUPLICATE_TARGET
+        assertEquals(listOf(BatchRenameConflict.DUPLICATE_TARGET, BatchRenameConflict.DUPLICATE_TARGET), trueSwap.map { it.conflict })
+
+        val cyclicSwap = BatchRenamer.preview(
+            listOf(item("2.txt"), item("1.txt")),
+            BatchRenameConfig(template = "{n}", startIndex = 1),
+            existingNames = setOf("1.txt", "2.txt")
+        )
+        assertEquals(listOf("1.txt", "2.txt"), cyclicSwap.map { it.newName })
+        assertTrue(cyclicSwap.all { it.conflict == null })
+    }
+
+    @Test
+    fun invalidRegexReplacementSyntaxSurfacesRegexError() {
+        val items = listOf(item("photo_1.jpg"))
+
+        val badGroup = BatchRenamer.previewWithValidation(
+            items,
+            BatchRenameConfig(find = "photo_(\\d+)", replace = "\$9", useRegex = true)
+        )
+        assertNotNull(badGroup.regexError)
+
+        val trailingBackslash = BatchRenamer.previewWithValidation(
+            items,
+            BatchRenameConfig(find = "photo", replace = "pic\\", useRegex = true)
+        )
+        assertNotNull(trailingBackslash.regexError)
+    }
 }

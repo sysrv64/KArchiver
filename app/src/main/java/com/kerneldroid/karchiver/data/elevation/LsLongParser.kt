@@ -74,17 +74,17 @@ private fun splitDateAndName(rest: String): Triple<String, String, String>? {
         val date = text.substring(0, 10)
         val after = text.substring(10).trimStart()
         val time = after.substringBefore(' ')
-        val name = after.substringAfter(' ', "").trimStart()
+        val name = after.substringAfter(' ', "")
         return Triple(date, time, name)
     }
     val first = text.substringBefore(' ')
-    val rem1 = text.substringAfter(' ', "")
+    val rem1 = text.substringAfter(' ', "").trimStart()
     if (rem1.isEmpty()) return null
     val second = rem1.substringBefore(' ')
-    val rem2 = rem1.substringAfter(' ', "")
+    val rem2 = rem1.substringAfter(' ', "").trimStart()
     if (rem2.isEmpty()) return null
     val third = rem2.substringBefore(' ')
-    val name = rem2.substringAfter(' ', "").trimStart()
+    val name = rem2.substringAfter(' ', "")
     return Triple("$first $second", third, name)
 }
 

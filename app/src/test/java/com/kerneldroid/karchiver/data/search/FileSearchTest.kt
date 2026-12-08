@@ -101,6 +101,24 @@ class FileSearchTest {
     }
 
     @Test
+    fun todayAndYesterdayRespectPassedNowTimestamp() {
+        val zone = ZoneId.systemDefault()
+        val fixedDate = LocalDate.of(2024, 3, 15)
+        val fixedNow = fixedDate.atTime(14, 30).atZone(zone).toInstant().toEpochMilli()
+        val expectedTodayStart = fixedDate.atStartOfDay(zone).toInstant().toEpochMilli()
+        val expectedTomorrowStart = fixedDate.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+        val expectedYesterdayStart = fixedDate.minusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+
+        val today = parseSearchQuery("date:today", now = fixedNow)
+        assertEquals(expectedTodayStart, today.modifiedAfter)
+        assertEquals(expectedTomorrowStart, today.modifiedBefore)
+
+        val yesterday = parseSearchQuery("date:yesterday", now = fixedNow)
+        assertEquals(expectedYesterdayStart, yesterday.modifiedAfter)
+        assertEquals(expectedTodayStart, yesterday.modifiedBefore)
+    }
+
+    @Test
     fun monthDateFilterMatchesFullMonth() {
         val q = parseSearchQuery("date:2026-09")
         assertTrue(q.matches("a", "", false, 0, dayStartMs("2026-09-01")))

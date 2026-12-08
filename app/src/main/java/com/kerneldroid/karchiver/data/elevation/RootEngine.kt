@@ -196,9 +196,21 @@ object RootEngine : ElevatedFS {
             val copyCmd = "(if [ ! -L $qSrc ] && [ -d $qSrc ]; then mkdir -p -- $qDst && cp -rP -- $qSrc/. $qDst/; else rm -f -- $qDst 2>/dev/null; (cp -Pf -- $qSrc $qDst 2>/dev/null || cp -f -- $qSrc $qDst 2>/dev/null || cat -- $qSrc > $qDst); fi)"
             val ownStaging = isOwnAppDataPath(dst.absolutePath)
             val uid = if (ownStaging) runCatching { android.os.Process.myUid() }.getOrDefault(-1) else -1
-            val chownPart = if (ownStaging && uid > 0) " && (chown -R $uid:$uid -- $qDst 2>/dev/null || true)" else ""
-            val permsPart = if (ownStaging) " && (if [ -d $qDst ]; then chmod -R u+rwX,go+rX -- $qDst; else chmod 0644 -- $qDst; fi 2>/dev/null || true)" else ""
-            val selinuxPart = if (ownStaging) " && (restorecon -R $qDst 2>/dev/null || true)" else ""
+            val chownPart = if (ownStaging && uid > 0) {
+                " && (if [ ! -L $qDst ]; then chown -hR $uid:$uid -- $qDst; fi 2>/dev/null || true)"
+            } else {
+                ""
+            }
+            val permsPart = if (ownStaging) {
+                " && (if [ ! -L $qDst ]; then if [ -d $qDst ]; then find $qDst ! -type l -exec chmod u+rwX,go+rX -- {} +; else chmod 0644 -- $qDst; fi; fi 2>/dev/null || true)"
+            } else {
+                ""
+            }
+            val selinuxPart = if (ownStaging) {
+                " && (if [ ! -L $qDst ]; then restorecon -R $qDst; fi 2>/dev/null || true)"
+            } else {
+                ""
+            }
             runShellBool("${parent}${copyCmd}${chownPart}${permsPart}${selinuxPart}", timeoutMs = 120_000L)
         } catch (_: Exception) {
             KLog.e(TAG, "copyInto failed")

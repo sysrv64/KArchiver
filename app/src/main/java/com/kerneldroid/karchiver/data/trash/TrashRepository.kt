@@ -4,6 +4,7 @@ import android.content.Context
 import com.kerneldroid.karchiver.R
 import com.kerneldroid.karchiver.data.elevation.ElevatedFS
 import com.kerneldroid.karchiver.data.elevation.canUseElevatedForPath
+import com.kerneldroid.karchiver.data.log.KLog
 import com.kerneldroid.karchiver.data.storage.loadAppVolumes
 import com.kerneldroid.karchiver.data.uniqueName
 import java.io.File
@@ -178,15 +179,19 @@ class TrashRepository private constructor(
         if (src.renameTo(dst)) return true
         val writeElevated = elevatedForWrite(elevated, src, dst)
         if (writeElevated != null && writeElevated.rename(src, dst)) return true
-        val copied = runCatching {
-            if (src.isDirectory) {
+        val copied = try {
+            if (Files.isSymbolicLink(src.toPath())) {
+                KLog.w(TAG, "relocate refuses to follow symlink ${src.name} across filesystems")
+                false
+            } else if (src.isDirectory) {
                 val part = File(dst.parentFile, ".${dst.name}.karchiver-part")
                 runCatching { if (part.exists()) part.deleteRecursively() }
-                val copiedPart = runCatching { src.copyRecursively(part, overwrite = false) }.getOrDefault(false)
+                val copiedPart = copyRecursively(src, part)
                 if (!copiedPart) {
                     runCatching { part.deleteRecursively() }
                     false
                 } else if (!part.renameTo(dst)) {
+                    KLog.w(TAG, "relocate failed to rename staged dir to ${dst.name}")
                     runCatching { part.deleteRecursively() }
                     false
                 } else {
@@ -196,7 +201,10 @@ class TrashRepository private constructor(
                 transactionalCopy(src, dst)
                 true
             }
-        }.getOrDefault(false)
+        } catch (e: Exception) {
+            KLog.w(TAG, "relocate copy failed for ${src.name}: ${e.message}")
+            false
+        }
         if (!copied) return false
         val removed = runCatching {
             if (src.isDirectory) src.deleteRecursively() else src.delete()
@@ -210,6 +218,35 @@ class TrashRepository private constructor(
             return false
         }
         return true
+    }
+
+    private fun copyRecursively(src: File, dst: File): Boolean {
+        val isLink = runCatching { Files.isSymbolicLink(src.toPath()) }.getOrDefault(false)
+        if (isLink) {
+            KLog.w(TAG, "copyRecursively skipped symlink: ${src.name}")
+            return true
+        }
+        if (src.isDirectory) {
+            if (!dst.exists() && !dst.mkdirs() && !dst.isDirectory) {
+                KLog.w(TAG, "copyRecursively failed to create dir: ${dst.name}")
+                return false
+            }
+            val children = src.listFiles() ?: run {
+                KLog.w(TAG, "copyRecursively failed to list dir: ${src.name}")
+                return false
+            }
+            for (child in children) {
+                if (!copyRecursively(child, File(dst, child.name))) return false
+            }
+            return true
+        }
+        return try {
+            Files.copy(src.toPath(), dst.toPath(), StandardCopyOption.COPY_ATTRIBUTES)
+            true
+        } catch (e: Exception) {
+            KLog.w(TAG, "copyRecursively failed for ${src.name}: ${e.message}")
+            false
+        }
     }
 
     private fun transactionalCopy(src: File, dst: File) {
@@ -241,6 +278,8 @@ class TrashRepository private constructor(
     }
 
     companion object {
+
+        private const val TAG = "TrashRepository"
 
         @Volatile
         private var instance: TrashRepository? = null
