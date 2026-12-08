@@ -321,9 +321,30 @@ fun BrowserScreen(
                 !searchActive && event.isCtrlPressed && event.key == Key.A -> { vm.selectAll(); true }
                 !searchActive && event.isCtrlPressed && event.key == Key.C && state.isSelectionMode -> { vm.copySelection(); true }
                 !searchActive && event.isCtrlPressed && event.key == Key.X && state.isSelectionMode -> { vm.cutSelection(); true }
-                !searchActive && event.isCtrlPressed && event.key == Key.V && vm.clipboard != null -> { vm.paste { }; true }
-                !searchActive && event.isCtrlPressed && event.isShiftPressed && event.key == Key.Z && state.canRedo -> { vm.redo(); true }
-                !searchActive && event.isCtrlPressed && !event.isShiftPressed && event.key == Key.Z && state.canUndo -> { vm.undo(); true }
+                !searchActive && event.isCtrlPressed && event.key == Key.V && vm.clipboard != null -> {
+                    vm.paste { r ->
+                        if (r.isFailure) {
+                            scope.launch { snackbar.showSnackbar(context.getString(R.string.browser_paste_failed)) }
+                        }
+                    }
+                    true
+                }
+                !searchActive && event.isCtrlPressed && event.isShiftPressed && event.key == Key.Z && state.canRedo -> {
+                    vm.redo { r ->
+                        if (r.isFailure) {
+                            scope.launch { snackbar.showSnackbar(context.getString(R.string.browser_redo_failed)) }
+                        }
+                    }
+                    true
+                }
+                !searchActive && event.isCtrlPressed && !event.isShiftPressed && event.key == Key.Z && state.canUndo -> {
+                    vm.undo { r ->
+                        if (r.isFailure) {
+                            scope.launch { snackbar.showSnackbar(context.getString(R.string.browser_undo_failed)) }
+                        }
+                    }
+                    true
+                }
                 else -> false
             }
         },
@@ -567,6 +588,15 @@ fun BrowserScreen(
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
                 )
             }
+            val accessBannerIssue = state.accessIssue
+            if (accessBannerIssue != null && state.items.isNotEmpty()) {
+                AccessIssueBanner(
+                    issue = accessBannerIssue,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                )
+            }
             Box(Modifier.fillMaxWidth().weight(1f)) {
                 PullToRefreshBox(
                     isRefreshing = refreshing,
@@ -615,6 +645,9 @@ fun BrowserScreen(
                     }
                 }
                 val showPullInfo = pullRefreshState.distanceFraction > 0.08f || refreshing
+                LaunchedEffect(showPullInfo, state.currentDir) {
+                    if (showPullInfo) vm.ensureFolderSize(state.currentDir)
+                }
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth()
@@ -714,17 +747,29 @@ fun BrowserScreen(
                             onBatchRename = if (files.size > 1) { { showBatchRename = true } } else null,
                             onProperties = { if (single != null) propsFile = single },
                             onShare = {
-                                shareFiles(context, files).onFailure {
-                                    scope.launch { snackbar.showSnackbar(context.getString(R.string.browser_cannot_share)) }
+                                scope.launch {
+                                    shareFiles(context, files, vm::stageFileForExternal).onFailure {
+                                        snackbar.showSnackbar(context.getString(R.string.browser_cannot_share))
+                                    }
                                 }
                             },
                             onOpenWith = {
                                 if (single != null) {
                                     scope.launch {
-                                        val mime = if (single.isDirectory) "*/*"
-                                        else FormatRegistry.forExtension(single.extension).mime
-                                        openWithApps = queryOpenWith(context, single, mime)
-                                        openWithFile = single
+                                        val resolved = if (single.isDirectory) {
+                                            Result.success(single)
+                                        } else {
+                                            prepareFileForExternal(context, single, vm::stageFileForExternal)
+                                        }
+                                        val target = resolved.getOrNull()
+                                        if (target == null) {
+                                            snackbar.showSnackbar(context.getString(R.string.browser_cannot_open_with))
+                                        } else {
+                                            val mime = if (target.isDirectory) "*/*"
+                                            else FormatRegistry.forExtension(target.extension).mime
+                                            openWithApps = queryOpenWith(context, target, mime)
+                                            openWithFile = target
+                                        }
                                     }
                                 }
                             },

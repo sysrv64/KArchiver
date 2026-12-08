@@ -8,6 +8,7 @@
     <string name="archive_nothing_to_share">没有可分享的内容</string>
     <string name="archive_cannot_share">无法分享</string>
     <string name="archive_cannot_open_with">无法用此应用打开</string>
+    <string name="archive_nested_extract_to_open">请先解压嵌套压缩包再打开</string>
     <string name="archive_selection_changed">选择已更改</string>
     <string name="archive_nothing_to_compress">没有可压缩的内容</string>
     <string name="archive_add_files">添加文件</string>

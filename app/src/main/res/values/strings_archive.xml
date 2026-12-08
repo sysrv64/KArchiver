@@ -8,6 +8,7 @@
     <string name="archive_nothing_to_share">Nothing to share</string>
     <string name="archive_cannot_share">Cannot share</string>
     <string name="archive_cannot_open_with">Cannot open with this app</string>
+    <string name="archive_nested_extract_to_open">Extract the nested archive to open it</string>
     <string name="archive_selection_changed">Selection changed</string>
     <string name="archive_nothing_to_compress">Nothing to compress</string>
     <string name="archive_add_files">Add files</string>

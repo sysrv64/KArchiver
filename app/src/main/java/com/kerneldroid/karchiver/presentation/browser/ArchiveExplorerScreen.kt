@@ -7,6 +7,7 @@
 package com.kerneldroid.karchiver.presentation.browser
 
 import com.kerneldroid.karchiver.presentation.components.AppSymbols
+import com.kerneldroid.karchiver.presentation.components.DismissibleSnackbarHost
 import com.kerneldroid.karchiver.presentation.components.Icon
 
 import android.content.Intent
@@ -49,6 +50,7 @@ import androidx.compose.material3.LinearWavyProgressIndicator
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
@@ -136,6 +138,7 @@ fun ArchiveExplorerRoute(
     val settingsRepo = remember(context) { SettingsRepository(context.applicationContext) }
     val settings by settingsRepo.settings.collectAsStateWithLifecycle(initialValue = null)
     val scope = rememberCoroutineScope()
+    val snackbar = remember { SnackbarHostState() }
     val haptics = LocalHapticFeedback.current
 
     val isTempCacheCopy by produceState(
@@ -286,7 +289,12 @@ fun ArchiveExplorerRoute(
 
     fun openStagedFile(file: File) {
         val ext = file.extension.lowercase()
-        if (FormatRegistry.isArchiveFile(file.name)) return
+        if (FormatRegistry.isArchiveFile(file.name)) {
+            scope.launch {
+                snackbar.showSnackbar(context.getString(R.string.archive_nested_extract_to_open))
+            }
+            return
+        }
         val mime = FormatRegistry.forExtension(ext).mime
         val uri = try {
             FileProvider.getUriForFile(context, "${context.packageName}.provider", file)
@@ -313,6 +321,13 @@ fun ArchiveExplorerRoute(
     }
 
     fun openEntryFile(entryPath: String) {
+        val entryName = entryPath.trimEnd('/').substringAfterLast('/')
+        if (FormatRegistry.isArchiveFile(entryName)) {
+            scope.launch {
+                snackbar.showSnackbar(context.getString(R.string.archive_nested_extract_to_open))
+            }
+            return
+        }
         scope.launch {
             val dir = File(context.cacheDir, "explorer-open-" + System.nanoTime())
             withContext(Dispatchers.IO) { dir.mkdirs() }
@@ -780,6 +795,12 @@ fun ArchiveExplorerRoute(
                     )
                 }
             }
+            DismissibleSnackbarHost(
+                hostState = snackbar,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+            )
         }
             }
         }

@@ -1129,21 +1129,22 @@ internal fun EmptyState(query: String, modifier: Modifier = Modifier.fillMaxSize
     }
 }
 
+private fun accessIssueTitleRes(issue: DirectoryAccessIssue): Int = when (issue.reason) {
+    DirectoryAccessReason.DIRECTORY_NOT_FOUND -> R.string.browser_access_not_found_title
+    DirectoryAccessReason.NOT_A_DIRECTORY -> R.string.browser_access_not_dir_title
+    DirectoryAccessReason.IO_ERROR -> R.string.browser_access_io_error_title
+    else -> R.string.browser_access_blocked_title
+}
+
+private fun isMissingOrIoIssue(issue: DirectoryAccessIssue): Boolean =
+    issue.reason == DirectoryAccessReason.DIRECTORY_NOT_FOUND ||
+        issue.reason == DirectoryAccessReason.NOT_A_DIRECTORY ||
+        issue.reason == DirectoryAccessReason.IO_ERROR
+
 @Composable
-internal fun AccessBlockedState(
-    issue: DirectoryAccessIssue,
-    modifier: Modifier = Modifier.fillMaxSize(),
-    inlineInList: Boolean = false,
-    groupedWithParent: Boolean = false
-) {
+private fun accessIssueReasonText(issue: DirectoryAccessIssue): String {
     val backend = issue.backendName ?: stringResource(R.string.browser_access_backend_fallback)
-    val titleRes = when (issue.reason) {
-        DirectoryAccessReason.DIRECTORY_NOT_FOUND -> R.string.browser_access_not_found_title
-        DirectoryAccessReason.NOT_A_DIRECTORY -> R.string.browser_access_not_dir_title
-        DirectoryAccessReason.IO_ERROR -> R.string.browser_access_io_error_title
-        else -> R.string.browser_access_blocked_title
-    }
-    val reasonText = when (issue.reason) {
+    return when (issue.reason) {
         DirectoryAccessReason.ANDROID_DATA_SCOPED_STORAGE ->
             stringResource(R.string.browser_access_reason_scoped_storage)
         DirectoryAccessReason.ELEVATED_SCOPE_DISABLED ->
@@ -1165,9 +1166,78 @@ internal fun AccessBlockedState(
         DirectoryAccessReason.IO_ERROR ->
             stringResource(R.string.browser_access_reason_io_error)
     }
-    val isMissingOrIo = issue.reason == DirectoryAccessReason.DIRECTORY_NOT_FOUND ||
-        issue.reason == DirectoryAccessReason.NOT_A_DIRECTORY ||
-        issue.reason == DirectoryAccessReason.IO_ERROR
+}
+
+@Composable
+internal fun AccessIssueBanner(
+    issue: DirectoryAccessIssue,
+    modifier: Modifier = Modifier
+) {
+    val isMissingOrIo = isMissingOrIoIssue(issue)
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        modifier = modifier
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = if (isMissingOrIo) {
+                    MaterialTheme.colorScheme.surfaceContainerHighest
+                } else {
+                    MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.72f)
+                },
+                modifier = Modifier.size(40.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = if (isMissingOrIo) AppSymbols.ErrorOutline else AppSymbols.Lock,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp),
+                        tint = if (isMissingOrIo) {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        } else {
+                            MaterialTheme.colorScheme.onErrorContainer
+                        }
+                    )
+                }
+            }
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = stringResource(accessIssueTitleRes(issue)),
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = accessIssueReasonText(issue),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun AccessBlockedState(
+    issue: DirectoryAccessIssue,
+    modifier: Modifier = Modifier.fillMaxSize(),
+    inlineInList: Boolean = false,
+    groupedWithParent: Boolean = false
+) {
+    val titleRes = accessIssueTitleRes(issue)
+    val reasonText = accessIssueReasonText(issue)
+    val isMissingOrIo = isMissingOrIoIssue(issue)
     val cardShape = if (groupedWithParent) {
         ListItemDefaults.segmentedShapes(index = 1, count = 2).shape
     } else {

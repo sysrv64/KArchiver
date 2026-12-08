@@ -81,8 +81,20 @@ internal class UndoRedoManager {
                     }.getOrDefault(false)
                 }
                 if (!moved) {
-                    for (prev in staged) {
-                        runCatching { File(prev.stagedPath).renameTo(File(prev.originalPath)) }
+                    for (prev in staged.asReversed()) {
+                        val prevStaged = File(prev.stagedPath)
+                        val prevOrig = File(prev.originalPath)
+                        runCatching {
+                            prevOrig.parentFile?.mkdirs()
+                            val restored = prevStaged.renameTo(prevOrig) || run {
+                                transactionalCopy(prevStaged, prevOrig)
+                                prevStaged.deleteRecursively()
+                                true
+                            }
+                            if (restored) {
+                                prevStaged.parentFile?.takeIf { it.list()?.isEmpty() == true }?.delete()
+                            }
+                        }
                     }
                     runCatching { batchDir.deleteRecursively() }
                     return@withContext null

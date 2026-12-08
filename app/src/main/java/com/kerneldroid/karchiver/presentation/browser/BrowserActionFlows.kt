@@ -352,13 +352,22 @@ internal fun BrowserActionFlows(
                 }
                 SheetActionRow(AppSymbols.OpenInNew, stringResource(R.string.action_open_with)) {
                     scope.launch {
-                        val mime = FormatRegistry.forExtension(file.extension).mime
-                        onOpenWithReady(file, queryOpenWith(context, file, mime))
+                        val resolved = prepareFileForExternal(context, file, vm::stageFileForExternal).getOrNull()
+                        if (resolved == null) {
+                            snackbar.showSnackbar(context.getString(R.string.browser_cannot_open_with))
+                        } else {
+                            val mime = FormatRegistry.forExtension(resolved.extension).mime
+                            onOpenWithReady(resolved, queryOpenWith(context, resolved, mime))
+                        }
                     }
                     onExternalHandled()
                 }
                 SheetActionRow(AppSymbols.Share, stringResource(R.string.action_share)) {
-                    shareFiles(context, listOf(file))
+                    scope.launch {
+                        shareFiles(context, listOf(file), vm::stageFileForExternal).onFailure {
+                            snackbar.showSnackbar(context.getString(R.string.browser_cannot_share))
+                        }
+                    }
                     onExternalHandled()
                 }
                 SheetActionRow(AppSymbols.Info, stringResource(R.string.action_properties)) {

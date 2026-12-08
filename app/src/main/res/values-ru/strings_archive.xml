@@ -8,6 +8,7 @@
     <string name="archive_nothing_to_share">Нечего отправить</string>
     <string name="archive_cannot_share">Не удалось отправить</string>
     <string name="archive_cannot_open_with">Не удалось открыть в этом приложении</string>
+    <string name="archive_nested_extract_to_open">Извлеките вложенный архив, чтобы открыть его</string>
     <string name="archive_selection_changed">Выбор изменился</string>
     <string name="archive_nothing_to_compress">Нечего сжимать</string>
     <string name="archive_add_files">Добавить файлы</string>

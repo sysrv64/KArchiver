@@ -100,6 +100,8 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import androidx.core.graphics.drawable.toBitmap
 import com.kerneldroid.karchiver.R
+import com.kerneldroid.karchiver.data.elevation.isAndroidDataOrObbPath
+import com.kerneldroid.karchiver.data.isOwnAppExternalDataPath
 import com.kerneldroid.karchiver.data.ChecksumCalculator
 import com.kerneldroid.karchiver.data.FileChecksums
 import com.kerneldroid.karchiver.data.FileProperties
@@ -1014,6 +1016,43 @@ fun OpenWithDialog(
     )
 }
 
+suspend fun prepareFileForExternal(
+    context: Context,
+    file: File,
+    stageFile: (suspend (File) -> Result<File>)? = null
+): Result<File> = withContext(Dispatchers.IO) {
+    val path = file.absolutePath
+    val restrictedAndroid = isAndroidDataOrObbPath(path) && !isOwnAppExternalDataPath(path)
+    val directlyShareable = !restrictedAndroid &&
+        runCatching { file.canRead() }.getOrDefault(false) &&
+        runCatching {
+            FileProvider.getUriForFile(context, "${context.packageName}.provider", file)
+        }.isSuccess
+    if (directlyShareable) return@withContext Result.success(file)
+    if (stageFile != null) return@withContext stageFile(file)
+    Result.success(file)
+}
+
+suspend fun shareFiles(
+    context: Context,
+    files: List<File>,
+    stageFile: suspend (File) -> Result<File>
+): Result<Unit> {
+    if (files.isEmpty()) return Result.failure(IllegalStateException("Nothing to share"))
+    if (files.size == 1 && withContext(Dispatchers.IO) { files.first().isDirectory }) {
+        return shareFiles(context, files)
+    }
+    val hasDir = withContext(Dispatchers.IO) { files.any { it.isDirectory } }
+    if (hasDir) return Result.failure(IllegalStateException("Cannot share folders"))
+    val resolved = ArrayList<File>(files.size)
+    for (file in files) {
+        val prepared = prepareFileForExternal(context, file, stageFile)
+        val staged = prepared.getOrElse { return Result.failure(it) }
+        resolved.add(staged)
+    }
+    return shareFiles(context, resolved)
+}
+
 fun shareFiles(context: Context, files: List<File>): Result<Unit> = runCatching {
     if (files.isEmpty()) error("Nothing to share")
     if (files.size == 1 && files.first().isDirectory) {
@@ -1056,10 +1095,20 @@ internal fun joinPaths(files: List<File>, quote: Boolean): String =
         if (quote) "'" + path.replace("'", "'\\''") + "'" else path
     }
 
-suspend fun queryOpenWith(context: Context, file: File, mime: String): List<ResolveInfo> =
+suspend fun queryOpenWith(
+    context: Context,
+    file: File,
+    mime: String,
+    stageFile: (suspend (File) -> Result<File>)? = null
+): List<ResolveInfo> =
     withContext(Dispatchers.IO) {
+        val target = if (stageFile != null) {
+            prepareFileForExternal(context, file, stageFile).getOrNull() ?: return@withContext emptyList()
+        } else {
+            file
+        }
         val uri = runCatching {
-            FileProvider.getUriForFile(context, "${context.packageName}.provider", file)
+            FileProvider.getUriForFile(context, "${context.packageName}.provider", target)
         }.getOrNull() ?: return@withContext emptyList()
         val pm = context.packageManager
         fun query(type: String) = pm.queryIntentActivities(

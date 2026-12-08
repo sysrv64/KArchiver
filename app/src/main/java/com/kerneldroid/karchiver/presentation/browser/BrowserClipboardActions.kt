@@ -14,6 +14,7 @@ import com.kerneldroid.karchiver.data.archive.TaskStatus
 import com.kerneldroid.karchiver.data.buildCopyPlan
 import com.kerneldroid.karchiver.data.conflictsAmong
 import com.kerneldroid.karchiver.data.elevation.ElevatedFS
+import com.kerneldroid.karchiver.data.trash.TrashEntry
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.update
@@ -365,6 +366,7 @@ internal fun BrowserViewModel.undoImpl(onDone: (Result<Unit>) -> Unit) {
             val op = undoRedo.popUndo() ?: return@withLock
             syncUndoRedoState()
             val elevated = elevationEngine()
+            var redoOp: ReversibleFileOp = op
             val r: Result<Unit> = when (op) {
                 is ReversibleFileOp.Rename -> {
                     val current = File(op.parent, op.newName)
@@ -402,16 +404,30 @@ internal fun BrowserViewModel.undoImpl(onDone: (Result<Unit>) -> Unit) {
                         Result.failure(IllegalStateException("Trash unavailable"))
                     } else {
                         var failed: Throwable? = null
+                        val updatedEntries = ArrayList<TrashEntry>(op.entries.size)
                         for (entry in op.entries.asReversed()) {
                             val res = trash.restore(entry, elevated)
-                            if (res.isFailure) failed = res.exceptionOrNull()
+                            res.fold(
+                                onSuccess = { restoredFile ->
+                                    updatedEntries.add(entry.copy(originalPath = restoredFile.absolutePath))
+                                },
+                                onFailure = { err ->
+                                    updatedEntries.add(entry)
+                                    failed = err
+                                }
+                            )
                         }
-                        if (failed == null) Result.success(Unit) else Result.failure(failed)
+                        if (failed == null) {
+                            redoOp = ReversibleFileOp.TrashDelete(updatedEntries.asReversed())
+                            Result.success(Unit)
+                        } else {
+                            Result.failure(failed)
+                        }
                     }
                 }
                 is ReversibleFileOp.StageDelete -> undoRedo.restoreStagedDelete(op.items)
             }
-            if (r.isSuccess) undoRedo.pushRedo(op) else undoRedo.pushUndo(op)
+            if (r.isSuccess) undoRedo.pushRedo(redoOp) else undoRedo.pushUndo(op)
             syncUndoRedoState()
             invalidateFolderSize(recompute = false)
             refresh()

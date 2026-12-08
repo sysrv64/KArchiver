@@ -290,8 +290,8 @@ class ArchiveExplorerViewModel(
         if (paths.isEmpty()) return false
         _state.value = _state.value.copy(isLoading = true, error = null)
         return try {
-            val result = runHeavyOp(withTaskId = false) {
-                repo.deleteArchiveEntries(archive, paths, currentPassword.ifEmpty { null })
+            val result = runHeavyOp(withTaskId = true) { taskId ->
+                repo.deleteArchiveEntries(archive, paths, currentPassword.ifEmpty { null }, taskId = taskId)
             }
             result.fold(
                 onSuccess = {
@@ -327,8 +327,8 @@ class ArchiveExplorerViewModel(
         if (target == from) return true
         _state.value = _state.value.copy(isLoading = true, error = null)
         return try {
-            val result = runHeavyOp(withTaskId = false) {
-                repo.renameArchiveEntry(archive, from, target, currentPassword.ifEmpty { null })
+            val result = runHeavyOp(withTaskId = true) { taskId ->
+                repo.renameArchiveEntry(archive, from, target, currentPassword.ifEmpty { null }, taskId = taskId)
             }
             result.fold(
                 onSuccess = {
@@ -355,8 +355,8 @@ class ArchiveExplorerViewModel(
         }
         _state.value = _state.value.copy(isLoading = true, error = null)
         return try {
-            val result = runHeavyOp(withTaskId = false) {
-                repo.setArchiveEntryMeta(archive, path, millis, -1, currentPassword.ifEmpty { null })
+            val result = runHeavyOp(withTaskId = true) { taskId ->
+                repo.setArchiveEntryMeta(archive, path, millis, -1, currentPassword.ifEmpty { null }, taskId = taskId)
             }
             result.fold(
                 onSuccess = {
@@ -383,8 +383,8 @@ class ArchiveExplorerViewModel(
         }
         _state.value = _state.value.copy(isLoading = true, error = null)
         return try {
-            val result = runHeavyOp(withTaskId = false) {
-                repo.setArchiveEntryMeta(archive, path, -1L, mode, currentPassword.ifEmpty { null })
+            val result = runHeavyOp(withTaskId = true) { taskId ->
+                repo.setArchiveEntryMeta(archive, path, -1L, mode, currentPassword.ifEmpty { null }, taskId = taskId)
             }
             result.fold(
                 onSuccess = {
@@ -409,8 +409,8 @@ class ArchiveExplorerViewModel(
         _state.value = _state.value.copy(isLoading = true, error = null)
         val dest = _state.value.insidePath
         try {
-            val result = runHeavyOp(withTaskId = false) {
-                repo.addFilesToArchive(archive, sources, dest, currentPassword.ifEmpty { null })
+            val result = runHeavyOp(withTaskId = true) { taskId ->
+                repo.addFilesToArchive(archive, sources, dest, currentPassword.ifEmpty { null }, taskId = taskId)
             }
             result.fold(
                 onSuccess = {

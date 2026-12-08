@@ -418,6 +418,9 @@ class BrowserViewModel(
 
     internal fun elevationEngine(): ElevatedFS? = elevationEngineFor(_state.value.elevationMode)
 
+    suspend fun stageFileForExternal(file: File): Result<File> =
+        repo.stageForOpen(file, elevationEngine())
+
     fun applyExplorerPrefs(sortBy: SortBy, ascending: Boolean, viewMode: ViewMode, foldersFirst: Boolean) {
         val s = _state.value
         if (s.sortBy == sortBy && s.ascending == ascending && s.viewMode == viewMode && s.foldersFirst == foldersFirst) return
@@ -583,7 +586,7 @@ class BrowserViewModel(
                             searchCapped = false,
                             selected = selected,
                             isSelectionMode = if (silent) selected.isNotEmpty() else s.isSelectionMode,
-                            accessIssue = if (items.isEmpty()) listing.accessIssue else null
+                            accessIssue = listing.accessIssue
                         )
                     }
                 }
@@ -731,9 +734,9 @@ class BrowserViewModel(
 
     fun setSort(sort: SortBy) {
         val s = _state.value
-        val asc = if (s.sortBy == sort) !s.ascending else true
-        _state.value = s.copy(sortBy = sort, ascending = asc)
-        persistExplorerPrefs(sort = sort, ascending = asc)
+        if (s.sortBy == sort) return
+        _state.value = s.copy(sortBy = sort)
+        persistExplorerPrefs(sort = sort)
         refresh()
     }
 
