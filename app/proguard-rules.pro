@@ -1,4 +1,4 @@
-# JNI bridge to native Rust library (libkarchiver.so)
+# JNI bridge to native Rust library (libkarchiver_rs.so)
 -keep class com.kerneldroid.karchiver.data.RustBridge {
     *;
 }
@@ -30,20 +30,3 @@
 -keep @androidx.room.Database class * { *; }
 -keep class * extends androidx.room.RoomDatabase { *; }
 -keep class * extends androidx.room.RoomDatabase$* { *; }
-
-# kotlinx.serialization
--keepattributes *Annotation*, InnerClasses
--dontnote kotlinx.serialization.AnnotationsKt
--keepclassmembers class kotlinx.serialization.json.** {
-    *** Companion;
-}
--keepclasseswithmembers class kotlinx.serialization.json.** {
-    kotlinx.serialization.KSerializer serializer(...);
-}
--keep,includedescriptorclasses class com.kerneldroid.karchiver.**$$serializer { *; }
--keepclassmembers class com.kerneldroid.karchiver.** {
-    *** Companion;
-}
--keepclasseswithmembers class com.kerneldroid.karchiver.** {
-    kotlinx.serialization.KSerializer serializer(...);
-}

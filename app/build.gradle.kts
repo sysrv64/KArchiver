@@ -1,20 +1,27 @@
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
-    alias(libs.plugins.kotlin.serialization)
     alias(libs.plugins.ksp)
 }
 
-fun envValue(name: String): String? = System.getenv(name)?.takeIf { it.isNotBlank() }
+fun envValue(name: String): String? =
+    providers.environmentVariable(name).orNull?.takeIf { it.isNotBlank() }
 
 val releaseKeystore = envValue("KARCHIVER_KEYSTORE")
 val ephemeralDebugKeystore = envValue("KARCHIVER_DEBUG_KEYSTORE")
+val generatedJniLibsDir = layout.buildDirectory.dir("generated/jniLibs")
 
 android {
     namespace = "com.kerneldroid.karchiver"
     compileSdk {
         version = release(37) {
             minorApiLevel = 2
+        }
+    }
+
+    sourceSets {
+        getByName("main") {
+            jniLibs.directories.add(generatedJniLibsDir.get().asFile.absolutePath)
         }
     }
 
@@ -98,7 +105,7 @@ ksp {
 }
 
 dependencies {
-    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
+    coreLibraryDesugaring(libs.desugar.jdk.libs)
 
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
@@ -108,13 +115,12 @@ dependencies {
     implementation(libs.androidx.compose.ui)
     implementation(libs.androidx.compose.ui.graphics)
     implementation(libs.androidx.compose.ui.tooling.preview)
-    implementation("androidx.compose.foundation:foundation")
+    implementation(libs.androidx.compose.foundation)
     implementation(libs.androidx.compose.material3)
     implementation(libs.material)
     implementation(libs.androidx.navigation.compose)
     implementation(libs.androidx.adaptive)
     implementation(libs.androidx.datastore.preferences)
-    implementation(libs.androidx.documentfile)
     implementation(libs.androidx.room.runtime)
     implementation(libs.androidx.room.ktx)
     ksp(libs.androidx.room.compiler)
@@ -122,7 +128,6 @@ dependencies {
     implementation(libs.coil.compose)
     implementation(libs.coil.svg)
     implementation(libs.coil.video)
-    implementation(libs.kotlinx.serialization.json)
     implementation(libs.kotlinx.coroutines.core)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.nightzuku.api)
@@ -138,14 +143,27 @@ dependencies {
 }
 
 tasks.register<Exec>("cargoBuild") {
-    workingDir = file("../rust")
+    val rustDir = layout.projectDirectory.dir("../rust")
+    val outDir = generatedJniLibsDir.get().asFile
+    workingDir = rustDir.asFile
+    inputs.dir(rustDir.dir("src"))
+    inputs.files(
+        rustDir.file("Cargo.toml"),
+        rustDir.file("Cargo.lock"),
+        rustDir.file("rust-toolchain.toml"),
+    )
+    outputs.dir(generatedJniLibsDir)
     commandLine(
         "cargo", "ndk",
         "-t", "arm64-v8a",
         "-t", "x86_64",
         "--platform", "26",
-        "-o", "../app/src/main/jniLibs",
-        "build", "--release", "--lib"
+        "-o", outDir.absolutePath,
+        "build", "--release", "--lib", "--locked",
     )
 }
-tasks.named("preBuild") { dependsOn("cargoBuild") }
+tasks.matching {
+    it.name == "mergeDebugJniLibFolders" || it.name == "mergeReleaseJniLibFolders"
+}.configureEach {
+    dependsOn("cargoBuild")
+}

@@ -2,7 +2,9 @@
 """Verify AndroidManifest.xml capabilities, repository hygiene, and Rust Cargo.toml config.
 
 Checks:
-- AndroidManifest.xml: ChromeOS touchscreen/type.pc features required="false",
+- AndroidManifest.xml: Googlebook (Googlebook OS / native Android 17 Desktop,
+  android.hardware.type.pc) and legacy Chromebook (ChromeOS ARCVM, org.chromium.arc,
+  /mnt/chromeos/MyFiles) touchscreen/type.pc features required="false",
   application resizeableActivity="true", exported MainActivity with MAIN/LAUNCHER,
   and FileProvider with valid @xml/file_paths resource.
 - Tracked source and test files: zero leaked personal home directories or private
@@ -98,7 +100,9 @@ class TestRepoHygiene(unittest.TestCase):
         self.assertTrue(MANIFEST_PATH.is_file(), "AndroidManifest.xml not found")
         root = ET.parse(MANIFEST_PATH).getroot()
 
-        # ChromeOS / desktop compatibility uses-feature declarations
+        # Googlebook (Googlebook OS / native Android 17 Desktop, android.hardware.type.pc)
+        # and legacy Chromebook (ChromeOS ARCVM, org.chromium.arc, /mnt/chromeos/MyFiles)
+        # desktop compatibility uses-feature declarations
         features = {
             elem.attrib.get(f"{ANDROID_NS}name"): elem.attrib.get(f"{ANDROID_NS}required")
             for elem in root.findall("uses-feature")
