@@ -148,7 +148,7 @@ object SafFs {
                     while (c.moveToNext()) {
                         try {
                             val name = c.getString(nameIdx) ?: continue
-                        if (!isSafeDocumentName(name)) return@withContext null
+                            if (!isSafeDocumentName(name)) return@withContext null
                             val mime = if (mimeIdx >= 0) {
                                 try {
                                     c.getString(mimeIdx)
