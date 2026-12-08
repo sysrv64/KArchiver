@@ -1,0 +1,105 @@
+package com.kerneldroid.karchiver.presentation.browser
+
+import android.os.Environment
+import androidx.annotation.StringRes
+import com.kerneldroid.karchiver.R
+import com.kerneldroid.karchiver.data.DirectoryAccessIssue
+import com.kerneldroid.karchiver.data.FileItem
+import com.kerneldroid.karchiver.data.PreviewListing
+import com.kerneldroid.karchiver.data.SortBy
+import com.kerneldroid.karchiver.data.TestReport
+import com.kerneldroid.karchiver.data.TypeFilter
+import java.io.File
+
+enum class ViewMode { LIST, GRID }
+
+data class SearchSettings(
+    val searchInContent: Boolean = false,
+    val searchInArchives: Boolean = true,
+    val caseSensitive: Boolean = false,
+    val maxScanMb: Int = 5
+)
+
+data class ArchivePreviewUiState(
+    val file: File? = null,
+    val isLoading: Boolean = false,
+    val listing: PreviewListing? = null,
+    @StringRes val error: Int? = null,
+    val passwordUsed: String = ""
+)
+
+data class VerifyUiState(
+    val file: File? = null,
+    val isLoading: Boolean = false,
+    val report: TestReport? = null,
+    @StringRes val error: Int? = null,
+    val passwordUsed: String = ""
+)
+
+sealed interface ConflictRequest {
+    val destDir: File
+    val existingNames: Set<String>
+    val names: List<String>
+
+    data class Paste(
+        val files: List<File>,
+        val move: Boolean,
+        override val destDir: File,
+        override val existingNames: Set<String>,
+        override val names: List<String>
+    ) : ConflictRequest
+
+    data class Extract(
+        val archive: File,
+        val password: String,
+        val topLevel: List<String>,
+        override val destDir: File,
+        override val existingNames: Set<String>,
+        override val names: List<String>,
+        val relaxLimits: Boolean = false
+    ) : ConflictRequest
+}
+
+data class FolderSizeState(
+    val path: String = "",
+    val bytes: Long? = null,
+    val isCalculating: Boolean = false
+)
+
+data class BrowserUiState(
+    val currentDir: File = Environment.getExternalStorageDirectory(),
+    val items: List<FileItem> = emptyList(),
+    val selected: Set<String> = emptySet(),
+    val sortBy: SortBy = SortBy.NAME,
+    val typeFilter: TypeFilter = TypeFilter.ALL,
+    val canUndo: Boolean = false,
+    val canRedo: Boolean = false,
+    val opRevision: Long = 0L,
+    val ascending: Boolean = true,
+    val viewMode: ViewMode = ViewMode.LIST,
+    val query: String = "",
+    val favorites: Set<String> = emptySet(),
+    val hideHidden: Boolean = false,
+    val foldersFirst: Boolean = true,
+    val trashEnabled: Boolean = false,
+    val systemBrowsing: Boolean = false,
+    val elevationMode: String = "off",
+    val isLoading: Boolean = false,
+    val isSelectionMode: Boolean = false,
+    val searchDeep: Boolean = false,
+    val searchScanned: Int = 0,
+    val searchCapped: Boolean = false,
+    val accessIssue: DirectoryAccessIssue? = null
+)
+
+@StringRes
+internal fun previewArchiveError(e: Throwable): Int {
+    val msg = e.message ?: ""
+    return when {
+        msg.contains("wrong password", ignoreCase = true) -> R.string.browser_wrong_password
+        msg.contains("password required", ignoreCase = true) -> R.string.browser_password_required
+        msg.contains("cancel", ignoreCase = true) -> R.string.browser_cancelled
+        msg.contains("unsupported", ignoreCase = true) -> R.string.browser_preview_unsupported
+        else -> R.string.browser_could_not_read_archive
+    }
+}

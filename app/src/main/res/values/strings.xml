@@ -15,4 +15,6 @@
     <string name="action_extract_to">Extract to...</string>
     <string name="action_select_all">Select all</string>
     <string name="empty_folder">Folder is empty</string>
+    <string name="browser_copying">Copying files</string>
+    <string name="browser_moving">Moving files</string>
 </resources>

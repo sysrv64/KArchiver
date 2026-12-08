@@ -14,4 +14,6 @@
     <string name="action_extract_to">解压到…</string>
     <string name="action_select_all">全选</string>
     <string name="empty_folder">文件夹为空</string>
+    <string name="browser_copying">正在复制</string>
+    <string name="browser_moving">正在移动</string>
 </resources>

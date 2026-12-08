@@ -1,0 +1,669 @@
+@file:OptIn(ExperimentalMaterial3Api::class)
+
+package com.kerneldroid.karchiver.presentation.browser
+
+import android.content.Context
+import android.content.pm.ResolveInfo
+import android.net.Uri
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.kerneldroid.karchiver.R
+import com.kerneldroid.karchiver.data.ConflictPolicy
+import com.kerneldroid.karchiver.data.FileItem
+import com.kerneldroid.karchiver.data.FormatRegistry
+import com.kerneldroid.karchiver.data.IncomingUriResolver
+import com.kerneldroid.karchiver.data.MediaScanHelper
+import com.kerneldroid.karchiver.data.archive.ArchiveTask
+import com.kerneldroid.karchiver.data.archive.TaskKind
+import com.kerneldroid.karchiver.data.elevation.elevationEngineFor
+import com.kerneldroid.karchiver.data.formatBytes
+import com.kerneldroid.karchiver.presentation.LocalQuoteCopyPath
+import com.kerneldroid.karchiver.presentation.components.AppSymbols
+import com.kerneldroid.karchiver.presentation.components.CreateKind
+import com.kerneldroid.karchiver.presentation.components.CreateNameDialog
+import com.kerneldroid.karchiver.presentation.components.Icon
+import java.io.File
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+@Composable
+internal fun BrowserActionFlows(
+    vm: BrowserViewModel,
+    state: BrowserUiState,
+    selectedItems: List<FileItem>,
+    propsFile: File?,
+    onPropsFileChange: (File?) -> Unit,
+    renameFile: File?,
+    onRenameFileChange: (File?) -> Unit,
+    showBatchRename: Boolean,
+    onDismissBatchRename: () -> Unit,
+    openWithFile: File?,
+    openWithApps: List<ResolveInfo>,
+    onOpenWithReady: (File, List<ResolveInfo>) -> Unit,
+    onDismissOpenWith: () -> Unit,
+    conflict: ConflictRequest?,
+    showDeleteConfirm: Boolean,
+    onDismissDeleteConfirm: () -> Unit,
+    externalFile: File?,
+    onExternalHandled: () -> Unit,
+    onPendingExtractChange: (File?) -> Unit,
+    verify: VerifyUiState,
+    activeOp: ArchiveTask?,
+    dialogVisible: Boolean,
+    verifyActive: Boolean,
+    createKind: CreateKind?,
+    onDismissCreate: () -> Unit,
+    snackbar: SnackbarHostState,
+    scope: CoroutineScope
+) {
+    val context = LocalContext.current
+    val quoteCopyPath = LocalQuoteCopyPath.current
+
+    propsFile?.let { file ->
+        val target = remember(file, state.elevationMode) {
+            FilePropertiesTarget(
+                file = file,
+                repo = vm.repository,
+                elevated = state.elevationMode != "off",
+                elevatedFs = elevationEngineFor(state.elevationMode),
+                onRenameRequest = { newName, onDone ->
+                    vm.renameFile(file, newName) { r ->
+                        scope.launch {
+                            snackbar.showSnackbar(
+                                if (r.isSuccess) context.getString(R.string.browser_renamed_to, r.getOrNull()?.name ?: newName)
+                                else context.getString(
+                                    vm.archiveOpMessage(r.exceptionOrNull(), R.string.browser_renamed, R.string.browser_could_not_rename)
+                                )
+                            )
+                        }
+                        if (r.isSuccess) onPropsFileChange(null)
+                        onDone(r.map { })
+                    }
+                },
+                onSetModifiedRequest = { millis, onDone -> vm.setFileModified(file, millis, onDone) },
+                onChmodRequest = { mode, onDone -> vm.chmodFile(file, mode, onDone) }
+            )
+        }
+        PropertiesSheet(target = target, onDismiss = { onPropsFileChange(null) })
+    }
+
+    renameFile?.let { file ->
+        var draft by remember(file.absolutePath) {
+            mutableStateOf(
+                TextFieldValue(
+                    text = file.name,
+                    selection = initialRenameSelection(file.name, file.isDirectory)
+                )
+            )
+        }
+        val focusRequester = remember { FocusRequester() }
+        LaunchedEffect(Unit) { focusRequester.requestFocus() }
+        AlertDialog(
+            onDismissRequest = { onRenameFileChange(null) },
+            icon = { Icon(AppSymbols.Edit, null) },
+            title = { Text(stringResource(R.string.action_rename)) },
+            text = {
+                OutlinedTextField(
+                    value = draft,
+                    onValueChange = { draft = it },
+                    label = { Text(stringResource(R.string.word_name)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().focusRequester(focusRequester)
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = draft.text.isNotBlank() && draft.text.trim() != file.name,
+                    onClick = {
+                        val newName = draft.text.trim()
+                        onRenameFileChange(null)
+                        vm.clearSelection()
+                        vm.renameFile(file, newName) { r ->
+                            scope.launch {
+                                snackbar.showSnackbar(
+                                    if (r.isSuccess) context.getString(R.string.browser_renamed_to, r.getOrNull()?.name ?: newName)
+                                    else context.getString(
+                                        vm.archiveOpMessage(r.exceptionOrNull(), R.string.browser_renamed, R.string.browser_could_not_rename)
+                                    )
+                                )
+                            }
+                        }
+                    }
+                ) { Text(stringResource(R.string.action_rename)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { onRenameFileChange(null) }) { Text(stringResource(R.string.action_cancel)) }
+            }
+        )
+    }
+
+    if (showBatchRename && selectedItems.size > 1) {
+        val visibleNames = remember(state.items) { state.items.map { it.name }.toSet() }
+        val existingNames by produceState(
+            initialValue = visibleNames,
+            state.currentDir.absolutePath,
+            state.elevationMode,
+            visibleNames
+        ) {
+            val fullNames = withContext(Dispatchers.IO) {
+                vm.repository.listNames(state.currentDir, elevationEngineFor(state.elevationMode))
+            }
+            value = if (fullNames.isNotEmpty()) fullNames + visibleNames else visibleNames
+        }
+        BatchRenameDialog(
+            items = selectedItems,
+            existingNames = existingNames,
+            onApply = { planned ->
+                onDismissBatchRename()
+                vm.batchRename(planned) { r ->
+                    scope.launch {
+                        snackbar.showSnackbar(
+                            r.fold(
+                                onSuccess = { count ->
+                                    context.resources.getQuantityString(R.plurals.browser_batch_renamed_count, count, count)
+                                },
+                                onFailure = {
+                                    context.getString(R.string.browser_could_not_rename)
+                                }
+                            )
+                        )
+                    }
+                }
+            },
+            onDismiss = onDismissBatchRename
+        )
+    }
+
+    if (openWithFile != null) {
+        OpenWithDialog(
+            apps = openWithApps,
+            packageManager = context.packageManager,
+            onDismiss = onDismissOpenWith,
+            onPick = { app ->
+                val mime = if (openWithFile.isDirectory) "*/*"
+                else FormatRegistry.forExtension(openWithFile.extension).mime
+                launchOpenWith(context, openWithFile, mime, app).onFailure {
+                    scope.launch { snackbar.showSnackbar(context.getString(R.string.browser_cannot_open_with)) }
+                }
+                onDismissOpenWith()
+            }
+        )
+    }
+
+    if (conflict != null) {
+        val itemCount = conflict.names.size
+        AlertDialog(
+            onDismissRequest = { vm.dismissConflict() },
+            icon = { Icon(AppSymbols.ContentCopy, null) },
+            title = {
+                Text(pluralStringResource(R.plurals.browser_conflict_items_exist, itemCount, itemCount))
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = stringResource(R.string.browser_destination_contains),
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    conflict.names.take(5).forEach { name ->
+                        Text(
+                            text = stringResource(R.string.browser_bullet_item, name),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    if (itemCount > 5) {
+                        Text(
+                            text = pluralStringResource(R.plurals.browser_and_more, itemCount - 5, itemCount - 5),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(onClick = { vm.resolveConflict(ConflictPolicy.SKIP) }) {
+                        Text(stringResource(R.string.word_skip))
+                    }
+                    TextButton(onClick = { vm.resolveConflict(ConflictPolicy.KEEP_BOTH) }) {
+                        Text(stringResource(R.string.word_keep_both))
+                    }
+                    TextButton(onClick = { vm.resolveConflict(ConflictPolicy.REPLACE) }) {
+                        Text(stringResource(R.string.word_replace))
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { vm.dismissConflict() }) { Text(stringResource(R.string.action_cancel)) }
+            }
+        )
+    }
+
+    if (showDeleteConfirm) {
+        val count = state.selected.size
+        val trash = state.trashEnabled
+        AlertDialog(
+            onDismissRequest = onDismissDeleteConfirm,
+            title = {
+                Text(
+                    if (trash) {
+                        pluralStringResource(R.plurals.browser_move_to_trash_title, count, count)
+                    } else {
+                        pluralStringResource(R.plurals.browser_delete_title, count, count)
+                    }
+                )
+            },
+            text = {
+                Text(
+                    stringResource(
+                        if (trash) R.string.browser_trash_restore_hint else R.string.browser_delete_irreversible
+                    )
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    onDismissDeleteConfirm()
+                    vm.deleteSelection { r ->
+                        showDeleteResultSnackbar(context, scope, snackbar, vm, trash, r)
+                    }
+                }) { Text(stringResource(if (trash) R.string.action_move else R.string.action_delete)) }
+            },
+            dismissButton = {
+                TextButton(onClick = onDismissDeleteConfirm) { Text(stringResource(R.string.action_cancel)) }
+            }
+        )
+    }
+
+    externalFile?.let { file ->
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(onDismissRequest = onExternalHandled, sheetState = sheetState) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    file.name,
+                    style = MaterialTheme.typography.titleLarge,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    file.parentFile?.absolutePath ?: "",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(Modifier.height(8.dp))
+                if (FormatRegistry.isArchiveFile(file.name)) {
+                    SheetActionRow(AppSymbols.Visibility, stringResource(R.string.browser_preview)) {
+                        onExternalHandled()
+                        vm.openPreview(file)
+                    }
+                    SheetActionRow(AppSymbols.FolderOpen, stringResource(R.string.action_extract)) {
+                        onPendingExtractChange(file)
+                        onExternalHandled()
+                    }
+                    SheetActionRow(AppSymbols.Verified, stringResource(R.string.browser_verify)) {
+                        onExternalHandled()
+                        vm.verifyArchive(file)
+                    }
+                }
+                SheetActionRow(AppSymbols.OpenInNew, stringResource(R.string.action_open_with)) {
+                    scope.launch {
+                        val mime = FormatRegistry.forExtension(file.extension).mime
+                        onOpenWithReady(file, queryOpenWith(context, file, mime))
+                    }
+                    onExternalHandled()
+                }
+                SheetActionRow(AppSymbols.Share, stringResource(R.string.action_share)) {
+                    shareFiles(context, listOf(file))
+                    onExternalHandled()
+                }
+                SheetActionRow(AppSymbols.Info, stringResource(R.string.action_properties)) {
+                    onPropsFileChange(file)
+                    onExternalHandled()
+                }
+                SheetActionRow(AppSymbols.ContentCopy, stringResource(R.string.browser_copy_path)) {
+                    copyPaths(context, listOf(file), quoteCopyPath)
+                    onExternalHandled()
+                }
+            }
+        }
+    }
+
+    val verifyFile = verify.file
+    val verifyReport = verify.report
+    val verifyError = verify.error
+    if (verifyFile != null && !verify.isLoading && (verifyReport != null || verifyError != null)) {
+        var verifyPassword by remember(verifyFile.absolutePath, verify.passwordUsed) { mutableStateOf("") }
+        val needsVerifyPassword = (verifyReport?.passwordRequired == true) ||
+            verifyError == R.string.browser_password_required || verifyError == R.string.browser_wrong_password
+        AlertDialog(
+            onDismissRequest = vm::closeVerify,
+            icon = {
+                Icon(
+                    if (verifyReport != null && verifyReport.ok) AppSymbols.Verified else AppSymbols.ErrorOutline,
+                    null
+                )
+            },
+            title = { Text(verifyFile.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            text = {
+                when {
+                    verifyError != null && !needsVerifyPassword -> Text(stringResource(verifyError))
+                    verifyReport == null && !needsVerifyPassword -> Text(stringResource(R.string.browser_verification_failed))
+                    verifyReport != null && !verifyReport.passwordRequired && verifyReport.ok ->
+                        Text(pluralStringResource(R.plurals.browser_archive_ok, verifyReport.entries, verifyReport.entries))
+                    verifyReport != null && !verifyReport.passwordRequired -> {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(stringResource(R.string.browser_archive_damaged, verifyReport.failures.size, verifyReport.entries))
+                            verifyReport.failures.take(5).forEach { failure ->
+                                Text(
+                                    stringResource(R.string.browser_failure_line, failure.name, failure.reason),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            if (verifyReport.failures.size > 5) {
+                                Text(
+                                    pluralStringResource(
+                                        R.plurals.browser_and_more_failures,
+                                        verifyReport.failures.size - 5,
+                                        verifyReport.failures.size - 5
+                                    ),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                    else -> {
+                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Text(
+                                text = stringResource(verifyError ?: R.string.browser_password_required),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = if (verifyError == R.string.browser_wrong_password) MaterialTheme.colorScheme.error
+                                else MaterialTheme.colorScheme.onSurface
+                            )
+                            PasswordField(
+                                value = verifyPassword,
+                                onValueChange = { verifyPassword = it },
+                                label = stringResource(R.string.word_password),
+                                isError = verifyError == R.string.browser_wrong_password,
+                                onDone = {
+                                    if (verifyPassword.isNotEmpty()) {
+                                        val entered = verifyPassword
+                                        verifyPassword = ""
+                                        vm.verifyArchive(verifyFile, entered)
+                                    }
+                                }
+                            )
+                            Button(
+                                onClick = {
+                                    val entered = verifyPassword
+                                    verifyPassword = ""
+                                    vm.verifyArchive(verifyFile, entered)
+                                },
+                                enabled = verifyPassword.isNotEmpty()
+                            ) { Text(stringResource(R.string.browser_verify_with_password)) }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = vm::closeVerify) { Text(stringResource(R.string.action_ok)) }
+            }
+        )
+    }
+
+    ActiveTaskBannerDialog(
+        vm = vm,
+        activeOp = activeOp,
+        dialogVisible = dialogVisible,
+        verifyActive = verifyActive
+    )
+
+    createKind?.let { kind ->
+        CreateNameDialog(
+            kind = kind,
+            onConfirm = { name ->
+                onDismissCreate()
+                if (kind == CreateKind.FOLDER) {
+                    vm.createFolder(name) { r ->
+                        scope.launch {
+                            val res = snackbar.showSnackbar(
+                                message = context.getString(
+                                    if (r.isSuccess) R.string.browser_folder_created else R.string.browser_create_folder_failed
+                                ),
+                                actionLabel = if (r.isSuccess) context.getString(R.string.action_undo) else null,
+                                duration = SnackbarDuration.Short
+                            )
+                            if (res == SnackbarResult.ActionPerformed) {
+                                vm.undo()
+                            }
+                        }
+                    }
+                } else {
+                    vm.createFile(name) { r ->
+                        scope.launch {
+                            val res = snackbar.showSnackbar(
+                                message = context.getString(
+                                    if (r.isSuccess) R.string.browser_file_created else R.string.browser_create_file_failed
+                                ),
+                                actionLabel = if (r.isSuccess) context.getString(R.string.action_undo) else null,
+                                duration = SnackbarDuration.Short
+                            )
+                            if (res == SnackbarResult.ActionPerformed) {
+                                vm.undo()
+                            }
+                        }
+                    }
+                }
+            },
+            onDismiss = onDismissCreate
+        )
+    }
+}
+
+@Composable
+internal fun ActiveTaskBannerDialog(
+    vm: BrowserViewModel,
+    activeOp: ArchiveTask?,
+    dialogVisible: Boolean,
+    verifyActive: Boolean
+) {
+    if (!((activeOp != null && dialogVisible) || verifyActive)) return
+    val context = LocalContext.current
+
+    if (activeOp != null && dialogVisible) {
+        val hasTotal = activeOp.total > 0L
+        val fraction = activeOp.fraction ?: 0f
+        val percent = (fraction * 100).toInt()
+        val titleRes = when (activeOp.kind) {
+            TaskKind.COMPRESS -> R.string.browser_compressing
+            TaskKind.EXTRACT -> R.string.browser_extracting
+            TaskKind.COPY -> R.string.browser_copying
+            TaskKind.MOVE -> R.string.browser_moving
+        }
+        AlertDialog(
+            onDismissRequest = {},
+            title = { Text(stringResource(titleRes)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(activeOp.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (hasTotal) {
+                        LinearProgressIndicator(
+                            progress = { fraction },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Text(
+                            stringResource(
+                                R.string.browser_progress_of,
+                                formatBytes(activeOp.done),
+                                formatBytes(activeOp.total),
+                                percent
+                            )
+                        )
+                    } else {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        Text(stringResource(R.string.browser_working))
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { vm.hideProgressDialog() }) { Text(stringResource(R.string.browser_hide)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { vm.cancelArchiveOp(context) }) { Text(stringResource(R.string.action_cancel)) }
+            }
+        )
+    } else {
+        AlertDialog(
+            onDismissRequest = {},
+            title = { Text(stringResource(R.string.browser_working_with_archive)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    Text(stringResource(R.string.browser_verifying_archive))
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { vm.cancelArchiveOp() }) { Text(stringResource(R.string.action_cancel)) }
+            }
+        )
+    }
+}
+
+internal fun showDeleteResultSnackbar(
+    context: Context,
+    scope: CoroutineScope,
+    snackbar: SnackbarHostState,
+    vm: BrowserViewModel,
+    trash: Boolean,
+    result: Result<*>
+) {
+    scope.launch {
+        val res = snackbar.showSnackbar(
+            message = if (result.isSuccess) {
+                context.getString(if (trash) R.string.browser_moved_to_trash else R.string.browser_deleted)
+            } else {
+                result.exceptionOrNull()?.message ?: context.getString(R.string.browser_delete_failed)
+            },
+            actionLabel = if (result.isSuccess) context.getString(R.string.action_undo) else null,
+            duration = SnackbarDuration.Short
+        )
+        if (res == SnackbarResult.ActionPerformed) {
+            vm.undo()
+        }
+    }
+}
+
+internal fun launchDropUris(
+    context: Context,
+    scope: CoroutineScope,
+    snackbar: SnackbarHostState,
+    vm: BrowserViewModel,
+    elevationMode: String,
+    uris: List<Uri>,
+    targetDir: File,
+    onComplete: () -> Unit
+) {
+    scope.launch {
+        val copied = try {
+            withContext(Dispatchers.IO) {
+                var count = 0
+                val elevated = elevationEngineFor(elevationMode)
+                if (!targetDir.isDirectory && elevated == null) return@withContext 0
+                val targetCanonical = runCatching { targetDir.canonicalPath }.getOrDefault(targetDir.absolutePath)
+                val incomingCacheCanonical = runCatching { File(context.cacheDir, "incoming").canonicalPath }.getOrNull()
+                for (uri in uris) {
+                    val source = runCatching { IncomingUriResolver.resolve(context, uri) }.getOrNull() ?: continue
+                    val sourceCanonical = runCatching { source.canonicalPath }.getOrDefault(source.absolutePath)
+                    val isStagedIncoming = incomingCacheCanonical != null &&
+                        sourceCanonical.startsWith(incomingCacheCanonical + File.separator)
+                    try {
+                        if (!source.exists()) continue
+                        val parentCanonical = source.parentFile?.let { p ->
+                            runCatching { p.canonicalPath }.getOrDefault(p.absolutePath)
+                        }
+                        if (sourceCanonical == targetCanonical ||
+                            parentCanonical == targetCanonical ||
+                            (source.isDirectory && targetCanonical.startsWith(sourceCanonical + File.separator))
+                        ) {
+                            continue
+                        }
+                        val result = vm.repository.copy(
+                            sources = listOf(source),
+                            destDir = targetDir,
+                            policy = ConflictPolicy.KEEP_BOTH,
+                            elevated = elevated
+                        )
+                        if (result.isSuccess) count++
+                    } finally {
+                        if (isStagedIncoming) {
+                            runCatching {
+                                source.delete()
+                                source.parentFile?.takeIf { it.list()?.isEmpty() == true }?.delete()
+                            }
+                        }
+                    }
+                }
+                if (count > 0) {
+                    MediaScanHelper.scanTree(context, targetDir)
+                }
+                count
+            }
+        } finally {
+            onComplete()
+        }
+        if (copied > 0) {
+            vm.refresh(silent = true)
+            snackbar.showSnackbar(context.getString(R.string.browser_pasted))
+        } else {
+            snackbar.showSnackbar(context.getString(R.string.browser_paste_failed))
+        }
+    }
+}

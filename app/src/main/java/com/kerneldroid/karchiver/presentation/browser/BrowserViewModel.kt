@@ -1,7 +1,6 @@
 package com.kerneldroid.karchiver.presentation.browser
 
 import android.content.Context
-import android.content.Intent
 import android.net.Uri
 import android.os.Environment
 import android.os.SystemClock
@@ -9,147 +8,51 @@ import androidx.annotation.StringRes
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.core.content.FileProvider
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.kerneldroid.karchiver.R
 import com.kerneldroid.karchiver.data.AppSettings
 import com.kerneldroid.karchiver.data.BatchRenameItem
+import com.kerneldroid.karchiver.data.CompressFormat
 import com.kerneldroid.karchiver.data.CompressionLevels
-import com.kerneldroid.karchiver.data.DirectoryAccessIssue
+import com.kerneldroid.karchiver.data.ConflictPolicy
 import com.kerneldroid.karchiver.data.FileItem
 import com.kerneldroid.karchiver.data.FileSystemRepository
-import com.kerneldroid.karchiver.data.ReversibleFileOp
-import com.kerneldroid.karchiver.data.buildCopyPlan
-import com.kerneldroid.karchiver.data.CompressFormat
+import com.kerneldroid.karchiver.data.SettingsRepository
+import com.kerneldroid.karchiver.data.SortBy
+import com.kerneldroid.karchiver.data.TypeFilter
+import com.kerneldroid.karchiver.data.archive.ArchiveTask
+import com.kerneldroid.karchiver.data.archive.TaskManager
 import com.kerneldroid.karchiver.data.compressionLevel
 import com.kerneldroid.karchiver.data.defaultCompressFormatEnum
-import com.kerneldroid.karchiver.data.ConflictPolicy
-import com.kerneldroid.karchiver.data.conflictsAmong
-import com.kerneldroid.karchiver.data.topLevelNames
-import com.kerneldroid.karchiver.data.uniqueName
-import com.kerneldroid.karchiver.data.FormatRegistry
-import com.kerneldroid.karchiver.data.elevation.isAndroidDataOrObbPath
-import com.kerneldroid.karchiver.data.isOwnAppExternalDataPath
 import com.kerneldroid.karchiver.data.elevation.ElevatedFS
 import com.kerneldroid.karchiver.data.elevation.elevationEngineFor
+import com.kerneldroid.karchiver.data.elevation.isAndroidDataOrObbPath
 import com.kerneldroid.karchiver.data.history.HistoryRepository
-import com.kerneldroid.karchiver.data.nameWithoutArchiveExtension
-import com.kerneldroid.karchiver.data.normalizeArchiveName
-import com.kerneldroid.karchiver.data.PreviewListing
+import com.kerneldroid.karchiver.data.isOwnAppExternalDataPath
 import com.kerneldroid.karchiver.data.search.DeepSearch
 import com.kerneldroid.karchiver.data.search.SearchOptions
 import com.kerneldroid.karchiver.data.search.matchesSearch
 import com.kerneldroid.karchiver.data.search.parseSearchQuery
 import com.kerneldroid.karchiver.data.search.requiresDeepSearch
-import com.kerneldroid.karchiver.data.SettingsRepository
-import com.kerneldroid.karchiver.data.archive.ArchiveTask
-import com.kerneldroid.karchiver.data.archive.TaskManager
-import com.kerneldroid.karchiver.data.archive.TaskStatus
-import com.kerneldroid.karchiver.data.SortBy
-import com.kerneldroid.karchiver.data.TypeFilter
-import com.kerneldroid.karchiver.data.TestReport
 import com.kerneldroid.karchiver.data.storage.AppVolume
-import com.kerneldroid.karchiver.data.watch.DirectoryWatcher
 import com.kerneldroid.karchiver.data.trash.TrashRepository
+import com.kerneldroid.karchiver.data.watch.DirectoryWatcher
 import com.kerneldroid.karchiver.presentation.storage.deepestVolumeFor
+import java.io.File
+import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
-import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import java.io.File
-
-enum class ViewMode { LIST, GRID }
 
 private const val SEARCH_DEBOUNCE_MILLIS = 300L
-
-data class SearchSettings(
-    val searchInContent: Boolean = false,
-    val searchInArchives: Boolean = true,
-    val caseSensitive: Boolean = false,
-    val maxScanMb: Int = 5
-)
-
-data class ArchivePreviewUiState(
-    val file: File? = null,
-    val isLoading: Boolean = false,
-    val listing: PreviewListing? = null,
-    @StringRes val error: Int? = null,
-    val passwordUsed: String = ""
-)
-
-data class VerifyUiState(
-    val file: File? = null,
-    val isLoading: Boolean = false,
-    val report: TestReport? = null,
-    @StringRes val error: Int? = null,
-    val passwordUsed: String = ""
-)
-
-sealed interface ConflictRequest {
-    val destDir: File
-    val existingNames: Set<String>
-    val names: List<String>
-
-    data class Paste(
-        val files: List<File>,
-        val move: Boolean,
-        override val destDir: File,
-        override val existingNames: Set<String>,
-        override val names: List<String>
-    ) : ConflictRequest
-
-    data class Extract(
-        val archive: File,
-        val password: String,
-        val topLevel: List<String>,
-        override val destDir: File,
-        override val existingNames: Set<String>,
-        override val names: List<String>,
-        val relaxLimits: Boolean = false
-    ) : ConflictRequest
-}
-
-data class FolderSizeState(
-    val path: String = "",
-    val bytes: Long? = null,
-    val isCalculating: Boolean = false
-)
-
-data class BrowserUiState(
-    val currentDir: File = Environment.getExternalStorageDirectory(),
-    val items: List<FileItem> = emptyList(),
-    val selected: Set<String> = emptySet(),
-    val sortBy: SortBy = SortBy.NAME,
-    val typeFilter: TypeFilter = TypeFilter.ALL,
-    val canUndo: Boolean = false,
-    val canRedo: Boolean = false,
-    val opRevision: Long = 0L,
-    val ascending: Boolean = true,
-    val viewMode: ViewMode = ViewMode.LIST,
-    val query: String = "",
-    val favorites: Set<String> = emptySet(),
-    val hideHidden: Boolean = false,
-    val foldersFirst: Boolean = true,
-    val trashEnabled: Boolean = false,
-    val systemBrowsing: Boolean = false,
-    val elevationMode: String = "off",
-    val isLoading: Boolean = false,
-    val isSelectionMode: Boolean = false,
-    val searchDeep: Boolean = false,
-    val searchScanned: Int = 0,
-    val searchCapped: Boolean = false,
-    val accessIssue: DirectoryAccessIssue? = null
-)
 
 class BrowserViewModel(
     private val repo: FileSystemRepository = FileSystemRepository()
@@ -165,7 +68,7 @@ class BrowserViewModel(
 
     private val rootDir: File = Environment.getExternalStorageDirectory()
 
-    private val _state = MutableStateFlow(BrowserUiState(currentDir = rootDir))
+    internal val _state = MutableStateFlow(BrowserUiState(currentDir = rootDir))
     val state: StateFlow<BrowserUiState> = _state
 
     private val _refreshing = MutableStateFlow(false)
@@ -181,8 +84,8 @@ class BrowserViewModel(
     private var cachedDirPath: String? = null
     private var cachedDirItems: List<FileItem>? = null
 
-    private val undoRedo = UndoRedoManager()
-    private val undoRedoMutex = Mutex()
+    internal val undoRedo = UndoRedoManager()
+    internal val undoRedoMutex = Mutex()
     private val recentsController = RecentsController(viewModelScope, repo, rootDir)
     private val previewCoordinator = ArchivePreviewCoordinator(viewModelScope, repo)
     private val safVolumeController = SafVolumeController(viewModelScope, repo, rootDir)
@@ -192,11 +95,11 @@ class BrowserViewModel(
     val activeTaskCount: StateFlow<Int> = TaskManager.activeCount
     val progressTaskId = MutableStateFlow<Long?>(null)
 
-    private val _conflict = MutableStateFlow<ConflictRequest?>(null)
+    internal val _conflict = MutableStateFlow<ConflictRequest?>(null)
     val conflict: StateFlow<ConflictRequest?> = _conflict
-    private var pendingPasteDone: ((Result<Unit>) -> Unit)? = null
-    private var pendingExtractDone: ((Result<Unit>, File) -> Unit)? = null
-    private var pendingExtractContext: Context? = null
+    internal var pendingPasteDone: ((Result<Unit>) -> Unit)? = null
+    internal var pendingExtractDone: ((Result<Unit>, File) -> Unit)? = null
+    internal var pendingExtractContext: Context? = null
 
     fun hideProgressDialog() {
         progressTaskId.value = null
@@ -231,7 +134,7 @@ class BrowserViewModel(
 
     fun defaultCompressionLevelFor(format: CompressFormat): Int = compressionLevelFor(format)
 
-    private fun compressionLevelFor(format: CompressFormat): Int {
+    internal fun compressionLevelFor(format: CompressFormat): Int {
         if (CompressionLevels.spec(format) == null) return -1
         return CompressionLevels.clamp(format, appSettings.compressionLevel(format))
     }
@@ -240,9 +143,7 @@ class BrowserViewModel(
         settingsRepo = repo
         favoritesJob?.cancel()
         favoritesJob = viewModelScope.launch {
-            repo.favorites.collect { favs ->
-                _state.update { it.copy(favorites = favs) }
-            }
+            repo.favorites.collect { favs -> _state.update { it.copy(favorites = favs) } }
         }
         settingsJob?.cancel()
         settingsJob = viewModelScope.launch {
@@ -254,15 +155,9 @@ class BrowserViewModel(
         }
     }
 
-    suspend fun toggleFavorite(path: String): Boolean =
-        settingsRepo?.toggleFavorite(path) ?: false
-
-    suspend fun addFavorites(paths: Collection<String>): Int =
-        settingsRepo?.addFavorites(paths) ?: 0
-
-    suspend fun removeFavorites(paths: Collection<String>): Int =
-        settingsRepo?.removeFavorites(paths) ?: 0
-
+    suspend fun toggleFavorite(path: String): Boolean = settingsRepo?.toggleFavorite(path) ?: false
+    suspend fun addFavorites(paths: Collection<String>): Int = settingsRepo?.addFavorites(paths) ?: 0
+    suspend fun removeFavorites(paths: Collection<String>): Int = settingsRepo?.removeFavorites(paths) ?: 0
     suspend fun invertFavorites(paths: Collection<String>): Pair<Int, Int> =
         settingsRepo?.invertFavorites(paths) ?: (0 to 0)
 
@@ -293,17 +188,8 @@ class BrowserViewModel(
     fun closeVerify() = previewCoordinator.closeVerify()
 
     @StringRes
-    fun archiveOpMessage(e: Throwable?, @StringRes successText: Int, @StringRes failureText: Int): Int {
-        val msg = e?.message ?: ""
-        return when {
-            e == null -> successText
-            msg.contains("wrong password", ignoreCase = true) -> R.string.browser_wrong_password
-            msg.contains("password required", ignoreCase = true) -> R.string.browser_password_required
-            msg.contains("another operation", ignoreCase = true) -> R.string.browser_another_operation
-            msg.contains("cancel", ignoreCase = true) -> R.string.browser_cancelled
-            else -> failureText
-        }
-    }
+    fun archiveOpMessage(e: Throwable?, @StringRes successText: Int, @StringRes failureText: Int): Int =
+        archiveOpMessageImpl(e, successText, failureText)
 
     fun cancelArchiveOp() {
         previewCoordinator.cancelActiveVerify()
@@ -314,23 +200,12 @@ class BrowserViewModel(
         progressTaskId.value?.let { TaskManager.cancel(it) }
     }
 
-    private fun observeTask(taskId: Long, onDone: (Result<Unit>) -> Unit) {
-        viewModelScope.launch {
-            val task = TaskManager.await(taskId)
-            invalidateFolderSize(recompute = false)
-            refresh()
-            val result = when (task.status) {
-                TaskStatus.DONE -> Result.success(Unit)
-                TaskStatus.CANCELLED -> Result.failure(Exception("Cancelled"))
-                else -> Result.failure(Exception(task.message ?: "Operation failed"))
-            }
-            onDone(result)
-            if (progressTaskId.value == taskId) progressTaskId.value = null
-        }
-    }
-
     var clipboard by mutableStateOf<Pair<List<File>, Boolean>?>(null)
         private set
+
+    internal fun updateClipboard(value: Pair<List<File>, Boolean>?) {
+        clipboard = value
+    }
 
     private var initialized = false
     private var loadToken = 0
@@ -346,9 +221,9 @@ class BrowserViewModel(
 
     val volumes: StateFlow<List<AppVolume>> = safVolumeController.volumes
 
-    private var appCtx: Context? = null
+    internal var appCtx: Context? = null
     private var historyRepo: HistoryRepository? = null
-    private var trashRepo: TrashRepository? = null
+    internal var trashRepo: TrashRepository? = null
     private var historyEnabled = true
     private var autoRefreshEnabled = false
     private var watcher: DirectoryWatcher? = null
@@ -432,9 +307,7 @@ class BrowserViewModel(
             _folderSize.value = FolderSizeState(path = path, bytes = cached, isCalculating = false)
             return
         }
-        if (!forceRecompute && folderSizeJob?.isActive == true && _folderSize.value.path == path) {
-            return
-        }
+        if (!forceRecompute && folderSizeJob?.isActive == true && _folderSize.value.path == path) return
         folderSizeJob?.cancel()
         _folderSize.value = FolderSizeState(path = path, bytes = null, isCalculating = true)
         folderSizeJob = viewModelScope.launch(Dispatchers.IO) {
@@ -444,8 +317,7 @@ class BrowserViewModel(
                     synchronized(folderSizeCache) {
                         folderSizeCache[cacheKey] = totalBytes
                         if (folderSizeCache.size > 32) {
-                            val eldest = folderSizeCache.entries.firstOrNull()?.key
-                            if (eldest != null) folderSizeCache.remove(eldest)
+                            folderSizeCache.entries.firstOrNull()?.key?.let { folderSizeCache.remove(it) }
                         }
                     }
                 }
@@ -454,11 +326,9 @@ class BrowserViewModel(
         }
     }
 
-    private fun invalidateFolderSize(recompute: Boolean = false) {
+    internal fun invalidateFolderSize(recompute: Boolean = false) {
         folderSizeRefreshNonce++
-        synchronized(folderSizeCache) {
-            folderSizeCache.clear()
-        }
+        synchronized(folderSizeCache) { folderSizeCache.clear() }
         folderSizeJob?.cancel()
         folderSizeJob = null
         val dir = _state.value.currentDir
@@ -474,14 +344,13 @@ class BrowserViewModel(
         val rootDirect = runCatching { root.listFiles() }.getOrNull()
         val rootBlockedByScoped = rootDirect != null &&
             rootDirect.isEmpty() &&
-            com.kerneldroid.karchiver.data.elevation.isAndroidDataOrObbPath(root.absolutePath) &&
-            !com.kerneldroid.karchiver.data.isOwnAppExternalDataPath(root.absolutePath)
+            isAndroidDataOrObbPath(root.absolutePath) &&
+            !isOwnAppExternalDataPath(root.absolutePath)
         if (rootDirect == null || rootBlockedByScoped) {
             if (elevated == null) return null
             var total = 0L
             var visited = 0
-            val stack = ArrayDeque<File>()
-            stack.addLast(root)
+            val stack = ArrayDeque<File>().apply { addLast(root) }
             var readRoot = false
             while (stack.isNotEmpty()) {
                 coroutineContext.ensureActive()
@@ -495,20 +364,14 @@ class BrowserViewModel(
                 for (entry in entries) {
                     coroutineContext.ensureActive()
                     if (++visited > MAX_FOLDER_SIZE_ENTRIES) return null
-                    if (entry.isDirectory) {
-                        stack.addLast(entry.file)
-                    } else {
-                        total += entry.size.coerceAtLeast(0L)
-                    }
+                    if (entry.isDirectory) stack.addLast(entry.file) else total += entry.size.coerceAtLeast(0L)
                 }
             }
             return total
         }
-
         var total = 0L
         var visited = 0
-        val stack = ArrayDeque<File>()
-        stack.addLast(root)
+        val stack = ArrayDeque<File>().apply { addLast(root) }
         while (stack.isNotEmpty()) {
             coroutineContext.ensureActive()
             val current = stack.removeLast()
@@ -516,9 +379,7 @@ class BrowserViewModel(
             for (child in children) {
                 coroutineContext.ensureActive()
                 if (++visited > MAX_FOLDER_SIZE_ENTRIES) return null
-                val isSymlink = runCatching {
-                    java.nio.file.Files.isSymbolicLink(child.toPath())
-                }.getOrDefault(false)
+                val isSymlink = runCatching { java.nio.file.Files.isSymbolicLink(child.toPath()) }.getOrDefault(false)
                 if (isSymlink) continue
                 if (runCatching { child.isDirectory }.getOrDefault(false)) {
                     stack.addLast(child)
@@ -531,28 +392,18 @@ class BrowserViewModel(
     }
 
     fun refreshVolumes() = safVolumeController.refreshVolumes(appCtx)
-
     fun loadRecents(force: Boolean = false) =
         recentsController.loadRecents(appCtx, volumes.value, ::elevationEngine, force)
-
     fun refreshRecents() = loadRecents(force = true)
-
     fun currentVolumeRoot(): File = safVolumeController.currentVolumeRoot(_state.value.currentDir)
-
     fun switchVolume(v: AppVolume) = navigateTo(v.root)
-
     fun forgetGrant(volumeId: String) = safVolumeController.forgetGrant(volumeId)
-
     fun setForceSaf(volumeId: String, force: Boolean) = safVolumeController.setForceSaf(volumeId, force)
-
     fun syncSafPrefs(value: Boolean) = safVolumeController.syncSafPrefs(value)
-
     suspend fun onTreeGranted(uri: Uri, volumeId: String) =
         safVolumeController.onTreeGranted(uri, volumeId, appCtx)
-
     fun dismissGrantRequest() = safVolumeController.dismissGrantRequest()
-
-    private fun maybeRequestGrant(result: Result<Unit>) =
+    internal fun maybeRequestGrant(result: Result<Unit>) =
         safVolumeController.maybeRequestGrant(result, _state.value.currentDir)
 
     fun setElevationMode(value: String) {
@@ -565,8 +416,7 @@ class BrowserViewModel(
         repo.tempDir = dir
     }
 
-    private fun elevationEngine(): ElevatedFS? = elevationEngineFor(_state.value.elevationMode)
-
+    internal fun elevationEngine(): ElevatedFS? = elevationEngineFor(_state.value.elevationMode)
 
     fun applyExplorerPrefs(sortBy: SortBy, ascending: Boolean, viewMode: ViewMode, foldersFirst: Boolean) {
         val s = _state.value
@@ -589,8 +439,7 @@ class BrowserViewModel(
     fun startWatching() {
         if (!autoRefreshEnabled) return
         val dir = _state.value.currentDir
-        val path = dir.absolutePath
-        if (watcher?.directory == path) return
+        if (watcher?.directory == dir.absolutePath) return
         stopWatching()
         val created = DirectoryWatcher { onWatchedDirectoryChanged() }
         if (created.watch(dir)) watcher = created
@@ -632,9 +481,7 @@ class BrowserViewModel(
         silentRefreshJob?.cancel()
         silentRefreshJob = viewModelScope.launch {
             val missingFallback = withContext(Dispatchers.IO) {
-                if (dir.exists()) {
-                    null
-                } else {
+                if (dir.exists()) null else {
                     var ancestor = dir.parentFile
                     while (ancestor != null && !ancestor.exists()) ancestor = ancestor.parentFile
                     Pair(true, ancestor?.takeIf { it.isDirectory })
@@ -679,7 +526,7 @@ class BrowserViewModel(
             s.isSelectionMode -> s.selected
             else -> emptySet()
         }
-        val job = viewModelScope.launch {
+        searchJob = viewModelScope.launch {
             try {
                 if (deep) {
                     val result = withContext(Dispatchers.IO) {
@@ -743,14 +590,11 @@ class BrowserViewModel(
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                if (token == loadToken) {
-                    _state.update { it.copy(isLoading = false) }
-                }
+                if (token == loadToken) _state.update { it.copy(isLoading = false) }
             } finally {
                 if (token == loadToken && pullToRefresh) _refreshing.value = false
             }
         }
-        searchJob = job
     }
 
     private fun matchesTypeFilter(item: FileItem, filter: TypeFilter): Boolean = when (filter) {
@@ -768,9 +612,7 @@ class BrowserViewModel(
         elevationMode = s.elevationMode
     )
 
-    fun canBrowseSystem(): Boolean =
-        _state.value.systemBrowsing && _state.value.elevationMode != "off"
-
+    fun canBrowseSystem(): Boolean = _state.value.systemBrowsing && _state.value.elevationMode != "off"
     fun isSystemPath(dir: File): Boolean = deepestVolumeFor(dir, volumes.value) == null
 
     fun canGoUp(): Boolean {
@@ -838,12 +680,7 @@ class BrowserViewModel(
         folderSizeJob?.cancel()
         folderSizeJob = null
         _state.update {
-            it.copy(
-                currentDir = dir,
-                selected = emptySet(),
-                isSelectionMode = false,
-                query = ""
-            )
+            it.copy(currentDir = dir, selected = emptySet(), isSelectionMode = false, query = "")
         }
         recordInteraction(dir)
         refresh()
@@ -865,8 +702,7 @@ class BrowserViewModel(
 
     fun setSelection(paths: Set<String>) {
         _state.update { s ->
-            if (s.selected == paths) s
-            else s.copy(selected = paths, isSelectionMode = paths.isNotEmpty())
+            if (s.selected == paths) s else s.copy(selected = paths, isSelectionMode = paths.isNotEmpty())
         }
     }
 
@@ -917,10 +753,7 @@ class BrowserViewModel(
     fun setTypeFilter(filter: TypeFilter) {
         if (_state.value.typeFilter == filter) return
         _state.value = _state.value.copy(typeFilter = filter)
-        val repo = settingsRepo
-        if (repo != null) {
-            viewModelScope.launch { repo.setDefaultTypeFilter(filter) }
-        }
+        settingsRepo?.let { repo -> viewModelScope.launch { repo.setDefaultTypeFilter(filter) } }
         refresh()
     }
 
@@ -975,30 +808,9 @@ class BrowserViewModel(
         }
     }
 
-    fun copySelection() {
-        val files = selectedFiles(); if (files.isEmpty()) return
-        clipboard = files to false
-        clearSelection()
-    }
-
-    fun cutSelection() {
-        val files = selectedFiles(); if (files.isEmpty()) return
-        val cacheDir = appCtx?.cacheDir ?: repo.tempDir
-        if (cacheDir == null) {
-            clipboard = files to true
-            clearSelection()
-            return
-        }
-        viewModelScope.launch {
-            val hasCacheFile = withContext(Dispatchers.IO) {
-                files.any { isInsideCacheDir(cacheDir, it) }
-            }
-            if (hasCacheFile) return@launch
-            clipboard = files to true
-            clearSelection()
-        }
-    }
-
+    // Clipboard, file operations, and undo/redo delegates (BrowserClipboardActions.kt)
+    fun copySelection() = copySelectionImpl()
+    fun cutSelection() = cutSelectionImpl()
     fun cancelClipboard() { clipboard = null }
 
     fun clearSessionState() {
@@ -1007,219 +819,26 @@ class BrowserViewModel(
         syncUndoRedoState(bumpRevision = false)
     }
 
-    fun paste(onDone: (Result<Unit>) -> Unit = {}) {
-        val (files, isCut) = clipboard ?: return
-        viewModelScope.launch {
-            val dest = _state.value.currentDir
-            val existing = repo.listNames(dest, elevationEngine())
-            val conflicts = conflictsAmong(existing, files.map { it.name })
-            if (conflicts.isNotEmpty()) {
-                pendingPasteDone = onDone
-                _conflict.value = ConflictRequest.Paste(
-                    files = files,
-                    move = isCut,
-                    destDir = dest,
-                    existingNames = existing,
-                    names = conflicts
-                )
-                return@launch
-            }
-            performPaste(files, dest, isCut, existing, ConflictPolicy.REPLACE, onDone)
-        }
-    }
+    fun paste(onDone: (Result<Unit>) -> Unit = {}) = pasteImpl(onDone)
+    fun resolveConflict(policy: ConflictPolicy) = resolveConflictImpl(policy)
+    fun dismissConflict() = dismissConflictImpl()
+    fun deleteSelection(onDone: (Result<Unit>) -> Unit = {}) = deleteSelectionImpl(onDone)
+    fun deleteFile(file: File, onDone: (Result<Unit>) -> Unit = {}) = deleteFiles(listOf(file), onDone)
+    fun deleteFiles(files: List<File>, onDone: (Result<Unit>) -> Unit = {}) = deleteFilesImpl(files, onDone)
+    fun createFolder(name: String, onDone: (Result<Unit>) -> Unit = {}) = createFolderImpl(name, onDone)
+    fun createFile(name: String, onDone: (Result<Unit>) -> Unit = {}) = createFileImpl(name, onDone)
+    fun chmodFile(file: File, mode: Int, onDone: (Result<Unit>) -> Unit = {}) = chmodFileImpl(file, mode, onDone)
+    fun renameFile(file: File, newName: String, onDone: (Result<File>) -> Unit = {}) =
+        renameFileImpl(file, newName, onDone)
+    fun batchRename(items: List<BatchRenameItem>, onDone: (Result<Int>) -> Unit = {}) =
+        batchRenameImpl(items, onDone)
+    fun undo(onDone: (Result<Unit>) -> Unit = {}) = undoImpl(onDone)
+    fun redo(onDone: (Result<Unit>) -> Unit = {}) = redoImpl(onDone)
+    fun setFileModified(file: File, millis: Long, onDone: (Result<Unit>) -> Unit = {}) =
+        setFileModifiedImpl(file, millis, onDone)
+    fun openFile(context: Context, file: File) = openFileImpl(context, file)
 
-    private fun performPaste(
-        files: List<File>,
-        destDir: File,
-        move: Boolean,
-        existingNames: Set<String>,
-        policy: ConflictPolicy,
-        onDone: (Result<Unit>) -> Unit
-    ) {
-        viewModelScope.launch {
-            _state.update { it.copy(isLoading = true) }
-            val elevated = elevationEngine()
-            val plan = buildCopyPlan(files, existingNames, policy)
-            val r = if (move) {
-                repo.cut(files, destDir, policy, existingNames, elevated)
-            } else {
-                repo.copy(files, destDir, policy, existingNames, elevated)
-            }
-            if (r.isSuccess && plan.isNotEmpty()) {
-                val pairs = plan.mapNotNull { item ->
-                    val dst = File(destDir, item.destName)
-                    val sameFile = runCatching { item.source.canonicalPath == dst.canonicalPath }
-                        .getOrElse { item.source.absolutePath == dst.absolutePath }
-                    if (sameFile) return@mapNotNull null
-                    if (existingNames.contains(item.destName)) return@mapNotNull null
-                    item.source to dst
-                }
-                if (pairs.isNotEmpty()) {
-                    recordOp(if (move) ReversibleFileOp.Move(pairs) else ReversibleFileOp.Copy(pairs))
-                }
-            }
-            if (r.isSuccess) {
-                clipboard = null
-            }
-            invalidateFolderSize(recompute = false)
-            refresh()
-            maybeRequestGrant(r)
-            onDone(r)
-        }
-    }
-
-    fun resolveConflict(policy: ConflictPolicy) {
-        val request = _conflict.value ?: return
-        _conflict.value = null
-        when (request) {
-            is ConflictRequest.Paste -> {
-                val done = pendingPasteDone ?: {}
-                pendingPasteDone = null
-                performPaste(
-                    request.files,
-                    request.destDir,
-                    request.move,
-                    request.existingNames,
-                    policy,
-                    done
-                )
-            }
-            is ConflictRequest.Extract -> {
-                val context = pendingExtractContext
-                val done = pendingExtractDone ?: { _, _ -> }
-                pendingExtractContext = null
-                pendingExtractDone = null
-                if (context == null) {
-                    done(Result.failure(Exception("Extraction context lost")), request.destDir)
-                    return
-                }
-                when (policy) {
-                    ConflictPolicy.REPLACE -> performExtract(
-                        context, request.archive, request.destDir, request.password, null, done, request.relaxLimits
-                    )
-                    ConflictPolicy.SKIP -> {
-                        val only = request.topLevel.filterNot { request.existingNames.contains(it) }
-                        if (only.isEmpty()) {
-                            done(Result.failure(Exception("Nothing to extract")), request.destDir)
-                            return
-                        }
-                        performExtract(
-                            context, request.archive, request.destDir, request.password, only, done, request.relaxLimits
-                        )
-                    }
-                    ConflictPolicy.KEEP_BOTH -> {
-                        viewModelScope.launch {
-                            val archiveStem = nameWithoutArchiveExtension(request.archive.name).ifBlank { "extracted" }
-                            val isVolumeRoot = volumes.value.any { it.root.absolutePath == request.destDir.absolutePath } ||
-                                request.destDir.parentFile == null
-                            val extractIntoSubfolder = isVolumeRoot ||
-                                !request.destDir.name.equals(archiveStem, ignoreCase = true)
-                            val targetDir = if (extractIntoSubfolder) {
-                                val taken = repo.listNames(request.destDir, elevationEngine())
-                                File(request.destDir, uniqueName(archiveStem, taken))
-                            } else {
-                                val parent = request.destDir.parentFile ?: request.destDir
-                                val taken = repo.listNames(parent, elevationEngine())
-                                File(parent, uniqueName(request.destDir.name, taken))
-                            }
-                            performExtract(
-                                context, request.archive, targetDir, request.password, null, done, request.relaxLimits
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    fun dismissConflict() {
-        _conflict.value = null
-        pendingPasteDone = null
-        pendingExtractDone = null
-        pendingExtractContext = null
-    }
-
-    private suspend fun stageForUndoDelete(files: List<File>) = undoRedo.stageForUndoDelete(appCtx, files)
-
-    fun deleteSelection(onDone: (Result<Unit>) -> Unit = {}) {
-        val files = selectedFiles(); if (files.isEmpty()) return
-        viewModelScope.launch {
-            val trash = trashRepo
-            val elevated = elevationEngine()
-            val r = if (_state.value.trashEnabled && trash != null) {
-                val report = trash.trash(files, elevated)
-                if (report.trashed.isNotEmpty()) {
-                    recordOp(ReversibleFileOp.TrashDelete(report.trashed))
-                }
-                if (report.isComplete) {
-                    Result.success(Unit)
-                } else {
-                    Result.failure(Exception(appCtx?.getString(R.string.browser_could_not_move_to_trash_list, report.failed.joinToString(", "))))
-                }
-            } else {
-                val staged = if (elevated == null) stageForUndoDelete(files) else null
-                if (staged != null && staged.isNotEmpty()) {
-                    recordOp(ReversibleFileOp.StageDelete(staged))
-                    Result.success(Unit)
-                } else {
-                    repo.delete(files, elevated)
-                }
-            }
-            clearSelection(); invalidateFolderSize(recompute = false); refresh(); maybeRequestGrant(r); onDone(r)
-        }
-    }
-
-    fun deleteFile(file: File, onDone: (Result<Unit>) -> Unit = {}) =
-        deleteFiles(listOf(file), onDone)
-
-    fun deleteFiles(files: List<File>, onDone: (Result<Unit>) -> Unit = {}) {
-        if (files.isEmpty()) {
-            onDone(Result.success(Unit))
-            return
-        }
-        viewModelScope.launch {
-            val trash = trashRepo
-            val elevated = elevationEngine()
-            val r = if (_state.value.trashEnabled && trash != null) {
-                val report = trash.trash(files, elevated)
-                if (report.trashed.isNotEmpty()) {
-                    recordOp(ReversibleFileOp.TrashDelete(report.trashed))
-                }
-                if (report.isComplete) Result.success(Unit)
-                else Result.failure(Exception("Could not move to Trash"))
-            } else {
-                val staged = if (elevated == null) stageForUndoDelete(files) else null
-                if (staged != null && staged.isNotEmpty()) {
-                    recordOp(ReversibleFileOp.StageDelete(staged))
-                    Result.success(Unit)
-                } else {
-                    repo.delete(files, elevated)
-                }
-            }
-            invalidateFolderSize(recompute = false); refresh(); onDone(r)
-        }
-    }
-
-    fun createFolder(name: String, onDone: (Result<Unit>) -> Unit = {}) {
-        val trimmed = name.trim(); if (trimmed.isEmpty()) return
-        val parent = _state.value.currentDir
-        viewModelScope.launch {
-            val r = repo.createDirectory(parent, trimmed, elevationEngine())
-            if (r.isSuccess) recordOp(ReversibleFileOp.CreateFolder(File(parent, trimmed)))
-            invalidateFolderSize(recompute = false); refresh(); maybeRequestGrant(r); onDone(r)
-        }
-    }
-
-    fun createFile(name: String, onDone: (Result<Unit>) -> Unit = {}) {
-        val trimmed = name.trim(); if (trimmed.isEmpty()) return
-        val parent = _state.value.currentDir
-        viewModelScope.launch {
-            val r = repo.createFile(parent, trimmed, elevationEngine())
-            if (r.isSuccess) recordOp(ReversibleFileOp.CreateFile(File(parent, trimmed)))
-            invalidateFolderSize(recompute = false); refresh(); maybeRequestGrant(r); onDone(r)
-        }
-    }
-
+    // Archive extraction & compression delegates (BrowserArchiveActions.kt)
     fun startCompress(
         context: Context,
         name: String = "archive.zip",
@@ -1230,79 +849,7 @@ class BrowserViewModel(
         levelOverride: Int? = null,
         splitSizeBytes: Long = 0L,
         onDone: (Result<Unit>) -> Unit = {}
-    ) {
-        val files = selectedFiles(); if (files.isEmpty()) return
-        val safeName = normalizeArchiveName(name, format)
-        val effectiveLevel = levelOverride ?: compressionLevelFor(format)
-        clearSelection()
-        viewModelScope.launch {
-            val taken = repo.listNames(destDir, elevationEngine())
-            val effectiveTaken = HashSet<String>(taken)
-            if (splitSizeBytes > 0L) {
-                for (entry in taken) {
-                    val lastDot = entry.lastIndexOf('.')
-                    if (lastDot > 0) {
-                        val suffix = entry.substring(lastDot + 1)
-                        if (suffix.isNotEmpty() && suffix.all { it.isDigit() }) {
-                            effectiveTaken.add(entry.substring(0, lastDot))
-                        }
-                    }
-                }
-            }
-            val localConflicts = withContext(Dispatchers.IO) {
-                val conflicts = HashSet<String>()
-                if (File(destDir, safeName).exists()) conflicts.add(safeName)
-                if (splitSizeBytes > 0L) {
-                    if (File(destDir, "$safeName.001").exists()) conflicts.add(safeName)
-                    destDir.list()?.forEach { entry ->
-                        val lastDot = entry.lastIndexOf('.')
-                        if (lastDot > 0) {
-                            val suffix = entry.substring(lastDot + 1)
-                            if (suffix.isNotEmpty() && suffix.all { it.isDigit() }) {
-                                conflicts.add(entry.substring(0, lastDot))
-                            }
-                        }
-                    }
-                }
-                conflicts
-            }
-            effectiveTaken.addAll(localConflicts)
-            val finalName = uniqueName(safeName, effectiveTaken)
-            val dest = File(destDir, finalName)
-            val startRes = runCatching {
-                TaskManager.startCompress(
-                    context,
-                    files,
-                    dest,
-                    format,
-                    password.ifEmpty { null },
-                    _state.value.elevationMode,
-                    level = effectiveLevel,
-                    encryptHeader = encryptHeader,
-                    splitSizeBytes = splitSizeBytes
-                )
-            }
-            startRes.fold(
-                onSuccess = { taskId ->
-                    progressTaskId.value = taskId
-                    observeTask(taskId, onDone)
-                },
-                onFailure = { err -> onDone(Result.failure(err)) }
-            )
-        }
-    }
-
-    private fun isStreamingTarOrSingleArchive(name: String): Boolean {
-        val lower = name.lowercase()
-        return lower.endsWith(".tar") ||
-            lower.endsWith(".tar.gz") || lower.endsWith(".tgz") ||
-            lower.endsWith(".tar.bz2") || lower.endsWith(".tbz2") || lower.endsWith(".tbz") ||
-            lower.endsWith(".tar.xz") || lower.endsWith(".txz") ||
-            lower.endsWith(".tar.zst") || lower.endsWith(".tzst") ||
-            lower.endsWith(".tar.lz4") || lower.endsWith(".tlz4") ||
-            lower.endsWith(".gz") || lower.endsWith(".bz2") ||
-            lower.endsWith(".xz") || lower.endsWith(".zst") || lower.endsWith(".lz4")
-    }
+    ) = startCompressImpl(context, name, format, password, encryptHeader, destDir, levelOverride, splitSizeBytes, onDone)
 
     fun startExtractTo(
         context: Context,
@@ -1311,301 +858,7 @@ class BrowserViewModel(
         password: String = "",
         relaxLimits: Boolean = false,
         onDone: (Result<Unit>, File) -> Unit = { _, _ -> }
-    ) {
-        if (!FormatRegistry.isArchiveFile(file.name)) {
-            onDone(Result.failure(IllegalArgumentException("Not archive")), destDir); return
-        }
-        viewModelScope.launch {
-            val dest = destDir
-            val existing = repo.listNames(dest, elevationEngine())
-            val topLevel = if (existing.isEmpty() || isStreamingTarOrSingleArchive(file.name)) {
-                emptyList()
-            } else {
-                val listing = repo.previewArchive(
-                    file,
-                    password.ifEmpty { null },
-                    elevationEngine(),
-                    _state.value.elevationMode
-                )
-                topLevelNames(listing.getOrNull()?.entries?.map { it.name } ?: emptyList())
-            }
-            val conflicts = conflictsAmong(existing, topLevel)
-            if (conflicts.isNotEmpty()) {
-                pendingExtractDone = onDone
-                pendingExtractContext = context.applicationContext
-                _conflict.value = ConflictRequest.Extract(
-                    archive = file,
-                    password = password,
-                    topLevel = topLevel,
-                    destDir = dest,
-                    existingNames = existing,
-                    names = conflicts,
-                    relaxLimits = relaxLimits
-                )
-                return@launch
-            }
-            performExtract(context, file, dest, password, null, onDone, relaxLimits)
-        }
-    }
-
-    private fun performExtract(
-        context: Context,
-        file: File,
-        destDir: File,
-        password: String,
-        onlyNames: List<String>?,
-        onDone: (Result<Unit>, File) -> Unit,
-        relaxLimits: Boolean = false
-    ) {
-        val startRes = runCatching {
-            TaskManager.startExtract(context, file, destDir, password.ifEmpty { null }, _state.value.elevationMode, onlyNames, relaxLimits = relaxLimits)
-        }
-        startRes.fold(
-            onSuccess = { taskId ->
-                progressTaskId.value = taskId
-                observeTask(taskId) { r -> onDone(r, destDir) }
-            },
-            onFailure = { err -> onDone(Result.failure(err), destDir) }
-        )
-    }
-
-    fun chmodFile(file: File, mode: Int, onDone: (Result<Unit>) -> Unit = {}) {
-        viewModelScope.launch {
-            val r = repo.chmod(file, mode, elevationEngine())
-            refresh()
-            onDone(r)
-        }
-    }
-
-    fun renameFile(file: File, newName: String, onDone: (Result<File>) -> Unit = {}) {
-        viewModelScope.launch {
-            val r = repo.renameFile(file, newName, elevationEngine())
-            r.getOrNull()?.let { renamed ->
-                val parent = file.parentFile ?: renamed.parentFile
-                if (parent != null && file.name != renamed.name) {
-                    recordOp(ReversibleFileOp.Rename(parent, file.name, renamed.name))
-                }
-            }
-            refresh()
-            onDone(r)
-        }
-    }
-
-    fun batchRename(items: List<BatchRenameItem>, onDone: (Result<Int>) -> Unit = {}) {
-        val changed = items.filter { it.hasChanged && it.conflict == null }
-        if (changed.isEmpty()) {
-            onDone(Result.success(0))
-            return
-        }
-        viewModelScope.launch {
-            val elevated = elevationEngine()
-            val pairs = changed.mapNotNull { entry ->
-                val parent = entry.file.parentFile ?: return@mapNotNull null
-                entry.file to File(parent, entry.newName.trim())
-            }
-            val result = repo.twoPhaseBatchRename(pairs, elevated)
-            result.getOrNull()?.takeIf { it.isNotEmpty() }?.let { donePairs ->
-                recordOp(ReversibleFileOp.Move(donePairs))
-            }
-            clearSelection()
-            invalidateFolderSize(recompute = false)
-            refresh()
-            onDone(result.map { it.size })
-        }
-    }
-
-    private fun recordOp(op: ReversibleFileOp) {
-        undoRedo.record(op)
-        syncUndoRedoState()
-    }
-
-    private fun syncUndoRedoState(bumpRevision: Boolean = true) {
-        val (canU, canR) = undoRedo.stateFlags()
-        _state.update {
-            it.copy(
-                canUndo = canU,
-                canRedo = canR,
-                opRevision = if (bumpRevision) it.opRevision + 1L else it.opRevision
-            )
-        }
-    }
-
-    private suspend fun executeMovePairs(
-        pairs: List<Pair<File, File>>,
-        elevated: ElevatedFS?
-    ): Result<Unit> {
-        if (pairs.isEmpty()) return Result.success(Unit)
-        val allSameParent = pairs.size > 1 && pairs.all { (src, dst) ->
-            src.parentFile != null && src.parentFile == dst.parentFile
-        }
-        if (allSameParent) {
-            return repo.twoPhaseBatchRename(pairs, elevated).map { }
-        }
-        var failed: Throwable? = null
-        for ((src, dst) in pairs) {
-            val res = if (src.parentFile == dst.parentFile) {
-                repo.renameFile(src, dst.name, elevated).map { }
-            } else {
-                repo.moveExact(src, dst, elevated)
-            }
-            if (res.isFailure) failed = res.exceptionOrNull()
-        }
-        return if (failed == null) Result.success(Unit) else Result.failure(failed)
-    }
-
-    fun undo(onDone: (Result<Unit>) -> Unit = {}) {
-        viewModelScope.launch {
-            undoRedoMutex.withLock {
-                val op = undoRedo.popUndo() ?: return@withLock
-                syncUndoRedoState()
-            val elevated = elevationEngine()
-            val r: Result<Unit> = when (op) {
-                is ReversibleFileOp.Rename -> {
-                    val current = File(op.parent, op.newName)
-                    repo.renameFile(current, op.oldName, elevated).map { }
-                }
-                is ReversibleFileOp.CreateFolder -> {
-                    val kids: List<File>? = withContext(Dispatchers.IO) {
-                        val direct = op.dir.listFiles()?.toList()
-                        if (direct != null) {
-                            direct
-                        } else if (elevated != null && repo.canUseElevatedForPath(op.dir.absolutePath, write = false)) {
-                            elevated.listFiles(op.dir)
-                        } else {
-                            null
-                        }
-                    }
-                    if (kids != null && kids.isEmpty()) {
-                        repo.delete(listOf(op.dir), elevated)
-                    } else {
-                        Result.failure(IllegalStateException("Folder is not empty or unreadable"))
-                    }
-                }
-                is ReversibleFileOp.CreateFile -> {
-                    repo.delete(listOf(op.file), elevated)
-                }
-                is ReversibleFileOp.Move -> {
-                    val reversedPairs = op.pairs.asReversed().map { (origSrc, movedDst) -> movedDst to origSrc }
-                    executeMovePairs(reversedPairs, elevated)
-                }
-                is ReversibleFileOp.Copy -> {
-                    val created = op.pairs.map { it.second }.filter { elevated != null || it.exists() }
-                    if (created.isEmpty()) Result.success(Unit) else repo.delete(created, elevated)
-                }
-                is ReversibleFileOp.TrashDelete -> {
-                    val trash = trashRepo
-                    if (trash == null) {
-                        Result.failure(IllegalStateException("Trash unavailable"))
-                    } else {
-                        var failed: Throwable? = null
-                        for (entry in op.entries.asReversed()) {
-                            val res = trash.restore(entry, elevated)
-                            if (res.isFailure) failed = res.exceptionOrNull()
-                        }
-                        if (failed == null) Result.success(Unit) else Result.failure(failed)
-                    }
-                }
-                is ReversibleFileOp.StageDelete -> undoRedo.restoreStagedDelete(op.items)
-            }
-            if (r.isSuccess) {
-                undoRedo.pushRedo(op)
-            } else {
-                undoRedo.pushUndo(op)
-            }
-                syncUndoRedoState()
-                invalidateFolderSize(recompute = false)
-                refresh()
-                onDone(r)
-            }
-        }
-    }
-
-    fun redo(onDone: (Result<Unit>) -> Unit = {}) {
-        viewModelScope.launch {
-            undoRedoMutex.withLock {
-                val op = undoRedo.popRedo() ?: return@withLock
-                syncUndoRedoState()
-            val elevated = elevationEngine()
-            val r: Result<Unit> = when (op) {
-                is ReversibleFileOp.Rename -> {
-                    val current = File(op.parent, op.oldName)
-                    repo.renameFile(current, op.newName, elevated).map { }
-                }
-                is ReversibleFileOp.CreateFolder -> {
-                    val parent = op.dir.parentFile ?: _state.value.currentDir
-                    repo.createDirectory(parent, op.dir.name, elevated)
-                }
-                is ReversibleFileOp.CreateFile -> {
-                    val parent = op.file.parentFile ?: _state.value.currentDir
-                    repo.createFile(parent, op.file.name, elevated)
-                }
-                is ReversibleFileOp.Move -> {
-                    executeMovePairs(op.pairs, elevated)
-                }
-                is ReversibleFileOp.Copy -> {
-                    var failed: Throwable? = null
-                    for ((origSrc, createdDst) in op.pairs) {
-                        val res = repo.copyExact(origSrc, createdDst, elevated)
-                        if (res.isFailure) failed = res.exceptionOrNull()
-                    }
-                    if (failed == null) Result.success(Unit) else Result.failure(failed)
-                }
-                is ReversibleFileOp.TrashDelete -> {
-                    val trash = trashRepo
-                    if (trash == null) {
-                        Result.failure(IllegalStateException("Trash unavailable"))
-                    } else {
-                        val files = op.entries.map { File(it.originalPath) }.filter { elevated != null || it.exists() }
-                        val report = trash.trash(files, elevated)
-                        if (report.isComplete) {
-                            undoRedo.pushUndo(ReversibleFileOp.TrashDelete(report.trashed))
-                            syncUndoRedoState()
-                            invalidateFolderSize(recompute = false)
-                            refresh()
-                            onDone(Result.success(Unit))
-                            return@withLock
-                        } else {
-                            Result.failure(Exception("Could not move to Trash"))
-                        }
-                    }
-                }
-                is ReversibleFileOp.StageDelete -> {
-                    val files = op.items.map { File(it.originalPath) }.filter { elevated != null || it.exists() }
-                    val restaged = stageForUndoDelete(files)
-                    if (restaged != null && restaged.isNotEmpty()) {
-                        undoRedo.pushUndo(ReversibleFileOp.StageDelete(restaged))
-                        syncUndoRedoState()
-                        invalidateFolderSize(recompute = false)
-                        refresh()
-                        onDone(Result.success(Unit))
-                        return@withLock
-                    } else {
-                        Result.failure(Exception("Could not redo delete"))
-                    }
-                }
-            }
-            if (r.isSuccess) {
-                undoRedo.pushUndo(op)
-            } else {
-                undoRedo.pushRedo(op)
-            }
-            syncUndoRedoState()
-            invalidateFolderSize(recompute = false)
-            refresh()
-            onDone(r)
-            }
-        }
-    }
-
-    fun setFileModified(file: File, millis: Long, onDone: (Result<Unit>) -> Unit = {}) {
-        viewModelScope.launch {
-            val r = repo.setLastModified(file, millis, elevationEngine())
-            if (r.isSuccess) {
-                refresh()
-            }
-            onDone(r)
-        }
-    }
+    ) = startExtractToImpl(context, file, destDir, password, relaxLimits, onDone)
 
     suspend fun listSubfolders(dir: File): List<File> = withContext(Dispatchers.IO) {
         runCatching {
@@ -1630,65 +883,10 @@ class BrowserViewModel(
         return _state.value.items.filter { sel.contains(it.file.absolutePath) }.map { it.file }
     }
 
-    fun openFile(context: Context, file: File) {
-        viewModelScope.launch {
-            val isDir = withContext(Dispatchers.IO) { file.isDirectory }
-            if (isDir) {
-                navigateTo(file)
-                return@launch
-            }
-            if (FormatRegistry.isArchiveFile(file.name)) return@launch
-            recordInteraction(file)
-            val canRead = withContext(Dispatchers.IO) { file.canRead() }
-            if (canRead && shareFile(context, file)) return@launch
-            val staged = repo.stageForOpen(file, elevationEngine()).getOrNull() ?: return@launch
-            shareFile(context, staged)
-        }
-    }
-
-    private fun shareFile(context: Context, file: File): Boolean {
-        val ext = file.extension.lowercase()
-        val mime = FormatRegistry.forExtension(ext).mime
-        val uri = try {
-            FileProvider.getUriForFile(context, "${context.packageName}.provider", file)
-        } catch (_: Exception) { return false }
-        val intent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(uri, mime)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        try {
-            context.startActivity(Intent.createChooser(intent, file.name))
-            return true
-        } catch (_: Exception) {
-            val fallback = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(uri, "*/*")
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
-            try {
-                context.startActivity(Intent.createChooser(fallback, file.name))
-                return true
-            } catch (_: Exception) {}
-        }
-        return false
-    }
-
     override fun onCleared() {
         undoRedo.clear()
         super.onCleared()
         stopWatching()
         safVolumeController.stop()
-    }
-}
-
-@StringRes
-internal fun previewArchiveError(e: Throwable): Int {
-    val msg = e.message ?: ""
-    return when {
-        msg.contains("wrong password", ignoreCase = true) -> R.string.browser_wrong_password
-        msg.contains("password required", ignoreCase = true) -> R.string.browser_password_required
-        msg.contains("cancel", ignoreCase = true) -> R.string.browser_cancelled
-        msg.contains("unsupported", ignoreCase = true) -> R.string.browser_preview_unsupported
-        else -> R.string.browser_could_not_read_archive
     }
 }

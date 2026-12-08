@@ -69,6 +69,8 @@ import com.kerneldroid.karchiver.presentation.components.detectBarHold
 private fun kindIcon(kind: TaskKind): AppSymbol = when (kind) {
     TaskKind.EXTRACT -> AppSymbols.FolderOpen
     TaskKind.COMPRESS -> AppSymbols.Archive
+    TaskKind.COPY -> AppSymbols.ContentCopy
+    TaskKind.MOVE -> AppSymbols.ContentCut
 }
 
 @StringRes

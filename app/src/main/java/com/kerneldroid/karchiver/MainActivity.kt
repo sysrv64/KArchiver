@@ -1,14 +1,18 @@
 package com.kerneldroid.karchiver
 
+import android.Manifest
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.core.view.WindowCompat
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.*
 import androidx.compose.ui.graphics.Color
+import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
@@ -30,6 +34,9 @@ class MainActivity : ComponentActivity() {
 
     private val incomingFile = mutableStateOf<File?>(null)
     private var incomingJob: Job? = null
+
+    private val requestNotificationPermission =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
 
     override fun attachBaseContext(newBase: Context) {
         super.attachBaseContext(LocaleStore.wrap(newBase))
@@ -60,6 +67,11 @@ class MainActivity : ComponentActivity() {
                     if (now != hasPerm) hasPerm = now
                     onPauseOrDispose { }
                 }
+                LaunchedEffect(hasPerm) {
+                    if (hasPerm) {
+                        maybeRequestNotificationPermission()
+                    }
+                }
                 if (hasPerm) {
                     KArchiverRoot(
                         incomingFile = incomingFile.value,
@@ -76,6 +88,21 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         resolveIncomingAsync(intent)
+    }
+
+    private fun maybeRequestNotificationPermission() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        if (ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+        val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+        if (prefs.getBoolean(KEY_NOTIF_PERM_REQUESTED, false)) return
+        prefs.edit().putBoolean(KEY_NOTIF_PERM_REQUESTED, true).apply()
+        requestNotificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
     }
 
     private fun resolveIncomingAsync(intent: Intent?) {
@@ -98,5 +125,7 @@ class MainActivity : ComponentActivity() {
 
     private companion object {
         const val EXTRA_INCOMING_HANDLED = "com.kerneldroid.karchiver.INCOMING_HANDLED"
+        const val PREFS_NAME = "karchiver_prefs"
+        const val KEY_NOTIF_PERM_REQUESTED = "notif_perm_requested"
     }
 }

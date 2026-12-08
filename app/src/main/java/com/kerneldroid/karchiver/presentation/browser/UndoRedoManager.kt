@@ -5,6 +5,7 @@ import android.os.StatFs
 import com.kerneldroid.karchiver.data.FileOpHistory
 import com.kerneldroid.karchiver.data.ReversibleFileOp
 import com.kerneldroid.karchiver.data.StagedDeleteItem
+import com.kerneldroid.karchiver.data.transactionalCopy
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -72,7 +73,7 @@ internal class UndoRedoManager {
                     }
                     runCatching {
                         if (file.isDirectory) {
-                            file.copyRecursively(dst, overwrite = true) && file.deleteRecursively()
+                            runCatching { transactionalCopy(file, dst); true }.getOrDefault(false) && file.deleteRecursively()
                         } else {
                             file.copyTo(dst, overwrite = true)
                             file.delete()
