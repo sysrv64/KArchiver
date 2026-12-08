@@ -202,7 +202,7 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_compress(
 ) -> jint {
     with_safe_env(env, |env| {
         let outcome = catch_unwind(AssertUnwindSafe(|| -> Result<()> {
-            let _guard = TaskGuard::new(task_id);
+            let _guard = TaskGuard::for_id(task_id);
             let sources = read_sources(env, &src_array)?;
             let dest = PathBuf::from(read_string(env, &dest_str)?);
             let format = format::format_for_destination(&dest)?;
@@ -229,7 +229,7 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_extract(
 ) -> jint {
     with_safe_env(env, |env| {
         let outcome = catch_unwind(AssertUnwindSafe(|| -> Result<()> {
-            let _guard = TaskGuard::new(task_id);
+            let _guard = TaskGuard::for_id(task_id);
             let archive = PathBuf::from(read_string(env, &archive_str)?);
             let dest = PathBuf::from(read_string(env, &dest_str)?);
             let format = format::detect(&archive)?;
@@ -250,7 +250,7 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_extractFil
 ) -> jint {
     with_safe_env(env, |env| {
         let outcome = catch_unwind(AssertUnwindSafe(|| -> Result<()> {
-            let _guard = TaskGuard::new(task_id);
+            let _guard = TaskGuard::for_id(task_id);
             let archive = PathBuf::from(read_string(env, &archive_str)?);
             let dest = PathBuf::from(read_string(env, &dest_str)?);
             let names = read_strings(env, &names_array)?;
@@ -273,7 +273,7 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_extractFil
 ) -> jint {
     with_safe_env(env, |env| {
         let outcome = catch_unwind(AssertUnwindSafe(|| -> Result<()> {
-            let _guard = TaskGuard::new(task_id);
+            let _guard = TaskGuard::for_id(task_id);
             let archive = PathBuf::from(read_string(env, &archive_str)?);
             let dest = PathBuf::from(read_string(env, &dest_str)?);
             let names = read_strings(env, &names_array)?;
@@ -298,7 +298,7 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_extractFil
 ) -> jint {
     with_safe_env(env, |env| {
         let outcome = catch_unwind(AssertUnwindSafe(|| -> Result<()> {
-            let _guard = TaskGuard::new(task_id);
+            let _guard = TaskGuard::for_id(task_id);
             let archive = PathBuf::from(read_string(env, &archive_str)?);
             let dest = PathBuf::from(read_string(env, &dest_str)?);
             let names = read_strings(env, &names_array)?;
@@ -454,7 +454,7 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_compressWi
 ) -> jint {
     with_safe_env(env, |env| {
         let outcome = catch_unwind(AssertUnwindSafe(|| -> Result<()> {
-            let _guard = TaskGuard::new(task_id);
+            let _guard = TaskGuard::for_id(task_id);
             let sources = read_sources(env, &src_array)?;
             let dest = PathBuf::from(read_string(env, &dest_str)?);
             let password = read_password(env, &password_bytes)?;
@@ -484,7 +484,7 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_extractWit
 ) -> jint {
     with_safe_env(env, |env| {
         let outcome = catch_unwind(AssertUnwindSafe(|| -> Result<()> {
-            let _guard = TaskGuard::new(task_id);
+            let _guard = TaskGuard::for_id(task_id);
             let archive = PathBuf::from(read_string(env, &archive_str)?);
             let dest = PathBuf::from(read_string(env, &dest_str)?);
             let password = read_password(env, &password_bytes)?;
@@ -550,7 +550,7 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_testArchiv
 ) -> JString<'local> {
     with_safe_env(env, |env| {
         let outcome = catch_unwind(AssertUnwindSafe(|| -> Result<String> {
-            let _guard = TaskGuard::new(task_id);
+            let _guard = TaskGuard::for_id(task_id);
             let archive = PathBuf::from(read_string(env, &archive_str)?);
             let password = read_password(env, &password_bytes)?;
             let pw = password_str(&password)?;
@@ -619,7 +619,7 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_testArchiv
 ) -> JString<'local> {
     with_safe_env(env, |env| {
         let outcome = catch_unwind(AssertUnwindSafe(|| -> Result<String> {
-            let _guard = TaskGuard::new(task_id);
+            let _guard = TaskGuard::for_id(task_id);
             let archive = PathBuf::from(read_string(env, &archive_str)?);
             let format = format::detect(&archive)?;
             match backend::test_archive(&archive, format, &Limits::default()) {
@@ -730,7 +730,6 @@ fn do_search(
     max_bytes: u64,
     name_hint: Option<&str>,
 ) -> Result<String> {
-    std::fs::File::open(archive).map(|_| ())?;
     let format = format::detect_with_name(archive, name_hint)?;
     let matches =
         backend::search_content(archive, format, needle, case_sensitive, password, max_bytes)?;
@@ -744,7 +743,6 @@ fn do_set_entry_meta(
     mode: Option<u32>,
     password: Option<&str>,
 ) -> Result<()> {
-    std::fs::File::open(archive).map(|_| ())?;
     let format = format::detect(archive)?;
     backend::set_entry_meta(archive, format, name, modified_millis, mode, password)
 }
@@ -787,7 +785,7 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_extractFd(
 ) -> jint {
     with_safe_env(env, |env| {
         let outcome = catch_unwind(AssertUnwindSafe(|| -> Result<()> {
-            let _guard = TaskGuard::new(task_id);
+            let _guard = TaskGuard::for_id(task_id);
             let dest = PathBuf::from(read_string(env, &dest_str)?);
             let name_hint = read_optional_string(env, &name_hint_str)?;
             do_extract_fd(fd, &dest, None, name_hint.as_deref())
@@ -809,7 +807,7 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_extractWit
 ) -> jint {
     with_safe_env(env, |env| {
         let outcome = catch_unwind(AssertUnwindSafe(|| -> Result<()> {
-            let _guard = TaskGuard::new(task_id);
+            let _guard = TaskGuard::for_id(task_id);
             let dest = PathBuf::from(read_string(env, &dest_str)?);
             let password = read_password(env, &password_bytes)?;
             let pw = password_str(&password)?;
@@ -874,7 +872,7 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_testArchiv
 ) -> JString<'local> {
     with_safe_env(env, |env| {
         let outcome = catch_unwind(AssertUnwindSafe(|| -> Result<String> {
-            let _guard = TaskGuard::new(task_id);
+            let _guard = TaskGuard::for_id(task_id);
             let name_hint = read_optional_string(env, &name_hint_str)?;
             do_test_fd(fd, None, name_hint.as_deref())
         }));
@@ -896,7 +894,7 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_testArchiv
 ) -> JString<'local> {
     with_safe_env(env, |env| {
         let outcome = catch_unwind(AssertUnwindSafe(|| -> Result<String> {
-            let _guard = TaskGuard::new(task_id);
+            let _guard = TaskGuard::for_id(task_id);
             let password = read_password(env, &password_bytes)?;
             let pw = password_str(&password)?;
             let name_hint = read_optional_string(env, &name_hint_str)?;
@@ -1166,7 +1164,7 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_compressWi
 ) -> jint {
     with_safe_env(env, |env| {
         let outcome = catch_unwind(AssertUnwindSafe(|| -> Result<()> {
-            let _guard = TaskGuard::new(task_id);
+            let _guard = TaskGuard::for_id(task_id);
             let sources = read_sources(env, &src_array)?;
             let dest = PathBuf::from(read_string(env, &dest_str)?);
             let password = if password_bytes.is_null() {
@@ -1196,7 +1194,7 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_extractWit
 ) -> jint {
     with_safe_env(env, |env| {
         let outcome = catch_unwind(AssertUnwindSafe(|| -> Result<()> {
-            let _guard = TaskGuard::new(task_id);
+            let _guard = TaskGuard::for_id(task_id);
             let archive = PathBuf::from(read_string(env, &archive_str)?);
             let dest = PathBuf::from(read_string(env, &dest_str)?);
             let password = if password_bytes.is_null() {

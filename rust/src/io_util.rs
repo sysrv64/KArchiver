@@ -7,6 +7,12 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use crate::error::{ArchiveError, CANCEL_MARKER, LIMIT_MARKER, Result};
 
 /// 256 KiB I/O buffer size used across archive readers, writers, and streaming
 /// copies (32x larger than Rust's 8 KiB default) to reduce syscall and atomic
@@ -60,12 +66,6 @@ pub fn worker_threads() -> u32 {
         .map(|n| n.get().clamp(1, 8) as u32)
         .unwrap_or(2)
 }
-use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
-
-use crate::error::{ArchiveError, CANCEL_MARKER, LIMIT_MARKER, Result};
 
 /// Permissions applied to extracted regular files (suid/sgid/sticky stripped).
 pub const FILE_MODE: u32 = 0o644;
@@ -254,6 +254,17 @@ impl TaskGuard {
     /// thread to it for the lifetime of the guard.
     pub fn ephemeral() -> Self {
         Self::new(next_ephemeral_task_id())
+    }
+
+    /// Bind the calling thread to `id` if positive, or allocate a unique
+    /// ephemeral negative ID when `id <= 0` so concurrent callers passing `0`
+    /// never collide on `TASKS[0]`.
+    pub fn for_id(id: TaskId) -> Self {
+        if id <= 0 {
+            Self::ephemeral()
+        } else {
+            Self::new(id)
+        }
     }
 
     /// Return the [`TaskId`] bound by this guard.

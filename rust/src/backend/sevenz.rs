@@ -13,12 +13,12 @@ use crate::backend::{
     CompressionOptions, ContentMatch, LevelScale, PreviewEntry, PreviewListing, SourceEntry,
     TestFailure, TestReport,
 };
-use crate::content_search::Scanner;
+use crate::content_search::{MAX_SEARCH_MATCHES, Scanner};
 use crate::error::{ArchiveError, CANCEL_MARKER, LIMIT_MARKER, Result, classify_io};
 use crate::io_util::{
     IO_BUF_CAP, fast_copy,
     AtomicFile, CancelReader, LimitState, LimitedReader, Limits, check_cancelled,
-    create_dir_all_checked, create_output_file, is_cancelled, log_warn, progress_add,
+    create_dir_all_checked, create_output_file, is_cancelled, progress_add,
     ConcatReader, apply_dir_mtimes_bottom_up, progress_reset, reject_symlink_ancestors, safe_join,
     sanitize_entry_name, set_file_mode, set_file_mtime,
 };
@@ -542,7 +542,6 @@ fn extract_with_reader(
             .collect()
     };
     let mut state = LimitState::new(limits);
-    let mut warnings: Vec<String> = Vec::new();
     let mut dir_mtimes: Vec<(PathBuf, u64)> = Vec::new();
     let mut fatal: Option<ArchiveError> = None;
 
@@ -555,6 +554,7 @@ fn extract_with_reader(
             return Ok(true);
         }
         let name = entry.name().to_string();
+        let is_enc = encrypted_names.contains(&name);
         if filter.is_some_and(|f| !crate::backend::filter_matches(&name, f)) {
             if !entry.is_directory() {
                 let declared = entry.size();
@@ -581,11 +581,15 @@ fn extract_with_reader(
                 let drained = limited.count();
                 if let Err(e) = drain_res {
                     let _ = state.account_bytes(drained);
-                    if e.is_fatal() {
-                        fatal = Some(e);
-                        return Err(sevenz_rust2::Error::Unsupported("karchiver fatal".into()));
-                    }
-                    return Ok(true);
+                    fatal = Some(match e {
+                        ArchiveError::Io(ref io_err)
+                            if is_enc && have_password && is_likely_decrypt_io(io_err) =>
+                        {
+                            ArchiveError::wrong_password("incorrect password")
+                        }
+                        other => other,
+                    });
+                    return Err(sevenz_rust2::Error::Unsupported("karchiver fatal".into()));
                 }
                 if archive_compressed > 0
                     && let Err(e) = state.check_ratio(
@@ -604,45 +608,21 @@ fn extract_with_reader(
             }
             return Ok(true);
         }
-        let is_enc = encrypted_names.contains(&name);
         if is_enc && !have_password {
             fatal = Some(ArchiveError::password_required("archive requires a password"));
             return Err(sevenz_rust2::Error::Unsupported("karchiver fatal".into()));
         }
         match extract_entry(entry, &mut *data, &dest_root, &mut state, archive_compressed, &mut dir_mtimes) {
             Ok(()) => Ok(true),
-            Err(e) if e.is_fatal() => {
-                fatal = Some(e);
-                Err(sevenz_rust2::Error::Unsupported("karchiver fatal".into()))
-            }
-            Err(ArchiveError::Io(_)) if is_enc && have_password => {
+            Err(ArchiveError::Io(ref io_err))
+                if is_enc && have_password && is_likely_decrypt_io(io_err) =>
+            {
                 fatal = Some(ArchiveError::wrong_password("incorrect password"));
                 Err(sevenz_rust2::Error::Unsupported("karchiver fatal".into()))
             }
             Err(e) => {
-                warnings.push(format!("{name}: {e}"));
-                let ratio_rem = if archive_compressed > 0 {
-                    state
-                        .ratio_allowance(archive_compressed)
-                        .saturating_sub(state.total_out())
-                } else {
-                    u64::MAX
-                };
-                let allowance = state.allowance(Some(entry.size())).min(ratio_rem);
-                let mut limited = LimitedReader::without_progress(&mut *data, allowance);
-                let drain_res = fast_copy(&mut limited, &mut io::sink()).map_err(classify_io);
-                let drained = limited.count();
-                if let Err(de) = drain_res {
-                    let _ = state.account_bytes(drained);
-                    if de.is_fatal() {
-                        fatal = Some(de);
-                        return Err(sevenz_rust2::Error::Unsupported("karchiver fatal".into()));
-                    }
-                } else if let Err(ae) = state.account_bytes(drained) {
-                    fatal = Some(ae);
-                    return Err(sevenz_rust2::Error::Unsupported("karchiver fatal".into()));
-                }
-                Ok(true)
+                fatal = Some(e);
+                Err(sevenz_rust2::Error::Unsupported("karchiver fatal".into()))
             }
         }
     });
@@ -653,10 +633,6 @@ fn extract_with_reader(
     result.map_err(|e| map_open_err_pw(e, have_password))?;
 
     apply_dir_mtimes_bottom_up(dir_mtimes);
-
-    for w in &warnings {
-        log_warn(format!("7z entry skipped: {w}"));
-    }
     Ok(())
 }
 
@@ -743,57 +719,132 @@ pub fn list_detailed_from_file(file: File, password: Option<&str>) -> Result<Pre
 
 fn search_content_with_reader(
     mut reader: ArchiveReader<SevenZSource>,
+    archive_compressed: u64,
     needle: &str,
     case_sensitive: bool,
     have_password: bool,
     max_bytes: u64,
 ) -> Result<Vec<ContentMatch>> {
+    let limits = Limits::default();
+    let mut state = LimitState::new(&limits);
     let mut out: Vec<ContentMatch> = Vec::new();
     let mut fatal: Option<ArchiveError> = None;
+    let mut early_stop = false;
     let needle = needle.to_string();
     let result = reader.for_each_entries(|entry, data| {
         if is_cancelled() {
             fatal = Some(ArchiveError::Cancelled);
             return Err(sevenz_rust2::Error::Unsupported("karchiver fatal".into()));
         }
-        if fatal.is_some() || entry.is_directory() {
+        if fatal.is_some() || early_stop {
             return Ok(true);
         }
+        if out.len() >= MAX_SEARCH_MATCHES {
+            early_stop = true;
+            return Err(sevenz_rust2::Error::Unsupported("karchiver search done".into()));
+        }
         let name = entry.name().to_string();
-        let Some(mut scanner) = Scanner::new(&needle, case_sensitive, max_bytes) else {
+        if let Err(e) = state.begin_entry(&name, Some(0)) {
+            fatal = Some(e);
+            return Err(sevenz_rust2::Error::Unsupported("karchiver fatal".into()));
+        }
+        if entry.is_directory() {
             return Ok(true);
+        }
+        let Some(mut scanner) = Scanner::new(&needle, case_sensitive, max_bytes) else {
+            early_stop = true;
+            return Err(sevenz_rust2::Error::Unsupported("karchiver search done".into()));
         };
+        let ratio_rem = if archive_compressed > 0 {
+            state
+                .ratio_allowance(archive_compressed)
+                .saturating_sub(state.total_out())
+        } else {
+            u64::MAX
+        };
+        let allowance = state.allowance(None).min(ratio_rem);
+        let mut limited = LimitedReader::without_progress(&mut *data, allowance);
         let scan_err: Option<ArchiveError> = crate::content_search::with_scan_buf(|buf| {
             while !scanner.is_done() {
                 if is_cancelled() {
                     return Some(ArchiveError::Cancelled);
                 }
-                match data.read(buf) {
+                match limited.read(buf).map_err(classify_io) {
                     Ok(0) => break,
                     Ok(n) => scanner.feed(&buf[..n]),
-                    Err(e) => return Some(ArchiveError::Io(e)),
+                    Err(e) => return Some(e),
                 }
             }
             None
         });
+        let read_bytes = limited.count();
+        if let Err(e) = state.account_bytes(read_bytes) {
+            fatal = Some(e);
+            return Err(sevenz_rust2::Error::Unsupported("karchiver fatal".into()));
+        }
+        if archive_compressed > 0
+            && let Err(e) = state.check_ratio(&name, archive_compressed, state.total_out())
+        {
+            fatal = Some(e);
+            return Err(sevenz_rust2::Error::Unsupported("karchiver fatal".into()));
+        }
         if let Some(err) = scan_err {
             fatal = Some(err);
             return Err(sevenz_rust2::Error::Unsupported("karchiver fatal".into()));
         }
         if let Some(m) = scanner.finish() {
             out.push(ContentMatch {
-                name,
+                name: name.clone(),
                 line: m.line,
                 snippet: m.snippet,
             });
+            if out.len() >= MAX_SEARCH_MATCHES {
+                early_stop = true;
+                return Err(sevenz_rust2::Error::Unsupported("karchiver search done".into()));
+            }
+        }
+        // Drain any remaining bytes of this entry through `LimitedReader` so
+        // `sevenz_rust2` never drains a solid-block tail unboundedly outside `LimitState`.
+        let before_drain = limited.count();
+        let drain_res = fast_copy(&mut limited, &mut io::sink()).map_err(classify_io);
+        let extra = limited.count().saturating_sub(before_drain);
+        if extra > 0 {
+            if let Err(e) = state.account_bytes(extra) {
+                fatal = Some(e);
+                return Err(sevenz_rust2::Error::Unsupported("karchiver fatal".into()));
+            }
+            if archive_compressed > 0
+                && let Err(e) = state.check_ratio(&name, archive_compressed, state.total_out())
+            {
+                fatal = Some(e);
+                return Err(sevenz_rust2::Error::Unsupported("karchiver fatal".into()));
+            }
+        }
+        if let Err(e) = drain_res {
+            fatal = Some(e);
+            return Err(sevenz_rust2::Error::Unsupported("karchiver fatal".into()));
         }
         Ok(true)
     });
     if let Some(e) = fatal {
         return Err(e);
     }
+    if early_stop {
+        return Ok(out);
+    }
     result.map_err(|e| map_open_err_pw(e, have_password))?;
     Ok(out)
+}
+
+/// True when an `io::Error` from an encrypted 7z entry looks like a decryption /
+/// decompression failure (synthetic `InvalidData`/`UnexpectedEof`/`Other` with no
+/// OS errno) rather than a destination filesystem error such as `ENOSPC` or `EACCES`.
+fn is_likely_decrypt_io(err: &io::Error) -> bool {
+    err.raw_os_error().is_none()
+        && matches!(
+            err.kind(),
+            io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof | io::ErrorKind::Other
+        )
 }
 
 pub fn search_content(
@@ -807,8 +858,16 @@ pub fn search_content(
         Some(p) => password_of(p),
         None => (Password::empty(), false),
     };
+    let archive_compressed = archive_compressed_size(archive);
     let reader = open_reader(archive, pw, have_password)?;
-    search_content_with_reader(reader, needle, case_sensitive, have_password, max_bytes)
+    search_content_with_reader(
+        reader,
+        archive_compressed,
+        needle,
+        case_sensitive,
+        have_password,
+        max_bytes,
+    )
 }
 
 pub fn search_content_from_file(
@@ -822,8 +881,16 @@ pub fn search_content_from_file(
         Some(p) => password_of(p),
         None => (Password::empty(), false),
     };
+    let archive_compressed = file.metadata().map(|m| m.len()).unwrap_or(0);
     let reader = open_reader_from_file(file, pw, have_password)?;
-    search_content_with_reader(reader, needle, case_sensitive, have_password, max_bytes)
+    search_content_with_reader(
+        reader,
+        archive_compressed,
+        needle,
+        case_sensitive,
+        have_password,
+        max_bytes,
+    )
 }
 
 pub fn test(archive: &Path, limits: &Limits) -> Result<TestReport> {
@@ -914,16 +981,56 @@ fn test_with_reader(
             }
             return Ok(true);
         }
+        let drain_bounded = |stream: &mut dyn Read,
+                             declared_bytes: u64,
+                             st: &mut LimitState,
+                             entry_name: &str|
+         -> Result<()> {
+            let ratio_rem = if archive_compressed > 0 {
+                st.ratio_allowance(archive_compressed)
+                    .saturating_sub(st.total_out())
+            } else {
+                u64::MAX
+            };
+            let allowance = st.allowance(Some(declared_bytes)).min(ratio_rem);
+            let mut limited = LimitedReader::without_progress(stream, allowance);
+            let drain_res = fast_copy(&mut limited, &mut io::sink()).map_err(classify_io);
+            let drained = limited.count();
+            if let Err(e) = drain_res {
+                st.account_bytes(drained)?;
+                if archive_compressed > 0 {
+                    st.check_ratio(entry_name, archive_compressed, st.total_out())?;
+                }
+                return Err(e);
+            }
+            if archive_compressed > 0 {
+                st.check_ratio(
+                    entry_name,
+                    archive_compressed,
+                    st.total_out().saturating_add(drained),
+                )?;
+            }
+            st.account_bytes(drained)?;
+            Ok(())
+        };
+        let declared = entry.size();
         if crate::io_util::sanitize_entry_name(&name).is_err() {
+            if let Err(e) = state.begin_entry(&name, Some(0)) {
+                fatal = Some(e);
+                return Err(sevenz_rust2::Error::Unsupported("karchiver fatal".into()));
+            }
             failures.push(TestFailure {
-                name,
+                name: name.clone(),
                 reason: "unsafe entry name".to_string(),
             });
-            let mut cancellable = CancelReader::new(&mut *data);
-            let _ = io::copy(&mut cancellable, &mut io::sink());
+            if let Err(e) = drain_bounded(&mut *data, declared, &mut state, &name)
+                && e.is_fatal()
+            {
+                fatal = Some(e);
+                return Err(sevenz_rust2::Error::Unsupported("karchiver fatal".into()));
+            }
             return Ok(true);
         }
-        let declared = entry.size();
         match state.begin_entry(&name, Some(declared)) {
             Ok(()) => {}
             Err(e) if e.is_fatal() => {
@@ -932,11 +1039,15 @@ fn test_with_reader(
             }
             Err(e) => {
                 failures.push(TestFailure {
-                    name,
+                    name: name.clone(),
                     reason: e.to_string(),
                 });
-                let mut cancellable = CancelReader::new(&mut *data);
-                let _ = io::copy(&mut cancellable, &mut io::sink());
+                if let Err(de) = drain_bounded(&mut *data, declared, &mut state, &name)
+                    && de.is_fatal()
+                {
+                    fatal = Some(de);
+                    return Err(sevenz_rust2::Error::Unsupported("karchiver fatal".into()));
+                }
                 return Ok(true);
             }
         }
@@ -1004,12 +1115,25 @@ fn test_with_reader(
                 Err(sevenz_rust2::Error::Unsupported("karchiver fatal".into()))
             }
             Err(e) => {
+                let already = limited.count();
+                if let Err(ae) = state.account_bytes(already) {
+                    fatal = Some(ae);
+                    return Err(sevenz_rust2::Error::Unsupported("karchiver fatal".into()));
+                }
                 failures.push(TestFailure {
-                    name,
+                    name: name.clone(),
                     reason: e.to_string(),
                 });
-                let mut cancellable = CancelReader::new(&mut *data);
-                let _ = io::copy(&mut cancellable, &mut io::sink());
+                if let Err(de) = drain_bounded(
+                    &mut *data,
+                    declared.saturating_sub(already),
+                    &mut state,
+                    &name,
+                ) && de.is_fatal()
+                {
+                    fatal = Some(de);
+                    return Err(sevenz_rust2::Error::Unsupported("karchiver fatal".into()));
+                }
                 if is_cancelled() {
                     fatal = Some(ArchiveError::Cancelled);
                     return Err(sevenz_rust2::Error::Unsupported("karchiver fatal".into()));
@@ -1278,10 +1402,19 @@ fn edit_impl(
             batch_bytes = 0;
             let allowance = state.allowance(Some(declared));
             let mut limited = LimitedReader::new(data, allowance);
-            writer
+            match writer
                 .push_archive_entry(out, Some(&mut limited))
-                .map_err(map_err)?;
-            state.finish_entry(&final_name, Some(declared), declared)?;
+                .map_err(map_err)
+            {
+                Ok(_) => {}
+                Err(ArchiveError::Io(ref io_err))
+                    if is_enc && have_password && is_likely_decrypt_io(io_err) =>
+                {
+                    return Err(ArchiveError::wrong_password("incorrect password"));
+                }
+                Err(e) => return Err(e),
+            }
+            state.finish_entry(&final_name, Some(declared), limited.count())?;
         } else {
             if batch_entries.len() >= SOLID_MAX_FILES
                 || batch_bytes.saturating_add(declared) > SOLID_MAX_BYTES
@@ -1300,7 +1433,9 @@ fn edit_impl(
             let mut buf = Vec::with_capacity(declared as usize);
             match fast_copy(&mut limited, &mut buf).map_err(classify_io) {
                 Ok(_) => {}
-                Err(ArchiveError::Io(_)) if is_enc && have_password => {
+                Err(ArchiveError::Io(ref io_err))
+                    if is_enc && have_password && is_likely_decrypt_io(io_err) =>
+                {
                     return Err(ArchiveError::wrong_password("incorrect password"));
                 }
                 Err(e) => return Err(e),

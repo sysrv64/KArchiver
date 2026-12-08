@@ -454,10 +454,19 @@ fn zip_crc_failure_still_accounts_bytes_against_budget() {
         ..Limits::default()
     };
     let out = dir.path().join("out");
-    let err = backend::extract(&archive, &out, Format::Zip, &limits);
+    // Round 4: extract aborts immediately on the first CRC32 mismatch instead of
+    // silently swallowing it (so delete-after-extract can never lose user data).
+    let extract_err = backend::extract(&archive, &out, Format::Zip, &limits);
     assert!(
-        matches!(err, Err(ArchiveError::LimitExceeded(_))),
-        "repeated CRC-failing entries must still hit LimitExceeded, got {err:?}"
+        extract_err.is_err(),
+        "extract must fail on CRC32 mismatch, got {extract_err:?}"
+    );
+    // test_archive continues scanning across corrupt entries to collect all
+    // failures, and must still account bytes read against the budget.
+    let test_err = backend::test_archive(&archive, Format::Zip, &limits);
+    assert!(
+        matches!(test_err, Err(ArchiveError::LimitExceeded(_))),
+        "repeated CRC-failing entries in test_archive must still hit LimitExceeded, got {test_err:?}"
     );
 }
 

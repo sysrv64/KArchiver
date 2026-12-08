@@ -312,7 +312,14 @@ fn rar_search_content_early_stops_on_match() {
     let dir = tempdir().unwrap();
     let src = dir.path().join("big.txt");
     let mut data = b"first line has unique_r3_needle right here\n".to_vec();
-    data.extend(std::iter::repeat_n(b'a', 2 * 1024 * 1024));
+    // Use realistic incompressible ASCII padding so the test archive stays well
+    // below the default 1000:1 anti-zip-bomb compression-ratio guard.
+    let mut state: u64 = 0x9E37_79B9_7F4A_7C15;
+    data.reserve(2 * 1024 * 1024);
+    for _ in 0..(2 * 1024 * 1024) {
+        state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+        data.push(b'a' + ((state >> 32) % 26) as u8);
+    }
     fs::write(&src, &data).unwrap();
 
     let archive = dir.path().join("search.rar");

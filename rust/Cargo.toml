@@ -35,3 +35,6 @@ panic = "unwind"
 
 [lints.cargo]
 unused_dependencies = "warn"
+
+[lints.clippy]
+all = "warn"

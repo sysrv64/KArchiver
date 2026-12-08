@@ -21,7 +21,7 @@ use crate::backend::{
     CompressionOptions, ContentMatch, LevelScale, PreviewEntry, PreviewListing, TestFailure,
     TestReport, collect_sources,
 };
-use crate::content_search::Scanner;
+use crate::content_search::{MAX_SEARCH_MATCHES, Scanner};
 use crate::error::{ArchiveError, CANCEL_MARKER, LIMIT_MARKER, Result, classify_io};
 use crate::io_util::{
     IO_BUF_CAP,
@@ -244,6 +244,7 @@ struct Shared {
     file_mtimes: Vec<(PathBuf, u64)>,
     dir_mtimes: Vec<(PathBuf, u64)>,
     current_output: Option<PathBuf>,
+    failed_paths: Vec<PathBuf>,
     total_written: u64,
     max_total: u64,
     max_read: u64,
@@ -344,6 +345,20 @@ impl<W: Write> Write for BudgetWriter<W> {
 
     fn flush(&mut self) -> io::Result<()> {
         self.inner.flush()
+    }
+}
+
+impl<W: Write> Drop for BudgetWriter<W> {
+    fn drop(&mut self) {
+        if let Err(e) = self.inner.flush() {
+            let mut s = self.shared.borrow_mut();
+            if s.abort.is_none() {
+                s.abort = Some(classify_io(e));
+            }
+            if let Some(path) = s.records.get(self.index).map(|r| r.path.clone()) {
+                s.failed_paths.push(path);
+            }
+        }
     }
 }
 
@@ -471,9 +486,13 @@ fn compress_impl(
     }
     for e in &entries {
         check_cancelled()?;
+        let mtime = std::fs::metadata(&e.path)
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| rars::Timestamp::try_from(t).ok());
         if e.is_dir {
             builder
-                .add_directory(e.name.as_bytes().to_vec(), None, None)
+                .add_directory(e.name.as_bytes().to_vec(), mtime, None)
                 .map_err(|e| map_err(e, password.is_some()))?;
             continue;
         }
@@ -481,7 +500,7 @@ fn compress_impl(
             .add_source(
                 e.name.as_bytes().to_vec(),
                 rars::EntrySource::from_path(e.path.clone()),
-                None,
+                mtime,
                 None,
             )
             .map_err(|e| map_err(e, password.is_some()))?;
@@ -652,13 +671,20 @@ fn extract_impl(
         rars::extract_volumes_to_with_options(&volumes, read_options(clean, limits), &mut open_cb)
     };
 
-    let (fatal, partial) = {
+    let (fatal, partial, failed_paths) = {
         let mut s = shared.borrow_mut();
-        (s.abort.take(), s.current_output.take())
+        (
+            s.abort.take(),
+            s.current_output.take(),
+            std::mem::take(&mut s.failed_paths),
+        )
     };
     if let Some(fatal) = fatal {
         if let Some(partial) = partial {
             let _ = std::fs::remove_file(partial);
+        }
+        for fp in failed_paths {
+            let _ = std::fs::remove_file(fp);
         }
         return Err(fatal);
     }
@@ -667,6 +693,9 @@ fn extract_impl(
         Err(e) => {
             if let Some(partial) = partial {
                 let _ = std::fs::remove_file(partial);
+            }
+            for fp in failed_paths {
+                let _ = std::fs::remove_file(fp);
             }
             return Err(map_err(e, have_password));
         }
@@ -678,10 +707,7 @@ fn extract_impl(
             let written = shared_mut.written.get(&index).copied().unwrap_or(0);
             if let Err(e) = state.finish_entry(&record.name, record.declared, written) {
                 let _ = std::fs::remove_file(&record.path);
-                if e.is_fatal() {
-                    return Err(e);
-                }
-                warnings.push(format!("{}: {e}", record.name));
+                return Err(e);
             }
         }
         (
@@ -712,11 +738,12 @@ fn open_entry(
     warnings: &mut Vec<String>,
     counter: &mut usize,
 ) -> RarsResult<Box<dyn Write>> {
+    if shared.borrow().abort.is_some() {
+        return Err(rars::Error::Cancelled);
+    }
     if is_cancelled() {
         shared.borrow_mut().abort = Some(ArchiveError::Cancelled);
-        return Ok(Box::new(Discard {
-            shared: Rc::clone(shared),
-        }));
+        return Err(rars::Error::Cancelled);
     }
     let declared = sizes.get_mut(&meta.name).and_then(VecDeque::pop_front);
     let mtime_ms = mtimes
@@ -726,10 +753,8 @@ fn open_entry(
     let name = match sanitize_entry_name(&meta.name_lossy()) {
         Ok(n) => n,
         Err(e) => {
-            warnings.push(format!("unsafe entry name: {e}"));
-            return Ok(Box::new(Discard {
-                shared: Rc::clone(shared),
-            }));
+            shared.borrow_mut().abort = Some(e);
+            return Err(rars::Error::Cancelled);
         }
     };
     if meta.is_directory {
@@ -742,7 +767,10 @@ fn open_entry(
                     shared.borrow_mut().dir_mtimes.push((out, mtime_ms));
                 }
             }
-            Err(e) => warnings.push(format!("{name}: {e}")),
+            Err(e) => {
+                shared.borrow_mut().abort = Some(e);
+                return Err(rars::Error::Cancelled);
+            }
         }
         return Ok(Box::new(Discard {
             shared: Rc::clone(shared),
@@ -757,35 +785,23 @@ fn open_entry(
     let out = match safe_join(dest_root, &name) {
         Ok(out) => out,
         Err(e) => {
-            warnings.push(format!("{name}: {e}"));
-            return Ok(Box::new(Discard {
-                shared: Rc::clone(shared),
-            }));
+            shared.borrow_mut().abort = Some(e);
+            return Err(rars::Error::Cancelled);
         }
     };
     if let Some(parent) = out.parent()
         && let Err(e) = create_dir_all_checked(dest_root, parent)
     {
-        warnings.push(format!("{name}: {e}"));
-        return Ok(Box::new(Discard {
-            shared: Rc::clone(shared),
-        }));
+        shared.borrow_mut().abort = Some(e);
+        return Err(rars::Error::Cancelled);
     }
     if let Err(e) = reject_symlink_ancestors(dest_root, &out) {
-        warnings.push(format!("{name}: {e}"));
-        return Ok(Box::new(Discard {
-            shared: Rc::clone(shared),
-        }));
+        shared.borrow_mut().abort = Some(e);
+        return Err(rars::Error::Cancelled);
     }
     if let Err(e) = state.begin_entry(&name, declared) {
-        if e.is_fatal() {
-            shared.borrow_mut().abort = Some(e);
-        } else {
-            warnings.push(format!("{name}: {e}"));
-        }
-        return Ok(Box::new(Discard {
-            shared: Rc::clone(shared),
-        }));
+        shared.borrow_mut().abort = Some(e);
+        return Err(rars::Error::Cancelled);
     }
     let used = shared.borrow().total_written;
     let allowance = state
@@ -795,10 +811,8 @@ fn open_entry(
     let file = match create_output_file(&out) {
         Ok(f) => f,
         Err(e) => {
-            warnings.push(format!("{name}: {e}"));
-            return Ok(Box::new(Discard {
-                shared: Rc::clone(shared),
-            }));
+            shared.borrow_mut().abort = Some(e);
+            return Err(rars::Error::Cancelled);
         }
     };
     if set_file_mode(&out).is_err() {
@@ -883,30 +897,52 @@ pub fn search_content(
     let clean = password.filter(|p| !p.is_empty()).map(|p| p.as_bytes());
     let have_password = clean.is_some();
     let volumes = open_volumes(archive, clean, &limits)?;
+    let archive_compressed = rar_archive_compressed_size(archive);
+    let mut state = LimitState::new(&limits);
+    let ratio_allowance = if archive_compressed > 0 {
+        state.ratio_allowance(archive_compressed)
+    } else {
+        u64::MAX
+    };
+    let shared = Rc::new(RefCell::new(Shared {
+        max_total: limits.max_total_size,
+        max_read: limits.read_budget,
+        ratio_allowance,
+        ..Shared::default()
+    }));
     let out: Rc<RefCell<Vec<ContentMatch>>> = Rc::new(RefCell::new(Vec::new()));
     let early_stop = Arc::new(AtomicBool::new(false));
     let needle = needle.to_string();
-    const MAX_RAR_SEARCH_MATCHES: usize = 1000;
     let mut open_cb = |meta: &ExtractedEntryMeta| {
         if is_cancelled() {
             return Err(rars::Error::Cancelled);
         }
-        if out.borrow().len() >= MAX_RAR_SEARCH_MATCHES {
+        if out.borrow().len() >= MAX_SEARCH_MATCHES {
             early_stop.store(true, Ordering::Relaxed);
             return Err(rars::Error::Cancelled);
         }
+        let name = meta.name_lossy();
+        if let Err(e) = state.begin_entry(&name, Some(0)) {
+            shared.borrow_mut().abort = Some(e);
+            return Err(rars::Error::Cancelled);
+        }
         if meta.is_directory || is_symlink(meta) {
-            return Ok(Box::new(io::sink()) as Box<dyn Write>);
+            return Ok(Box::new(Discard {
+                shared: Rc::clone(&shared),
+            }) as Box<dyn Write>);
         }
         match Scanner::new(&needle, case_sensitive, max_bytes) {
             Some(scanner) => Ok(Box::new(SearchWriter {
                 scanner,
-                name: meta.name_lossy(),
+                name,
                 out: Rc::clone(&out),
+                shared: Rc::clone(&shared),
                 early_stop: Arc::clone(&early_stop),
-                max_matches: MAX_RAR_SEARCH_MATCHES,
+                max_matches: MAX_SEARCH_MATCHES,
             }) as Box<dyn Write>),
-            None => Ok(Box::new(io::sink()) as Box<dyn Write>),
+            None => Ok(Box::new(Discard {
+                shared: Rc::clone(&shared),
+            }) as Box<dyn Write>),
         }
     };
     let result = if volumes.len() == 1 {
@@ -916,6 +952,9 @@ pub fn search_content(
     };
     if is_cancelled() {
         return Err(ArchiveError::Cancelled);
+    }
+    if let Some(fatal) = shared.borrow_mut().abort.take() {
+        return Err(fatal);
     }
     if early_stop.load(Ordering::Relaxed) {
         return Ok(out.borrow().clone());
@@ -930,6 +969,7 @@ struct SearchWriter {
     scanner: Scanner,
     name: String,
     out: Rc<RefCell<Vec<ContentMatch>>>,
+    shared: Rc<RefCell<Shared>>,
     early_stop: Arc<AtomicBool>,
     max_matches: usize,
 }
@@ -939,6 +979,7 @@ impl Write for SearchWriter {
         if is_cancelled() {
             return Err(io::Error::other(CANCEL_MARKER));
         }
+        self.shared.borrow_mut().account_written(buf.len() as u64)?;
         if self.scanner.is_done() {
             return Ok(buf.len());
         }
@@ -958,11 +999,14 @@ impl Write for SearchWriter {
 impl Drop for SearchWriter {
     fn drop(&mut self) {
         if let Some(m) = self.scanner.finish() {
-            self.out.borrow_mut().push(ContentMatch {
-                name: self.name.clone(),
-                line: m.line,
-                snippet: m.snippet,
-            });
+            let mut out = self.out.borrow_mut();
+            if out.len() < self.max_matches {
+                out.push(ContentMatch {
+                    name: self.name.clone(),
+                    line: m.line,
+                    snippet: m.snippet,
+                });
+            }
         }
     }
 }

@@ -24,6 +24,7 @@ pub fn with_scan_buf<T>(f: impl FnOnce(&mut [u8]) -> T) -> T {
 }
 
 pub const DEFAULT_MAX_BYTES: u64 = 32 * 1024 * 1024;
+pub const MAX_SEARCH_MATCHES: usize = 1000;
 const BINARY_PROBE: usize = 8192;
 const MAX_LINE: usize = 256 * 1024;
 const SNIPPET_MAX: usize = 160;

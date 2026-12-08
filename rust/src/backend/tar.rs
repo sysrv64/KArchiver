@@ -20,7 +20,7 @@ use crate::backend::{
     CompressionOptions, ContentMatch, LevelScale, PreviewEntry, PreviewListing, SourceEntry,
     TestFailure, TestReport, collect_sources,
 };
-use crate::content_search::Scanner;
+use crate::content_search::{MAX_SEARCH_MATCHES, Scanner};
 use crate::error::{ArchiveError, Result, classify_io};
 use crate::format::Format;
 use crate::io_util::{
@@ -490,6 +490,10 @@ fn extract_entry<R: Read>(
         return Ok(());
     }
 
+    if matches!(entry_type, EntryType::Fifo | EntryType::Char | EntryType::Block) {
+        log_warn(format!("skipping special tar entry {name} ({entry_type:?})"));
+        return Ok(());
+    }
     if !entry_type.is_file() {
         return Err(ArchiveError::invalid(format!(
             "unsupported tar entry type {entry_type:?} for {name}"
@@ -607,68 +611,89 @@ fn extract_with_reader(
     let dest_root = std::fs::canonicalize(dest)?;
     let bounded_reader = wrap_outer_stream(reader, archive_compressed, limits);
     let mut tar = Archive::new(bounded_reader);
-    let entries = tar.entries().map_err(classify_io)?;
     let mut state = LimitState::new(limits);
-    let mut warnings: Vec<String> = Vec::new();
     let mut dir_mtimes: Vec<(PathBuf, u64)> = Vec::new();
 
-    for entry in entries {
+    for entry in tar.entries().map_err(classify_io)? {
         check_cancelled()?;
-        let mut entry = match entry {
-            Ok(e) => e,
-            Err(e) => {
-                let err = classify_io(e);
-                if err.is_fatal() {
-                    return Err(err);
-                }
-                warnings.push(format!("tar entry: {err}"));
-                continue;
-            }
-        };
-        let result = extract_entry(&mut entry, &dest_root, &mut state, archive_compressed, filter, &mut dir_mtimes);
-        match result {
-            Ok(()) => {}
-            Err(e) if e.is_fatal() => return Err(e),
-            Err(e) => warnings.push(format!("{e}")),
-        }
+        let mut entry = entry.map_err(classify_io)?;
+        extract_entry(
+            &mut entry,
+            &dest_root,
+            &mut state,
+            archive_compressed,
+            filter,
+            &mut dir_mtimes,
+        )?;
     }
+    // Drain any trailing bytes (bounded by `wrap_outer_stream`) so outer stream
+    // decoders (gzip/bzip2/xz/zstd/lz4) always verify their EOF checksum trailer.
+    let mut tail = tar.into_inner();
+    fast_copy(&mut tail, &mut io::sink()).map_err(classify_io)?;
 
     apply_dir_mtimes_bottom_up(dir_mtimes);
-
-    for w in &warnings {
-        log_warn(format!("tar entry skipped: {w}"));
-    }
     Ok(())
 }
 
 /// List entry names inside a tar (or wrapped tar).
 pub fn list(archive: &Path, format: Format) -> Result<Vec<String>> {
-    let reader = open_tar_reader(archive, format)?;
+    let limits = Limits::default();
+    let archive_compressed = std::fs::metadata(archive).map(|m| m.len()).unwrap_or(0);
+    let reader = wrap_outer_stream(
+        open_tar_reader(archive, format)?,
+        archive_compressed,
+        &limits,
+    );
     let mut tar = Archive::new(reader);
+    let mut state = LimitState::new(&limits);
+    let mut declared_total: u64 = 0;
     let mut out = Vec::new();
-    for entry in tar.entries().map_err(ArchiveError::backend)? {
-        let entry = entry.map_err(ArchiveError::backend)?;
+    for entry in tar.entries().map_err(classify_io)? {
+        check_cancelled()?;
+        let entry = entry.map_err(classify_io)?;
         let name = entry
             .path()
             .map(|p| p.to_string_lossy().into_owned())
-            .map_err(ArchiveError::backend)?;
+            .map_err(classify_io)?;
+        let size = if entry.header().entry_type() == EntryType::Directory {
+            0
+        } else {
+            entry.size()
+        };
+        state.begin_entry(&name, Some(size))?;
+        declared_total = declared_total.saturating_add(size);
+        if archive_compressed > 0 {
+            state.check_ratio(&name, archive_compressed, declared_total)?;
+        }
         out.push(name);
     }
     Ok(out)
 }
 
-fn list_detailed_with_reader(reader: Box<dyn Read>) -> Result<PreviewListing> {
-    let mut tar = Archive::new(reader);
+fn list_detailed_with_reader(
+    reader: Box<dyn Read>,
+    archive_compressed: u64,
+) -> Result<PreviewListing> {
+    let limits = Limits::default();
+    let bounded = wrap_outer_stream(reader, archive_compressed, &limits);
+    let mut tar = Archive::new(bounded);
+    let mut state = LimitState::new(&limits);
+    let mut declared_total: u64 = 0;
     let mut out = Vec::new();
-    for entry in tar.entries().map_err(ArchiveError::backend)? {
+    for entry in tar.entries().map_err(classify_io)? {
         check_cancelled()?;
-        let entry = entry.map_err(ArchiveError::backend)?;
+        let entry = entry.map_err(classify_io)?;
         let is_dir = entry.header().entry_type() == EntryType::Directory;
         let name = entry
             .path()
             .map(|p| p.to_string_lossy().into_owned())
-            .map_err(ArchiveError::backend)?;
+            .map_err(classify_io)?;
         let size = if is_dir { 0 } else { entry.size() };
+        state.begin_entry(&name, Some(size))?;
+        declared_total = declared_total.saturating_add(size);
+        if archive_compressed > 0 {
+            state.check_ratio(&name, archive_compressed, declared_total)?;
+        }
         let modified = entry.header().mtime().unwrap_or(0).saturating_mul(1_000);
         let mode = entry.header().mode().unwrap_or(0) & 0o777;
         out.push(PreviewEntry {
@@ -684,48 +709,84 @@ fn list_detailed_with_reader(reader: Box<dyn Read>) -> Result<PreviewListing> {
 }
 
 pub fn list_detailed(archive: &Path, format: Format) -> Result<PreviewListing> {
-    list_detailed_with_reader(open_tar_reader(archive, format)?)
+    let archive_compressed = std::fs::metadata(archive).map(|m| m.len()).unwrap_or(0);
+    list_detailed_with_reader(open_tar_reader(archive, format)?, archive_compressed)
 }
 
 pub fn list_detailed_from_file(file: File, format: Format) -> Result<PreviewListing> {
-    list_detailed_with_reader(open_tar_reader_from_file(file, format)?)
+    let archive_compressed = file.metadata().map(|m| m.len()).unwrap_or(0);
+    list_detailed_with_reader(open_tar_reader_from_file(file, format)?, archive_compressed)
 }
 
 fn search_content_with_reader(
     reader: Box<dyn Read>,
+    archive_compressed: u64,
     needle: &str,
     case_sensitive: bool,
     max_bytes: u64,
 ) -> Result<Vec<ContentMatch>> {
-    let mut tar = Archive::new(reader);
+    let limits = Limits::default();
+    let bounded = wrap_outer_stream(reader, archive_compressed, &limits);
+    let mut tar = Archive::new(bounded);
+    let mut state = LimitState::new(&limits);
     let mut out = Vec::new();
-    for entry in tar.entries().map_err(ArchiveError::backend)? {
+    for entry in tar.entries().map_err(classify_io)? {
         check_cancelled()?;
+        if out.len() >= MAX_SEARCH_MATCHES {
+            break;
+        }
         let mut entry = match entry {
             Ok(e) => e,
-            Err(_) => continue,
+            Err(e) => {
+                let err = classify_io(e);
+                if err.is_fatal() {
+                    return Err(err);
+                }
+                continue;
+            }
         };
-        if entry.header().entry_type() == EntryType::Directory {
-            continue;
-        }
         let name = entry
             .path()
             .map(|p| p.to_string_lossy().into_owned())
-            .map_err(ArchiveError::backend)?;
+            .map_err(classify_io)?;
+        state.begin_entry(&name, Some(0))?;
+        if entry.header().entry_type() == EntryType::Directory {
+            continue;
+        }
         let Some(mut scanner) = Scanner::new(needle, case_sensitive, max_bytes) else {
             return Ok(out);
         };
-        crate::content_search::with_scan_buf(|buf| -> Result<()> {
+        let ratio_rem = if archive_compressed > 0 {
+            state
+                .ratio_allowance(archive_compressed)
+                .saturating_sub(state.total_out())
+        } else {
+            u64::MAX
+        };
+        let allowance = state.allowance(None).min(ratio_rem);
+        let mut limited = LimitedReader::without_progress(&mut entry, allowance);
+        let scan_res = crate::content_search::with_scan_buf(|buf| -> Result<()> {
             while !scanner.is_done() {
                 check_cancelled()?;
-                let n = entry.read(buf)?;
+                let n = limited.read(buf).map_err(classify_io)?;
                 if n == 0 {
                     break;
                 }
                 scanner.feed(&buf[..n]);
             }
             Ok(())
-        })?;
+        });
+        let read_bytes = limited.count();
+        state.account_bytes(read_bytes)?;
+        if archive_compressed > 0 {
+            state.check_ratio(&name, archive_compressed, state.total_out())?;
+        }
+        if let Err(e) = scan_res {
+            if e.is_fatal() {
+                return Err(e);
+            }
+            continue;
+        }
         if let Some(m) = scanner.finish() {
             out.push(ContentMatch {
                 name,
@@ -744,7 +805,14 @@ pub fn search_content(
     case_sensitive: bool,
     max_bytes: u64,
 ) -> Result<Vec<ContentMatch>> {
-    search_content_with_reader(open_tar_reader(archive, format)?, needle, case_sensitive, max_bytes)
+    let archive_compressed = std::fs::metadata(archive).map(|m| m.len()).unwrap_or(0);
+    search_content_with_reader(
+        open_tar_reader(archive, format)?,
+        archive_compressed,
+        needle,
+        case_sensitive,
+        max_bytes,
+    )
 }
 
 pub fn search_content_from_file(
@@ -754,8 +822,10 @@ pub fn search_content_from_file(
     case_sensitive: bool,
     max_bytes: u64,
 ) -> Result<Vec<ContentMatch>> {
+    let archive_compressed = file.metadata().map(|m| m.len()).unwrap_or(0);
     search_content_with_reader(
         open_tar_reader_from_file(file, format)?,
+        archive_compressed,
         needle,
         case_sensitive,
         max_bytes,
@@ -999,6 +1069,18 @@ fn test_with_reader(
             }
         }
     }
+    // Drain any trailing bytes (bounded by `wrap_outer_stream`) so outer stream
+    // decoders (gzip/bzip2/xz/zstd/lz4) always verify their EOF checksum trailer.
+    let mut tail = tar.into_inner();
+    if let Err(e) = fast_copy(&mut tail, &mut io::sink()).map_err(classify_io) {
+        if e.is_fatal() {
+            return Err(e);
+        }
+        failures.push(TestFailure {
+            name: String::new(),
+            reason: e.to_string(),
+        });
+    }
 
     Ok(TestReport {
         entries: count,
@@ -1196,7 +1278,13 @@ enum EditOp<'a> {
 
 fn edit_tar(archive: &Path, format: Format, op: &EditOp<'_>) -> Result<()> {
     progress_reset(0);
-    let reader = open_tar_reader(archive, format)?;
+    let limits = Limits::default();
+    let archive_compressed = std::fs::metadata(archive).map(|m| m.len()).unwrap_or(0);
+    let reader = wrap_outer_stream(
+        open_tar_reader(archive, format)?,
+        archive_compressed,
+        &limits,
+    );
     let mut tar = Archive::new(reader);
     let af = AtomicFile::new(archive)?;
     let out = File::options()
@@ -1270,17 +1358,25 @@ fn edit_tar_inner<W: Write>(
     let mut found = false;
     let mut outside: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut candidates: Vec<String> = Vec::new();
+    let limits = Limits::default();
+    let mut state = LimitState::new(&limits);
     let add_set: std::collections::HashSet<String> = match op {
         EditOp::Add(additions) => additions.iter().map(|a| trim_tar_name(&a.name)).collect(),
         _ => std::collections::HashSet::new(),
     };
-    for entry in tar.entries().map_err(ArchiveError::backend)? {
+    for entry in tar.entries().map_err(classify_io)? {
         check_cancelled()?;
-        let mut entry = entry.map_err(ArchiveError::backend)?;
+        let mut entry = entry.map_err(classify_io)?;
         let name = entry
             .path()
             .map(|p| p.to_string_lossy().into_owned())
-            .map_err(ArchiveError::backend)?;
+            .map_err(classify_io)?;
+        let entry_size = if entry.header().entry_type() == EntryType::Directory {
+            0
+        } else {
+            entry.size()
+        };
+        state.begin_entry(&name, Some(entry_size))?;
         let out_name = match op {
             EditOp::Delete(targets) => {
                 if targets.iter().any(|t| tar_matches(&name, t)) {
@@ -1345,12 +1441,15 @@ fn edit_tar_inner<W: Write>(
             } else {
                 builder
                     .append_data(&mut header, &out_name, &mut entry)
-                    .map_err(ArchiveError::backend)?;
+                    .map_err(classify_io)?;
             }
         } else {
             builder
                 .append_data(&mut header, &out_name, &mut entry)
-                .map_err(ArchiveError::backend)?;
+                .map_err(classify_io)?;
+        }
+        if entry_size > 0 {
+            state.account_bytes(entry_size)?;
         }
         progress_add(1);
     }
