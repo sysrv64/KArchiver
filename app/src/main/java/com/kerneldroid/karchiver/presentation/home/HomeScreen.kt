@@ -56,9 +56,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -68,7 +66,6 @@ import com.kerneldroid.karchiver.data.VolumeStats
 import com.kerneldroid.karchiver.data.formatBytes
 import com.kerneldroid.karchiver.data.loadVolumeStats
 import com.kerneldroid.karchiver.presentation.components.RoundedTopScaffold
-import com.kerneldroid.karchiver.presentation.components.detectBarHold
 import com.kerneldroid.karchiver.data.storage.AppVolume
 import com.kerneldroid.karchiver.data.storage.VolumeKind
 import java.io.File
@@ -90,12 +87,11 @@ fun HomeScreen(
     historyEnabled: Boolean = true,
     onOpenHistory: () -> Unit = {},
     barLifted: Boolean = false,
-    onToggleBar: () -> Unit = {},
+
     showMenuButton: Boolean = true
 ) {
     BackHandler { onBack() }
     val context = LocalContext.current
-    val haptics = LocalHapticFeedback.current
     val entries = remember { homeEntries() }
     val recents by produceState(initialValue = emptyList<String>(), recentFolders, historyEnabled) {
         value = withContext(Dispatchers.IO) {
@@ -138,10 +134,7 @@ fun HomeScreen(
         barLifted = barLifted,
         topBar = {
             TopAppBar(
-                modifier = Modifier.detectBarHold {
-                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                    onToggleBar()
-                },
+
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = Color.Transparent,
                     scrolledContainerColor = Color.Transparent

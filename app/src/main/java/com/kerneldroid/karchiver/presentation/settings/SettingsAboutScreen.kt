@@ -73,7 +73,7 @@ private data class AboutLink(val label: String, val url: String, val icon: AppSy
 fun SettingsAboutScreen(
     onBack: () -> Unit,
     barLifted: Boolean = false,
-    onToggleBar: () -> Unit = {},
+
     showBack: Boolean = true,
     onClearBrowserSession: () -> Unit = {}
 ) {
@@ -92,7 +92,7 @@ fun SettingsAboutScreen(
         AboutLink(stringResource(R.string.settings_link_qa), "https://github.com/sysrv64/KArchiver/wiki", AppSymbols.Info),
         AboutLink(stringResource(R.string.settings_link_issue), "https://github.com/sysrv64/KArchiver/issues", AppSymbols.Warning)
     )
-    SettingsScaffold(stringResource(R.string.settings_category_about), onBack, barLifted, onToggleBar, showBack = showBack) {
+    SettingsScaffold(stringResource(R.string.settings_category_about), onBack, barLifted, showBack = showBack) {
         Surface(
             shape = RoundedCornerShape(28.dp),
             color = MaterialTheme.colorScheme.surfaceContainerHigh,

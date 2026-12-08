@@ -58,12 +58,12 @@ fun SettingsFilesScreen(
     repo: SettingsRepository,
     onBack: () -> Unit,
     barLifted: Boolean = false,
-    onToggleBar: () -> Unit = {},
+
     showBack: Boolean = true
 ) {
     val scope = rememberCoroutineScope()
     val haptics = LocalHapticFeedback.current
-    SettingsScaffold(stringResource(R.string.settings_category_files), onBack, barLifted, onToggleBar, showBack = showBack) {
+    SettingsScaffold(stringResource(R.string.settings_category_files), onBack, barLifted, showBack = showBack) {
         SectionHeader(stringResource(R.string.settings_section_sorting_view))
         Column(verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
             SegmentedListItem(
@@ -258,12 +258,12 @@ fun SettingsSearchScreen(
     repo: SettingsRepository,
     onBack: () -> Unit,
     barLifted: Boolean = false,
-    onToggleBar: () -> Unit = {},
+
     showBack: Boolean = true
 ) {
     val scope = rememberCoroutineScope()
     val haptics = LocalHapticFeedback.current
-    SettingsScaffold(stringResource(R.string.settings_category_search), onBack, barLifted, onToggleBar, showBack = showBack) {
+    SettingsScaffold(stringResource(R.string.settings_category_search), onBack, barLifted, showBack = showBack) {
         SectionHeader(stringResource(R.string.settings_section_search_scope))
         Column(verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
             SettingSwitch(
@@ -355,7 +355,7 @@ fun SettingsArchivesScreen(
     repo: SettingsRepository,
     onBack: () -> Unit,
     barLifted: Boolean = false,
-    onToggleBar: () -> Unit = {},
+
     showBack: Boolean = true
 ) {
     val scope = rememberCoroutineScope()
@@ -365,7 +365,7 @@ fun SettingsArchivesScreen(
     var showLevelFormatPicker by remember { mutableStateOf(false) }
     var levelFormat by remember { mutableStateOf<CompressFormat?>(null) }
 
-    SettingsScaffold(stringResource(R.string.settings_category_archives), onBack, barLifted, onToggleBar, showBack = showBack) {
+    SettingsScaffold(stringResource(R.string.settings_category_archives), onBack, barLifted, showBack = showBack) {
         SectionHeader(stringResource(R.string.settings_archives_section_general))
         Column(verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
             SegmentedListItem(

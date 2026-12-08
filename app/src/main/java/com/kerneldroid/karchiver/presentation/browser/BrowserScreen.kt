@@ -93,7 +93,6 @@ import com.kerneldroid.karchiver.presentation.components.Icon
 import com.kerneldroid.karchiver.presentation.components.RoundedTopScaffold
 import com.kerneldroid.karchiver.presentation.components.ScrollTopButton
 import com.kerneldroid.karchiver.presentation.components.SearchableTopBar
-import com.kerneldroid.karchiver.presentation.components.detectBarHold
 import com.kerneldroid.karchiver.presentation.components.rememberAdaptiveLayoutInfo
 import com.kerneldroid.karchiver.ui.theme.KArchiverMotion
 import java.io.File
@@ -112,7 +111,7 @@ fun BrowserScreen(
     externalFile: File? = null,
     onExternalHandled: () -> Unit = {},
     barLifted: Boolean,
-    onToggleBar: () -> Unit,
+
     showMenuButton: Boolean = true,
     onOpenDrawer: () -> Unit
 ) {
@@ -410,10 +409,7 @@ fun BrowserScreen(
         },
         topBar = {
             Box(
-                Modifier.detectBarHold {
-                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                    onToggleBar()
-                }
+                Modifier
             ) {
                 AnimatedContent(
                     targetState = state.isSelectionMode,

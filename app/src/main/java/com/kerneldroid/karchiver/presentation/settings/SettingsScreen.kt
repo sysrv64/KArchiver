@@ -48,8 +48,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -60,7 +58,6 @@ import com.kerneldroid.karchiver.data.SettingsRepository
 import com.kerneldroid.karchiver.data.storage.AppVolume
 import com.kerneldroid.karchiver.presentation.components.RoundedTopScaffold
 import com.kerneldroid.karchiver.presentation.components.SectionHeader
-import com.kerneldroid.karchiver.presentation.components.detectBarHold
 
 enum class SettingsCategory(
     val route: String,
@@ -120,20 +117,16 @@ internal fun SettingsScaffold(
     title: String,
     onBack: () -> Unit,
     barLifted: Boolean = false,
-    onToggleBar: () -> Unit = {},
+
     showBack: Boolean = true,
     content: @Composable () -> Unit
 ) {
-    val haptics = LocalHapticFeedback.current
     if (showBack) BackHandler { onBack() }
     RoundedTopScaffold(
         barLifted = barLifted,
         topBar = {
             TopAppBar(
-                modifier = Modifier.detectBarHold {
-                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                    onToggleBar()
-                },
+
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = Color.Transparent,
                     scrolledContainerColor = Color.Transparent
@@ -176,9 +169,9 @@ fun SettingsScreen(
     onBack: () -> Unit,
     onOpen: (SettingsCategory) -> Unit,
     barLifted: Boolean = false,
-    onToggleBar: () -> Unit = {}
+
 ) {
-    SettingsScaffold(stringResource(R.string.settings_title), onBack, barLifted, onToggleBar) {
+    SettingsScaffold(stringResource(R.string.settings_title), onBack, barLifted) {
         settingsCategoryGroups.forEach { group ->
             SectionHeader(stringResource(group.title))
             Column(verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
@@ -297,7 +290,7 @@ fun SettingsTwoPaneScreen(
     onGrantPicked: (Uri, String) -> Unit,
     onBack: () -> Unit,
     barLifted: Boolean = false,
-    onToggleBar: () -> Unit = {},
+
     onClearBrowserSession: () -> Unit = {}
 ) {
     var selected by remember { mutableStateOf(SettingsCategory.APPEARANCE) }
@@ -402,7 +395,7 @@ fun SettingsTwoPaneScreen(
                         repo = repo,
                         onBack = onBack,
                         barLifted = barLifted,
-                        onToggleBar = onToggleBar,
+
                         showBack = false
                     )
                     SettingsCategory.FILES -> SettingsFilesScreen(
@@ -410,7 +403,7 @@ fun SettingsTwoPaneScreen(
                         repo = repo,
                         onBack = onBack,
                         barLifted = barLifted,
-                        onToggleBar = onToggleBar,
+
                         showBack = false
                     )
                     SettingsCategory.ARCHIVES -> SettingsArchivesScreen(
@@ -418,7 +411,7 @@ fun SettingsTwoPaneScreen(
                         repo = repo,
                         onBack = onBack,
                         barLifted = barLifted,
-                        onToggleBar = onToggleBar,
+
                         showBack = false
                     )
                     SettingsCategory.SEARCH -> SettingsSearchScreen(
@@ -426,7 +419,7 @@ fun SettingsTwoPaneScreen(
                         repo = repo,
                         onBack = onBack,
                         barLifted = barLifted,
-                        onToggleBar = onToggleBar,
+
                         showBack = false
                     )
                     SettingsCategory.STORAGE -> SettingsStorageScreen(
@@ -440,7 +433,7 @@ fun SettingsTwoPaneScreen(
                         onGrantPicked = onGrantPicked,
                         onBack = onBack,
                         barLifted = barLifted,
-                        onToggleBar = onToggleBar,
+
                         showBack = false
                     )
                     SettingsCategory.ELEVATION -> SettingsElevationScreen(
@@ -448,13 +441,13 @@ fun SettingsTwoPaneScreen(
                         repo = repo,
                         onBack = onBack,
                         barLifted = barLifted,
-                        onToggleBar = onToggleBar,
+
                         showBack = false
                     )
                     SettingsCategory.ABOUT -> SettingsAboutScreen(
                         onBack = onBack,
                         barLifted = barLifted,
-                        onToggleBar = onToggleBar,
+
                         showBack = false,
                         onClearBrowserSession = onClearBrowserSession
                     )

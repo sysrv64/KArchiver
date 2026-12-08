@@ -66,7 +66,6 @@ import com.kerneldroid.karchiver.data.trash.TrashEntry
 import com.kerneldroid.karchiver.presentation.components.SearchableTopBar
 import com.kerneldroid.karchiver.presentation.components.RoundedTopScaffold
 import com.kerneldroid.karchiver.presentation.components.ScrollTopButton
-import com.kerneldroid.karchiver.presentation.components.detectBarHold
 import kotlinx.coroutines.launch
 
 @Composable
@@ -74,7 +73,7 @@ fun TrashScreen(
     onBack: () -> Unit,
     elevationMode: String = "off",
     barLifted: Boolean = false,
-    onToggleBar: () -> Unit = {}
+
 ) {
     val resources = LocalResources.current
     val haptics = LocalHapticFeedback.current
@@ -161,10 +160,7 @@ fun TrashScreen(
                 label = "trashSearchBar"
             ) {
                     TopAppBar(
-                        modifier = Modifier.detectBarHold {
-                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                            onToggleBar()
-                        },
+
                         colors = TopAppBarDefaults.topAppBarColors(
                             containerColor = Color.Transparent,
                             scrolledContainerColor = Color.Transparent

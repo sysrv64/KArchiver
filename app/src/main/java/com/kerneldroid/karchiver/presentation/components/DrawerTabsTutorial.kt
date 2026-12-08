@@ -2,7 +2,10 @@
 
 package com.kerneldroid.karchiver.presentation.components
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
@@ -20,6 +23,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -35,6 +40,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -45,6 +51,9 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -86,6 +95,7 @@ fun DrawerGuidePromptDialog(
 
 @Composable
 fun DrawerAnimatedGuideOverlay(
+    targetTabIndex: Int,
     targetTabRect: Rect?,
     nextTabRect: Rect?,
     emptyAreaRect: Rect?,
@@ -93,6 +103,7 @@ fun DrawerAnimatedGuideOverlay(
     onDemoShowRemoveMenu: (show: Boolean) -> Unit,
     onDemoShowAddMenu: (offset: Offset?) -> Unit,
     onFinished: () -> Unit,
+    onRevealEmptyArea: suspend () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val density = LocalDensity.current
@@ -100,19 +111,26 @@ fun DrawerAnimatedGuideOverlay(
     val onPrimaryColor = MaterialTheme.colorScheme.onPrimary
     val onSurface = MaterialTheme.colorScheme.onSurface
 
-    var step by remember { mutableIntStateOf(0) } // 0 = drag right, 1 = hold left remove, 2 = hold empty add
+    var step by remember { mutableIntStateOf(0) }
+    var captionHeightPx by remember { mutableIntStateOf(0) }
+    val latestTarget by rememberUpdatedState(targetTabRect)
+    val latestNext by rememberUpdatedState(nextTabRect)
+    val latestEmptyArea by rememberUpdatedState(emptyAreaRect)
+    val latestCaptionHeight by rememberUpdatedState(captionHeightPx)
+    val latestRevealEmptyArea by rememberUpdatedState(onRevealEmptyArea)
+    val latestFinished by rememberUpdatedState(onFinished)
+    BackHandler { latestFinished() }
 
     val fingerX = remember { Animatable(0f) }
     val fingerY = remember { Animatable(0f) }
     val fingerAlpha = remember { Animatable(0f) }
     val pressScale = remember { Animatable(1f) }
-    val rippleProgress = remember { Animatable(0f) }
+    val rippleProgress = remember { Animatable(1f) }
     val highlightAlpha = remember { Animatable(0f) }
     val highlightLeft = remember { Animatable(0f) }
     val highlightTop = remember { Animatable(0f) }
     val highlightWidth = remember { Animatable(0f) }
     val highlightHeight = remember { Animatable(0f) }
-    val dragOffsetAnim = remember { Animatable(0f) }
 
     DisposableEffect(Unit) {
         onDispose {
@@ -125,7 +143,7 @@ fun DrawerAnimatedGuideOverlay(
     BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.16f))
+            .background(Color.Black.copy(alpha = 0.10f))
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -137,135 +155,120 @@ fun DrawerAnimatedGuideOverlay(
         val insetPx = with(density) { 12.dp.toPx() }
         val leftZonePx = with(density) { 128.dp.toPx() }
 
-        val ready = targetTabRect != null && targetTabRect.height > 1f
-        LaunchedEffect(ready) {
+        val ready = targetTabRect != null && targetTabRect.height > 1f && captionHeightPx > 0
+        LaunchedEffect(ready, widthPx, heightPx, targetTabIndex) {
             if (!ready) return@LaunchedEffect
-            val r1 = targetTabRect!!
-            val stepDy = if (nextTabRect != null && nextTabRect.top > r1.top) {
-                nextTabRect.top - r1.top
-            } else {
-                r1.height
+            // Wait until the drawer has settled before reading the real row bounds.
+            delay(300L)
+            val row = latestTarget ?: return@LaunchedEffect
+            val adjacent = latestNext
+            val dragDistance = adjacent?.let { it.center.y - row.center.y } ?: 0f
+            val zoneBoundary = (row.left + leftZonePx).coerceIn(row.left, row.right)
+            val right = (row.right - insetPx).coerceAtLeast(zoneBoundary)
+            val startY = row.center.y
+            val minHighlightHeight = with(density) { 4.dp.toPx() }
+
+            suspend fun highlight(left: Float, top: Float, width: Float, height: Float) {
+                highlightLeft.snapTo(left)
+                highlightTop.snapTo(top)
+                highlightWidth.snapTo(width.coerceAtLeast(1f))
+                highlightHeight.snapTo(height.coerceAtLeast(1f))
             }
 
-            // Let drawer open animation finish cleanly
-            delay(360L)
-
-            // --- STEP 1: Real drag of tab 1 down & back ---
-            step = 0
-            val rightZoneLeft = (r1.left + leftZonePx).coerceAtMost(r1.right - insetPx)
-            val rightZoneWidth = (r1.right - insetPx - rightZoneLeft).coerceAtLeast(with(density) { 64.dp.toPx() })
-            val dragX = rightZoneLeft + rightZoneWidth * 0.5f
-            val startY = r1.center.y
-
-            fingerX.snapTo(dragX)
-            fingerY.snapTo(startY)
-            highlightLeft.snapTo(rightZoneLeft)
-            highlightTop.snapTo(r1.top + with(density) { 2.dp.toPx() })
-            highlightWidth.snapTo(rightZoneWidth)
-            highlightHeight.snapTo((r1.height - with(density) { 4.dp.toPx() }).coerceAtLeast(1f))
-
-            fingerAlpha.animateTo(1f, tween(220))
-            pressScale.animateTo(0.82f, tween(160))
-            launch {
+            suspend fun press() {
                 rippleProgress.snapTo(0f)
-                rippleProgress.animateTo(1f, tween(420, easing = FastOutSlowInEasing))
-            }
-            highlightAlpha.animateTo(1f, tween(200))
-            onDemoDragUpdate(1, 0f)
-            delay(260L)
-
-            // Drag real tab down 1 slot
-            dragOffsetAnim.snapTo(0f)
-            highlightAlpha.animateTo(0f, tween(140))
-            val dragDownJob = launch {
-                dragOffsetAnim.animateTo(stepDy, tween(620, easing = FastOutSlowInEasing)) {
-                    onDemoDragUpdate(1, value)
+                launch {
+                    rippleProgress.animateTo(1f, tween(540, easing = FastOutSlowInEasing))
                 }
+                launch { pressScale.animateTo(0.76f, tween(180)) }
+                highlightAlpha.animateTo(1f, tween(200))
+                delay(350L)
             }
-            fingerY.animateTo(startY + stepDy, tween(620, easing = FastOutSlowInEasing))
-            dragDownJob.join()
-            delay(320L)
 
-            // Return real tab smoothly to original slot so user order stays untouched
-            val dragBackJob = launch {
-                dragOffsetAnim.animateTo(0f, tween(460, easing = FastOutSlowInEasing)) {
-                    onDemoDragUpdate(1, value)
+            suspend fun release() {
+                launch { pressScale.animateTo(1f, tween(180)) }
+                highlightAlpha.animateTo(0f, tween(180))
+            }
+
+            suspend fun moveFinger(x: Float, y: Float, duration: Int = 360) {
+                val moveX = launch { fingerX.animateTo(x, tween(duration, easing = FastOutSlowInEasing)) }
+                fingerY.animateTo(y, tween(duration, easing = FastOutSlowInEasing))
+                moveX.join()
+            }
+
+            try {
+                step = 0
+                fingerX.snapTo((zoneBoundary + right) / 2f)
+                fingerY.snapTo(startY)
+                highlight(zoneBoundary, row.top + minHighlightHeight / 2f,
+                    right - zoneBoundary, row.height - minHighlightHeight)
+                fingerAlpha.animateTo(1f, tween(220))
+                press()
+                if (kotlin.math.abs(dragDistance) > 1f) {
+                    onDemoDragUpdate(targetTabIndex, 0f)
+                    highlightAlpha.animateTo(0f, tween(120))
+                    // A single animation drives both the touch and the moving tab.
+                    fingerY.animateTo(startY + dragDistance, tween(650, easing = FastOutSlowInEasing)) {
+                        onDemoDragUpdate(targetTabIndex, value - startY)
+                    }
+                    delay(260L)
+                    fingerY.animateTo(startY, tween(520, easing = FastOutSlowInEasing)) {
+                        onDemoDragUpdate(targetTabIndex, value - startY)
+                    }
+                    onDemoDragUpdate(-1, 0f)
                 }
+                release()
+                delay(230L)
+
+                step = 1
+                val left = row.left + insetPx
+                val leftWidth = (zoneBoundary - left).coerceAtLeast(1f)
+                highlight(left, row.top + minHighlightHeight / 2f, leftWidth, row.height - minHighlightHeight)
+                moveFinger(left + leftWidth / 2f, startY)
+                press()
+                onDemoShowRemoveMenu(true)
+                delay(1250L)
+                onDemoShowRemoveMenu(false)
+                release()
+                delay(200L)
+
+                step = 2
+                val minimumSpace = with(density) { 56.dp.toPx() }
+                fun visibleEmptyArea(): Rect? {
+                    val area = latestEmptyArea ?: return null
+                    val top = area.top.coerceAtLeast(insetPx)
+                    val bottom = area.bottom.coerceAtMost(heightPx - latestCaptionHeight - insetPx)
+                    return if (bottom - top >= minimumSpace) {
+                        Rect(area.left.coerceAtLeast(0f), top, area.right.coerceAtMost(widthPx), bottom)
+                    } else null
+                }
+                if (visibleEmptyArea() == null) {
+                    latestRevealEmptyArea()
+                    delay(120L)
+                }
+                val empty = visibleEmptyArea()
+                if (empty != null) {
+                    val center = empty.center
+                    val highlightHeight = with(density) { 56.dp.toPx() }.coerceAtMost(empty.height)
+                    highlight(empty.left + insetPx, center.y - highlightHeight / 2f,
+                        empty.width - 2f * insetPx, highlightHeight)
+                    moveFinger(center.x, center.y, 430)
+                    press()
+                    onDemoShowAddMenu(center)
+                    delay(1250L)
+                    onDemoShowAddMenu(null)
+                    release()
+                } else {
+                    // Small windows may not have enough room for a safe touch target.
+                    delay(1100L)
+                }
+                fingerAlpha.animateTo(0f, tween(220))
+                latestFinished()
+            } finally {
+                onDemoDragUpdate(-1, 0f)
+                onDemoShowRemoveMenu(false)
+                onDemoShowAddMenu(null)
             }
-            fingerY.animateTo(startY, tween(460, easing = FastOutSlowInEasing))
-            dragBackJob.join()
-            onDemoDragUpdate(-1, 0f)
-            pressScale.animateTo(1f, tween(140))
-            delay(220L)
-
-            // --- STEP 2: Hold left zone (icon/label) -> open REAL remove menu ---
-            step = 1
-            val leftHighlightLeft = r1.left + insetPx
-            val leftHighlightWidth = (leftZonePx - insetPx).coerceAtMost(r1.width * 0.55f)
-            val leftX = leftHighlightLeft + leftHighlightWidth * 0.48f
-
-            highlightLeft.snapTo(leftHighlightLeft)
-            highlightTop.snapTo(r1.top + with(density) { 2.dp.toPx() })
-            highlightWidth.snapTo(leftHighlightWidth)
-            highlightHeight.snapTo((r1.height - with(density) { 4.dp.toPx() }).coerceAtLeast(1f))
-
-            launch { fingerX.animateTo(leftX, tween(340, easing = FastOutSlowInEasing)) }
-            fingerY.animateTo(startY, tween(340, easing = FastOutSlowInEasing))
-
-            pressScale.animateTo(0.82f, tween(160))
-            launch {
-                rippleProgress.snapTo(0f)
-                rippleProgress.animateTo(1f, tween(420, easing = FastOutSlowInEasing))
-            }
-            highlightAlpha.animateTo(1f, tween(200))
-            delay(320L)
-
-            // Open the REAL DropdownMenuPopup on tab 1
-            onDemoShowRemoveMenu(true)
-            delay(1150L)
-            onDemoShowRemoveMenu(false)
-
-            pressScale.animateTo(1f, tween(140))
-            highlightAlpha.animateTo(0f, tween(180))
-            delay(200L)
-
-            // --- STEP 3: Hold empty area -> open REAL restore menu ---
-            step = 2
-            val captionReservePx = with(density) { 150.dp.toPx() }
-            val emptyTop = emptyAreaRect?.top ?: (r1.bottom + stepDy * 3f)
-            val emptyBottom = (emptyAreaRect?.bottom ?: (heightPx - captionReservePx))
-                .coerceAtMost(heightPx - captionReservePx)
-            val emptyCenterY = ((emptyTop + emptyBottom) * 0.5f)
-                .coerceIn(emptyTop + with(density) { 28.dp.toPx() }, (heightPx - captionReservePx).coerceAtLeast(emptyTop + with(density) { 28.dp.toPx() }))
-            val emptyX = widthPx * 0.45f
-            val emptyBoxH = with(density) { 64.dp.toPx() }
-
-            highlightLeft.snapTo(insetPx)
-            highlightTop.snapTo(emptyCenterY - emptyBoxH / 2f)
-            highlightWidth.snapTo((widthPx - insetPx * 2f).coerceAtLeast(1f))
-            highlightHeight.snapTo(emptyBoxH)
-
-            launch { fingerX.animateTo(emptyX, tween(360, easing = FastOutSlowInEasing)) }
-            fingerY.animateTo(emptyCenterY, tween(360, easing = FastOutSlowInEasing))
-
-            pressScale.animateTo(0.82f, tween(160))
-            launch {
-                rippleProgress.snapTo(0f)
-                rippleProgress.animateTo(1f, tween(420, easing = FastOutSlowInEasing))
-            }
-            highlightAlpha.animateTo(0.9f, tween(200))
-            delay(320L)
-
-            // Open the REAL restore DropdownMenuPopup at the finger coordinates
-            onDemoShowAddMenu(Offset(emptyX, emptyCenterY))
-            delay(1150L)
-            onDemoShowAddMenu(null)
-
-            pressScale.animateTo(1f, tween(140))
-            highlightAlpha.animateTo(0f, tween(180))
-            fingerAlpha.animateTo(0f, tween(220))
-            delay(120L)
-            onFinished()
         }
 
         // Pixel-exact highlight + touch circle + hold ripple
@@ -293,14 +296,14 @@ fun DrawerAnimatedGuideOverlay(
             val fAlpha = fingerAlpha.value
             if (fAlpha > 0.01f) {
                 val center = Offset(fingerX.value, fingerY.value)
-                val baseR = with(density) { 17.dp.toPx() }
+                val baseR = with(density) { 14.dp.toPx() }
                 val rip = rippleProgress.value
                 if (rip in 0.01f..0.99f) {
                     drawCircle(
                         color = primaryColor.copy(alpha = (1f - rip) * 0.55f * fAlpha),
-                        radius = baseR + with(density) { 26.dp.toPx() } * rip,
+                        radius = baseR + with(density) { 20.dp.toPx() } * rip,
                         center = center,
-                        style = Stroke(width = with(density) { 2.5.dp.toPx() })
+                        style = Stroke(width = with(density) { 2.dp.toPx() })
                     )
                 }
                 drawCircle(
@@ -310,46 +313,64 @@ fun DrawerAnimatedGuideOverlay(
                 )
                 drawCircle(
                     color = onPrimaryColor.copy(alpha = 0.95f * fAlpha),
-                    radius = baseR * 0.36f * pressScale.value,
+                    radius = baseR * 0.42f * pressScale.value,
                     center = center
                 )
             }
         }
 
-        // Bottom caption card with step indicator & Skip button
+        // Dock the caption to the drawer itself. The drawer clips its own outer corners.
         Surface(
-            shape = RoundedCornerShape(20.dp),
+            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            tonalElevation = 6.dp,
-            shadowElevation = 8.dp,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 12.dp, vertical = 14.dp)
+                .onSizeChanged { captionHeightPx = it.height }
+                .testTag("drawerGuideCaption")
         ) {
             Column(
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+                modifier = Modifier
+                    .navigationBarsPadding()
+                    .padding(start = 20.dp, end = 12.dp, top = 4.dp, bottom = 16.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Text(
-                        text = "${step + 1} / 3",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = primaryColor
-                    )
-                    TextButton(onClick = onFinished) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                            repeat(3) { index ->
+                                Box(
+                                    Modifier
+                                        .width(if (index == step) 16.dp else 6.dp)
+                                        .height(4.dp)
+                                        .clip(RoundedCornerShape(2.dp))
+                                        .background(if (index <= step) primaryColor else MaterialTheme.colorScheme.outlineVariant)
+                                )
+                            }
+                        }
+                        Text(
+                            text = "${step + 1} / 3",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = primaryColor
+                        )
+                    }
+                    TextButton(onClick = { latestFinished() }, modifier = Modifier.testTag("drawerGuideSkip")) {
                         Text(stringResource(R.string.library_drawer_guide_skip))
                     }
                 }
                 AnimatedContent(
                     targetState = step,
-                    transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(140)) },
+                    transitionSpec = {
+                        (fadeIn(tween(200)) + slideInVertically(tween(240)) { it / 5 }) togetherWith
+                            (fadeOut(tween(140)) + slideOutVertically(tween(180)) { -it / 5 })
+                    },
                     label = "guideStepText"
                 ) { currentStep ->
                     val textRes = when (currentStep) {
@@ -359,6 +380,7 @@ fun DrawerAnimatedGuideOverlay(
                     }
                     Text(
                         text = stringResource(textRes),
+                        modifier = Modifier.padding(end = 8.dp).testTag("drawerGuideInstruction"),
                         style = MaterialTheme.typography.bodyMedium,
                         color = onSurface
                     )

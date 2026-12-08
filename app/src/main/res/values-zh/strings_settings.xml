@@ -169,7 +169,7 @@
     <string name="settings_apk_svg_previews_subtitle">加载 APK/APKS/APKM/XAPK 应用图标以及 SVG 文件预览。</string>
     <string name="settings_section_interface">界面</string>
     <string name="settings_elevated_top_bar">悬浮顶栏</string>
-    <string name="settings_elevated_top_bar_subtitle">将顶栏抬高于内容区域。也可以长按任意顶栏快速切换。</string>
+    <string name="settings_elevated_top_bar_subtitle">使用更明亮的顶栏表面，与内容区域区分。</string>
     <string name="settings_micro_animations">微动画</string>
     <string name="settings_micro_animations_subtitle">在界面中启用过渡、弹性动效与图标动画。</string>
     <string name="settings_reset_drawer_tabs">重置侧边栏标签</string>

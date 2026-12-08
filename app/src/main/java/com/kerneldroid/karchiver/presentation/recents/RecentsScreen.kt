@@ -65,7 +65,6 @@ import com.kerneldroid.karchiver.data.history.relativeTime
 import com.kerneldroid.karchiver.presentation.browser.BrowserViewModel
 import com.kerneldroid.karchiver.presentation.components.RoundedTopScaffold
 import com.kerneldroid.karchiver.presentation.components.ScrollTopButton
-import com.kerneldroid.karchiver.presentation.components.detectBarHold
 import kotlinx.coroutines.launch
 
 @Composable
@@ -74,7 +73,7 @@ fun RecentsScreen(
     onBack: () -> Unit,
     onOpenBrowser: () -> Unit,
     barLifted: Boolean = false,
-    onToggleBar: () -> Unit = {}
+
 ) {
     BackHandler { onBack() }
     val context = LocalContext.current
@@ -129,10 +128,7 @@ fun RecentsScreen(
         },
         topBar = {
             TopAppBar(
-                modifier = Modifier.detectBarHold {
-                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                    onToggleBar()
-                },
+
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = Color.Transparent,
                     scrolledContainerColor = Color.Transparent

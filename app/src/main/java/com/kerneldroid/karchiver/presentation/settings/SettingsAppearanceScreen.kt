@@ -98,7 +98,7 @@ fun SettingsAppearanceScreen(
     repo: SettingsRepository,
     onBack: () -> Unit,
     barLifted: Boolean = false,
-    onToggleBar: () -> Unit = {},
+
     showBack: Boolean = true
 ) {
     val scope = rememberCoroutineScope()
@@ -107,7 +107,7 @@ fun SettingsAppearanceScreen(
     var language by remember { mutableStateOf(LocaleStore.selected(context)) }
     var showLanguage by remember { mutableStateOf(false) }
     var showResetDrawerConfirm by remember { mutableStateOf(false) }
-    SettingsScaffold(stringResource(R.string.settings_category_appearance), onBack, barLifted, onToggleBar, showBack = showBack) {
+    SettingsScaffold(stringResource(R.string.settings_category_appearance), onBack, barLifted, showBack = showBack) {
         SectionHeader(stringResource(R.string.settings_section_theme_color))
         Column(verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
             SegmentedListItem(

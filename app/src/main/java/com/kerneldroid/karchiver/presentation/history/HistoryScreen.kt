@@ -76,7 +76,6 @@ import com.kerneldroid.karchiver.presentation.browser.copyPath
 import com.kerneldroid.karchiver.presentation.components.SearchableTopBar
 import com.kerneldroid.karchiver.presentation.components.RoundedTopScaffold
 import com.kerneldroid.karchiver.presentation.components.ScrollTopButton
-import com.kerneldroid.karchiver.presentation.components.detectBarHold
 import java.io.File
 import kotlinx.coroutines.launch
 
@@ -110,7 +109,7 @@ fun HistoryScreen(
     onBack: () -> Unit,
     onOpenEntry: suspend (HistoryEntry) -> Boolean,
     barLifted: Boolean = false,
-    onToggleBar: () -> Unit = {}
+
 ) {
     val quoteCopyPath = LocalQuoteCopyPath.current
     val context = LocalContext.current
@@ -180,10 +179,7 @@ fun HistoryScreen(
                 label = "historySearchBar"
             ) {
                     TopAppBar(
-                        modifier = Modifier.detectBarHold {
-                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                            onToggleBar()
-                        },
+
                         colors = TopAppBarDefaults.topAppBarColors(
                             containerColor = Color.Transparent,
                             scrolledContainerColor = Color.Transparent

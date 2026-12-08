@@ -4,7 +4,6 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import com.kerneldroid.karchiver.ui.theme.LocalMicroAnimationsEnabled
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.PaddingValues
@@ -20,37 +19,16 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.TimeoutCancellationException
-import kotlinx.coroutines.withTimeout
 
 private val TopCornerRadius = 32.dp
 private val WideScreenThreshold = 840.dp
 private val WideContentMaxWidth = 840.dp
-private const val BAR_HOLD_MILLIS = 5000L
 private const val BAR_TINT_MILLIS = 600
-
-@Composable
-fun Modifier.detectBarHold(onToggle: () -> Unit): Modifier {
-    val latestToggle by rememberUpdatedState(onToggle)
-    return pointerInput(Unit) {
-        detectTapGestures(
-            onPress = {
-                try {
-                    withTimeout(BAR_HOLD_MILLIS) { awaitRelease() }
-                } catch (_: TimeoutCancellationException) {
-                    latestToggle()
-                }
-            }
-        )
-    }
-}
 
 @Composable
 fun RoundedTopScaffold(

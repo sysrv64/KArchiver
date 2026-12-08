@@ -65,10 +65,10 @@ fun SettingsStorageScreen(
     onGrantPicked: (Uri, String) -> Unit = { _, _ -> },
     onBack: () -> Unit,
     barLifted: Boolean = false,
-    onToggleBar: () -> Unit = {},
+
     showBack: Boolean = true
 ) {
-    SettingsScaffold(stringResource(R.string.settings_category_storage), onBack, barLifted, onToggleBar, showBack = showBack) {
+    SettingsScaffold(stringResource(R.string.settings_category_storage), onBack, barLifted, showBack = showBack) {
         StorageSection(
             safAutoFallback = safAutoFallback,
             onSetSafAutoFallback = onSetSafAutoFallback,
@@ -89,7 +89,7 @@ fun SettingsElevationScreen(
     repo: SettingsRepository,
     onBack: () -> Unit,
     barLifted: Boolean = false,
-    onToggleBar: () -> Unit = {},
+
     showBack: Boolean = true
 ) {
     val scope = rememberCoroutineScope()
@@ -128,7 +128,7 @@ fun SettingsElevationScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    SettingsScaffold(stringResource(R.string.settings_category_elevation), onBack, barLifted, onToggleBar, showBack = showBack) {
+    SettingsScaffold(stringResource(R.string.settings_category_elevation), onBack, barLifted, showBack = showBack) {
         SectionHeader(stringResource(R.string.settings_section_privileged_access))
         val needsPermissionRequest =
             (settings.elevationMode == "nightzuku" && nightzukuStatus == NightzukuStatus.PermissionRequired) ||

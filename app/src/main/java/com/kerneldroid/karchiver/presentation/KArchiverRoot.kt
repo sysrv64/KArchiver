@@ -278,9 +278,6 @@ fun KArchiverRoot(
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val adaptive = rememberAdaptiveLayoutInfo()
     val drawerScope = rememberCoroutineScope()
-    val toggleBar: () -> Unit = {
-        drawerScope.launch { settingsRepo.setBarLifted(settings?.barLifted != true) }
-    }
     val haptics = LocalHapticFeedback.current
     val backStack by navController.currentBackStackEntryAsState()
     val tasks by vm.tasks.collectAsStateWithLifecycle()
@@ -533,6 +530,7 @@ fun KArchiverRoot(
                 var emptyAreaCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
                 var drawerItemsHeightPx by remember { mutableIntStateOf(0) }
                 val drawerTabRects = remember { mutableStateMapOf<Int, Rect>() }
+                val drawerScroll = rememberScrollState()
                 var emptyAreaRect by remember { mutableStateOf<Rect?>(null) }
                 BoxWithConstraints(
                     modifier = Modifier
@@ -545,7 +543,7 @@ fun KArchiverRoot(
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
-                            .verticalScroll(rememberScrollState())
+                            .verticalScroll(drawerScroll)
                     ) {
                         Column(
                             modifier = Modifier
@@ -591,9 +589,11 @@ fun KArchiverRoot(
                                 onMenuDismiss = { tabMenuId = null },
                                 onRemove = {
                                     tabMenuId = null
-                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    drawerTabs.removeAll { it.id == tab.id }
-                                    drawerScope.launch { settingsRepo.setDrawerTabs(drawerTabs.map { it.id }) }
+                                    if (!showDrawerGuideOverlay) {
+                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        drawerTabs.removeAll { it.id == tab.id }
+                                        drawerScope.launch { settingsRepo.setDrawerTabs(drawerTabs.map { it.id }) }
+                                    }
                                 }
                             )
                             }
@@ -796,10 +796,13 @@ fun KArchiverRoot(
                     )
                     }
                     if (showDrawerGuideOverlay) {
-                        val demoTab = drawerTabs.getOrNull(1) ?: drawerTabs.firstOrNull()
+                        val demoIndex = drawerTabs.indexOfFirst { !it.mandatory }.coerceAtLeast(0)
+                        val demoTab = drawerTabs.getOrNull(demoIndex)
+                        val adjacentIndex = if (demoIndex < drawerTabs.lastIndex) demoIndex + 1 else demoIndex - 1
                         DrawerAnimatedGuideOverlay(
-                            targetTabRect = drawerTabRects[1] ?: drawerTabRects[0],
-                            nextTabRect = drawerTabRects[2],
+                            targetTabIndex = demoIndex,
+                            targetTabRect = drawerTabRects[demoIndex],
+                            nextTabRect = drawerTabRects[adjacentIndex],
                             emptyAreaRect = emptyAreaRect,
                             onDemoDragUpdate = { idx, offset ->
                                 demoDragIndex = idx
@@ -817,6 +820,7 @@ fun KArchiverRoot(
                                     restorePress = null
                                 }
                             },
+                            onRevealEmptyArea = { drawerScroll.animateScrollTo(drawerScroll.maxValue) },
                             onFinished = {
                                 demoDragIndex = -1
                                 demoDragOffsetPx = 0f
@@ -824,7 +828,10 @@ fun KArchiverRoot(
                                 emptyMenu = false
                                 restorePress = null
                                 showDrawerGuideOverlay = false
-                                drawerScope.launch { drawerState.close() }
+                                drawerScope.launch {
+                                    drawerScroll.scrollTo(0)
+                                    if (!adaptive.isExpanded) drawerState.close()
+                                }
                             }
                         )
                     }
@@ -860,7 +867,7 @@ fun KArchiverRoot(
                                                 emptyMenu = false
                                                 restorePress = null
                                                 haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
-                                                if (drawerTabs.none { it.id == tab.id }) {
+                                                if (!showDrawerGuideOverlay && drawerTabs.none { it.id == tab.id }) {
                                                     val ids = insertDrawerTab(drawerTabs.map { it.id }, tab.id)
                                                     drawerTabs.clear()
                                                     drawerTabs.addAll(ids.mapNotNull { DrawerTab.fromId(it) })
@@ -936,7 +943,7 @@ fun KArchiverRoot(
                 externalFile = externalSheetFile,
                 onExternalHandled = { externalSheetFile = null },
                 barLifted = currentBarLifted,
-                onToggleBar = toggleBar,
+
                 showMenuButton = !isExpanded,
                 onOpenDrawer = ::openDrawer
             )
@@ -957,7 +964,7 @@ fun KArchiverRoot(
                 historyEnabled = settings?.historyEnabled != false,
                 onOpenHistory = { navController.navigate(RootRoute.HISTORY) },
                 barLifted = currentBarLifted,
-                onToggleBar = toggleBar,
+
                 showMenuButton = !isExpanded
             )
         }
@@ -966,7 +973,7 @@ fun KArchiverRoot(
                 onBack = { navController.popBackStack() },
                 onOpenEntry = ::openHistoryEntry,
                 barLifted = currentBarLifted,
-                onToggleBar = toggleBar
+
             )
         }
         composable(RootRoute.TRASH) {
@@ -974,7 +981,7 @@ fun KArchiverRoot(
                 onBack = { navController.popBackStack() },
                 elevationMode = settings?.elevationMode ?: "off",
                 barLifted = currentBarLifted,
-                onToggleBar = toggleBar
+
             )
         }
         composable(RootRoute.RECENTS) {
@@ -989,14 +996,14 @@ fun KArchiverRoot(
                     }
                 },
                 barLifted = currentBarLifted,
-                onToggleBar = toggleBar
+
             )
         }
         composable(RootRoute.PROCESSES) {
             ProcessesScreen(
                 onBack = { navController.popBackStack() },
                 barLifted = currentBarLifted,
-                onToggleBar = toggleBar
+
             )
         }
         composable(RootRoute.SETTINGS) {
@@ -1021,7 +1028,7 @@ fun KArchiverRoot(
                     },
                     onBack = { navController.popBackStack() },
                     barLifted = currentBarLifted,
-                    onToggleBar = toggleBar,
+
                     onClearBrowserSession = vm::clearSessionState
                 )
             } else {
@@ -1029,7 +1036,7 @@ fun KArchiverRoot(
                     onBack = { navController.popBackStack() },
                     onOpen = { category -> navController.navigate(category.route) },
                     barLifted = currentBarLifted,
-                    onToggleBar = toggleBar
+
                 )
             }
         }
@@ -1039,7 +1046,7 @@ fun KArchiverRoot(
                 repo = settingsRepo,
                 onBack = { navController.popBackStack() },
                 barLifted = currentBarLifted,
-                onToggleBar = toggleBar
+
             )
         }
         composable(SettingsCategory.FILES.route) {
@@ -1048,7 +1055,7 @@ fun KArchiverRoot(
                 repo = settingsRepo,
                 onBack = { navController.popBackStack() },
                 barLifted = currentBarLifted,
-                onToggleBar = toggleBar
+
             )
         }
         composable(SettingsCategory.SEARCH.route) {
@@ -1057,7 +1064,7 @@ fun KArchiverRoot(
                 repo = settingsRepo,
                 onBack = { navController.popBackStack() },
                 barLifted = currentBarLifted,
-                onToggleBar = toggleBar
+
             )
         }
         composable(SettingsCategory.STORAGE.route) {
@@ -1079,7 +1086,7 @@ fun KArchiverRoot(
                 },
                 onBack = { navController.popBackStack() },
                 barLifted = currentBarLifted,
-                onToggleBar = toggleBar
+
             )
         }
         composable(SettingsCategory.ELEVATION.route) {
@@ -1088,7 +1095,7 @@ fun KArchiverRoot(
                 repo = settingsRepo,
                 onBack = { navController.popBackStack() },
                 barLifted = currentBarLifted,
-                onToggleBar = toggleBar
+
             )
         }
         composable(SettingsCategory.ARCHIVES.route) {
@@ -1097,14 +1104,14 @@ fun KArchiverRoot(
                 repo = settingsRepo,
                 onBack = { navController.popBackStack() },
                 barLifted = currentBarLifted,
-                onToggleBar = toggleBar
+
             )
         }
         composable(SettingsCategory.ABOUT.route) {
             SettingsAboutScreen(
                 onBack = { navController.popBackStack() },
                 barLifted = currentBarLifted,
-                onToggleBar = toggleBar,
+
                 onClearBrowserSession = vm::clearSessionState
             )
         }
@@ -1116,7 +1123,7 @@ fun KArchiverRoot(
                 showDrawerGuideOverlay = true
                 drawerScope.launch {
                     settingsRepo.setDrawerGuideCompleted(true)
-                    drawerState.open()
+                    if (!adaptive.isExpanded) drawerState.open()
                 }
             },
             onSkip = {
@@ -1204,7 +1211,7 @@ fun KArchiverRoot(
     } else {
         ModalNavigationDrawer(
             drawerState = drawerState,
-            gesturesEnabled = !browserState.isSelectionMode && !drawerState.isAnimationRunning,
+            gesturesEnabled = !showDrawerGuideOverlay && !browserState.isSelectionMode && !drawerState.isAnimationRunning,
             scrimColor = drawerScrimColor,
             drawerContent = {
                 ModalDrawerSheet(

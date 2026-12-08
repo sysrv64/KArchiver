@@ -64,7 +64,6 @@ import com.kerneldroid.karchiver.data.archive.TaskManager
 import com.kerneldroid.karchiver.data.archive.TaskStatus
 import com.kerneldroid.karchiver.presentation.components.RoundedTopScaffold
 import com.kerneldroid.karchiver.presentation.components.SectionHeader
-import com.kerneldroid.karchiver.presentation.components.detectBarHold
 
 private fun kindIcon(kind: TaskKind): AppSymbol = when (kind) {
     TaskKind.EXTRACT -> AppSymbols.FolderOpen
@@ -97,7 +96,7 @@ fun ProcessesScreen(
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
     barLifted: Boolean = false,
-    onToggleBar: () -> Unit = {}
+
 ) {
     BackHandler { onBack() }
     val context = LocalContext.current
@@ -113,10 +112,7 @@ fun ProcessesScreen(
         barLifted = barLifted,
         topBar = {
             TopAppBar(
-                modifier = Modifier.detectBarHold {
-                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                    onToggleBar()
-                },
+
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = Color.Transparent,
                     scrolledContainerColor = Color.Transparent
