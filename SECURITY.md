@@ -2,7 +2,7 @@
 
 ## Supported Versions
 
-Only the latest release on `main` / `dev` (currently `1.6-beta`) receives fixes and dependency updates. Older builds are not backported.
+Only the latest release on `main` / `dev` (currently `1.6.0`) receives fixes and dependency updates. Older builds are not backported.
 
 ## Threat Model & Guarantees
 

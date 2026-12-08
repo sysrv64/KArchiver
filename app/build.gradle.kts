@@ -53,8 +53,8 @@ android {
         applicationId = "com.kerneldroid.karchiver"
         minSdk = 26
         targetSdk = 37
-        versionCode = 6
-        versionName = "1.6-beta"
+        versionCode = 7
+        versionName = "1.6.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk {
@@ -162,17 +162,25 @@ abstract class CargoBuildTask : Exec() {
 val cargoBuildTask = tasks.register<CargoBuildTask>("cargoBuild") {
     val rustDir = layout.projectDirectory.dir("../rust")
     val abiFiltersList = listOf("arm64-v8a", "x86_64")
-    val localPropsSdkDir: String? = rootProject.file("local.properties")
-        .takeIf { it.isFile }
-        ?.inputStream()
-        ?.use { stream -> Properties().apply { load(stream) }.getProperty("sdk.dir") }
+    val localPropsText: String? = providers
+        .fileContents(rootProject.layout.projectDirectory.file("local.properties"))
+        .asText
+        .orNull
+    val localPropsSdkDir: String? = localPropsText
+        ?.let { text -> Properties().apply { load(text.reader()) }.getProperty("sdk.dir") }
         ?.takeIf { it.isNotBlank() }
     val sdkDir: String? = envValue("ANDROID_SDK_ROOT")
         ?: envValue("ANDROID_HOME")
         ?: localPropsSdkDir
-    val resolvedNdkPath: String? = envValue("ANDROID_NDK_HOME")
+    val pinnedNdkDir: File? = sdkDir?.let { File(it, "ndk/${android.ndkVersion}") }
+    val pinnedNdkPresent: Boolean = pinnedNdkDir != null && providers
+        .fileContents(layout.projectDirectory.file(File(pinnedNdkDir, "source.properties").absolutePath))
+        .asText
+        .orNull != null
+    val explicitNdkPath: String? = envValue("ANDROID_NDK_HOME")
         ?: envValue("ANDROID_NDK_ROOT")
-        ?: sdkDir?.let { File(it, "ndk/${android.ndkVersion}").takeIf { f -> f.isDirectory }?.absolutePath }
+    val resolvedNdkPath: String? = explicitNdkPath
+        ?: pinnedNdkDir?.takeIf { pinnedNdkPresent }?.absolutePath
 
     workingDir = rustDir.asFile
     inputs.dir(rustDir.dir("src")).withPathSensitivity(PathSensitivity.RELATIVE)
