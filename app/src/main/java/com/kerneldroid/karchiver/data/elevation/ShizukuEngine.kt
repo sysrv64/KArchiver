@@ -38,7 +38,7 @@ object ShizukuEngine : ElevatedFS {
     private const val TAG = "ShizukuEngine"
     private const val PERMISSION_REQUEST_CODE = 9917
     private const val BIND_TIMEOUT_MS = 8_000L
-    private const val PAGE_SIZE = 500
+    private const val PAGE_SIZE = PrivilegedFSService.PAGE_SIZE
     private const val USER_SERVICE_TAG = "karchiver-privileged-fs-v3"
     private const val USER_SERVICE_PROCESS_TAG = "privileged-fs"
     private const val SUCCESS = 0
@@ -64,8 +64,17 @@ object ShizukuEngine : ElevatedFS {
     @Volatile
     private var activeConnection: ServiceConnection? = null
 
+    fun attachContext(context: Context) {
+        appContext = context.applicationContext
+    }
+
     fun init(context: Context) {
         appContext = context.applicationContext
+        ensureListenersRegistered()
+        scope.launch { refresh() }
+    }
+
+    private fun ensureListenersRegistered() {
         if (listenersRegistered.compareAndSet(false, true)) {
             try {
                 Shizuku.addBinderReceivedListenerSticky(
@@ -97,10 +106,10 @@ object ShizukuEngine : ElevatedFS {
                 _status.value = ShizukuStatus.Unavailable
             }
         }
-        scope.launch { refresh() }
     }
 
     suspend fun refresh() {
+        ensureListenersRegistered()
         _status.value = withContext(Dispatchers.IO) { probeStatus() }
     }
 
@@ -160,6 +169,7 @@ object ShizukuEngine : ElevatedFS {
     }
 
     private suspend fun ensureReady(): Boolean {
+        ensureListenersRegistered()
         val result = withContext(Dispatchers.IO) { preflightStatus() }
         _status.value = result
         return result == ShizukuStatus.Ready
@@ -167,6 +177,7 @@ object ShizukuEngine : ElevatedFS {
 
     fun requestPermission(activity: Activity) {
         if (activity.isFinishing || activity.isDestroyed) return
+        ensureListenersRegistered()
         scope.launch(Dispatchers.IO) {
             try {
                 if (!Shizuku.pingBinder()) {

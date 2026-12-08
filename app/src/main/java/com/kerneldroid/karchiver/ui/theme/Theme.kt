@@ -17,6 +17,9 @@ import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
@@ -97,7 +100,9 @@ fun KArchiverTheme(
         }
     }
 
-    KArchiverMotion.enabled = microAnimations
+    SideEffect {
+        KArchiverMotion.enabled = microAnimations
+    }
     CompositionLocalProvider(LocalMicroAnimationsEnabled provides microAnimations) {
         MaterialExpressiveTheme(
             colorScheme = colorScheme,
@@ -112,8 +117,15 @@ fun KArchiverTheme(
 object KArchiverMotion {
     const val WIDTH_FRACTION = 0.25f
 
-    @Volatile
-    var enabled: Boolean = true
+    private var enabledState by mutableStateOf(true)
+
+    var enabled: Boolean
+        get() = enabledState
+        set(value) {
+            if (enabledState != value) {
+                enabledState = value
+            }
+        }
 
     private val defaultSpatialSpring = spring(
         stiffness = Spring.StiffnessMedium,

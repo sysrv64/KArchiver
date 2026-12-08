@@ -112,16 +112,18 @@ private fun parseLsDate(date: String, time: String, now: Long): Long {
         } else if (time.length == 4 && time.all { it.isDigit() }) {
             SimpleDateFormat("MMM d yyyy", Locale.US).parse("$date $time")?.time ?: 0L
         } else {
-            val parsed = SimpleDateFormat("MMM d HH:mm", Locale.US).parse("$date $time") ?: return 0L
             val reference = Calendar.getInstance().apply { timeInMillis = now }
-            val value = Calendar.getInstance().apply {
-                timeInMillis = parsed.time
-                set(Calendar.YEAR, reference.get(Calendar.YEAR))
+            val refYear = reference.get(Calendar.YEAR)
+            val fmt = SimpleDateFormat("yyyy MMM d HH:mm", Locale.US).apply { isLenient = false }
+            val currentYearParsed = runCatching { fmt.parse("$refYear $date $time") }.getOrNull()
+            if (currentYearParsed != null && currentYearParsed.time <= now) {
+                return currentYearParsed.time
             }
-            if (value.after(reference)) {
-                value.add(Calendar.YEAR, -1)
+            for (delta in 1..4) {
+                val candidate = runCatching { fmt.parse("${refYear - delta} $date $time") }.getOrNull()
+                if (candidate != null) return candidate.time
             }
-            value.timeInMillis
+            currentYearParsed?.time ?: 0L
         }
     } catch (_: Exception) {
         0L

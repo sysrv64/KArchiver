@@ -4,6 +4,7 @@ import android.content.Context
 import com.kerneldroid.karchiver.data.CompressFormat
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -46,6 +47,7 @@ object TaskManager {
     private val nextId = AtomicLong(0L)
     private val byId = LinkedHashMap<Long, ArchiveTask>()
     private val completions = ConcurrentHashMap<Long, CompletableDeferred<ArchiveTask>>()
+    private val stagingCounts = ConcurrentHashMap<Long, AtomicInteger>()
 
     private val _tasks = MutableStateFlow<List<ArchiveTask>>(emptyList())
     val tasks: StateFlow<List<ArchiveTask>> = _tasks.asStateFlow()
@@ -101,6 +103,7 @@ object TaskManager {
     }
 
     fun cancel(id: Long) {
+        PasswordVault.wipe(id)
         val hook = onCancelTask
         if (hook != null) {
             try {
@@ -164,6 +167,36 @@ object TaskManager {
         return id
     }
 
+    fun isActive(id: Long): Boolean = synchronized(lock) { byId[id]?.isActive == true }
+
+    fun beginStaging(id: Long) {
+        if (id <= 0L) return
+        stagingCounts.computeIfAbsent(id) { AtomicInteger(0) }.incrementAndGet()
+    }
+
+    fun endStaging(id: Long) {
+        if (id <= 0L) return
+        stagingCounts.computeIfPresent(id) { _, count ->
+            if (count.decrementAndGet() <= 0) null else count
+        }
+    }
+
+    fun isStaging(id: Long): Boolean = (stagingCounts[id]?.get() ?: 0) > 0
+
+    fun clearStaging(id: Long) {
+        stagingCounts.remove(id)
+    }
+
+    inline fun <T> withStaging(id: Long, block: () -> T): T {
+        if (id <= 0L) return block()
+        beginStaging(id)
+        return try {
+            block()
+        } finally {
+            endStaging(id)
+        }
+    }
+
     fun markRunning(id: Long) {
         update(id) { task ->
             if (task.status != TaskStatus.QUEUED) task
@@ -202,6 +235,7 @@ object TaskManager {
             publishLocked()
         }
         if (finished != null && !finished.isActive) {
+            clearStaging(id)
             completions[id]?.complete(finished)
         }
         evicted.forEach { completions.remove(it) }
@@ -245,7 +279,11 @@ object TaskManager {
             evicted = pruneFinishedLocked()
             publishLocked()
         }
-        finished.forEach { completions[it.id]?.complete(it) }
+        finished.forEach {
+            PasswordVault.wipe(it.id)
+            clearStaging(it.id)
+            completions[it.id]?.complete(it)
+        }
         evicted.forEach { completions.remove(it) }
     }
 

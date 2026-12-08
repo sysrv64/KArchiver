@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.hardware.usb.UsbManager
+import android.os.Build
 import android.os.storage.StorageManager
 import android.os.storage.StorageVolume
 import androidx.core.content.ContextCompat
@@ -55,7 +56,7 @@ class VolumeMonitor(
                 null
             }
             storageManager = manager
-            if (manager != null) {
+            if (manager != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 try {
                     val executor = ContextCompat.getMainExecutor(appContext)
                     val volumeCallback = object : StorageManager.StorageVolumeCallback() {
@@ -134,7 +135,7 @@ class VolumeMonitor(
         try {
             val manager = storageManager
             val volumeCallback = callback
-            if (manager != null && volumeCallback != null) {
+            if (manager != null && volumeCallback != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 try {
                     manager.unregisterStorageVolumeCallback(volumeCallback)
                 } catch (_: Exception) {

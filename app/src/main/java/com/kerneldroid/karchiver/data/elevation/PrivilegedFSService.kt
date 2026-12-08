@@ -7,6 +7,7 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.nio.file.attribute.FileTime
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -221,6 +222,7 @@ class PrivilegedFSService : IPrivilegedFS.Stub() {
             val srcFile = File(src)
             val dstFile = File(dst)
             if (!srcFile.isAbsolute || !dstFile.isAbsolute) return FAILURE
+            if (Files.exists(dstFile.toPath(), LinkOption.NOFOLLOW_LINKS) || dstFile.exists()) return FAILURE
             dstFile.parentFile?.let { parent ->
                 if (!parent.exists()) parent.mkdirs()
             }
@@ -371,7 +373,6 @@ class PrivilegedFSService : IPrivilegedFS.Stub() {
                     if (n < 0) break
                     out.write(buf, 0, n)
                 }
-                out.fd.sync()
             }
         }
         return true

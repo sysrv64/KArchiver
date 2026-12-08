@@ -4,6 +4,7 @@ import android.content.ContentResolver
 import android.content.ContentUris
 import android.content.Context
 import android.net.Uri
+import android.os.Build
 import android.os.Environment
 import android.provider.DocumentsContract
 import android.provider.MediaStore
@@ -106,7 +107,7 @@ object IncomingUriResolver {
                 if (docId.startsWith("raw:")) {
                     return File(docId.removePrefix("raw:")).takeIf { it.isFile }
                 }
-                if (docId.startsWith("msf:") || docId.startsWith("msd:")) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && (docId.startsWith("msf:") || docId.startsWith("msd:"))) {
                     val mediaId = docId.substringAfter(':').toLongOrNull()
                     if (mediaId != null) {
                         val downloadsUri = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL)

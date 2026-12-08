@@ -1,5 +1,6 @@
 package com.kerneldroid.karchiver.data.archive
 
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -7,6 +8,7 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
@@ -141,19 +143,6 @@ class ArchiveService : Service() {
             }
         }
 
-        fun cancelTask(context: Context, taskId: Long) {
-            val intent = Intent(context, ArchiveService::class.java)
-            intent.action = ACTION_CANCEL
-            intent.putExtra(EXTRA_TASK_ID, taskId)
-            context.startService(intent)
-        }
-
-        fun cancelAll(context: Context) {
-            val intent = Intent(context, ArchiveService::class.java)
-            intent.action = ACTION_CANCEL
-            context.startService(intent)
-        }
-
     }
 
     private class StallTracker(var lastChangeElapsed: Long) {
@@ -258,6 +247,12 @@ class ArchiveService : Service() {
                         PasswordVault.wipe(invalidId)
                         TaskManager.markFinished(invalidId, TaskStatus.FAILED, getString(R.string.archive_operation_failed))
                     }
+                    ensureForeground()
+                    maybeStopIfIdle()
+                    return START_NOT_STICKY
+                }
+                if (!TaskManager.isActive(spec.taskId)) {
+                    PasswordVault.wipe(spec.taskId)
                     ensureForeground()
                     maybeStopIfIdle()
                     return START_NOT_STICKY
@@ -369,6 +364,11 @@ class ArchiveService : Service() {
             speedWindows[id] = ArrayDeque()
         }
         try {
+            val preCancelled = synchronized(lock) { cancelledIds.contains(id) } || !TaskManager.isActive(id)
+            if (preCancelled) {
+                finishTask(spec, OpOutcome.Cancelled)
+                return
+            }
             var outcome: OpOutcome = try {
                 executeOp(spec)
             } catch (_: CancellationException) {
@@ -387,6 +387,7 @@ class ArchiveService : Service() {
             finishTask(spec, outcome)
         } finally {
             PasswordVault.wipe(id)
+            TaskManager.clearStaging(id)
             synchronized(lock) {
                 jobs.remove(id)
                 specs.remove(id)
@@ -539,9 +540,15 @@ class ArchiveService : Service() {
     }
 
     private fun checkStall(id: Long, done: Long, total: Long, now: Long) {
+        val staging = TaskManager.isStaging(id)
         val stalled = synchronized(lock) {
             val tracker = stallTrackers[id] ?: return
-            if (done != tracker.lastDone || total != tracker.lastTotal) {
+            if (staging) {
+                tracker.lastDone = done
+                tracker.lastTotal = total
+                tracker.lastChangeElapsed = now
+                false
+            } else if (done != tracker.lastDone || total != tracker.lastTotal) {
                 tracker.lastDone = done
                 tracker.lastTotal = total
                 tracker.lastChangeElapsed = now
@@ -597,6 +604,7 @@ class ArchiveService : Service() {
             }
             job.cancel()
         } else {
+            PasswordVault.wipe(id)
             TaskManager.markFinished(id, TaskStatus.CANCELLED)
         }
         updateAggregateNotification()
@@ -641,7 +649,7 @@ class ArchiveService : Service() {
             releaseWakeLock()
             if (foregroundStarted) {
                 try {
-                    ServiceCompat.stopForeground(this, Service.STOP_FOREGROUND_REMOVE)
+                    ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
                 } catch (_: Exception) {
                 }
                 foregroundStarted = false
@@ -840,8 +848,12 @@ class ArchiveService : Service() {
         return builder.build()
     }
 
+    private fun canPostNotifications(): Boolean =
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+
     private fun updateAggregateNotification() {
-        if (!foregroundStarted) return
+        if (!foregroundStarted || !canPostNotifications()) return
         try {
             val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             manager.notify(NOTIFICATION_ID, buildAggregateNotification())
@@ -850,6 +862,7 @@ class ArchiveService : Service() {
     }
 
     private fun postCompletionNotification(spec: OpSpec, outcome: OpOutcome) {
+        if (!canPostNotifications()) return
         ensureChannel()
         val title = TaskManager.tasks.value.firstOrNull { it.id == spec.taskId }?.title
             ?: spec.label
@@ -889,7 +902,7 @@ class ArchiveService : Service() {
             pollJob?.cancel()
             pollJob = null
             if (foregroundStarted) {
-                runCatching { ServiceCompat.stopForeground(this, Service.STOP_FOREGROUND_REMOVE) }
+                runCatching { ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE) }
                 foregroundStarted = false
             }
         }

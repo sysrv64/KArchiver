@@ -234,7 +234,7 @@ object RootEngine : ElevatedFS {
             val qSrc = shellQuote(src.absolutePath)
             val qDst = shellQuote(dst.absolutePath)
             val parent = dst.parentFile?.let { "mkdir -p -- ${shellQuote(it.absolutePath)} && " } ?: ""
-            runShellBool("${parent}mv -- $qSrc $qDst", timeoutMs = 60_000L)
+            runShellBool("${parent}[ ! -e $qDst ] && [ ! -L $qDst ] && mv -- $qSrc $qDst", timeoutMs = 60_000L)
         } catch (_: Exception) {
             KLog.e(TAG, "rename failed")
             false

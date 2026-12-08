@@ -7,6 +7,7 @@ import coil3.SingletonImageLoader
 import coil3.svg.SvgDecoder
 import coil3.video.VideoFrameDecoder
 import com.kerneldroid.karchiver.data.RustBridge
+import com.kerneldroid.karchiver.data.SettingsRepository
 import com.kerneldroid.karchiver.data.archive.TaskManager
 import com.kerneldroid.karchiver.data.elevation.NightzukuEngine
 import com.kerneldroid.karchiver.data.elevation.ShizukuEngine
@@ -16,6 +17,7 @@ import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 class KArchiverApp : Application(), SingletonImageLoader.Factory {
@@ -25,8 +27,8 @@ class KArchiverApp : Application(), SingletonImageLoader.Factory {
     override fun onCreate() {
         super.onCreate()
         TaskManager.attach(this)
-        ShizukuEngine.init(this)
-        NightzukuEngine.init(this)
+        ShizukuEngine.attachContext(this)
+        NightzukuEngine.attachContext(this)
         runCatching { android.system.Os.setenv("TMPDIR", cacheDir.absolutePath, true) }
         try {
             System.loadLibrary("karchiver_rs")
@@ -39,6 +41,13 @@ class KArchiverApp : Application(), SingletonImageLoader.Factory {
             previous?.uncaughtException(thread, throwable)
         }
         appScope.launch {
+            val elevationMode = runCatching {
+                SettingsRepository(this@KArchiverApp).settings.first().elevationMode
+            }.getOrDefault("off")
+            when (elevationMode) {
+                "shizuku" -> ShizukuEngine.init(this@KArchiverApp)
+                "nightzuku" -> NightzukuEngine.init(this@KArchiverApp)
+            }
             cleanupStaleCaches()
         }
     }
@@ -93,6 +102,7 @@ class KArchiverApp : Application(), SingletonImageLoader.Factory {
             "elevated-",
             "saf-entries-",
             "saf-meta-",
+            "saf-trash-",
             "explorer-",
         )
     }

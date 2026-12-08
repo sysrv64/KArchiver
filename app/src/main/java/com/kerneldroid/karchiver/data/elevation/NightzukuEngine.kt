@@ -64,9 +64,21 @@ object NightzukuEngine : ElevatedFS {
     @Volatile private var activeArgs: Shizuku.UserServiceArgs? = null
     @Volatile private var activeConnection: ServiceConnection? = null
 
+    fun attachContext(context: Context) {
+        appContext = context.applicationContext
+    }
+
     fun init(context: Context) {
         val ctx = context.applicationContext
         appContext = ctx
+        ensureListenersRegistered()
+        scope.launch(Dispatchers.IO) {
+            runCatching { NightClient.connectFast(ctx) }
+            refresh()
+        }
+    }
+
+    private fun ensureListenersRegistered() {
         if (listenersRegistered.compareAndSet(false, true)) {
             try {
                 NightClient.addBinderReceivedListenerSticky(
@@ -96,10 +108,6 @@ object NightzukuEngine : ElevatedFS {
                 _status.value = NightzukuStatus.Unavailable
             }
         }
-        scope.launch(Dispatchers.IO) {
-            runCatching { NightClient.connectFast(ctx) }
-            refresh()
-        }
     }
 
     /**
@@ -128,6 +136,7 @@ object NightzukuEngine : ElevatedFS {
     }
 
     suspend fun refresh() {
+        ensureListenersRegistered()
         _status.value = withContext(Dispatchers.IO) {
             appContext?.let { ctx ->
                 if (!NightClient.pingBinder()) {
@@ -140,6 +149,7 @@ object NightzukuEngine : ElevatedFS {
 
     fun requestPermission(activity: Activity) {
         if (activity.isFinishing || activity.isDestroyed) return
+        ensureListenersRegistered()
         scope.launch(Dispatchers.IO) {
             try {
                 appContext?.let {
@@ -199,6 +209,7 @@ object NightzukuEngine : ElevatedFS {
     }
 
     private suspend fun ensureReady(): Boolean {
+        ensureListenersRegistered()
         val result = withContext(Dispatchers.IO) {
             appContext?.let { ctx ->
                 if (!NightClient.pingBinder()) runCatching { NightClient.connectFast(ctx) }

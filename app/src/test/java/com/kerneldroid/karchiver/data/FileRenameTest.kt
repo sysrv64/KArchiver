@@ -1,5 +1,7 @@
 package com.kerneldroid.karchiver.data
 
+import com.kerneldroid.karchiver.data.elevation.ElevatedEntry
+import com.kerneldroid.karchiver.data.elevation.ElevatedFS
 import java.io.File
 import java.nio.file.Files
 import kotlinx.coroutines.runBlocking
@@ -113,5 +115,47 @@ class FileRenameTest {
         assertTrue("Original file must be restored after rollback", src.exists())
         assertFalse("Temp sibling must not be left behind", tmp.exists())
         assertEquals("precious", src.readText())
+    }
+
+    @Test
+    fun renameRejectsElevatedDestinationCollision() = runBlocking {
+        val dir = tempDir()
+        val src = File(dir, "source.txt")
+        val target = File(dir, "existing.txt")
+        var renameCalled = false
+        val fakeElevated = object : ElevatedFS {
+            override suspend fun listFiles(dir: File): List<File>? = listOf(src, target)
+            override suspend fun deleteRecursively(targets: List<File>): Boolean = false
+            override suspend fun mkdirs(dir: File): Boolean = false
+            override suspend fun chmod(path: File, mode: Int): Boolean = false
+            override suspend fun rename(src: File, dst: File): Boolean {
+                renameCalled = true
+                return true
+            }
+            override suspend fun stat(path: String): ElevatedEntry? {
+                return if (path == target.absolutePath) {
+                    ElevatedEntry(target, isDirectory = false, size = 10L, modified = 0L, mode = 0x1A4)
+                } else {
+                    null
+                }
+            }
+        }
+
+        val result = FileSystemRepository().renameFile(src, "existing.txt", elevated = fakeElevated)
+        assertTrue(result.isFailure)
+        assertFalse("elevated.rename must not be called when destination exists", renameCalled)
+    }
+
+    @Test
+    fun renameRejectsCollisionWithBrokenSymlink() = runBlocking {
+        val dir = tempDir()
+        val src = File(dir, "a.txt").apply { writeText("A") }
+        val brokenLink = File(dir, "b.txt")
+        Files.createSymbolicLink(brokenLink.toPath(), File(dir, "does-not-exist").toPath())
+
+        val result = FileSystemRepository().renameFile(src, "b.txt")
+        assertTrue(result.isFailure)
+        assertTrue(src.exists())
+        assertTrue(Files.isSymbolicLink(brokenLink.toPath()))
     }
 }

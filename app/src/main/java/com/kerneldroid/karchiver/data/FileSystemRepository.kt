@@ -9,6 +9,7 @@ import java.util.UUID
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.nio.file.attribute.PosixFilePermissions
+import com.kerneldroid.karchiver.data.archive.TaskManager
 import com.kerneldroid.karchiver.data.elevation.ElevatedFS
 import com.kerneldroid.karchiver.data.elevation.isAndroidDataOrObbPath
 import com.kerneldroid.karchiver.data.elevation.isAndroidSystemPath
@@ -418,8 +419,16 @@ class FileSystemRepository {
             val target = File(parent, trimmed)
             if (target.absolutePath == file.absolutePath) return@runCatching file
             val isCaseOnly = file.name.equals(trimmed, ignoreCase = true) && file.name != trimmed
-            if (target.exists()) {
-                val sameUnderlying = isCaseOnly && isSameUnderlyingFile(file, target)
+            if (existsAny(target, elevated)) {
+                val sameUnderlying = if (!isCaseOnly) {
+                    false
+                } else if (existsLocalNoFollow(target)) {
+                    isSameUnderlyingFile(file, target)
+                } else if (elevated != null && canUseElevatedForPath(parent.absolutePath, write = false)) {
+                    runCatching { elevated.listFiles(parent)?.none { it.name == trimmed } == true }.getOrDefault(false)
+                } else {
+                    false
+                }
                 if (!sameUnderlying) error("Already exists")
             }
             if (isCaseOnly) {
@@ -973,20 +982,22 @@ class FileSystemRepository {
                 stagingDirs.add(dir)
                 val staged = ArrayList<File>(sources.size)
                 var ok = true
-                for (srcFile in sources) {
-                    if (srcFile.canRead()) {
-                        staged.add(srcFile)
-                    } else if (canUseElevatedForPath(srcFile.absolutePath, write = false)) {
-                        val dstStage = File(dir, srcFile.name)
-                        if (elevated.copyInto(srcFile, dstStage) && dstStage.exists()) {
-                            staged.add(dstStage)
+                TaskManager.withStaging(taskId) {
+                    for (srcFile in sources) {
+                        if (srcFile.canRead()) {
+                            staged.add(srcFile)
+                        } else if (canUseElevatedForPath(srcFile.absolutePath, write = false)) {
+                            val dstStage = File(dir, srcFile.name)
+                            if (elevated.copyInto(srcFile, dstStage) && dstStage.exists()) {
+                                staged.add(dstStage)
+                            } else {
+                                ok = false
+                                break
+                            }
                         } else {
                             ok = false
                             break
                         }
-                    } else {
-                        ok = false
-                        break
                     }
                 }
                 if (ok) {
@@ -1002,7 +1013,8 @@ class FileSystemRepository {
                     elevatedStageDir = this
                     stagingDirs.add(this)
                 }
-                outFile = File(dir, fixed.name)
+                val outDir = File(dir, "out").apply { mkdirs() }
+                outFile = File(outDir, fixed.name)
                 destViaElevated = true
             }
         }
@@ -1015,17 +1027,19 @@ class FileSystemRepository {
                     stagingDirs.add(root)
                     val staged = ArrayList<File>(sources.size)
                     var stagedOk = true
-                    for (src in sources) {
-                        if (!bridge.needsStaging(src)) {
-                            staged.add(src)
-                            continue
+                    TaskManager.withStaging(taskId) {
+                        for (src in sources) {
+                            if (!bridge.needsStaging(src)) {
+                                staged.add(src)
+                                continue
+                            }
+                            val one = bridge.stageInTree(src, safVolumes, root)
+                            if (one == null) {
+                                stagedOk = false
+                                break
+                            }
+                            staged.add(one)
                         }
-                        val one = bridge.stageInTree(src, safVolumes, root)
-                        if (one == null) {
-                            stagedOk = false
-                            break
-                        }
-                        staged.add(one)
                     }
                     if (stagedOk) effectiveSources = staged
                 }
@@ -1037,7 +1051,8 @@ class FileSystemRepository {
                         safStageDir = this
                         stagingDirs.add(this)
                     }
-                    outFile = File(dir, fixed.name)
+                    val outDir = File(dir, "out").apply { mkdirs() }
+                    outFile = File(outDir, fixed.name)
                     destViaSaf = true
                 }
             } catch (_: Exception) {
@@ -1083,18 +1098,22 @@ class FileSystemRepository {
         }
         val final = if (result.isSuccess && destViaElevated && elevated != null) {
             val destParent = fixed.parentFile
-            val pushed = if (producedFiles.isEmpty() || destParent == null) false else runCatching {
-                elevated.mkdirs(destParent)
-                producedFiles.all { f -> elevated.copyInto(f, File(destParent, f.name)) }
-            }.getOrDefault(false)
+            val pushed = if (producedFiles.isEmpty() || destParent == null) false else TaskManager.withStaging(taskId) {
+                runCatching {
+                    elevated.mkdirs(destParent)
+                    producedFiles.all { f -> elevated.copyInto(f, File(destParent, f.name)) }
+                }.getOrDefault(false)
+            }
             if (pushed) Result.success(Unit) else Result.failure(Exception("Could not write file"))
         } else if (result.isSuccess && destViaSaf) {
             val destParent = fixed.parentFile
-            val pushed = if (bridge == null || destParent == null || producedFiles.isEmpty()) false else try {
-                val items = producedFiles.map { f -> CopyItem(f, f.name) }
-                bridge.copyInTree(items, destParent, false, safVolumes)
-            } catch (_: Exception) {
-                false
+            val pushed = if (bridge == null || destParent == null || producedFiles.isEmpty()) false else TaskManager.withStaging(taskId) {
+                try {
+                    val items = producedFiles.map { f -> CopyItem(f, f.name) }
+                    bridge.copyInTree(items, destParent, false, safVolumes)
+                } catch (_: Exception) {
+                    false
+                }
             }
             if (pushed) Result.success(Unit) else Result.failure(Exception("Could not write file"))
         } else {
@@ -1177,8 +1196,10 @@ class FileSystemRepository {
             } else {
                 withWipedPasswordSource(password, passwordChars) { RustBridge.extractWithPasswordFd(taskId, pfd.fd, destDir.absolutePath, it, archive.name) }
             }
+            if (code == RustBridge.CODE_CANCELLED) throw CancellationException("Cancelled")
             code == RustBridge.CODE_OK
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            if (isNonRetryableArchiveError(e)) throw e
             false
         } finally {
             closeQuietly(pfd)
@@ -1208,12 +1229,15 @@ class FileSystemRepository {
             staging.mkdirs()
             if (!staging.isDirectory) return false
             try {
-                val effective = bridge.stageArchiveIn(archive, safVolumes, staging) ?: archive
+                val effective = TaskManager.withStaging(taskId) {
+                    bridge.stageArchiveIn(archive, safVolumes, staging)
+                } ?: archive
                 if (destDir.canWrite()) {
                     try {
                         normalExtract(effective, destDir, password, onlyNames, taskId, relaxLimits, passwordChars)
                         true
-                    } catch (_: Exception) {
+                    } catch (e: Exception) {
+                        if (isNonRetryableArchiveError(e)) throw e
                         false
                     }
                 } else {
@@ -1222,10 +1246,13 @@ class FileSystemRepository {
                     if (!work.isDirectory) return false
                     try {
                         normalExtract(effective, work, password, onlyNames, taskId, relaxLimits, passwordChars)
-                    } catch (_: Exception) {
+                    } catch (e: Exception) {
+                        if (isNonRetryableArchiveError(e)) throw e
                         return false
                     }
-                    bridge.copyStagedOut(work, destDir, safVolumes)
+                    TaskManager.withStaging(taskId) {
+                        bridge.copyStagedOut(work, destDir, safVolumes)
+                    }
                 }
             } finally {
                 try {
@@ -1233,7 +1260,8 @@ class FileSystemRepository {
                 } catch (_: Exception) {
                 }
             }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            if (isNonRetryableArchiveError(e)) throw e
             false
         }
     }
@@ -1319,7 +1347,9 @@ class FileSystemRepository {
                             if (code != RustBridge.CODE_OK) error("Rust extract failed code=$code")
                             extractedViaFd = true
                         } else {
-                            val staged = stagePfd(pfd, tempDir ?: error("No temp dir"), "elevated-" + UUID.randomUUID() + "-" + archive.name)
+                            val staged = TaskManager.withStaging(taskId) {
+                                stagePfd(pfd, tempDir ?: error("No temp dir"), "elevated-" + UUID.randomUUID() + "-" + archive.name)
+                            }
                             if (staged != null) {
                                 try {
                                     normalExtract(staged, effectiveDest, password, onlyNames, taskId, relaxLimits, passwordChars)
@@ -1339,7 +1369,8 @@ class FileSystemRepository {
                     val tmp = tempDir ?: error("No temp dir")
                     tmp.mkdirs()
                     val staged = File(tmp, "elevated-" + UUID.randomUUID() + "-" + archive.name)
-                    if (!eng.copyInto(archive, staged)) error("Cannot read file")
+                    val copiedIn = TaskManager.withStaging(taskId) { eng.copyInto(archive, staged) }
+                    if (!copiedIn) error("Cannot read file")
                     try {
                         normalExtract(staged, effectiveDest, password, onlyNames, taskId, relaxLimits, passwordChars)
                     } finally {
@@ -1349,11 +1380,13 @@ class FileSystemRepository {
             }
             val outDir = stagedOut
             if (outDir != null) {
-                eng.mkdirs(destDir)
-                val kids = outDir.listFiles().orEmpty()
-                for (kid in kids) {
-                    val target = File(destDir, kid.name)
-                    if (!eng.copyInto(kid, target)) error("Could not copy extracted files to destination")
+                TaskManager.withStaging(taskId) {
+                    eng.mkdirs(destDir)
+                    val kids = outDir.listFiles().orEmpty()
+                    for (kid in kids) {
+                        val target = File(destDir, kid.name)
+                        if (!eng.copyInto(kid, target)) error("Could not copy extracted files to destination")
+                    }
                 }
             }
             return Result.success(Unit)
@@ -1393,6 +1426,7 @@ class FileSystemRepository {
         runCatching {
             normalPreview(archive, password)
         }.recoverCatching { e ->
+            if (isNonRetryableArchiveError(e)) throw e
             tryPfdPreview(archive, password)?.let { return@recoverCatching it }
             val eng = elevated ?: throw e
             if (archive.canRead()) throw e
@@ -1414,7 +1448,8 @@ class FileSystemRepository {
                 withWipedPassword(password) { RustBridge.listArchiveDetailedWithPasswordFd(pfd.fd, it, archive.name) }
             }
             parsePreviewJson(json)
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            if (isNonRetryableArchiveError(e)) throw e
             null
         } finally {
             closeQuietly(pfd)
@@ -1544,7 +1579,8 @@ class FileSystemRepository {
         val pfd = bridge.openReadFdFor(archive, safVolumes) ?: return null
         return try {
             parseSearchJson(withWipedPassword("") { RustBridge.searchArchiveContentFd(pfd.fd, needle, caseSensitive, maxBytes, it, archive.name) })
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            if (isNonRetryableArchiveError(e)) throw e
             null
         } finally {
             closeQuietly(pfd)
@@ -1600,7 +1636,8 @@ class FileSystemRepository {
                 withWipedPassword(password) { RustBridge.testArchiveWithPasswordFd(taskId, pfd.fd, it, archive.name) }
             }
             parseTestJson(json)
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            if (isNonRetryableArchiveError(e)) throw e
             null
         } finally {
             closeQuietly(pfd)
@@ -1942,7 +1979,8 @@ class FileSystemRepository {
                 RustBridge.setArchiveEntryMeta(staged.absolutePath, entryName, modifiedMillis, mode, it)
             }
             bridge.copyInTree(listOf(CopyItem(staged, archive.name)), parent, false, safVolumes)
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            if (isNonRetryableArchiveError(e)) throw e
             false
         } finally {
             runCatching { staging.deleteRecursively() }

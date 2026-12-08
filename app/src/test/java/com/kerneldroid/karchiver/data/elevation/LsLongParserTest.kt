@@ -143,4 +143,44 @@ class LsLongParserTest {
             assertEquals(0L, entry.size)
         }
     }
+
+    @Test
+    fun parsesFeb29InLeapYearWithoutRollingToMarch1() {
+        val output = "-rw-r--r-- 1 root root 42 Feb 29 12:34 leap.txt\n"
+        val refLeapYear = Calendar.getInstance().apply {
+            set(2024, Calendar.MAY, 10, 10, 0, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+        val entry = parseLsLong(dir, output, now = refLeapYear).single()
+        val cal = Calendar.getInstance().apply { timeInMillis = entry.modified }
+        assertEquals(2024, cal.get(Calendar.YEAR))
+        assertEquals(Calendar.FEBRUARY, cal.get(Calendar.MONTH))
+        assertEquals(29, cal.get(Calendar.DAY_OF_MONTH))
+        assertEquals(12, cal.get(Calendar.HOUR_OF_DAY))
+        assertEquals(34, cal.get(Calendar.MINUTE))
+    }
+
+    @Test
+    fun parsesFeb29InNonLeapYearByRollingBackToPreviousLeapYear() {
+        val output = "-rw-r--r-- 1 root root 42 Feb 29 08:15 leap.txt\n"
+        val refNonLeap = Calendar.getInstance().apply {
+            set(2025, Calendar.JANUARY, 15, 10, 0, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+        val entry = parseLsLong(dir, output, now = refNonLeap).single()
+        val cal = Calendar.getInstance().apply { timeInMillis = entry.modified }
+        assertEquals(2024, cal.get(Calendar.YEAR))
+        assertEquals(Calendar.FEBRUARY, cal.get(Calendar.MONTH))
+        assertEquals(29, cal.get(Calendar.DAY_OF_MONTH))
+
+        val refEarlyLeap = Calendar.getInstance().apply {
+            set(2024, Calendar.JANUARY, 15, 10, 0, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+        val earlyEntry = parseLsLong(dir, output, now = refEarlyLeap).single()
+        val earlyCal = Calendar.getInstance().apply { timeInMillis = earlyEntry.modified }
+        assertEquals(2020, earlyCal.get(Calendar.YEAR))
+        assertEquals(Calendar.FEBRUARY, earlyCal.get(Calendar.MONTH))
+        assertEquals(29, earlyCal.get(Calendar.DAY_OF_MONTH))
+    }
 }

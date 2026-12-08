@@ -1,9 +1,8 @@
 package com.kerneldroid.karchiver.data
 
 import android.content.Context
-import android.os.Environment
 import android.os.StatFs
-import com.kerneldroid.karchiver.R
+import com.kerneldroid.karchiver.data.storage.loadAppVolumes
 import java.io.File
 import java.util.Locale
 
@@ -19,18 +18,9 @@ data class VolumeStats(
 
 fun loadVolumeStats(context: Context): List<VolumeStats> {
     val volumes = mutableListOf<VolumeStats>()
-    val internalRoot = Environment.getExternalStorageDirectory()
-    statOf(context.getString(R.string.data_internal_storage), internalRoot)?.let { volumes += it }
-    context.getExternalFilesDirs(null)
-        .filterNotNull()
-        .mapNotNull { dir ->
-            generateSequence<File>(dir) { it.parentFile }.take(5).lastOrNull()
-        }
-        .distinctBy { it.absolutePath }
-        .filter { it.absolutePath != internalRoot.absolutePath }
-        .forEach { root ->
-            statOf(context.getString(R.string.data_sd_card, root.name), root)?.let { volumes += it }
-        }
+    for (appVolume in loadAppVolumes(context)) {
+        statOf(appVolume.label, appVolume.root)?.let { volumes += it }
+    }
     return volumes
 }
 
