@@ -75,7 +75,7 @@ internal class UndoRedoManager {
                     runCatching {
                         val isSymlink = runCatching { Files.isSymbolicLink(file.toPath()) }.getOrDefault(false)
                         if (isSymlink || file.isDirectory) {
-                            runCatching { transactionalCopy(file, dst); true }.getOrDefault(false) && deleteNoFollow(file)
+                            runCatching { transactionalCopy(file, dst, preserveNestedLinks = true); true }.getOrDefault(false) && deleteNoFollow(file)
                         } else {
                             file.copyTo(dst, overwrite = true)
                             deleteNoFollow(file)
@@ -89,7 +89,7 @@ internal class UndoRedoManager {
                         runCatching {
                             prevOrig.parentFile?.mkdirs()
                             val restored = prevStaged.renameTo(prevOrig) || run {
-                                transactionalCopy(prevStaged, prevOrig)
+                                transactionalCopy(prevStaged, prevOrig, preserveNestedLinks = true)
                                 deleteNoFollow(prevStaged)
                             }
                             if (restored) {
@@ -117,7 +117,7 @@ internal class UndoRedoManager {
                 val restored = src.renameTo(dst) || run {
                     val srcIsSymlink = runCatching { Files.isSymbolicLink(src.toPath()) }.getOrDefault(false)
                     if (srcIsSymlink || src.isDirectory) {
-                        runCatching { transactionalCopy(src, dst); true }.getOrDefault(false) && deleteNoFollow(src)
+                        runCatching { transactionalCopy(src, dst, preserveNestedLinks = true); true }.getOrDefault(false) && deleteNoFollow(src)
                     } else {
                         src.copyTo(dst, overwrite = false)
                         deleteNoFollow(src)

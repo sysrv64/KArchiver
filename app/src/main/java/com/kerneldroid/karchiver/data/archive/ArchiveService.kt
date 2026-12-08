@@ -28,6 +28,8 @@ import com.kerneldroid.karchiver.data.storage.loadAppVolumes
 import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -171,8 +173,8 @@ class ArchiveService : Service() {
             )
             cancelReceiverRegistered = true
         }
-        TaskManager.onCancelTask = { id -> cancelTask(id) }
-        TaskManager.onCancelAll = { cancelAll() }
+        TaskManager.onCancelTask = { id -> scope.launch(Dispatchers.Main.immediate) { cancelTask(id) } }
+        TaskManager.onCancelAll = { scope.launch(Dispatchers.Main.immediate) { cancelAll() } }
     }
 
     private fun freshVolumes(): List<AppVolume> {
@@ -255,9 +257,11 @@ class ArchiveService : Service() {
         maybeStopIfIdle()
     }
 
+    @OptIn(DelicateCoroutinesApi::class)
     private fun launchOpLocked(spec: OpSpec) {
         TaskManager.markRunning(spec.taskId)
-        val job = scope.launch { runTask(spec) }
+        // Even cancellation before dispatch must run the task's cleanup block.
+        val job = scope.launch(start = CoroutineStart.ATOMIC) { runTask(spec) }
         jobs[spec.taskId] = job
     }
 
@@ -303,7 +307,8 @@ class ArchiveService : Service() {
                 stalledIds.remove(id)
                 cancelledIds.remove(id)
             }
-            pump()
+            // Serialize service start/stop and notification lifecycle on the main thread.
+            scope.launch(Dispatchers.Main.immediate) { pump() }
         }
     }
 
@@ -482,7 +487,6 @@ class ArchiveService : Service() {
     private fun pollOnce() {
         val ids = synchronized(lock) { jobs.keys.toList() }
         if (ids.isEmpty()) return
-        acquireWakeLock()
         val now = SystemClock.elapsedRealtime()
         for (id in ids) {
             val (done, total) = readTaskProgress(id)
@@ -492,7 +496,12 @@ class ArchiveService : Service() {
             TaskManager.updateProgress(id, done, total, speedText, etaText)
             checkStall(id, done, total, now)
         }
-        ArchiveNotifications.updateAggregateNotification(this, foregroundStarted)
+        scope.launch(Dispatchers.Main.immediate) {
+            if (synchronized(lock) { jobs.isNotEmpty() }) {
+                acquireWakeLock()
+                ArchiveNotifications.updateAggregateNotification(this@ArchiveService, foregroundStarted)
+            }
+        }
     }
 
     private fun checkStall(id: Long, done: Long, total: Long, now: Long) {

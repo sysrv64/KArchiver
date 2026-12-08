@@ -8,6 +8,7 @@ import androidx.lifecycle.viewModelScope
 import com.kerneldroid.karchiver.R
 import com.kerneldroid.karchiver.data.FileSystemRepository
 import com.kerneldroid.karchiver.data.PreviewListing
+import com.kerneldroid.karchiver.data.PreviewEntry
 import com.kerneldroid.karchiver.data.RustBridge
 import com.kerneldroid.karchiver.data.SettingsRepository
 import com.kerneldroid.karchiver.data.elevation.elevationEngineFor
@@ -20,6 +21,7 @@ import java.io.File
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -68,8 +70,10 @@ class ArchiveExplorerViewModel(
     private var elevationMode: String = elevationMode
     private var cachedListing: PreviewListing? = null
     private var pendingPasswordAction: (suspend () -> Unit)? = null
+    private var pendingExtractPassword: CompletableDeferred<String?>? = null
     private var pendingStagingDir: File? = null
     private var safInitJob: Job? = null
+    private var loadJob: Job? = null
 
     @Volatile
     private var activeTaskId: Long = 0L
@@ -118,8 +122,13 @@ class ArchiveExplorerViewModel(
     }
 
     fun refresh() {
-        viewModelScope.launch {
-            doLoad()
+        if (loadJob?.isActive == true || activeOpJob.get() != null || pendingExtractPassword != null) return
+        loadJob = viewModelScope.launch {
+            try {
+                doLoad()
+            } finally {
+                _state.value = _state.value.copy(isLoading = false)
+            }
         }
     }
 
@@ -140,9 +149,10 @@ class ArchiveExplorerViewModel(
 
     fun cancelActiveOperation() {
         pendingPasswordAction = null
+        pendingExtractPassword?.complete(null)
         clearPendingStagingDir()
+        loadJob?.cancel()
         val taskId = activeTaskId
-        activeTaskId = 0L
         if (taskId > 0L) {
             runCatching {
                 if (RustBridge.isLoaded()) {
@@ -150,10 +160,8 @@ class ArchiveExplorerViewModel(
                 }
             }
         }
-        activeOpJob.getAndSet(null)?.cancel()
-        if (_state.value.isLoading) {
-            _state.value = _state.value.copy(isLoading = false)
-        }
+        activeOpJob.get()?.cancel()
+        _state.value = _state.value.copy(passwordPromptError = null)
     }
 
     override fun onCleared() {
@@ -162,6 +170,7 @@ class ArchiveExplorerViewModel(
     }
 
     fun openDir(path: String) {
+        if (_state.value.isLoading || pendingExtractPassword != null) return
         val normalized = normalizeInside(path)
         if (normalized == _state.value.insidePath) return
         val rows = buildRows(normalized, cachedListing)
@@ -169,6 +178,7 @@ class ArchiveExplorerViewModel(
     }
 
     fun navigateUp(): Boolean {
+        if (_state.value.isLoading || pendingExtractPassword != null) return true
         val current = _state.value.insidePath
         if (current.isEmpty()) return false
         val trimmed = current.trimEnd('/')
@@ -180,12 +190,14 @@ class ArchiveExplorerViewModel(
     }
 
     fun toggleSelect(path: String) {
+        if (_state.value.isLoading || pendingExtractPassword != null) return
         val current = _state.value.selected
         val updated = if (current.contains(path)) current - path else current + path
         _state.value = _state.value.copy(selected = updated)
     }
 
     fun clearSelection() {
+        if (_state.value.isLoading || pendingExtractPassword != null) return
         if (_state.value.selected.isEmpty()) return
         _state.value = _state.value.copy(selected = emptySet())
     }
@@ -196,6 +208,7 @@ class ArchiveExplorerViewModel(
     }
 
     fun dismissPasswordPrompt() {
+        pendingExtractPassword?.complete(null)
         pendingPasswordAction = null
         clearPendingStagingDir()
         if (_state.value.passwordPromptError == null) return
@@ -205,6 +218,10 @@ class ArchiveExplorerViewModel(
     fun submitPassword(newPassword: String) {
         currentPassword = newPassword
         _state.value = _state.value.copy(passwordPromptError = null, error = null)
+        pendingExtractPassword?.let {
+            it.complete(newPassword)
+            return
+        }
         val pending = pendingPasswordAction
         pendingPasswordAction = null
         if (pending != null) {
@@ -263,7 +280,6 @@ class ArchiveExplorerViewModel(
         withTaskId: Boolean,
         block: suspend (taskId: Long) -> T
     ): T {
-        ensureSafConfigured()
         val taskId = if (withTaskId) nextExplorerTaskId.incrementAndGet() else 0L
         val wl = acquireTimedWakeLock()
         return try {
@@ -272,6 +288,7 @@ class ArchiveExplorerViewModel(
                 activeOpJob.set(job)
                 if (taskId > 0L) activeTaskId = taskId
                 try {
+                    ensureSafConfigured()
                     block(taskId)
                 } finally {
                     if (taskId > 0L && activeTaskId == taskId) {
@@ -309,8 +326,8 @@ class ArchiveExplorerViewModel(
         return deletePaths(selected)
     }
 
-    private suspend fun deletePaths(paths: List<String>): Boolean {
-        if (paths.isEmpty()) return false
+    suspend fun deletePaths(paths: List<String>): Boolean {
+        if (paths.isEmpty() || operationUnavailable()) return false
         _state.value = _state.value.copy(isLoading = true, error = null)
         return try {
             val result = runHeavyOp(withTaskId = true) { taskId ->
@@ -337,7 +354,7 @@ class ArchiveExplorerViewModel(
 
     suspend fun renameEntry(from: String, newName: String): Boolean {
         val clean = newName.trim()
-        if (clean.isEmpty() || clean.contains("/")) {
+        if (!isArchiveOutputName(clean)) {
             _state.value = _state.value.copy(error = R.string.archive_invalid_name)
             return false
         }
@@ -345,9 +362,15 @@ class ArchiveExplorerViewModel(
             _state.value = _state.value.copy(error = R.string.archive_invalid_name)
             return false
         }
-        val base = normalizeInside(_state.value.insidePath)
-        val target = base + clean
+        val normalized = normalizeArchiveEntryPath(from)
+        if (normalized.isEmpty()) return false
+        val target = normalized.substringBeforeLast('/', "").let { if (it.isEmpty()) clean else "$it/$clean" }
         if (target == from) return true
+        return renamePath(from, target)
+    }
+
+    private suspend fun renamePath(from: String, target: String): Boolean {
+        if (operationUnavailable()) return false
         _state.value = _state.value.copy(isLoading = true, error = null)
         return try {
             val result = runHeavyOp(withTaskId = true) { taskId ->
@@ -360,7 +383,7 @@ class ArchiveExplorerViewModel(
                 },
                 onFailure = { e ->
                     handleFailure(e, R.string.archive_update_failed) {
-                        renameEntry(from, newName)
+                        renamePath(from, target)
                     }
                     false
                 }
@@ -372,6 +395,7 @@ class ArchiveExplorerViewModel(
     }
 
     suspend fun setEntryModified(path: String, millis: Long): Boolean {
+        if (operationUnavailable()) return false
         if (path.isEmpty() || millis <= 0L) {
             _state.value = _state.value.copy(error = R.string.archive_invalid_date)
             return false
@@ -400,6 +424,7 @@ class ArchiveExplorerViewModel(
     }
 
     suspend fun setEntryMode(path: String, mode: Int): Boolean {
+        if (operationUnavailable()) return false
         if (path.isEmpty() || mode < 0) {
             _state.value = _state.value.copy(error = R.string.archive_invalid_permissions)
             return false
@@ -427,14 +452,18 @@ class ArchiveExplorerViewModel(
         }
     }
 
-    suspend fun addFiles(sources: List<File>, stagingDirToClean: File? = null) {
+    suspend fun addFiles(sources: List<File>, stagingDirToClean: File? = null, dest: String = _state.value.insidePath) {
         if (sources.isEmpty()) {
             scheduleCleanup(stagingDirToClean)
             return
         }
+        if (operationUnavailable()) {
+            scheduleCleanup(stagingDirToClean)
+            return
+        }
         clearPendingStagingDir(except = stagingDirToClean)
+        if (pendingStagingDir == stagingDirToClean) pendingStagingDir = null
         _state.value = _state.value.copy(isLoading = true, error = null)
-        val dest = _state.value.insidePath
         var keepStaging = false
         try {
             val result = runHeavyOp(withTaskId = true) { taskId ->
@@ -451,7 +480,7 @@ class ArchiveExplorerViewModel(
                         pendingStagingDir = stagingDirToClean
                     }
                     handleFailure(e, R.string.archive_update_failed) {
-                        addFiles(sources, stagingDirToClean)
+                        addFiles(sources, stagingDirToClean, dest)
                     }
                 }
             )
@@ -467,72 +496,63 @@ class ArchiveExplorerViewModel(
         }
     }
 
-    suspend fun extractPaths(paths: List<String>, destDir: File): Boolean {
-        if (paths.isEmpty()) return false
-        _state.value = _state.value.copy(isLoading = true, error = null)
-        return try {
-            val result = runHeavyOp(withTaskId = true) { taskId ->
-                repo.extract(
-                    archive = archive,
-                    destDir = destDir,
-                    password = currentPassword.ifEmpty { null },
-                    elevated = elevationEngineFor(elevationMode),
-                    elevationMode = elevationMode,
-                    onlyNames = paths,
-                    taskId = taskId
-                )
-            }
-            result.fold(
-                onSuccess = {
-                    _state.value = _state.value.copy(isLoading = false)
-                    true
-                },
-                onFailure = { e ->
-                    handleFailure(e, R.string.archive_extract_entries_failed) {
-                        extractPaths(paths, destDir)
-                    }
-                    false
-                }
-            )
-        } catch (_: CancellationException) {
-            _state.value = _state.value.copy(isLoading = false)
-            false
-        }
-    }
+    private fun operationUnavailable(): Boolean =
+        _state.value.isLoading || activeOpJob.get() != null || pendingExtractPassword != null
+
+    suspend fun extractPaths(paths: List<String>, destDir: File): Boolean =
+        paths.isNotEmpty() && extractWithRetry(paths.toList(), destDir, R.string.archive_extract_entries_failed)
 
     suspend fun extractSelected(destDir: File): Boolean {
         val selected = _state.value.selected.toList()
         return extractPaths(selected, destDir)
     }
 
-    suspend fun extractAll(destDir: File): Boolean {
+    internal fun transferEntries(paths: List<String>): List<PreviewEntry> =
+        cachedListing?.entries.orEmpty().filter { entry ->
+            val name = normalizeArchiveEntryPath(entry.name)
+            name.isNotEmpty() && paths.any { name == it || name.startsWith("$it/") }
+        }
+
+    suspend fun extractAll(destDir: File): Boolean =
+        extractWithRetry(null, destDir, R.string.archive_extract_archive_failed)
+
+    private suspend fun extractWithRetry(paths: List<String>?, destDir: File, @StringRes fallback: Int): Boolean {
+        if (operationUnavailable()) return false
         _state.value = _state.value.copy(isLoading = true, error = null)
-        return try {
-            val result = runHeavyOp(withTaskId = true) { taskId ->
-                repo.extract(
-                    archive = archive,
-                    destDir = destDir,
-                    password = currentPassword.ifEmpty { null },
-                    elevated = elevationEngineFor(elevationMode),
-                    elevationMode = elevationMode,
-                    taskId = taskId
-                )
-            }
-            result.fold(
-                onSuccess = {
-                    _state.value = _state.value.copy(isLoading = false)
-                    true
-                },
-                onFailure = { e ->
-                    handleFailure(e, R.string.archive_extract_archive_failed) {
-                        extractAll(destDir)
-                    }
-                    false
+        try {
+            while (true) {
+                val result = runHeavyOp(withTaskId = true) { taskId ->
+                    repo.extract(
+                        archive = archive,
+                        destDir = destDir,
+                        password = currentPassword.ifEmpty { null },
+                        elevated = elevationEngineFor(elevationMode),
+                        elevationMode = elevationMode,
+                        onlyNames = paths,
+                        taskId = taskId
+                    )
                 }
-            )
+                val error = result.exceptionOrNull() ?: return true
+                val kind = if (isCancellationFailure(error)) PasswordErrorKind.NONE else classifyPasswordError(error)
+                if (kind == PasswordErrorKind.NONE) {
+                    handleFailure(error, fallback)
+                    return false
+                }
+                // Resume the original caller, including its staged files and
+                // follow-up copy/share/cut/compress work, after the password prompt.
+                val answer = CompletableDeferred<String?>()
+                pendingExtractPassword = answer
+                handleFailure(error, fallback)
+                val password = try { answer.await() } finally { pendingExtractPassword = null }
+                if (password == null) return false
+                currentPassword = password
+                _state.value = _state.value.copy(isLoading = true, passwordPromptError = null, error = null)
+            }
         } catch (_: CancellationException) {
-            _state.value = _state.value.copy(isLoading = false)
-            false
+            return false
+        } finally {
+            pendingExtractPassword = null
+            _state.value = _state.value.copy(isLoading = false, passwordPromptError = null)
         }
     }
 
@@ -548,7 +568,7 @@ class ArchiveExplorerViewModel(
             onSuccess = { listing ->
                 cachedListing = listing
                 val rows = buildRows(_state.value.insidePath, listing)
-                _state.value = _state.value.copy(rows = rows, isLoading = false, isWritable = writable, error = null)
+                _state.value = _state.value.copy(rows = rows, selected = _state.value.selected.intersect(rows.map { it.path }.toSet()), isLoading = false, isWritable = writable, error = null, passwordPromptError = null)
             },
             onFailure = { e ->
                 handleFailure(e, previewArchiveError(e)) {
@@ -572,7 +592,7 @@ class ArchiveExplorerViewModel(
         val names = HashMap<String, String>()
         val meta = HashMap<String, Pair<Long, Int>>()
         for (entry in listing.entries) {
-            val rawSlashes = entry.name.trim().replace('\\', '/')
+            val rawSlashes = entry.name.replace('\\', '/')
             if (rawSlashes.isEmpty()) continue
             val isDirEntry = entry.isDir || rawSlashes.endsWith("/")
             val clean = normalizeArchiveEntryPath(rawSlashes)
@@ -631,26 +651,10 @@ class ArchiveExplorerViewModel(
 }
 
 internal fun normalizeArchiveEntryPath(raw: String): String {
-    var s = raw.trim().replace('\\', '/')
-    while (true) {
-        val next = when {
-            s.startsWith("./") -> s.removePrefix("./")
-            s.startsWith("/") -> s.removePrefix("/")
-            else -> s
-        }
-        if (next == s) break
-        s = next
-    }
-    while (s.contains("/./")) {
-        s = s.replace("/./", "/")
-    }
-    while (s.contains("//")) {
-        s = s.replace("//", "/")
-    }
-    s = s.trimEnd('/')
-    while (s.endsWith("/.")) {
-        s = s.removeSuffix("/.").trimEnd('/')
-    }
-    if (s == ".") return ""
-    return s
+    val path = raw.replace('\\', '/')
+    if (path.startsWith('/') || '\u0000' in path ||
+        (path.length >= 2 && (path[0] in 'A'..'Z' || path[0] in 'a'..'z') && path[1] == ':')) return ""
+    val components = path.split('/')
+    if (".." in components) return ""
+    return components.filter { it.isNotEmpty() && it != "." }.joinToString("/")
 }

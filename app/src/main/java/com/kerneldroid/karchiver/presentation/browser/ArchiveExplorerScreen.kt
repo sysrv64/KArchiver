@@ -96,22 +96,25 @@ import com.kerneldroid.karchiver.data.CompressionLevels
 import com.kerneldroid.karchiver.data.FileItem
 import com.kerneldroid.karchiver.data.FormatRegistry
 import com.kerneldroid.karchiver.data.MediaScanHelper
+import com.kerneldroid.karchiver.data.PreviewEntry
 import com.kerneldroid.karchiver.data.SettingsRepository
 import com.kerneldroid.karchiver.data.archive.TaskManager
 import com.kerneldroid.karchiver.data.archive.TaskStatus
 import com.kerneldroid.karchiver.data.uniqueName
 import com.kerneldroid.karchiver.data.compressionLevel
 import com.kerneldroid.karchiver.data.defaultCompressFormatEnum
-import com.kerneldroid.karchiver.data.nameWithoutArchiveExtension
 import com.kerneldroid.karchiver.data.normalizeArchiveName
 import com.kerneldroid.karchiver.data.storage.SafFs
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
+import java.nio.file.Files
 
 @Composable
 fun ArchiveExplorerRoute(
@@ -130,8 +133,12 @@ fun ArchiveExplorerRoute(
     ) {
         ArchiveExplorerViewModel(archive, password, elevationMode = elevationMode, tempDir = context.cacheDir, appContext = context.applicationContext)
     }
-    LaunchedEffect(password, elevationMode) {
+    LaunchedEffect(vm, password, elevationMode) {
         vm.syncConfig(password, elevationMode)
+    }
+    LaunchedEffect(vm) { vm.refresh() }
+    DisposableEffect(vm) {
+        onDispose { vm.cancelActiveOperation() }
     }
     val quoteCopyPath = LocalQuoteCopyPath.current
     val state by vm.state.collectAsStateWithLifecycle()
@@ -158,7 +165,8 @@ fun ArchiveExplorerRoute(
     var showDestMenu by remember { mutableStateOf(false) }
     var destCut by remember { mutableStateOf(false) }
     var propsTarget by remember { mutableStateOf<String?>(null) }
-    var pendingTreeCut by remember { mutableStateOf(false) }
+    var pendingTreeCut by remember(archive.absolutePath) { mutableStateOf(false) }
+    var pendingTreePaths by remember(archive.absolutePath) { mutableStateOf<List<String>>(emptyList()) }
     var openWithFile by remember { mutableStateOf<File?>(null) }
     var openWithDir by remember { mutableStateOf<File?>(null) }
     var openWithApps by remember { mutableStateOf<List<ResolveInfo>>(emptyList()) }
@@ -167,17 +175,11 @@ fun ArchiveExplorerRoute(
     var compressTaskId by remember { mutableStateOf<Long?>(null) }
     val allTasks by TaskManager.tasks.collectAsStateWithLifecycle()
     val cleanupScope = remember { CoroutineScope(SupervisorJob() + Dispatchers.IO) }
-    val stagedForLater = remember { mutableListOf<File>() }
     val listState = rememberLazyListState()
     val gridState = rememberLazyGridState()
 
     fun deleteStaged(dir: File) {
-        stagedForLater.remove(dir)
         cleanupScope.launch { runCatching { dir.deleteRecursively() } }
-    }
-
-    fun trackStaged(dir: File) {
-        if (!stagedForLater.contains(dir)) stagedForLater.add(dir)
     }
 
     LaunchedEffect(Unit) {
@@ -214,7 +216,7 @@ fun ArchiveExplorerRoute(
         onDispose {
             val dir = openWithDir
             openWithDir = null
-            if (dir != null && openWithFile == null) deleteStaged(dir)
+            if (dir != null) deleteStaged(dir)
             val activeCompressDir = compressStage
             val activeCompressId = compressTaskId
             if (activeCompressDir != null) {
@@ -229,12 +231,9 @@ fun ArchiveExplorerRoute(
                         runCatching { activeCompressDir.deleteRecursively() }
                     }
                 } else {
-                    trackStaged(activeCompressDir)
+                    deleteStaged(activeCompressDir)
                 }
             }
-            val pending = stagedForLater.toList()
-            stagedForLater.clear()
-            pending.forEach { deleteStaged(it) }
         }
     }
 
@@ -277,14 +276,20 @@ fun ArchiveExplorerRoute(
         }
     }
 
-    suspend fun extractPaths(paths: List<String>, destDir: File): Boolean {
-        return vm.extractPaths(paths, destDir)
-    }
-
-    suspend fun stageSelectionToCache(tag: String): File? {
+    suspend fun stageSelectionToCache(tag: String, paths: List<String>): File? {
+        if (paths.isEmpty()) return null
         val dir = File(context.cacheDir, "explorer-" + tag + "-" + System.nanoTime())
-        withContext(Dispatchers.IO) { dir.mkdirs() }
-        return if (vm.extractSelected(dir)) dir else null
+        var keep = false
+        var created = false
+        try {
+            withContext(Dispatchers.IO) { created = dir.mkdir() }
+            if (!created) return null
+            if (!vm.extractPaths(paths, dir)) return null
+            keep = true
+            return dir
+        } finally {
+            if (created && !keep) withContext(NonCancellable + Dispatchers.IO) { runCatching { dir.deleteRecursively() } }
+        }
     }
 
     fun openStagedFile(file: File) {
@@ -331,15 +336,9 @@ fun ArchiveExplorerRoute(
             return
         }
         scope.launch {
-            val dir = File(context.cacheDir, "explorer-open-" + System.nanoTime())
-            withContext(Dispatchers.IO) { dir.mkdirs() }
-            if (!extractPaths(listOf(normalizedPath), dir)) {
-                withContext(Dispatchers.IO) { runCatching { dir.deleteRecursively() } }
-                return@launch
-            }
+            val dir = stageSelectionToCache("open", listOf(normalizedPath)) ?: return@launch
             val staged = File(dir, normalizedPath)
             if (staged.isFile) {
-                trackStaged(dir)
                 openStagedFile(staged)
             } else {
                 withContext(Dispatchers.IO) { runCatching { dir.deleteRecursively() } }
@@ -348,9 +347,10 @@ fun ArchiveExplorerRoute(
     }
 
     fun shareSelection() {
+        val paths = state.selected.toList()
         scope.launch {
-            val dir = stageSelectionToCache("share") ?: return@launch
-            val files = state.selected.mapNotNull { path ->
+            val dir = stageSelectionToCache("share", paths) ?: return@launch
+            val files = paths.mapNotNull { path ->
                 val rel = normalizeArchiveEntryPath(path)
                 if (rel.isEmpty()) null else File(dir, rel).takeIf { it.isFile }
             }
@@ -359,9 +359,9 @@ fun ArchiveExplorerRoute(
                 withContext(Dispatchers.IO) { runCatching { dir.deleteRecursively() } }
                 return@launch
             }
-            trackStaged(dir)
             shareFiles(context, files).onFailure {
                 addError = context.getString(R.string.archive_cannot_share)
+                deleteStaged(dir)
             }
         }
     }
@@ -375,12 +375,13 @@ fun ArchiveExplorerRoute(
 
     fun pickOpenWith(app: ResolveInfo) {
         val target = openWithFile ?: return
-        openWithDir?.let { trackStaged(it) }
+        val dir = openWithDir
         openWithDir = null
         openWithFile = null
         val mime = FormatRegistry.forExtension(target.extension).mime
         launchOpenWith(context, target, mime, app).onFailure {
             addError = context.getString(R.string.archive_cannot_open_with)
+            if (dir != null) deleteStaged(dir)
         }
     }
 
@@ -389,13 +390,9 @@ fun ArchiveExplorerRoute(
         val row = rowsByPath[path] ?: return
         if (row.isDir) return
         scope.launch {
-            val dir = File(context.cacheDir, "explorer-openwith-" + System.nanoTime())
-            withContext(Dispatchers.IO) { dir.mkdirs() }
             val normalizedPath = normalizeArchiveEntryPath(path)
-            if (normalizedPath.isEmpty() || !extractPaths(listOf(normalizedPath), dir)) {
-                withContext(Dispatchers.IO) { runCatching { dir.deleteRecursively() } }
-                return@launch
-            }
+            if (normalizedPath.isEmpty()) return@launch
+            val dir = stageSelectionToCache("openwith", listOf(normalizedPath)) ?: return@launch
             val staged = File(dir, normalizedPath)
             if (!staged.isFile) {
                 withContext(Dispatchers.IO) { runCatching { dir.deleteRecursively() } }
@@ -409,17 +406,32 @@ fun ArchiveExplorerRoute(
     }
 
     fun extractSelectionHere(thenDelete: Boolean) {
+        val paths = state.selected.toList()
+        val expected = vm.transferEntries(paths)
         scope.launch {
             val inCache = withContext(Dispatchers.IO) { isInsideCacheDir(context, archive) }
             val baseDir = withContext(Dispatchers.IO) {
                 safeExtractBaseDir(context, archive, fallbackExtractDir)
             }
-            val dest = File(baseDir, nameWithoutArchiveExtension(archive.name))
-            withContext(Dispatchers.IO) { dest.mkdirs() }
-            val ok = if (state.selected.isEmpty()) vm.extractAll(dest) else vm.extractSelected(dest)
+            val dest = withContext(Dispatchers.IO) {
+                val base = safeExtractionFolderName(archive.name)
+                val taken = baseDir.list()?.toSet().orEmpty()
+                val name = uniqueName(base, taken)
+                File(baseDir, name).takeIf { name !in taken && it.mkdir() }
+            }
+            if (dest == null) {
+                addError = context.getString(R.string.archive_extract_entries_failed)
+                return@launch
+            }
+            val ok = if (paths.isEmpty()) vm.extractAll(dest) else vm.extractPaths(paths, dest)
             if (ok) {
                 withContext(Dispatchers.IO) { MediaScanHelper.scanTree(context, dest) }
-                if (thenDelete && !inCache) vm.deleteSelected()
+                if (thenDelete && !inCache && paths.isNotEmpty()) {
+                    if (withContext(Dispatchers.IO) { stagedSelectionIsComplete(dest, paths, expected) }) vm.deletePaths(paths)
+                    else addError = context.getString(R.string.archive_extract_entries_failed)
+                }
+            } else {
+                withContext(NonCancellable + Dispatchers.IO) { if (dest.listFiles()?.isEmpty() == true) dest.delete() }
             }
         }
     }
@@ -433,31 +445,43 @@ fun ArchiveExplorerRoute(
         ActivityResultContracts.OpenMultipleDocuments()
     ) { uris ->
         if (uris.isNotEmpty()) {
+            val destination = state.insidePath
             scope.launch {
                 var failures = 0
                 val staged = ArrayList<File>()
                 val stageDir = File(context.cacheDir, "explorer-add-" + System.nanoTime())
-                withContext(Dispatchers.IO) {
-                    stageDir.mkdirs()
-                    for (uri in uris) {
-                        try {
-                            val name = queryDisplayName(context, uri) ?: ("file-" + System.nanoTime())
-                            val dst = uniqueChild(stageDir, name)
-                            context.contentResolver.openInputStream(uri)?.use { ins ->
-                                dst.outputStream().use { out -> ins.copyTo(out) }
-                            } ?: throw IOException("Cannot read file")
-                            staged.add(dst)
-                        } catch (_: Exception) {
-                            failures++
+                var transferred = false
+                try {
+                    withContext(Dispatchers.IO) {
+                        if (!stageDir.mkdir()) throw IOException("Cannot create staging directory")
+                        for (uri in uris) {
+                            var dst: File? = null
+                            try {
+                                val name = queryDisplayName(context, uri) ?: ("file-" + System.nanoTime())
+                                val target = uniqueChild(stageDir, name)
+                                dst = target
+                                context.contentResolver.openInputStream(uri)?.use { ins ->
+                                    target.outputStream().use { out -> ins.copyTo(out) }
+                                } ?: throw IOException("Cannot read file")
+                                staged.add(target)
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: Exception) {
+                                dst?.delete()
+                                failures++
+                            }
                         }
                     }
-                }
-                if (staged.isNotEmpty()) {
-                    vm.addFiles(staged, stagingDirToClean = stageDir)
-                } else {
-                    withContext(Dispatchers.IO) {
-                        runCatching { stageDir.deleteRecursively() }
+                    if (staged.isNotEmpty()) {
+                        transferred = true
+                        vm.addFiles(staged, stagingDirToClean = stageDir, dest = destination)
                     }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: IOException) {
+                    failures = uris.size
+                } finally {
+                    if (!transferred) withContext(NonCancellable + Dispatchers.IO) { runCatching { stageDir.deleteRecursively() } }
                 }
                 addError = if (failures > 0) context.resources.getQuantityString(R.plurals.archive_add_failed_count, failures, failures) else null
             }
@@ -469,8 +493,14 @@ fun ArchiveExplorerRoute(
     ) { uri ->
         if (uri == null) {
             pendingTreeCut = false
+            pendingTreePaths = emptyList()
             return@rememberLauncherForActivityResult
         }
+        val paths = pendingTreePaths
+        val expected = vm.transferEntries(paths)
+        val cut = pendingTreeCut
+        pendingTreePaths = emptyList()
+        pendingTreeCut = false
         scope.launch {
             runCatching {
                 context.contentResolver.takePersistableUriPermission(
@@ -479,42 +509,42 @@ fun ArchiveExplorerRoute(
                 )
             }
             val rawDir = treeUriToPrimaryPath(uri)
-            if (rawDir != null && (rawDir.isDirectory || rawDir.mkdirs()) && rawDir.canWrite()) {
-                if (state.selected.isEmpty()) {
+            if (!cut && rawDir != null && withContext(Dispatchers.IO) { (rawDir.isDirectory || rawDir.mkdirs()) && rawDir.canWrite() }) {
+                if (paths.isEmpty()) {
                     addError = context.getString(R.string.archive_selection_changed)
                 } else {
-                    val ok = vm.extractSelected(rawDir)
+                    val ok = vm.extractPaths(paths, rawDir)
                     if (ok) {
                         withContext(Dispatchers.IO) { MediaScanHelper.scanTree(context, rawDir) }
-                        if (pendingTreeCut && !isTempCacheCopy) vm.deleteSelected()
                     }
                 }
             } else {
-                val staging = File(context.cacheDir, "explorer-tree-" + System.nanoTime())
-                withContext(Dispatchers.IO) { staging.mkdirs() }
-                val ok = if (state.selected.isEmpty()) {
+                if (paths.isEmpty()) {
                     addError = context.getString(R.string.archive_selection_changed)
-                    false
-                } else {
-                    vm.extractSelected(staging)
+                    return@launch
                 }
-                if (ok) {
+                val staging = stageSelectionToCache("tree", paths) ?: return@launch
+                try {
                     var failures = 0
-                    val kids = withContext(Dispatchers.IO) { staging.listFiles() } ?: emptyArray()
+                    val kids = withContext(Dispatchers.IO) { staging.listFiles() }
+                    if (kids.isNullOrEmpty()) {
+                        addError = context.getString(R.string.archive_selection_changed)
+                        return@launch
+                    }
+                    val complete = withContext(Dispatchers.IO) { stagedSelectionIsComplete(staging, paths, expected) }
                     for (kid in kids) {
                         if (!SafFs.copyIn(context, uri, "", kid)) failures++
                     }
                     if (failures > 0) {
                         addError = context.resources.getQuantityString(R.plurals.archive_copy_to_folder_failed_count, failures, failures)
-                    } else if (pendingTreeCut && !isTempCacheCopy) {
-                        vm.deleteSelected()
+                    } else if (cut && !isTempCacheCopy) {
+                        if (complete) vm.deletePaths(paths)
+                        else addError = context.getString(R.string.archive_extract_entries_failed)
                     }
-                }
-                withContext(Dispatchers.IO) {
-                    runCatching { staging.deleteRecursively() }
+                } finally {
+                    withContext(NonCancellable + Dispatchers.IO) { runCatching { staging.deleteRecursively() } }
                 }
             }
-            pendingTreeCut = false
         }
     }
 
@@ -522,7 +552,7 @@ fun ArchiveExplorerRoute(
         haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
         val rel = entryPathOf(item)
         val row = rowsByPath[rel]
-        if (row != null) {
+        if (row != null && !state.isLoading) {
             when {
                 selectionMode -> vm.toggleSelect(row.path)
                 row.isDir -> vm.openDir(row.path)
@@ -587,7 +617,7 @@ fun ArchiveExplorerRoute(
                 navigationIcon = {},
                 actions = {
                     if (canEdit) {
-                        IconButton(onClick = { addPicker.launch(arrayOf("*/*")) }) {
+                        IconButton(enabled = !state.isLoading, onClick = { addPicker.launch(arrayOf("*/*")) }) {
                             Icon(AppSymbols.Add, stringResource(R.string.archive_add_files))
                         }
                     }
@@ -724,7 +754,7 @@ fun ArchiveExplorerRoute(
             ) {
                 if (canEdit) {
                     SelectionBottomBar(
-                        visible = selectionMode,
+                        visible = selectionMode && !state.isLoading,
                         canExtract = selectionMode,
                         onCopy = { showDestMenu(false) },
                         onCut = { showDestMenu(true) },
@@ -744,7 +774,7 @@ fun ArchiveExplorerRoute(
                             )
                         }
                     )
-                } else if (selectionMode) {
+                } else if (selectionMode && !state.isLoading) {
                     HorizontalFloatingToolbar(
                         expanded = true,
                         colors = FloatingToolbarDefaults.standardFloatingToolbarColors(
@@ -797,6 +827,7 @@ fun ArchiveExplorerRoute(
                         onClick = {
                             showDestMenu = false
                             pendingTreeCut = destCut
+                            pendingTreePaths = state.selected.toList()
                             treePicker.launch(null)
                         }
                     )
@@ -924,16 +955,17 @@ fun ArchiveExplorerRoute(
                 }
             },
             confirmButton = {
-                Button(onClick = {
+                Button(enabled = isArchiveOutputName(name) && isArchiveOutputName(finalName), onClick = {
                     val chosenName = finalName
                     val chosenFormat = format
                     val chosenPassword = compressionPassword.text.toString()
                     val chosenEncryptHeader = encryptHeader
+                    val paths = state.selected.toList()
                     showCompressDialog = false
                     scope.launch {
-                        val staging = File(context.cacheDir, "explorer-compress-" + System.nanoTime())
-                        withContext(Dispatchers.IO) { staging.mkdirs() }
-                        if (vm.extractSelected(staging)) {
+                        val staging = stageSelectionToCache("compress", paths) ?: return@launch
+                        var handedOff = false
+                        try {
                             val files = withContext(Dispatchers.IO) {
                                 staging.listFiles()?.toList()
                             } ?: emptyList()
@@ -942,7 +974,11 @@ fun ArchiveExplorerRoute(
                                     val parentDir = archive.parentFile
                                     val existingNames = parentDir?.list()?.toSet().orEmpty() + archive.name
                                     val safeName = uniqueName(chosenName, existingNames)
-                                    File(parentDir, safeName)
+                                    if (parentDir == null || safeName in existingNames) null else File(parentDir, safeName)
+                                }
+                                if (dest == null) {
+                                    addError = context.getString(R.string.archive_nothing_to_compress)
+                                    return@launch
                                 }
                                 val prevDir = compressStage
                                 val prevId = compressTaskId
@@ -973,18 +1009,17 @@ fun ArchiveExplorerRoute(
                                     compressTaskId = taskId
                                     compressStage = staging
                                     compressRunning = true
+                                    handedOff = true
                                 }.onFailure { err ->
                                     addError = err.message ?: context.getString(R.string.archive_nothing_to_compress)
-                                    withContext(Dispatchers.IO) { runCatching { staging.deleteRecursively() } }
                                 }
                             } else {
                                 addError = context.getString(R.string.archive_nothing_to_compress)
-                                withContext(Dispatchers.IO) { runCatching { staging.deleteRecursively() } }
                             }
-                        } else {
-                            withContext(Dispatchers.IO) { runCatching { staging.deleteRecursively() } }
+                        } finally {
+                            if (!handedOff) withContext(NonCancellable + Dispatchers.IO) { runCatching { staging.deleteRecursively() } }
                         }
-                        vm.clearSelection()
+                        if (handedOff) vm.clearSelection()
                     }
                 }) { Text(stringResource(R.string.archive_compress_action)) }
             },
@@ -1109,8 +1144,8 @@ private fun queryDisplayName(context: android.content.Context, uri: Uri): String
     }
 }
 
-private fun uniqueChild(dir: File, name: String): File {
-    val clean = name.ifBlank { "file" }
+internal fun uniqueChild(dir: File, name: String): File {
+    val clean = name.replace('\\', '/').substringAfterLast('/').takeIf(::isArchiveOutputName) ?: "file"
     var candidate = File(dir, clean)
     if (!candidate.exists()) return candidate
     val dot = clean.lastIndexOf('.')
@@ -1121,7 +1156,30 @@ private fun uniqueChild(dir: File, name: String): File {
         counter++
         candidate = File(dir, base + "-" + counter + ext)
     }
+    if (candidate.exists()) throw IOException("No unused staging name")
     return candidate
+}
+
+internal fun stagedSelectionIsComplete(root: File, paths: List<String>, expected: List<PreviewEntry>): Boolean {
+    if (paths.isEmpty() || expected.isEmpty()) return false
+    fun resolve(name: String): File? {
+        val clean = normalizeArchiveEntryPath(name)
+        if (clean.isEmpty()) return null
+        var current = root
+        for (part in clean.split('/')) {
+            current = File(current, part)
+            if (Files.isSymbolicLink(current.toPath())) return null
+        }
+        return current
+    }
+    if (paths.any { resolve(it)?.exists() != true }) return false
+    val seen = HashSet<String>()
+    return expected.all { entry ->
+        val name = normalizeArchiveEntryPath(entry.name)
+        val target = resolve(name) ?: return@all false
+        seen.add(name) && if (entry.isDir || entry.name.endsWith('/')) target.isDirectory
+        else target.isFile && target.length() == entry.size
+    }
 }
 
 private fun compressionLevelFor(settings: AppSettings?, format: CompressFormat): Int {
@@ -1136,9 +1194,12 @@ private fun defaultCompressFormatFor(settings: AppSettings?): CompressFormat =
 private fun treeUriToPrimaryPath(uri: Uri): File? {
     return try {
         val docId = DocumentsContract.getTreeDocumentId(uri) ?: return null
-        val parts = docId.split(":")
+        if (uri.authority != "com.android.externalstorage.documents") return null
+        val parts = docId.split(":", limit = 2)
         if (parts.size < 2 || !parts[0].equals("primary", ignoreCase = true)) return null
-        File(Environment.getExternalStorageDirectory(), parts[1])
+        val relative = parts[1]
+        if (relative.startsWith('/') || relative.split('/').any { it == ".." } || '\u0000' in relative) return null
+        File(Environment.getExternalStorageDirectory(), relative)
     } catch (_: Exception) {
         null
     }

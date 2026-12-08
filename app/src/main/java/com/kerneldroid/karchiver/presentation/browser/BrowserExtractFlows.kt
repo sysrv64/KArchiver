@@ -21,7 +21,6 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -37,7 +36,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.kerneldroid.karchiver.R
-import com.kerneldroid.karchiver.data.nameWithoutArchiveExtension
 import com.kerneldroid.karchiver.presentation.components.AppSymbols
 import com.kerneldroid.karchiver.presentation.components.Icon
 import com.kerneldroid.karchiver.presentation.components.PasswordErrorKind
@@ -65,14 +63,10 @@ internal fun BrowserExtractFlows(
 
     var extractPasswordRetry by remember { mutableStateOf<ExtractPasswordRetry?>(null) }
     var extractLimitRetry by remember { mutableStateOf<ExtractLimitRetry?>(null) }
-    var extractDest by remember { mutableStateOf(ExtractDest.NEW_FOLDER) }
-    var extractCustomDir by remember { mutableStateOf<File?>(null) }
-    var extractDeleteAfter by remember { mutableStateOf(false) }
-    var showFolderPicker by remember { mutableStateOf(false) }
-
-    LaunchedEffect(pendingExtract) {
-        extractDeleteAfter = false
-    }
+    var extractDest by remember(pendingExtract?.absolutePath) { mutableStateOf(ExtractDest.NEW_FOLDER) }
+    var extractCustomDir by remember(pendingExtract?.absolutePath) { mutableStateOf<File?>(null) }
+    var extractDeleteAfter by remember(pendingExtract?.absolutePath) { mutableStateOf(false) }
+    var showFolderPicker by remember(pendingExtract?.absolutePath) { mutableStateOf(false) }
 
     pendingExtract?.let { file ->
         var password by remember(file.absolutePath) { mutableStateOf("") }
@@ -90,7 +84,7 @@ internal fun BrowserExtractFlows(
             value = withContext(Dispatchers.IO) { safeExtractBaseDir(context, file, currentDir) }
         }
         val newFolder = remember(extractBaseDir.absolutePath, file.name) {
-            File(extractBaseDir, nameWithoutArchiveExtension(file.name))
+            File(extractBaseDir, safeExtractionFolderName(file.name))
         }
         AlertDialog(
             onDismissRequest = { onPendingExtractChange(null) },
@@ -167,7 +161,6 @@ internal fun BrowserExtractFlows(
                             val err = r.exceptionOrNull()
                             val pwKind = classifyPasswordError(err)
                             if (pwKind != PasswordErrorKind.NONE) {
-                                cleanupEmptyExtractDir(scope, resolvedDest, effectiveNewFolder)
                                 val errRes = if (pwKind == PasswordErrorKind.WRONG) {
                                     R.string.browser_wrong_password
                                 } else {
@@ -175,7 +168,6 @@ internal fun BrowserExtractFlows(
                                 }
                                 extractPasswordRetry = ExtractPasswordRetry(file, resolvedDest, effectiveNewFolder, deleteAfter, errRes)
                             } else if (isResourceLimitError(err)) {
-                                cleanupEmptyExtractDir(scope, resolvedDest, effectiveNewFolder)
                                 extractLimitRetry = ExtractLimitRetry(
                                     file = file,
                                     dest = resolvedDest,
@@ -185,9 +177,6 @@ internal fun BrowserExtractFlows(
                                     reason = err?.message.orEmpty()
                                 )
                             } else {
-                                if (r.isFailure) {
-                                    cleanupEmptyExtractDir(scope, resolvedDest, effectiveNewFolder)
-                                }
                                 if (r.isSuccess && deleteAfter) {
                                     deleteArchiveWithSplitVolumes(context, vm, scope, file)
                                 }
@@ -231,7 +220,6 @@ internal fun BrowserExtractFlows(
                 val err = r.exceptionOrNull()
                 val pwKind = classifyPasswordError(err)
                 if (pwKind != PasswordErrorKind.NONE) {
-                    cleanupEmptyExtractDir(scope, resolvedDest, effectiveNewFolder)
                     val errRes = if (pwKind == PasswordErrorKind.WRONG) {
                         R.string.browser_wrong_password
                     } else {
@@ -239,7 +227,6 @@ internal fun BrowserExtractFlows(
                     }
                     extractPasswordRetry = retry.copy(dest = resolvedDest, isNewFolder = effectiveNewFolder, errorRes = errRes)
                 } else if (isResourceLimitError(err)) {
-                    cleanupEmptyExtractDir(scope, resolvedDest, effectiveNewFolder)
                     extractLimitRetry = ExtractLimitRetry(
                         file = retry.file,
                         dest = resolvedDest,
@@ -249,9 +236,6 @@ internal fun BrowserExtractFlows(
                         reason = err?.message.orEmpty()
                     )
                 } else {
-                    if (r.isFailure) {
-                        cleanupEmptyExtractDir(scope, resolvedDest, effectiveNewFolder)
-                    }
                     if (r.isSuccess && retry.deleteAfter) {
                         deleteArchiveWithSplitVolumes(context, vm, scope, retry.file)
                     }
@@ -302,7 +286,6 @@ internal fun BrowserExtractFlows(
     extractLimitRetry?.let { retry ->
         AlertDialog(
             onDismissRequest = {
-                cleanupEmptyExtractDir(scope, retry.dest, retry.isNewFolder)
                 extractLimitRetry = null
             },
             icon = { Icon(AppSymbols.Warning, null) },
@@ -332,10 +315,6 @@ internal fun BrowserExtractFlows(
                     val req = retry
                     extractLimitRetry = null
                     vm.startExtractTo(context, req.file, req.dest, req.password, relaxLimits = true) { r, resolvedDest ->
-                        val effectiveNewFolder = req.isNewFolder || resolvedDest.absolutePath != req.dest.absolutePath
-                        if (r.isFailure) {
-                            cleanupEmptyExtractDir(scope, resolvedDest, effectiveNewFolder)
-                        }
                         if (r.isSuccess && req.deleteAfter) {
                             deleteArchiveWithSplitVolumes(context, vm, scope, req.file)
                         }
@@ -351,7 +330,6 @@ internal fun BrowserExtractFlows(
             },
             dismissButton = {
                 TextButton(onClick = {
-                    cleanupEmptyExtractDir(scope, retry.dest, retry.isNewFolder)
                     extractLimitRetry = null
                 }) {
                     Text(stringResource(R.string.action_cancel))
@@ -374,17 +352,6 @@ internal fun BrowserExtractFlows(
     }
 }
 
-private fun cleanupEmptyExtractDir(scope: CoroutineScope, dir: File, isNewFolder: Boolean) {
-    if (!isNewFolder) return
-    scope.launch(Dispatchers.IO) {
-        runCatching {
-            if (dir.isDirectory && dir.listFiles()?.isEmpty() == true) {
-                dir.delete()
-            }
-        }
-    }
-}
-
 internal fun deleteArchiveWithSplitVolumes(
     context: Context,
     vm: BrowserViewModel,
@@ -403,7 +370,8 @@ internal fun deleteArchiveWithSplitVolumes(
 
 internal fun isResourceLimitError(e: Throwable?): Boolean {
     val msg = e?.message ?: return false
-    return msg.contains("compression ratio", ignoreCase = true) ||
+    return msg.contains("limit exceeded:", ignoreCase = true) ||
+        msg.contains("compression ratio", ignoreCase = true) ||
         msg.contains("exceeds limit", ignoreCase = true) ||
         msg.contains("entry limit", ignoreCase = true) ||
         msg.contains("total size", ignoreCase = true)

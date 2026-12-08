@@ -330,7 +330,7 @@ internal fun BrowserCompressFlow(
             }
         },
         confirmButton = {
-            Button(onClick = {
+            Button(enabled = isArchiveOutputName(name.ifBlank { defaultArchiveBase }) && isArchiveOutputName(finalName), onClick = {
                 val chosenName = finalName
                 val chosenFormat = format
                 val chosenPassword = if (chosenFormat.supportsPassword) compressionPassword.text.toString() else ""

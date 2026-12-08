@@ -140,6 +140,54 @@ class TransactionalCopyTest {
     }
 
     @Test
+    fun deleteDirectoryDoesNotTraverseNestedSymlinks() {
+        val root = tmp.newFolder("delete_links")
+        val outside = File(root, "outside").apply { mkdirs() }
+        val protected = File(outside, "keep.txt").apply { writeText("keep") }
+        val target = File(root, "target").apply { mkdirs() }
+        File(target, "ordinary.txt").writeText("remove")
+        Files.createSymbolicLink(File(target, "outside_link").toPath(), outside.toPath())
+        Files.createSymbolicLink(File(target, "loop").toPath(), target.toPath())
+        assertTrue(deleteSingle(target))
+        assertFalse(target.exists())
+        assertEquals("keep", protected.readText())
+    }
+
+    @Test
+    fun moveReplacingDirectoryPreservesNestedLinks() = runBlocking {
+        val root = tmp.newFolder("move_links")
+        val source = File(root, "source").apply { mkdirs() }
+        val target = File(root, "target").apply { mkdirs() }
+        File(target, "old.txt").writeText("old")
+        File(source, "new.txt").writeText("new")
+        val relative = java.nio.file.Paths.get("missing.txt")
+        Files.createSymbolicLink(File(source, "dangling").toPath(), relative)
+        assertFalse(isLinkFreeTree(source))
+        assertTrue(isLinkFreeTree(target))
+        FileSystemRepository().moveExact(source, target).getOrThrow()
+        assertFalse(source.exists())
+        assertEquals(relative, Files.readSymbolicLink(File(target, "dangling").toPath()))
+        assertEquals("new", File(target, "new.txt").readText())
+        assertFalse(File(target, "old.txt").exists())
+        assertNoTempLeftovers(root)
+    }
+
+    @Test
+    fun replacementDoesNotDeleteContentsOfSymlinkTarget() {
+        val root = tmp.newFolder("replace_links")
+        val outside = File(root, "outside").apply { mkdirs() }
+        val protected = File(outside, "keep.txt").apply { writeText("keep") }
+        val source = File(root, "source").apply { mkdirs() }
+        File(source, "new.txt").writeText("new")
+        val target = File(root, "target").apply { mkdirs() }
+        Files.createSymbolicLink(File(target, "outside_link").toPath(), outside.toPath())
+        transactionalCopy(source, target)
+        assertEquals("keep", protected.readText())
+        assertEquals("new", File(target, "new.txt").readText())
+        assertNoTempLeftovers(root)
+    }
+
+    @Test
     fun repositoryCopy_reportsProgressAndHonorsCancellation() = runBlocking {
         val srcDir = tmp.newFolder("repo_src")
         val dstDir = tmp.newFolder("repo_dst")

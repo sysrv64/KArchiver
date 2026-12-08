@@ -4,6 +4,7 @@ import android.content.Context
 import com.kerneldroid.karchiver.R
 import com.kerneldroid.karchiver.data.CopyItem
 import com.kerneldroid.karchiver.data.FileItem
+import com.kerneldroid.karchiver.data.deleteSingle
 import com.kerneldroid.karchiver.data.elevation.ElevatedFS
 import com.kerneldroid.karchiver.data.elevation.canUseElevatedForPath
 import com.kerneldroid.karchiver.data.log.KLog
@@ -125,7 +126,7 @@ class TrashRepository private constructor(
         val name = file.name.ifEmpty { id }
         val dest = File(entryDir, name)
         if (!relocate(file, dest, elevated, volumes)) {
-            val cleaned = runCatching { entryDir.deleteRecursively() }.getOrDefault(false)
+            val cleaned = existsNoFollow(entryDir) && deleteSingle(entryDir)
             if (!cleaned) {
                 val removedElevated = elevatedForWrite(elevated, entryDir)?.deleteRecursively(listOf(entryDir)) == true
                 if (!removedElevated) {
@@ -210,9 +211,7 @@ class TrashRepository private constructor(
                 elevatedForWrite(elevated, stored)?.stat(stored.absolutePath) != null ||
                 safStatOf(stored, volumes) != null
             if (storedExists) {
-                val deleted = runCatching {
-                    if (!isSymlink(stored) && stored.isDirectory) stored.deleteRecursively() else stored.delete()
-                }.getOrDefault(false)
+                val deleted = existsNoFollow(stored) && deleteSingle(stored)
                 val stillThere = existsNoFollow(stored) ||
                     elevatedForWrite(elevated, stored)?.stat(stored.absolutePath) != null ||
                     safStatOf(stored, volumes) != null
@@ -267,14 +266,14 @@ class TrashRepository private constructor(
                 false
             } else if (src.isDirectory) {
                 val part = File(dst.parentFile, ".${dst.name}.karchiver-part")
-                runCatching { if (part.exists()) part.deleteRecursively() }
-                val copiedPart = copyRecursively(src, part)
+                deleteSingle(part)
+                val copiedPart = com.kerneldroid.karchiver.data.isLinkFreeTree(src) && copyRecursively(src, part)
                 if (!copiedPart) {
-                    runCatching { part.deleteRecursively() }
+                    deleteSingle(part)
                     false
                 } else if (!part.renameTo(dst)) {
                     KLog.w(TAG, "relocate failed to rename staged dir to ${dst.name}")
-                    runCatching { part.deleteRecursively() }
+                    deleteSingle(part)
                     false
                 } else {
                     true
@@ -288,15 +287,13 @@ class TrashRepository private constructor(
             false
         }
         if (localCopied) {
-            val removed = runCatching {
-                if (src.isDirectory) src.deleteRecursively() else src.delete()
-            }.getOrDefault(false)
+            val removed = deleteSingle(src)
             if (removed) return true
             if (safBridge.deleteTargets(listOf(src), volumes)) return true
-            runCatching { dst.deleteRecursively() }
+            deleteSingle(dst)
             runCatching {
                 val part = File(dst.parentFile, ".${dst.name}.karchiver-part")
-                if (part.exists()) part.deleteRecursively()
+                deleteSingle(part)
             }
             return false
         }
@@ -332,7 +329,7 @@ class TrashRepository private constructor(
             if (!placed) return false
             if (!safBridge.deleteTargets(listOf(src), volumes)) {
                 runCatching {
-                    if (dstHasSaf) safBridge.deleteTargets(listOf(dst), volumes) else dst.deleteRecursively()
+                    if (dstHasSaf) safBridge.deleteTargets(listOf(dst), volumes) else deleteSingle(dst)
                 }
                 return false
             }
@@ -341,7 +338,7 @@ class TrashRepository private constructor(
             KLog.w(TAG, "relocateViaSaf failed for ${src.name}: ${e.message}")
             false
         } finally {
-            runCatching { stageDir.deleteRecursively() }
+            deleteSingle(stageDir)
         }
     }
 
@@ -398,6 +395,7 @@ class TrashRepository private constructor(
 
 internal suspend fun relocateViaElevated(elevated: ElevatedFS, src: File, dst: File): Boolean {
     if (elevated.rename(src, dst)) return true
+    if (com.kerneldroid.karchiver.data.existsLocalNoFollow(src) && !com.kerneldroid.karchiver.data.isLinkFreeTree(src)) return false
     if (elevated.copyInto(src, dst)) {
         if (elevated.deleteRecursively(listOf(src))) return true
         runCatching { elevated.deleteRecursively(listOf(dst)) }

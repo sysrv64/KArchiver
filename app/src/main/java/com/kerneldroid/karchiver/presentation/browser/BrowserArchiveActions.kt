@@ -12,12 +12,29 @@ import com.kerneldroid.karchiver.data.archive.TaskStatus
 import com.kerneldroid.karchiver.data.conflictsAmong
 import com.kerneldroid.karchiver.data.nameWithoutArchiveExtension
 import com.kerneldroid.karchiver.data.normalizeArchiveName
-import com.kerneldroid.karchiver.data.topLevelNames
 import com.kerneldroid.karchiver.data.uniqueName
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.CancellationException
+
+// A successful subset is intentionally not a full-extraction success: the
+// caller must keep the original archive when some entries were skipped.
+internal class PartialExtraction : Exception("Extraction completed with skipped entries")
+
+internal fun archiveTopLevelNames(names: List<String>): List<String> = names
+    .map { normalizeArchiveEntryPath(it) }
+    .filter { it.isNotEmpty() }
+    .map { it.substringBefore('/') }
+    .distinct()
+
+internal fun isArchiveOutputName(name: String): Boolean =
+    name.isNotBlank() && name != "." && name != ".." &&
+        name.none { it == '/' || it == '\\' || it == '\u0000' }
+
+internal fun safeExtractionFolderName(name: String): String =
+    nameWithoutArchiveExtension(name).takeIf(::isArchiveOutputName) ?: "extracted"
 
 @StringRes
 internal fun archiveOpMessageImpl(
@@ -28,6 +45,8 @@ internal fun archiveOpMessageImpl(
     val msg = e?.message ?: ""
     return when {
         e == null -> successText
+        e is PartialExtraction -> successText
+        e is CancellationException -> R.string.browser_cancelled
         msg.contains("wrong password", ignoreCase = true) -> R.string.browser_wrong_password
         msg.contains("password required", ignoreCase = true) -> R.string.browser_password_required
         msg.contains("another operation", ignoreCase = true) -> R.string.browser_another_operation
@@ -38,16 +57,25 @@ internal fun archiveOpMessageImpl(
 
 internal fun BrowserViewModel.observeTask(taskId: Long, onDone: (Result<Unit>) -> Unit) {
     viewModelScope.launch {
-        val task = TaskManager.await(taskId)
-        invalidateFolderSize(recompute = false)
-        refresh()
-        val result = when (task.status) {
-            TaskStatus.DONE -> Result.success(Unit)
-            TaskStatus.CANCELLED -> Result.failure(Exception("Cancelled"))
-            else -> Result.failure(Exception(task.message ?: "Operation failed"))
+        try {
+            val result = try {
+                val task = TaskManager.await(taskId)
+                invalidateFolderSize(recompute = false)
+                refresh()
+                when (task.status) {
+                    TaskStatus.DONE -> Result.success(Unit)
+                    TaskStatus.CANCELLED -> Result.failure(Exception("Cancelled"))
+                    else -> Result.failure(Exception(task.message ?: "Operation failed"))
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Result.failure(e)
+            }
+            onDone(result)
+        } finally {
+            if (progressTaskId.value == taskId) progressTaskId.value = null
         }
-        onDone(result)
-        if (progressTaskId.value == taskId) progressTaskId.value = null
     }
 }
 
@@ -63,8 +91,15 @@ internal fun BrowserViewModel.startCompressImpl(
     onDone: (Result<Unit>) -> Unit
 ) {
     val files = selectedFiles()
-    if (files.isEmpty()) return
+    if (files.isEmpty()) {
+        onDone(Result.failure(IllegalArgumentException("No files selected")))
+        return
+    }
     val safeName = normalizeArchiveName(name, format)
+    if (!isArchiveOutputName(name) || !isArchiveOutputName(safeName)) {
+        onDone(Result.failure(IllegalArgumentException("Invalid archive name")))
+        return
+    }
     val effectiveLevel = levelOverride ?: compressionLevelFor(format)
     clearSelection()
     viewModelScope.launch {
@@ -100,6 +135,10 @@ internal fun BrowserViewModel.startCompressImpl(
         }
         effectiveTaken.addAll(localConflicts)
         val finalName = uniqueName(safeName, effectiveTaken)
+        if (finalName in effectiveTaken) {
+            onDone(Result.failure(IllegalStateException("No unused archive name")))
+            return@launch
+        }
         val dest = File(destDir, finalName)
         val startRes = runCatching {
             TaskManager.startCompress(
@@ -124,18 +163,6 @@ internal fun BrowserViewModel.startCompressImpl(
     }
 }
 
-private fun isStreamingTarOrSingleArchive(name: String): Boolean {
-    val lower = name.lowercase()
-    return lower.endsWith(".tar") ||
-        lower.endsWith(".tar.gz") || lower.endsWith(".tgz") ||
-        lower.endsWith(".tar.bz2") || lower.endsWith(".tbz2") || lower.endsWith(".tbz") ||
-        lower.endsWith(".tar.xz") || lower.endsWith(".txz") ||
-        lower.endsWith(".tar.zst") || lower.endsWith(".tzst") ||
-        lower.endsWith(".tar.lz4") || lower.endsWith(".tlz4") ||
-        lower.endsWith(".gz") || lower.endsWith(".bz2") ||
-        lower.endsWith(".xz") || lower.endsWith(".zst") || lower.endsWith(".lz4")
-}
-
 internal fun BrowserViewModel.startExtractToImpl(
     context: Context,
     file: File,
@@ -151,7 +178,7 @@ internal fun BrowserViewModel.startExtractToImpl(
     viewModelScope.launch {
         val dest = destDir
         val existing = repository.listNames(dest, elevationEngine())
-        val topLevel = if (existing.isEmpty() || isStreamingTarOrSingleArchive(file.name)) {
+        val topLevel = if (existing.isEmpty()) {
             emptyList()
         } else {
             val listing = repository.previewArchive(
@@ -160,7 +187,12 @@ internal fun BrowserViewModel.startExtractToImpl(
                 elevationEngine(),
                 _state.value.elevationMode
             )
-            topLevelNames(listing.getOrNull()?.entries?.map { it.name } ?: emptyList())
+            val error = listing.exceptionOrNull()
+            if (error != null) {
+                onDone(Result.failure(error), dest)
+                return@launch
+            }
+            archiveTopLevelNames(listing.getOrThrow().entries.map { it.name })
         }
         val conflicts = conflictsAmong(existing, topLevel)
         if (conflicts.isNotEmpty()) {
@@ -233,12 +265,15 @@ internal fun BrowserViewModel.resolveExtractConflict(
                 return
             }
             performExtract(
-                context, request.archive, request.destDir, request.password, only, done, request.relaxLimits
+                context, request.archive, request.destDir, request.password, only,
+                { result, dest ->
+                    done(if (result.isSuccess) Result.failure(PartialExtraction()) else result, dest)
+                }, request.relaxLimits
             )
         }
         ConflictPolicy.KEEP_BOTH -> {
             viewModelScope.launch {
-                val archiveStem = nameWithoutArchiveExtension(request.archive.name).ifBlank { "extracted" }
+                val archiveStem = safeExtractionFolderName(request.archive.name)
                 val isVolumeRoot = volumes.value.any { it.root.absolutePath == request.destDir.absolutePath } ||
                     request.destDir.parentFile == null
                 val extractIntoSubfolder = isVolumeRoot ||

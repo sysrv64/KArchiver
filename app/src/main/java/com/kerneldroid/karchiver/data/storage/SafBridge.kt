@@ -4,6 +4,8 @@ import android.content.Context
 import android.net.Uri
 import com.kerneldroid.karchiver.data.CopyItem
 import com.kerneldroid.karchiver.data.FileItem
+import com.kerneldroid.karchiver.data.deleteSingle
+import com.kerneldroid.karchiver.data.existsLocalNoFollow
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -114,6 +116,7 @@ class SafBridge(private val context: Context, private val grants: SafGrants) {
     ): Boolean = withContext(Dispatchers.IO) {
         try {
             val binding = bindingFor(destDir, volumes, forWrite = true) ?: return@withContext false
+            if (move && items.any { !com.kerneldroid.karchiver.data.isLinkFreeTree(it.source) }) return@withContext false
             for (item in items) {
                 if (!item.source.exists()) return@withContext false
                 if (!SafFs.copyIn(appContext, binding.second, binding.third, item.source, item.destName)) {
@@ -123,12 +126,8 @@ class SafBridge(private val context: Context, private val grants: SafGrants) {
             if (move) {
                 for (item in items) {
                     val src = item.source
-                    val removed = try {
-                        if (src.isDirectory) src.deleteRecursively() else src.delete()
-                    } catch (_: Exception) {
-                        false
-                    }
-                    if (!removed && src.exists()) {
+                    val removed = deleteSingle(src)
+                    if (!removed && existsLocalNoFollow(src)) {
                         if (!deleteTargets(listOf(src), volumes)) return@withContext false
                     }
                 }

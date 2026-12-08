@@ -537,11 +537,11 @@ class BrowserViewModel(
             _refreshing.value = true
             ensureFolderSize(s.currentDir, forceRecompute = true)
         }
-        fun selectionFor(list: List<FileItem>): Set<String> = when {
-            silent -> s.selected.filter { path -> list.any { it.file.absolutePath == path } }.toSet()
-            s.isSelectionMode -> s.selected
-            else -> emptySet()
-        }
+        fun selectionFor(current: BrowserUiState, list: List<FileItem>): Set<String> =
+            if (current.isSelectionMode) {
+                val visible = list.mapTo(HashSet()) { it.file.absolutePath }
+                current.selected.intersect(visible)
+            } else emptySet()
         searchJob = viewModelScope.launch {
             try {
                 if (deep) {
@@ -552,8 +552,8 @@ class BrowserViewModel(
                     }
                     if (token != loadToken) return@launch
                     val filteredDeep = result.items.filter { matchesTypeFilter(it, s.typeFilter) }
-                    val selected = selectionFor(filteredDeep)
                     _state.update {
+                        val selected = selectionFor(it, filteredDeep)
                         it.copy(
                             items = filteredDeep,
                             isLoading = false,
@@ -561,7 +561,7 @@ class BrowserViewModel(
                             searchScanned = result.scanned,
                             searchCapped = result.capped,
                             selected = selected,
-                            isSelectionMode = if (silent) selected.isNotEmpty() else s.isSelectionMode,
+                            isSelectionMode = selected.isNotEmpty(),
                             accessIssue = null
                         )
                     }
@@ -589,8 +589,8 @@ class BrowserViewModel(
                         cachedDirPath = s.currentDir.absolutePath
                         cachedDirItems = items
                     }
-                    val selected = selectionFor(items)
                     _state.update {
+                        val selected = selectionFor(it, items)
                         it.copy(
                             items = items,
                             isLoading = false,
@@ -598,7 +598,7 @@ class BrowserViewModel(
                             searchScanned = 0,
                             searchCapped = false,
                             selected = selected,
-                            isSelectionMode = if (silent) selected.isNotEmpty() else s.isSelectionMode,
+                            isSelectionMode = selected.isNotEmpty(),
                             accessIssue = listing.accessIssue
                         )
                     }
@@ -608,7 +608,7 @@ class BrowserViewModel(
             } catch (_: Exception) {
                 if (token == loadToken) _state.update { it.copy(isLoading = false) }
             } finally {
-                if (token == loadToken && pullToRefresh) _refreshing.value = false
+                if (token == loadToken) _refreshing.value = false
             }
         }
     }

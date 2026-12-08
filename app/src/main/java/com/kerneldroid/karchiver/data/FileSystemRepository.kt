@@ -150,29 +150,26 @@ class FileSystemRepository {
     }
 
     suspend fun delete(files: List<File>, elevated: ElevatedFS? = null): Result<Unit> = withContext(Dispatchers.IO) {
-        val pendingSaf = ArrayList<File>()
         runCatching {
-            val safTargets = files.filter { existsLocalNoFollow(it) && useSafFirst(it) }
-            if (safTargets.isNotEmpty() && !trySafDelete(safTargets)) error("Delete failed")
-            val rest = files.filter { it !in safTargets }
-            val failed = ArrayList<File>()
-            for (f in rest) {
-                if (existsLocalNoFollow(f)) {
-                    if (!deleteSingle(f)) failed.add(f)
-                } else if (existsAny(f, elevated)) {
-                    failed.add(f)
+            for (file in files) {
+                if (Files.isSymbolicLink(file.toPath())) {
+                    if (!deleteSingle(file)) error("Delete failed: ${file.name}")
+                    continue
+                }
+                if (useSafFirst(file) && trySafDelete(listOf(file))) continue
+                if (existsLocalNoFollow(file) && deleteSingle(file)) continue
+                val elevatedExists = existsAny(file, elevated)
+                if (elevatedExists && elevated != null && canUseElevatedForPath(file.absolutePath, write = true) &&
+                    elevated.deleteRecursively(listOf(file))) continue
+                val safEntries = file.parentFile?.let { safItemsFor(it) }
+                if (safEntries?.any { it.name == file.name } == true) {
+                    if (!trySafDelete(listOf(file))) error("Delete failed: ${file.name}")
+                    continue
+                }
+                if (elevatedExists || !Files.notExists(file.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                    if (!trySafDelete(listOf(file))) error("Delete failed: ${file.name}")
                 }
             }
-            if (failed.isEmpty()) return@runCatching
-            pendingSaf.addAll(failed)
-            if (elevated == null || !failed.all { canUseElevatedForPath(it.absolutePath, write = true) } || !elevated.deleteRecursively(failed)) {
-                error("Delete failed")
-            }
-            pendingSaf.clear()
-        }.recoverCatching { e ->
-            val fallback = if (pendingSaf.isNotEmpty()) pendingSaf else files.filter { existsLocalNoFollow(it) }
-            if (fallback.isEmpty()) return@recoverCatching
-            if (!trySafDelete(fallback)) throw e
         }
     }
 

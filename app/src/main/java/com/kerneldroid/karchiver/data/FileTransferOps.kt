@@ -3,9 +3,14 @@ package com.kerneldroid.karchiver.data
 import com.kerneldroid.karchiver.data.archive.TaskManager
 import com.kerneldroid.karchiver.data.elevation.ElevatedFS
 import java.io.File
+import java.io.IOException
+import java.nio.file.FileVisitResult
 import java.nio.file.Files
 import java.nio.file.LinkOption
+import java.nio.file.Path
+import java.nio.file.SimpleFileVisitor
 import java.nio.file.StandardCopyOption
+import java.nio.file.attribute.BasicFileAttributes
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -17,7 +22,8 @@ fun transactionalCopy(
     src: File,
     dst: File,
     isCancelled: () -> Boolean = { false },
-    onBytesCopied: (Long) -> Unit = {}
+    onBytesCopied: (Long) -> Unit = {},
+    preserveNestedLinks: Boolean = false
 ) {
     if (isCancelled()) throw CancellationException("Cancelled")
     val parent = dst.parentFile ?: dst.absoluteFile.parentFile
@@ -30,7 +36,7 @@ fun transactionalCopy(
             val linkTarget = Files.readSymbolicLink(src.toPath())
             Files.createSymbolicLink(part.toPath(), linkTarget)
         } else {
-            copyTreeToPart(src, part, buf, isCancelled, onBytesCopied)
+            copyTreeToPart(src, part, buf, isCancelled, onBytesCopied, preserveNestedLinks)
         }
         if (isCancelled()) throw CancellationException("Cancelled")
 
@@ -53,12 +59,12 @@ fun transactionalCopy(
                 runCatching { moveAtomicOrThrow(bak, dst) }
                 throw t
             }
-            runCatching { bak.deleteRecursively() }
+            deleteSingle(bak)
         }
     } finally {
         runCatching {
             if (Files.exists(part.toPath(), LinkOption.NOFOLLOW_LINKS)) {
-                part.deleteRecursively()
+                deleteSingle(part)
             }
         }
     }
@@ -69,10 +75,12 @@ private fun copyTreeToPart(
     target: File,
     buf: ByteArray,
     isCancelled: () -> Boolean,
-    onBytesCopied: (Long) -> Unit
+    onBytesCopied: (Long) -> Unit,
+    preserveNestedLinks: Boolean
 ) {
     if (isCancelled()) throw CancellationException("Cancelled")
     if (runCatching { Files.isSymbolicLink(src.toPath()) }.getOrDefault(false)) {
+        if (preserveNestedLinks) Files.createSymbolicLink(target.toPath(), Files.readSymbolicLink(src.toPath()))
         return
     }
     if (src.isDirectory) {
@@ -82,10 +90,7 @@ private fun copyTreeToPart(
         val children = src.listFiles() ?: error("Failed to list directory: ${src.name}")
         for (child in children) {
             if (isCancelled()) throw CancellationException("Cancelled")
-            if (runCatching { Files.isSymbolicLink(child.toPath()) }.getOrDefault(false)) {
-                continue
-            }
-            copyTreeToPart(child, File(target, child.name), buf, isCancelled, onBytesCopied)
+            copyTreeToPart(child, File(target, child.name), buf, isCancelled, onBytesCopied, preserveNestedLinks)
         }
     } else {
         target.parentFile?.mkdirs()
@@ -139,14 +144,44 @@ internal fun validateCopyPlan(plan: List<CopyItem>, destDir: File): List<CopyIte
 internal fun existsLocalNoFollow(file: File): Boolean =
     runCatching { Files.exists(file.toPath(), LinkOption.NOFOLLOW_LINKS) }.getOrElse { file.exists() }
 
+// SAF cannot represent symbolic links. Never delete a source after a lossy move.
+internal fun isLinkFreeTree(file: File): Boolean = runCatching {
+    if (!existsLocalNoFollow(file)) return false
+    var linkFree = true
+    Files.walkFileTree(file.toPath(), object : SimpleFileVisitor<Path>() {
+        override fun visitFile(path: Path, attrs: BasicFileAttributes): FileVisitResult {
+            if (attrs.isSymbolicLink) {
+                linkFree = false
+                return FileVisitResult.TERMINATE
+            }
+            return FileVisitResult.CONTINUE
+        }
+    })
+    linkFree
+}.getOrDefault(false)
+
 internal fun deleteSingle(file: File): Boolean {
-    val isSymlink = runCatching { Files.isSymbolicLink(file.toPath()) }.getOrDefault(false)
-    if (isSymlink) return runCatching { Files.deleteIfExists(file.toPath()) }.getOrDefault(false)
-    return if (file.isDirectory) file.deleteRecursively() else file.delete()
+    return runCatching {
+        val root = file.toPath()
+        if (Files.notExists(root, LinkOption.NOFOLLOW_LINKS)) return true
+        Files.walkFileTree(root, object : SimpleFileVisitor<Path>() {
+            override fun visitFile(path: Path, attrs: BasicFileAttributes): FileVisitResult {
+                Files.deleteIfExists(path)
+                return FileVisitResult.CONTINUE
+            }
+
+            override fun postVisitDirectory(dir: Path, exc: IOException?): FileVisitResult {
+                if (exc != null) throw exc
+                Files.deleteIfExists(dir)
+                return FileVisitResult.CONTINUE
+            }
+        })
+        true
+    }.getOrDefault(false)
 }
 
 internal fun nativeDelete(sources: List<File>) {
-    val failed = sources.filter { it.exists() && !deleteSingle(it) }
+    val failed = sources.filterNot(::deleteSingle)
     if (failed.isNotEmpty()) error("Delete failed")
 }
 
@@ -317,6 +352,7 @@ internal suspend fun FileSystemRepository.tryElevatedCopyOrMove(
         if (move && !dstExists && elevated.rename(item.source, dst)) {
             continue
         }
+        if (move && existsLocalNoFollow(item.source) && !isLinkFreeTree(item.source)) return false
         if (!elevated.copyInto(item.source, dst)) {
             return false
         }
@@ -450,7 +486,8 @@ internal suspend fun FileSystemRepository.cutImpl(
                     onBytesCopied = { delta ->
                         doneBytes += delta
                         onProgress(doneBytes, totalBytes)
-                    }
+                    },
+                    preserveNestedLinks = true
                 )
                 iter.remove()
                 if (existsLocalNoFollow(item.source) && !deleteSingle(item.source)) {
@@ -533,7 +570,7 @@ internal suspend fun FileSystemRepository.moveExactImpl(
             return@runCatching
         }
         if (!tryAtomicMove(src, dst)) {
-            nativeCopy(plan, parent)
+            transactionalCopy(src, dst, preserveNestedLinks = true)
             nativeDelete(listOf(src))
         }
         moved = true
