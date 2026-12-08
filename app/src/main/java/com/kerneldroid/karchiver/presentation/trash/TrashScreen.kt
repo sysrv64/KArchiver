@@ -52,6 +52,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
@@ -75,7 +76,7 @@ fun TrashScreen(
     barLifted: Boolean = false,
     onToggleBar: () -> Unit = {}
 ) {
-    val context = LocalContext.current
+    val resources = LocalResources.current
     val haptics = LocalHapticFeedback.current
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
@@ -84,6 +85,7 @@ fun TrashScreen(
     val missing by vm.missing.collectAsStateWithLifecycle()
     val busy by vm.busy.collectAsStateWithLifecycle()
     val hasAny by vm.hasAnyEntries.collectAsStateWithLifecycle()
+    val totalCount by vm.totalCount.collectAsStateWithLifecycle()
     val query by vm.queryText.collectAsStateWithLifecycle()
     var searchActive by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
@@ -108,14 +110,14 @@ fun TrashScreen(
         vm.restore(entry, elevationMode) { result ->
             result.fold(
                 onSuccess = { name ->
-                    val message = if (name == entry.name) context.resources.getString(R.string.library_trash_restored, entry.name)
-                    else context.resources.getString(R.string.library_trash_restored_as, name)
+                    val message = if (name == entry.name) resources.getString(R.string.library_trash_restored, entry.name)
+                    else resources.getString(R.string.library_trash_restored_as, name)
                     scope.launch {
                         snackbar.showSnackbar(message)
                     }
                 },
                 onFailure = { e ->
-                    val message = e.message ?: context.resources.getString(R.string.library_trash_restore_failed)
+                    val message = e.message ?: resources.getString(R.string.library_trash_restore_failed)
                     scope.launch { snackbar.showSnackbar(message) }
                 }
             )
@@ -125,8 +127,8 @@ fun TrashScreen(
     fun deleteForever(entry: TrashEntry) {
         vm.deleteForever(entry, elevationMode) { result ->
             val message = result.fold(
-                onSuccess = { context.resources.getString(R.string.library_trash_deleted) },
-                onFailure = { e -> e.message ?: context.resources.getString(R.string.library_trash_delete_failed) }
+                onSuccess = { resources.getString(R.string.library_trash_deleted) },
+                onFailure = { e -> e.message ?: resources.getString(R.string.library_trash_delete_failed) }
             )
             scope.launch {
                 snackbar.showSnackbar(message)
@@ -193,7 +195,7 @@ fun TrashScreen(
                 TrashEmptyState(hasAny = hasAny)
             } else {
                 val summaryText = buildString {
-                    append(context.resources.getQuantityString(R.plurals.library_trash_count, entries.size, entries.size))
+                    append(resources.getQuantityString(R.plurals.library_trash_count, entries.size, entries.size))
                     if (totalSize > 0) append(" • ").append(formatBytes(totalSize))
                 }
                 Text(
@@ -229,7 +231,7 @@ fun TrashScreen(
     }
 
     if (confirmEmpty) {
-        val emptyText = context.resources.getQuantityString(R.plurals.library_trash_empty_text, entries.size, entries.size)
+        val emptyText = resources.getQuantityString(R.plurals.library_trash_empty_text, totalCount, totalCount)
         AlertDialog(
             onDismissRequest = { confirmEmpty = false },
             title = { Text(stringResource(R.string.library_trash_empty_title)) },
@@ -242,8 +244,8 @@ fun TrashScreen(
                         confirmEmpty = false
                         vm.empty(elevationMode) { result ->
                             val message = result.fold(
-                                onSuccess = { context.resources.getString(R.string.library_trash_emptied) },
-                                onFailure = { e -> e.message ?: context.resources.getString(R.string.library_trash_empty_failed) }
+                                onSuccess = { resources.getString(R.string.library_trash_emptied) },
+                                onFailure = { e -> e.message ?: resources.getString(R.string.library_trash_empty_failed) }
                             )
                             scope.launch {
                                 snackbar.showSnackbar(message)

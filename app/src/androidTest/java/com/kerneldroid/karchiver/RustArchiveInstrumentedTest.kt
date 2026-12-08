@@ -49,7 +49,7 @@ class RustArchiveInstrumentedTest {
 
     @After
     fun tearDown() {
-        externalWorkDir.deleteRecursively()
+        if (::externalWorkDir.isInitialized) externalWorkDir.deleteRecursively()
     }
 
     @Test

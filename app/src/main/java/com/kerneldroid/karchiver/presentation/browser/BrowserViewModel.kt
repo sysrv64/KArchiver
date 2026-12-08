@@ -1,5 +1,6 @@
 package com.kerneldroid.karchiver.presentation.browser
 
+import android.app.Application
 import android.content.Context
 import android.net.Uri
 import android.os.Environment
@@ -99,7 +100,7 @@ class BrowserViewModel(
     val conflict: StateFlow<ConflictRequest?> = _conflict
     internal var pendingPasteDone: ((Result<Unit>) -> Unit)? = null
     internal var pendingExtractDone: ((Result<Unit>, File) -> Unit)? = null
-    internal var pendingExtractContext: Context? = null
+    internal var pendingExtractContext: Application? = null
 
     fun hideProgressDialog() {
         progressTaskId.value = null
@@ -221,7 +222,8 @@ class BrowserViewModel(
 
     val volumes: StateFlow<List<AppVolume>> = safVolumeController.volumes
 
-    internal var appCtx: Context? = null
+    internal var appCtx: Application? = null
+        private set
     private var historyRepo: HistoryRepository? = null
     internal var trashRepo: TrashRepository? = null
     private var historyEnabled = true
@@ -254,8 +256,9 @@ class BrowserViewModel(
         typeFilter: TypeFilter = TypeFilter.ALL
     ) {
         if (initialized) return
+        val ctx = appContext.applicationContext as? Application
+            ?: error("Application context unavailable")
         initialized = true
-        val ctx = appContext.applicationContext ?: appContext
         appCtx = ctx
         historyRepo = HistoryRepository.get(ctx)
         trashRepo = TrashRepository.get(ctx)
@@ -910,7 +913,7 @@ class BrowserViewModel(
 
     override fun onCleared() {
         undoRedo.clear()
-        super.onCleared()
+        dismissConflictImpl()
         stopWatching()
         safVolumeController.stop()
     }

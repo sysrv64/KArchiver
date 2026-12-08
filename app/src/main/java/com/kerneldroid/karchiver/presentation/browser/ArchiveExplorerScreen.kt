@@ -78,6 +78,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import com.kerneldroid.karchiver.presentation.components.KArchiverPasswordField
@@ -128,6 +129,7 @@ fun ArchiveExplorerRoute(
     onExitToFolder: (File) -> Unit = {}
 ) {
     val context = LocalContext.current
+    val resources = LocalResources.current
     val vm: ArchiveExplorerViewModel = viewModel(
         key = "explorer:${archive.absolutePath}"
     ) {
@@ -483,7 +485,7 @@ fun ArchiveExplorerRoute(
                 } finally {
                     if (!transferred) withContext(NonCancellable + Dispatchers.IO) { runCatching { stageDir.deleteRecursively() } }
                 }
-                addError = if (failures > 0) context.resources.getQuantityString(R.plurals.archive_add_failed_count, failures, failures) else null
+                addError = if (failures > 0) resources.getQuantityString(R.plurals.archive_add_failed_count, failures, failures) else null
             }
         }
     }
@@ -536,7 +538,7 @@ fun ArchiveExplorerRoute(
                         if (!SafFs.copyIn(context, uri, "", kid)) failures++
                     }
                     if (failures > 0) {
-                        addError = context.resources.getQuantityString(R.plurals.archive_copy_to_folder_failed_count, failures, failures)
+                        addError = resources.getQuantityString(R.plurals.archive_copy_to_folder_failed_count, failures, failures)
                     } else if (cut && !isTempCacheCopy) {
                         if (complete) vm.deletePaths(paths)
                         else addError = context.getString(R.string.archive_extract_entries_failed)
@@ -848,7 +850,7 @@ fun ArchiveExplorerRoute(
         val count = state.selected.size
         AlertDialog(
             onDismissRequest = { showDeleteConfirm = false },
-            title = { Text(context.resources.getQuantityString(R.plurals.archive_delete_confirm_title, count, count)) },
+            title = { Text(resources.getQuantityString(R.plurals.archive_delete_confirm_title, count, count)) },
             text = { Text(stringResource(R.string.archive_cannot_be_undone)) },
             confirmButton = {
                 TextButton(onClick = {

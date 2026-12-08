@@ -57,7 +57,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -112,6 +114,7 @@ fun HistoryScreen(
 ) {
     val quoteCopyPath = LocalQuoteCopyPath.current
     val context = LocalContext.current
+    val resources = LocalResources.current
     val haptics = LocalHapticFeedback.current
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
@@ -141,8 +144,8 @@ fun HistoryScreen(
         haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
         scope.launch {
             if (!onOpenEntry(entry)) {
-                val unavailableMessage = context.resources.getString(R.string.library_history_unavailable)
-                val removeLabel = context.resources.getString(R.string.library_history_remove_action)
+                val unavailableMessage = resources.getString(R.string.library_history_unavailable)
+                val removeLabel = resources.getString(R.string.library_history_remove_action)
                 val result = snackbar.showSnackbar(
                     message = unavailableMessage,
                     actionLabel = removeLabel
@@ -232,7 +235,7 @@ fun HistoryScreen(
                                     onClick = { open(row.entry) },
                                     onCopyPath = {
                                         copyPath(context, File(row.entry.path), quoteCopyPath)
-                                        val copiedMessage = context.resources.getString(R.string.library_history_path_copied)
+                                        val copiedMessage = resources.getString(R.string.library_history_path_copied)
                                         scope.launch { snackbar.showSnackbar(copiedMessage) }
                                     },
                                     onRemove = { vm.remove(row.entry.path) }
@@ -258,7 +261,7 @@ fun HistoryScreen(
                     onClick = {
                         confirmClear = false
                         vm.clear()
-                        val clearedMessage = context.resources.getString(R.string.library_history_cleared)
+                        val clearedMessage = resources.getString(R.string.library_history_cleared)
                         scope.launch { snackbar.showSnackbar(clearedMessage) }
                     },
                     colors = ButtonDefaults.buttonColors(
@@ -317,7 +320,7 @@ private fun HistoryItemRow(
     val context = LocalContext.current
     val timeLabel = relativeTime(context, entry.lastVisitedAt, now)
     val visitsLabel = if (entry.visitCount > 1) {
-        context.resources.getQuantityString(R.plurals.library_history_visits, entry.visitCount, entry.visitCount)
+        pluralStringResource(R.plurals.library_history_visits, entry.visitCount, entry.visitCount)
     } else null
     SegmentedListItem(
         onClick = onClick,

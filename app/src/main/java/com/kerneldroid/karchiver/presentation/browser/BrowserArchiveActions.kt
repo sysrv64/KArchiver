@@ -197,7 +197,7 @@ internal fun BrowserViewModel.startExtractToImpl(
         val conflicts = conflictsAmong(existing, topLevel)
         if (conflicts.isNotEmpty()) {
             pendingExtractDone = onDone
-            pendingExtractContext = context.applicationContext
+            pendingExtractContext = context.applicationContext as? android.app.Application
             _conflict.value = ConflictRequest.Extract(
                 archive = file,
                 password = password,

@@ -62,7 +62,8 @@ class ArchiveExplorerViewModel(
     appContext: Context? = null
 ) : ViewModel() {
 
-    private val appCtx: Context? = appContext?.applicationContext
+    // Only the process application may outlive the explorer composition.
+    private val appCtx = appContext?.applicationContext as? android.app.Application
     private val _state = MutableStateFlow(ExplorerUiState(archiveName = archive.name, isLoading = true))
     val state: StateFlow<ExplorerUiState> = _state
 
@@ -166,7 +167,6 @@ class ArchiveExplorerViewModel(
 
     override fun onCleared() {
         cancelActiveOperation()
-        super.onCleared()
     }
 
     fun openDir(path: String) {

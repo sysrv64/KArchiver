@@ -55,6 +55,10 @@ class TrashViewModel(application: Application) : AndroidViewModel(application) {
             if (ascending) filtered.sortedWith(cmp) else filtered.sortedWith(cmp.reversed())
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
+    val totalCount: StateFlow<Int> = stored
+        .map { it.size }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
+
     val hasAnyEntries: StateFlow<Boolean> = stored
         .map { it.isNotEmpty() }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)

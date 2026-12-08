@@ -43,7 +43,7 @@ class FileWorkflowInstrumentedTest {
 
     @After
     fun tearDown() {
-        root.deleteRecursively()
+        if (::root.isInitialized) root.deleteRecursively()
     }
 
     @Test

@@ -36,6 +36,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.TextFieldValue
@@ -93,6 +94,7 @@ internal fun BrowserActionFlows(
     scope: CoroutineScope
 ) {
     val context = LocalContext.current
+    val resources = LocalResources.current
     val quoteCopyPath = LocalQuoteCopyPath.current
 
     propsFile?.let { file ->
@@ -196,7 +198,7 @@ internal fun BrowserActionFlows(
                         snackbar.showSnackbar(
                             r.fold(
                                 onSuccess = { count ->
-                                    context.resources.getQuantityString(R.plurals.browser_batch_renamed_count, count, count)
+                                    resources.getQuantityString(R.plurals.browser_batch_renamed_count, count, count)
                                 },
                                 onFailure = {
                                     context.getString(R.string.browser_could_not_rename)
@@ -620,6 +622,8 @@ internal fun launchDropUris(
     targetDir: File,
     onComplete: () -> Unit
 ) {
+    val completed = java.util.concurrent.atomic.AtomicBoolean(false)
+    val finish = { if (completed.compareAndSet(false, true)) onComplete() }
     scope.launch {
         val copied = try {
             withContext(Dispatchers.IO) {
@@ -666,7 +670,7 @@ internal fun launchDropUris(
                 count
             }
         } finally {
-            onComplete()
+            finish()
         }
         if (copied > 0) {
             vm.refresh(silent = true)
@@ -674,5 +678,5 @@ internal fun launchDropUris(
         } else {
             snackbar.showSnackbar(context.getString(R.string.browser_paste_failed))
         }
-    }
+    }.invokeOnCompletion { finish() }
 }

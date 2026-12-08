@@ -33,6 +33,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -101,7 +102,7 @@ internal fun BrowserCompressFlow(
     var compressDestDir by remember(currentDir.absolutePath) { mutableStateOf(currentDir) }
     var showCompressFolderPicker by remember { mutableStateOf(false) }
     var selectedLevel by remember(format) { mutableIntStateOf(vm.defaultCompressionLevelFor(format)) }
-    var splitSizeBytes by remember { mutableStateOf(0L) }
+    var splitSizeBytes by remember { mutableLongStateOf(0L) }
     val formatScroll = rememberScrollState()
     val levelScroll = rememberScrollState()
     val splitScroll = rememberScrollState()

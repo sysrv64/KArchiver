@@ -240,7 +240,7 @@ class ArchiveService : Service() {
             this,
             NOTIFICATION_ID,
             ArchiveNotifications.buildAggregateNotification(this),
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+            if (android.os.Build.VERSION.SDK_INT >= 29) ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC else 0
         )
         foregroundStarted = true
     }

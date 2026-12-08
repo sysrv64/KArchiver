@@ -8,7 +8,6 @@ package com.kerneldroid.karchiver.presentation.browser
 
 import android.content.ClipData
 import android.net.Uri
-import android.os.Build
 import android.view.View
 import androidx.compose.foundation.draganddrop.dragAndDropSource
 import androidx.compose.foundation.draganddrop.dragAndDropTarget
@@ -298,22 +297,23 @@ private fun rememberUriDropTarget(
     val context = LocalContext.current
     val latestTargetDir = rememberUpdatedState(targetDir)
     val latestOnDrop = rememberUpdatedState(onDropUris)
+    val latestHover = rememberUpdatedState(onHoverChanged)
     return remember(context) {
         object : DragAndDropTarget {
             override fun onEntered(event: DragAndDropEvent) {
-                onHoverChanged(true)
+                latestHover.value(true)
             }
 
             override fun onExited(event: DragAndDropEvent) {
-                onHoverChanged(false)
+                latestHover.value(false)
             }
 
             override fun onEnded(event: DragAndDropEvent) {
-                onHoverChanged(false)
+                latestHover.value(false)
             }
 
             override fun onDrop(event: DragAndDropEvent): Boolean {
-                onHoverChanged(false)
+                latestHover.value(false)
                 val androidEvent = event.toAndroidDragEvent()
                 val clipData = androidEvent.clipData ?: return false
                 val uris = buildList {
@@ -323,17 +323,15 @@ private fun rememberUriDropTarget(
                 }
                 if (uris.isEmpty()) return false
                 val activity = findHostActivity(context)
-                val dropPermissions = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                    runCatching { activity?.requestDragAndDropPermissions(androidEvent) }.getOrNull()
-                } else {
-                    null
+                val dropPermissions = runCatching { activity?.requestDragAndDropPermissions(androidEvent) }.getOrNull()
+                val release = { runCatching { dropPermissions?.release() }; Unit }
+                return try {
+                    latestOnDrop.value(uris, latestTargetDir.value, release)
+                    true
+                } catch (_: Exception) {
+                    release()
+                    false
                 }
-                latestOnDrop.value(uris, latestTargetDir.value) {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                        runCatching { dropPermissions?.release() }
-                    }
-                }
-                return true
             }
         }
     }
@@ -350,7 +348,7 @@ private fun Modifier.desktopFileDragSource(
     item: FileItem,
     enabled: Boolean
 ): Modifier {
-    if (!enabled || item.isDirectory || Build.VERSION.SDK_INT < Build.VERSION_CODES.N) {
+    if (!enabled || item.isDirectory) {
         return this
     }
     return this.dragAndDropSource(
@@ -412,7 +410,7 @@ internal fun FileList(
     val context = LocalContext.current
     val isDesktopFormFactor = remember(context) { isDesktopPcDevice(context) || isChromeOsArcvm(context) }
     val adaptive = rememberAdaptiveLayoutInfo()
-    val containerDropModifier = if (onDropUris != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+    val containerDropModifier = if (onDropUris != null) {
         val dropTarget = rememberUriDropTarget(targetDir = state.currentDir, onDropUris = onDropUris)
         Modifier.dragAndDropTarget(
             shouldStartDragAndDrop = { it.mimeTypes().isNotEmpty() },
@@ -466,9 +464,9 @@ internal fun FileList(
                     onClick = { onItemClick(item) },
                     onLongClick = {
                         baseSelection.value = latestSelected.value
-                        anchorIndex.value = index + dragOffset
+                        anchorIndex.intValue = index + dragOffset
                         onItemLongClick(item)
-                        longPressTick.value++
+                        longPressTick.intValue++
                     },
                     onIconClick = { onItemLongClick(item) },
                     enableThumbnails = enableThumbnails,
@@ -543,9 +541,9 @@ internal fun FileList(
                 onClick = { onItemClick(item) },
                 onLongClick = {
                     baseSelection.value = latestSelected.value
-                    anchorIndex.value = index + dragOffset
+                    anchorIndex.intValue = index + dragOffset
                     onItemLongClick(item)
-                    longPressTick.value++
+                    longPressTick.intValue++
                 },
                 onIconClick = { onItemLongClick(item) },
                 enableThumbnails = enableThumbnails,
@@ -604,7 +602,7 @@ internal fun FileGrid(
     val context = LocalContext.current
     val isDesktopFormFactor = remember(context) { isDesktopPcDevice(context) || isChromeOsArcvm(context) }
     val adaptiveGrid = rememberAdaptiveLayoutInfo()
-    val containerDropModifier = if (onDropUris != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+    val containerDropModifier = if (onDropUris != null) {
         val dropTarget = rememberUriDropTarget(targetDir = state.currentDir, onDropUris = onDropUris)
         Modifier.dragAndDropTarget(
             shouldStartDragAndDrop = { it.mimeTypes().isNotEmpty() },
@@ -653,9 +651,9 @@ internal fun FileGrid(
                 onClick = { onItemClick(item) },
                 onLongClick = {
                     baseSelection.value = latestSelected.value
-                    anchorIndex.value = index + dragOffset
+                    anchorIndex.intValue = index + dragOffset
                     onItemLongClick(item)
-                    longPressTick.value++
+                    longPressTick.intValue++
                 },
                 enableThumbnails = enableThumbnails,
                 equalShapes = equalShapes,
@@ -828,7 +826,7 @@ internal fun FileRow(
     val hovered by interactionSource.collectIsHoveredAsState()
     var dropHovered by remember { mutableStateOf(false) }
     var contextMenuExpanded by remember { mutableStateOf(false) }
-    val folderDropModifier = if (item.isDirectory && onDropUris != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+    val folderDropModifier = if (item.isDirectory && onDropUris != null) {
         val dropTarget = rememberUriDropTarget(
             targetDir = item.file,
             onHoverChanged = { dropHovered = it },
@@ -973,7 +971,7 @@ private fun FileGridCard(
     val hovered by interactionSource.collectIsHoveredAsState()
     var dropHovered by remember { mutableStateOf(false) }
     var contextMenuExpanded by remember { mutableStateOf(false) }
-    val folderDropModifier = if (item.isDirectory && onDropUris != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+    val folderDropModifier = if (item.isDirectory && onDropUris != null) {
         val dropTarget = rememberUriDropTarget(
             targetDir = item.file,
             onHoverChanged = { dropHovered = it },

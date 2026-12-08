@@ -74,6 +74,7 @@ import androidx.compose.material3.isInputValid
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -490,7 +491,7 @@ fun PropertiesSheet(
     var loaded by remember(target) { mutableStateOf(false) }
     var editMode by remember(target) { mutableStateOf(false) }
     var octalText by remember(target) { mutableStateOf("") }
-    var reloadTick by remember(target) { mutableStateOf(0) }
+    var reloadTick by remember(target) { mutableIntStateOf(0) }
     var showRename by remember(target) { mutableStateOf(false) }
     var showDatePicker by remember(target) { mutableStateOf(false) }
     var selectedDate by remember(target) { mutableStateOf<Long?>(null) }

@@ -52,6 +52,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -171,7 +172,7 @@ fun RecentsScreen(
                         .padding(horizontal = 24.dp, vertical = 6.dp)
                 )
                 val scanningText = if (items.isEmpty()) stringResource(R.string.library_recents_scanning_storage)
-                else context.resources.getQuantityString(R.plurals.library_recents_scanning_folders, scanned, scanned)
+                else pluralStringResource(R.plurals.library_recents_scanning_folders, scanned, scanned)
                 Text(
                     text = scanningText,
                     style = MaterialTheme.typography.bodySmall,
@@ -179,8 +180,8 @@ fun RecentsScreen(
                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp)
                 )
             } else if (items.isNotEmpty()) {
-                val countText = if (capped) context.resources.getQuantityString(R.plurals.library_recents_newest_items, items.size, items.size)
-                else context.resources.getQuantityString(R.plurals.library_recents_count, items.size, items.size)
+                val countText = if (capped) pluralStringResource(R.plurals.library_recents_newest_items, items.size, items.size)
+                else pluralStringResource(R.plurals.library_recents_count, items.size, items.size)
                 Text(
                     text = countText,
                     style = MaterialTheme.typography.bodySmall,
