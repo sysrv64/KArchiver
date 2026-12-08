@@ -1,3 +1,8 @@
+import java.io.File
+import java.util.Properties
+import org.gradle.api.file.DirectoryProperty
+import org.gradle.api.tasks.OutputDirectory
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
@@ -16,12 +21,6 @@ android {
     compileSdk {
         version = release(37) {
             minorApiLevel = 2
-        }
-    }
-
-    sourceSets {
-        getByName("main") {
-            jniLibs.directories.add(generatedJniLibsDir.get().asFile.absolutePath)
         }
     }
 
@@ -101,6 +100,16 @@ android {
         }
     }
     ndkVersion = "28.2.13676358"
+    lint {
+        abortOnError = true
+        checkReleaseBuilds = false
+        disable += setOf(
+            "LocalContextGetResourceValueCall",
+            "NonObservableLocale",
+            "ImpliedQuantity",
+            "NotificationPermission",
+        )
+    }
 }
 
 ksp {
@@ -145,26 +154,43 @@ dependencies {
     debugImplementation(libs.androidx.compose.ui.test.manifest)
 }
 
-tasks.register<Exec>("cargoBuild") {
+abstract class CargoBuildTask : Exec() {
+    @get:OutputDirectory
+    abstract val outputDir: DirectoryProperty
+}
+
+val cargoBuildTask = tasks.register<CargoBuildTask>("cargoBuild") {
     val rustDir = layout.projectDirectory.dir("../rust")
-    val outDirProvider = generatedJniLibsDir
     val abiFiltersList = listOf("arm64-v8a", "x86_64")
+    val localPropsSdkDir: String? = rootProject.file("local.properties")
+        .takeIf { it.isFile }
+        ?.inputStream()
+        ?.use { stream -> Properties().apply { load(stream) }.getProperty("sdk.dir") }
+        ?.takeIf { it.isNotBlank() }
+    val sdkDir: String? = envValue("ANDROID_SDK_ROOT")
+        ?: envValue("ANDROID_HOME")
+        ?: localPropsSdkDir
     val resolvedNdkPath: String? = envValue("ANDROID_NDK_HOME")
+        ?: envValue("ANDROID_NDK_ROOT")
+        ?: sdkDir?.let { File(it, "ndk/${android.ndkVersion}").takeIf { f -> f.isDirectory }?.absolutePath }
+
     workingDir = rustDir.asFile
     inputs.dir(rustDir.dir("src")).withPathSensitivity(PathSensitivity.RELATIVE)
     inputs.files(
         rustDir.file("Cargo.toml"),
         rustDir.file("Cargo.lock"),
         rustDir.file("rust-toolchain.toml"),
+        rustDir.file(".cargo/config.toml"),
     ).withPathSensitivity(PathSensitivity.RELATIVE)
     inputs.property("abiFilters", abiFiltersList)
     inputs.property("ndkVersion", android.ndkVersion)
-    outputs.dir(outDirProvider)
+    inputs.property("androidNdkHome", resolvedNdkPath.orEmpty())
+    outputDir.set(generatedJniLibsDir)
     if (resolvedNdkPath != null) {
         environment("ANDROID_NDK_HOME", resolvedNdkPath)
     }
     doFirst {
-        val outDir = outDirProvider.get().asFile
+        val outDir = outputDir.get().asFile
         if (outDir.isDirectory) {
             outDir.walkBottomUp().filter { it.isFile && it.extension == "so" }.forEach { it.delete() }
         }
@@ -177,14 +203,18 @@ tasks.register<Exec>("cargoBuild") {
                 "-t", "arm64-v8a",
                 "-t", "x86_64",
                 "--platform", "26",
-                "-o", outDirProvider.get().asFile.absolutePath,
+                "-o", outputDir.get().asFile.absolutePath,
                 "build", "--release", "--lib", "--locked",
             )
         }
     )
 }
-tasks.matching {
-    it.name == "mergeDebugJniLibFolders" || it.name == "mergeReleaseJniLibFolders"
-}.configureEach {
-    dependsOn("cargoBuild")
+
+androidComponents {
+    onVariants { variant ->
+        variant.sources.jniLibs?.addGeneratedSourceDirectory(
+            cargoBuildTask,
+            CargoBuildTask::outputDir,
+        )
+    }
 }

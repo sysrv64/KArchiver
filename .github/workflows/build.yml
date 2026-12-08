@@ -100,6 +100,12 @@ jobs:
         with:
           workspaces: rust
 
+      - name: Rust security audit (cargo-deny)
+        uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          manifest-path: rust/Cargo.toml
+          command: check advisories
+
       - name: Rust clippy lints
         run: cd rust && cargo clippy --locked --all-targets -- -D warnings
 
@@ -133,7 +139,14 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           chmod +x ./gradlew
-          ./gradlew :app:testDebugUnitTest -x cargoBuild --no-daemon -x lint --stacktrace
+          ./gradlew :app:testDebugUnitTest -x cargoBuild --no-daemon --stacktrace
+
+      - name: Android Lint
+        env:
+          GITHUB_ACTOR: ${{ github.actor }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          ./gradlew :app:lintDebug -x cargoBuild --no-daemon --stacktrace
 
       - name: Build debug APK
         env:
