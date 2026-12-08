@@ -119,22 +119,24 @@ fn read_sources(env: &mut Env, array: &JObjectArray) -> Result<Vec<PathBuf>> {
     Ok(out)
 }
 
-fn finish_int(env: &mut Env, op: &str, outcome: std::thread::Result<Result<()>>) -> jint {
+fn classify_int_outcome(
+    op: &str,
+    outcome: std::thread::Result<Result<()>>,
+) -> (jint, Option<String>) {
     match outcome {
-        Ok(Ok(())) => CODE_OK,
-        Ok(Err(ArchiveError::Cancelled)) => {
-            throw(env, format!("{op} cancelled"));
-            CODE_CANCELLED
-        }
-        Ok(Err(e)) => {
-            throw(env, format!("{op} failed: {e}"));
-            -1
-        }
-        Err(_) => {
-            throw(env, format!("{op} failed: internal panic"));
-            -1
-        }
+        Ok(Ok(())) => (CODE_OK, None),
+        Ok(Err(ArchiveError::Cancelled)) => (CODE_CANCELLED, None),
+        Ok(Err(e)) => (-1, Some(format!("{op} failed: {e}"))),
+        Err(_) => (-1, Some(format!("{op} failed: internal panic"))),
     }
+}
+
+fn finish_int(env: &mut Env, op: &str, outcome: std::thread::Result<Result<()>>) -> jint {
+    let (code, err_msg) = classify_int_outcome(op, outcome);
+    if let Some(msg) = err_msg {
+        throw(env, msg);
+    }
+    code
 }
 
 fn read_strings(env: &mut Env, array: &JObjectArray) -> Result<Vec<String>> {
@@ -1213,4 +1215,224 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_extractWit
         }));
         finish_int(env, "extractWithLimits", outcome)
     })
+}
+
+fn do_delete_entries(archive: &Path, names: &[String], password: &[u8]) -> Result<()> {
+    let format = format::detect(archive)?;
+    if password.is_empty() {
+        backend::delete_entries(archive, format, names)
+    } else {
+        backend::delete_entries_with_password(archive, format, names, password)
+    }
+}
+
+fn do_rename_entry(archive: &Path, from: &str, to: &str, password: &[u8]) -> Result<()> {
+    let format = format::detect(archive)?;
+    if password.is_empty() {
+        backend::rename_entry(archive, format, from, to)
+    } else {
+        backend::rename_entry_with_password(archive, format, from, to, password)
+    }
+}
+
+fn do_add_files(
+    archive: &Path,
+    sources: &[PathBuf],
+    dest_dir: &str,
+    password: &[u8],
+) -> Result<()> {
+    let format = format::detect(archive)?;
+    if password.is_empty() {
+        backend::add_files(archive, format, sources, dest_dir)
+    } else {
+        backend::add_files_with_password(archive, format, sources, dest_dir, password)
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_deleteArchiveEntriesWithTask(
+    env: EnvUnowned,
+    _class: JClass,
+    task_id: jlong,
+    archive_str: JString,
+    names_array: JObjectArray,
+    password_bytes: JByteArray,
+) {
+    with_safe_env(env, |env| {
+        let outcome = catch_unwind(AssertUnwindSafe(|| -> Result<()> {
+            let _guard = TaskGuard::for_id(task_id);
+            let archive = PathBuf::from(read_string(env, &archive_str)?);
+            let names = read_strings(env, &names_array)?;
+            let password = if password_bytes.is_null() {
+                WipedBytes(Vec::new())
+            } else {
+                read_password(env, &password_bytes)?
+            };
+            do_delete_entries(&archive, &names, &password.0)
+        }));
+        finish_void(env, "deleteArchiveEntriesWithTask", outcome)
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_renameArchiveEntryWithTask(
+    env: EnvUnowned,
+    _class: JClass,
+    task_id: jlong,
+    archive_str: JString,
+    from_str: JString,
+    to_str: JString,
+    password_bytes: JByteArray,
+) {
+    with_safe_env(env, |env| {
+        let outcome = catch_unwind(AssertUnwindSafe(|| -> Result<()> {
+            let _guard = TaskGuard::for_id(task_id);
+            let archive = PathBuf::from(read_string(env, &archive_str)?);
+            let from = read_string(env, &from_str)?;
+            let to = read_string(env, &to_str)?;
+            let password = if password_bytes.is_null() {
+                WipedBytes(Vec::new())
+            } else {
+                read_password(env, &password_bytes)?
+            };
+            do_rename_entry(&archive, &from, &to, &password.0)
+        }));
+        finish_void(env, "renameArchiveEntryWithTask", outcome)
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_addFilesToArchiveWithTask(
+    env: EnvUnowned,
+    _class: JClass,
+    task_id: jlong,
+    archive_str: JString,
+    src_array: JObjectArray,
+    dest_str: JString,
+    password_bytes: JByteArray,
+) {
+    with_safe_env(env, |env| {
+        let outcome = catch_unwind(AssertUnwindSafe(|| -> Result<()> {
+            let _guard = TaskGuard::for_id(task_id);
+            let archive = PathBuf::from(read_string(env, &archive_str)?);
+            let sources = read_sources(env, &src_array)?;
+            let dest_dir = read_string(env, &dest_str)?;
+            let password = if password_bytes.is_null() {
+                WipedBytes(Vec::new())
+            } else {
+                read_password(env, &password_bytes)?
+            };
+            do_add_files(&archive, &sources, &dest_dir, &password.0)
+        }));
+        finish_void(env, "addFilesToArchiveWithTask", outcome)
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_setArchiveEntryMetaWithTask(
+    env: EnvUnowned,
+    _class: JClass,
+    task_id: jlong,
+    archive_str: JString,
+    name_str: JString,
+    modified_millis: jlong,
+    mode: jint,
+    password_bytes: JByteArray,
+) {
+    with_safe_env(env, |env| {
+        let outcome = catch_unwind(AssertUnwindSafe(|| -> Result<()> {
+            let _guard = TaskGuard::for_id(task_id);
+            let archive = PathBuf::from(read_string(env, &archive_str)?);
+            let name = read_string(env, &name_str)?;
+            let password = if password_bytes.is_null() {
+                WipedBytes(Vec::new())
+            } else {
+                read_password(env, &password_bytes)?
+            };
+            let pw_str = password_str(&password)?;
+            let (modified, mode, pw) = meta_args(modified_millis, mode, pw_str);
+            do_set_entry_meta(&archive, &name, modified, mode, pw)
+        }));
+        finish_void(env, "setArchiveEntryMetaWithTask", outcome)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs::File;
+    use std::io::Write;
+    use tempfile::tempdir;
+    use zip::write::SimpleFileOptions;
+    use zip::{CompressionMethod, ZipWriter};
+
+    #[test]
+    fn classify_int_outcome_returns_code_cancelled_without_exception() {
+        assert_eq!(classify_int_outcome("extract", Ok(Ok(()))), (CODE_OK, None));
+        assert_eq!(
+            classify_int_outcome("extract", Ok(Err(ArchiveError::Cancelled))),
+            (CODE_CANCELLED, None)
+        );
+        let (code, msg) = classify_int_outcome("extract", Ok(Err(ArchiveError::invalid("bad"))));
+        assert_eq!(code, -1);
+        assert!(msg.as_deref().unwrap_or("").contains("extract failed"));
+        let (panic_code, panic_msg) = classify_int_outcome("extract", Err(Box::new("boom")));
+        assert_eq!(panic_code, -1);
+        assert_eq!(
+            panic_msg.as_deref(),
+            Some("extract failed: internal panic")
+        );
+    }
+
+    #[test]
+    fn edit_ops_with_task_guard_observe_precancellation() {
+        let dir = tempdir().unwrap();
+        let archive = dir.path().join("sample.zip");
+        {
+            let f = File::create(&archive).unwrap();
+            let mut w = ZipWriter::new(f);
+            w.start_file(
+                "a.txt",
+                SimpleFileOptions::default().compression_method(CompressionMethod::Stored),
+            )
+            .unwrap();
+            w.write_all(b"hello").unwrap();
+            w.finish().unwrap();
+        }
+        let extra = dir.path().join("extra.txt");
+        std::fs::write(&extra, b"world").unwrap();
+
+        let tid_del = 920_001;
+        crate::io_util::task_request_cancel(tid_del);
+        {
+            let _guard = TaskGuard::for_id(tid_del);
+            let err = do_delete_entries(&archive, &["a.txt".to_string()], &[]).unwrap_err();
+            assert!(matches!(err, ArchiveError::Cancelled));
+        }
+
+        let tid_ren = 920_002;
+        crate::io_util::task_request_cancel(tid_ren);
+        {
+            let _guard = TaskGuard::for_id(tid_ren);
+            let err = do_rename_entry(&archive, "a.txt", "b.txt", &[]).unwrap_err();
+            assert!(matches!(err, ArchiveError::Cancelled));
+        }
+
+        let tid_add = 920_003;
+        crate::io_util::task_request_cancel(tid_add);
+        {
+            let _guard = TaskGuard::for_id(tid_add);
+            let err = do_add_files(&archive, std::slice::from_ref(&extra), "", &[]).unwrap_err();
+            assert!(matches!(err, ArchiveError::Cancelled));
+        }
+
+        let tid_meta = 920_004;
+        crate::io_util::task_request_cancel(tid_meta);
+        {
+            let _guard = TaskGuard::for_id(tid_meta);
+            let err = do_set_entry_meta(&archive, "a.txt", Some(1_700_000_000_000), Some(0o644), None)
+                .unwrap_err();
+            assert!(matches!(err, ArchiveError::Cancelled));
+        }
+    }
 }

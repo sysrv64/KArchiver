@@ -1740,9 +1740,20 @@ pub fn add_files(
     dest_dir: &str,
     password: Option<&[u8]>,
 ) -> Result<()> {
+    add_files_with_limits(archive, sources, dest_dir, password, &Limits::default())
+}
+
+pub(crate) fn add_files_with_limits(
+    archive: &Path,
+    sources: &[PathBuf],
+    dest_dir: &str,
+    password: Option<&[u8]>,
+    limits: &Limits,
+) -> Result<()> {
+    check_cancelled()?;
     ensure_plain_no_split(archive)?;
     let pw = password.filter(|p| !p.is_empty());
-    let additions = collect_add_sources(sources, dest_dir, archive, &Limits::default())?;
+    let additions = collect_add_sources(sources, dest_dir, archive, limits)?;
     let mut zip = open_for_edit(archive, pw)?;
     let total = zip.len();
     let mut add_names: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -1754,6 +1765,7 @@ pub fn add_files(
     // still writes its directory entry in the second loop.
     let mut kept_existing: std::collections::HashSet<String> = std::collections::HashSet::new();
     for i in 0..total {
+        check_cancelled()?;
         let e = zip.by_index_raw(i).map_err(ArchiveError::backend)?;
         let trimmed = trim_name(&zip_entry_name(&e));
         if !add_names.contains(&trimmed) {
@@ -1782,8 +1794,7 @@ pub fn add_files(
         .write(true)
         .create_new(true)
         .open(af.path())?;
-    let limits = Limits::default();
-    let mut state = LimitState::new(&limits);
+    let mut state = LimitState::new(limits);
     let mut writer = ZipWriter::new(BufWriter::with_capacity(IO_BUF_CAP, out_file));
     for i in 0..total {
         check_cancelled()?;
@@ -1851,6 +1862,10 @@ pub fn add_files(
             progress_add(1);
             continue;
         }
+        let f = File::open(&a.path)?;
+        let file_size = f.metadata().ok().map(|m| m.len());
+        state.begin_entry(&a.name, file_size)?;
+        let allowance = state.allowance(None);
         match pw {
             Some(p) => {
                 let mut opts = file_options_encrypted(p, None);
@@ -1871,9 +1886,15 @@ pub fn add_files(
                     .map_err(ArchiveError::backend)?;
             }
         }
-        let f = File::open(&a.path)?;
-        let mut reader = BufReader::with_capacity(IO_BUF_CAP, f);
-        fast_copy(&mut reader, &mut writer).map_err(classify_io)?;
+        let reader = BufReader::with_capacity(IO_BUF_CAP, f);
+        let mut limited = LimitedReader::without_progress(CancelReader::new(reader), allowance);
+        let copy_res = fast_copy(&mut limited, &mut writer).map_err(classify_io);
+        let written = limited.count();
+        if let Err(err) = copy_res {
+            state.account_bytes(written)?;
+            return Err(err);
+        }
+        state.finish_entry(&a.name, None, written)?;
         progress_add(1);
     }
     let buffered = writer.finish().map_err(ArchiveError::backend)?;
@@ -2421,4 +2442,61 @@ mod edit_tests {
         let err = verify_zip_password(&mut zip, Some(b"wrong")).unwrap_err();
         assert!(matches!(err, ArchiveError::WrongPassword(_)));
     }
+
+    #[test]
+    fn add_files_respects_precancellation_and_size_limits() {
+        let dir = tempdir().unwrap();
+        let archive = make_zip(dir.path(), "edit.zip");
+        let extra = dir.path().join("payload.bin");
+        std::fs::write(&extra, vec![0x5Au8; 4096]).unwrap();
+
+        // Pre-cancellation must abort with ArchiveError::Cancelled.
+        let tid = 910_001;
+        crate::io_util::task_request_cancel(tid);
+        {
+            let _guard = crate::io_util::TaskGuard::new(tid);
+            let err = add_files(&archive, std::slice::from_ref(&extra), "", None).unwrap_err();
+            assert!(
+                matches!(err, ArchiveError::Cancelled),
+                "expected Cancelled, got {err:?}"
+            );
+        }
+
+        // Per-entry size limit must abort with ArchiveError::LimitExceeded inside add_files_with_limits.
+        let tight_entry = Limits {
+            max_entry_size: 1024,
+            ..Limits::default()
+        };
+        let err = add_files_with_limits(
+            &archive,
+            std::slice::from_ref(&extra),
+            "",
+            None,
+            &tight_entry,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, ArchiveError::LimitExceeded(_)),
+            "expected LimitExceeded for max_entry_size, got {err:?}"
+        );
+
+        // Total size limit must also abort with ArchiveError::LimitExceeded.
+        let tight_total = Limits {
+            max_total_size: 1024,
+            ..Limits::default()
+        };
+        let err = add_files_with_limits(
+            &archive,
+            std::slice::from_ref(&extra),
+            "",
+            None,
+            &tight_total,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, ArchiveError::LimitExceeded(_)),
+            "expected LimitExceeded for max_total_size, got {err:?}"
+        );
+    }
+
 }

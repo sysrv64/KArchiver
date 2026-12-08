@@ -6,6 +6,7 @@ pub mod single;
 pub mod tar;
 pub mod zip;
 
+use std::collections::HashSet;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -163,8 +164,66 @@ impl PreviewListing {
         Self { entries, encrypted }
     }
 }
-fn skipped(path: &Path, exclude: &[&Path]) -> bool {
-    exclude.contains(&path)
+struct ExcludeSet {
+    paths: HashSet<PathBuf>,
+    #[cfg(unix)]
+    inodes: HashSet<(u64, u64)>,
+}
+
+impl ExcludeSet {
+    fn new(exclude: &[&Path]) -> Self {
+        let mut paths = HashSet::new();
+        #[cfg(unix)]
+        let mut inodes = HashSet::new();
+
+        for &p in exclude {
+            paths.insert(p.to_path_buf());
+            if let Ok(canon) = fs::canonicalize(p) {
+                paths.insert(canon);
+            } else if let (Some(parent), Some(file_name)) = (p.parent(), p.file_name())
+                && let Ok(canon_parent) = fs::canonicalize(parent)
+            {
+                paths.insert(canon_parent.join(file_name));
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                if let Ok(meta) = fs::metadata(p) {
+                    inodes.insert((meta.dev(), meta.ino()));
+                }
+            }
+        }
+
+        Self {
+            paths,
+            #[cfg(unix)]
+            inodes,
+        }
+    }
+
+    fn matches(&self, path: &Path) -> bool {
+        if self.paths.is_empty() {
+            return false;
+        }
+        if self.paths.contains(path) {
+            return true;
+        }
+        if let Ok(canon) = fs::canonicalize(path)
+            && self.paths.contains(&canon)
+        {
+            return true;
+        }
+        #[cfg(unix)]
+        if !self.inodes.is_empty() {
+            use std::os::unix::fs::MetadataExt;
+            if let Ok(meta) = fs::metadata(path)
+                && self.inodes.contains(&(meta.dev(), meta.ino()))
+            {
+                return true;
+            }
+        }
+        false
+    }
 }
 
 /// Recursively collect sources, refusing to follow symlinks and surfacing any
@@ -174,6 +233,7 @@ pub fn collect_sources(
     exclude: &[&Path],
     limits: &Limits,
 ) -> Result<Vec<SourceEntry>> {
+    let exclude_set = ExcludeSet::new(exclude);
     let mut out: Vec<SourceEntry> = Vec::new();
     let mut total: u64 = 0;
 
@@ -194,7 +254,7 @@ pub fn collect_sources(
                     ArchiveError::Io(io_err)
                 })?;
                 let path = entry.path();
-                if skipped(path, exclude) {
+                if exclude_set.matches(path) {
                     continue;
                 }
                 let ft = entry.file_type();
@@ -239,7 +299,7 @@ pub fn collect_sources(
                 }
             }
         } else if md.is_file() {
-            if skipped(src, exclude) {
+            if exclude_set.matches(src) {
                 continue;
             }
             let name = src
@@ -925,5 +985,65 @@ pub fn search_content_from_fd(
         FdSource::Spooled(tmp, format) => {
             search_content(tmp.path(), format, needle, case_sensitive, pw, max_bytes)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[cfg(unix)]
+    #[test]
+    fn collect_sources_excludes_archive_across_symlink_alias() {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempdir().unwrap();
+        let real_root = dir.path().join("real_root");
+        let real_sub = real_root.join("sub");
+        fs::create_dir_all(&real_sub).unwrap();
+        fs::write(real_sub.join("keep.txt"), b"hello").unwrap();
+        let real_archive = real_sub.join("out.zip");
+        fs::write(&real_archive, b"archive-placeholder").unwrap();
+
+        let alias_root = dir.path().join("alias_root");
+        symlink(&real_root, &alias_root).unwrap();
+        let alias_sub = alias_root.join("sub");
+        let alias_archive = alias_sub.join("out.zip");
+
+        // Source walked via symlink alias, archive excluded via canonical path.
+        let entries_a =
+            collect_sources(std::slice::from_ref(&alias_sub), &[real_archive.as_path()], &Limits::default())
+                .unwrap();
+        assert!(
+            entries_a.iter().any(|e| e.name.ends_with("keep.txt")),
+            "expected keep.txt in entries: {:?}",
+            entries_a.iter().map(|e| &e.name).collect::<Vec<_>>()
+        );
+        assert!(
+            entries_a.iter().all(|e| !e.name.ends_with("out.zip")),
+            "archive must be excluded via canonical path when walking symlink alias: {:?}",
+            entries_a.iter().map(|e| &e.name).collect::<Vec<_>>()
+        );
+
+        // Source walked via canonical path, archive excluded via symlink alias.
+        let entries_b =
+            collect_sources(std::slice::from_ref(&real_sub), &[alias_archive.as_path()], &Limits::default())
+                .unwrap();
+        assert!(entries_b.iter().any(|e| e.name.ends_with("keep.txt")));
+        assert!(
+            entries_b.iter().all(|e| !e.name.ends_with("out.zip")),
+            "archive must be excluded via symlink alias when walking canonical path: {:?}",
+            entries_b.iter().map(|e| &e.name).collect::<Vec<_>>()
+        );
+
+        // Direct file source via symlink alias excluded via canonical path.
+        let entries_c = collect_sources(
+            std::slice::from_ref(&alias_archive),
+            &[real_archive.as_path()],
+            &Limits::default(),
+        )
+        .unwrap();
+        assert!(entries_c.is_empty(), "direct file source must be excluded across alias");
     }
 }
