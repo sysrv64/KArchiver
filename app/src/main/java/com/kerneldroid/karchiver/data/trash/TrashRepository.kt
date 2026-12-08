@@ -250,7 +250,7 @@ class TrashRepository private constructor(
         }
         if (src.renameTo(dst)) return true
         val writeElevated = elevatedForWrite(elevated, src, dst)
-        if (writeElevated != null && writeElevated.rename(src, dst)) return true
+        if (writeElevated != null && relocateViaElevated(writeElevated, src, dst)) return true
         val localCopied = try {
             if (isSymlink(src)) {
                 KLog.w(TAG, "relocate refuses to follow symlink ${src.name} across filesystems")
@@ -337,34 +337,8 @@ class TrashRepository private constructor(
         }
     }
 
-    private fun copyRecursively(src: File, dst: File): Boolean {
-        val isLink = isSymlink(src)
-        if (isLink) {
-            KLog.w(TAG, "copyRecursively skipped symlink: ${src.name}")
-            return true
-        }
-        if (src.isDirectory) {
-            if (!dst.exists() && !dst.mkdirs() && !dst.isDirectory) {
-                KLog.w(TAG, "copyRecursively failed to create dir: ${dst.name}")
-                return false
-            }
-            val children = src.listFiles() ?: run {
-                KLog.w(TAG, "copyRecursively failed to list dir: ${src.name}")
-                return false
-            }
-            for (child in children) {
-                if (!copyRecursively(child, File(dst, child.name))) return false
-            }
-            return true
-        }
-        return try {
-            Files.copy(src.toPath(), dst.toPath(), StandardCopyOption.COPY_ATTRIBUTES)
-            true
-        } catch (e: Exception) {
-            KLog.w(TAG, "copyRecursively failed for ${src.name}: ${e.message}")
-            false
-        }
-    }
+    private fun copyRecursively(src: File, dst: File): Boolean =
+        copyTrashRecursively(src, dst) { msg -> KLog.w(TAG, msg) }
 
     private fun transactionalCopy(src: File, dst: File) {
         val part = File(dst.parentFile, ".${dst.name}.karchiver-part")
@@ -411,5 +385,43 @@ class TrashRepository private constructor(
                 instance ?: TrashRepository(context.applicationContext, TrashDatabase.get(context))
                     .also { instance = it }
             }
+    }
+}
+
+internal suspend fun relocateViaElevated(elevated: ElevatedFS, src: File, dst: File): Boolean {
+    if (elevated.rename(src, dst)) return true
+    if (elevated.copyInto(src, dst)) {
+        if (elevated.deleteRecursively(listOf(src))) return true
+        runCatching { elevated.deleteRecursively(listOf(dst)) }
+    }
+    return false
+}
+
+internal fun copyTrashRecursively(src: File, dst: File, onWarn: (String) -> Unit = {}): Boolean {
+    val isLink = runCatching { Files.isSymbolicLink(src.toPath()) }.getOrDefault(false)
+    if (isLink) {
+        onWarn("copyRecursively skipped symlink: ${src.name}")
+        return true
+    }
+    if (src.isDirectory) {
+        if (!dst.exists() && !dst.mkdirs() && !dst.isDirectory) {
+            onWarn("copyRecursively failed to create dir: ${dst.name}")
+            return false
+        }
+        val children = src.listFiles() ?: run {
+            onWarn("copyRecursively failed to list dir: ${src.name}")
+            return false
+        }
+        for (child in children) {
+            if (!copyTrashRecursively(child, File(dst, child.name), onWarn)) return false
+        }
+        return true
+    }
+    return try {
+        Files.copy(src.toPath(), dst.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        true
+    } catch (e: Exception) {
+        onWarn("copyRecursively failed for ${src.name}: ${e.message}")
+        false
     }
 }

@@ -294,6 +294,7 @@ class ArchiveService : Service() {
         } finally {
             PasswordVault.wipe(id)
             TaskManager.clearStaging(id)
+            TaskManager.clearLiveProgress(id)
             synchronized(lock) {
                 jobs.remove(id)
                 specs.remove(id)
@@ -357,29 +358,57 @@ class ArchiveService : Service() {
                     val sources = spec.srcPaths.orEmpty().map { File(it) }
                     val policy = spec.policyName?.let { runCatching { ConflictPolicy.valueOf(it) }.getOrNull() }
                         ?: ConflictPolicy.REPLACE
-                    repo.copy(
-                        sources = sources,
-                        destDir = File(spec.destPath),
-                        policy = policy,
-                        existingNames = spec.existingNames?.toSet(),
-                        elevated = engine,
-                        isCancelled = { TaskManager.isCancelled(spec.taskId) || !coroutineCtx.isActive },
-                        onProgress = { done, total -> TaskManager.updateProgress(spec.taskId, done, total) }
-                    )
+                    val progressSlot = TaskManager.registerLiveProgress(spec.taskId)
+                    try {
+                        repo.copy(
+                            sources = sources,
+                            destDir = File(spec.destPath),
+                            policy = policy,
+                            existingNames = spec.existingNames?.toSet(),
+                            elevated = engine,
+                            isCancelled = { TaskManager.isCancelled(spec.taskId) || !coroutineCtx.isActive },
+                            onProgress = { done, total ->
+                                progressSlot.total.set(total)
+                                progressSlot.done.set(done)
+                            },
+                            taskId = spec.taskId
+                        )
+                    } finally {
+                        val finalDone = progressSlot.done.get()
+                        val finalTotal = progressSlot.total.get()
+                        TaskManager.clearLiveProgress(spec.taskId)
+                        if (finalTotal > 0L || finalDone > 0L) {
+                            TaskManager.updateProgress(spec.taskId, finalDone, finalTotal)
+                        }
+                    }
                 }
                 OpKind.MOVE -> {
                     val sources = spec.srcPaths.orEmpty().map { File(it) }
                     val policy = spec.policyName?.let { runCatching { ConflictPolicy.valueOf(it) }.getOrNull() }
                         ?: ConflictPolicy.REPLACE
-                    repo.cut(
-                        sources = sources,
-                        destDir = File(spec.destPath),
-                        policy = policy,
-                        existingNames = spec.existingNames?.toSet(),
-                        elevated = engine,
-                        isCancelled = { TaskManager.isCancelled(spec.taskId) || !coroutineCtx.isActive },
-                        onProgress = { done, total -> TaskManager.updateProgress(spec.taskId, done, total) }
-                    )
+                    val progressSlot = TaskManager.registerLiveProgress(spec.taskId)
+                    try {
+                        repo.cut(
+                            sources = sources,
+                            destDir = File(spec.destPath),
+                            policy = policy,
+                            existingNames = spec.existingNames?.toSet(),
+                            elevated = engine,
+                            isCancelled = { TaskManager.isCancelled(spec.taskId) || !coroutineCtx.isActive },
+                            onProgress = { done, total ->
+                                progressSlot.total.set(total)
+                                progressSlot.done.set(done)
+                            },
+                            taskId = spec.taskId
+                        )
+                    } finally {
+                        val finalDone = progressSlot.done.get()
+                        val finalTotal = progressSlot.total.get()
+                        TaskManager.clearLiveProgress(spec.taskId)
+                        if (finalTotal > 0L || finalDone > 0L) {
+                            TaskManager.updateProgress(spec.taskId, finalDone, finalTotal)
+                        }
+                    }
                 }
             }
         } finally {
@@ -575,6 +604,7 @@ class ArchiveService : Service() {
     private fun readTaskProgress(taskId: Long): Pair<Long, Long> {
         val kind = synchronized(lock) { specs[taskId]?.kind }
         if (kind == OpKind.COPY || kind == OpKind.MOVE) {
+            TaskManager.readLiveProgress(taskId)?.let { return it }
             val task = TaskManager.tasks.value.firstOrNull { it.id == taskId }
             return if (task != null) Pair(task.done, task.total) else Pair(0L, 0L)
         }

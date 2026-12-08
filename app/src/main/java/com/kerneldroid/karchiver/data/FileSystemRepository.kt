@@ -537,8 +537,9 @@ class FileSystemRepository {
         existingNames: Set<String>? = null,
         elevated: ElevatedFS? = null,
         isCancelled: () -> Boolean = { false },
-        onProgress: (done: Long, total: Long) -> Unit = { _, _ -> }
-    ): Result<Unit> = copyImpl(sources, destDir, policy, existingNames, elevated, isCancelled, onProgress)
+        onProgress: (done: Long, total: Long) -> Unit = { _, _ -> },
+        taskId: Long = 0L
+    ): Result<Unit> = copyImpl(sources, destDir, policy, existingNames, elevated, isCancelled, onProgress, taskId)
 
     suspend fun cut(
         sources: List<File>,
@@ -547,8 +548,9 @@ class FileSystemRepository {
         existingNames: Set<String>? = null,
         elevated: ElevatedFS? = null,
         isCancelled: () -> Boolean = { false },
-        onProgress: (done: Long, total: Long) -> Unit = { _, _ -> }
-    ): Result<Unit> = cutImpl(sources, destDir, policy, existingNames, elevated, isCancelled, onProgress)
+        onProgress: (done: Long, total: Long) -> Unit = { _, _ -> },
+        taskId: Long = 0L
+    ): Result<Unit> = cutImpl(sources, destDir, policy, existingNames, elevated, isCancelled, onProgress, taskId)
 
     suspend fun copyExact(src: File, dst: File, elevated: ElevatedFS? = null): Result<Unit> =
         copyExactImpl(src, dst, elevated)
@@ -608,20 +610,35 @@ class FileSystemRepository {
         taskId: Long = 0L
     ): Result<TestReport> = testArchiveImpl(archive, password, elevated, elevationMode, taskId)
 
-    suspend fun deleteArchiveEntries(archive: File, names: List<String>, password: String?): Result<Unit> =
-        deleteArchiveEntriesImpl(archive, names, password)
+    suspend fun deleteArchiveEntries(
+        archive: File,
+        names: List<String>,
+        password: String?,
+        taskId: Long = 0L
+    ): Result<Unit> = deleteArchiveEntriesImpl(archive, names, password, taskId)
 
-    suspend fun renameArchiveEntry(archive: File, from: String, to: String, password: String?): Result<Unit> =
-        renameArchiveEntryImpl(archive, from, to, password)
+    suspend fun renameArchiveEntry(
+        archive: File,
+        from: String,
+        to: String,
+        password: String?,
+        taskId: Long = 0L
+    ): Result<Unit> = renameArchiveEntryImpl(archive, from, to, password, taskId)
 
-    suspend fun addFilesToArchive(archive: File, sources: List<File>, destDir: String, password: String?): Result<Unit> =
-        addFilesToArchiveImpl(archive, sources, destDir, password)
+    suspend fun addFilesToArchive(
+        archive: File,
+        sources: List<File>,
+        destDir: String,
+        password: String?,
+        taskId: Long = 0L
+    ): Result<Unit> = addFilesToArchiveImpl(archive, sources, destDir, password, taskId)
 
     suspend fun setArchiveEntryMeta(
         archive: File,
         entryName: String,
         modifiedMillis: Long,
         mode: Int,
-        password: String? = null
-    ): Result<Unit> = setArchiveEntryMetaImpl(archive, entryName, modifiedMillis, mode, password)
+        password: String? = null,
+        taskId: Long = 0L
+    ): Result<Unit> = setArchiveEntryMetaImpl(archive, entryName, modifiedMillis, mode, password, taskId)
 }

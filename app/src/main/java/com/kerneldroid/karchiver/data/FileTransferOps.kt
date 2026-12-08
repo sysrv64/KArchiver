@@ -1,5 +1,6 @@
 package com.kerneldroid.karchiver.data
 
+import com.kerneldroid.karchiver.data.archive.TaskManager
 import com.kerneldroid.karchiver.data.elevation.ElevatedFS
 import java.io.File
 import java.nio.file.Files
@@ -326,6 +327,18 @@ internal suspend fun FileSystemRepository.tryElevatedCopyOrMove(
     return true
 }
 
+private inline fun <T> withTransferStaging(taskId: Long, block: () -> T): T =
+    if (taskId > 0L) TaskManager.withStaging(taskId, block) else block()
+
+internal suspend fun FileSystemRepository.tryElevatedDelete(
+    files: List<File>,
+    elevated: ElevatedFS?
+): Boolean {
+    if (elevated == null || files.isEmpty()) return false
+    if (!files.all { canUseElevatedForPath(it.absolutePath, write = true) }) return false
+    return elevated.deleteRecursively(files)
+}
+
 internal suspend fun FileSystemRepository.copyImpl(
     sources: List<File>,
     destDir: File,
@@ -333,7 +346,8 @@ internal suspend fun FileSystemRepository.copyImpl(
     existingNames: Set<String>?,
     elevated: ElevatedFS?,
     isCancelled: () -> Boolean,
-    onProgress: (done: Long, total: Long) -> Unit
+    onProgress: (done: Long, total: Long) -> Unit,
+    taskId: Long = 0L
 ): Result<Unit> = withContext(Dispatchers.IO) {
     val present = existingNames ?: listNames(destDir, elevated)
     val rawPlan = buildCopyPlan(sources, present, policy)
@@ -352,7 +366,7 @@ internal suspend fun FileSystemRepository.copyImpl(
     onProgress(0L, totalBytes)
     runCatching {
         if (isCancelled()) throw CancellationException("Cancelled")
-        if (useSafFirst(destDir) && trySafCopy(plan, destDir, move = false)) {
+        if (useSafFirst(destDir) && withTransferStaging(taskId) { trySafCopy(plan, destDir, move = false) }) {
             onProgress(totalBytes, totalBytes)
             return@runCatching
         }
@@ -362,11 +376,14 @@ internal suspend fun FileSystemRepository.copyImpl(
         }
     }.recoverCatching { e ->
         if (e is CancellationException) throw e
-        if (tryElevatedCopyOrMove(plan, destDir, move = false, elevated = elevated, isCancelled = isCancelled)) {
+        if (withTransferStaging(taskId) {
+                tryElevatedCopyOrMove(plan, destDir, move = false, elevated = elevated, isCancelled = isCancelled)
+            }
+        ) {
             onProgress(totalBytes, totalBytes)
             return@recoverCatching
         }
-        if (!trySafCopy(plan, destDir, move = false)) throw e
+        if (!withTransferStaging(taskId) { trySafCopy(plan, destDir, move = false) }) throw e
         onProgress(totalBytes, totalBytes)
     }
 }
@@ -378,7 +395,8 @@ internal suspend fun FileSystemRepository.cutImpl(
     existingNames: Set<String>?,
     elevated: ElevatedFS?,
     isCancelled: () -> Boolean,
-    onProgress: (done: Long, total: Long) -> Unit
+    onProgress: (done: Long, total: Long) -> Unit,
+    taskId: Long = 0L
 ): Result<Unit> = withContext(Dispatchers.IO) {
     val present = existingNames ?: listNames(destDir, elevated)
     val rawPlan = buildCopyPlan(sources, present, policy)
@@ -396,9 +414,10 @@ internal suspend fun FileSystemRepository.cutImpl(
     var doneBytes = 0L
     onProgress(0L, totalBytes)
     val pending = ArrayList<CopyItem>(plan)
+    val copiedPendingDelete = ArrayList<File>()
     runCatching {
         if (isCancelled()) throw CancellationException("Cancelled")
-        if (useSafFirst(destDir) && trySafCopy(pending, destDir, move = true)) {
+        if (useSafFirst(destDir) && withTransferStaging(taskId) { trySafCopy(pending, destDir, move = true) }) {
             pending.clear()
             onProgress(totalBytes, totalBytes)
             return@runCatching
@@ -418,28 +437,58 @@ internal suspend fun FileSystemRepository.cutImpl(
         pending.clear()
         pending.addAll(notMoved)
         if (pending.isNotEmpty()) {
-            nativeCopy(pending, destDir, isCancelled = isCancelled) { delta ->
-                doneBytes += delta
-                onProgress(doneBytes, totalBytes)
-            }
-            val failedDeletes = ArrayList<CopyItem>()
-            for (item in pending) {
+            destDir.mkdirs()
+            val iter = pending.iterator()
+            while (iter.hasNext()) {
+                val item = iter.next()
+                if (isCancelled()) throw CancellationException("Cancelled")
+                val dst = File(destDir, item.destName)
+                transactionalCopy(
+                    src = item.source,
+                    dst = dst,
+                    isCancelled = isCancelled,
+                    onBytesCopied = { delta ->
+                        doneBytes += delta
+                        onProgress(doneBytes, totalBytes)
+                    }
+                )
+                iter.remove()
                 if (existsLocalNoFollow(item.source) && !deleteSingle(item.source)) {
-                    failedDeletes.add(item)
+                    copiedPendingDelete.add(item.source)
                 }
             }
-            pending.clear()
-            pending.addAll(failedDeletes)
-            if (pending.isNotEmpty()) error("Delete failed")
+            if (copiedPendingDelete.isNotEmpty()) {
+                val remainingSources = copiedPendingDelete.toList()
+                val deleted = withTransferStaging(taskId) {
+                    trySafDelete(remainingSources) || tryElevatedDelete(remainingSources, elevated)
+                }
+                if (!deleted) error("Delete failed")
+                copiedPendingDelete.clear()
+            }
         }
     }.recoverCatching { e ->
         if (e is CancellationException) throw e
-        if (pending.isEmpty()) return@recoverCatching
-        if (tryElevatedCopyOrMove(pending, destDir, move = true, elevated = elevated, isCancelled = isCancelled)) {
+        if (copiedPendingDelete.isNotEmpty()) {
+            val remainingSources = copiedPendingDelete.toList()
+            val deleted = withTransferStaging(taskId) {
+                trySafDelete(remainingSources) || tryElevatedDelete(remainingSources, elevated)
+            }
+            if (deleted) copiedPendingDelete.clear()
+        }
+        if (pending.isEmpty()) {
+            if (copiedPendingDelete.isEmpty()) return@recoverCatching
+            throw e
+        }
+        if (withTransferStaging(taskId) {
+                tryElevatedCopyOrMove(pending, destDir, move = true, elevated = elevated, isCancelled = isCancelled)
+            }
+        ) {
+            if (copiedPendingDelete.isNotEmpty()) throw e
             onProgress(totalBytes, totalBytes)
             return@recoverCatching
         }
-        if (!trySafCopy(pending, destDir, move = true)) throw e
+        if (!withTransferStaging(taskId) { trySafCopy(pending, destDir, move = true) }) throw e
+        if (copiedPendingDelete.isNotEmpty()) throw e
         onProgress(totalBytes, totalBytes)
     }
 }

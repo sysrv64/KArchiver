@@ -5,14 +5,12 @@ import com.kerneldroid.karchiver.data.elevation.ElevatedFS
 import com.kerneldroid.karchiver.data.elevation.elevatedUidFor
 import com.kerneldroid.karchiver.data.elevation.requireCaps
 import java.io.File
-import java.nio.file.Files
-import java.nio.file.StandardCopyOption
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-private const val NATIVE_ENGINE_UNAVAILABLE = "Native archive engine (libkarchiver_rs) is unavailable"
+internal const val NATIVE_ENGINE_UNAVAILABLE = "Native archive engine (libkarchiver_rs) is unavailable"
 
 internal fun isNonRetryableArchiveError(e: Throwable): Boolean {
     if (e is CancellationException) return true
@@ -151,24 +149,21 @@ internal suspend fun FileSystemRepository.compressImpl(
         val hasPassword = (passwordChars != null && passwordChars.isNotEmpty()) || !password.isNullOrEmpty()
         val result = runCatching {
             if (!RustBridge.isLoaded()) {
-                if (hasPassword) error("Password protection requires the native engine")
-                if (format != CompressFormat.ZIP) error("Native engine required for " + format.label)
-                fallbackZip(effectiveSources, outFile)
-            } else {
-                val srcPaths = effectiveSources.map { it.absolutePath }.toTypedArray()
-                val code = if (splitSizeBytes > 0L) {
-                    withWipedPasswordSource(password, passwordChars) {
-                        RustBridge.compressWithFullOptions(taskId, srcPaths, outFile.absolutePath, level, it, encryptHeader, splitSizeBytes)
-                    }
-                } else if (!hasPassword) {
-                    RustBridge.compress(taskId, srcPaths, outFile.absolutePath, level)
-                } else {
-                    withWipedPasswordSource(password, passwordChars) {
-                        RustBridge.compressWithPasswordOptions(taskId, srcPaths, outFile.absolutePath, level, it, encryptHeader)
-                    }
-                }
-                if (code != RustBridge.CODE_OK) error("Rust compress failed code=$code")
+                throw IllegalStateException(NATIVE_ENGINE_UNAVAILABLE)
             }
+            val srcPaths = effectiveSources.map { it.absolutePath }.toTypedArray()
+            val code = if (splitSizeBytes > 0L) {
+                withWipedPasswordSource(password, passwordChars) {
+                    RustBridge.compressWithFullOptions(taskId, srcPaths, outFile.absolutePath, level, it, encryptHeader, splitSizeBytes)
+                }
+            } else if (!hasPassword) {
+                RustBridge.compress(taskId, srcPaths, outFile.absolutePath, level)
+            } else {
+                withWipedPasswordSource(password, passwordChars) {
+                    RustBridge.compressWithPasswordOptions(taskId, srcPaths, outFile.absolutePath, level, it, encryptHeader)
+                }
+            }
+            if (code != RustBridge.CODE_OK) error("Rust compress failed code=$code")
         }
         val producedFiles: List<File> = if (result.isSuccess && (destViaElevated || destViaSaf)) {
             if (outFile.exists()) {
@@ -487,38 +482,3 @@ private suspend fun FileSystemRepository.extractElevated(
     }
 }
 
-private fun fallbackZip(sources: List<File>, dest: File) {
-    NativeFallback.report()
-    val destCanon = canonicalPathSafe(dest)
-    val parent = dest.parentFile ?: dest.absoluteFile.parentFile
-    parent?.mkdirs()
-    val part = File(parent, ".${dest.name}.${UUID.randomUUID()}.karchiver-part")
-    try {
-        java.util.zip.ZipOutputStream(part.outputStream().buffered()).use { zos ->
-            fun add(file: File, base: String) {
-                if (runCatching { Files.isSymbolicLink(file.toPath()) }.getOrDefault(false)) return
-                if (canonicalPathSafe(file) == destCanon) return
-                val entryName = if (base.isEmpty()) file.name else "$base/${file.name}"
-                if (file.isDirectory) {
-                    val dirEntry = java.util.zip.ZipEntry("$entryName/").apply {
-                        time = file.lastModified()
-                    }
-                    zos.putNextEntry(dirEntry)
-                    zos.closeEntry()
-                    file.listFiles()?.forEach { add(it, entryName) }
-                } else if (file.isFile) {
-                    val fileEntry = java.util.zip.ZipEntry(entryName).apply {
-                        time = file.lastModified()
-                    }
-                    zos.putNextEntry(fileEntry)
-                    file.inputStream().use { it.copyTo(zos) }
-                    zos.closeEntry()
-                }
-            }
-            sources.forEach { add(it, "") }
-        }
-        Files.move(part.toPath(), dest.toPath(), StandardCopyOption.REPLACE_EXISTING)
-    } finally {
-        runCatching { if (part.exists()) part.delete() }
-    }
-}

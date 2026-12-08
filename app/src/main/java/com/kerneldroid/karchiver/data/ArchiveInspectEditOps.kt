@@ -50,7 +50,7 @@ private suspend fun FileSystemRepository.tryPfdPreview(archive: File, password: 
 
 private fun normalPreview(archive: File, password: String?): PreviewListing {
     if (!RustBridge.isLoaded()) {
-        return fallbackPreview(archive)
+        throw IllegalStateException(NATIVE_ENGINE_UNAVAILABLE)
     }
     val json = if (password.isNullOrEmpty()) {
         RustBridge.listArchiveDetailed(archive.absolutePath)
@@ -71,7 +71,7 @@ private suspend fun FileSystemRepository.previewElevated(
             error("Elevated read access is disabled for this path")
         }
         requireCaps(archive, mode, elevatedUidFor(eng))
-        if (!RustBridge.isLoaded()) error("Native engine required")
+        if (!RustBridge.isLoaded()) throw IllegalStateException(NATIVE_ENGINE_UNAVAILABLE)
         val pfd = eng.openReadFd(archive.absolutePath)
         var fdOut: PreviewListing? = null
         if (pfd != null) {
@@ -152,7 +152,7 @@ private fun normalSearchArchiveContent(
     caseSensitive: Boolean,
     maxBytes: Long
 ): List<ArchiveContentMatch> {
-    if (!RustBridge.isLoaded()) error("Native engine required")
+    if (!RustBridge.isLoaded()) throw IllegalStateException(NATIVE_ENGINE_UNAVAILABLE)
     val json = withWipedPassword("") { RustBridge.searchArchiveContent(archive.absolutePath, needle, caseSensitive, maxBytes, it) }
     return parseSearchJson(json)
 }
@@ -221,7 +221,7 @@ private suspend fun FileSystemRepository.tryPfdTest(archive: File, password: Str
 
 private fun normalTest(archive: File, password: String?, taskId: Long = 0L): TestReport {
     if (!RustBridge.isLoaded()) {
-        return fallbackTest(archive)
+        throw IllegalStateException(NATIVE_ENGINE_UNAVAILABLE)
     }
     val json = if (password.isNullOrEmpty()) {
         RustBridge.testArchive(taskId, archive.absolutePath)
@@ -243,7 +243,7 @@ private suspend fun FileSystemRepository.testElevated(
             error("Elevated read access is disabled for this path")
         }
         requireCaps(archive, mode, elevatedUidFor(eng))
-        if (!RustBridge.isLoaded()) error("Native engine required")
+        if (!RustBridge.isLoaded()) throw IllegalStateException(NATIVE_ENGINE_UNAVAILABLE)
         val pfd = eng.openReadFd(archive.absolutePath)
         var fdOut: TestReport? = null
         if (pfd != null) {
@@ -282,13 +282,19 @@ private suspend fun FileSystemRepository.testElevated(
 internal suspend fun FileSystemRepository.deleteArchiveEntriesImpl(
     archive: File,
     names: List<String>,
-    password: String?
+    password: String?,
+    taskId: Long = 0L
 ): Result<Unit> = withContext(Dispatchers.IO) {
     if (names.isEmpty()) return@withContext Result.success(Unit)
     runCatching {
+        if (!RustBridge.isLoaded()) throw IllegalStateException(NATIVE_ENGINE_UNAVAILABLE)
         if (!archive.isFile || !archive.canWrite()) error("Editing requires a writable local file")
         if (isRarArchive(archive)) error("Editing RAR archives is not supported")
-        if (password.isNullOrEmpty()) {
+        if (taskId > 0L) {
+            withWipedPassword(password.orEmpty()) {
+                RustBridge.deleteArchiveEntriesWithTask(taskId, archive.absolutePath, names.toTypedArray(), it)
+            }
+        } else if (password.isNullOrEmpty()) {
             RustBridge.deleteArchiveEntries(archive.absolutePath, names.toTypedArray())
         } else {
             withWipedPassword(password) { RustBridge.deleteArchiveEntriesWithPassword(archive.absolutePath, names.toTypedArray(), it) }
@@ -300,12 +306,18 @@ internal suspend fun FileSystemRepository.renameArchiveEntryImpl(
     archive: File,
     from: String,
     to: String,
-    password: String?
+    password: String?,
+    taskId: Long = 0L
 ): Result<Unit> = withContext(Dispatchers.IO) {
     runCatching {
+        if (!RustBridge.isLoaded()) throw IllegalStateException(NATIVE_ENGINE_UNAVAILABLE)
         if (!archive.isFile || !archive.canWrite()) error("Editing requires a writable local file")
         if (isRarArchive(archive)) error("Editing RAR archives is not supported")
-        if (password.isNullOrEmpty()) {
+        if (taskId > 0L) {
+            withWipedPassword(password.orEmpty()) {
+                RustBridge.renameArchiveEntryWithTask(taskId, archive.absolutePath, from, to, it)
+            }
+        } else if (password.isNullOrEmpty()) {
             RustBridge.renameArchiveEntry(archive.absolutePath, from, to)
         } else {
             withWipedPassword(password) { RustBridge.renameArchiveEntryWithPassword(archive.absolutePath, from, to, it) }
@@ -317,14 +329,20 @@ internal suspend fun FileSystemRepository.addFilesToArchiveImpl(
     archive: File,
     sources: List<File>,
     destDir: String,
-    password: String?
+    password: String?,
+    taskId: Long = 0L
 ): Result<Unit> = withContext(Dispatchers.IO) {
     if (sources.isEmpty()) return@withContext Result.success(Unit)
     runCatching {
+        if (!RustBridge.isLoaded()) throw IllegalStateException(NATIVE_ENGINE_UNAVAILABLE)
         if (!archive.isFile || !archive.canWrite()) error("Editing requires a writable local file")
         if (isRarArchive(archive)) error("Editing RAR archives is not supported")
         val srcPaths = sources.map { it.absolutePath }.toTypedArray()
-        if (password.isNullOrEmpty()) {
+        if (taskId > 0L) {
+            withWipedPassword(password.orEmpty()) {
+                RustBridge.addFilesToArchiveWithTask(taskId, archive.absolutePath, srcPaths, destDir, it)
+            }
+        } else if (password.isNullOrEmpty()) {
             RustBridge.addFilesToArchive(archive.absolutePath, srcPaths, destDir)
         } else {
             withWipedPassword(password) { RustBridge.addFilesToArchiveWithPassword(archive.absolutePath, srcPaths, destDir, it) }
@@ -337,45 +355,20 @@ internal suspend fun FileSystemRepository.setArchiveEntryMetaImpl(
     entryName: String,
     modifiedMillis: Long,
     mode: Int,
-    password: String?
+    password: String?,
+    taskId: Long = 0L
 ): Result<Unit> = withContext(Dispatchers.IO) {
     runCatching {
+        if (!RustBridge.isLoaded()) throw IllegalStateException(NATIVE_ENGINE_UNAVAILABLE)
         if (isRarArchive(archive)) error("Editing RAR archives is not supported")
         if (!archive.isFile || !archive.canWrite()) error("Editing requires a writable local file")
         withWipedPassword(password.orEmpty()) {
-            RustBridge.setArchiveEntryMeta(archive.absolutePath, entryName, modifiedMillis, mode, it)
+            if (taskId > 0L) {
+                RustBridge.setArchiveEntryMetaWithTask(taskId, archive.absolutePath, entryName, modifiedMillis, mode, it)
+            } else {
+                RustBridge.setArchiveEntryMeta(archive.absolutePath, entryName, modifiedMillis, mode, it)
+            }
         }
-    }.recoverCatching { e ->
-        if (isNonRetryableArchiveError(e)) throw e
-        if (trySafSetArchiveEntryMeta(archive, entryName, modifiedMillis, mode, password)) return@recoverCatching
-        throw e
-    }
-}
-
-private suspend fun FileSystemRepository.trySafSetArchiveEntryMeta(
-    archive: File,
-    entryName: String,
-    modifiedMillis: Long,
-    mode: Int,
-    password: String?
-): Boolean {
-    if (!safAutoFallback) return false
-    val bridge = safBridge ?: return false
-    val tmp = tempDir ?: return false
-    val parent = archive.parentFile ?: return false
-    if (!RustBridge.isLoaded()) return false
-    val staging = File(tmp, "saf-meta-" + UUID.randomUUID()).apply { mkdirs() }
-    return try {
-        val staged = bridge.stageArchiveIn(archive, safVolumes, staging) ?: return false
-        withWipedPassword(password.orEmpty()) {
-            RustBridge.setArchiveEntryMeta(staged.absolutePath, entryName, modifiedMillis, mode, it)
-        }
-        bridge.copyInTree(listOf(CopyItem(staged, archive.name)), parent, false, safVolumes)
-    } catch (e: Exception) {
-        if (isNonRetryableArchiveError(e)) throw e
-        false
-    } finally {
-        runCatching { staging.deleteRecursively() }
     }
 }
 
@@ -438,53 +431,3 @@ private fun parsePreviewJson(json: String): PreviewListing {
     return PreviewListing(entries = entries, encrypted = encrypted)
 }
 
-private fun fallbackTest(archive: File): TestReport {
-    NativeFallback.report()
-    val zip = java.util.zip.ZipFile(archive)
-    try {
-        var total = 0L
-        var count = 0
-        val failures = ArrayList<TestFailure>()
-        val entries = zip.entries()
-        while (entries.hasMoreElements()) {
-            val e = entries.nextElement()
-            count++
-            if (e.isDirectory) continue
-            try {
-                zip.getInputStream(e).use { ins ->
-                    val buf = ByteArray(8192)
-                    var n = ins.read(buf)
-                    while (n >= 0) {
-                        total += n
-                        n = ins.read(buf)
-                    }
-                }
-            } catch (t: Throwable) {
-                failures.add(TestFailure(name = e.name, reason = t.message ?: "Read failed"))
-            }
-        }
-        return TestReport(entries = count, totalSize = total, failures = failures, passwordRequired = false)
-    } finally {
-        zip.close()
-    }
-}
-
-private fun fallbackPreview(archive: File): PreviewListing {
-    NativeFallback.report()
-    val zip = java.util.zip.ZipFile(archive)
-    try {
-        val entries = zip.entries().asSequence().map { e ->
-            PreviewEntry(
-                name = e.name,
-                size = if (e.isDirectory) 0L else e.size.coerceAtLeast(0L),
-                isDir = e.isDirectory,
-                encrypted = false,
-                modified = e.time.coerceAtLeast(0L),
-                mode = 0
-            )
-        }.sortedBy { it.name }.toList()
-        return PreviewListing(entries = entries, encrypted = false)
-    } finally {
-        zip.close()
-    }
-}

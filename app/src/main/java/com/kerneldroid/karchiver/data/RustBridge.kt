@@ -42,11 +42,15 @@ object RustBridge {
     @JvmStatic external fun searchArchiveContentFd(fd: Int, needle: String, caseSensitive: Boolean, maxBytes: Long, password: ByteArray, nameHint: String): String
     @JvmStatic external fun deleteArchiveEntries(archivePath: String, names: Array<String>)
     @JvmStatic external fun deleteArchiveEntriesWithPassword(archivePath: String, names: Array<String>, password: ByteArray)
+    @JvmStatic external fun deleteArchiveEntriesWithTask(taskId: Long, archivePath: String, names: Array<String>, password: ByteArray)
     @JvmStatic external fun renameArchiveEntry(archivePath: String, from: String, to: String)
     @JvmStatic external fun renameArchiveEntryWithPassword(archivePath: String, from: String, to: String, password: ByteArray)
+    @JvmStatic external fun renameArchiveEntryWithTask(taskId: Long, archivePath: String, from: String, to: String, password: ByteArray)
     @JvmStatic external fun addFilesToArchive(archivePath: String, srcPaths: Array<String>, destDir: String)
     @JvmStatic external fun addFilesToArchiveWithPassword(archivePath: String, srcPaths: Array<String>, destDir: String, password: ByteArray)
+    @JvmStatic external fun addFilesToArchiveWithTask(taskId: Long, archivePath: String, srcPaths: Array<String>, destDir: String, password: ByteArray)
     @JvmStatic external fun setArchiveEntryMeta(archivePath: String, name: String, modifiedMillis: Long, mode: Int, password: ByteArray)
+    @JvmStatic external fun setArchiveEntryMetaWithTask(taskId: Long, archivePath: String, name: String, modifiedMillis: Long, mode: Int, password: ByteArray)
     @JvmStatic external fun getTaskProgress(taskId: Long): LongArray
     @JvmStatic external fun cancelTask(taskId: Long)
 }

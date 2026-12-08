@@ -48,7 +48,13 @@ object TaskManager {
     private val nextId = AtomicLong(0L)
     private val byId = LinkedHashMap<Long, ArchiveTask>()
     private val completions = ConcurrentHashMap<Long, CompletableDeferred<ArchiveTask>>()
+    internal class ProgressSlot {
+        val done = AtomicLong(0L)
+        val total = AtomicLong(0L)
+    }
+
     private val stagingCounts = ConcurrentHashMap<Long, AtomicInteger>()
+    private val liveProgress = ConcurrentHashMap<Long, ProgressSlot>()
     private val cancelledIds = ConcurrentHashMap.newKeySet<Long>()
 
     private val _tasks = MutableStateFlow<List<ArchiveTask>>(emptyList())
@@ -239,6 +245,21 @@ object TaskManager {
         stagingCounts.remove(id)
     }
 
+    internal fun registerLiveProgress(id: Long): ProgressSlot {
+        val slot = ProgressSlot()
+        if (id > 0L) liveProgress[id] = slot
+        return slot
+    }
+
+    internal fun readLiveProgress(id: Long): Pair<Long, Long>? {
+        val slot = liveProgress[id] ?: return null
+        return Pair(slot.done.get(), slot.total.get())
+    }
+
+    internal fun clearLiveProgress(id: Long) {
+        liveProgress.remove(id)
+    }
+
     inline fun <T> withStaging(id: Long, block: () -> T): T {
         if (id <= 0L) return block()
         beginStaging(id)
@@ -298,6 +319,7 @@ object TaskManager {
         }
         if (finished != null && !finished.isActive) {
             clearStaging(id)
+            clearLiveProgress(id)
             completions[id]?.complete(finished)
         }
         evicted.forEach {
@@ -348,6 +370,7 @@ object TaskManager {
         finished.forEach {
             PasswordVault.wipe(it.id)
             clearStaging(it.id)
+            clearLiveProgress(it.id)
             completions[it.id]?.complete(it)
         }
         evicted.forEach {

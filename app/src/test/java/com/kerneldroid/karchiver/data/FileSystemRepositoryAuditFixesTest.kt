@@ -1,5 +1,8 @@
 package com.kerneldroid.karchiver.data
 
+import com.kerneldroid.karchiver.data.archive.TaskKind
+import com.kerneldroid.karchiver.data.archive.TaskManager
+import com.kerneldroid.karchiver.data.archive.TaskStatus
 import com.kerneldroid.karchiver.data.elevation.ElevatedEntry
 import com.kerneldroid.karchiver.data.elevation.ElevatedFS
 import com.kerneldroid.karchiver.data.elevation.ElevatedScopes
@@ -213,5 +216,71 @@ class FileSystemRepositoryAuditFixesTest {
         assertEquals("C", File(dir, "a.txt").readText())
         assertEquals("A", File(dir, "b.txt").readText())
         assertEquals("B", File(dir, "c.txt").readText())
+    }
+
+    @Test
+    fun copy_withTaskId_marksStagingDuringElevatedTransfer() = runBlocking {
+        val srcDir = tmp.newFolder("staging_src")
+        val dstDir = File(tmp.root, "staging_dst_unwritable").apply { mkdirs() }
+        val src = File(srcDir, "movie.mkv").apply { writeText("content") }
+        val taskId = TaskManager.create(TaskKind.COPY, "movie.mkv", dstDir.absolutePath)
+        TaskManager.markRunning(taskId)
+        var stagingObservedDuringCopy = false
+
+        val fakeElevated = object : ElevatedFS {
+            override suspend fun listFiles(dir: File): List<File>? = emptyList()
+            override suspend fun deleteRecursively(targets: List<File>): Boolean = false
+            override suspend fun copyInto(src: File, dst: File): Boolean {
+                stagingObservedDuringCopy = TaskManager.isStaging(taskId)
+                return true
+            }
+            override suspend fun mkdirs(dir: File): Boolean = true
+            override suspend fun chmod(path: File, mode: Int): Boolean = false
+        }
+        val repo = FileSystemRepository().apply {
+            elevatedScopes = ElevatedScopes(androidData = true, systemPaths = true, writeAccess = true)
+        }
+
+        // Force nativeCopy to fail by pointing at a non-existent source so elevated fallback runs
+        val missingSrc = File(srcDir, "root_only_file.bin")
+        assertFalse(missingSrc.exists())
+        try {
+            val res = repo.copy(
+                sources = listOf(missingSrc),
+                destDir = dstDir,
+                elevated = fakeElevated,
+                taskId = taskId
+            )
+            assertTrue(res.isSuccess)
+            assertTrue("TaskManager.isStaging must be true during elevated copy", stagingObservedDuringCopy)
+            assertFalse("TaskManager.isStaging must clear after elevated copy", TaskManager.isStaging(taskId))
+        } finally {
+            TaskManager.markFinished(taskId, TaskStatus.DONE)
+            TaskManager.clearFinished()
+        }
+    }
+
+    @Test
+    fun archiveOps_withoutNativeLibrary_failWithNativeEngineUnavailable() = runBlocking {
+        val dir = tmp.newFolder("no_native")
+        val src = File(dir, "a.txt").apply { writeText("hello") }
+        val zip = File(dir, "out.zip")
+        val repo = FileSystemRepository()
+
+        val compressRes = repo.compress(listOf(src), zip, CompressFormat.ZIP)
+        assertTrue(compressRes.isFailure)
+        assertTrue(compressRes.exceptionOrNull() is IllegalStateException)
+        assertEquals(NATIVE_ENGINE_UNAVAILABLE, compressRes.exceptionOrNull()?.message)
+
+        zip.writeBytes(byteArrayOf(0x50, 0x4B, 0x05, 0x06) + ByteArray(18))
+        val previewRes = repo.previewArchive(zip)
+        assertTrue(previewRes.isFailure)
+        assertTrue(previewRes.exceptionOrNull() is IllegalStateException)
+        assertEquals(NATIVE_ENGINE_UNAVAILABLE, previewRes.exceptionOrNull()?.message)
+
+        val testRes = repo.testArchive(zip)
+        assertTrue(testRes.isFailure)
+        assertTrue(testRes.exceptionOrNull() is IllegalStateException)
+        assertEquals(NATIVE_ENGINE_UNAVAILABLE, testRes.exceptionOrNull()?.message)
     }
 }

@@ -100,4 +100,33 @@ class TaskManagerTest {
         assertTrue(cancelAllCalled)
         assertTrue("isCancelled must flip true immediately on cancelAll()", TaskManager.isCancelled(id2))
     }
+
+    @Test
+    fun liveProgressSlotUpdatesLockFreeWithoutEmittingToTasksStateFlowUntilPolled() {
+        val id = TaskManager.create(TaskKind.COPY, "large.iso", "/dest")
+        TaskManager.markRunning(id)
+        val initialSnapshot = TaskManager.tasks.value
+
+        val slot = TaskManager.registerLiveProgress(id)
+        for (chunk in 1L..1000L) {
+            slot.total.set(1000L * 65536L)
+            slot.done.set(chunk * 65536L)
+        }
+
+        // Writing to the AtomicLong slot must not mutate or emit to StateFlow
+        assertEquals(initialSnapshot, TaskManager.tasks.value)
+        assertEquals(0L, TaskManager.tasks.value.first { it.id == id }.done)
+        assertEquals(Pair(1000L * 65536L, 1000L * 65536L), TaskManager.readLiveProgress(id))
+
+        // Poll tick publishes once to TaskManager
+        val (done, total) = TaskManager.readLiveProgress(id)!!
+        TaskManager.updateProgress(id, done, total, "50 MB/s", "< 1 min")
+        val updated = TaskManager.tasks.value.first { it.id == id }
+        assertEquals(1000L * 65536L, updated.done)
+        assertEquals(1000L * 65536L, updated.total)
+
+        // Finishing clears the live progress slot
+        TaskManager.markFinished(id, TaskStatus.DONE)
+        assertNull(TaskManager.readLiveProgress(id))
+    }
 }
