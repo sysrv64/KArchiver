@@ -2,7 +2,7 @@
 
 use std::fs::File;
 use std::io::{self, BufReader, BufWriter, Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use bzip2::Compression as BzCompression;
 use bzip2::read::MultiBzDecoder;
@@ -25,7 +25,7 @@ use crate::error::{ArchiveError, Result, classify_io};
 use crate::format::Format;
 use crate::io_util::{
     IO_BUF_CAP, fast_copy, worker_threads,
-    AtomicFile, LimitState, LimitedReader, Limits, check_cancelled, create_dir_all_checked,
+    AtomicFile, CancelReader, LimitState, LimitedReader, Limits, check_cancelled, create_dir_all_checked,
     create_output_file, finish_bufwriter, log_warn, progress_add, progress_reset,
     apply_dir_mtimes_bottom_up, reject_symlink_ancestors, safe_join, safe_link_target,
     sanitize_entry_name, set_file_mode, set_file_mtime,
@@ -226,7 +226,41 @@ fn open_tar_reader(archive: &Path, format: Format) -> Result<Box<dyn Read>> {
     open_tar_reader_from_file(File::open(archive)?, format)
 }
 
-fn link_or_copy(target: &Path, out: &Path) -> Result<()> {
+/// Wrap the outer decompressed TAR stream with cancellation + a stream-level
+/// byte budget bounded by `limits.max_total_size`, `limits.read_budget`, and
+/// `ratio_allowance` (plus bounded 512-byte TAR header framing slack) so
+/// skipped entries and giant PAX/GNU headers (`'L'`/`'x'`) cannot bypass
+/// `LimitState` or OOM before `extract_entry`.
+fn wrap_outer_stream(
+    reader: Box<dyn Read>,
+    archive_compressed: u64,
+    limits: &Limits,
+) -> Box<dyn Read> {
+    let ratio_budget = if archive_compressed > 0 {
+        LimitState::new(limits).ratio_allowance(archive_compressed)
+    } else {
+        u64::MAX
+    };
+    let base_budget = limits
+        .max_total_size
+        .min(limits.read_budget)
+        .min(ratio_budget);
+    let header_slack = (base_budget / 4).clamp(4096, 16 * 1024 * 1024);
+    let outer_limit = base_budget.saturating_add(header_slack);
+    Box::new(LimitedReader::without_progress(
+        CancelReader::new(reader),
+        outer_limit,
+    ))
+}
+
+fn link_or_copy(
+    target: &Path,
+    out: &Path,
+    name: &str,
+    state: &mut LimitState,
+    archive_compressed: u64,
+) -> Result<()> {
+    check_cancelled()?;
     if let Ok(out_md) = std::fs::symlink_metadata(out)
         && out_md.file_type().is_symlink()
     {
@@ -261,7 +295,7 @@ fn link_or_copy(target: &Path, out: &Path) -> Result<()> {
     match std::fs::hard_link(target, out) {
         Ok(()) => Ok(()),
         Err(link_err) => {
-            let mut src_file = match File::open(target) {
+            let src_file = match File::open(target) {
                 Ok(f) => f,
                 Err(copy_err) => {
                     log_warn(format!(
@@ -271,10 +305,10 @@ fn link_or_copy(target: &Path, out: &Path) -> Result<()> {
                     return Ok(());
                 }
             };
+            let opened_md = src_file.metadata()?;
             #[cfg(unix)]
             {
                 use std::os::unix::fs::MetadataExt;
-                let opened_md = src_file.metadata()?;
                 if opened_md.dev() != target_md.dev() || opened_md.ino() != target_md.ino() {
                     return Err(ArchiveError::security(format!(
                         "hardlink target changed during open: {}",
@@ -284,21 +318,67 @@ fn link_or_copy(target: &Path, out: &Path) -> Result<()> {
             }
             #[cfg(not(unix))]
             let _ = &target_md;
-            let dst_file = create_output_file(out)?;
-            let mut writer = BufWriter::with_capacity(IO_BUF_CAP, dst_file);
-            if let Err(copy_err) = fast_copy(&mut src_file, &mut writer) {
-                drop(writer);
-                let _ = std::fs::remove_file(out);
-                log_warn(format!(
-                    "skipping hardlink {}: {link_err} (copy failed: {copy_err})",
-                    out.display()
-                ));
-                return Ok(());
+
+            let src_len = opened_md.len();
+            state.check_entry_size(name, src_len)?;
+            if archive_compressed > 0 {
+                state.check_ratio(
+                    name,
+                    archive_compressed,
+                    state.total_out().saturating_add(src_len),
+                )?;
             }
-            writer.flush()?;
-            drop(writer);
-            set_file_mode(out)?;
-            Ok(())
+            let ratio_rem = if archive_compressed > 0 {
+                state
+                    .ratio_allowance(archive_compressed)
+                    .saturating_sub(state.total_out())
+            } else {
+                u64::MAX
+            };
+            let allowance = state.allowance(Some(src_len)).min(ratio_rem);
+
+            let dst_file = create_output_file(out)?;
+            let mut partial = true;
+            let copy_res = (|| -> Result<()> {
+                let mut writer = BufWriter::with_capacity(IO_BUF_CAP, dst_file);
+                let mut limited = LimitedReader::new(CancelReader::new(src_file), allowance);
+                match fast_copy(&mut limited, &mut writer).map_err(classify_io) {
+                    Ok(_) => {}
+                    Err(copy_err) if copy_err.is_fatal() => {
+                        let _ = state.account_bytes(limited.count());
+                        return Err(copy_err);
+                    }
+                    Err(copy_err) => {
+                        let _ = state.account_bytes(limited.count());
+                        drop(writer);
+                        let _ = std::fs::remove_file(out);
+                        log_warn(format!(
+                            "skipping hardlink {}: {link_err} (copy failed: {copy_err})",
+                            out.display()
+                        ));
+                        partial = false;
+                        return Ok(());
+                    }
+                }
+                writer.flush()?;
+                drop(writer);
+                set_file_mode(out)?;
+                let written = limited.count();
+                if archive_compressed > 0 {
+                    state.check_ratio(
+                        name,
+                        archive_compressed,
+                        state.total_out().saturating_add(written),
+                    )?;
+                }
+                state.account_bytes(written)?;
+                partial = false;
+                Ok(())
+            })();
+            if partial {
+                let _ = std::fs::remove_file(out);
+            }
+            copy_res
         }
     }
 }
@@ -325,6 +405,39 @@ fn extract_entry<R: Read>(
         .map_err(ArchiveError::backend)?;
 
     if filter.is_some_and(|f| !crate::backend::filter_matches(&name, f)) {
+        if entry_type.is_file() || entry.size() > 0 {
+            let declared = entry.size();
+            if archive_compressed > 0 {
+                state.check_ratio(
+                    &name,
+                    archive_compressed,
+                    state.total_out().saturating_add(declared),
+                )?;
+            }
+            let ratio_rem = if archive_compressed > 0 {
+                state
+                    .ratio_allowance(archive_compressed)
+                    .saturating_sub(state.total_out())
+            } else {
+                u64::MAX
+            };
+            let allowance = state.allowance(Some(declared)).min(ratio_rem);
+            let mut limited = LimitedReader::without_progress(entry, allowance);
+            let drain_res = fast_copy(&mut limited, &mut io::sink()).map_err(classify_io);
+            let drained = limited.count();
+            if let Err(e) = drain_res {
+                let _ = state.account_bytes(drained);
+                return Err(e);
+            }
+            if archive_compressed > 0 {
+                state.check_ratio(
+                    &name,
+                    archive_compressed,
+                    state.total_out().saturating_add(drained),
+                )?;
+            }
+            state.account_bytes(drained)?;
+        }
         return Ok(());
     }
 
@@ -373,7 +486,7 @@ fn extract_entry<R: Read>(
             .ok_or_else(|| ArchiveError::invalid("hardlink without target"))?;
         let target = safe_join(root, &target.to_string_lossy())?;
         reject_symlink_ancestors(root, &target)?;
-        link_or_copy(&target, &out)?;
+        link_or_copy(&target, &out, &name, state, archive_compressed)?;
         return Ok(());
     }
 
@@ -492,8 +605,9 @@ fn extract_with_reader(
     progress_reset(0);
     std::fs::create_dir_all(dest)?;
     let dest_root = std::fs::canonicalize(dest)?;
-    let mut tar = Archive::new(reader);
-    let entries = tar.entries().map_err(ArchiveError::backend)?;
+    let bounded_reader = wrap_outer_stream(reader, archive_compressed, limits);
+    let mut tar = Archive::new(bounded_reader);
+    let entries = tar.entries().map_err(classify_io)?;
     let mut state = LimitState::new(limits);
     let mut warnings: Vec<String> = Vec::new();
     let mut dir_mtimes: Vec<(PathBuf, u64)> = Vec::new();
@@ -503,7 +617,11 @@ fn extract_with_reader(
         let mut entry = match entry {
             Ok(e) => e,
             Err(e) => {
-                warnings.push(format!("tar entry: {e}"));
+                let err = classify_io(e);
+                if err.is_fatal() {
+                    return Err(err);
+                }
+                warnings.push(format!("tar entry: {err}"));
                 continue;
             }
         };
@@ -655,10 +773,59 @@ fn test_link_target(entry: &tar::Entry<'_, impl Read>, name: &str) -> Result<()>
             "link '{name}' has empty target"
         )));
     }
-    if Path::new(&target).is_absolute() {
+    if target.as_bytes().contains(&0) {
         return Err(ArchiveError::security(format!(
-            "link '{name}' has absolute target"
+            "link '{name}' has NUL byte in target"
         )));
+    }
+    let normalized = target.replace('\\', "/");
+    let bytes = normalized.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        return Err(ArchiveError::security(format!(
+            "link '{name}' has drive letter in target: {target:?}"
+        )));
+    }
+    let raw = Path::new(&normalized);
+    if raw.is_absolute() {
+        return Err(ArchiveError::security(format!(
+            "link '{name}' has absolute target: {target:?}"
+        )));
+    }
+    if entry.header().entry_type() == EntryType::Link {
+        sanitize_entry_name(&target)?;
+        return Ok(());
+    }
+    let clean_name = sanitize_entry_name(name)?;
+    let mut depth: usize = Path::new(&clean_name)
+        .parent()
+        .map(|p| {
+            p.components()
+                .filter(|c| matches!(c, Component::Normal(_)))
+                .count()
+        })
+        .unwrap_or(0);
+    let mut saw_normal = false;
+    for component in raw.components() {
+        match component {
+            Component::CurDir => {}
+            Component::RootDir | Component::Prefix(_) => {
+                return Err(ArchiveError::security(format!(
+                    "link '{name}' has absolute target: {target:?}"
+                )));
+            }
+            Component::ParentDir => {
+                if depth == 0 || saw_normal {
+                    return Err(ArchiveError::security(format!(
+                        "link '{name}' target escapes destination: {target:?}"
+                    )));
+                }
+                depth -= 1;
+            }
+            Component::Normal(_) => {
+                depth += 1;
+                saw_normal = true;
+            }
+        }
     }
     Ok(())
 }
@@ -689,8 +856,9 @@ fn test_with_reader(
     limits: &Limits,
 ) -> Result<TestReport> {
     progress_reset(0);
-    let mut tar = Archive::new(reader);
-    let entries = tar.entries().map_err(ArchiveError::backend)?;
+    let bounded_reader = wrap_outer_stream(reader, archive_compressed, limits);
+    let mut tar = Archive::new(bounded_reader);
+    let entries = tar.entries().map_err(classify_io)?;
     let mut state = LimitState::new(limits);
     let mut failures: Vec<TestFailure> = Vec::new();
     let mut total_size: u64 = 0;
@@ -701,9 +869,13 @@ fn test_with_reader(
         let mut entry = match entry {
             Ok(e) => e,
             Err(e) => {
+                let err = classify_io(e);
+                if err.is_fatal() {
+                    return Err(err);
+                }
                 failures.push(TestFailure {
                     name: "tar entry".to_string(),
-                    reason: e.to_string(),
+                    reason: err.to_string(),
                 });
                 continue;
             }
@@ -1477,7 +1649,8 @@ mod edit_tests {
         let target = dir.path().join("target.bin");
         let out = dir.path().join("out.bin");
         std::fs::write(&target, b"payload").unwrap();
-        link_or_copy(&target, &out).unwrap();
+        let mut state = LimitState::new(&Limits::default());
+        link_or_copy(&target, &out, "out.bin", &mut state, 0).unwrap();
         assert_eq!(std::fs::read(&out).unwrap(), b"payload");
     }
 

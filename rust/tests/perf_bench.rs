@@ -85,6 +85,7 @@ fn bench_format(name: &str, format: Format, ext: &str, src: &Path, total_bytes: 
 }
 
 #[test]
+#[ignore = "heavy benchmark; run with -- --ignored"]
 fn benchmark_all_core_formats() {
     let dir = tempdir().unwrap();
     let src = dir.path().join("dataset");

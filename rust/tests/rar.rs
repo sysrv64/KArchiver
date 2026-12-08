@@ -174,19 +174,28 @@ fn rar_pack_with_password_roundtrip() {
 }
 
 #[test]
-fn rar_pack_empty_dir_fails_cleanly() {
+fn rar_pack_empty_dir_preserves_directory() {
     let dir = tempdir().unwrap();
     let empty = dir.path().join("empty");
     fs::create_dir_all(&empty).unwrap();
-    let err = backend::compress(
+    let archive = dir.path().join("out.rar");
+    backend::compress(
         &[empty],
-        &dir.path().join("out.rar"),
+        &archive,
         Format::Rar,
         &Limits::default(),
         &CompressionOptions::default(),
     )
-    .unwrap_err();
-    assert!(err.to_string().contains("no files"), "{err}");
+    .unwrap();
+    let listing = backend::list_detailed(&archive, Format::Rar).unwrap();
+    assert!(
+        listing.entries.iter().any(|e| e.is_dir && e.name.contains("empty")),
+        "expected empty directory entry in RAR listing: {:?}",
+        listing.entries
+    );
+    let out = dir.path().join("extracted");
+    backend::extract(&archive, &out, Format::Rar, &Limits::default()).unwrap();
+    assert!(out.join("empty").is_dir());
 }
 
 #[test]

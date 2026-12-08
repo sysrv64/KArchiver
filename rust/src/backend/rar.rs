@@ -9,6 +9,8 @@ use std::fs::File;
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use rars::{
     ArchiveReadOptions, ArchiveReader, ArchiveVersion, AttrSource, Builder,
@@ -245,6 +247,44 @@ struct Shared {
     total_written: u64,
     max_total: u64,
     max_read: u64,
+    ratio_allowance: u64,
+}
+
+impl Shared {
+    fn account_written(&mut self, n: u64) -> io::Result<()> {
+        self.total_written = self.total_written.saturating_add(n);
+        if self.total_written > self.max_total {
+            let e = ArchiveError::limit(format!(
+                "total output {} exceeds limit {}",
+                self.total_written, self.max_total
+            ));
+            self.abort = Some(e);
+            return Err(io::Error::other(format!(
+                "{LIMIT_MARKER}: total output exceeds limit"
+            )));
+        }
+        if self.total_written > self.max_read {
+            let e = ArchiveError::limit(format!(
+                "read output {} exceeds read budget {}",
+                self.total_written, self.max_read
+            ));
+            self.abort = Some(e);
+            return Err(io::Error::other(format!(
+                "{LIMIT_MARKER}: read budget exhausted"
+            )));
+        }
+        if self.total_written > self.ratio_allowance {
+            let e = ArchiveError::limit(format!(
+                "decompressed output {} exceeds compression ratio allowance {}",
+                self.total_written, self.ratio_allowance
+            ));
+            self.abort = Some(e);
+            return Err(io::Error::other(format!(
+                "{LIMIT_MARKER}: compression ratio limit exceeded"
+            )));
+        }
+        Ok(())
+    }
 }
 
 struct EntryRecord {
@@ -298,17 +338,7 @@ impl<W: Write> Write for BudgetWriter<W> {
             .entry(self.index)
             .and_modify(|v| *v = v.saturating_add(n as u64))
             .or_insert(n as u64);
-        shared.total_written = shared.total_written.saturating_add(n as u64);
-        if shared.total_written > shared.max_total {
-            let e = ArchiveError::limit(format!(
-                "total output {} exceeds limit {}",
-                shared.total_written, shared.max_total
-            ));
-            shared.abort = Some(e);
-            return Err(io::Error::other(format!(
-                "{LIMIT_MARKER}: total output exceeds limit"
-            )));
-        }
+        shared.account_written(n as u64)?;
         Ok(n)
     }
 
@@ -323,12 +353,16 @@ struct Discard {
 
 impl Write for Discard {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        if let Some(e) = self.shared.borrow().abort.as_ref() {
-            return Err(marker_error(e));
+        {
+            let shared = self.shared.borrow();
+            if let Some(e) = shared.abort.as_ref() {
+                return Err(marker_error(e));
+            }
         }
         if is_cancelled() {
             return Err(io::Error::other(CANCEL_MARKER));
         }
+        self.shared.borrow_mut().account_written(buf.len() as u64)?;
         Ok(buf.len())
     }
 
@@ -425,7 +459,7 @@ fn compress_impl(
 ) -> Result<()> {
     let af = AtomicFile::new(dest)?;
     let entries = collect_sources(sources, &[dest, af.path()], limits)?;
-    if entries.iter().all(|e| e.is_dir) {
+    if entries.is_empty() {
         return Err(ArchiveError::invalid("no files to archive"));
     }
     let mut builder = Builder::new(ArchiveVersion::Rar50);
@@ -438,6 +472,9 @@ fn compress_impl(
     for e in &entries {
         check_cancelled()?;
         if e.is_dir {
+            builder
+                .add_directory(e.name.as_bytes().to_vec(), None, None)
+                .map_err(|e| map_err(e, password.is_some()))?;
             continue;
         }
         builder
@@ -571,11 +608,21 @@ fn extract_impl(
             .or_default()
             .push_back(member.meta.unpacked_size);
     }
+    let archive_compressed = rar_archive_compressed_size(archive);
+    if archive_compressed > 0 {
+        ratio_state.check_ratio("archive", archive_compressed, total)?;
+    }
+    let ratio_allowance = if archive_compressed > 0 {
+        ratio_state.ratio_allowance(archive_compressed)
+    } else {
+        u64::MAX
+    };
     crate::io_util::progress_reset(total);
     let mut state = LimitState::new(limits);
     let shared = Rc::new(RefCell::new(Shared {
         max_total: limits.max_total_size,
         max_read: limits.read_budget,
+        ratio_allowance,
         ..Shared::default()
     }));
     let mut warnings: Vec<String> = Vec::new();
@@ -598,11 +645,6 @@ fn extract_impl(
             &mut counter,
         )
     };
-
-    let archive_compressed = rar_archive_compressed_size(archive);
-    if archive_compressed > 0 {
-        ratio_state.check_ratio("archive", archive_compressed, total)?;
-    }
 
     let result = if volumes.len() == 1 {
         volumes[0].extract_to_with_options(read_options(clean, limits), open_cb)
@@ -842,9 +884,15 @@ pub fn search_content(
     let have_password = clean.is_some();
     let volumes = open_volumes(archive, clean, &limits)?;
     let out: Rc<RefCell<Vec<ContentMatch>>> = Rc::new(RefCell::new(Vec::new()));
+    let early_stop = Arc::new(AtomicBool::new(false));
     let needle = needle.to_string();
+    const MAX_RAR_SEARCH_MATCHES: usize = 1000;
     let mut open_cb = |meta: &ExtractedEntryMeta| {
         if is_cancelled() {
+            return Err(rars::Error::Cancelled);
+        }
+        if out.borrow().len() >= MAX_RAR_SEARCH_MATCHES {
+            early_stop.store(true, Ordering::Relaxed);
             return Err(rars::Error::Cancelled);
         }
         if meta.is_directory || is_symlink(meta) {
@@ -855,6 +903,8 @@ pub fn search_content(
                 scanner,
                 name: meta.name_lossy(),
                 out: Rc::clone(&out),
+                early_stop: Arc::clone(&early_stop),
+                max_matches: MAX_RAR_SEARCH_MATCHES,
             }) as Box<dyn Write>),
             None => Ok(Box::new(io::sink()) as Box<dyn Write>),
         }
@@ -867,6 +917,9 @@ pub fn search_content(
     if is_cancelled() {
         return Err(ArchiveError::Cancelled);
     }
+    if early_stop.load(Ordering::Relaxed) {
+        return Ok(out.borrow().clone());
+    }
     match result {
         Ok(()) => Ok(out.borrow().clone()),
         Err(e) => Err(map_err(e, have_password)),
@@ -877,6 +930,8 @@ struct SearchWriter {
     scanner: Scanner,
     name: String,
     out: Rc<RefCell<Vec<ContentMatch>>>,
+    early_stop: Arc<AtomicBool>,
+    max_matches: usize,
 }
 
 impl Write for SearchWriter {
@@ -884,7 +939,14 @@ impl Write for SearchWriter {
         if is_cancelled() {
             return Err(io::Error::other(CANCEL_MARKER));
         }
+        if self.scanner.is_done() {
+            return Ok(buf.len());
+        }
         self.scanner.feed(buf);
+        if self.out.borrow().len() >= self.max_matches {
+            self.early_stop.store(true, Ordering::Relaxed);
+            return Err(io::Error::other("karchiver_search_done"));
+        }
         Ok(buf.len())
     }
 
@@ -918,12 +980,43 @@ pub fn test_with_password(archive: &Path, limits: &Limits, password: &str) -> Re
 
 fn rar_archive_compressed_size(archive: &Path) -> u64 {
     if let Ok(Some(vols)) = resolve_rar_part_volumes(archive) {
-        vols.iter()
+        return vols
+            .iter()
             .filter_map(|p| std::fs::metadata(p).ok().map(|m| m.len()))
-            .fold(0u64, u64::saturating_add)
-    } else {
-        std::fs::metadata(archive).map(|m| m.len()).unwrap_or(0)
+            .fold(0u64, u64::saturating_add);
     }
+    let mut total = std::fs::metadata(archive).map(|m| m.len()).unwrap_or(0);
+    // Also sum legacy multi-volume sets: `<base>.rar`, `<base>.r00`, `<base>.r01`, ...
+    let is_rar = archive
+        .extension()
+        .is_some_and(|ext| ext.to_string_lossy().eq_ignore_ascii_case("rar"));
+    if is_rar {
+        let mut index = 0usize;
+        loop {
+            let letter_offset = (index / 100) as u8;
+            let letter = b'r'.saturating_add(letter_offset);
+            if letter > b'z' {
+                break;
+            }
+            let num = index % 100;
+            let lower_ext = format!("{}{:02}", letter as char, num);
+            let upper_ext = format!("{}{:02}", (letter as char).to_ascii_uppercase(), num);
+            let next_lower = archive.with_extension(&lower_ext);
+            let next_upper = archive.with_extension(&upper_ext);
+            let next = if next_lower.exists() {
+                next_lower
+            } else if next_upper.exists() {
+                next_upper
+            } else {
+                break;
+            };
+            if let Ok(md) = std::fs::metadata(&next) {
+                total = total.saturating_add(md.len());
+            }
+            index += 1;
+        }
+    }
+    total
 }
 
 fn test_impl(archive: &Path, limits: &Limits, password: Option<&[u8]>) -> Result<TestReport> {
@@ -936,6 +1029,7 @@ fn test_impl(archive: &Path, limits: &Limits, password: Option<&[u8]>) -> Result
     let mut state = LimitState::new(limits);
     let mut entries = 0usize;
     let mut total_size = 0u64;
+    let mut member_sizes: HashMap<Vec<u8>, VecDeque<u64>> = HashMap::new();
     for member in &members {
         check_cancelled()?;
         entries += 1;
@@ -951,14 +1045,34 @@ fn test_impl(archive: &Path, limits: &Limits, password: Option<&[u8]>) -> Result
         }
         state.finish_entry(&name, Some(declared), declared)?;
         total_size = total_size.saturating_add(declared);
+        member_sizes
+            .entry(member.meta.name.clone())
+            .or_default()
+            .push_back(declared);
     }
     if archive_compressed > 0 {
         state.check_ratio("archive", archive_compressed, total_size)?;
     }
+    crate::io_util::progress_reset(total_size);
+    let mut on_member = |meta: &ExtractedEntryMeta| -> RarsResult<()> {
+        if is_cancelled() {
+            return Err(rars::Error::Cancelled);
+        }
+        if !meta.is_directory
+            && let Some(sz) = member_sizes.get_mut(&meta.name).and_then(VecDeque::pop_front)
+        {
+            crate::io_util::progress_add(sz);
+        }
+        Ok(())
+    };
     let test_res = if volumes.len() == 1 {
-        volumes[0].test_with_options(read_options(clean, limits))
+        volumes[0].test_with_options_and_callback(read_options(clean, limits), &mut on_member)
     } else {
-        rars::test_volumes_with_options(&volumes, read_options(clean, limits))
+        rars::test_volumes_with_options_and_callback(
+            &volumes,
+            read_options(clean, limits),
+            &mut on_member,
+        )
     };
     match test_res {
         Ok(()) => Ok(TestReport {

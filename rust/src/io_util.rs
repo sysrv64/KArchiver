@@ -469,6 +469,24 @@ impl LimitState {
         Ok(())
     }
 
+    /// Validate that an additional `size` bytes fits within both the per-entry
+    /// and total output limits without incrementing the entry counter.
+    pub fn check_entry_size(&self, name: &str, size: u64) -> Result<()> {
+        if size > self.limits.max_entry_size {
+            return Err(ArchiveError::limit(format!(
+                "entry '{name}' size {size} exceeds per-entry limit {}",
+                self.limits.max_entry_size
+            )));
+        }
+        if self.total_out.saturating_add(size) > self.limits.max_total_size {
+            return Err(ArchiveError::limit(format!(
+                "output exceeds total limit {}",
+                self.limits.max_total_size
+            )));
+        }
+        Ok(())
+    }
+
     /// Maximum uncompressed bytes allowed for a given `compressed` byte count
     /// before [`Self::check_ratio`] would reject the archive as a zip bomb.
     pub fn ratio_allowance(&self, compressed: u64) -> u64 {
@@ -560,6 +578,7 @@ pub struct LimitedReader<R> {
     remaining: u64,
     count: u64,
     hit: bool,
+    track_progress: bool,
     task: Arc<TaskState>,
 }
 
@@ -571,6 +590,20 @@ impl<R: Read> LimitedReader<R> {
             remaining: limit,
             count: 0,
             hit: false,
+            track_progress: true,
+            task: task_register(current_task()),
+        }
+    }
+
+    /// Wrap `inner` with a byte allowance without adding read bytes to task
+    /// progress (used for outer stream guards and skipped-entry drains).
+    pub fn without_progress(inner: R, limit: u64) -> Self {
+        Self {
+            inner,
+            remaining: limit,
+            count: 0,
+            hit: false,
+            track_progress: false,
             task: task_register(current_task()),
         }
     }
@@ -606,7 +639,9 @@ impl<R: Read> Read for LimitedReader<R> {
         let n = self.inner.read(&mut buf[..cap])?;
         self.remaining -= n as u64;
         self.count += n as u64;
-        self.task.add(n as u64);
+        if self.track_progress {
+            self.task.add(n as u64);
+        }
         Ok(n)
     }
 }

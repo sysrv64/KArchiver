@@ -305,14 +305,6 @@ fn compress_impl(
     for e in &entries {
         check_cancelled()?;
         if e.is_dir {
-            flush_solid_batch(
-                &mut writer,
-                &mut batch_entries,
-                &mut batch_readers,
-                &mut batch_meta,
-                &mut state,
-            )?;
-            batch_bytes = 0;
             let entry = ArchiveEntry::new_directory(&e.name);
             writer
                 .push_archive_entry::<io::Empty>(entry, None)
@@ -564,11 +556,51 @@ fn extract_with_reader(
         }
         let name = entry.name().to_string();
         if filter.is_some_and(|f| !crate::backend::filter_matches(&name, f)) {
-            let mut cancellable = CancelReader::new(&mut *data);
-            let _ = io::copy(&mut cancellable, &mut io::sink());
-            if is_cancelled() {
-                fatal = Some(ArchiveError::Cancelled);
-                return Err(sevenz_rust2::Error::Unsupported("karchiver fatal".into()));
+            if !entry.is_directory() {
+                let declared = entry.size();
+                if archive_compressed > 0
+                    && let Err(e) = state.check_ratio(
+                        &name,
+                        archive_compressed,
+                        state.total_out().saturating_add(declared),
+                    )
+                {
+                    fatal = Some(e);
+                    return Err(sevenz_rust2::Error::Unsupported("karchiver fatal".into()));
+                }
+                let ratio_rem = if archive_compressed > 0 {
+                    state
+                        .ratio_allowance(archive_compressed)
+                        .saturating_sub(state.total_out())
+                } else {
+                    u64::MAX
+                };
+                let allowance = state.allowance(Some(declared)).min(ratio_rem);
+                let mut limited = LimitedReader::without_progress(&mut *data, allowance);
+                let drain_res = fast_copy(&mut limited, &mut io::sink()).map_err(classify_io);
+                let drained = limited.count();
+                if let Err(e) = drain_res {
+                    let _ = state.account_bytes(drained);
+                    if e.is_fatal() {
+                        fatal = Some(e);
+                        return Err(sevenz_rust2::Error::Unsupported("karchiver fatal".into()));
+                    }
+                    return Ok(true);
+                }
+                if archive_compressed > 0
+                    && let Err(e) = state.check_ratio(
+                        &name,
+                        archive_compressed,
+                        state.total_out().saturating_add(drained),
+                    )
+                {
+                    fatal = Some(e);
+                    return Err(sevenz_rust2::Error::Unsupported("karchiver fatal".into()));
+                }
+                if let Err(e) = state.account_bytes(drained) {
+                    fatal = Some(e);
+                    return Err(sevenz_rust2::Error::Unsupported("karchiver fatal".into()));
+                }
             }
             return Ok(true);
         }
@@ -589,10 +621,25 @@ fn extract_with_reader(
             }
             Err(e) => {
                 warnings.push(format!("{name}: {e}"));
-                let mut cancellable = CancelReader::new(&mut *data);
-                let _ = io::copy(&mut cancellable, &mut io::sink());
-                if is_cancelled() {
-                    fatal = Some(ArchiveError::Cancelled);
+                let ratio_rem = if archive_compressed > 0 {
+                    state
+                        .ratio_allowance(archive_compressed)
+                        .saturating_sub(state.total_out())
+                } else {
+                    u64::MAX
+                };
+                let allowance = state.allowance(Some(entry.size())).min(ratio_rem);
+                let mut limited = LimitedReader::without_progress(&mut *data, allowance);
+                let drain_res = fast_copy(&mut limited, &mut io::sink()).map_err(classify_io);
+                let drained = limited.count();
+                if let Err(de) = drain_res {
+                    let _ = state.account_bytes(drained);
+                    if de.is_fatal() {
+                        fatal = Some(de);
+                        return Err(sevenz_rust2::Error::Unsupported("karchiver fatal".into()));
+                    }
+                } else if let Err(ae) = state.account_bytes(drained) {
+                    fatal = Some(ae);
                     return Err(sevenz_rust2::Error::Unsupported("karchiver fatal".into()));
                 }
                 Ok(true)
@@ -1076,7 +1123,8 @@ fn validate_rename(existing: &[String], from: &str, to: &str) -> Result<()> {
 
 fn drain_entry(data: &mut dyn Read) -> Result<()> {
     let mut cancellable = CancelReader::new(data);
-    io::copy(&mut cancellable, &mut io::sink()).map_err(classify_io)?;
+    let drained = fast_copy(&mut cancellable, &mut io::sink()).map_err(classify_io)?;
+    progress_add(drained);
     Ok(())
 }
 
@@ -1098,12 +1146,28 @@ fn edit_impl(
     let mut reader =
         ArchiveReader::open(archive, pw).map_err(|e| map_open_err_pw(e, have_password))?;
 
-    let existing: Vec<String> = reader
-        .archive()
-        .files
-        .iter()
-        .map(|f| trim_name(f.name()))
-        .collect();
+    let (existing, encrypted_names, existing_bytes): (Vec<String>, HashSet<String>, u64) = {
+        let parsed = reader.archive();
+        let names = parsed.files.iter().map(|f| trim_name(f.name())).collect();
+        let enc = parsed
+            .files
+            .iter()
+            .enumerate()
+            .filter(|(i, f)| !f.is_directory() && entry_is_encrypted(parsed, *i))
+            .map(|(_, f)| f.name().to_string())
+            .collect();
+        let bytes = parsed
+            .files
+            .iter()
+            .filter(|f| !f.is_directory())
+            .fold(0u64, |acc, f| acc.saturating_add(f.size()));
+        (names, enc, bytes)
+    };
+    if !encrypted_names.is_empty() && !have_password {
+        return Err(ArchiveError::password_required(
+            "archive requires a password",
+        ));
+    }
     if let EditKind::Rename { from, to } = &kind {
         validate_rename(&existing, from, to)?;
     }
@@ -1126,7 +1190,11 @@ fn edit_impl(
     } else {
         writer.set_content_methods(vec![lzma2_options(None).into()]);
     }
-    progress_reset(existing.len() as u64 + additions.len() as u64);
+    let addition_bytes = additions
+        .iter()
+        .filter(|e| !e.is_dir)
+        .fold(0u64, |acc, e| acc.saturating_add(e.size));
+    progress_reset(existing_bytes.saturating_add(addition_bytes));
 
     let mut batch_entries: Vec<ArchiveEntry> = Vec::new();
     let mut batch_readers: Vec<SourceReader<Box<dyn Read>>> = Vec::new();
@@ -1138,19 +1206,28 @@ fn edit_impl(
         let name = entry.name().to_string();
         let trimmed = trim_name(&name);
 
+        let is_enc = encrypted_names.contains(&name);
         match &kind {
             EditKind::Delete(targets) => {
                 if targets.iter().any(|t| entry_matches(&name, t)) {
-                    drain_entry(data)?;
-                    progress_add(1);
-                    return Ok(());
+                    return match drain_entry(data) {
+                        Ok(()) => Ok(()),
+                        Err(ArchiveError::Io(_)) if is_enc && have_password => {
+                            Err(ArchiveError::wrong_password("incorrect password"))
+                        }
+                        Err(e) => Err(e),
+                    };
                 }
             }
             EditKind::Add { replace } => {
                 if replace.contains(&trimmed) {
-                    drain_entry(data)?;
-                    progress_add(1);
-                    return Ok(());
+                    return match drain_entry(data) {
+                        Ok(()) => Ok(()),
+                        Err(ArchiveError::Io(_)) if is_enc && have_password => {
+                            Err(ArchiveError::wrong_password("incorrect password"))
+                        }
+                        Err(e) => Err(e),
+                    };
                 }
             }
             EditKind::Rename { .. } | EditKind::Meta { .. } => {}
@@ -1182,18 +1259,9 @@ fn edit_impl(
 
         let final_name = out.name.clone();
         if out.is_directory || !out.has_stream {
-            flush_solid_batch(
-                &mut writer,
-                &mut batch_entries,
-                &mut batch_readers,
-                &mut batch_meta,
-                &mut state,
-            )?;
-            batch_bytes = 0;
             writer
                 .push_archive_entry::<io::Empty>(out, None)
                 .map_err(map_err)?;
-            progress_add(1);
             return Ok(());
         }
 
@@ -1230,14 +1298,19 @@ fn edit_impl(
             let allowance = state.allowance(Some(declared));
             let mut limited = LimitedReader::new(data, allowance);
             let mut buf = Vec::with_capacity(declared as usize);
-            io::copy(&mut limited, &mut buf).map_err(classify_io)?;
+            match fast_copy(&mut limited, &mut buf).map_err(classify_io) {
+                Ok(_) => {}
+                Err(ArchiveError::Io(_)) if is_enc && have_password => {
+                    return Err(ArchiveError::wrong_password("incorrect password"));
+                }
+                Err(e) => return Err(e),
+            }
             let reader: Box<dyn Read> = Box::new(io::Cursor::new(buf));
             batch_bytes = batch_bytes.saturating_add(declared);
             batch_entries.push(out);
             batch_readers.push(SourceReader::new(reader));
             batch_meta.push((final_name, declared));
         }
-        progress_add(1);
         Ok(())
     };
 
@@ -1265,19 +1338,10 @@ fn edit_impl(
     for e in additions {
         check_cancelled()?;
         if e.is_dir {
-            flush_solid_batch(
-                &mut writer,
-                &mut batch_entries,
-                &mut batch_readers,
-                &mut batch_meta,
-                &mut state,
-            )?;
-            batch_bytes = 0;
             let entry = ArchiveEntry::new_directory(&e.name);
             writer
                 .push_archive_entry::<io::Empty>(entry, None)
                 .map_err(map_err)?;
-            progress_add(1);
             continue;
         }
         state.begin_entry(&e.name, Some(e.size))?;
@@ -1305,7 +1369,6 @@ fn edit_impl(
             )?;
             batch_bytes = 0;
         }
-        progress_add(1);
     }
     flush_solid_batch(
         &mut writer,

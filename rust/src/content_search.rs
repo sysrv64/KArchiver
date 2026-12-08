@@ -44,6 +44,7 @@ pub struct LineMatch {
 pub struct Scanner {
     needle: Vec<u8>,
     needle_lower: String,
+    needle_is_ascii: bool,
     case_sensitive: bool,
     max_bytes: u64,
     consumed: u64,
@@ -61,19 +62,23 @@ impl Scanner {
         if needle.is_empty() || max_bytes == 0 {
             return None;
         }
-        let needle_lower = if case_sensitive {
+        let needle_is_ascii = needle.is_ascii();
+        let needle_lower = if case_sensitive || needle_is_ascii {
             String::new()
         } else {
             needle.to_lowercase()
         };
         let needle_bytes = if case_sensitive {
             needle.as_bytes().to_vec()
+        } else if needle_is_ascii {
+            needle.bytes().map(|b| b.to_ascii_lowercase()).collect()
         } else {
             needle_lower.as_bytes().to_vec()
         };
         Some(Self {
             needle: needle_bytes,
             needle_lower,
+            needle_is_ascii,
             case_sensitive,
             max_bytes,
             consumed: 0,
@@ -181,6 +186,8 @@ impl Scanner {
         let line = &self.buf[from..to];
         let at = if self.case_sensitive {
             find_subslice(line, &self.needle)
+        } else if self.needle_is_ascii {
+            find_subslice_ascii_ignore_case(line, &self.needle)
         } else {
             let text = String::from_utf8_lossy(line);
             let lower = text.to_lowercase();
@@ -213,6 +220,25 @@ pub fn find_subslice(hay: &[u8], needle: &[u8]) -> Option<usize> {
     let limit = hay.len() - needle.len();
     for i in 0..=limit {
         if &hay[i..i + needle.len()] == needle {
+            return Some(i);
+        }
+    }
+    None
+}
+
+/// Zero-allocation ASCII case-insensitive byte search. `needle_lower` must be
+/// ASCII-lowercased.
+pub fn find_subslice_ascii_ignore_case(hay: &[u8], needle_lower: &[u8]) -> Option<usize> {
+    if needle_lower.is_empty() || hay.len() < needle_lower.len() {
+        return None;
+    }
+    let first = needle_lower[0];
+    let nlen = needle_lower.len();
+    let limit = hay.len() - nlen;
+    for i in 0..=limit {
+        if hay[i].to_ascii_lowercase() == first
+            && hay[i..i + nlen].eq_ignore_ascii_case(needle_lower)
+        {
             return Some(i);
         }
     }

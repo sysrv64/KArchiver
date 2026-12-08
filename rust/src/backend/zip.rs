@@ -199,10 +199,13 @@ fn map_split_open_err(e: ZipError) -> ArchiveError {
 }
 
 fn open_split(segments: &[PathBuf]) -> Result<ZipArchive<BufReader<ConcatReader>>> {
+    check_cancelled()?;
     let reader = ConcatReader::open(segments)?;
-    let mut zip = ZipArchive::new(BufReader::with_capacity(IO_BUF_CAP, reader)).map_err(map_split_open_err)?;
-    for i in 0..zip.len() {
-        zip.by_index_raw(i).map_err(map_split_open_err)?;
+    let mut zip = ZipArchive::new(BufReader::with_capacity(IO_BUF_CAP, reader))
+        .map_err(map_split_open_err)?;
+    check_cancelled()?;
+    if !zip.is_empty() {
+        zip.by_index_raw(0).map_err(map_split_open_err)?;
     }
     Ok(zip)
 }
@@ -477,7 +480,7 @@ fn compress_impl(
     if let Some(chunk) = options.split_size_bytes
         && split_zip_segments(af.path(), dest, chunk)?
     {
-        // Split segments written (including final .zip); drop temp file without committing.
+        // Split segments written (.zip.001..N); drop temp file without committing.
         return Ok(());
     }
     af.commit()
@@ -825,6 +828,42 @@ fn detailed_entries<R: Read + Seek>(zip: &mut ZipArchive<R>) -> Result<PreviewLi
     Ok(PreviewListing::new(out))
 }
 
+/// Maximum plaintext bytes streamed during `verify_zip_password`.
+/// Entries `<= 32 MiB` are read to EOF so the full 10-byte AES-256 HMAC is
+/// verified; larger legitimate entries still verify the header/PVV + first
+/// 32 MiB of decrypted stream without freezing preview on multi-GiB files.
+const MAX_VERIFY_BYTES: u64 = 32 * 1024 * 1024;
+
+fn classify_verify_read_err(e: io::Error) -> ArchiveError {
+    let mapped = classify_io(e);
+    match mapped {
+        ArchiveError::Cancelled | ArchiveError::LimitExceeded(_) => mapped,
+        ArchiveError::Io(io_err) => {
+            if io_err.raw_os_error().is_some() {
+                return ArchiveError::Io(io_err);
+            }
+            match io_err.kind() {
+                io::ErrorKind::InvalidData => {
+                    let msg = io_err.to_string().to_ascii_lowercase();
+                    if msg.contains("authentication code")
+                        || msg.contains("invalid password")
+                        || msg.contains("hmac")
+                    {
+                        ArchiveError::wrong_password("incorrect password")
+                    } else {
+                        ArchiveError::invalid(format!("corrupt encrypted entry: {io_err}"))
+                    }
+                }
+                io::ErrorKind::UnexpectedEof => {
+                    ArchiveError::invalid(format!("truncated encrypted entry: {io_err}"))
+                }
+                _ => ArchiveError::Io(io_err),
+            }
+        }
+        other => other,
+    }
+}
+
 fn verify_zip_password<R: Read + Seek>(
     zip: &mut ZipArchive<R>,
     password: Option<&[u8]>,
@@ -852,28 +891,56 @@ fn verify_zip_password<R: Read + Seek>(
         ArchiveError::password_required("archive requires a password")
     })?;
     let mut entry = open_entry(zip, idx, Some(pw))?;
-    let max_bytes = Limits::default().max_entry_size;
-    let mut buf = [0u8; 8 * 1024];
+    let entry_name = zip_entry_name(&entry);
+    let declared = entry.size();
+    let compressed = entry.compressed_size();
+    let limits = Limits::default();
+    let state = LimitState::new(&limits);
+    if declared > limits.max_entry_size {
+        return Err(ArchiveError::limit(format!(
+            "encrypted entry '{entry_name}' declares {declared} bytes, over limit {}",
+            limits.max_entry_size
+        )));
+    }
+    if compressed > 0 {
+        state.check_ratio(&entry_name, compressed, declared)?;
+    }
+    let ratio_cap = if compressed > 0 {
+        state.ratio_allowance(compressed)
+    } else {
+        u64::MAX
+    };
+    let read_cap = MAX_VERIFY_BYTES.min(limits.max_entry_size);
+    let mut buf = vec![0u8; 64 * 1024];
     let mut read_total = 0u64;
     loop {
         check_cancelled()?;
-        match entry.read(&mut buf) {
+        let to_read = if declared > read_cap {
+            let rem = read_cap.saturating_sub(read_total);
+            if rem == 0 {
+                break;
+            }
+            buf.len().min(rem as usize)
+        } else {
+            buf.len()
+        };
+        match entry.read(&mut buf[..to_read]) {
             Ok(0) => break,
             Ok(n) => {
                 read_total = read_total.saturating_add(n as u64);
-                if read_total > max_bytes {
+                if compressed > 0 && read_total > ratio_cap {
+                    state.check_ratio(&entry_name, compressed, read_total)?;
                     return Err(ArchiveError::limit(format!(
-                        "encrypted entry exceeds verification limit {max_bytes}"
+                        "encrypted entry '{entry_name}' exceeds compression ratio allowance"
+                    )));
+                }
+                if declared <= read_cap && read_total > declared && read_total > read_cap {
+                    return Err(ArchiveError::limit(format!(
+                        "encrypted entry '{entry_name}' exceeds verification limit {read_cap}"
                     )));
                 }
             }
-            Err(e) => {
-                let mapped = classify_io(e);
-                if matches!(mapped, ArchiveError::Cancelled) {
-                    return Err(mapped);
-                }
-                return Err(ArchiveError::wrong_password("incorrect password"));
-            }
+            Err(e) => return Err(classify_verify_read_err(e)),
         }
     }
     Ok(())

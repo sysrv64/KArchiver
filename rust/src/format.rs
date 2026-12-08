@@ -34,7 +34,7 @@ pub enum Format {
     Zstd,
     /// Single-stream lz4.
     Lz4,
-    /// RAR (recognised but unsupported on purpose).
+    /// RAR (RAR 1.3–5.0 extraction/listing/test/search and RAR 5.0 creation).
     Rar,
 }
 
