@@ -389,6 +389,7 @@ internal fun PreviewSheet(
     viewMode: ViewMode,
     elevationMode: String = "off",
     barLifted: Boolean = false,
+    fallbackExtractDir: File? = null,
     onDismiss: () -> Unit,
     onExitToFolder: (File) -> Unit,
     onUnlock: (String) -> Unit
@@ -412,6 +413,7 @@ internal fun PreviewSheet(
                 password = preview.passwordUsed,
                 viewMode = viewMode,
                 elevationMode = elevationMode,
+                fallbackExtractDir = fallbackExtractDir,
                 onClose = onDismiss,
                 modifier = Modifier.fillMaxHeight(0.88f),
                 onExitToFolder = onExitToFolder

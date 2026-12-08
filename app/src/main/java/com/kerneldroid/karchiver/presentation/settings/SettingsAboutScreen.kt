@@ -282,6 +282,7 @@ fun SettingsAboutScreen(
                         logScope.launch {
                             val appCtx = context.applicationContext
                             withContext(Dispatchers.IO) {
+                                runCatching { TaskManager.cancelAll() }
                                 runCatching { SettingsRepository(appCtx).resetAll() }
                                 runCatching { HistoryRepository.get(appCtx).clear() }
                                 runCatching {

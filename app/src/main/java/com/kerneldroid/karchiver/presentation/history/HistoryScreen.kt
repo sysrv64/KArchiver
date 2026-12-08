@@ -106,7 +106,7 @@ private fun buildRows(sections: List<Pair<HistorySection, List<HistoryEntry>>>):
 @Composable
 fun HistoryScreen(
     onBack: () -> Unit,
-    onOpenEntry: (HistoryEntry) -> Boolean,
+    onOpenEntry: suspend (HistoryEntry) -> Boolean,
     barLifted: Boolean = false,
     onToggleBar: () -> Unit = {}
 ) {
@@ -139,10 +139,10 @@ fun HistoryScreen(
 
     fun open(entry: HistoryEntry) {
         haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
-        if (!onOpenEntry(entry)) {
-            val unavailableMessage = context.resources.getString(R.string.library_history_unavailable)
-            val removeLabel = context.resources.getString(R.string.library_history_remove_action)
-            scope.launch {
+        scope.launch {
+            if (!onOpenEntry(entry)) {
+                val unavailableMessage = context.resources.getString(R.string.library_history_unavailable)
+                val removeLabel = context.resources.getString(R.string.library_history_remove_action)
                 val result = snackbar.showSnackbar(
                     message = unavailableMessage,
                     actionLabel = removeLabel

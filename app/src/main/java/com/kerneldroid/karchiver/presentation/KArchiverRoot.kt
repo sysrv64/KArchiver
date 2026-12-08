@@ -330,9 +330,14 @@ fun KArchiverRoot(
     LaunchedEffect(incomingFile, ready) {
         val file = incomingFile ?: return@LaunchedEffect
         if (!ready) return@LaunchedEffect
-        val cacheRoot = context.cacheDir.absolutePath
-        val parent = file.parentFile
-        if (parent != null && parent.isDirectory && !file.absolutePath.startsWith(cacheRoot)) {
+        val parent = withContext(Dispatchers.IO) {
+            val cacheCanonical = runCatching { context.cacheDir.canonicalPath.trimEnd(File.separatorChar) }
+                .getOrElse { context.cacheDir.absolutePath.trimEnd(File.separatorChar) }
+            val fileCanonical = runCatching { file.canonicalPath }.getOrElse { file.absolutePath }
+            val inCache = fileCanonical == cacheCanonical || fileCanonical.startsWith(cacheCanonical + File.separator)
+            if (inCache) null else file.parentFile?.takeIf { it.isDirectory }
+        }
+        if (parent != null) {
             vm.navigateTo(parent)
             navController.navigate(RootRoute.BROWSER) {
                 popUpTo(navController.graph.startDestinationId) { saveState = true }
@@ -362,37 +367,43 @@ fun KArchiverRoot(
 
     fun openFavorite(path: String) {
         haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
-        val target = File(path)
-        val dir = when {
-            target.isDirectory -> target
-            target.exists() -> target.parentFile
-            else -> null
-        }
-        if (dir != null && dir.exists()) {
-            vm.navigateTo(dir)
-            selectDestination(RootRoute.BROWSER)
-            return
-        }
-        val elevatedActive = settings?.elevationMode?.let { it != "off" } == true
-        if (elevatedActive && target.isAbsolute) {
-            vm.navigateTo(target)
-            if (vm.state.value.currentDir == target) {
-                selectDestination(RootRoute.BROWSER)
-                return
+        drawerScope.launch {
+            val target = File(path)
+            val dir = withContext(Dispatchers.IO) {
+                val candidate = when {
+                    target.isDirectory -> target
+                    target.exists() -> target.parentFile
+                    else -> null
+                }
+                candidate?.takeIf { it.exists() }
             }
+            if (dir != null) {
+                vm.navigateTo(dir)
+                selectDestination(RootRoute.BROWSER)
+                return@launch
+            }
+            val elevatedActive = settings?.elevationMode?.let { it != "off" } == true
+            if (elevatedActive && target.isAbsolute && vm.canNavigateTo(target)) {
+                vm.navigateTo(target)
+                selectDestination(RootRoute.BROWSER)
+                return@launch
+            }
+            Toast.makeText(context, R.string.browser_access_reason_not_found, Toast.LENGTH_SHORT).show()
+            drawerState.close()
         }
-        Toast.makeText(context, R.string.browser_access_reason_not_found, Toast.LENGTH_SHORT).show()
-        drawerScope.launch { drawerState.close() }
     }
 
-    fun openHistoryEntry(entry: HistoryEntry): Boolean {
+    suspend fun openHistoryEntry(entry: HistoryEntry): Boolean {
         val file = File(entry.path)
-        val dir = when {
-            entry.isDirectory && file.isDirectory -> file
-            file.exists() -> file.parentFile
-            else -> null
+        val dir = withContext(Dispatchers.IO) {
+            val candidate = when {
+                entry.isDirectory && file.isDirectory -> file
+                file.exists() -> file.parentFile
+                else -> null
+            }
+            candidate?.takeIf { it.isDirectory }
         }
-        if (dir != null && dir.isDirectory) {
+        if (dir != null) {
             haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
             vm.navigateTo(dir)
             navController.navigate(RootRoute.BROWSER) {
@@ -404,16 +415,14 @@ fun KArchiverRoot(
         val elevatedActive = settings?.elevationMode?.let { it != "off" } == true
         if (elevatedActive && file.isAbsolute) {
             val targetDir = if (entry.isDirectory) file else file.parentFile
-            if (targetDir != null) {
+            if (targetDir != null && vm.canNavigateTo(targetDir)) {
                 haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
                 vm.navigateTo(targetDir)
-                if (vm.state.value.currentDir == targetDir) {
-                    navController.navigate(RootRoute.BROWSER) {
-                        popUpTo(navController.graph.startDestinationId)
-                        launchSingleTop = true
-                    }
-                    return true
+                navController.navigate(RootRoute.BROWSER) {
+                    popUpTo(navController.graph.startDestinationId)
+                    launchSingleTop = true
                 }
+                return true
             }
         }
         return false

@@ -67,6 +67,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -99,7 +100,6 @@ import com.kerneldroid.karchiver.data.archive.TaskStatus
 import com.kerneldroid.karchiver.data.uniqueName
 import com.kerneldroid.karchiver.data.compressionLevel
 import com.kerneldroid.karchiver.data.defaultCompressFormatEnum
-import com.kerneldroid.karchiver.data.isRarArchive
 import com.kerneldroid.karchiver.data.nameWithoutArchiveExtension
 import com.kerneldroid.karchiver.data.normalizeArchiveName
 import com.kerneldroid.karchiver.data.storage.SafFs
@@ -119,6 +119,7 @@ fun ArchiveExplorerRoute(
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
     elevationMode: String = "off",
+    fallbackExtractDir: File? = null,
     onExitToFolder: (File) -> Unit = {}
 ) {
     val context = LocalContext.current
@@ -137,8 +138,14 @@ fun ArchiveExplorerRoute(
     val scope = rememberCoroutineScope()
     val haptics = LocalHapticFeedback.current
 
+    val isTempCacheCopy by produceState(
+        initialValue = isInsideCacheDirFast(context, archive),
+        archive.absolutePath
+    ) {
+        value = withContext(Dispatchers.IO) { isInsideCacheDir(context, archive) }
+    }
     val writable = state.isWritable
-    val canEdit = writable && FormatRegistry.isEditableArchiveName(archive.name)
+    val canEdit = writable && !isTempCacheCopy && FormatRegistry.isEditableArchiveName(archive.name)
     val selectionMode = state.selected.isNotEmpty()
 
     var addError by remember(archive.absolutePath) { mutableStateOf<String?>(null) }
@@ -384,18 +391,22 @@ fun ArchiveExplorerRoute(
 
     fun extractSelectionHere(thenDelete: Boolean) {
         scope.launch {
-            val dest = File(archive.parentFile, nameWithoutArchiveExtension(archive.name))
+            val inCache = withContext(Dispatchers.IO) { isInsideCacheDir(context, archive) }
+            val baseDir = withContext(Dispatchers.IO) {
+                safeExtractBaseDir(context, archive, fallbackExtractDir)
+            }
+            val dest = File(baseDir, nameWithoutArchiveExtension(archive.name))
             withContext(Dispatchers.IO) { dest.mkdirs() }
             val ok = if (state.selected.isEmpty()) vm.extractAll(dest) else vm.extractSelected(dest)
             if (ok) {
                 withContext(Dispatchers.IO) { MediaScanHelper.scanTree(context, dest) }
-                if (thenDelete) vm.deleteSelected()
+                if (thenDelete && !inCache) vm.deleteSelected()
             }
         }
     }
 
     fun showDestMenu(cut: Boolean) {
-        destCut = cut
+        destCut = cut && !isTempCacheCopy
         showDestMenu = true
     }
 
@@ -453,7 +464,7 @@ fun ArchiveExplorerRoute(
                     val ok = vm.extractSelected(rawDir)
                     if (ok) {
                         withContext(Dispatchers.IO) { MediaScanHelper.scanTree(context, rawDir) }
-                        if (pendingTreeCut) vm.deleteSelected()
+                        if (pendingTreeCut && !isTempCacheCopy) vm.deleteSelected()
                     }
                 }
             } else {
@@ -473,7 +484,7 @@ fun ArchiveExplorerRoute(
                     }
                     if (failures > 0) {
                         addError = context.resources.getQuantityString(R.plurals.archive_copy_to_folder_failed_count, failures, failures)
-                    } else if (pendingTreeCut) {
+                    } else if (pendingTreeCut && !isTempCacheCopy) {
                         vm.deleteSelected()
                     }
                 }

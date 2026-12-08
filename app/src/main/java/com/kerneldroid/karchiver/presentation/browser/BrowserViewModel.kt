@@ -34,7 +34,6 @@ import com.kerneldroid.karchiver.data.isOwnAppExternalDataPath
 import com.kerneldroid.karchiver.data.elevation.ElevatedFS
 import com.kerneldroid.karchiver.data.elevation.elevationEngineFor
 import com.kerneldroid.karchiver.data.history.HistoryRepository
-import com.kerneldroid.karchiver.data.isRarArchive
 import com.kerneldroid.karchiver.data.nameWithoutArchiveExtension
 import com.kerneldroid.karchiver.data.normalizeArchiveName
 import com.kerneldroid.karchiver.data.PreviewListing
@@ -196,7 +195,7 @@ class BrowserViewModel(
     private val _conflict = MutableStateFlow<ConflictRequest?>(null)
     val conflict: StateFlow<ConflictRequest?> = _conflict
     private var pendingPasteDone: ((Result<Unit>) -> Unit)? = null
-    private var pendingExtractDone: ((Result<Unit>) -> Unit)? = null
+    private var pendingExtractDone: ((Result<Unit>, File) -> Unit)? = null
     private var pendingExtractContext: Context? = null
 
     fun hideProgressDialog() {
@@ -366,7 +365,7 @@ class BrowserViewModel(
     val safAutoFallback: StateFlow<Boolean> = safVolumeController.safAutoFallback
     val grantRequest: StateFlow<AppVolume?> = safVolumeController.grantRequest
 
-    fun initialize(
+    suspend fun initialize(
         initialPath: String?,
         hideHidden: Boolean,
         sortBy: SortBy = SortBy.NAME,
@@ -388,7 +387,11 @@ class BrowserViewModel(
         if (repo.tempDir == null) {
             runCatching { repo.tempDir = ctx.cacheDir }
         }
-        val dir = initialPath?.let { File(it) }?.takeIf { it.isDirectory } ?: rootDir
+        val dir = if (initialPath != null) {
+            withContext(Dispatchers.IO) { File(initialPath).takeIf { it.isDirectory } } ?: rootDir
+        } else {
+            rootDir
+        }
         _state.value = _state.value.copy(
             currentDir = dir,
             hideHidden = hideHidden,
@@ -619,19 +622,33 @@ class BrowserViewModel(
         }
     }
 
+    private var silentRefreshJob: Job? = null
+
     private fun silentRefresh() {
         val s = _state.value
         if (_refreshing.value || s.isLoading) return
         if (s.searchDeep && s.query.isNotBlank()) return
         val dir = s.currentDir
-        if (!dir.exists()) {
-            var ancestor = dir.parentFile
-            while (ancestor != null && !ancestor.exists()) ancestor = ancestor.parentFile
-            if (ancestor != null && ancestor.isDirectory) navigateTo(ancestor) else refresh()
-            return
+        silentRefreshJob?.cancel()
+        silentRefreshJob = viewModelScope.launch {
+            val missingFallback = withContext(Dispatchers.IO) {
+                if (dir.exists()) {
+                    null
+                } else {
+                    var ancestor = dir.parentFile
+                    while (ancestor != null && !ancestor.exists()) ancestor = ancestor.parentFile
+                    Pair(true, ancestor?.takeIf { it.isDirectory })
+                }
+            }
+            if (_state.value.currentDir != dir) return@launch
+            if (missingFallback != null) {
+                val fallbackDir = missingFallback.second
+                if (fallbackDir != null) navigateTo(fallbackDir) else refresh()
+                return@launch
+            }
+            invalidateFolderSize(recompute = false)
+            refresh(silent = true)
         }
-        invalidateFolderSize(recompute = false)
-        refresh(silent = true)
     }
 
     fun refresh(silent: Boolean = false, pullToRefresh: Boolean = false) {
@@ -786,13 +803,36 @@ class BrowserViewModel(
         _state.value = _state.value.copy(trashEnabled = value)
     }
 
+    private var navigateJob: Job? = null
+
+    suspend fun canNavigateTo(dir: File): Boolean {
+        val elevatedAndroidDir = dir.isAbsolute &&
+            _state.value.elevationMode != "off" &&
+            isAndroidDataOrObbPath(dir.absolutePath) &&
+            repo.canUseElevatedForPath(dir.absolutePath, write = false)
+        if ((canBrowseSystem() && dir.isAbsolute) || elevatedAndroidDir) return true
+        return withContext(Dispatchers.IO) { dir.isDirectory }
+    }
+
     fun navigateTo(dir: File) {
         val elevatedAndroidDir = dir.isAbsolute &&
             _state.value.elevationMode != "off" &&
             isAndroidDataOrObbPath(dir.absolutePath) &&
             repo.canUseElevatedForPath(dir.absolutePath, write = false)
-        val allowed = dir.isDirectory || (canBrowseSystem() && dir.isAbsolute) || elevatedAndroidDir
-        if (!allowed) return
+        if ((canBrowseSystem() && dir.isAbsolute) || elevatedAndroidDir) {
+            navigateJob?.cancel()
+            commitNavigateTo(dir)
+            return
+        }
+        navigateJob?.cancel()
+        navigateJob = viewModelScope.launch {
+            val isDir = withContext(Dispatchers.IO) { dir.isDirectory }
+            if (!isDir) return@launch
+            commitNavigateTo(dir)
+        }
+    }
+
+    private fun commitNavigateTo(dir: File) {
         cachedDirPath = null
         cachedDirItems = null
         folderSizeJob?.cancel()
@@ -943,8 +983,20 @@ class BrowserViewModel(
 
     fun cutSelection() {
         val files = selectedFiles(); if (files.isEmpty()) return
-        clipboard = files to true
-        clearSelection()
+        val cacheDir = appCtx?.cacheDir ?: repo.tempDir
+        if (cacheDir == null) {
+            clipboard = files to true
+            clearSelection()
+            return
+        }
+        viewModelScope.launch {
+            val hasCacheFile = withContext(Dispatchers.IO) {
+                files.any { isInsideCacheDir(cacheDir, it) }
+            }
+            if (hasCacheFile) return@launch
+            clipboard = files to true
+            clearSelection()
+        }
     }
 
     fun cancelClipboard() { clipboard = null }
@@ -999,14 +1051,16 @@ class BrowserViewModel(
                     val sameFile = runCatching { item.source.canonicalPath == dst.canonicalPath }
                         .getOrElse { item.source.absolutePath == dst.absolutePath }
                     if (sameFile) return@mapNotNull null
-                    if (!move && existingNames.contains(item.destName)) return@mapNotNull null
+                    if (existingNames.contains(item.destName)) return@mapNotNull null
                     item.source to dst
                 }
                 if (pairs.isNotEmpty()) {
                     recordOp(if (move) ReversibleFileOp.Move(pairs) else ReversibleFileOp.Copy(pairs))
                 }
             }
-            clipboard = null
+            if (r.isSuccess) {
+                clipboard = null
+            }
             invalidateFolderSize(recompute = false)
             refresh()
             maybeRequestGrant(r)
@@ -1032,11 +1086,11 @@ class BrowserViewModel(
             }
             is ConflictRequest.Extract -> {
                 val context = pendingExtractContext
-                val done = pendingExtractDone ?: {}
+                val done = pendingExtractDone ?: { _, _ -> }
                 pendingExtractContext = null
                 pendingExtractDone = null
                 if (context == null) {
-                    done(Result.failure(Exception("Extraction context lost")))
+                    done(Result.failure(Exception("Extraction context lost")), request.destDir)
                     return
                 }
                 when (policy) {
@@ -1046,7 +1100,7 @@ class BrowserViewModel(
                     ConflictPolicy.SKIP -> {
                         val only = request.topLevel.filterNot { request.existingNames.contains(it) }
                         if (only.isEmpty()) {
-                            done(Result.failure(Exception("Nothing to extract")))
+                            done(Result.failure(Exception("Nothing to extract")), request.destDir)
                             return
                         }
                         performExtract(
@@ -1183,12 +1237,37 @@ class BrowserViewModel(
         clearSelection()
         viewModelScope.launch {
             val taken = repo.listNames(destDir, elevationEngine())
-            val existsLocal = withContext(Dispatchers.IO) { File(destDir, safeName).exists() }
-            val finalName = if (taken.contains(safeName) || existsLocal) {
-                uniqueName(safeName, taken + safeName)
-            } else {
-                safeName
+            val effectiveTaken = HashSet<String>(taken)
+            if (splitSizeBytes > 0L) {
+                for (entry in taken) {
+                    val lastDot = entry.lastIndexOf('.')
+                    if (lastDot > 0) {
+                        val suffix = entry.substring(lastDot + 1)
+                        if (suffix.isNotEmpty() && suffix.all { it.isDigit() }) {
+                            effectiveTaken.add(entry.substring(0, lastDot))
+                        }
+                    }
+                }
             }
+            val localConflicts = withContext(Dispatchers.IO) {
+                val conflicts = HashSet<String>()
+                if (File(destDir, safeName).exists()) conflicts.add(safeName)
+                if (splitSizeBytes > 0L) {
+                    if (File(destDir, "$safeName.001").exists()) conflicts.add(safeName)
+                    destDir.list()?.forEach { entry ->
+                        val lastDot = entry.lastIndexOf('.')
+                        if (lastDot > 0) {
+                            val suffix = entry.substring(lastDot + 1)
+                            if (suffix.isNotEmpty() && suffix.all { it.isDigit() }) {
+                                conflicts.add(entry.substring(0, lastDot))
+                            }
+                        }
+                    }
+                }
+                conflicts
+            }
+            effectiveTaken.addAll(localConflicts)
+            val finalName = uniqueName(safeName, effectiveTaken)
             val dest = File(destDir, finalName)
             val startRes = runCatching {
                 TaskManager.startCompress(
@@ -1231,10 +1310,10 @@ class BrowserViewModel(
         destDir: File,
         password: String = "",
         relaxLimits: Boolean = false,
-        onDone: (Result<Unit>) -> Unit = {}
+        onDone: (Result<Unit>, File) -> Unit = { _, _ -> }
     ) {
         if (!FormatRegistry.isArchiveFile(file.name)) {
-            onDone(Result.failure(IllegalArgumentException("Not archive"))); return
+            onDone(Result.failure(IllegalArgumentException("Not archive")), destDir); return
         }
         viewModelScope.launch {
             val dest = destDir
@@ -1275,7 +1354,7 @@ class BrowserViewModel(
         destDir: File,
         password: String,
         onlyNames: List<String>?,
-        onDone: (Result<Unit>) -> Unit,
+        onDone: (Result<Unit>, File) -> Unit,
         relaxLimits: Boolean = false
     ) {
         val startRes = runCatching {
@@ -1284,9 +1363,9 @@ class BrowserViewModel(
         startRes.fold(
             onSuccess = { taskId ->
                 progressTaskId.value = taskId
-                observeTask(taskId, onDone)
+                observeTask(taskId) { r -> onDone(r, destDir) }
             },
-            onFailure = { err -> onDone(Result.failure(err)) }
+            onFailure = { err -> onDone(Result.failure(err), destDir) }
         )
     }
 
@@ -1552,11 +1631,16 @@ class BrowserViewModel(
     }
 
     fun openFile(context: Context, file: File) {
-        if (file.isDirectory) { navigateTo(file); return }
-        if (FormatRegistry.isArchiveFile(file.name)) return
-        recordInteraction(file)
-        if (file.canRead() && shareFile(context, file)) return
         viewModelScope.launch {
+            val isDir = withContext(Dispatchers.IO) { file.isDirectory }
+            if (isDir) {
+                navigateTo(file)
+                return@launch
+            }
+            if (FormatRegistry.isArchiveFile(file.name)) return@launch
+            recordInteraction(file)
+            val canRead = withContext(Dispatchers.IO) { file.canRead() }
+            if (canRead && shareFile(context, file)) return@launch
             val staged = repo.stageForOpen(file, elevationEngine()).getOrNull() ?: return@launch
             shareFile(context, staged)
         }

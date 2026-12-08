@@ -1004,7 +1004,18 @@ fun BrowserScreen(
     }
 
     if (showBatchRename && selectedItems.size > 1) {
-        val existingNames = remember(state.items) { state.items.map { it.name }.toSet() }
+        val visibleNames = remember(state.items) { state.items.map { it.name }.toSet() }
+        val existingNames by produceState(
+            initialValue = visibleNames,
+            state.currentDir.absolutePath,
+            state.elevationMode,
+            visibleNames
+        ) {
+            val fullNames = withContext(Dispatchers.IO) {
+                vm.repository.listNames(state.currentDir, elevationEngineFor(state.elevationMode))
+            }
+            value = if (fullNames.isNotEmpty()) fullNames + visibleNames else visibleNames
+        }
         BatchRenameDialog(
             items = selectedItems,
             existingNames = existingNames,
@@ -1453,6 +1464,8 @@ fun BrowserScreen(
 
     fun deleteArchiveWithSplitVolumes(target: File) {
         scope.launch {
+            val inCache = withContext(Dispatchers.IO) { isInsideCacheDir(context, target) }
+            if (inCache) return@launch
             val volumes = withContext(Dispatchers.IO) { collectSplitArchiveVolumes(target) }
             if (volumes.isNotEmpty()) {
                 vm.deleteFiles(volumes)
@@ -1462,8 +1475,21 @@ fun BrowserScreen(
 
     pendingExtract?.let { file ->
         var password by remember(file.absolutePath) { mutableStateOf("") }
-        val newFolder = remember(file.absolutePath) {
-            File(file.parentFile, nameWithoutArchiveExtension(file.name))
+        val isTempCacheCopy by produceState(
+            initialValue = isInsideCacheDirFast(context, file),
+            file.absolutePath
+        ) {
+            value = withContext(Dispatchers.IO) { isInsideCacheDir(context, file) }
+        }
+        val extractBaseDir by produceState(
+            initialValue = safeExtractBaseDirFast(context, file, state.currentDir),
+            file.absolutePath,
+            state.currentDir.absolutePath
+        ) {
+            value = withContext(Dispatchers.IO) { safeExtractBaseDir(context, file, state.currentDir) }
+        }
+        val newFolder = remember(extractBaseDir.absolutePath, file.name) {
+            File(extractBaseDir, nameWithoutArchiveExtension(file.name))
         }
         AlertDialog(
             onDismissRequest = { pendingExtract = null },
@@ -1478,7 +1504,7 @@ fun BrowserScreen(
                     ExtractDestRow(
                         selected = extractDest == ExtractDest.HERE,
                         title = stringResource(R.string.browser_extract_here),
-                        subtitle = file.parentFile?.absolutePath ?: "",
+                        subtitle = extractBaseDir.absolutePath,
                         onSelect = { extractDest = ExtractDest.HERE }
                     )
                     ExtractDestRow(
@@ -1496,21 +1522,23 @@ fun BrowserScreen(
                             showFolderPicker = true
                         }
                     )
-                    Spacer(Modifier.height(4.dp))
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable {
-                                haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
-                                extractDeleteAfter = !extractDeleteAfter
-                            }
-                            .padding(vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Checkbox(checked = extractDeleteAfter, onCheckedChange = { extractDeleteAfter = it })
-                        Spacer(Modifier.width(8.dp))
-                        Text(stringResource(R.string.browser_delete_after_extraction))
+                    if (!isTempCacheCopy) {
+                        Spacer(Modifier.height(4.dp))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable {
+                                    haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
+                                    extractDeleteAfter = !extractDeleteAfter
+                                }
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Checkbox(checked = extractDeleteAfter, onCheckedChange = { extractDeleteAfter = it })
+                            Spacer(Modifier.width(8.dp))
+                            Text(stringResource(R.string.browser_delete_after_extraction))
+                        }
                     }
                     Spacer(Modifier.height(4.dp))
                     PasswordField(
@@ -1526,35 +1554,39 @@ fun BrowserScreen(
                     onClick = {
                         val chosenPassword = password
                         val dest = when (extractDest) {
-                            ExtractDest.HERE -> file.parentFile
+                            ExtractDest.HERE -> extractBaseDir
                             ExtractDest.NEW_FOLDER -> newFolder
                             ExtractDest.CUSTOM -> extractCustomDir
                         } ?: return@Button
                         val isNewFolder = extractDest == ExtractDest.NEW_FOLDER
-                        val deleteAfter = extractDeleteAfter
+                        val deleteAfter = if (isTempCacheCopy) false else extractDeleteAfter
                         pendingExtract = null
-                        vm.startExtractTo(context, file, dest, chosenPassword) { r ->
+                        vm.startExtractTo(context, file, dest, chosenPassword) { r, resolvedDest ->
+                            val effectiveNewFolder = isNewFolder || resolvedDest.absolutePath != dest.absolutePath
                             val err = r.exceptionOrNull()
                             val pwKind = classifyPasswordError(err)
                             if (pwKind != PasswordErrorKind.NONE) {
-                                cleanupEmptyExtractDir(dest, isNewFolder)
+                                cleanupEmptyExtractDir(resolvedDest, effectiveNewFolder)
                                 val errRes = if (pwKind == PasswordErrorKind.WRONG) {
                                     R.string.browser_wrong_password
                                 } else {
                                     R.string.browser_password_required
                                 }
-                                extractPasswordRetry = ExtractPasswordRetry(file, dest, isNewFolder, deleteAfter, errRes)
+                                extractPasswordRetry = ExtractPasswordRetry(file, resolvedDest, effectiveNewFolder, deleteAfter, errRes)
                             } else if (isResourceLimitError(err)) {
-                                cleanupEmptyExtractDir(dest, isNewFolder)
+                                cleanupEmptyExtractDir(resolvedDest, effectiveNewFolder)
                                 extractLimitRetry = ExtractLimitRetry(
                                     file = file,
-                                    dest = dest,
+                                    dest = resolvedDest,
                                     password = chosenPassword,
-                                    isNewFolder = isNewFolder,
+                                    isNewFolder = effectiveNewFolder,
                                     deleteAfter = deleteAfter,
                                     reason = err?.message.orEmpty()
                                 )
                             } else {
+                                if (r.isFailure) {
+                                    cleanupEmptyExtractDir(resolvedDest, effectiveNewFolder)
+                                }
                                 if (r.isSuccess && deleteAfter) {
                                     deleteArchiveWithSplitVolumes(file)
                                 }
@@ -1593,28 +1625,32 @@ fun BrowserScreen(
             val entered = retryPassword
             retryPassword = ""
             extractPasswordRetry = null
-            vm.startExtractTo(context, retry.file, retry.dest, entered) { r ->
+            vm.startExtractTo(context, retry.file, retry.dest, entered) { r, resolvedDest ->
+                val effectiveNewFolder = retry.isNewFolder || resolvedDest.absolutePath != retry.dest.absolutePath
                 val err = r.exceptionOrNull()
                 val pwKind = classifyPasswordError(err)
                 if (pwKind != PasswordErrorKind.NONE) {
-                    cleanupEmptyExtractDir(retry.dest, retry.isNewFolder)
+                    cleanupEmptyExtractDir(resolvedDest, effectiveNewFolder)
                     val errRes = if (pwKind == PasswordErrorKind.WRONG) {
                         R.string.browser_wrong_password
                     } else {
                         R.string.browser_password_required
                     }
-                    extractPasswordRetry = retry.copy(errorRes = errRes)
+                    extractPasswordRetry = retry.copy(dest = resolvedDest, isNewFolder = effectiveNewFolder, errorRes = errRes)
                 } else if (isResourceLimitError(err)) {
-                    cleanupEmptyExtractDir(retry.dest, retry.isNewFolder)
+                    cleanupEmptyExtractDir(resolvedDest, effectiveNewFolder)
                     extractLimitRetry = ExtractLimitRetry(
                         file = retry.file,
-                        dest = retry.dest,
+                        dest = resolvedDest,
                         password = entered,
-                        isNewFolder = retry.isNewFolder,
+                        isNewFolder = effectiveNewFolder,
                         deleteAfter = retry.deleteAfter,
                         reason = err?.message.orEmpty()
                     )
                 } else {
+                    if (r.isFailure) {
+                        cleanupEmptyExtractDir(resolvedDest, effectiveNewFolder)
+                    }
                     if (r.isSuccess && retry.deleteAfter) {
                         deleteArchiveWithSplitVolumes(retry.file)
                     }
@@ -1664,7 +1700,10 @@ fun BrowserScreen(
 
     extractLimitRetry?.let { retry ->
         AlertDialog(
-            onDismissRequest = { extractLimitRetry = null },
+            onDismissRequest = {
+                cleanupEmptyExtractDir(retry.dest, retry.isNewFolder)
+                extractLimitRetry = null
+            },
             icon = { Icon(AppSymbols.Warning, null) },
             title = { Text(stringResource(R.string.browser_extract_limit_title)) },
             text = {
@@ -1691,7 +1730,11 @@ fun BrowserScreen(
                 Button(onClick = {
                     val req = retry
                     extractLimitRetry = null
-                    vm.startExtractTo(context, req.file, req.dest, req.password, relaxLimits = true) { r ->
+                    vm.startExtractTo(context, req.file, req.dest, req.password, relaxLimits = true) { r, resolvedDest ->
+                        val effectiveNewFolder = req.isNewFolder || resolvedDest.absolutePath != req.dest.absolutePath
+                        if (r.isFailure) {
+                            cleanupEmptyExtractDir(resolvedDest, effectiveNewFolder)
+                        }
                         if (r.isSuccess && req.deleteAfter) {
                             deleteArchiveWithSplitVolumes(req.file)
                         }
@@ -1706,7 +1749,10 @@ fun BrowserScreen(
                 }) { Text(stringResource(R.string.browser_extract_limit_confirm)) }
             },
             dismissButton = {
-                TextButton(onClick = { extractLimitRetry = null }) {
+                TextButton(onClick = {
+                    cleanupEmptyExtractDir(retry.dest, retry.isNewFolder)
+                    extractLimitRetry = null
+                }) {
                     Text(stringResource(R.string.action_cancel))
                 }
             }
@@ -1715,7 +1761,7 @@ fun BrowserScreen(
 
     if (showFolderPicker) {
         FolderPickerDialog(
-            startDir = extractCustomDir ?: pendingExtract?.parentFile ?: state.currentDir,
+            startDir = extractCustomDir ?: pendingExtract?.let { safeExtractBaseDirFast(context, it, state.currentDir) } ?: state.currentDir,
             vm = vm,
             onPick = {
                 extractCustomDir = it
@@ -1795,6 +1841,7 @@ fun BrowserScreen(
             viewMode = state.viewMode,
             elevationMode = state.elevationMode,
             barLifted = barLifted,
+            fallbackExtractDir = state.currentDir,
             onDismiss = vm::closePreview,
             onExitToFolder = { vm.closePreview(); vm.navigateTo(it) },
             onUnlock = { password -> vm.openPreview(file, password) }

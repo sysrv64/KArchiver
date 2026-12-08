@@ -8,6 +8,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.os.Environment
 import android.content.pm.ResolveInfo
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
@@ -312,6 +313,53 @@ internal fun initialRenameSelection(name: String, isDirectory: Boolean): TextRan
     if (isDirectory || name.isEmpty()) return TextRange(0, name.length)
     val dot = name.lastIndexOf('.')
     return if (dot > 0) TextRange(0, dot) else TextRange(0, name.length)
+}
+
+internal fun isInsideCacheDir(cacheDir: File, file: File): Boolean = runCatching {
+    val cacheCanonical = cacheDir.canonicalPath.trimEnd(File.separatorChar)
+    val fileCanonical = file.canonicalPath
+    fileCanonical == cacheCanonical || fileCanonical.startsWith(cacheCanonical + File.separator)
+}.getOrElse {
+    val cacheAbs = cacheDir.absolutePath.trimEnd(File.separatorChar)
+    val fileAbs = file.absolutePath
+    fileAbs == cacheAbs || fileAbs.startsWith(cacheAbs + File.separator)
+}
+
+internal fun isInsideCacheDir(context: Context, file: File): Boolean =
+    isInsideCacheDir(context.cacheDir, file)
+
+internal fun isInsideCacheDirFast(context: Context, file: File): Boolean {
+    val cacheAbs = context.cacheDir.absolutePath.trimEnd(File.separatorChar)
+    val fileAbs = file.absolutePath
+    return fileAbs == cacheAbs || fileAbs.startsWith(cacheAbs + File.separator)
+}
+
+internal fun safeExtractBaseDir(context: Context, archiveFile: File, currentDir: File? = null): File {
+    val downloads = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+    if (!isInsideCacheDir(context, archiveFile)) {
+        val parent = archiveFile.parentFile
+        if (parent != null && !isInsideCacheDir(context, parent)) {
+            return parent
+        }
+    }
+    if (currentDir != null && currentDir.isDirectory && !isInsideCacheDir(context, currentDir)) {
+        return currentDir
+    }
+    return downloads
+}
+
+internal fun safeExtractBaseDirFast(context: Context, archiveFile: File, currentDir: File? = null): File {
+    val downloads = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+    if (!isInsideCacheDirFast(context, archiveFile)) {
+        val parent = archiveFile.parentFile
+        if (parent != null && !isInsideCacheDirFast(context, parent)) {
+            return parent
+        }
+    }
+    if (currentDir != null && !isInsideCacheDirFast(context, currentDir)) {
+        return currentDir
+    }
+    return downloads
 }
 
 interface PropertiesTarget {
