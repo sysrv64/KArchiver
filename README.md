@@ -12,10 +12,10 @@ Android file manager and archive utility built with Jetpack Compose (Material 3 
 
 ## Capabilities
 
-- **Archive formats:** Create, extract, browse, and test `ZIP` (including split `.z01`/`.zip.001`), `7Z` (with optional header encryption), `RAR` (native read and write via `rars`), `TAR` (`tar`, `tar.gz`, `tar.bz2`, `tar.xz`, `tar.zst`, `tar.lz4`), and single-stream compressed files (`gz`, `bz2`, `xz`, `zst`, `lz4`). In-place add, rename, and delete for `ZIP`, `7Z`, and `TAR` family.
-- **File management:** Multi-volume storage browser (Internal, SD card, USB OTG, and legacy Chromebook `My files` at `/mnt/chromeos/MyFiles`), list and adaptive grid views, global sorting and type filter synced across Browser, Recents, History, and Trash, multi-select with drag-select, copy/cut/paste with conflict resolution, Undo/Redo, bulk Favorites, Trash, and MediaStore scanning after extraction.
+- **Archive formats:** Create, extract, browse, and test `ZIP` (including split `.z01`/`.zip.001`), `7Z` (with optional header encryption), `RAR` (native read and write via `rars`), and `TAR` (`tar`, `tar.gz`, `tar.bz2`, `tar.xz`, `tar.zst`). Read, extract, browse, and test `tar.lz4` and single-stream compressed files (`gz`, `bz2`, `xz`, `zst`, `lz4`). In-place add, rename, and delete for `ZIP`, `7Z`, and `TAR` family.
+- **File management:** Multi-volume storage browser (Internal, SD card, USB OTG, and legacy Chromebook `My files` at `/mnt/chromeos/MyFiles`), list and adaptive grid views, global sorting and type filter for Browser and Trash, with newest-first chronological defaults in Recents and History, multi-select with drag-select, copy/cut/paste with conflict resolution, Undo/Redo, bulk Favorites, Trash, and MediaStore scanning after extraction.
 - **Search:** Filter by name, extension, date, size, and type, plus `content:` inside text files and `archive:` inside archive entries.
-- **Privileged access:** Optional Shizuku (`IPrivilegedFS` v3) and persistent-shell Root (Magisk / KernelSU / APatch) engines for restricted paths, with automatic SAF fallback.
+- **Privileged access:** Optional Nightzuku, Shizuku (`IPrivilegedFS` v5), and persistent-shell Root (Magisk / KernelSU / APatch) engines for restricted paths, with automatic SAF fallback.
 - **Input and large screens:** Permanent navigation drawer and two-pane Settings on screens `>= 840 dp`, two-column file list on tablets, Googlebooks, and Chromebooks, and hardware keyboard shortcuts (`Ctrl+F`, `Ctrl+A`, `Ctrl+C/X/V`, `Ctrl+Z`, `Alt+Left`, `Esc`).
 
 ## Documentation

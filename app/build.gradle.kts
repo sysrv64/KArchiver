@@ -55,9 +55,6 @@ android {
         ndk {
             abiFilters += listOf("arm64-v8a", "x86_64")
         }
-        vectorDrawables {
-            useSupportLibrary = true
-        }
     }
 
     buildTypes {
@@ -144,7 +141,11 @@ dependencies {
 
 tasks.register<Exec>("cargoBuild") {
     val rustDir = layout.projectDirectory.dir("../rust")
-    val outDir = generatedJniLibsDir.get().asFile
+    val outDirProvider = generatedJniLibsDir
+    val resolvedNdkPath: String? = envValue("ANDROID_NDK_HOME")
+        ?: runCatching {
+            androidComponents.sdkComponents.ndkDirectory.orNull?.asFile?.takeIf { it.exists() }?.absolutePath
+        }.getOrNull()
     workingDir = rustDir.asFile
     inputs.dir(rustDir.dir("src"))
     inputs.files(
@@ -152,14 +153,22 @@ tasks.register<Exec>("cargoBuild") {
         rustDir.file("Cargo.lock"),
         rustDir.file("rust-toolchain.toml"),
     )
-    outputs.dir(generatedJniLibsDir)
-    commandLine(
-        "cargo", "ndk",
-        "-t", "arm64-v8a",
-        "-t", "x86_64",
-        "--platform", "26",
-        "-o", outDir.absolutePath,
-        "build", "--release", "--lib", "--locked",
+    outputs.dir(outDirProvider)
+    if (resolvedNdkPath != null) {
+        environment("ANDROID_NDK_HOME", resolvedNdkPath)
+    }
+    executable = "cargo"
+    argumentProviders.add(
+        CommandLineArgumentProvider {
+            listOf(
+                "ndk",
+                "-t", "arm64-v8a",
+                "-t", "x86_64",
+                "--platform", "26",
+                "-o", outDirProvider.get().asFile.absolutePath,
+                "build", "--release", "--lib", "--locked",
+            )
+        }
     )
 }
 tasks.matching {

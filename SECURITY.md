@@ -18,10 +18,10 @@ Every archive format (`ZIP`, `7Z`, `RAR`, `TAR` family, single-stream) passes th
 - **Memory & log hygiene:** Password-protected ZIP operations use `zeroize` (and volatile wiping for JNI password buffers) to clear sensitive key material after use, AES-256 ZIP edits verify password validity before modifying an archive, 7z archive creation encrypts file headers by default when a password is set, and native warning logs rotate at 1 MiB.
 - **Panic safety:** Malformed, truncated, or corrupted archives return typed errors across JNI rather than unwinding across FFI boundaries.
 
-### Privileged Access Boundaries (Shizuku & Root)
+### Privileged Access Boundaries (Nightzuku, Shizuku & Root)
 - Elevated access is disabled by default (`elevationMode = "off"`).
 - System path browsing above external storage is disabled by default (`systemBrowsing = false`).
-- Shizuku operates strictly within its granted ADB/UID capability set; root operations are invoked only when explicitly enabled by the user and approved by their root manager.
+- Nightzuku and Shizuku (`IPrivilegedFS` v5) operate strictly within their granted ADB/UID capability set; root operations are invoked only when explicitly enabled by the user and approved by their root manager.
 
 ## Release Integrity & Verification
 

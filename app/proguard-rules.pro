@@ -5,7 +5,7 @@
 -keepclasseswithmembernames,includedescriptorclasses class com.kerneldroid.karchiver.data.RustBridge {
     native <methods>;
 }
--dontwarn com.kerneldroid.karchiver.rust.**
+-dontwarn com.kerneldroid.karchiver.data.RustBridge
 
 # AIDL Binder interface and Shizuku privileged service
 -keep interface com.kerneldroid.karchiver.data.elevation.IPrivilegedFS { *; }
