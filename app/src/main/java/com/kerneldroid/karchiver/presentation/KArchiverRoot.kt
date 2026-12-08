@@ -112,7 +112,6 @@ import com.kerneldroid.karchiver.R
 import com.kerneldroid.karchiver.ui.theme.KArchiverMotion
 import com.kerneldroid.karchiver.data.AppSettings
 import com.kerneldroid.karchiver.data.DEFAULT_DRAWER_TABS
-import com.kerneldroid.karchiver.data.NativeFallback
 import com.kerneldroid.karchiver.data.SettingsRepository
 import com.kerneldroid.karchiver.data.elevation.ElevatedPolicy
 import com.kerneldroid.karchiver.data.elevation.NightzukuEngine
@@ -136,7 +135,6 @@ import com.kerneldroid.karchiver.presentation.components.rememberAdaptiveLayoutI
 import com.kerneldroid.karchiver.presentation.components.CustomNavigationDrawerItem
 import com.kerneldroid.karchiver.presentation.components.DrawerAnimatedGuideOverlay
 import com.kerneldroid.karchiver.presentation.components.DrawerGuidePromptDialog
-import com.kerneldroid.karchiver.presentation.components.NativeFallbackDialog
 import com.kerneldroid.karchiver.presentation.components.ReorderableColumn
 import com.kerneldroid.karchiver.presentation.history.HistoryScreen
 import com.kerneldroid.karchiver.presentation.home.HomeScreen
@@ -273,7 +271,6 @@ fun KArchiverRoot(
     }
     val vm: BrowserViewModel = viewModel()
     val browserState by vm.state.collectAsStateWithLifecycle()
-    val nativeFallbackActive by NativeFallback.active.collectAsStateWithLifecycle()
     val navController = rememberNavController()
     val recents by settingsRepo.recentFolders.collectAsStateWithLifecycle(initialValue = emptyList())
     var ready by remember { mutableStateOf(false) }
@@ -339,11 +336,11 @@ fun KArchiverRoot(
         }
         if (parent != null) {
             vm.navigateTo(parent)
-            navController.navigate(RootRoute.BROWSER) {
-                popUpTo(navController.graph.startDestinationId) { saveState = true }
-                launchSingleTop = true
-                restoreState = true
-            }
+        }
+        navController.navigate(RootRoute.BROWSER) {
+            popUpTo(navController.graph.startDestinationId) { saveState = true }
+            launchSingleTop = true
+            restoreState = true
         }
         externalSheetFile = file
         onIncomingHandled()
@@ -1111,9 +1108,6 @@ fun KArchiverRoot(
                 onClearBrowserSession = vm::clearSessionState
             )
         }
-    }
-    if (nativeFallbackActive) {
-        NativeFallbackDialog(onDismiss = { NativeFallback.acknowledge() })
     }
     if (showDrawerGuidePrompt) {
         DrawerGuidePromptDialog(

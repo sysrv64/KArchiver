@@ -321,7 +321,9 @@ fun ArchiveExplorerRoute(
     }
 
     fun openEntryFile(entryPath: String) {
-        val entryName = entryPath.trimEnd('/').substringAfterLast('/')
+        val normalizedPath = normalizeArchiveEntryPath(entryPath)
+        if (normalizedPath.isEmpty()) return
+        val entryName = normalizedPath.substringAfterLast('/')
         if (FormatRegistry.isArchiveFile(entryName)) {
             scope.launch {
                 snackbar.showSnackbar(context.getString(R.string.archive_nested_extract_to_open))
@@ -331,11 +333,11 @@ fun ArchiveExplorerRoute(
         scope.launch {
             val dir = File(context.cacheDir, "explorer-open-" + System.nanoTime())
             withContext(Dispatchers.IO) { dir.mkdirs() }
-            if (!extractPaths(listOf(entryPath), dir)) {
+            if (!extractPaths(listOf(normalizedPath), dir)) {
                 withContext(Dispatchers.IO) { runCatching { dir.deleteRecursively() } }
                 return@launch
             }
-            val staged = File(dir, entryPath.trimStart('/'))
+            val staged = File(dir, normalizedPath)
             if (staged.isFile) {
                 trackStaged(dir)
                 openStagedFile(staged)
@@ -349,7 +351,8 @@ fun ArchiveExplorerRoute(
         scope.launch {
             val dir = stageSelectionToCache("share") ?: return@launch
             val files = state.selected.mapNotNull { path ->
-                File(dir, path.trimStart('/')).takeIf { it.isFile }
+                val rel = normalizeArchiveEntryPath(path)
+                if (rel.isEmpty()) null else File(dir, rel).takeIf { it.isFile }
             }
             if (files.isEmpty()) {
                 addError = context.getString(R.string.archive_nothing_to_share)
@@ -388,11 +391,12 @@ fun ArchiveExplorerRoute(
         scope.launch {
             val dir = File(context.cacheDir, "explorer-openwith-" + System.nanoTime())
             withContext(Dispatchers.IO) { dir.mkdirs() }
-            if (!extractPaths(listOf(path), dir)) {
+            val normalizedPath = normalizeArchiveEntryPath(path)
+            if (normalizedPath.isEmpty() || !extractPaths(listOf(normalizedPath), dir)) {
                 withContext(Dispatchers.IO) { runCatching { dir.deleteRecursively() } }
                 return@launch
             }
-            val staged = File(dir, path.trimStart('/'))
+            val staged = File(dir, normalizedPath)
             if (!staged.isFile) {
                 withContext(Dispatchers.IO) { runCatching { dir.deleteRecursively() } }
                 return@launch
@@ -448,9 +452,12 @@ fun ArchiveExplorerRoute(
                         }
                     }
                 }
-                if (staged.isNotEmpty()) vm.addFiles(staged)
-                withContext(Dispatchers.IO) {
-                    runCatching { stageDir.deleteRecursively() }
+                if (staged.isNotEmpty()) {
+                    vm.addFiles(staged, stagingDirToClean = stageDir)
+                } else {
+                    withContext(Dispatchers.IO) {
+                        runCatching { stageDir.deleteRecursively() }
+                    }
                 }
                 addError = if (failures > 0) context.resources.getQuantityString(R.plurals.archive_add_failed_count, failures, failures) else null
             }

@@ -20,8 +20,10 @@ import java.io.File
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -66,6 +68,7 @@ class ArchiveExplorerViewModel(
     private var elevationMode: String = elevationMode
     private var cachedListing: PreviewListing? = null
     private var pendingPasswordAction: (suspend () -> Unit)? = null
+    private var pendingStagingDir: File? = null
     private var safInitJob: Job? = null
 
     @Volatile
@@ -120,8 +123,24 @@ class ArchiveExplorerViewModel(
         }
     }
 
+    private fun scheduleCleanup(dir: File?) {
+        if (dir == null) return
+        cleanupScope.launch {
+            runCatching { dir.deleteRecursively() }
+        }
+    }
+
+    private fun clearPendingStagingDir(except: File? = null) {
+        val prev = pendingStagingDir
+        if (prev != null && prev != except) {
+            pendingStagingDir = null
+            scheduleCleanup(prev)
+        }
+    }
+
     fun cancelActiveOperation() {
         pendingPasswordAction = null
+        clearPendingStagingDir()
         val taskId = activeTaskId
         activeTaskId = 0L
         if (taskId > 0L) {
@@ -178,6 +197,7 @@ class ArchiveExplorerViewModel(
 
     fun dismissPasswordPrompt() {
         pendingPasswordAction = null
+        clearPendingStagingDir()
         if (_state.value.passwordPromptError == null) return
         _state.value = _state.value.copy(passwordPromptError = null)
     }
@@ -191,8 +211,11 @@ class ArchiveExplorerViewModel(
             viewModelScope.launch {
                 pending()
             }
-        } else if (cachedListing == null) {
-            refresh()
+        } else {
+            clearPendingStagingDir()
+            if (cachedListing == null) {
+                refresh()
+            }
         }
     }
 
@@ -404,10 +427,15 @@ class ArchiveExplorerViewModel(
         }
     }
 
-    suspend fun addFiles(sources: List<File>) {
-        if (sources.isEmpty()) return
+    suspend fun addFiles(sources: List<File>, stagingDirToClean: File? = null) {
+        if (sources.isEmpty()) {
+            scheduleCleanup(stagingDirToClean)
+            return
+        }
+        clearPendingStagingDir(except = stagingDirToClean)
         _state.value = _state.value.copy(isLoading = true, error = null)
         val dest = _state.value.insidePath
+        var keepStaging = false
         try {
             val result = runHeavyOp(withTaskId = true) { taskId ->
                 repo.addFilesToArchive(archive, sources, dest, currentPassword.ifEmpty { null }, taskId = taskId)
@@ -417,13 +445,25 @@ class ArchiveExplorerViewModel(
                     doLoad()
                 },
                 onFailure = { e ->
+                    val kind = if (isCancellationFailure(e)) PasswordErrorKind.NONE else classifyPasswordError(e)
+                    if (kind == PasswordErrorKind.REQUIRED || kind == PasswordErrorKind.WRONG) {
+                        keepStaging = true
+                        pendingStagingDir = stagingDirToClean
+                    }
                     handleFailure(e, R.string.archive_update_failed) {
-                        addFiles(sources)
+                        addFiles(sources, stagingDirToClean)
                     }
                 }
             )
         } catch (_: CancellationException) {
             _state.value = _state.value.copy(isLoading = false)
+        } finally {
+            if (!keepStaging && stagingDirToClean != null) {
+                if (pendingStagingDir == stagingDirToClean) {
+                    pendingStagingDir = null
+                }
+                scheduleCleanup(stagingDirToClean)
+            }
         }
     }
 
@@ -519,9 +559,9 @@ class ArchiveExplorerViewModel(
     }
 
     private fun normalizeInside(path: String): String {
-        val t = path.trim().trimStart('/')
+        val t = normalizeArchiveEntryPath(path)
         if (t.isEmpty()) return ""
-        return t.trimEnd('/') + "/"
+        return "$t/"
     }
 
     private fun buildRows(insidePath: String, listing: PreviewListing?): List<ExplorerRow> {
@@ -532,10 +572,10 @@ class ArchiveExplorerViewModel(
         val names = HashMap<String, String>()
         val meta = HashMap<String, Pair<Long, Int>>()
         for (entry in listing.entries) {
-            val raw = entry.name.trim().trimStart('/')
-            if (raw.isEmpty()) continue
-            val isDirEntry = entry.isDir || raw.endsWith("/")
-            val clean = raw.trimEnd('/')
+            val rawSlashes = entry.name.trim().replace('\\', '/')
+            if (rawSlashes.isEmpty()) continue
+            val isDirEntry = entry.isDir || rawSlashes.endsWith("/")
+            val clean = normalizeArchiveEntryPath(rawSlashes)
             if (clean.isEmpty()) continue
             if (prefix.isNotEmpty()) {
                 if (clean == prefix.trimEnd('/')) continue
@@ -586,5 +626,31 @@ class ArchiveExplorerViewModel(
     companion object {
         private const val WAKELOCK_TIMEOUT_MS = 30L * 60L * 1000L
         private val nextExplorerTaskId = AtomicLong(1_000_000L)
+        private val cleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     }
+}
+
+internal fun normalizeArchiveEntryPath(raw: String): String {
+    var s = raw.trim().replace('\\', '/')
+    while (true) {
+        val next = when {
+            s.startsWith("./") -> s.removePrefix("./")
+            s.startsWith("/") -> s.removePrefix("/")
+            else -> s
+        }
+        if (next == s) break
+        s = next
+    }
+    while (s.contains("/./")) {
+        s = s.replace("/./", "/")
+    }
+    while (s.contains("//")) {
+        s = s.replace("//", "/")
+    }
+    s = s.trimEnd('/')
+    while (s.endsWith("/.")) {
+        s = s.removeSuffix("/.").trimEnd('/')
+    }
+    if (s == ".") return ""
+    return s
 }

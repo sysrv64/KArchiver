@@ -6,13 +6,11 @@ import androidx.lifecycle.viewModelScope
 import com.kerneldroid.karchiver.data.SettingsRepository
 import com.kerneldroid.karchiver.data.SortBy
 import com.kerneldroid.karchiver.data.TypeFilter
-import com.kerneldroid.karchiver.data.elevation.canUseElevatedForPath
 import com.kerneldroid.karchiver.data.elevation.elevationEngineFor
 import com.kerneldroid.karchiver.data.search.parseSearchQuery
 import com.kerneldroid.karchiver.data.trash.TrashEntry
 import com.kerneldroid.karchiver.data.trash.TrashRepository
 import com.kerneldroid.karchiver.data.trash.filterTrash
-import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -70,12 +68,9 @@ class TrashViewModel(application: Application) : AndroidViewModel(application) {
             val elevated = if (elevationMode != "off") elevationEngineFor(elevationMode) else null
             val out = HashSet<String>()
             for (entry in list) {
-                if (File(entry.storedPath).exists()) continue
-                if (elevated != null && canUseElevatedForPath(entry.storedPath, write = false)) {
-                    val stat = runCatching { elevated.stat(entry.storedPath) }.getOrNull()
-                    if (stat != null) continue
+                if (!repo.existsInTrash(entry, elevated)) {
+                    out.add(entry.id)
                 }
-                out.add(entry.id)
             }
             out
         }

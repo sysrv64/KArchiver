@@ -349,7 +349,9 @@ class BrowserViewModel(
         if (rootDirect == null || rootBlockedByScoped) {
             if (elevated == null) return null
             var total = 0L
-            var visited = 0
+            var visitedCount = 0
+            val visitedDirs = HashSet<String>()
+            visitedDirs.add(runCatching { root.canonicalPath }.getOrElse { root.absolutePath })
             val stack = ArrayDeque<File>().apply { addLast(root) }
             var readRoot = false
             while (stack.isNotEmpty()) {
@@ -363,8 +365,19 @@ class BrowserViewModel(
                 readRoot = true
                 for (entry in entries) {
                     coroutineContext.ensureActive()
-                    if (++visited > MAX_FOLDER_SIZE_ENTRIES) return null
-                    if (entry.isDirectory) stack.addLast(entry.file) else total += entry.size.coerceAtLeast(0L)
+                    if (++visitedCount > MAX_FOLDER_SIZE_ENTRIES) return null
+                    val isSymlink = runCatching {
+                        java.nio.file.Files.isSymbolicLink(entry.file.toPath())
+                    }.getOrDefault(false)
+                    if (isSymlink) continue
+                    if (entry.isDirectory) {
+                        val key = runCatching { entry.file.canonicalPath }.getOrElse { entry.file.absolutePath }
+                        if (visitedDirs.add(key)) {
+                            stack.addLast(entry.file)
+                        }
+                    } else {
+                        total += entry.size.coerceAtLeast(0L)
+                    }
                 }
             }
             return total
@@ -650,13 +663,22 @@ class BrowserViewModel(
 
     private var navigateJob: Job? = null
 
+    private suspend fun isSafAccessibleDir(dir: File): Boolean {
+        val bridge = repo.safBridge ?: return false
+        val vols = repo.safVolumes.ifEmpty { volumes.value }
+        if (vols.isEmpty()) return false
+        return bridge.hasGrantFor(dir, vols)
+    }
+
     suspend fun canNavigateTo(dir: File): Boolean {
         val elevatedAndroidDir = dir.isAbsolute &&
             _state.value.elevationMode != "off" &&
             isAndroidDataOrObbPath(dir.absolutePath) &&
             repo.canUseElevatedForPath(dir.absolutePath, write = false)
         if ((canBrowseSystem() && dir.isAbsolute) || elevatedAndroidDir) return true
-        return withContext(Dispatchers.IO) { dir.isDirectory }
+        val isLocalDir = withContext(Dispatchers.IO) { dir.isDirectory }
+        if (isLocalDir) return true
+        return isSafAccessibleDir(dir)
     }
 
     fun navigateTo(dir: File) {
@@ -671,8 +693,8 @@ class BrowserViewModel(
         }
         navigateJob?.cancel()
         navigateJob = viewModelScope.launch {
-            val isDir = withContext(Dispatchers.IO) { dir.isDirectory }
-            if (!isDir) return@launch
+            val canEnter = withContext(Dispatchers.IO) { dir.isDirectory } || isSafAccessibleDir(dir)
+            if (!canEnter) return@launch
             commitNavigateTo(dir)
         }
     }

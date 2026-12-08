@@ -13,6 +13,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.util.UUID
 
 internal class UndoRedoManager {
@@ -62,7 +63,7 @@ internal class UndoRedoManager {
             val root = File(ctx.cacheDir, "undo-delete").apply { mkdirs() }
             val staged = ArrayList<StagedDeleteItem>(files.size)
             for (file in files) {
-                if (!file.exists()) return@withContext null
+                if (!Files.exists(file.toPath(), LinkOption.NOFOLLOW_LINKS)) return@withContext null
                 val batchDir = File(root, UUID.randomUUID().toString()).apply { mkdirs() }
                 val dst = File(batchDir, file.name)
                 val moved = file.renameTo(dst) || run {
@@ -72,11 +73,12 @@ internal class UndoRedoManager {
                         return@run false
                     }
                     runCatching {
-                        if (file.isDirectory) {
-                            runCatching { transactionalCopy(file, dst); true }.getOrDefault(false) && file.deleteRecursively()
+                        val isSymlink = runCatching { Files.isSymbolicLink(file.toPath()) }.getOrDefault(false)
+                        if (isSymlink || file.isDirectory) {
+                            runCatching { transactionalCopy(file, dst); true }.getOrDefault(false) && deleteNoFollow(file)
                         } else {
                             file.copyTo(dst, overwrite = true)
-                            file.delete()
+                            deleteNoFollow(file)
                         }
                     }.getOrDefault(false)
                 }
@@ -88,15 +90,14 @@ internal class UndoRedoManager {
                             prevOrig.parentFile?.mkdirs()
                             val restored = prevStaged.renameTo(prevOrig) || run {
                                 transactionalCopy(prevStaged, prevOrig)
-                                prevStaged.deleteRecursively()
-                                true
+                                deleteNoFollow(prevStaged)
                             }
                             if (restored) {
                                 prevStaged.parentFile?.takeIf { it.list()?.isEmpty() == true }?.delete()
                             }
                         }
                     }
-                    runCatching { batchDir.deleteRecursively() }
+                    runCatching { deleteNoFollow(batchDir) }
                     return@withContext null
                 }
                 staged.add(StagedDeleteItem(file.absolutePath, dst.absolutePath))
@@ -109,16 +110,17 @@ internal class UndoRedoManager {
             for (item in items.asReversed()) {
                 val src = File(item.stagedPath)
                 val dst = File(item.originalPath)
-                if (dst.exists()) {
+                if (Files.exists(dst.toPath(), LinkOption.NOFOLLOW_LINKS)) {
                     error("Target already exists: ${dst.name}")
                 }
                 dst.parentFile?.mkdirs()
                 val restored = src.renameTo(dst) || run {
-                    if (src.isDirectory) {
-                        src.copyRecursively(dst, overwrite = false) && src.deleteRecursively()
+                    val srcIsSymlink = runCatching { Files.isSymbolicLink(src.toPath()) }.getOrDefault(false)
+                    if (srcIsSymlink || src.isDirectory) {
+                        runCatching { transactionalCopy(src, dst); true }.getOrDefault(false) && deleteNoFollow(src)
                     } else {
                         src.copyTo(dst, overwrite = false)
-                        src.delete()
+                        deleteNoFollow(src)
                     }
                 }
                 if (!restored) error("Could not restore ${dst.name}")
@@ -127,7 +129,34 @@ internal class UndoRedoManager {
         }
     }
 
+    private fun deleteNoFollow(file: File): Boolean {
+        val path = file.toPath()
+        val isSymlink = runCatching { Files.isSymbolicLink(path) }.getOrDefault(false)
+        if (isSymlink) {
+            return runCatching { Files.deleteIfExists(path) }.getOrDefault(false)
+        }
+        if (!Files.exists(path, LinkOption.NOFOLLOW_LINKS)) {
+            return true
+        }
+        if (file.isDirectory) {
+            val children = file.listFiles() ?: return false
+            var allOk = true
+            for (child in children) {
+                if (!deleteNoFollow(child)) {
+                    allOk = false
+                }
+            }
+            return if (allOk) {
+                runCatching { Files.deleteIfExists(path) }.getOrDefault(false)
+            } else {
+                false
+            }
+        }
+        return runCatching { Files.deleteIfExists(path) }.getOrDefault(false)
+    }
+
     private fun estimateSizeCapped(target: File, limitBytes: Long): Long? {
+        if (runCatching { Files.isSymbolicLink(target.toPath()) }.getOrDefault(false)) return 0L
         if (!target.isDirectory) return target.length().takeIf { it <= limitBytes }
         var total = 0L
         var count = 0
@@ -156,8 +185,8 @@ internal class UndoRedoManager {
             for (item in items) {
                 val stagedFile = File(item.stagedPath)
                 runCatching {
-                    if (stagedFile.exists()) {
-                        if (stagedFile.isDirectory) stagedFile.deleteRecursively() else stagedFile.delete()
+                    if (Files.exists(stagedFile.toPath(), LinkOption.NOFOLLOW_LINKS)) {
+                        deleteNoFollow(stagedFile)
                     }
                     stagedFile.parentFile?.takeIf { it.list()?.isEmpty() == true }?.delete()
                 }
