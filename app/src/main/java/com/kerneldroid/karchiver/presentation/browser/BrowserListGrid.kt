@@ -409,6 +409,8 @@ internal fun FileList(
     val pathForIndex: (Int) -> String? = { i -> state.items.getOrNull(i - dragOffset)?.file?.absolutePath }
     val latestPathForIndex = rememberUpdatedState(pathForIndex)
     val latestOnSelectionChange = rememberUpdatedState(onSelectionChange)
+    val context = LocalContext.current
+    val isDesktopFormFactor = remember(context) { isDesktopPcDevice(context) || isChromeOsArcvm(context) }
     val adaptive = rememberAdaptiveLayoutInfo()
     val containerDropModifier = if (onDropUris != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
         val dropTarget = rememberUriDropTarget(targetDir = state.currentDir, onDropUris = onDropUris)
@@ -473,6 +475,7 @@ internal fun FileList(
                     equalShapes = equalShapes,
                     contextActions = contextActions,
                     onDropUris = onDropUris,
+                    isDesktopFormFactor = isDesktopFormFactor,
                     modifier = if (LocalMicroAnimationsEnabled.current) Modifier.animateItem() else Modifier
                 )
             }
@@ -549,6 +552,7 @@ internal fun FileList(
                 equalShapes = equalShapes,
                 contextActions = contextActions,
                 onDropUris = onDropUris,
+                isDesktopFormFactor = isDesktopFormFactor,
                 modifier = if (LocalMicroAnimationsEnabled.current) Modifier.animateItem() else Modifier
             )
         }
@@ -597,6 +601,8 @@ internal fun FileGrid(
     val pathForIndex: (Int) -> String? = { i -> state.items.getOrNull(i - dragOffset)?.file?.absolutePath }
     val latestPathForIndex = rememberUpdatedState(pathForIndex)
     val latestOnSelectionChange = rememberUpdatedState(onSelectionChange)
+    val context = LocalContext.current
+    val isDesktopFormFactor = remember(context) { isDesktopPcDevice(context) || isChromeOsArcvm(context) }
     val adaptiveGrid = rememberAdaptiveLayoutInfo()
     val containerDropModifier = if (onDropUris != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
         val dropTarget = rememberUriDropTarget(targetDir = state.currentDir, onDropUris = onDropUris)
@@ -655,6 +661,7 @@ internal fun FileGrid(
                 equalShapes = equalShapes,
                 contextActions = contextActions,
                 onDropUris = onDropUris,
+                isDesktopFormFactor = isDesktopFormFactor,
                 modifier = if (LocalMicroAnimationsEnabled.current) Modifier.animateItem() else Modifier
             )
         }
@@ -812,6 +819,7 @@ internal fun FileRow(
     equalShapes: Boolean = false,
     contextActions: FileContextActions? = null,
     onDropUris: ((List<Uri>, File, () -> Unit) -> Unit)? = null,
+    isDesktopFormFactor: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -820,9 +828,6 @@ internal fun FileRow(
     val hovered by interactionSource.collectIsHoveredAsState()
     var dropHovered by remember { mutableStateOf(false) }
     var contextMenuExpanded by remember { mutableStateOf(false) }
-    val isDesktopFormFactor = remember(context) {
-        isDesktopPcDevice(context) || isChromeOsArcvm(context)
-    }
     val folderDropModifier = if (item.isDirectory && onDropUris != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
         val dropTarget = rememberUriDropTarget(
             targetDir = item.file,
@@ -960,6 +965,7 @@ private fun FileGridCard(
     equalShapes: Boolean = false,
     contextActions: FileContextActions? = null,
     onDropUris: ((List<Uri>, File, () -> Unit) -> Unit)? = null,
+    isDesktopFormFactor: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -967,9 +973,6 @@ private fun FileGridCard(
     val hovered by interactionSource.collectIsHoveredAsState()
     var dropHovered by remember { mutableStateOf(false) }
     var contextMenuExpanded by remember { mutableStateOf(false) }
-    val isDesktopFormFactor = remember(context) {
-        isDesktopPcDevice(context) || isChromeOsArcvm(context)
-    }
     val folderDropModifier = if (item.isDirectory && onDropUris != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
         val dropTarget = rememberUriDropTarget(
             targetDir = item.file,

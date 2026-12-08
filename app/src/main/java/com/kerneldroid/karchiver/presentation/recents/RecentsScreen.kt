@@ -86,7 +86,9 @@ fun RecentsScreen(
     val rawItems by vm.recents.collectAsStateWithLifecycle()
     val browserState by vm.state.collectAsStateWithLifecycle()
     var archivesOnly by rememberSaveable { mutableStateOf(false) }
-    val items = remember(rawItems, browserState.sortBy, browserState.ascending, browserState.typeFilter, archivesOnly) {
+    var sortBy by rememberSaveable { mutableStateOf(SortBy.DATE) }
+    var ascending by rememberSaveable { mutableStateOf(false) }
+    val items = remember(rawItems, sortBy, ascending, browserState.typeFilter, archivesOnly) {
         val base = if (archivesOnly) {
             rawItems.filter { !it.isDirectory && FormatRegistry.isArchiveFile(it.name) }
         } else {
@@ -97,14 +99,14 @@ fun RecentsScreen(
             TypeFilter.FOLDERS -> base.filter { it.isDirectory }
             TypeFilter.FILES -> base.filter { !it.isDirectory }
         }
-        val cmp: Comparator<FileItem> = when (browserState.sortBy) {
+        val cmp: Comparator<FileItem> = when (sortBy) {
             SortBy.NAME -> compareBy(String.CASE_INSENSITIVE_ORDER) { it.name }
             SortBy.DATE -> compareBy { it.lastModified }
             SortBy.SIZE -> compareBy { it.size }
             SortBy.TYPE -> compareBy<FileItem> { if (it.isDirectory) "" else it.extension.lowercase() }
                 .thenBy(String.CASE_INSENSITIVE_ORDER) { it.name }
         }
-        if (browserState.ascending) typed.sortedWith(cmp) else typed.sortedWith(cmp.reversed())
+        if (ascending) typed.sortedWith(cmp) else typed.sortedWith(cmp.reversed())
     }
     val scanning by vm.recentsScanning.collectAsStateWithLifecycle()
     val scanned by vm.recentsScanned.collectAsStateWithLifecycle()

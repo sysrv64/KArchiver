@@ -34,7 +34,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -79,6 +78,8 @@ import com.kerneldroid.karchiver.data.ConflictPolicy
 import com.kerneldroid.karchiver.data.FileItem
 import com.kerneldroid.karchiver.data.formatBytes
 import com.kerneldroid.karchiver.data.FormatRegistry
+import com.kerneldroid.karchiver.data.MediaScanHelper
+import com.kerneldroid.karchiver.data.elevation.elevationEngineFor
 import com.kerneldroid.karchiver.data.nameWithoutArchiveExtension
 import com.kerneldroid.karchiver.data.normalizeArchiveName
 import com.kerneldroid.karchiver.data.suggestedArchiveName
@@ -118,8 +119,7 @@ fun BrowserScreen(
     barLifted: Boolean,
     onToggleBar: () -> Unit,
     showMenuButton: Boolean = true,
-    onOpenDrawer: () -> Unit,
-    onOpenSettings: () -> Unit
+    onOpenDrawer: () -> Unit
 ) {
     val quoteCopyPath = LocalQuoteCopyPath.current
     val state by vm.state.collectAsStateWithLifecycle()
@@ -315,7 +315,8 @@ fun BrowserScreen(
             val copied = try {
                 withContext(Dispatchers.IO) {
                     var count = 0
-                    if (!targetDir.isDirectory) return@withContext 0
+                    val elevated = elevationEngineFor(state.elevationMode)
+                    if (!targetDir.isDirectory && elevated == null) return@withContext 0
                     val targetCanonical = runCatching { targetDir.canonicalPath }.getOrDefault(targetDir.absolutePath)
                     val incomingCacheCanonical = runCatching { File(context.cacheDir, "incoming").canonicalPath }.getOrNull()
                     for (uri in uris) {
@@ -334,20 +335,24 @@ fun BrowserScreen(
                             ) {
                                 continue
                             }
-                            val dest = uniqueDropDestination(targetDir, source.name)
-                            val ok = runCatching {
-                                if (source.isDirectory) source.copyRecursively(dest, overwrite = false)
-                                else {
-                                    source.copyTo(dest, overwrite = false)
-                                    true
-                                }
-                            }.getOrDefault(false)
-                            if (ok) count++
+                            val result = vm.repository.copy(
+                                sources = listOf(source),
+                                destDir = targetDir,
+                                policy = ConflictPolicy.KEEP_BOTH,
+                                elevated = elevated
+                            )
+                            if (result.isSuccess) count++
                         } finally {
                             if (isStagedIncoming) {
-                                runCatching { source.delete() }
+                                runCatching {
+                                    source.delete()
+                                    source.parentFile?.takeIf { it.list()?.isEmpty() == true }?.delete()
+                                }
                             }
                         }
+                    }
+                    if (count > 0) {
+                        MediaScanHelper.scanTree(context, targetDir)
                     }
                     count
                 }
@@ -1027,7 +1032,6 @@ fun BrowserScreen(
     val openWithTarget = openWithFile
     if (openWithTarget != null) {
         OpenWithDialog(
-            fileName = openWithTarget.name,
             apps = openWithApps,
             packageManager = context.packageManager,
             onDismiss = { openWithFile = null },
@@ -1151,7 +1155,12 @@ fun BrowserScreen(
         val compressionPassword = remember { TextFieldState() }
         var format by remember { mutableStateOf(defaultCompressFormat) }
         var encryptFileList by remember { mutableStateOf(true) }
-        val hasPassword by remember { derivedStateOf { compressionPassword.text.isNotEmpty() } }
+        val hasPassword by remember { derivedStateOf { format.supportsPassword && compressionPassword.text.isNotEmpty() } }
+        LaunchedEffect(format) {
+            if (!format.supportsPassword && compressionPassword.text.isNotEmpty()) {
+                compressionPassword.edit { replace(0, length, "") }
+            }
+        }
         LaunchedEffect(hasPassword) {
             if (!hasPassword) encryptFileList = true
         }
@@ -1341,21 +1350,21 @@ fun BrowserScreen(
                             }
                         }
                     }
-                    CompressionPasswordField(
-                        state = compressionPassword,
-                        label = stringResource(R.string.browser_password_optional)
-                    )
-                    if (format == CompressFormat.SEVEN_Z) {
-                        EncryptFileListOption(
-                            checked = encryptHeader,
-                            enabled = hasPassword,
-                            onCheckedChange = {
-                                haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
-                                encryptFileList = it
-                            }
-                        )
-                    }
                     if (format.supportsPassword) {
+                        CompressionPasswordField(
+                            state = compressionPassword,
+                            label = stringResource(R.string.browser_password_optional)
+                        )
+                        if (format == CompressFormat.SEVEN_Z) {
+                            EncryptFileListOption(
+                                checked = encryptHeader,
+                                enabled = hasPassword,
+                                onCheckedChange = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
+                                    encryptFileList = it
+                                }
+                            )
+                        }
                         Text(
                             stringResource(R.string.browser_password_aes_note),
                             style = MaterialTheme.typography.labelSmall,
@@ -1365,8 +1374,7 @@ fun BrowserScreen(
                         Text(
                             stringResource(R.string.browser_password_unsupported, format.label),
                             style = MaterialTheme.typography.labelSmall,
-                            color = if (hasPassword) MaterialTheme.colorScheme.error
-                            else MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                     Text(
@@ -1379,8 +1387,8 @@ fun BrowserScreen(
             confirmButton = {
                 Button(onClick = {
                     val chosenName = finalName
-                    val chosenPassword = compressionPassword.text.toString()
                     val chosenFormat = format
+                    val chosenPassword = if (chosenFormat.supportsPassword) compressionPassword.text.toString() else ""
                     val chosenEncryptHeader = encryptHeader
                     val chosenDestDir = compressDestDir
                     val chosenLevel = if (levelSpec != null) selectedLevel else null
@@ -2000,16 +2008,3 @@ private fun safeDirSizeBytes(root: File, maxEntries: Int = 25_000): Long {
     return total
 }
 
-private fun uniqueDropDestination(dir: File, name: String): File {
-    val candidate = File(dir, name)
-    if (!candidate.exists()) return candidate
-    val dot = name.lastIndexOf('.')
-    val base = if (dot > 0) name.substring(0, dot) else name
-    val ext = if (dot > 0) name.substring(dot) else ""
-    var idx = 1
-    while (true) {
-        val next = File(dir, "$base ($idx)$ext")
-        if (!next.exists()) return next
-        idx++
-    }
-}

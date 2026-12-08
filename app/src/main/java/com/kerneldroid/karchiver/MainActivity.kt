@@ -42,7 +42,9 @@ class MainActivity : ComponentActivity() {
             window.isNavigationBarContrastEnforced = false
         }
         super.onCreate(savedInstanceState)
-        resolveIncomingAsync(intent)
+        if (savedInstanceState == null) {
+            resolveIncomingAsync(intent)
+        }
         setContent {
             val settingsRepo = remember { SettingsRepository(applicationContext) }
             val prefs by settingsRepo.settings.collectAsStateWithLifecycle(initialValue = null)
@@ -77,8 +79,12 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun resolveIncomingAsync(intent: Intent?) {
-        if (intent?.action != Intent.ACTION_VIEW) return
+        if (intent == null || intent.action != Intent.ACTION_VIEW) return
+        if (intent.getBooleanExtra(EXTRA_INCOMING_HANDLED, false)) return
         val uri = intent.data ?: return
+        intent.putExtra(EXTRA_INCOMING_HANDLED, true)
+        intent.action = null
+        intent.data = null
         incomingJob?.cancel()
         incomingJob = lifecycleScope.launch {
             val resolved = withContext(Dispatchers.IO) {
@@ -88,5 +94,9 @@ class MainActivity : ComponentActivity() {
                 incomingFile.value = resolved
             }
         }
+    }
+
+    private companion object {
+        const val EXTRA_INCOMING_HANDLED = "com.kerneldroid.karchiver.INCOMING_HANDLED"
     }
 }

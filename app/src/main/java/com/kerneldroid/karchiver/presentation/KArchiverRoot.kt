@@ -275,7 +275,6 @@ fun KArchiverRoot(
     val browserState by vm.state.collectAsStateWithLifecycle()
     val nativeFallbackActive by NativeFallback.active.collectAsStateWithLifecycle()
     val navController = rememberNavController()
-    val motionScheme = MaterialTheme.motionScheme
     val recents by settingsRepo.recentFolders.collectAsStateWithLifecycle(initialValue = emptyList())
     var ready by remember { mutableStateOf(false) }
     var historyPrimed by remember { mutableStateOf(false) }
@@ -395,14 +394,31 @@ fun KArchiverRoot(
             file.exists() -> file.parentFile
             else -> null
         }
-        if (dir == null || !dir.isDirectory) return false
-        haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
-        vm.navigateTo(dir)
-        navController.navigate(RootRoute.BROWSER) {
-            popUpTo(navController.graph.startDestinationId)
-            launchSingleTop = true
+        if (dir != null && dir.isDirectory) {
+            haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
+            vm.navigateTo(dir)
+            navController.navigate(RootRoute.BROWSER) {
+                popUpTo(navController.graph.startDestinationId)
+                launchSingleTop = true
+            }
+            return true
         }
-        return true
+        val elevatedActive = settings?.elevationMode?.let { it != "off" } == true
+        if (elevatedActive && file.isAbsolute) {
+            val targetDir = if (entry.isDirectory) file else file.parentFile
+            if (targetDir != null) {
+                haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
+                vm.navigateTo(targetDir)
+                if (vm.state.value.currentDir == targetDir) {
+                    navController.navigate(RootRoute.BROWSER) {
+                        popUpTo(navController.graph.startDestinationId)
+                        launchSingleTop = true
+                    }
+                    return true
+                }
+            }
+        }
+        return false
     }
 
     LaunchedEffect(settings) {
@@ -461,6 +477,12 @@ fun KArchiverRoot(
             if (s.defaultView == "grid") ViewMode.GRID else ViewMode.LIST,
             s.foldersFirst
         )
+    }
+
+    LaunchedEffect(settings?.defaultTypeFilter, ready) {
+        val s = settings ?: return@LaunchedEffect
+        if (!ready) return@LaunchedEffect
+        vm.setTypeFilter(s.defaultTypeFilter)
     }
 
     LaunchedEffect(Unit) {
@@ -895,8 +917,7 @@ fun KArchiverRoot(
                 barLifted = barLifted,
                 onToggleBar = toggleBar,
                 showMenuButton = !adaptive.isExpanded,
-                onOpenDrawer = ::openDrawer,
-                onOpenSettings = { navController.navigate(RootRoute.SETTINGS) }
+                onOpenDrawer = ::openDrawer
             )
         }
         composable(RootRoute.HOME) {
@@ -982,7 +1003,6 @@ fun KArchiverRoot(
                 )
             } else {
                 SettingsScreen(
-                    settings = settings ?: AppSettings(),
                     onBack = { navController.popBackStack() },
                     onOpen = { category -> navController.navigate(category.route) },
                     barLifted = barLifted,

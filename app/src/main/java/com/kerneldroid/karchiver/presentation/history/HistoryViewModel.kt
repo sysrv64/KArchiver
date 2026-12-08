@@ -9,7 +9,8 @@ import com.kerneldroid.karchiver.data.TypeFilter
 import com.kerneldroid.karchiver.data.history.HistoryEntry
 import com.kerneldroid.karchiver.data.history.HistoryRepository
 import com.kerneldroid.karchiver.data.history.HistoryTypeFilter
-import com.kerneldroid.karchiver.data.history.filterHistory
+import com.kerneldroid.karchiver.data.history.forHistory
+import com.kerneldroid.karchiver.data.history.matches
 import com.kerneldroid.karchiver.data.search.parseSearchQuery
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -30,18 +31,27 @@ class HistoryViewModel(application: Application) : AndroidViewModel(application)
     private val stored: StateFlow<List<HistoryEntry>> = repo.entries
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
-    private val globalPrefs: StateFlow<Triple<SortBy, Boolean, TypeFilter>> = settingsRepo.settings
-        .map { Triple(it.defaultSort, it.defaultAscending, it.defaultTypeFilter) }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), Triple(SortBy.DATE, false, TypeFilter.ALL))
+    private val typeFilter: StateFlow<TypeFilter> = settingsRepo.settings
+        .map { it.defaultTypeFilter }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), TypeFilter.ALL)
+
+    private val sortState = MutableStateFlow(SortBy.DATE to false)
+    val sortBy: StateFlow<SortBy> = sortState
+        .map { it.first }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), SortBy.DATE)
+    val ascending: StateFlow<Boolean> = sortState
+        .map { it.second }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
 
     val entries: StateFlow<List<HistoryEntry>> =
-        combine(stored, query, globalPrefs) { entries, q, (sortBy, ascending, typeFilter) ->
-            val mappedFilter = when (typeFilter) {
+        combine(stored, query, typeFilter, sortState) { entries, q, filter, (sortBy, ascending) ->
+            val mappedFilter = when (filter) {
                 TypeFilter.ALL -> HistoryTypeFilter.ALL
                 TypeFilter.FOLDERS -> HistoryTypeFilter.FOLDERS
                 TypeFilter.FILES -> HistoryTypeFilter.FILES
             }
-            val filtered = filterHistory(entries, parseSearchQuery(q), mappedFilter, newestFirst = !ascending)
+            val effective = parseSearchQuery(q).forHistory(mappedFilter)
+            val filtered = if (effective.isEmpty) entries else entries.filter { effective.matches(it) }
             val cmp: Comparator<HistoryEntry> = when (sortBy) {
                 SortBy.NAME -> compareBy(String.CASE_INSENSITIVE_ORDER) { it.name }
                 SortBy.DATE -> compareBy { it.lastVisitedAt }
@@ -51,6 +61,10 @@ class HistoryViewModel(application: Application) : AndroidViewModel(application)
             }
             if (ascending) filtered.sortedWith(cmp) else filtered.sortedWith(cmp.reversed())
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    fun setSort(sortBy: SortBy, ascending: Boolean) {
+        sortState.value = sortBy to ascending
+    }
 
     val hasAnyEntries: StateFlow<Boolean> = stored
         .map { it.isNotEmpty() }

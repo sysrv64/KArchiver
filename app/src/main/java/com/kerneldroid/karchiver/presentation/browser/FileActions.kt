@@ -884,7 +884,6 @@ fun PropertiesSheet(
 
 @Composable
 fun OpenWithDialog(
-    fileName: String,
     apps: List<ResolveInfo>,
     packageManager: android.content.pm.PackageManager,
     onDismiss: () -> Unit,

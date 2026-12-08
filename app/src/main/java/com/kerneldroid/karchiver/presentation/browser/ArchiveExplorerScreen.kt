@@ -121,9 +121,12 @@ fun ArchiveExplorerRoute(
 ) {
     val context = LocalContext.current
     val vm: ArchiveExplorerViewModel = viewModel(
-        key = "explorer:" + archive.absolutePath + ":" + password + ":" + elevationMode
+        key = "explorer:${archive.absolutePath}"
     ) {
         ArchiveExplorerViewModel(archive, password, elevationMode = elevationMode, tempDir = context.cacheDir, appContext = context.applicationContext)
+    }
+    LaunchedEffect(password, elevationMode) {
+        vm.syncConfig(password, elevationMode)
     }
     val quoteCopyPath = LocalQuoteCopyPath.current
     val state by vm.state.collectAsStateWithLifecycle()
@@ -775,7 +778,12 @@ fun ArchiveExplorerRoute(
         var format by remember { mutableStateOf(defaultCompressFormatFor(settings)) }
         val compressionPassword = remember { TextFieldState() }
         var encryptFileList by remember { mutableStateOf(true) }
-        val hasPassword by remember { derivedStateOf { compressionPassword.text.isNotEmpty() } }
+        val hasPassword by remember { derivedStateOf { format.supportsPassword && compressionPassword.text.isNotEmpty() } }
+        LaunchedEffect(format) {
+            if (!format.supportsPassword && compressionPassword.text.isNotEmpty()) {
+                compressionPassword.edit { replace(0, length, "") }
+            }
+        }
         LaunchedEffect(hasPassword) {
             if (!hasPassword) encryptFileList = true
         }
@@ -815,20 +823,20 @@ fun ArchiveExplorerRoute(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
-                    CompressionPasswordField(
-                        state = compressionPassword,
-                        label = stringResource(R.string.archive_password_optional)
-                    )
-                    if (format == CompressFormat.SEVEN_Z) {
-                        EncryptFileListOption(
-                            checked = encryptHeader,
-                            enabled = hasPassword,
-                            onCheckedChange = {
-                                encryptFileList = it
-                            }
-                        )
-                    }
                     if (format.supportsPassword) {
+                        CompressionPasswordField(
+                            state = compressionPassword,
+                            label = stringResource(R.string.archive_password_optional)
+                        )
+                        if (format == CompressFormat.SEVEN_Z) {
+                            EncryptFileListOption(
+                                checked = encryptHeader,
+                                enabled = hasPassword,
+                                onCheckedChange = {
+                                    encryptFileList = it
+                                }
+                            )
+                        }
                         Text(
                             stringResource(R.string.browser_password_aes_note),
                             style = MaterialTheme.typography.labelSmall,
@@ -838,8 +846,7 @@ fun ArchiveExplorerRoute(
                         Text(
                             stringResource(R.string.browser_password_unsupported, format.label),
                             style = MaterialTheme.typography.labelSmall,
-                            color = if (hasPassword) MaterialTheme.colorScheme.error
-                            else MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                     Text(
@@ -959,7 +966,6 @@ fun ArchiveExplorerRoute(
     val openWithTarget = openWithFile
     if (openWithTarget != null) {
         OpenWithDialog(
-            fileName = openWithTarget.name,
             apps = openWithApps,
             packageManager = context.packageManager,
             onDismiss = { dismissOpenWith() },

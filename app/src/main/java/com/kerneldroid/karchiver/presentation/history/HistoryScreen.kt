@@ -10,14 +10,6 @@ import com.kerneldroid.karchiver.presentation.components.AppSymbols
 import com.kerneldroid.karchiver.presentation.components.Icon
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.SizeTransform
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
-import androidx.compose.animation.togetherWith
-import com.kerneldroid.karchiver.ui.theme.KArchiverMotion
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -38,18 +30,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.material3.DropdownMenuGroup
 import androidx.compose.material3.DropdownMenuPopup
 import androidx.compose.material3.MenuDefaults
-import androidx.compose.foundation.layout.size
-import androidx.compose.material3.DropdownMenuGroup
-import androidx.compose.material3.DropdownMenuPopup
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SegmentedListItem
-import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import com.kerneldroid.karchiver.presentation.components.DismissibleSnackbarHost
 import androidx.compose.material3.SnackbarResult
@@ -81,12 +68,10 @@ import com.kerneldroid.karchiver.R
 import com.kerneldroid.karchiver.presentation.LocalQuoteCopyPath
 import com.kerneldroid.karchiver.data.history.HistoryEntry
 import com.kerneldroid.karchiver.data.history.HistorySection
-import com.kerneldroid.karchiver.data.history.HistoryTypeFilter
 import com.kerneldroid.karchiver.data.history.groupHistory
 import com.kerneldroid.karchiver.data.history.relativeTime
 import com.kerneldroid.karchiver.presentation.browser.copyPath
 import com.kerneldroid.karchiver.presentation.components.SearchableTopBar
-import com.kerneldroid.karchiver.presentation.components.SectionHeader
 import com.kerneldroid.karchiver.presentation.components.RoundedTopScaffold
 import com.kerneldroid.karchiver.presentation.components.ScrollTopButton
 import com.kerneldroid.karchiver.presentation.components.detectBarHold
@@ -104,15 +89,6 @@ private fun sectionLabel(section: HistorySection): String = stringResource(
         HistorySection.TODAY -> R.string.library_history_section_today
         HistorySection.YESTERDAY -> R.string.library_history_section_yesterday
         HistorySection.EARLIER -> R.string.library_history_section_earlier
-    }
-)
-
-@Composable
-private fun filterLabel(filter: HistoryTypeFilter): String = stringResource(
-    when (filter) {
-        HistoryTypeFilter.ALL -> R.string.library_history_filter_all
-        HistoryTypeFilter.FOLDERS -> R.string.library_history_filter_folders
-        HistoryTypeFilter.FILES -> R.string.library_history_filter_files
     }
 )
 

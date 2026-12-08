@@ -9,17 +9,23 @@ import com.kerneldroid.karchiver.R
 import com.kerneldroid.karchiver.data.FileSystemRepository
 import com.kerneldroid.karchiver.data.PreviewListing
 import com.kerneldroid.karchiver.data.RustBridge
+import com.kerneldroid.karchiver.data.SettingsRepository
 import com.kerneldroid.karchiver.data.elevation.elevationEngineFor
+import com.kerneldroid.karchiver.data.storage.SafBridge
+import com.kerneldroid.karchiver.data.storage.SafGrants
+import com.kerneldroid.karchiver.data.storage.loadAppVolumes
 import com.kerneldroid.karchiver.presentation.components.PasswordErrorKind
 import com.kerneldroid.karchiver.presentation.components.classifyPasswordError
 import java.io.File
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 data class ExplorerRow(
@@ -45,7 +51,7 @@ class ArchiveExplorerViewModel(
     private val archive: File,
     initialPassword: String = "",
     private val repo: FileSystemRepository = FileSystemRepository(),
-    private val elevationMode: String = "off",
+    elevationMode: String = "off",
     tempDir: File? = null,
     appContext: Context? = null
 ) : ViewModel() {
@@ -56,18 +62,55 @@ class ArchiveExplorerViewModel(
     val uiState: StateFlow<ExplorerUiState> = _state
 
     private var currentPassword: String = initialPassword
+    private var elevationMode: String = elevationMode
     private var cachedListing: PreviewListing? = null
     private var pendingPasswordAction: (suspend () -> Unit)? = null
+    private var safInitJob: Job? = null
 
     @Volatile
     private var activeTaskId: Long = 0L
     private val activeOpJob = AtomicReference<Job?>(null)
 
     init {
-        if (tempDir != null && repo.tempDir == null) {
-            repo.tempDir = tempDir
+        val resolvedTempDir = tempDir ?: appCtx?.cacheDir
+        if (resolvedTempDir != null && repo.tempDir == null) {
+            repo.tempDir = resolvedTempDir
+        }
+        val ctx = appCtx
+        if (ctx != null) {
+            if (repo.tempDir == null) {
+                repo.tempDir = ctx.cacheDir
+            }
+            val grants = SafGrants(ctx)
+            if (repo.safBridge == null) {
+                repo.safBridge = SafBridge(ctx, grants)
+            }
+            safInitJob = viewModelScope.launch(Dispatchers.IO) {
+                repo.safVolumes = runCatching { loadAppVolumes(ctx) }.getOrDefault(emptyList())
+                repo.safPreferredVolumes = runCatching { grants.forcedSaf.first() }.getOrDefault(emptySet())
+                repo.safAutoFallback = runCatching { SettingsRepository(ctx).settings.first().safAutoFallback }.getOrDefault(true)
+            }
         }
         refresh()
+    }
+
+    private suspend fun ensureSafConfigured() {
+        safInitJob?.join()
+    }
+
+    fun syncConfig(password: String, elevationMode: String) {
+        val passwordChanged = password.isNotEmpty() && password != currentPassword
+        val elevationChanged = elevationMode != this.elevationMode
+        if (passwordChanged) {
+            currentPassword = password
+        }
+        if (elevationChanged) {
+            this.elevationMode = elevationMode
+        }
+        if (elevationChanged || (passwordChanged && (cachedListing == null || _state.value.passwordPromptError != null))) {
+            _state.value = _state.value.copy(passwordPromptError = null, error = null)
+            refresh()
+        }
     }
 
     fun refresh() {
@@ -196,6 +239,7 @@ class ArchiveExplorerViewModel(
         withTaskId: Boolean,
         block: suspend (taskId: Long) -> T
     ): T {
+        ensureSafConfigured()
         val taskId = if (withTaskId) nextExplorerTaskId.incrementAndGet() else 0L
         val wl = acquireTimedWakeLock()
         return try {
@@ -453,6 +497,7 @@ class ArchiveExplorerViewModel(
 
     private suspend fun doLoad() {
         _state.value = _state.value.copy(isLoading = true, error = null)
+        ensureSafConfigured()
         val result = repo.previewArchive(archive, currentPassword.ifEmpty { null }, elevationEngineFor(elevationMode), elevationMode)
         result.fold(
             onSuccess = { listing ->
