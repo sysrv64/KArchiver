@@ -2,6 +2,7 @@ package com.kerneldroid.karchiver.data.archive
 
 import android.content.Context
 import com.kerneldroid.karchiver.data.CompressFormat
+import com.kerneldroid.karchiver.data.ConflictPolicy
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
@@ -11,7 +12,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
-enum class TaskKind { EXTRACT, COMPRESS }
+enum class TaskKind { EXTRACT, COMPRESS, COPY, MOVE }
 
 enum class TaskStatus { QUEUED, RUNNING, DONE, FAILED, CANCELLED }
 
@@ -48,6 +49,7 @@ object TaskManager {
     private val byId = LinkedHashMap<Long, ArchiveTask>()
     private val completions = ConcurrentHashMap<Long, CompletableDeferred<ArchiveTask>>()
     private val stagingCounts = ConcurrentHashMap<Long, AtomicInteger>()
+    private val cancelledIds = ConcurrentHashMap.newKeySet<Long>()
 
     private val _tasks = MutableStateFlow<List<ArchiveTask>>(emptyList())
     val tasks: StateFlow<List<ArchiveTask>> = _tasks.asStateFlow()
@@ -102,7 +104,40 @@ object TaskManager {
         return id
     }
 
+    fun startPaste(
+        context: Context,
+        sources: List<File>,
+        destDir: File,
+        move: Boolean,
+        policy: ConflictPolicy,
+        existingNames: Set<String>,
+        elevationMode: String,
+        title: String? = null
+    ): Long {
+        attach(context)
+        val kind = if (move) TaskKind.MOVE else TaskKind.COPY
+        val defaultTitle = title ?: when (sources.size) {
+            0 -> destDir.name
+            1 -> sources.first().name
+            else -> "${sources.first().name} (+${sources.size - 1})"
+        }
+        val id = create(kind, defaultTitle, destDir.absolutePath)
+        ArchiveService.startPasteTask(
+            context = context,
+            taskId = id,
+            sources = sources,
+            destDir = destDir,
+            move = move,
+            policy = policy,
+            existingNames = existingNames,
+            elevationMode = elevationMode,
+            label = defaultTitle
+        )
+        return id
+    }
+
     fun cancel(id: Long) {
+        cancelledIds.add(id)
         PasswordVault.wipe(id)
         val hook = onCancelTask
         if (hook != null) {
@@ -116,6 +151,8 @@ object TaskManager {
     }
 
     fun cancelAll() {
+        val activeIds = synchronized(lock) { byId.values.filter { it.isActive }.map { it.id } }
+        cancelledIds.addAll(activeIds)
         val hook = onCancelAll
         if (hook != null) {
             try {
@@ -127,6 +164,17 @@ object TaskManager {
         cancelLocally()
     }
 
+    internal fun markCancelled(id: Long) {
+        if (id > 0L) {
+            cancelledIds.add(id)
+        }
+    }
+
+    fun isCancelled(id: Long): Boolean {
+        if (cancelledIds.contains(id)) return true
+        return synchronized(lock) { byId[id]?.status == TaskStatus.CANCELLED }
+    }
+
     fun remove(id: Long) {
         synchronized(lock) {
             val task = byId[id] ?: return
@@ -135,6 +183,7 @@ object TaskManager {
             publishLocked()
         }
         completions.remove(id)
+        cancelledIds.remove(id)
     }
 
     fun clearFinished() {
@@ -144,7 +193,10 @@ object TaskManager {
             byId.values.removeAll { !it.isActive }
             publishLocked()
         }
-        removed.forEach { completions.remove(it) }
+        removed.forEach {
+            completions.remove(it)
+            cancelledIds.remove(it)
+        }
     }
 
     fun create(kind: TaskKind, title: String, subtitle: String): Long {
@@ -204,12 +256,19 @@ object TaskManager {
         }
     }
 
+    fun updateProgress(id: Long, done: Long, total: Long) {
+        update(id) { task ->
+            if (task.status != TaskStatus.RUNNING) task
+            else task.copy(done = done, total = total)
+        }
+    }
+
     fun updateProgress(
         id: Long,
         done: Long,
         total: Long,
-        speedText: String? = null,
-        etaText: String? = null
+        speedText: String?,
+        etaText: String?
     ) {
         update(id) { task ->
             if (task.status != TaskStatus.RUNNING) task
@@ -219,6 +278,9 @@ object TaskManager {
 
     fun markFinished(id: Long, status: TaskStatus, message: String? = null) {
         if (status == TaskStatus.QUEUED || status == TaskStatus.RUNNING) return
+        if (status == TaskStatus.CANCELLED) {
+            cancelledIds.add(id)
+        }
         val finished: ArchiveTask?
         val evicted: List<Long>
         synchronized(lock) {
@@ -238,7 +300,10 @@ object TaskManager {
             clearStaging(id)
             completions[id]?.complete(finished)
         }
-        evicted.forEach { completions.remove(it) }
+        evicted.forEach {
+            completions.remove(it)
+            cancelledIds.remove(it)
+        }
     }
 
     suspend fun await(id: Long): ArchiveTask {
@@ -269,6 +334,7 @@ object TaskManager {
             val now = System.currentTimeMillis()
             val activeIds = byId.values.filter { it.isActive }.map { it.id }
             for (id in activeIds) {
+                cancelledIds.add(id)
                 val task = byId[id] ?: continue
                 byId[id] = task.copy(
                     status = TaskStatus.CANCELLED,
@@ -284,7 +350,10 @@ object TaskManager {
             clearStaging(it.id)
             completions[it.id]?.complete(it)
         }
-        evicted.forEach { completions.remove(it) }
+        evicted.forEach {
+            completions.remove(it)
+            cancelledIds.remove(it)
+        }
     }
 
     private fun pruneFinishedLocked(): List<Long> {

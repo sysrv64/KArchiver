@@ -37,7 +37,7 @@ object RootEngine : ElevatedFS {
     private const val PROBE_TTL_MS = 30_000L
     private const val CALL_TIMEOUT_MS = 30_000L
     private const val CALL_MIN_TIMEOUT_MS = 1_000L
-    private const val CALL_MAX_TIMEOUT_MS = 120_000L
+    private const val CALL_MAX_TIMEOUT_MS = 600_000L
     private const val HANDSHAKE_TIMEOUT_MS = 15_000L
     private const val KILL_GRACE_MS = 2_000L
     private const val STDERR_JOIN_MS = 500L
@@ -190,28 +190,43 @@ object RootEngine : ElevatedFS {
                 KLog.e(TAG, "copyInto rejected: destination is same as or inside source")
                 return false
             }
+            val parentDir = dst.parentFile ?: dst.absoluteFile.parentFile
+            val tmpFile = File(parentDir, ".${dst.name}.${UUID.randomUUID()}.karchiver-root-tmp")
+            val bakFile = File(parentDir, ".${dst.name}.${UUID.randomUUID()}.karchiver-root-bak")
             val qSrc = shellQuote(src.absolutePath)
             val qDst = shellQuote(dst.absolutePath)
-            val parent = dst.parentFile?.let { "mkdir -p -- ${shellQuote(it.absolutePath)} && " } ?: ""
-            val copyCmd = "(if [ ! -L $qSrc ] && [ -d $qSrc ]; then mkdir -p -- $qDst && cp -rP -- $qSrc/. $qDst/; else rm -f -- $qDst 2>/dev/null; (cp -Pf -- $qSrc $qDst 2>/dev/null || cp -f -- $qSrc $qDst 2>/dev/null || cat -- $qSrc > $qDst); fi)"
+            val qTmp = shellQuote(tmpFile.absolutePath)
+            val qBak = shellQuote(bakFile.absolutePath)
+            val parent = parentDir?.let { "mkdir -p -- ${shellQuote(it.absolutePath)} && " } ?: ""
+            val copyCmd = "(if [ ! -L $qSrc ] && [ -d $qSrc ]; then mkdir -p -- $qTmp && cp -rP -- $qSrc/. $qTmp/; else (cp -Pf -- $qSrc $qTmp 2>/dev/null || cp -f -- $qSrc $qTmp 2>/dev/null || cat -- $qSrc > $qTmp); fi)"
             val ownStaging = isOwnAppDataPath(dst.absolutePath)
             val uid = if (ownStaging) runCatching { android.os.Process.myUid() }.getOrDefault(-1) else -1
             val chownPart = if (ownStaging && uid > 0) {
-                " && (if [ ! -L $qDst ]; then chown -hR $uid:$uid -- $qDst; fi 2>/dev/null || true)"
+                " && (if [ ! -L $qTmp ]; then chown -hR $uid:$uid -- $qTmp; fi 2>/dev/null || true)"
             } else {
                 ""
             }
             val permsPart = if (ownStaging) {
-                " && (if [ ! -L $qDst ]; then if [ -d $qDst ]; then find $qDst ! -type l -exec chmod u+rwX,go+rX -- {} +; else chmod 0644 -- $qDst; fi; fi 2>/dev/null || true)"
+                " && (if [ ! -L $qTmp ]; then if [ -d $qTmp ]; then find $qTmp ! -type l -exec chmod u+rwX,go+rX -- {} +; else chmod 0644 -- $qTmp; fi; fi 2>/dev/null || true)"
             } else {
                 ""
             }
             val selinuxPart = if (ownStaging) {
-                " && (if [ ! -L $qDst ]; then restorecon -R $qDst; fi 2>/dev/null || true)"
+                " && (if [ ! -L $qTmp ]; then restorecon -R $qTmp; fi 2>/dev/null || true)"
             } else {
                 ""
             }
-            runShellBool("${parent}${copyCmd}${chownPart}${permsPart}${selinuxPart}", timeoutMs = 120_000L)
+            val replaceCmd = "(if [ ! -L $qSrc ] && [ -d $qSrc ]; then " +
+                "if [ -e $qDst ] || [ -L $qDst ]; then " +
+                "mv -- $qDst $qBak && ((mv -- $qTmp $qDst && (rm -rf -- $qBak 2>/dev/null || true)) || (mv -- $qBak $qDst 2>/dev/null; false)); " +
+                "else mv -- $qTmp $qDst; fi; " +
+                "else " +
+                "if [ ! -L $qDst ] && [ -d $qDst ]; then " +
+                "mv -- $qDst $qBak && ((mv -f -- $qTmp $qDst && (rm -rf -- $qBak 2>/dev/null || true)) || (mv -- $qBak $qDst 2>/dev/null; false)); " +
+                "else mv -f -- $qTmp $qDst; fi; " +
+                "fi)"
+            val fullCmd = "(${parent}${copyCmd}${chownPart}${permsPart}${selinuxPart} && ${replaceCmd}) || { rm -rf -- $qTmp 2>/dev/null || true; false; }"
+            runShellBool(fullCmd, timeoutMs = 600_000L)
         } catch (_: Exception) {
             KLog.e(TAG, "copyInto failed")
             false
