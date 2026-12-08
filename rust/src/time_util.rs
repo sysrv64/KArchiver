@@ -21,26 +21,3 @@ pub(crate) fn civil_from_days(days: i64) -> (i64, u32, u32) {
     let year = if month <= 2 { y + 1 } else { y };
     (year, month, day)
 }
-
-#[allow(dead_code)]
-pub(crate) fn dos_to_unix_millis(file_time: u32) -> u64 {
-    let date = file_time >> 16;
-    let time = file_time & 0xFFFF;
-    let year = 1980 + ((date >> 9) & 0x7F) as i64;
-    let month = (date >> 5) & 0x0F;
-    let day = date & 0x1F;
-    if month == 0 || day == 0 {
-        return 0;
-    }
-    let hour = (time >> 11) & 0x1F;
-    let minute = (time >> 5) & 0x3F;
-    let second = (time & 0x1F) * 2;
-    let days = days_from_civil(year, month, day);
-    if days < 0 {
-        return 0;
-    }
-    days as u64 * 86_400_000
-        + hour as u64 * 3_600_000
-        + minute as u64 * 60_000
-        + second as u64 * 1_000
-}

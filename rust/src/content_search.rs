@@ -1,4 +1,27 @@
+use std::cell::RefCell;
 use std::io::{self, Read};
+
+pub const SCAN_BUF_CAP: usize = 64 * 1024;
+
+thread_local! {
+    static SCAN_BUF: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Borrow a reusable per-thread 64 KiB scan buffer to avoid per-entry heap
+/// allocations during archive content search.
+pub fn with_scan_buf<T>(f: impl FnOnce(&mut [u8]) -> T) -> T {
+    SCAN_BUF.with(|cell| {
+        if let Ok(mut guard) = cell.try_borrow_mut() {
+            if guard.len() < SCAN_BUF_CAP {
+                guard.resize(SCAN_BUF_CAP, 0);
+            }
+            f(&mut guard[..SCAN_BUF_CAP])
+        } else {
+            let mut fallback = vec![0u8; SCAN_BUF_CAP];
+            f(&mut fallback)
+        }
+    })
+}
 
 pub const DEFAULT_MAX_BYTES: u64 = 32 * 1024 * 1024;
 const BINARY_PROBE: usize = 8192;
@@ -223,14 +246,16 @@ pub fn scan_reader<R: Read>(
     let Some(mut scanner) = Scanner::new(needle, case_sensitive, max_bytes) else {
         return Ok(None);
     };
-    let mut buf = vec![0u8; 64 * 1024];
-    while !scanner.is_done() {
-        let n = reader.read(&mut buf)?;
-        if n == 0 {
-            break;
+    with_scan_buf(|buf| -> io::Result<()> {
+        while !scanner.is_done() {
+            let n = reader.read(buf)?;
+            if n == 0 {
+                break;
+            }
+            scanner.feed(&buf[..n]);
         }
-        scanner.feed(&buf[..n]);
-    }
+        Ok(())
+    })?;
     Ok(scanner.finish())
 }
 
@@ -340,5 +365,16 @@ mod tests {
         let mut cursor = io::Cursor::new(data);
         let found = scan_reader(&mut cursor, "needle", false, DEFAULT_MAX_BYTES).unwrap();
         assert!(found.is_none());
+    }
+
+    #[test]
+    fn scan_buf_is_reused_and_reentrant_safe() {
+        let ptr1 = with_scan_buf(|b| b.as_ptr() as usize);
+        let ptr2 = with_scan_buf(|b| b.as_ptr() as usize);
+        assert_eq!(ptr1, ptr2, "thread-local scan buffer must be reused");
+        let nested_ok = with_scan_buf(|outer| {
+            with_scan_buf(|inner| outer.as_ptr() != inner.as_ptr() && inner.len() == SCAN_BUF_CAP)
+        });
+        assert!(nested_ok, "re-entrant with_scan_buf must fall back safely");
     }
 }

@@ -203,8 +203,7 @@ pub fn compress(
     af.commit()
 }
 
-fn open_tar_reader(archive: &Path, format: Format) -> Result<Box<dyn Read>> {
-    let file = File::open(archive)?;
+fn open_tar_reader_from_file(file: File, format: Format) -> Result<Box<dyn Read>> {
     let buffered = BufReader::with_capacity(IO_BUF_CAP, file);
     let reader: Box<dyn Read> = match format {
         Format::Tar => Box::new(buffered),
@@ -221,6 +220,10 @@ fn open_tar_reader(archive: &Path, format: Format) -> Result<Box<dyn Read>> {
         }
     };
     Ok(reader)
+}
+
+fn open_tar_reader(archive: &Path, format: Format) -> Result<Box<dyn Read>> {
+    open_tar_reader_from_file(File::open(archive)?, format)
 }
 
 fn link_or_copy(target: &Path, out: &Path) -> Result<()> {
@@ -453,6 +456,16 @@ pub fn extract_filtered(
     extract_impl(archive, dest, format, limits, Some(&filters))
 }
 
+pub fn extract_from_file(file: File, dest: &Path, format: Format, limits: &Limits) -> Result<()> {
+    let archive_compressed = if format == Format::Tar {
+        0
+    } else {
+        file.metadata().map(|m| m.len()).unwrap_or(0)
+    };
+    let reader = open_tar_reader_from_file(file, format)?;
+    extract_with_reader(reader, archive_compressed, dest, limits, None)
+}
+
 fn extract_impl(
     archive: &Path,
     dest: &Path,
@@ -460,15 +473,25 @@ fn extract_impl(
     limits: &Limits,
     filter: Option<&[String]>,
 ) -> Result<()> {
-    progress_reset(0);
-    std::fs::create_dir_all(dest)?;
-    let dest_root = std::fs::canonicalize(dest)?;
     let archive_compressed = if format == Format::Tar {
         0
     } else {
         std::fs::metadata(archive).map(|m| m.len()).unwrap_or(0)
     };
     let reader = open_tar_reader(archive, format)?;
+    extract_with_reader(reader, archive_compressed, dest, limits, filter)
+}
+
+fn extract_with_reader(
+    reader: Box<dyn Read>,
+    archive_compressed: u64,
+    dest: &Path,
+    limits: &Limits,
+    filter: Option<&[String]>,
+) -> Result<()> {
+    progress_reset(0);
+    std::fs::create_dir_all(dest)?;
+    let dest_root = std::fs::canonicalize(dest)?;
     let mut tar = Archive::new(reader);
     let entries = tar.entries().map_err(ArchiveError::backend)?;
     let mut state = LimitState::new(limits);
@@ -516,8 +539,7 @@ pub fn list(archive: &Path, format: Format) -> Result<Vec<String>> {
     Ok(out)
 }
 
-pub fn list_detailed(archive: &Path, format: Format) -> Result<PreviewListing> {
-    let reader = open_tar_reader(archive, format)?;
+fn list_detailed_with_reader(reader: Box<dyn Read>) -> Result<PreviewListing> {
     let mut tar = Archive::new(reader);
     let mut out = Vec::new();
     for entry in tar.entries().map_err(ArchiveError::backend)? {
@@ -543,14 +565,20 @@ pub fn list_detailed(archive: &Path, format: Format) -> Result<PreviewListing> {
     Ok(PreviewListing::new(out))
 }
 
-pub fn search_content(
-    archive: &Path,
-    format: Format,
+pub fn list_detailed(archive: &Path, format: Format) -> Result<PreviewListing> {
+    list_detailed_with_reader(open_tar_reader(archive, format)?)
+}
+
+pub fn list_detailed_from_file(file: File, format: Format) -> Result<PreviewListing> {
+    list_detailed_with_reader(open_tar_reader_from_file(file, format)?)
+}
+
+fn search_content_with_reader(
+    reader: Box<dyn Read>,
     needle: &str,
     case_sensitive: bool,
     max_bytes: u64,
 ) -> Result<Vec<ContentMatch>> {
-    let reader = open_tar_reader(archive, format)?;
     let mut tar = Archive::new(reader);
     let mut out = Vec::new();
     for entry in tar.entries().map_err(ArchiveError::backend)? {
@@ -569,15 +597,17 @@ pub fn search_content(
         let Some(mut scanner) = Scanner::new(needle, case_sensitive, max_bytes) else {
             return Ok(out);
         };
-        let mut buf = vec![0u8; 64 * 1024];
-        while !scanner.is_done() {
-            check_cancelled()?;
-            let n = entry.read(&mut buf)?;
-            if n == 0 {
-                break;
+        crate::content_search::with_scan_buf(|buf| -> Result<()> {
+            while !scanner.is_done() {
+                check_cancelled()?;
+                let n = entry.read(buf)?;
+                if n == 0 {
+                    break;
+                }
+                scanner.feed(&buf[..n]);
             }
-            scanner.feed(&buf[..n]);
-        }
+            Ok(())
+        })?;
         if let Some(m) = scanner.finish() {
             out.push(ContentMatch {
                 name,
@@ -587,6 +617,31 @@ pub fn search_content(
         }
     }
     Ok(out)
+}
+
+pub fn search_content(
+    archive: &Path,
+    format: Format,
+    needle: &str,
+    case_sensitive: bool,
+    max_bytes: u64,
+) -> Result<Vec<ContentMatch>> {
+    search_content_with_reader(open_tar_reader(archive, format)?, needle, case_sensitive, max_bytes)
+}
+
+pub fn search_content_from_file(
+    file: File,
+    format: Format,
+    needle: &str,
+    case_sensitive: bool,
+    max_bytes: u64,
+) -> Result<Vec<ContentMatch>> {
+    search_content_with_reader(
+        open_tar_reader_from_file(file, format)?,
+        needle,
+        case_sensitive,
+        max_bytes,
+    )
 }
 
 fn test_link_target(entry: &tar::Entry<'_, impl Read>, name: &str) -> Result<()> {
@@ -609,13 +664,31 @@ fn test_link_target(entry: &tar::Entry<'_, impl Read>, name: &str) -> Result<()>
 }
 
 pub fn test(archive: &Path, format: Format, limits: &Limits) -> Result<TestReport> {
-    progress_reset(0);
     let archive_compressed = if format == Format::Tar {
         0
     } else {
         std::fs::metadata(archive).map(|m| m.len()).unwrap_or(0)
     };
     let reader = open_tar_reader(archive, format)?;
+    test_with_reader(reader, archive_compressed, limits)
+}
+
+pub fn test_from_file(file: File, format: Format, limits: &Limits) -> Result<TestReport> {
+    let archive_compressed = if format == Format::Tar {
+        0
+    } else {
+        file.metadata().map(|m| m.len()).unwrap_or(0)
+    };
+    let reader = open_tar_reader_from_file(file, format)?;
+    test_with_reader(reader, archive_compressed, limits)
+}
+
+fn test_with_reader(
+    reader: Box<dyn Read>,
+    archive_compressed: u64,
+    limits: &Limits,
+) -> Result<TestReport> {
+    progress_reset(0);
     let mut tar = Archive::new(reader);
     let entries = tar.entries().map_err(ArchiveError::backend)?;
     let mut state = LimitState::new(limits);
@@ -805,9 +878,28 @@ struct TarAddSource {
     is_dir: bool,
 }
 
-fn collect_tar_add_sources(sources: &[PathBuf], dest_dir: &str) -> Result<Vec<TarAddSource>> {
+fn is_excluded_path(path: &Path, exclude: &Path, exclude_canon: Option<&Path>) -> bool {
+    if path == exclude {
+        return true;
+    }
+    if let Some(canon) = exclude_canon
+        && std::fs::canonicalize(path).ok().as_deref() == Some(canon)
+    {
+        return true;
+    }
+    false
+}
+
+fn collect_tar_add_sources(
+    sources: &[PathBuf],
+    dest_dir: &str,
+    archive: &Path,
+    limits: &Limits,
+) -> Result<Vec<TarAddSource>> {
     let prefix = normalize_tar_dest(dest_dir)?;
+    let archive_canon = std::fs::canonicalize(archive).ok();
     let mut out: Vec<TarAddSource> = Vec::new();
+    let mut total: u64 = 0;
     for src in sources {
         check_cancelled()?;
         let md = std::fs::symlink_metadata(src)?;
@@ -829,7 +921,11 @@ fn collect_tar_add_sources(sources: &[PathBuf], dest_dir: &str) -> Result<Vec<Ta
                     ArchiveError::Io(io_err)
                 })?;
                 let path = entry.path();
-                if entry.file_type().is_symlink() {
+                if is_excluded_path(path, archive, archive_canon.as_deref()) {
+                    continue;
+                }
+                let ft = entry.file_type();
+                if ft.is_symlink() {
                     log_warn(format!("skipping symlink: {}", path.display()));
                     continue;
                 }
@@ -842,13 +938,39 @@ fn collect_tar_add_sources(sources: &[PathBuf], dest_dir: &str) -> Result<Vec<Ta
                 } else {
                     format!("{prefix}/{rel_name}")
                 };
+                if ft.is_file() {
+                    let size = entry
+                        .metadata()
+                        .map_err(|e| {
+                            ArchiveError::Io(
+                                e.into_io_error()
+                                    .unwrap_or_else(|| io::Error::other("metadata error")),
+                            )
+                        })?
+                        .len();
+                    total = total.saturating_add(size);
+                }
                 out.push(TarAddSource {
                     name: full,
                     path: path.to_path_buf(),
-                    is_dir: entry.file_type().is_dir(),
+                    is_dir: ft.is_dir(),
                 });
+                if out.len() > limits.max_entries {
+                    return Err(ArchiveError::limit(format!(
+                        "source tree has more than {} entries",
+                        limits.max_entries
+                    )));
+                }
+                if total > limits.max_total_size {
+                    return Err(ArchiveError::limit(
+                        "source tree exceeds total size limit".to_string(),
+                    ));
+                }
             }
         } else if md.is_file() {
+            if is_excluded_path(src, archive, archive_canon.as_deref()) {
+                continue;
+            }
             let file_name = src
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
@@ -859,11 +981,23 @@ fn collect_tar_add_sources(sources: &[PathBuf], dest_dir: &str) -> Result<Vec<Ta
             } else {
                 format!("{prefix}/{file_name}")
             };
+            total = total.saturating_add(md.len());
             out.push(TarAddSource {
                 name: full,
                 path: src.clone(),
                 is_dir: false,
             });
+            if out.len() > limits.max_entries {
+                return Err(ArchiveError::limit(format!(
+                    "source tree has more than {} entries",
+                    limits.max_entries
+                )));
+            }
+            if total > limits.max_total_size {
+                return Err(ArchiveError::limit(
+                    "source tree exceeds total size limit".to_string(),
+                ));
+            }
         } else {
             log_warn(format!("skipping non-file source: {}", src.display()));
         }
@@ -1147,7 +1281,7 @@ pub fn add_files(
     sources: &[PathBuf],
     dest_dir: &str,
 ) -> Result<()> {
-    let additions = collect_tar_add_sources(sources, dest_dir)?;
+    let additions = collect_tar_add_sources(sources, dest_dir, archive, &Limits::default())?;
     edit_tar(archive, format, &EditOp::Add(&additions))
 }
 
@@ -1345,5 +1479,40 @@ mod edit_tests {
         std::fs::write(&target, b"payload").unwrap();
         link_or_copy(&target, &out).unwrap();
         assert_eq!(std::fs::read(&out).unwrap(), b"payload");
+    }
+
+    #[test]
+    fn collect_tar_add_sources_enforces_limits_and_excludes_archive() {
+        let dir = tempdir().unwrap();
+        let src = dir.path().join("src.txt");
+        std::fs::write(&src, b"hello world").unwrap();
+        let archive = dir.path().join("t.tar");
+        crate::backend::compress(
+            std::slice::from_ref(&src),
+            &archive,
+            Format::Tar,
+            &Limits::default(),
+            &CompressionOptions::default(),
+        )
+        .unwrap();
+
+        let tight_size = Limits {
+            max_total_size: 5,
+            ..Limits::default()
+        };
+        let err = collect_tar_add_sources(std::slice::from_ref(&src), "", &archive, &tight_size);
+        assert!(matches!(err, Err(ArchiveError::LimitExceeded(_))));
+
+        let items = collect_tar_add_sources(
+            &[dir.path().to_path_buf()],
+            "",
+            &archive,
+            &Limits::default(),
+        )
+        .unwrap();
+        assert!(
+            items.iter().all(|i| !i.name.ends_with("t.tar")),
+            "archive must never be added into itself"
+        );
     }
 }

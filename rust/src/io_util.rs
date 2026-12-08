@@ -13,23 +13,45 @@ use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
 /// progress overhead on mobile flash storage.
 pub const IO_BUF_CAP: usize = 256 * 1024;
 
-/// Streaming copy with a 256 KiB buffer instead of `std::io::copy`'s 8 KiB loop.
+thread_local! {
+    static COPY_BUF: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Borrow a reusable per-thread 256 KiB I/O buffer to avoid per-file heap
+/// allocations and zero-initialisation in streaming hot loops.
+pub(crate) fn with_copy_buf<T>(f: impl FnOnce(&mut [u8]) -> T) -> T {
+    COPY_BUF.with(|cell| {
+        if let Ok(mut guard) = cell.try_borrow_mut() {
+            if guard.len() < IO_BUF_CAP {
+                guard.resize(IO_BUF_CAP, 0);
+            }
+            f(&mut guard[..IO_BUF_CAP])
+        } else {
+            let mut fallback = vec![0u8; IO_BUF_CAP];
+            f(&mut fallback)
+        }
+    })
+}
+
+/// Streaming copy with a reusable per-thread 256 KiB buffer instead of
+/// `std::io::copy`'s 8 KiB loop.
 pub fn fast_copy<R: Read + ?Sized, W: Write + ?Sized>(
     reader: &mut R,
     writer: &mut W,
 ) -> io::Result<u64> {
-    let mut buf = vec![0u8; IO_BUF_CAP];
-    let mut total = 0u64;
-    loop {
-        let n = match reader.read(&mut buf) {
-            Ok(0) => return Ok(total),
-            Ok(n) => n,
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-            Err(e) => return Err(e),
-        };
-        writer.write_all(&buf[..n])?;
-        total += n as u64;
-    }
+    with_copy_buf(|buf| {
+        let mut total = 0u64;
+        loop {
+            let n = match reader.read(buf) {
+                Ok(0) => return Ok(total),
+                Ok(n) => n,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e),
+            };
+            writer.write_all(&buf[..n])?;
+            total += n as u64;
+        }
+    })
 }
 
 /// Worker thread count for parallel codecs (capped to avoid oversubscribing mobile big.LITTLE cores).
@@ -149,9 +171,8 @@ pub fn task_register(id: TaskId) -> Arc<TaskState> {
 
 /// Drop `id` from the registry. No-op if it is absent.
 pub fn task_unregister(id: TaskId) {
-    if let Ok(mut map) = tasks().lock() {
-        map.remove(&id);
-    }
+    let mut map = tasks().lock().unwrap_or_else(|e| e.into_inner());
+    map.remove(&id);
 }
 
 /// Look up the state for `id`, if it exists.
@@ -164,11 +185,19 @@ pub fn task_progress_get(id: TaskId) -> (u64, u64) {
     task_state(id).map(|s| s.get()).unwrap_or((0, 0))
 }
 
-/// Request cancellation of `id`. No-op if the task is unknown.
+/// Request cancellation of `id`, inserting a cancelled [`TaskState`] if the
+/// worker has not yet entered [`TaskGuard::new`].
 pub fn task_request_cancel(id: TaskId) {
-    if let Some(state) = task_state(id) {
-        state.request_cancel();
+    let mut map = tasks().lock().unwrap_or_else(|e| e.into_inner());
+    if map.len() > 256 {
+        map.retain(|_, st| !st.is_cancelled() || st.get() != (0, 0));
     }
+    let state = map
+        .entry(id)
+        .or_insert_with(|| Arc::new(TaskState::new()))
+        .clone();
+    drop(map);
+    state.request_cancel();
 }
 
 /// Reset `id`'s progress, registering the task if needed.
@@ -206,8 +235,9 @@ pub fn current_task() -> TaskId {
 
 /// Binds a blocking backend call to one task for the lifetime of the guard.
 ///
-/// On creation the task is registered, made current for this thread, its
-/// cancel flag is cleared and its progress reset. Dropping restores the
+/// On creation the task is registered, made current for this thread, and its
+/// progress counters are reset while preserving any cancellation flag that
+/// arrived before the worker entered this guard. Dropping restores the
 /// thread's current task to `0` and unregisters this task.
 pub struct TaskGuard(TaskId);
 
@@ -216,7 +246,6 @@ impl TaskGuard {
     pub fn new(id: TaskId) -> Self {
         let state = task_register(id);
         set_current_task(id);
-        state.clear_cancel();
         state.reset(0);
         Self(id)
     }
@@ -317,6 +346,7 @@ pub fn cancel_error() -> io::Error {
 pub struct CancelReader<R> {
     inner: R,
     since_check: u64,
+    task: Arc<TaskState>,
 }
 
 impl<R> CancelReader<R> {
@@ -324,6 +354,7 @@ impl<R> CancelReader<R> {
         Self {
             inner,
             since_check: 0,
+            task: task_register(current_task()),
         }
     }
 }
@@ -334,7 +365,7 @@ impl<R: Read> Read for CancelReader<R> {
         self.since_check += n as u64;
         if self.since_check >= CANCEL_CHECK_INTERVAL {
             self.since_check = 0;
-            if is_cancelled() {
+            if self.task.is_cancelled() {
                 return Err(cancel_error());
             }
         }
@@ -482,8 +513,24 @@ impl LimitState {
         }
     }
 
+    /// Account bytes actually read/written even if the entry failed mid-stream
+    /// (e.g. CRC mismatch or declared-size mismatch), preventing write-amplification
+    /// DoS across repeated failing entries.
+    pub fn account_bytes(&mut self, written: u64) -> Result<()> {
+        self.total_out = self.total_out.saturating_add(written);
+        self.read_remaining = self.read_remaining.saturating_sub(written);
+        if self.total_out > self.limits.max_total_size {
+            return Err(ArchiveError::limit(format!(
+                "total output {} exceeds limit {}",
+                self.total_out, self.limits.max_total_size
+            )));
+        }
+        Ok(())
+    }
+
     /// Record the bytes actually produced by an entry.
     pub fn finish_entry(&mut self, name: &str, declared: Option<u64>, written: u64) -> Result<()> {
+        self.account_bytes(written)?;
         if let Some(d) = declared
             && written > d
         {
@@ -491,14 +538,6 @@ impl LimitState {
                 "entry '{name}' produced {written} bytes but declared {d}"
             )));
         }
-        self.total_out = self.total_out.saturating_add(written);
-        if self.total_out > self.limits.max_total_size {
-            return Err(ArchiveError::limit(format!(
-                "total output {} exceeds limit {}",
-                self.total_out, self.limits.max_total_size
-            )));
-        }
-        self.read_remaining = self.read_remaining.saturating_sub(written);
         Ok(())
     }
 
@@ -521,6 +560,7 @@ pub struct LimitedReader<R> {
     remaining: u64,
     count: u64,
     hit: bool,
+    task: Arc<TaskState>,
 }
 
 impl<R: Read> LimitedReader<R> {
@@ -531,6 +571,7 @@ impl<R: Read> LimitedReader<R> {
             remaining: limit,
             count: 0,
             hit: false,
+            task: task_register(current_task()),
         }
     }
 
@@ -547,7 +588,7 @@ impl<R: Read> LimitedReader<R> {
 
 impl<R: Read> Read for LimitedReader<R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        if is_cancelled() {
+        if self.task.is_cancelled() {
             return Err(cancel_error());
         }
         if self.remaining == 0 {
@@ -565,7 +606,7 @@ impl<R: Read> Read for LimitedReader<R> {
         let n = self.inner.read(&mut buf[..cap])?;
         self.remaining -= n as u64;
         self.count += n as u64;
-        progress_add(n as u64);
+        self.task.add(n as u64);
         Ok(n)
     }
 }
@@ -1042,12 +1083,81 @@ pub fn finish_bufwriter(mut writer: BufWriter<File>) -> Result<File> {
         .map_err(|e| ArchiveError::Io(e.into_error()))
 }
 
+/// Read at most [`HEAD_BYTES`] from `reader` (bounded).
+pub fn read_head_from_reader<R: Read>(reader: &mut R) -> Result<Vec<u8>> {
+    let mut head = Vec::with_capacity(HEAD_BYTES);
+    reader.take(HEAD_BYTES as u64).read_to_end(&mut head)?;
+    Ok(head)
+}
+
 /// Read at most [`HEAD_BYTES`] from the start of a file (bounded).
 pub fn read_head(path: &Path) -> Result<Vec<u8>> {
-    let file = File::open(path)?;
-    let mut head = Vec::with_capacity(HEAD_BYTES);
-    file.take(HEAD_BYTES as u64).read_to_end(&mut head)?;
-    Ok(head)
+    let mut file = File::open(path)?;
+    read_head_from_reader(&mut file)
+}
+
+/// Duplicate a caller-owned raw Unix file descriptor into an independent owned
+/// [`File`] via `BorrowedFd::try_clone_to_owned` (no `/proc/self/fd` re-open
+/// and no `libc` dependency). The caller retains ownership of `fd`.
+#[cfg(unix)]
+pub fn clone_raw_fd(fd: i32) -> Result<File> {
+    use std::os::fd::BorrowedFd;
+    if fd < 0 {
+        return Err(ArchiveError::Io(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("invalid file descriptor: {fd}"),
+        )));
+    }
+    // SAFETY: Caller passes an OS file descriptor received across JNI/FFI.
+    // `fd >= 0` is checked above; if the fd is closed or invalid, `fcntl`
+    // inside `try_clone_to_owned` returns `EBADF` as an `io::Error`.
+    let borrowed = unsafe { BorrowedFd::borrow_raw(fd) };
+    let owned = borrowed.try_clone_to_owned()?;
+    Ok(File::from(owned))
+}
+
+#[cfg(not(unix))]
+pub fn clone_raw_fd(_fd: i32) -> Result<File> {
+    Err(ArchiveError::Unsupported(
+        "raw file descriptors are only supported on Unix platforms".to_string(),
+    ))
+}
+
+/// Stream `prefix` followed by `reader` into a [`tempfile::NamedTempFile`]
+/// while enforcing `limits.read_budget` and task cancellation. The temp file is
+/// removed automatically when dropped.
+pub fn spool_to_tempfile<R: Read>(
+    reader: &mut R,
+    prefix: &[u8],
+    limits: &Limits,
+) -> Result<tempfile::NamedTempFile> {
+    check_cancelled()?;
+    if prefix.len() as u64 > limits.read_budget {
+        return Err(ArchiveError::limit(format!(
+            "streamed input exceeds read budget {}",
+            limits.read_budget
+        )));
+    }
+    let log_dir = LOG_PATH
+        .lock()
+        .ok()
+        .and_then(|g| g.as_ref().and_then(|p| p.parent().map(|d| d.to_path_buf())));
+    let mut tmp = match log_dir {
+        Some(dir) if dir.is_dir() => tempfile::NamedTempFile::new_in(dir)
+            .or_else(|_| tempfile::NamedTempFile::new())?,
+        _ => tempfile::NamedTempFile::new()?,
+    };
+    {
+        let mut writer = BufWriter::with_capacity(IO_BUF_CAP, tmp.as_file_mut());
+        if !prefix.is_empty() {
+            writer.write_all(prefix)?;
+        }
+        let budget = limits.read_budget.saturating_sub(prefix.len() as u64);
+        let mut limited = LimitedReader::new(reader, budget);
+        fast_copy(&mut limited, &mut writer).map_err(crate::error::classify_io)?;
+        writer.flush()?;
+    }
+    Ok(tmp)
 }
 
 static LOG_PATH: Mutex<Option<PathBuf>> = Mutex::new(None);
@@ -1308,7 +1418,10 @@ mod tests {
         {
             let _task = TaskGuard::new(a);
             assert_eq!(current_task(), a);
-            assert!(!is_cancelled(), "guard must clear the cancel flag");
+            assert!(
+                is_cancelled(),
+                "guard must preserve pre-existing cancel flag"
+            );
             assert_eq!(progress_get(), (0, 0));
         }
         assert_eq!(current_task(), 0);
@@ -1393,5 +1506,73 @@ mod tests {
             safe_join(&root(), "../escape.txt"),
             Err(ArchiveError::Security(_))
         ));
+    }
+
+    #[test]
+    fn cancel_before_task_guard_is_preserved() {
+        let _guard = PROGRESS_TEST_LOCK.lock().unwrap();
+        let tid: TaskId = 0x7701;
+        task_request_cancel(tid);
+        {
+            let _task = TaskGuard::new(tid);
+            assert!(is_cancelled(), "pre-arrival cancel must survive TaskGuard::new");
+            assert!(matches!(check_cancelled(), Err(ArchiveError::Cancelled)));
+        }
+        assert!(task_state(tid).is_none());
+    }
+
+    #[test]
+    fn finish_entry_accounts_bytes_even_on_declared_mismatch() {
+        let limits = Limits {
+            max_entry_size: 1024,
+            max_total_size: 100,
+            max_entries: 10,
+            max_compression_ratio: 1000,
+            read_budget: 100,
+        };
+        let mut state = LimitState::new(&limits);
+        state.begin_entry("a", Some(10)).unwrap();
+        let err = state.finish_entry("a", Some(10), 60).unwrap_err();
+        assert!(matches!(err, ArchiveError::Invalid(_)));
+        assert_eq!(state.total_out(), 60);
+        // Allowance for the next entry must reflect the 60 bytes already consumed.
+        assert_eq!(state.allowance(None), 40);
+        // Exceeding max_total_size returns fatal LimitExceeded even if declared was smaller.
+        let err2 = state.finish_entry("b", Some(10), 50).unwrap_err();
+        assert!(matches!(err2, ArchiveError::LimitExceeded(_)));
+    }
+
+    #[test]
+    fn fast_copy_reuses_thread_local_buffer_and_handles_reentrancy() {
+        let ptr1 = with_copy_buf(|b| b.as_ptr() as usize);
+        let ptr2 = with_copy_buf(|b| b.as_ptr() as usize);
+        assert_eq!(ptr1, ptr2, "thread-local copy buffer must be reused");
+        let nested_ok = with_copy_buf(|outer| {
+            with_copy_buf(|inner| outer.as_ptr() != inner.as_ptr() && inner.len() == IO_BUF_CAP)
+        });
+        assert!(nested_ok, "re-entrant with_copy_buf must fall back safely");
+    }
+
+    #[test]
+    fn limited_and_cancel_readers_use_cached_task_state() {
+        let _guard = PROGRESS_TEST_LOCK.lock().unwrap();
+        let tid: TaskId = 0x7702;
+        let _task = TaskGuard::new(tid);
+        let data = vec![0x5Au8; 128 * 1024];
+        let mut limited = LimitedReader::new(io::Cursor::new(data.clone()), 256 * 1024);
+        let mut sink = io::sink();
+        fast_copy(&mut limited, &mut sink).unwrap();
+        assert_eq!(task_progress_get(tid).0, data.len() as u64);
+
+        task_request_cancel(tid);
+        let mut limited2 = LimitedReader::new(io::Cursor::new(data.clone()), 256 * 1024);
+        let mut buf = [0u8; 64];
+        let err = limited2.read(&mut buf).unwrap_err();
+        assert!(err.to_string().contains(CANCEL_MARKER));
+
+        let mut cancel_reader = CancelReader::new(io::Cursor::new(data));
+        let mut big = vec![0u8; 128 * 1024];
+        let err2 = cancel_reader.read(&mut big).unwrap_err();
+        assert!(err2.to_string().contains(CANCEL_MARKER));
     }
 }

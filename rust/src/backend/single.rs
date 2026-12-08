@@ -142,8 +142,7 @@ pub fn compress(
     af.commit()
 }
 
-fn open_decoder(archive: &Path, format: Format) -> Result<Box<dyn Read>> {
-    let file = File::open(archive)?;
+fn open_decoder_from_file(file: File, format: Format) -> Result<Box<dyn Read>> {
     let buffered = BufReader::with_capacity(IO_BUF_CAP, file);
     let reader: Box<dyn Read> = match format {
         Format::Gzip => Box::new(MultiGzDecoder::new(buffered)),
@@ -161,34 +160,44 @@ fn open_decoder(archive: &Path, format: Format) -> Result<Box<dyn Read>> {
     Ok(reader)
 }
 
-fn output_name(archive: &Path) -> Result<String> {
+fn open_decoder(archive: &Path, format: Format) -> Result<Box<dyn Read>> {
+    open_decoder_from_file(File::open(archive)?, format)
+}
+
+fn output_name_opt(archive: Option<&Path>) -> Result<String> {
     let hint = crate::io_util::current_name_hint();
-    let effective: &Path = hint.as_deref().map(Path::new).unwrap_or(archive);
+    let effective: Option<&Path> = hint.as_deref().map(Path::new).or(archive);
     let stem = effective
-        .file_stem()
+        .and_then(|p| p.file_stem())
         .map(|s| s.to_string_lossy().into_owned())
         .filter(|s| !s.is_empty())
         .ok_or_else(|| ArchiveError::invalid("archive has no usable file name"))?;
     crate::io_util::sanitize_entry_name(&stem)
 }
 
-/// Decompress a single stream into `dest`.
-pub fn extract(archive: &Path, dest: &Path, format: Format, limits: &Limits) -> Result<()> {
+fn output_name(archive: &Path) -> Result<String> {
+    output_name_opt(Some(archive))
+}
+
+fn extract_with_reader(
+    reader: Box<dyn Read>,
+    name: String,
+    compressed: u64,
+    dest: &Path,
+    limits: &Limits,
+) -> Result<()> {
     progress_reset(0);
     std::fs::create_dir_all(dest)?;
     let dest_root = std::fs::canonicalize(dest)?;
-    let name = output_name(archive)?;
     let out = safe_join(&dest_root, &name)?;
     reject_symlink_ancestors(&dest_root, &out)?;
 
-    let compressed = std::fs::metadata(archive).map(|m| m.len()).unwrap_or(0);
     let mut state = LimitState::new(limits);
     state.begin_entry(&name, None)?;
     check_cancelled()?;
     let allowance = state
         .allowance(None)
         .min(state.ratio_allowance(compressed));
-    let reader = open_decoder(archive, format)?;
     let mut limited = LimitedReader::new(reader, allowance);
     let file = create_output_file(&out)?;
     let result = (|| -> Result<()> {
@@ -205,6 +214,22 @@ pub fn extract(archive: &Path, dest: &Path, format: Format, limits: &Limits) -> 
         let _ = std::fs::remove_file(&out);
     }
     result
+}
+
+/// Decompress a single stream into `dest`.
+pub fn extract(archive: &Path, dest: &Path, format: Format, limits: &Limits) -> Result<()> {
+    let name = output_name(archive)?;
+    let compressed = std::fs::metadata(archive).map(|m| m.len()).unwrap_or(0);
+    let reader = open_decoder(archive, format)?;
+    extract_with_reader(reader, name, compressed, dest, limits)
+}
+
+/// Decompress a single stream from an already-open [`File`] into `dest`.
+pub fn extract_from_file(file: File, dest: &Path, format: Format, limits: &Limits) -> Result<()> {
+    let name = output_name_opt(None)?;
+    let compressed = file.metadata().map(|m| m.len()).unwrap_or(0);
+    let reader = open_decoder_from_file(file, format)?;
+    extract_with_reader(reader, name, compressed, dest, limits)
 }
 
 pub fn extract_filtered(
@@ -244,27 +269,41 @@ pub fn list_detailed(archive: &Path, _format: Format) -> Result<PreviewListing> 
     }]))
 }
 
-pub fn search_content(
-    archive: &Path,
-    format: Format,
+pub fn list_detailed_from_file(file: File, _format: Format) -> Result<PreviewListing> {
+    check_cancelled()?;
+    let name = output_name_opt(None)?;
+    let size = file.metadata().map(|m| m.len()).unwrap_or(0);
+    Ok(PreviewListing::new(vec![PreviewEntry {
+        name,
+        size,
+        is_dir: false,
+        encrypted: false,
+        modified: 0,
+        mode: 0,
+    }]))
+}
+
+fn search_content_with_reader(
+    mut reader: Box<dyn Read>,
+    name: String,
     needle: &str,
     case_sensitive: bool,
     max_bytes: u64,
 ) -> Result<Vec<ContentMatch>> {
-    let name = output_name(archive)?;
-    let mut reader = open_decoder(archive, format)?;
     let Some(mut scanner) = Scanner::new(needle, case_sensitive, max_bytes) else {
         return Ok(Vec::new());
     };
-    let mut buf = vec![0u8; 64 * 1024];
-    while !scanner.is_done() {
-        check_cancelled()?;
-        let n = reader.read(&mut buf)?;
-        if n == 0 {
-            break;
+    crate::content_search::with_scan_buf(|buf| -> Result<()> {
+        while !scanner.is_done() {
+            check_cancelled()?;
+            let n = reader.read(buf)?;
+            if n == 0 {
+                break;
+            }
+            scanner.feed(&buf[..n]);
         }
-        scanner.feed(&buf[..n]);
-    }
+        Ok(())
+    })?;
     match scanner.finish() {
         Some(m) => Ok(vec![ContentMatch {
             name,
@@ -275,18 +314,44 @@ pub fn search_content(
     }
 }
 
-pub fn test(archive: &Path, format: Format, limits: &Limits) -> Result<TestReport> {
+pub fn search_content(
+    archive: &Path,
+    format: Format,
+    needle: &str,
+    case_sensitive: bool,
+    max_bytes: u64,
+) -> Result<Vec<ContentMatch>> {
+    let name = output_name(archive)?;
+    let reader = open_decoder(archive, format)?;
+    search_content_with_reader(reader, name, needle, case_sensitive, max_bytes)
+}
+
+pub fn search_content_from_file(
+    file: File,
+    format: Format,
+    needle: &str,
+    case_sensitive: bool,
+    max_bytes: u64,
+) -> Result<Vec<ContentMatch>> {
+    let name = output_name_opt(None)?;
+    let reader = open_decoder_from_file(file, format)?;
+    search_content_with_reader(reader, name, needle, case_sensitive, max_bytes)
+}
+
+fn test_with_reader(
+    reader: Box<dyn Read>,
+    name: String,
+    compressed: u64,
+    limits: &Limits,
+) -> Result<TestReport> {
     progress_reset(0);
     check_cancelled()?;
-    let name = output_name(archive)?;
-    let compressed = std::fs::metadata(archive).map(|m| m.len()).unwrap_or(0);
     let mut state = LimitState::new(limits);
     state.begin_entry(&name, None)?;
     check_cancelled()?;
     let allowance = state
         .allowance(None)
         .min(state.ratio_allowance(compressed));
-    let reader = open_decoder(archive, format)?;
     let mut limited = LimitedReader::new(reader, allowance);
     let mut sink = io::sink();
     match fast_copy(&mut limited, &mut sink).map_err(classify_io) {
@@ -325,4 +390,18 @@ pub fn test(archive: &Path, format: Format, limits: &Limits) -> Result<TestRepor
             password_required: false,
         }),
     }
+}
+
+pub fn test(archive: &Path, format: Format, limits: &Limits) -> Result<TestReport> {
+    let name = output_name(archive)?;
+    let compressed = std::fs::metadata(archive).map(|m| m.len()).unwrap_or(0);
+    let reader = open_decoder(archive, format)?;
+    test_with_reader(reader, name, compressed, limits)
+}
+
+pub fn test_from_file(file: File, format: Format, limits: &Limits) -> Result<TestReport> {
+    let name = output_name_opt(None)?;
+    let compressed = file.metadata().map(|m| m.len()).unwrap_or(0);
+    let reader = open_decoder_from_file(file, format)?;
+    test_with_reader(reader, name, compressed, limits)
 }

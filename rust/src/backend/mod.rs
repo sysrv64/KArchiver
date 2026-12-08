@@ -729,3 +729,186 @@ pub fn set_entry_meta(
         ))),
     }
 }
+
+enum FdSource {
+    Direct(fs::File, Format),
+    Spooled(tempfile::NamedTempFile, Format),
+}
+
+fn prepare_fd_source(fd: i32, name_hint: Option<&str>, limits: &Limits) -> Result<FdSource> {
+    use std::io::{Seek, SeekFrom};
+    let mut file = crate::io_util::clone_raw_fd(fd)?;
+    if file.seek(SeekFrom::Start(0)).is_ok() {
+        let head = crate::io_util::read_head_from_reader(&mut file)?;
+        let format = crate::format::detect_from_head(&head, name_hint)?;
+        file.seek(SeekFrom::Start(0))?;
+        if format == Format::Rar {
+            let tmp = crate::io_util::spool_to_tempfile(&mut file, &[], limits)?;
+            Ok(FdSource::Spooled(tmp, format))
+        } else {
+            Ok(FdSource::Direct(file, format))
+        }
+    } else {
+        let head = crate::io_util::read_head_from_reader(&mut file)?;
+        let format = crate::format::detect_from_head(&head, name_hint)?;
+        let tmp = crate::io_util::spool_to_tempfile(&mut file, &head, limits)?;
+        Ok(FdSource::Spooled(tmp, format))
+    }
+}
+
+/// Extract an archive from a caller-owned raw file descriptor without re-opening
+/// `/proc/self/fd/<N>`. Seekable non-RAR streams are read directly; pipes and
+/// RAR archives are spooled to a bounded temporary file removed on drop.
+pub fn extract_from_fd(
+    fd: i32,
+    dest: &Path,
+    limits: &Limits,
+    password: Option<&str>,
+    name_hint: Option<&str>,
+) -> Result<()> {
+    let _hint = crate::io_util::NameHintGuard::new(name_hint.map(str::to_string));
+    let pw = password.filter(|p| !p.is_empty());
+    match prepare_fd_source(fd, name_hint, limits)? {
+        FdSource::Direct(file, format) => match format {
+            Format::Zip => zip::extract_from_file(file, dest, limits, pw.map(str::as_bytes)),
+            Format::SevenZ => sevenz::extract_from_file(file, dest, limits, pw),
+            f if f.is_tar() => {
+                if pw.is_some() {
+                    reject_password(f, "extraction")
+                } else {
+                    tar::extract_from_file(file, dest, f, limits)
+                }
+            }
+            f if f.is_single_stream() => {
+                if pw.is_some() {
+                    reject_password(f, "extraction")
+                } else {
+                    single::extract_from_file(file, dest, f, limits)
+                }
+            }
+            other => Err(ArchiveError::Unsupported(format!(
+                "extraction of {} is not supported",
+                other.label()
+            ))),
+        },
+        FdSource::Spooled(tmp, format) => match pw {
+            Some(p) => extract_with_password(tmp.path(), dest, format, limits, p),
+            None => extract(tmp.path(), dest, format, limits),
+        },
+    }
+}
+
+/// List detailed archive entries from a caller-owned raw file descriptor.
+pub fn list_detailed_from_fd(
+    fd: i32,
+    password: Option<&str>,
+    name_hint: Option<&str>,
+) -> Result<PreviewListing> {
+    let _hint = crate::io_util::NameHintGuard::new(name_hint.map(str::to_string));
+    let pw = password.filter(|p| !p.is_empty());
+    let limits = Limits::default();
+    match prepare_fd_source(fd, name_hint, &limits)? {
+        FdSource::Direct(file, format) => match format {
+            Format::Zip => zip::list_detailed_from_file(file, pw.map(str::as_bytes)),
+            Format::SevenZ => sevenz::list_detailed_from_file(file, pw),
+            f if f.is_tar() => {
+                if pw.is_some() {
+                    reject_password(f, "listing")
+                } else {
+                    tar::list_detailed_from_file(file, f)
+                }
+            }
+            f if f.is_single_stream() => {
+                if pw.is_some() {
+                    reject_password(f, "listing")
+                } else {
+                    single::list_detailed_from_file(file, f)
+                }
+            }
+            other => Err(ArchiveError::Unsupported(format!(
+                "listing of {} is not supported",
+                other.label()
+            ))),
+        },
+        FdSource::Spooled(tmp, format) => match pw {
+            Some(p) => list_detailed_with_password(tmp.path(), format, p),
+            None => list_detailed(tmp.path(), format),
+        },
+    }
+}
+
+/// Verify archive integrity from a caller-owned raw file descriptor.
+pub fn test_archive_from_fd(
+    fd: i32,
+    limits: &Limits,
+    password: Option<&str>,
+    name_hint: Option<&str>,
+) -> Result<TestReport> {
+    let _hint = crate::io_util::NameHintGuard::new(name_hint.map(str::to_string));
+    let pw = password.filter(|p| !p.is_empty());
+    match prepare_fd_source(fd, name_hint, limits)? {
+        FdSource::Direct(file, format) => match format {
+            Format::Zip => zip::test_from_file(file, limits, pw.map(str::as_bytes)),
+            Format::SevenZ => sevenz::test_from_file(file, limits, pw),
+            f if f.is_tar() => {
+                if pw.is_some() {
+                    reject_password(f, "verification")
+                } else {
+                    tar::test_from_file(file, f, limits)
+                }
+            }
+            f if f.is_single_stream() => {
+                if pw.is_some() {
+                    reject_password(f, "verification")
+                } else {
+                    single::test_from_file(file, f, limits)
+                }
+            }
+            other => Err(ArchiveError::Unsupported(format!(
+                "verification of {} is not supported",
+                other.label()
+            ))),
+        },
+        FdSource::Spooled(tmp, format) => match pw {
+            Some(p) => test_archive_with_password(tmp.path(), format, limits, p),
+            None => test_archive(tmp.path(), format, limits),
+        },
+    }
+}
+
+/// Search archive text content from a caller-owned raw file descriptor.
+pub fn search_content_from_fd(
+    fd: i32,
+    needle: &str,
+    case_sensitive: bool,
+    password: Option<&str>,
+    max_bytes: u64,
+    name_hint: Option<&str>,
+) -> Result<Vec<ContentMatch>> {
+    let _hint = crate::io_util::NameHintGuard::new(name_hint.map(str::to_string));
+    let pw = password.filter(|p| !p.is_empty());
+    let limits = Limits::default();
+    match prepare_fd_source(fd, name_hint, &limits)? {
+        FdSource::Direct(file, format) => match format {
+            Format::Zip => {
+                zip::search_content_from_file(file, needle, case_sensitive, pw.map(str::as_bytes), max_bytes)
+            }
+            Format::SevenZ => {
+                sevenz::search_content_from_file(file, needle, case_sensitive, pw, max_bytes)
+            }
+            f if f.is_tar() => {
+                tar::search_content_from_file(file, f, needle, case_sensitive, max_bytes)
+            }
+            f if f.is_single_stream() => {
+                single::search_content_from_file(file, f, needle, case_sensitive, max_bytes)
+            }
+            other => Err(ArchiveError::Unsupported(format!(
+                "content search of {} is not supported",
+                other.label()
+            ))),
+        },
+        FdSource::Spooled(tmp, format) => {
+            search_content(tmp.path(), format, needle, case_sensitive, pw, max_bytes)
+        }
+    }
+}

@@ -24,8 +24,6 @@ thiserror = "2.0"
 rars = { version = "0.13", features = ["parallel", "write", "encryption", "cjk-names"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1" }
-
-[dev-dependencies]
 tempfile = "3.27"
 
 [profile.release]

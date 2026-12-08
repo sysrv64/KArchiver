@@ -174,9 +174,19 @@ fn resolve_dotted(dir: &Path, base: &str) -> Result<Option<Vec<PathBuf>>> {
     Ok(Some(indices.iter().map(|i| parts[i].clone()).collect()))
 }
 
-fn open_single(archive: &Path) -> Result<ZipArchive<BufReader<File>>> {
-    let file = File::open(archive)?;
+fn open_from_file(file: File) -> Result<ZipArchive<BufReader<File>>> {
     ZipArchive::new(BufReader::with_capacity(IO_BUF_CAP, file)).map_err(ArchiveError::backend)
+}
+
+fn open_single(archive: &Path) -> Result<ZipArchive<BufReader<File>>> {
+    open_from_file(File::open(archive)?)
+}
+
+fn segments_total_len(segments: &[PathBuf]) -> u64 {
+    segments
+        .iter()
+        .filter_map(|p| std::fs::metadata(p).ok().map(|m| m.len()))
+        .fold(0u64, u64::saturating_add)
 }
 
 const SPLIT_MULTIDISK_MSG: &str = "PKZIP multi-disk split archives are not supported; the file may be a true multi-disk zip rather than a raw-split archive";
@@ -344,41 +354,68 @@ fn split_zip_segments(src_path: &Path, dest: &Path, chunk: u64) -> Result<bool> 
         format!("{file_name}.zip")
     };
 
-    let mut atomic_parts: Vec<AtomicFile> = Vec::with_capacity(num_parts as usize);
-    let mut buf = vec![0u8; IO_BUF_CAP];
-    for part_idx in 1..=num_parts {
-        check_cancelled()?;
-        let part_path = dir.join(format!("{base_name}.{part_idx:03}"));
-        let af = AtomicFile::new(&part_path)?;
-        let part_file = File::options()
-            .write(true)
-            .create_new(true)
-            .open(af.path())?;
-        let mut out = BufWriter::with_capacity(IO_BUF_CAP, part_file);
-        let mut remaining = if part_idx < num_parts {
-            chunk
-        } else {
-            total_len.saturating_sub(chunk.saturating_mul(num_parts - 1))
-        };
-        while remaining > 0 {
+    let mut atomic_parts: Vec<(PathBuf, AtomicFile)> = Vec::with_capacity(num_parts as usize);
+    crate::io_util::with_copy_buf(|buf| -> Result<()> {
+        for part_idx in 1..=num_parts {
             check_cancelled()?;
-            let to_read = (buf.len() as u64).min(remaining) as usize;
-            let n = reader.read(&mut buf[..to_read])?;
-            if n == 0 {
-                break;
+            let part_path = dir.join(format!("{base_name}.{part_idx:03}"));
+            let af = AtomicFile::new(&part_path)?;
+            let part_file = File::options()
+                .write(true)
+                .create_new(true)
+                .open(af.path())?;
+            let mut out = BufWriter::with_capacity(IO_BUF_CAP, part_file);
+            let mut remaining = if part_idx < num_parts {
+                chunk
+            } else {
+                total_len.saturating_sub(chunk.saturating_mul(num_parts - 1))
+            };
+            while remaining > 0 {
+                check_cancelled()?;
+                let to_read = (buf.len() as u64).min(remaining) as usize;
+                let n = reader.read(&mut buf[..to_read])?;
+                if n == 0 {
+                    break;
+                }
+                out.write_all(&buf[..n])?;
+                remaining -= n as u64;
             }
-            out.write_all(&buf[..n])?;
-            remaining -= n as u64;
+            out.flush()?;
+            let inner = out
+                .into_inner()
+                .map_err(|e| ArchiveError::Io(e.into_error()))?;
+            inner.sync_all()?;
+            atomic_parts.push((part_path, af));
         }
-        out.flush()?;
-        let inner = out
-            .into_inner()
-            .map_err(|e| ArchiveError::Io(e.into_error()))?;
-        inner.sync_all()?;
-        atomic_parts.push(af);
+        Ok(())
+    })?;
+    let mut committed_paths: Vec<PathBuf> = Vec::with_capacity(atomic_parts.len());
+    for (part_path, af) in atomic_parts {
+        match af.commit() {
+            Ok(()) => committed_paths.push(part_path),
+            Err(e) => {
+                for p in &committed_paths {
+                    let _ = std::fs::remove_file(p);
+                }
+                return Err(e);
+            }
+        }
     }
-    for af in atomic_parts {
-        af.commit()?;
+    // Remove stale higher-numbered tail volumes (e.g. .004, .005) left over
+    // from an earlier larger split archive at the same destination.
+    let prefix_lower = format!("{}.", base_name.to_ascii_lowercase());
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let fname = entry.file_name().to_string_lossy().to_ascii_lowercase();
+            if let Some(tail) = fname.strip_prefix(&prefix_lower)
+                && !tail.is_empty()
+                && tail.bytes().all(|b| b.is_ascii_digit())
+                && let Ok(idx) = tail.parse::<u64>()
+                && idx > num_parts
+            {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
     }
     Ok(true)
 }
@@ -507,6 +544,28 @@ fn zip_unpacked_total<R: Read + Seek>(zip: &mut ZipArchive<R>, filter: Option<&[
     total
 }
 
+pub fn extract_from_file(
+    file: File,
+    dest: &Path,
+    limits: &Limits,
+    password: Option<&[u8]>,
+) -> Result<()> {
+    std::fs::create_dir_all(dest)?;
+    let dest_root = std::fs::canonicalize(dest)?;
+    let archive_compressed = file.metadata().map(|m| m.len()).unwrap_or(0);
+    let pw = password.filter(|p| !p.is_empty());
+    let mut zip = open_from_file(file)?;
+    progress_reset(zip_unpacked_total(&mut zip, None));
+    extract_entries(
+        &mut zip,
+        &dest_root,
+        limits,
+        archive_compressed,
+        pw,
+        None,
+    )
+}
+
 fn extract_impl(
     archive: &Path,
     dest: &Path,
@@ -518,14 +577,30 @@ fn extract_impl(
     let dest_root = std::fs::canonicalize(dest)?;
     match resolve_split_segments(archive)? {
         None => {
+            let archive_compressed = std::fs::metadata(archive).map(|m| m.len()).unwrap_or(0);
             let mut zip = open_single(archive)?;
             progress_reset(zip_unpacked_total(&mut zip, filter));
-            extract_entries(&mut zip, &dest_root, limits, password, filter)
+            extract_entries(
+                &mut zip,
+                &dest_root,
+                limits,
+                archive_compressed,
+                password,
+                filter,
+            )
         }
         Some(segments) => {
+            let archive_compressed = segments_total_len(&segments);
             let mut zip = open_split(&segments)?;
             progress_reset(zip_unpacked_total(&mut zip, filter));
-            extract_entries(&mut zip, &dest_root, limits, password, filter)
+            extract_entries(
+                &mut zip,
+                &dest_root,
+                limits,
+                archive_compressed,
+                password,
+                filter,
+            )
         }
     }
 }
@@ -534,6 +609,7 @@ fn extract_entries<R: Read + Seek>(
     zip: &mut ZipArchive<R>,
     dest_root: &Path,
     limits: &Limits,
+    archive_compressed: u64,
     password: Option<&[u8]>,
     filter: Option<&[String]>,
 ) -> Result<()> {
@@ -553,6 +629,7 @@ fn extract_entries<R: Read + Seek>(
         };
         let name = zip_entry_name(&entry);
         let declared = entry.size();
+        let compressed = entry.compressed_size();
         let mtime_millis = entry
             .last_modified()
             .map(zip_datetime_to_millis)
@@ -605,25 +682,64 @@ fn extract_entries<R: Read + Seek>(
             create_dir_all_checked(dest_root, parent)?;
             reject_symlink_ancestors(dest_root, &out)?;
             state.begin_entry(&name, Some(declared))?;
-            state.check_ratio(&name, entry.compressed_size(), declared)?;
+            state.check_ratio(&name, compressed, declared)?;
+            if archive_compressed > 0 {
+                state.check_ratio(
+                    &name,
+                    archive_compressed,
+                    state.total_out().saturating_add(declared),
+                )?;
+            }
 
             let mut writer = BufWriter::with_capacity(IO_BUF_CAP, create_output_file(&out)?);
             created = true;
-            let allowance = state.allowance(Some(declared));
+            let archive_ratio_rem = if archive_compressed > 0 {
+                state
+                    .ratio_allowance(archive_compressed)
+                    .saturating_sub(state.total_out())
+            } else {
+                u64::MAX
+            };
+            let entry_ratio_rem = state.ratio_allowance(compressed);
+            let allowance = state
+                .allowance(Some(declared))
+                .min(archive_ratio_rem)
+                .min(entry_ratio_rem);
             let mut limited = LimitedReader::new(&mut entry, allowance);
-            fast_copy(&mut limited, &mut writer).map_err(classify_io)?;
+            let copy_res = fast_copy(&mut limited, &mut writer).map_err(classify_io);
+            let written = limited.count();
+            if let Err(err) = copy_res {
+                drop(writer);
+                state.account_bytes(written)?;
+                if archive_compressed > 0 {
+                    state.check_ratio(&name, archive_compressed, state.total_out())?;
+                }
+                return Err(err);
+            }
             writer.flush()?;
             drop(writer);
             set_file_mode(&out)?;
             if mtime_millis > 0 {
                 let _ = set_file_mtime(&out, mtime_millis);
             }
-            state.finish_entry(&name, Some(declared), limited.count())
+            if archive_compressed > 0 {
+                state.check_ratio(
+                    &name,
+                    archive_compressed,
+                    state.total_out().saturating_add(written),
+                )?;
+            }
+            state.finish_entry(&name, Some(declared), written)
         })();
 
         match result {
             Ok(()) => {}
-            Err(e) if e.is_fatal() => return Err(e),
+            Err(e) if e.is_fatal() => {
+                if created {
+                    let _ = std::fs::remove_file(&out);
+                }
+                return Err(e);
+            }
             Err(e) => {
                 if created {
                     let _ = std::fs::remove_file(&out);
@@ -713,38 +829,42 @@ fn verify_zip_password<R: Read + Seek>(
     zip: &mut ZipArchive<R>,
     password: Option<&[u8]>,
 ) -> Result<()> {
-    let mut first_encrypted: Option<usize> = None;
+    let mut smallest_encrypted: Option<(usize, u64)> = None;
+    let mut fallback_dir: Option<usize> = None;
     for i in 0..zip.len() {
         check_cancelled()?;
         let entry = zip.by_index_raw(i).map_err(ArchiveError::backend)?;
         if entry.encrypted() {
             if !entry.is_dir() {
-                first_encrypted = Some(i);
-                break;
-            }
-            if first_encrypted.is_none() {
-                first_encrypted = Some(i);
+                let size = entry.size();
+                if smallest_encrypted.is_none_or(|(_, best)| size < best) {
+                    smallest_encrypted = Some((i, size));
+                }
+            } else if fallback_dir.is_none() {
+                fallback_dir = Some(i);
             }
         }
     }
-    let Some(idx) = first_encrypted else {
+    let Some(idx) = smallest_encrypted.map(|(i, _)| i).or(fallback_dir) else {
         return Ok(());
     };
     let pw = password.filter(|p| !p.is_empty()).ok_or_else(|| {
         ArchiveError::password_required("archive requires a password")
     })?;
     let mut entry = open_entry(zip, idx, Some(pw))?;
-    let verify_cap = entry.size().min(64 * 1024) as usize;
-    let mut buf = vec![0u8; verify_cap.clamp(1, 64 * 1024)];
-    let mut read_total = 0usize;
+    let max_bytes = Limits::default().max_entry_size;
+    let mut buf = [0u8; 8 * 1024];
+    let mut read_total = 0u64;
     loop {
         check_cancelled()?;
         match entry.read(&mut buf) {
             Ok(0) => break,
             Ok(n) => {
-                read_total = read_total.saturating_add(n);
-                if read_total >= 64 * 1024 {
-                    break;
+                read_total = read_total.saturating_add(n as u64);
+                if read_total > max_bytes {
+                    return Err(ArchiveError::limit(format!(
+                        "encrypted entry exceeds verification limit {max_bytes}"
+                    )));
                 }
             }
             Err(e) => {
@@ -757,6 +877,14 @@ fn verify_zip_password<R: Read + Seek>(
         }
     }
     Ok(())
+}
+
+pub fn list_detailed_from_file(file: File, password: Option<&[u8]>) -> Result<PreviewListing> {
+    let mut zip = open_from_file(file)?;
+    if let Some(pw) = password.filter(|p| !p.is_empty()) {
+        verify_zip_password(&mut zip, Some(pw))?;
+    }
+    detailed_entries(&mut zip)
 }
 
 pub fn list_detailed_with_password(archive: &Path, password: &[u8]) -> Result<PreviewListing> {
@@ -797,6 +925,17 @@ fn list_entries<R: Read + Seek>(zip: &mut ZipArchive<R>) -> Result<Vec<String>> 
         out.push(zip_entry_name(&entry));
     }
     Ok(out)
+}
+
+pub fn search_content_from_file(
+    file: File,
+    needle: &str,
+    case_sensitive: bool,
+    password: Option<&[u8]>,
+    max_bytes: u64,
+) -> Result<Vec<ContentMatch>> {
+    let mut zip = open_from_file(file)?;
+    search_entries(&mut zip, needle, case_sensitive, password, max_bytes)
 }
 
 pub fn search_content(
@@ -840,15 +979,17 @@ fn search_entries<R: Read + Seek>(
         let Some(mut scanner) = Scanner::new(needle, case_sensitive, max_bytes) else {
             return Ok(out);
         };
-        let mut buf = vec![0u8; 64 * 1024];
-        while !scanner.is_done() {
-            check_cancelled()?;
-            let n = entry.read(&mut buf)?;
-            if n == 0 {
-                break;
+        crate::content_search::with_scan_buf(|buf| -> Result<()> {
+            while !scanner.is_done() {
+                check_cancelled()?;
+                let n = entry.read(buf)?;
+                if n == 0 {
+                    break;
+                }
+                scanner.feed(&buf[..n]);
             }
-            scanner.feed(&buf[..n]);
-        }
+            Ok(())
+        })?;
         if let Some(m) = scanner.finish() {
             out.push(ContentMatch {
                 name,
@@ -871,16 +1012,30 @@ pub fn test_with_password(archive: &Path, limits: &Limits, password: &[u8]) -> R
     test_impl(archive, limits, Some(password))
 }
 
+pub fn test_from_file(
+    file: File,
+    limits: &Limits,
+    password: Option<&[u8]>,
+) -> Result<TestReport> {
+    progress_reset(0);
+    let archive_compressed = file.metadata().map(|m| m.len()).unwrap_or(0);
+    let pw = password.filter(|p| !p.is_empty());
+    let mut zip = open_from_file(file)?;
+    test_entries(&mut zip, limits, archive_compressed, pw)
+}
+
 fn test_impl(archive: &Path, limits: &Limits, password: Option<&[u8]>) -> Result<TestReport> {
     progress_reset(0);
     match resolve_split_segments(archive)? {
         None => {
+            let archive_compressed = std::fs::metadata(archive).map(|m| m.len()).unwrap_or(0);
             let mut zip = open_single(archive)?;
-            test_entries(&mut zip, limits, password)
+            test_entries(&mut zip, limits, archive_compressed, password)
         }
         Some(segments) => {
+            let archive_compressed = segments_total_len(&segments);
             let mut zip = open_split(&segments)?;
-            test_entries(&mut zip, limits, password)
+            test_entries(&mut zip, limits, archive_compressed, password)
         }
     }
 }
@@ -888,6 +1043,7 @@ fn test_impl(archive: &Path, limits: &Limits, password: Option<&[u8]>) -> Result
 fn test_entries<R: Read + Seek>(
     zip: &mut ZipArchive<R>,
     limits: &Limits,
+    archive_compressed: u64,
     password: Option<&[u8]>,
 ) -> Result<TestReport> {
     let total = zip.len();
@@ -948,12 +1104,37 @@ fn test_entries<R: Read + Seek>(
             }
         }
         state.check_ratio(&name, compressed, declared)?;
-        let allowance = state.allowance(Some(declared));
+        if archive_compressed > 0 {
+            state.check_ratio(
+                &name,
+                archive_compressed,
+                state.total_out().saturating_add(declared),
+            )?;
+        }
+        let archive_ratio_rem = if archive_compressed > 0 {
+            state
+                .ratio_allowance(archive_compressed)
+                .saturating_sub(state.total_out())
+        } else {
+            u64::MAX
+        };
+        let entry_ratio_rem = state.ratio_allowance(compressed);
+        let allowance = state
+            .allowance(Some(declared))
+            .min(archive_ratio_rem)
+            .min(entry_ratio_rem);
         let mut limited = LimitedReader::new(&mut entry, allowance);
         let mut sink = io::sink();
         match fast_copy(&mut limited, &mut sink).map_err(classify_io) {
             Ok(_) => {
                 let written = limited.count();
+                if archive_compressed > 0 {
+                    state.check_ratio(
+                        &name,
+                        archive_compressed,
+                        state.total_out().saturating_add(written),
+                    )?;
+                }
                 match state.finish_entry(&name, Some(declared), written) {
                     Ok(()) => {
                         total_size = total_size.saturating_add(written);
@@ -969,6 +1150,10 @@ fn test_entries<R: Read + Seek>(
             }
             Err(e) if e.is_fatal() => return Err(e),
             Err(e) => {
+                state.account_bytes(limited.count())?;
+                if archive_compressed > 0 {
+                    state.check_ratio(&name, archive_compressed, state.total_out())?;
+                }
                 failures.push(TestFailure {
                     name,
                     reason: e.to_string(),
@@ -1031,9 +1216,28 @@ struct AddSource {
     is_dir: bool,
 }
 
-fn collect_add_sources(sources: &[PathBuf], dest_dir: &str) -> Result<Vec<AddSource>> {
+fn is_excluded_path(path: &Path, exclude: &Path, exclude_canon: Option<&Path>) -> bool {
+    if path == exclude {
+        return true;
+    }
+    if let Some(canon) = exclude_canon
+        && std::fs::canonicalize(path).ok().as_deref() == Some(canon)
+    {
+        return true;
+    }
+    false
+}
+
+fn collect_add_sources(
+    sources: &[PathBuf],
+    dest_dir: &str,
+    archive: &Path,
+    limits: &Limits,
+) -> Result<Vec<AddSource>> {
     let prefix = normalize_dest_dir(dest_dir)?;
+    let archive_canon = std::fs::canonicalize(archive).ok();
     let mut out: Vec<AddSource> = Vec::new();
+    let mut total: u64 = 0;
     for src in sources {
         check_cancelled()?;
         let md = std::fs::symlink_metadata(src)?;
@@ -1055,6 +1259,9 @@ fn collect_add_sources(sources: &[PathBuf], dest_dir: &str) -> Result<Vec<AddSou
                     ArchiveError::Io(io_err)
                 })?;
                 let path = entry.path();
+                if is_excluded_path(path, archive, archive_canon.as_deref()) {
+                    continue;
+                }
                 let ft = entry.file_type();
                 if ft.is_symlink() {
                     log_warn(format!("skipping symlink: {}", path.display()));
@@ -1070,13 +1277,39 @@ fn collect_add_sources(sources: &[PathBuf], dest_dir: &str) -> Result<Vec<AddSou
                 } else {
                     format!("{prefix}/{rel_name}")
                 };
+                if ft.is_file() {
+                    let size = entry
+                        .metadata()
+                        .map_err(|e| {
+                            ArchiveError::Io(
+                                e.into_io_error()
+                                    .unwrap_or_else(|| io::Error::other("metadata error")),
+                            )
+                        })?
+                        .len();
+                    total = total.saturating_add(size);
+                }
                 out.push(AddSource {
                     name: full,
                     path: path.to_path_buf(),
                     is_dir: ft.is_dir(),
                 });
+                if out.len() > limits.max_entries {
+                    return Err(ArchiveError::limit(format!(
+                        "source tree has more than {} entries",
+                        limits.max_entries
+                    )));
+                }
+                if total > limits.max_total_size {
+                    return Err(ArchiveError::limit(
+                        "source tree exceeds total size limit".to_string(),
+                    ));
+                }
             }
         } else if md.is_file() {
+            if is_excluded_path(src, archive, archive_canon.as_deref()) {
+                continue;
+            }
             let file_name = src
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
@@ -1088,11 +1321,23 @@ fn collect_add_sources(sources: &[PathBuf], dest_dir: &str) -> Result<Vec<AddSou
             } else {
                 format!("{prefix}/{file_name}")
             };
+            total = total.saturating_add(md.len());
             out.push(AddSource {
                 name: full,
                 path: src.clone(),
                 is_dir: false,
             });
+            if out.len() > limits.max_entries {
+                return Err(ArchiveError::limit(format!(
+                    "source tree has more than {} entries",
+                    limits.max_entries
+                )));
+            }
+            if total > limits.max_total_size {
+                return Err(ArchiveError::limit(
+                    "source tree exceeds total size limit".to_string(),
+                ));
+            }
         } else {
             log_warn(format!("skipping non-file source: {}", src.display()));
         }
@@ -1346,17 +1591,23 @@ pub fn add_files(
 ) -> Result<()> {
     ensure_plain_no_split(archive)?;
     let pw = password.filter(|p| !p.is_empty());
-    let additions = collect_add_sources(sources, dest_dir)?;
+    let additions = collect_add_sources(sources, dest_dir, archive, &Limits::default())?;
     let mut zip = open_for_edit(archive, pw)?;
     let total = zip.len();
-    let mut existing: std::collections::HashSet<String> = std::collections::HashSet::new();
-    for i in 0..total {
-        let e = zip.by_index_raw(i).map_err(ArchiveError::backend)?;
-        existing.insert(trim_name(&zip_entry_name(&e)));
-    }
     let mut add_names: std::collections::HashSet<String> = std::collections::HashSet::new();
     for a in &additions {
         add_names.insert(trim_name(&a.name));
+    }
+    // Track only existing entries that will actually be kept in the first loop
+    // (i.e. NOT replaced by `add_names`), so re-adding an existing directory
+    // still writes its directory entry in the second loop.
+    let mut kept_existing: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for i in 0..total {
+        let e = zip.by_index_raw(i).map_err(ArchiveError::backend)?;
+        let trimmed = trim_name(&zip_entry_name(&e));
+        if !add_names.contains(&trimmed) {
+            kept_existing.insert(trimmed);
+        }
     }
     let mut need_dirs: std::collections::HashSet<String> = std::collections::HashSet::new();
     for a in &additions {
@@ -1369,7 +1620,7 @@ pub fn add_files(
                 cur.push('/');
             }
             cur.push_str(p);
-            if !existing.contains(&cur) && !add_names.contains(&cur) {
+            if !kept_existing.contains(&cur) && !add_names.contains(&cur) {
                 need_dirs.insert(cur.clone());
             }
         }
@@ -1415,13 +1666,16 @@ pub fn add_files(
             writer.raw_copy_file(entry).map_err(ArchiveError::backend)?;
         }
     }
+    let mut written_dirs: std::collections::HashSet<String> = kept_existing;
     let mut ordered_dirs: Vec<String> = need_dirs.into_iter().collect();
     ordered_dirs.sort();
     for d in ordered_dirs {
         check_cancelled()?;
-        writer
-            .add_directory(d.clone(), dir_options())
-            .map_err(ArchiveError::backend)?;
+        if written_dirs.insert(d.clone()) {
+            writer
+                .add_directory(d, dir_options())
+                .map_err(ArchiveError::backend)?;
+        }
         progress_add(1);
     }
     let mut ordered_add: Vec<&AddSource> = additions.iter().collect();
@@ -1429,8 +1683,11 @@ pub fn add_files(
     for a in ordered_add {
         check_cancelled()?;
         if a.is_dir {
-            if !existing.contains(&trim_name(&a.name)) {
-                let _ = writer.add_directory(trim_name(&a.name), dir_options());
+            let dir_name = trim_name(&a.name);
+            if written_dirs.insert(dir_name.clone()) {
+                writer
+                    .add_directory(dir_name, dir_options())
+                    .map_err(ArchiveError::backend)?;
             }
             progress_add(1);
             continue;
@@ -1837,5 +2094,41 @@ mod edit_tests {
         let r =
             crate::backend::extract_filtered(&archive, Format::Zip, &["../evil".to_string()], &out);
         assert!(matches!(r, Err(ArchiveError::Invalid(_))));
+    }
+
+    #[test]
+    fn collect_add_sources_enforces_limits_and_excludes_archive() {
+        let dir = tempdir().unwrap();
+        let archive = make_zip(dir.path(), "t.zip");
+        let extra = dir.path().join("extra.txt");
+        std::fs::write(&extra, b"0123456789").unwrap();
+
+        let tight_size = Limits {
+            max_total_size: 5,
+            ..Limits::default()
+        };
+        let err = collect_add_sources(std::slice::from_ref(&extra), "", &archive, &tight_size);
+        assert!(matches!(err, Err(ArchiveError::LimitExceeded(_))));
+
+        let tight_entries = Limits {
+            max_entries: 1,
+            ..Limits::default()
+        };
+        let err2 = collect_add_sources(&[dir.path().to_path_buf()], "", &archive, &tight_entries);
+        assert!(matches!(err2, Err(ArchiveError::LimitExceeded(_))));
+
+        // Adding the parent directory must exclude the archive itself.
+        let items = collect_add_sources(
+            &[dir.path().to_path_buf()],
+            "",
+            &archive,
+            &Limits::default(),
+        )
+        .unwrap();
+        assert!(
+            items.iter().all(|i| !i.name.ends_with("t.zip")),
+            "archive must never be added into itself: {:?}",
+            items.iter().map(|i| &i.name).collect::<Vec<_>>()
+        );
     }
 }

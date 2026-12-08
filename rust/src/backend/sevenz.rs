@@ -164,6 +164,15 @@ impl Seek for SevenZSource {
     }
 }
 
+fn open_reader_from_file(
+    file: File,
+    pw: Password,
+    have_password: bool,
+) -> Result<ArchiveReader<SevenZSource>> {
+    let source = SevenZSource::Single(BufReader::with_capacity(IO_BUF_CAP, file));
+    ArchiveReader::new(source, pw).map_err(|e| map_open_err_pw(e, have_password))
+}
+
 fn open_reader(
     archive: &Path,
     pw: Password,
@@ -221,14 +230,30 @@ const READ_BUF_CAP: usize = 65536;
 const MT_CHUNK_BYTES: u64 = 4 * 1024 * 1024;
 
 const LZMA2_DEFAULT_LEVEL: i32 = 5;
+const LZMA2_HIGH_LEVEL_MAX_DICT_BYTES: u32 = 16 * 1024 * 1024;
+
+/// Scale LZMA2 worker threads down on high compression levels so 8-core
+/// Android devices do not exceed lmkd memory budgets.
+pub(crate) fn lzma2_thread_cap(level: i32, available: usize) -> u32 {
+    let max_threads: usize = match level {
+        7.. => 2,
+        5..=6 => 4,
+        _ => 6,
+    };
+    available.clamp(1, max_threads) as u32
+}
 
 fn lzma2_options(level: Option<i32>) -> Lzma2Options {
-    let threads = std::thread::available_parallelism()
-        .map(|n| n.get() as u32)
-        .unwrap_or(2)
-        .clamp(1, 8);
+    let avail = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(2);
     let level = level.unwrap_or(LZMA2_DEFAULT_LEVEL);
-    Lzma2Options::from_level_mt(level as u32, threads, MT_CHUNK_BYTES)
+    let threads = lzma2_thread_cap(level, avail);
+    let mut opts = Lzma2Options::from_level_mt(level as u32, threads, MT_CHUNK_BYTES);
+    if level >= 8 {
+        opts.set_dictionary_size(LZMA2_HIGH_LEVEL_MAX_DICT_BYTES);
+    }
+    opts
 }
 
 fn flush_solid_batch(
@@ -465,6 +490,21 @@ pub fn extract_filtered_with_password(
     extract_impl(archive, dest, limits, Some(password), Some(&filters))
 }
 
+pub fn extract_from_file(
+    file: File,
+    dest: &Path,
+    limits: &Limits,
+    password: Option<&str>,
+) -> Result<()> {
+    let archive_compressed = file.metadata().map(|m| m.len()).unwrap_or(0);
+    let (pw, have_password) = match password.filter(|p| !p.is_empty()) {
+        Some(p) => password_of(p),
+        None => (Password::empty(), false),
+    };
+    let reader = open_reader_from_file(file, pw, have_password)?;
+    extract_with_reader(reader, archive_compressed, dest, limits, have_password, None)
+}
+
 fn extract_impl(
     archive: &Path,
     dest: &Path,
@@ -472,13 +512,25 @@ fn extract_impl(
     password: Option<&str>,
     filter: Option<&[String]>,
 ) -> Result<()> {
-    std::fs::create_dir_all(dest)?;
-    let dest_root = std::fs::canonicalize(dest)?;
     let (pw, have_password) = match password {
         Some(p) => password_of(p),
         None => (Password::empty(), false),
     };
-    let mut reader = open_reader(archive, pw, have_password)?;
+    let reader = open_reader(archive, pw, have_password)?;
+    let archive_compressed = archive_compressed_size(archive);
+    extract_with_reader(reader, archive_compressed, dest, limits, have_password, filter)
+}
+
+fn extract_with_reader(
+    mut reader: ArchiveReader<SevenZSource>,
+    archive_compressed: u64,
+    dest: &Path,
+    limits: &Limits,
+    have_password: bool,
+    filter: Option<&[String]>,
+) -> Result<()> {
+    std::fs::create_dir_all(dest)?;
+    let dest_root = std::fs::canonicalize(dest)?;
     let total = reader
         .archive()
         .files
@@ -497,7 +549,6 @@ fn extract_impl(
             .map(|(_, f)| f.name().to_string())
             .collect()
     };
-    let archive_compressed = archive_compressed_size(archive);
     let mut state = LimitState::new(limits);
     let mut warnings: Vec<String> = Vec::new();
     let mut dir_mtimes: Vec<(PathBuf, u64)> = Vec::new();
@@ -599,12 +650,7 @@ fn entry_is_encrypted(archive: &sevenz_rust2::Archive, index: usize) -> bool {
         })
 }
 
-fn list_detailed_impl(archive: &Path, password: Option<&str>) -> Result<PreviewListing> {
-    let (pw, have_password) = match password {
-        Some(p) => password_of(p),
-        None => (Password::empty(), false),
-    };
-    let reader = open_reader(archive, pw, have_password)?;
+fn list_detailed_with_reader(reader: ArchiveReader<SevenZSource>) -> Result<PreviewListing> {
     let parsed = reader.archive();
     let mut out = Vec::with_capacity(parsed.files.len());
     for (index, f) in parsed.files.iter().enumerate() {
@@ -630,18 +676,31 @@ fn list_detailed_impl(archive: &Path, password: Option<&str>) -> Result<PreviewL
     Ok(PreviewListing::new(out))
 }
 
-pub fn search_content(
-    archive: &Path,
-    needle: &str,
-    case_sensitive: bool,
-    password: Option<&str>,
-    max_bytes: u64,
-) -> Result<Vec<ContentMatch>> {
+fn list_detailed_impl(archive: &Path, password: Option<&str>) -> Result<PreviewListing> {
     let (pw, have_password) = match password {
         Some(p) => password_of(p),
         None => (Password::empty(), false),
     };
-    let mut reader = open_reader(archive, pw, have_password)?;
+    let reader = open_reader(archive, pw, have_password)?;
+    list_detailed_with_reader(reader)
+}
+
+pub fn list_detailed_from_file(file: File, password: Option<&str>) -> Result<PreviewListing> {
+    let (pw, have_password) = match password.filter(|p| !p.is_empty()) {
+        Some(p) => password_of(p),
+        None => (Password::empty(), false),
+    };
+    let reader = open_reader_from_file(file, pw, have_password)?;
+    list_detailed_with_reader(reader)
+}
+
+fn search_content_with_reader(
+    mut reader: ArchiveReader<SevenZSource>,
+    needle: &str,
+    case_sensitive: bool,
+    have_password: bool,
+    max_bytes: u64,
+) -> Result<Vec<ContentMatch>> {
     let mut out: Vec<ContentMatch> = Vec::new();
     let mut fatal: Option<ArchiveError> = None;
     let needle = needle.to_string();
@@ -657,20 +716,22 @@ pub fn search_content(
         let Some(mut scanner) = Scanner::new(&needle, case_sensitive, max_bytes) else {
             return Ok(true);
         };
-        let mut buf = vec![0u8; 64 * 1024];
-        while !scanner.is_done() {
-            if is_cancelled() {
-                fatal = Some(ArchiveError::Cancelled);
-                return Err(sevenz_rust2::Error::Unsupported("karchiver fatal".into()));
-            }
-            match data.read(&mut buf) {
-                Ok(0) => break,
-                Ok(n) => scanner.feed(&buf[..n]),
-                Err(e) => {
-                    fatal = Some(ArchiveError::Io(e));
-                    return Err(sevenz_rust2::Error::Unsupported("karchiver fatal".into()));
+        let scan_err: Option<ArchiveError> = crate::content_search::with_scan_buf(|buf| {
+            while !scanner.is_done() {
+                if is_cancelled() {
+                    return Some(ArchiveError::Cancelled);
+                }
+                match data.read(buf) {
+                    Ok(0) => break,
+                    Ok(n) => scanner.feed(&buf[..n]),
+                    Err(e) => return Some(ArchiveError::Io(e)),
                 }
             }
+            None
+        });
+        if let Some(err) = scan_err {
+            fatal = Some(err);
+            return Err(sevenz_rust2::Error::Unsupported("karchiver fatal".into()));
         }
         if let Some(m) = scanner.finish() {
             out.push(ContentMatch {
@@ -688,6 +749,36 @@ pub fn search_content(
     Ok(out)
 }
 
+pub fn search_content(
+    archive: &Path,
+    needle: &str,
+    case_sensitive: bool,
+    password: Option<&str>,
+    max_bytes: u64,
+) -> Result<Vec<ContentMatch>> {
+    let (pw, have_password) = match password {
+        Some(p) => password_of(p),
+        None => (Password::empty(), false),
+    };
+    let reader = open_reader(archive, pw, have_password)?;
+    search_content_with_reader(reader, needle, case_sensitive, have_password, max_bytes)
+}
+
+pub fn search_content_from_file(
+    file: File,
+    needle: &str,
+    case_sensitive: bool,
+    password: Option<&str>,
+    max_bytes: u64,
+) -> Result<Vec<ContentMatch>> {
+    let (pw, have_password) = match password.filter(|p| !p.is_empty()) {
+        Some(p) => password_of(p),
+        None => (Password::empty(), false),
+    };
+    let reader = open_reader_from_file(file, pw, have_password)?;
+    search_content_with_reader(reader, needle, case_sensitive, have_password, max_bytes)
+}
+
 pub fn test(archive: &Path, limits: &Limits) -> Result<TestReport> {
     test_impl(archive, limits, None)
 }
@@ -699,13 +790,37 @@ pub fn test_with_password(archive: &Path, limits: &Limits, password: &str) -> Re
     test_impl(archive, limits, Some(password))
 }
 
+pub fn test_from_file(
+    file: File,
+    limits: &Limits,
+    password: Option<&str>,
+) -> Result<TestReport> {
+    let archive_compressed = file.metadata().map(|m| m.len()).unwrap_or(0);
+    let (pw, have_password) = match password.filter(|p| !p.is_empty()) {
+        Some(p) => password_of(p),
+        None => (Password::empty(), false),
+    };
+    let reader = open_reader_from_file(file, pw, have_password)?;
+    test_with_reader(reader, archive_compressed, limits, have_password)
+}
+
 fn test_impl(archive: &Path, limits: &Limits, password: Option<&str>) -> Result<TestReport> {
-    progress_reset(0);
     let (pw, have_password) = match password {
         Some(p) => password_of(p),
         None => (Password::empty(), false),
     };
-    let mut reader = open_reader(archive, pw, have_password)?;
+    let reader = open_reader(archive, pw, have_password)?;
+    let archive_compressed = archive_compressed_size(archive);
+    test_with_reader(reader, archive_compressed, limits, have_password)
+}
+
+fn test_with_reader(
+    mut reader: ArchiveReader<SevenZSource>,
+    archive_compressed: u64,
+    limits: &Limits,
+    have_password: bool,
+) -> Result<TestReport> {
+    progress_reset(0);
     let encrypted_names: HashSet<String> = {
         let parsed = reader.archive();
         parsed
@@ -716,7 +831,6 @@ fn test_impl(archive: &Path, limits: &Limits, password: Option<&str>) -> Result<
             .map(|(_, f)| f.name().to_string())
             .collect()
     };
-    let archive_compressed = archive_compressed_size(archive);
     let mut state = LimitState::new(limits);
     let mut failures: Vec<TestFailure> = Vec::new();
     let mut total_size: u64 = 0;
@@ -1004,6 +1118,7 @@ fn edit_impl(
     let mut state = LimitState::new(&limits);
     let mut writer = ArchiveWriter::create(af.path()).map_err(map_err)?;
     if let Some(pw) = password.filter(|p| !p.is_empty()) {
+        writer.set_encrypt_header(true);
         writer.set_content_methods(vec![
             AesEncoderOptions::new(Password::new(pw)).into(),
             lzma2_options(None).into(),
@@ -1768,5 +1883,17 @@ mod edit_tests {
             None,
         );
         assert!(matches!(r, Err(ArchiveError::Invalid(_))));
+    }
+
+    #[test]
+    fn lzma2_thread_cap_scales_down_on_high_levels() {
+        assert_eq!(lzma2_thread_cap(9, 8), 2);
+        assert_eq!(lzma2_thread_cap(8, 8), 2);
+        assert_eq!(lzma2_thread_cap(7, 8), 2);
+        assert_eq!(lzma2_thread_cap(6, 8), 4);
+        assert_eq!(lzma2_thread_cap(5, 8), 4);
+        assert_eq!(lzma2_thread_cap(4, 8), 6);
+        assert_eq!(lzma2_thread_cap(1, 16), 6);
+        assert_eq!(lzma2_thread_cap(9, 1), 1);
     }
 }

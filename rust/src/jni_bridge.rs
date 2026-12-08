@@ -9,7 +9,7 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 
-use jni::objects::{JByteArray, JClass, JLongArray, JObject, JObjectArray, JString};
+use jni::objects::{JByteArray, JClass, JLongArray, JObjectArray, JString};
 use jni::strings::JNIString;
 use jni::sys::{jboolean, jint, jlong};
 use jni::{AttachGuard, Env, EnvUnowned};
@@ -18,7 +18,7 @@ use serde::Serialize;
 use crate::backend;
 use crate::error::{ArchiveError, Result};
 use crate::format;
-use crate::io_util::{CODE_CANCELLED, CODE_OK, Limits, NameHintGuard, TaskGuard, request_cancel};
+use crate::io_util::{CODE_CANCELLED, CODE_OK, Limits, TaskGuard};
 
 fn throw(env: &mut Env, msg: impl AsRef<str>) {
     let _ = env.throw_new(
@@ -107,29 +107,6 @@ fn read_sources(env: &mut Env, array: &JObjectArray) -> Result<Vec<PathBuf>> {
         out.push(PathBuf::from(text?));
     }
     Ok(out)
-}
-
-fn build_string_array<'local>(
-    env: &mut Env<'local>,
-    items: &[String],
-) -> Result<JObjectArray<'local>> {
-    let class = env
-        .find_class(jni::jni_str!("java/lang/String"))
-        .map_err(|e| ArchiveError::backend(format!("find String: {e}")))?;
-    let array = env
-        .new_object_array(items.len() as i32, &class, JObject::null())
-        .map_err(|e| ArchiveError::backend(format!("new array: {e}")))?;
-    env.delete_local_ref(class);
-    for (i, item) in items.iter().enumerate() {
-        let element = env
-            .new_string(item)
-            .map_err(|e| ArchiveError::backend(format!("new string: {e}")))?;
-        array
-            .set_element(env, i, &element)
-            .map_err(|e| ArchiveError::backend(format!("set element: {e}")))?;
-        env.delete_local_ref(element);
-    }
-    Ok(array)
 }
 
 fn finish_int(env: &mut Env, op: &str, outcome: std::thread::Result<Result<()>>) -> jint {
@@ -332,40 +309,6 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_extractFil
     finish_int(env, "extractFilteredWithLimits", outcome)
 }
 
-/// `listArchive(archivePath: String): Array<String>`
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_listArchive<'local>(
-    env: EnvUnowned<'local>,
-    _class: JClass<'local>,
-    archive_str: JString<'local>,
-) -> JObjectArray<'local> {
-    let mut guard = unsafe { AttachGuard::from_unowned(env.as_raw()) };
-    let env = guard.borrow_env_mut();
-    let outcome = catch_unwind(AssertUnwindSafe(|| -> Result<Vec<String>> {
-        let _guard = TaskGuard::ephemeral();
-        let archive = PathBuf::from(read_string(env, &archive_str)?);
-        let format = format::detect(&archive)?;
-        backend::list(&archive, format)
-    }));
-    match outcome {
-        Ok(Ok(entries)) => match build_string_array(env, &entries) {
-            Ok(array) => array,
-            Err(e) => {
-                throw(env, format!("listArchive failed: {e}"));
-                JObjectArray::default()
-            }
-        },
-        Ok(Err(e)) => {
-            throw(env, format!("listArchive failed: {e}"));
-            JObjectArray::default()
-        }
-        Err(_) => {
-            throw(env, "listArchive failed: internal panic");
-            JObjectArray::default()
-        }
-    }
-}
-
 /// Wire-compatible DTOs for the JSON strings consumed by Kotlin.
 /// Field names (including `isDir`, `totalSize`, `passwordRequired`) are part
 /// of the Kotlin ABI and must not change.
@@ -459,38 +402,12 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_listArchiv
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_cancel(
-    _env: EnvUnowned,
-    _class: JClass,
-) {
-    request_cancel();
-}
-
-#[unsafe(no_mangle)]
 pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_cancelTask(
     _env: EnvUnowned,
     _class: JClass,
     task_id: jlong,
 ) {
     crate::io_util::task_request_cancel(task_id);
-}
-
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_getProgress<'local>(
-    env: EnvUnowned<'local>,
-    _class: JClass<'local>,
-) -> JLongArray<'local> {
-    let mut guard = unsafe { AttachGuard::from_unowned(env.as_raw()) };
-    let env = guard.borrow_env_mut();
-    let (done, total) = crate::io_util::progress_get();
-    let vals = [done as jlong, total as jlong];
-    match JLongArray::new(env, 2) {
-        Ok(arr) => match arr.set_region(env, 0, &vals) {
-            Ok(()) => arr,
-            Err(_) => JLongArray::default(),
-        },
-        Err(_) => JLongArray::default(),
-    }
 }
 
 #[unsafe(no_mangle)]
@@ -542,37 +459,6 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_compressWi
         )
     }));
     finish_int(env, "compressWithPasswordOptions", outcome)
-}
-
-#[unsafe(no_mangle)]
-pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_compressWithPassword(
-    env: EnvUnowned,
-    _class: JClass,
-    task_id: jlong,
-    src_array: JObjectArray,
-    dest_str: JString,
-    level: jint,
-    password_bytes: JByteArray,
-) -> jint {
-    let mut guard = unsafe { AttachGuard::from_unowned(env.as_raw()) };
-    let env = guard.borrow_env_mut();
-    let outcome = catch_unwind(AssertUnwindSafe(|| -> Result<()> {
-        let _guard = TaskGuard::new(task_id);
-        let sources = read_sources(env, &src_array)?;
-        let dest = PathBuf::from(read_string(env, &dest_str)?);
-        let password = read_password(env, &password_bytes)?;
-        let pw = password_str(&password)?;
-        let format = format::format_for_destination(&dest)?;
-        backend::compress_with_password(
-            &sources,
-            &dest,
-            format,
-            &Limits::default(),
-            pw,
-            &compression_options(level),
-        )
-    }));
-    finish_int(env, "compressWithPassword", outcome)
 }
 
 #[unsafe(no_mangle)]
@@ -754,69 +640,48 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_testArchiv
 // File-descriptor variants.
 //
 // Archives living in protected directories (app-private /data/data,
-// Android/data) cannot be opened by path (EACCES). Kotlin passes an INT fd
-// (e.g. from a Shizuku ParcelFileDescriptor) and Rust opens the magic path
-// `/proc/self/fd/<N>`. Opening that path creates an INDEPENDENT file
-// description, so Rust never owns or closes the caller's fd; Kotlin keeps
-// ownership and closes after the call. All I/O flows through the same
-// `backend::*` calls, so the existing `Limits`/cancel machinery applies
-// unchanged. An invalid fd surfaces as `ArchiveError::Io` (thrown as
-// RuntimeException by the JNI layer) — never a panic/unwrap.
+// Android/data) or SAF/Shizuku/Nightzuku handles cannot be re-opened by path
+// or `/proc/self/fd/<N>` (SELinux/DAC EACCES). Instead, Rust duplicates the
+// caller-owned raw fd via `BorrowedFd::try_clone_to_owned()` -> `File::from`
+// (so Kotlin keeps ownership of its fd), seeks to 0 and passes the `File`
+// directly to `Read + Seek` backends (`zip`, `tar`, `sevenz`, `single`).
+// Non-seekable streams (pipes/sockets) and RAR archives are spooled into a
+// size/cancel-guarded `tempfile::NamedTempFile` removed automatically on drop.
 // ---------------------------------------------------------------------------
 
-/// Map a caller-provided fd to its magic `/proc/self/fd/<N>` path.
-#[allow(non_snake_case)]
-fn fdPath(fd: jint) -> PathBuf {
-    PathBuf::from(format!("/proc/self/fd/{fd}"))
-}
-
-/// Shared extract core for path and fd entry points.
-fn do_extract(
-    archive: &Path,
+fn do_extract_fd(
+    fd: jint,
     dest: &Path,
     password: Option<&str>,
     name_hint: Option<&str>,
 ) -> Result<()> {
-    // Explicit probe so an invalid fd surfaces as ArchiveError::Io here. The
-    // opened File is an independent description dropped immediately; the
-    // caller's fd is untouched.
-    std::fs::File::open(archive).map(|_| ())?;
-    let format = format::detect_with_name(archive, name_hint)?;
-    match password {
-        Some(p) => backend::extract_with_password(archive, dest, format, &Limits::default(), p),
-        None => backend::extract(archive, dest, format, &Limits::default()),
-    }
+    backend::extract_from_fd(fd, dest, &Limits::default(), password, name_hint)
 }
 
-/// Shared preview core: identical JSON shape via [`preview_to_json`].
-fn do_preview(
-    archive: &Path,
-    password: Option<&str>,
-    name_hint: Option<&str>,
-) -> Result<String> {
-    std::fs::File::open(archive).map(|_| ())?;
-    let format = format::detect_with_name(archive, name_hint)?;
-    let listing = match password {
-        Some(p) => backend::list_detailed_with_password(archive, format, p)?,
-        None => backend::list_detailed(archive, format)?,
-    };
+fn do_preview_fd(fd: jint, password: Option<&str>, name_hint: Option<&str>) -> Result<String> {
+    let listing = backend::list_detailed_from_fd(fd, password, name_hint)?;
     preview_to_json(&listing)
 }
 
-/// Shared test core: identical JSON shape via [`test_report_to_json`] /
-/// [`password_required_json`].
-fn do_test(archive: &Path, password: Option<&str>, name_hint: Option<&str>) -> Result<String> {
-    std::fs::File::open(archive).map(|_| ())?;
-    let format = format::detect_with_name(archive, name_hint)?;
-    let report = match password {
-        Some(p) => backend::test_archive_with_password(archive, format, &Limits::default(), p),
-        None => backend::test_archive(archive, format, &Limits::default()),
-    };
-    match report {
+fn do_test_fd(fd: jint, password: Option<&str>, name_hint: Option<&str>) -> Result<String> {
+    match backend::test_archive_from_fd(fd, &Limits::default(), password, name_hint) {
         Ok(r) => test_report_to_json(&r),
         Err(ArchiveError::PasswordRequired(_)) => password_required_json(),
         Err(e) => Err(e),
     }
+}
+
+fn do_search_fd(
+    fd: jint,
+    needle: &str,
+    case_sensitive: bool,
+    password: Option<&str>,
+    max_bytes: u64,
+    name_hint: Option<&str>,
+) -> Result<String> {
+    let matches =
+        backend::search_content_from_fd(fd, needle, case_sensitive, password, max_bytes, name_hint)?;
+    search_to_json(&matches)
 }
 
 #[derive(Serialize)]
@@ -912,11 +777,9 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_extractFd(
     let env = guard.borrow_env_mut();
     let outcome = catch_unwind(AssertUnwindSafe(|| -> Result<()> {
         let _guard = TaskGuard::new(task_id);
-        let archive = fdPath(fd);
         let dest = PathBuf::from(read_string(env, &dest_str)?);
         let name_hint = read_optional_string(env, &name_hint_str)?;
-        let _hint_guard = NameHintGuard::new(name_hint.clone());
-        do_extract(&archive, &dest, None, name_hint.as_deref())
+        do_extract_fd(fd, &dest, None, name_hint.as_deref())
     }));
     finish_int(env, "extractFd", outcome)
 }
@@ -936,13 +799,11 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_extractWit
     let env = guard.borrow_env_mut();
     let outcome = catch_unwind(AssertUnwindSafe(|| -> Result<()> {
         let _guard = TaskGuard::new(task_id);
-        let archive = fdPath(fd);
         let dest = PathBuf::from(read_string(env, &dest_str)?);
         let password = read_password(env, &password_bytes)?;
         let pw = password_str(&password)?;
         let name_hint = read_optional_string(env, &name_hint_str)?;
-        let _hint_guard = NameHintGuard::new(name_hint.clone());
-        do_extract(&archive, &dest, Some(pw), name_hint.as_deref())
+        do_extract_fd(fd, &dest, Some(pw), name_hint.as_deref())
     }));
     finish_int(env, "extractWithPasswordFd", outcome)
 }
@@ -961,10 +822,8 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_listArchiv
     let env = guard.borrow_env_mut();
     let outcome = catch_unwind(AssertUnwindSafe(|| -> Result<String> {
         let _guard = TaskGuard::ephemeral();
-        let archive = fdPath(fd);
         let name_hint = read_optional_string(env, &name_hint_str)?;
-        let _hint_guard = NameHintGuard::new(name_hint.clone());
-        do_preview(&archive, None, name_hint.as_deref())
+        do_preview_fd(fd, None, name_hint.as_deref())
     }));
     finish_json_string(env, "listArchiveDetailedFd", outcome)
 }
@@ -984,12 +843,10 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_listArchiv
     let env = guard.borrow_env_mut();
     let outcome = catch_unwind(AssertUnwindSafe(|| -> Result<String> {
         let _guard = TaskGuard::ephemeral();
-        let archive = fdPath(fd);
         let password = read_password(env, &password_bytes)?;
         let pw = password_str(&password)?;
         let name_hint = read_optional_string(env, &name_hint_str)?;
-        let _hint_guard = NameHintGuard::new(name_hint.clone());
-        do_preview(&archive, Some(pw), name_hint.as_deref())
+        do_preview_fd(fd, Some(pw), name_hint.as_deref())
     }));
     finish_json_string(env, "listArchiveDetailedWithPasswordFd", outcome)
 }
@@ -1007,10 +864,8 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_testArchiv
     let env = guard.borrow_env_mut();
     let outcome = catch_unwind(AssertUnwindSafe(|| -> Result<String> {
         let _guard = TaskGuard::new(task_id);
-        let archive = fdPath(fd);
         let name_hint = read_optional_string(env, &name_hint_str)?;
-        let _hint_guard = NameHintGuard::new(name_hint.clone());
-        do_test(&archive, None, name_hint.as_deref())
+        do_test_fd(fd, None, name_hint.as_deref())
     }));
     finish_json_string(env, "testArchiveFd", outcome)
 }
@@ -1031,12 +886,10 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_testArchiv
     let env = guard.borrow_env_mut();
     let outcome = catch_unwind(AssertUnwindSafe(|| -> Result<String> {
         let _guard = TaskGuard::new(task_id);
-        let archive = fdPath(fd);
         let password = read_password(env, &password_bytes)?;
         let pw = password_str(&password)?;
         let name_hint = read_optional_string(env, &name_hint_str)?;
-        let _hint_guard = NameHintGuard::new(name_hint.clone());
-        do_test(&archive, Some(pw), name_hint.as_deref())
+        do_test_fd(fd, Some(pw), name_hint.as_deref())
     }));
     finish_json_string(env, "testArchiveWithPasswordFd", outcome)
 }
@@ -1094,7 +947,6 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_searchArch
     let env = guard.borrow_env_mut();
     let outcome = catch_unwind(AssertUnwindSafe(|| -> Result<String> {
         let _guard = TaskGuard::ephemeral();
-        let archive = fdPath(fd);
         let needle = read_string(env, &needle_str)?;
         let password = read_password(env, &password_bytes)?;
         let pw = if password.0.is_empty() {
@@ -1103,9 +955,8 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_searchArch
             Some(password_str(&password)?)
         };
         let name_hint = read_optional_string(env, &name_hint_str)?;
-        let _hint_guard = NameHintGuard::new(name_hint.clone());
-        do_search(
-            &archive,
+        do_search_fd(
+            fd,
             &needle,
             case_sensitive,
             pw,

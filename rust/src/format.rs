@@ -216,9 +216,27 @@ pub fn detect_from(name: &str, head: &[u8]) -> Result<Format> {
     }
 }
 
+/// Detect an archive format from already-read header bytes and an optional
+/// `name_hint` (falling back to [`crate::io_util::current_name_hint`]).
+pub fn detect_from_head(head: &[u8], name_hint: Option<&str>) -> Result<Format> {
+    let thread_hint = if name_hint.is_none_or(str::is_empty) {
+        crate::io_util::current_name_hint()
+    } else {
+        None
+    };
+    let effective_hint = name_hint
+        .filter(|s| !s.is_empty())
+        .or(thread_hint.as_deref());
+    let name = effective_hint
+        .and_then(|s| Path::new(s).file_name())
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    detect_from(&name, head)
+}
+
 /// Detect an archive format from a real file, using an optional `name_hint`
 /// (or the active thread-local [`crate::io_util::current_name_hint`]) when the
-/// path itself has no meaningful extension (e.g. `/proc/self/fd/<N>`).
+/// path itself has no meaningful extension.
 pub fn detect_with_name(path: &Path, name_hint: Option<&str>) -> Result<Format> {
     let thread_hint = if name_hint.is_none_or(str::is_empty) {
         crate::io_util::current_name_hint()
