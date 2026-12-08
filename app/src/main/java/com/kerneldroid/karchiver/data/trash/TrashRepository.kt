@@ -162,6 +162,14 @@ class TrashRepository private constructor(
         return entry
     }
 
+    suspend fun existsInTrash(entry: TrashEntry, elevated: ElevatedFS? = null): Boolean = withContext(Dispatchers.IO) {
+        val volumes = runCatching { loadAppVolumes(appContext) }.getOrDefault(emptyList())
+        val stored = File(entry.storedPath)
+        existsNoFollow(stored) ||
+            elevatedForRead(elevated, stored)?.stat(stored.absolutePath) != null ||
+            safStatOf(stored, volumes) != null
+    }
+
     suspend fun restore(entry: TrashEntry, elevated: ElevatedFS? = null): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
             val volumes = runCatching { loadAppVolumes(appContext) }.getOrDefault(emptyList())

@@ -86,4 +86,50 @@ class IncomingUriResolverTest {
         assertFalse(IncomingUriResolver.copyStreamWithLimit(tooBigData.inputStream(), tooBigOut, maxBytes = 1024))
         assertFalse(tooBigOut.exists())
     }
+
+    @Test
+    fun resolveFileProviderPathPreservesPlusSignInFilename() {
+        val externalRoot = tempFolder.newFolder("ext_root")
+        val downloadsDir = File(externalRoot, "Download").apply { mkdirs() }
+        val cppZip = File(downloadsDir, "C++.zip").apply { writeText("zipdata") }
+        val spaceZip = File(downloadsDir, "C  .zip").apply { writeText("wrong-file") }
+
+        val resolved = IncomingUriResolver.resolveFileProviderPathFromRaw(
+            rawPath = "/external/Download/C++.zip",
+            authorityPackage = null,
+            externalRoot = externalRoot,
+            downloadsDir = downloadsDir
+        )
+        assertEquals(cppZip.canonicalFile, resolved?.canonicalFile)
+        assertTrue(spaceZip.exists())
+    }
+
+    @Test
+    fun resolveDownloadsFallbackRejectsTraversalAndSizeMismatch() {
+        val downloadsDir = tempFolder.newFolder("dl_root")
+        val target = File(downloadsDir, "report.zip").apply { writeBytes(ByteArray(42)) }
+        val outside = File(tempFolder.root, "secret.zip").apply { writeBytes(ByteArray(10)) }
+
+        assertEquals(
+            target.canonicalFile,
+            IncomingUriResolver.resolveDownloadsFallbackFile("report.zip", 42L, downloadsDir)?.canonicalFile
+        )
+        assertEquals(
+            target.canonicalFile,
+            IncomingUriResolver.resolveDownloadsFallbackFile("report.zip", null, downloadsDir)?.canonicalFile
+        )
+        assertNull(
+            "Size mismatch must not return unrelated file",
+            IncomingUriResolver.resolveDownloadsFallbackFile("report.zip", 999L, downloadsDir)
+        )
+        assertNull(
+            "Path traversal must be rejected",
+            IncomingUriResolver.resolveDownloadsFallbackFile("../secret.zip", 10L, downloadsDir)
+        )
+        assertNull(
+            "Subdirectory path must be rejected",
+            IncomingUriResolver.resolveDownloadsFallbackFile("sub/report.zip", 42L, downloadsDir)
+        )
+        assertTrue(outside.exists())
+    }
 }

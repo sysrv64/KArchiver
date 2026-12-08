@@ -286,9 +286,11 @@ object ShizukuEngine : ElevatedFS {
     }
 
     override suspend fun copyInto(src: File, dst: File): Boolean = withContext(Dispatchers.IO) {
-        withServiceRetry("copyInto") { service ->
-            service.copyPath(src.absolutePath, dst.absolutePath) == SUCCESS
-        } == true
+        copyWithFdFallback(src, dst) { s, d ->
+            withServiceRetry("copyInto") { service ->
+                service.copyPath(s.absolutePath, d.absolutePath) == SUCCESS
+            } == true
+        }
     }
 
     override suspend fun setLastModified(path: File, millis: Long): Boolean = withContext(Dispatchers.IO) {

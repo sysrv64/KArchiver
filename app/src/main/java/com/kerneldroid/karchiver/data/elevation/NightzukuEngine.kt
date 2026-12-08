@@ -275,7 +275,9 @@ object NightzukuEngine : ElevatedFS {
     }
 
     override suspend fun copyInto(src: File, dst: File): Boolean = withContext(Dispatchers.IO) {
-        withServiceRetry("copyInto") { it.copyPath(src.absolutePath, dst.absolutePath) == SUCCESS } == true
+        copyWithFdFallback(src, dst) { s, d ->
+            withServiceRetry("copyInto") { it.copyPath(s.absolutePath, d.absolutePath) == SUCCESS } == true
+        }
     }
 
     override suspend fun setLastModified(path: File, millis: Long): Boolean = withContext(Dispatchers.IO) {

@@ -12,6 +12,7 @@ import java.nio.file.attribute.FileTime
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.UUID
 import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 
@@ -29,7 +30,6 @@ class PrivilegedFSService : IPrivilegedFS.Stub() {
         private const val SUCCESS = 0
         private const val FIELD_SEPARATOR = '\u0000'
         private const val PERMISSION_MASK = 0xFFF
-        private const val COPY_BUFFER_SIZE = 65536
         private const val CREATE_FILE_MODE = 0x1A4 // 0644
         private const val MAX_CACHED_SNAPSHOTS = 8
         private const val SNAPSHOT_TTL_MS = 10_000L
@@ -256,7 +256,7 @@ class PrivilegedFSService : IPrivilegedFS.Stub() {
             val srcFile = File(src)
             val dstFile = File(dst)
             if (!srcFile.isAbsolute || !dstFile.isAbsolute) return FAILURE
-            val ok = copyRecursively(srcFile, dstFile)
+            val ok = copyPathTransactional(srcFile, dstFile)
             if (ok) invalidateSnapshotsFor(dst)
             return if (ok) SUCCESS else FAILURE
         } catch (_: Throwable) {
@@ -339,44 +339,10 @@ class PrivilegedFSService : IPrivilegedFS.Stub() {
         return actual > 0L && abs(actual - expectedMillis) <= 2_000L
     }
 
-    private fun isSameOrDescendant(src: File, dst: File): Boolean {
-        val srcCanon = runCatching { src.canonicalPath }.getOrElse { src.absolutePath }.trimEnd('/')
-        val dstCanon = runCatching { dst.canonicalPath }.getOrElse { dst.absolutePath }.trimEnd('/')
-        if (srcCanon.isEmpty()) return true
-        return dstCanon == srcCanon || dstCanon.startsWith("$srcCanon/")
-    }
+    private fun isSameOrDescendant(src: File, dst: File): Boolean = isSameOrDescendantPath(src, dst)
 
-    private fun copyRecursively(src: File, dst: File, isRoot: Boolean = true): Boolean {
-        val isLink = try {
-            Files.isSymbolicLink(src.toPath())
-        } catch (_: Throwable) {
-            false
-        }
-        if (isLink) return !isRoot
-        if (src.isDirectory) {
-            if (isSameOrDescendant(src, dst)) return false
-            if (!dst.exists() && !dst.mkdirs() && !dst.isDirectory) return false
-            val children = src.listFiles() ?: return false
-            for (child in children) {
-                if (!copyRecursively(child, File(dst, child.name), isRoot = false)) return false
-            }
-            return true
-        }
-        dst.parentFile?.let { parent ->
-            if (!parent.exists() && !parent.mkdirs() && !parent.isDirectory) return false
-        }
-        val buf = ByteArray(COPY_BUFFER_SIZE)
-        FileInputStream(src).use { ins ->
-            FileOutputStream(dst).use { out ->
-                while (true) {
-                    val n = ins.read(buf)
-                    if (n < 0) break
-                    out.write(buf, 0, n)
-                }
-            }
-        }
-        return true
-    }
+    private fun copyRecursively(src: File, dst: File, isRoot: Boolean = true): Boolean =
+        copyRecursivelySafe(src, dst, isRoot)
 
     private fun encodeEntry(file: File): String? {
         try {
@@ -403,23 +369,118 @@ class PrivilegedFSService : IPrivilegedFS.Stub() {
         }
     }
 
-    private fun removeRecursively(file: File): Boolean {
-        try {
-            val link = try {
-                Files.isSymbolicLink(file.toPath())
-            } catch (_: Throwable) {
+    private fun removeRecursively(file: File): Boolean = removeRecursivelyNoFollow(file)
+}
+
+private const val PFS_COPY_BUFFER_SIZE = 65536
+
+internal fun copyPathTransactional(srcFile: File, dstFile: File): Boolean {
+    if (isSameOrDescendantPath(srcFile, dstFile)) return false
+    val srcExists = runCatching { Files.exists(srcFile.toPath(), LinkOption.NOFOLLOW_LINKS) }
+        .getOrElse { srcFile.exists() }
+    if (!srcExists) return false
+    if (runCatching { Files.isSymbolicLink(srcFile.toPath()) }.getOrDefault(false)) return false
+    val parent = dstFile.parentFile ?: dstFile.absoluteFile.parentFile ?: return false
+    if (!parent.exists() && !parent.mkdirs() && !parent.isDirectory) return false
+
+    val part = File(parent, ".${dstFile.name}.${UUID.randomUUID()}.karchiver-pfs-part")
+    var committed = false
+    return try {
+        if (!copyRecursivelySafe(srcFile, part, isRoot = true)) return false
+        val dstExists = runCatching { Files.exists(dstFile.toPath(), LinkOption.NOFOLLOW_LINKS) }
+            .getOrElse { dstFile.exists() }
+        if (!dstExists) {
+            if (movePfsEntry(part, dstFile)) {
+                committed = true
+                true
+            } else {
                 false
             }
-            if (!file.exists() && !link) return true
-            if (file.isDirectory && !link) {
-                val children = file.listFiles() ?: return false
-                for (child in children) {
-                    if (!removeRecursively(child)) return false
-                }
+        } else {
+            val bak = File(parent, ".${dstFile.name}.${UUID.randomUUID()}.karchiver-pfs-bak")
+            if (!movePfsEntry(dstFile, bak)) return false
+            if (movePfsEntry(part, dstFile)) {
+                committed = true
+                removeRecursivelyNoFollow(bak)
+                true
+            } else {
+                movePfsEntry(bak, dstFile)
+                false
             }
-            return file.delete() || (!file.exists() && !link)
-        } catch (_: Throwable) {
-            return false
         }
+    } catch (_: Throwable) {
+        false
+    } finally {
+        if (!committed) {
+            removeRecursivelyNoFollow(part)
+        }
+    }
+}
+
+private fun movePfsEntry(from: File, to: File): Boolean {
+    if (from.renameTo(to)) return true
+    return runCatching {
+        Files.move(from.toPath(), to.toPath())
+        true
+    }.getOrDefault(false)
+}
+
+internal fun copyRecursivelySafe(src: File, dst: File, isRoot: Boolean = true): Boolean {
+    val srcIsLink = try {
+        Files.isSymbolicLink(src.toPath())
+    } catch (_: Throwable) {
+        false
+    }
+    if (srcIsLink) return !isRoot
+    val dstIsLink = try {
+        Files.isSymbolicLink(dst.toPath())
+    } catch (_: Throwable) {
+        false
+    }
+    if (dstIsLink) return false
+    if (src.isDirectory) {
+        if (isSameOrDescendantPath(src, dst)) return false
+        if (!dst.exists() && !dst.mkdirs() && !dst.isDirectory) return false
+        if (!dst.isDirectory) return false
+        val children = src.listFiles() ?: return false
+        for (child in children) {
+            if (!copyRecursivelySafe(child, File(dst, child.name), isRoot = false)) return false
+        }
+        return true
+    }
+    dst.parentFile?.let { parent ->
+        if (!parent.exists() && !parent.mkdirs() && !parent.isDirectory) return false
+    }
+    if (runCatching { Files.isSymbolicLink(dst.toPath()) }.getOrDefault(false)) return false
+    val buf = ByteArray(PFS_COPY_BUFFER_SIZE)
+    FileInputStream(src).use { ins ->
+        FileOutputStream(dst).use { out ->
+            while (true) {
+                val n = ins.read(buf)
+                if (n < 0) break
+                out.write(buf, 0, n)
+            }
+        }
+    }
+    return true
+}
+
+internal fun removeRecursivelyNoFollow(file: File): Boolean {
+    try {
+        val link = try {
+            Files.isSymbolicLink(file.toPath())
+        } catch (_: Throwable) {
+            false
+        }
+        if (!file.exists() && !link) return true
+        if (file.isDirectory && !link) {
+            val children = file.listFiles() ?: return false
+            for (child in children) {
+                if (!removeRecursivelyNoFollow(child)) return false
+            }
+        }
+        return file.delete() || (!file.exists() && !link)
+    } catch (_: Throwable) {
+        return false
     }
 }

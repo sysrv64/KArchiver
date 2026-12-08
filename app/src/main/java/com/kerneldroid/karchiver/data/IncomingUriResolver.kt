@@ -12,7 +12,6 @@ import android.provider.OpenableColumns
 import android.system.Os
 import java.io.File
 import java.io.InputStream
-import java.net.URLDecoder
 import java.util.UUID
 
 object IncomingUriResolver {
@@ -128,13 +127,12 @@ object IncomingUriResolver {
                     }
                 }
                 val displayName = queryDisplayName(context.contentResolver, uri)
-                if (!displayName.isNullOrBlank()) {
-                    val candidate = File(
-                        Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
-                        displayName
-                    )
-                    if (candidate.isFile) return candidate
-                }
+                val expectedSize = querySize(context.contentResolver, uri)
+                resolveDownloadsFallbackFile(
+                    displayName = displayName,
+                    expectedSize = expectedSize,
+                    downloadsDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+                )?.let { return it }
                 null
             }
             "com.android.providers.media.documents" -> {
@@ -209,9 +207,22 @@ object IncomingUriResolver {
     }
 
     internal fun resolveFileProviderPath(context: Context, uri: Uri): File? = runCatching {
-        val rawPath = uri.encodedPath?.let { URLDecoder.decode(it, "UTF-8") } ?: uri.path ?: return null
+        val rawPath = uri.path ?: return null
+        resolveFileProviderPathFromRaw(
+            rawPath = rawPath,
+            authorityPackage = resolveAuthorityPackage(context, uri.authority),
+            externalRoot = Environment.getExternalStorageDirectory(),
+            downloadsDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+        )
+    }.getOrNull()
+
+    internal fun resolveFileProviderPathFromRaw(
+        rawPath: String,
+        authorityPackage: String?,
+        externalRoot: File,
+        downloadsDir: File
+    ): File? {
         if (rawPath.split('/').any { it == ".." }) return null
-        val externalRoot = Environment.getExternalStorageDirectory()
         val candidates = ArrayList<File>()
 
         if (rawPath.startsWith("/storage/") || rawPath.startsWith("/sdcard/")) {
@@ -230,13 +241,12 @@ object IncomingUriResolver {
                     candidates.add(File("/$tail"))
                 }
                 "external_files", "external-files-path" -> {
-                    val pkg = resolveAuthorityPackage(context, uri.authority)
-                    if (pkg != null) {
-                        candidates.add(File(externalRoot, "Android/data/$pkg/files/$tail"))
+                    if (authorityPackage != null) {
+                        candidates.add(File(externalRoot, "Android/data/$authorityPackage/files/$tail"))
                     }
                 }
                 "downloads", "download" -> {
-                    candidates.add(File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), tail))
+                    candidates.add(File(downloadsDir, tail))
                     candidates.add(File(externalRoot, "Download/$tail"))
                 }
             }
@@ -244,8 +254,26 @@ object IncomingUriResolver {
         for (candidate in candidates) {
             if (candidate.isFile) return candidate
         }
-        null
-    }.getOrNull()
+        return null
+    }
+
+    internal fun resolveDownloadsFallbackFile(
+        displayName: String?,
+        expectedSize: Long?,
+        downloadsDir: File
+    ): File? {
+        if (displayName.isNullOrBlank()) return null
+        val trimmed = displayName.trim()
+        val safeName = sanitizeIncomingFileName(trimmed)
+        if (safeName != trimmed) return null
+        val candidate = File(downloadsDir, safeName)
+        val downloadsCanon = runCatching { downloadsDir.canonicalFile }.getOrElse { downloadsDir.absoluteFile }
+        val candidateCanon = runCatching { candidate.canonicalFile }.getOrElse { candidate.absoluteFile }
+        if (candidateCanon.parentFile != downloadsCanon) return null
+        if (!candidate.isFile) return null
+        if (expectedSize != null && expectedSize >= 0L && candidate.length() != expectedSize) return null
+        return candidate
+    }
 
     private fun copyToCache(context: Context, uri: Uri): File? = runCatching {
         val rawName = queryDisplayName(context.contentResolver, uri)
@@ -312,6 +340,17 @@ object IncomingUriResolver {
         resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
             val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
             if (index >= 0 && cursor.moveToFirst()) cursor.getString(index) else null
+        }
+    }.getOrNull()
+
+    internal fun querySize(resolver: ContentResolver, uri: Uri): Long? = runCatching {
+        resolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { cursor ->
+            val index = cursor.getColumnIndex(OpenableColumns.SIZE)
+            if (index >= 0 && cursor.moveToFirst() && !cursor.isNull(index)) {
+                cursor.getLong(index).takeIf { it >= 0L }
+            } else {
+                null
+            }
         }
     }.getOrNull()
 }

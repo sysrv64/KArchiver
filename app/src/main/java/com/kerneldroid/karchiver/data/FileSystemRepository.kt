@@ -343,7 +343,7 @@ class FileSystemRepository {
         runCatching {
             require(millis >= 0L) { "Invalid timestamp" }
             val path = file.absolutePath
-            val needsElevated = isAndroidDataOrObbPath(path) || isAndroidSystemPath(path)
+            val needsElevated = (isAndroidDataOrObbPath(path) && !isOwnAppExternalDataPath(path)) || isAndroidSystemPath(path)
             if (!needsElevated) {
                 val nioOk = runCatching {
                     Files.setLastModifiedTime(file.toPath(), java.nio.file.attribute.FileTime.fromMillis(millis))

@@ -1,7 +1,16 @@
 package com.kerneldroid.karchiver.data.elevation
 
 import android.os.ParcelFileDescriptor
+import com.kerneldroid.karchiver.BuildConfig
 import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.io.InputStream
+import java.io.OutputStream
+import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.StandardCopyOption
+import java.util.UUID
 
 data class ElevatedEntry(
     val file: File,
@@ -131,4 +140,181 @@ fun elevatedUidFor(eng: ElevatedFS?): Int? = when (eng) {
     is ShizukuEngine -> eng.shizukuUid()
     is NightzukuEngine -> eng.nightzukuUid()
     else -> null
+}
+
+private const val FD_COPY_BUFFER_SIZE = 65536
+private const val MAX_FD_COPY_DEPTH = 64
+
+internal suspend fun ElevatedFS.copyWithFdFallback(
+    src: File,
+    dst: File,
+    packageName: String = BuildConfig.APPLICATION_ID,
+    openRead: suspend (String) -> InputStream? = { path ->
+        openReadFd(path)?.let { ParcelFileDescriptor.AutoCloseInputStream(it) }
+    },
+    openWrite: suspend (String) -> OutputStream? = { path ->
+        openWriteFd(path)?.let { ParcelFileDescriptor.AutoCloseOutputStream(it) }
+    },
+    directCopy: suspend (File, File) -> Boolean
+): Boolean {
+    if (isSameOrDescendantPath(src, dst)) return false
+    val srcInOwn = isOwnAppDataPathForPackage(src.absolutePath, packageName)
+    val dstInOwn = isOwnAppDataPathForPackage(dst.absolutePath, packageName)
+    return when {
+        srcInOwn && dstInOwn -> copyPathTransactional(src, dst)
+        dstInOwn -> copyRemoteToLocal(src, dst, openRead)
+        srcInOwn -> copyLocalToRemote(src, dst, openWrite)
+        else -> directCopy(src, dst)
+    }
+}
+
+internal suspend fun ElevatedFS.copyRemoteToLocal(
+    src: File,
+    dst: File,
+    openRead: suspend (String) -> InputStream? = { path ->
+        openReadFd(path)?.let { ParcelFileDescriptor.AutoCloseInputStream(it) }
+    }
+): Boolean {
+    val entry = stat(src.absolutePath)
+    return if (entry != null) {
+        if (entry.isDirectory) {
+            copyRemoteDirToLocal(src, dst, depth = 0, openRead = openRead)
+        } else {
+            copyRemoteFileToLocal(src, dst, openRead = openRead)
+        }
+    } else {
+        val children = listDetailed(src)
+        if (children != null) {
+            copyRemoteDirEntriesToLocal(children, dst, depth = 0, openRead = openRead)
+        } else {
+            copyRemoteFileToLocal(src, dst, openRead = openRead)
+        }
+    }
+}
+
+private suspend fun ElevatedFS.copyRemoteDirToLocal(
+    srcDir: File,
+    dstDir: File,
+    depth: Int,
+    openRead: suspend (String) -> InputStream?
+): Boolean {
+    if (depth > MAX_FD_COPY_DEPTH) return false
+    val children = listDetailed(srcDir) ?: return false
+    return copyRemoteDirEntriesToLocal(children, dstDir, depth, openRead)
+}
+
+private suspend fun ElevatedFS.copyRemoteDirEntriesToLocal(
+    children: List<ElevatedEntry>,
+    dstDir: File,
+    depth: Int,
+    openRead: suspend (String) -> InputStream?
+): Boolean {
+    if (depth > MAX_FD_COPY_DEPTH) return false
+    if (runCatching { Files.isSymbolicLink(dstDir.toPath()) }.getOrDefault(false)) return false
+    if (!dstDir.exists() && !dstDir.mkdirs() && !dstDir.isDirectory) return false
+    if (!dstDir.isDirectory) return false
+    for (child in children) {
+        val name = child.file.name
+        if (name.isEmpty() || name == "." || name == ".." || name.contains('/') || name.contains('\\')) {
+            continue
+        }
+        val childDst = File(dstDir, name)
+        val ok = if (child.isDirectory) {
+            copyRemoteDirToLocal(child.file, childDst, depth + 1, openRead)
+        } else {
+            copyRemoteFileToLocal(child.file, childDst, openRead)
+        }
+        if (!ok) return false
+    }
+    return true
+}
+
+private suspend fun ElevatedFS.copyRemoteFileToLocal(
+    srcFile: File,
+    dstFile: File,
+    openRead: suspend (String) -> InputStream?
+): Boolean {
+    if (runCatching { Files.isSymbolicLink(dstFile.toPath()) }.getOrDefault(false)) return false
+    val parent = dstFile.parentFile ?: dstFile.absoluteFile.parentFile ?: return false
+    if (!parent.exists() && !parent.mkdirs() && !parent.isDirectory) return false
+    val input = openRead(srcFile.absolutePath) ?: return false
+    val part = File(parent, ".${dstFile.name}.${UUID.randomUUID()}.karchiver-fd-part")
+    var moved = false
+    return try {
+        input.use { ins ->
+            FileOutputStream(part).use { out ->
+                val buf = ByteArray(FD_COPY_BUFFER_SIZE)
+                while (true) {
+                    val n = ins.read(buf)
+                    if (n < 0) break
+                    out.write(buf, 0, n)
+                }
+            }
+        }
+        moved = runCatching {
+            Files.move(part.toPath(), dstFile.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            true
+        }.getOrElse {
+            part.renameTo(dstFile)
+        }
+        moved
+    } catch (_: Throwable) {
+        false
+    } finally {
+        if (!moved) {
+            runCatching {
+                if (Files.exists(part.toPath(), LinkOption.NOFOLLOW_LINKS)) part.delete()
+            }
+        }
+    }
+}
+
+internal suspend fun ElevatedFS.copyLocalToRemote(
+    src: File,
+    dst: File,
+    openWrite: suspend (String) -> OutputStream? = { path ->
+        openWriteFd(path)?.let { ParcelFileDescriptor.AutoCloseOutputStream(it) }
+    }
+): Boolean = copyLocalNodeToRemote(src, dst, isRoot = true, depth = 0, openWrite = openWrite)
+
+private suspend fun ElevatedFS.copyLocalNodeToRemote(
+    src: File,
+    dst: File,
+    isRoot: Boolean,
+    depth: Int,
+    openWrite: suspend (String) -> OutputStream?
+): Boolean {
+    if (depth > MAX_FD_COPY_DEPTH) return false
+    val isLink = runCatching { Files.isSymbolicLink(src.toPath()) }.getOrDefault(false)
+    if (isLink) return !isRoot
+    if (!src.exists()) return false
+    if (src.isDirectory) {
+        if (!mkdirs(dst)) return false
+        val children = src.listFiles() ?: return false
+        for (child in children) {
+            val name = child.name
+            if (name.isEmpty() || name == "." || name == "..") continue
+            if (!copyLocalNodeToRemote(child, File(dst, name), isRoot = false, depth = depth + 1, openWrite = openWrite)) {
+                return false
+            }
+        }
+        return true
+    }
+    dst.parentFile?.let { parent -> mkdirs(parent) }
+    val output = openWrite(dst.absolutePath) ?: return false
+    return try {
+        FileInputStream(src).use { ins ->
+            output.use { out ->
+                val buf = ByteArray(FD_COPY_BUFFER_SIZE)
+                while (true) {
+                    val n = ins.read(buf)
+                    if (n < 0) break
+                    out.write(buf, 0, n)
+                }
+            }
+        }
+        true
+    } catch (_: Throwable) {
+        false
+    }
 }

@@ -1,9 +1,5 @@
 package com.kerneldroid.karchiver.data
 
-import java.io.File
-import java.nio.file.Files
-import java.nio.file.LinkOption
-
 object RustBridge {
     const val CODE_OK: Int = 0
     const val CODE_CANCELLED: Int = 2
@@ -75,32 +71,3 @@ internal inline fun <T> withWipedPasswordSource(
     return withWipedPassword(password.orEmpty(), block)
 }
 
-internal fun safeArchiveEntryTarget(root: File, rawName: String): File {
-    require(rawName.isNotEmpty()) { "Archive entry has an empty name" }
-    val normalized = rawName.replace('\\', '/')
-    require(!normalized.contains('\u0000')) { "Archive entry name contains a NUL byte" }
-    require(!normalized.startsWith("/")) { "Archive entry has an absolute path" }
-    require(!(normalized.length >= 2 && normalized[0].isLetter() && normalized[1] == ':')) {
-        "Archive entry name has a drive letter"
-    }
-    val parts = normalized.split('/').filter { it.isNotEmpty() && it != "." }
-    require(parts.isNotEmpty()) { "Archive entry name resolves to nothing" }
-    require(parts.none { it == ".." }) { "Archive entry escapes the destination" }
-    val rootCanonical = root.canonicalFile
-    val target = File(rootCanonical, parts.joinToString("/")).canonicalFile
-    require(target.path.startsWith(rootCanonical.path + File.separator)) {
-        "Archive entry escapes the destination"
-    }
-    return target
-}
-
-internal fun rejectSymlinkAncestors(root: File, target: File) {
-    val rootPath = root.canonicalFile.toPath()
-    var cur: java.nio.file.Path? = target.toPath()
-    while (cur != null && cur != rootPath) {
-        if (Files.exists(cur, LinkOption.NOFOLLOW_LINKS) && Files.isSymbolicLink(cur)) {
-            error("Archive entry traverses a symbolic link")
-        }
-        cur = cur.parent
-    }
-}
