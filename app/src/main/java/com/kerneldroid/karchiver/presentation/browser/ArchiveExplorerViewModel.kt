@@ -57,6 +57,7 @@ class ArchiveExplorerViewModel(
 
     private var currentPassword: String = initialPassword
     private var cachedListing: PreviewListing? = null
+    private var pendingPasswordAction: (suspend () -> Unit)? = null
 
     @Volatile
     private var activeTaskId: Long = 0L
@@ -76,6 +77,7 @@ class ArchiveExplorerViewModel(
     }
 
     fun cancelActiveOperation() {
+        pendingPasswordAction = null
         val taskId = activeTaskId
         activeTaskId = 0L
         if (taskId > 0L) {
@@ -131,6 +133,7 @@ class ArchiveExplorerViewModel(
     }
 
     fun dismissPasswordPrompt() {
+        pendingPasswordAction = null
         if (_state.value.passwordPromptError == null) return
         _state.value = _state.value.copy(passwordPromptError = null)
     }
@@ -138,7 +141,13 @@ class ArchiveExplorerViewModel(
     fun submitPassword(newPassword: String) {
         currentPassword = newPassword
         _state.value = _state.value.copy(passwordPromptError = null, error = null)
-        if (cachedListing == null) {
+        val pending = pendingPasswordAction
+        pendingPasswordAction = null
+        if (pending != null) {
+            viewModelScope.launch {
+                pending()
+            }
+        } else if (cachedListing == null) {
             refresh()
         }
     }
@@ -149,13 +158,19 @@ class ArchiveExplorerViewModel(
         return msg.contains("code=2") || msg.contains("ancell", ignoreCase = true)
     }
 
-    private fun handleFailure(e: Throwable, @StringRes fallback: Int) {
+    private fun handleFailure(
+        e: Throwable,
+        @StringRes fallback: Int,
+        retryAction: (suspend () -> Unit)? = null
+    ) {
         if (isCancellationFailure(e)) {
+            pendingPasswordAction = null
             _state.value = _state.value.copy(isLoading = false)
             return
         }
         when (classifyPasswordError(e)) {
             PasswordErrorKind.WRONG -> {
+                pendingPasswordAction = retryAction
                 _state.value = _state.value.copy(
                     isLoading = false,
                     error = null,
@@ -163,6 +178,7 @@ class ArchiveExplorerViewModel(
                 )
             }
             PasswordErrorKind.REQUIRED -> {
+                pendingPasswordAction = retryAction
                 _state.value = _state.value.copy(
                     isLoading = false,
                     error = null,
@@ -170,6 +186,7 @@ class ArchiveExplorerViewModel(
                 )
             }
             PasswordErrorKind.NONE -> {
+                pendingPasswordAction = null
                 _state.value = _state.value.copy(isLoading = false, error = fallback)
             }
         }
@@ -219,12 +236,17 @@ class ArchiveExplorerViewModel(
     }
 
     suspend fun deleteSelected(): Boolean {
-        val selected = _state.value.selected
+        val selected = _state.value.selected.toList()
         if (selected.isEmpty()) return false
+        return deletePaths(selected)
+    }
+
+    private suspend fun deletePaths(paths: List<String>): Boolean {
+        if (paths.isEmpty()) return false
         _state.value = _state.value.copy(isLoading = true, error = null)
         return try {
             val result = runHeavyOp(withTaskId = false) {
-                repo.deleteArchiveEntries(archive, selected.toList(), currentPassword.ifEmpty { null })
+                repo.deleteArchiveEntries(archive, paths, currentPassword.ifEmpty { null })
             }
             result.fold(
                 onSuccess = {
@@ -233,7 +255,9 @@ class ArchiveExplorerViewModel(
                     true
                 },
                 onFailure = { e ->
-                    handleFailure(e, R.string.archive_update_failed)
+                    handleFailure(e, R.string.archive_update_failed) {
+                        deletePaths(paths)
+                    }
                     false
                 }
             )
@@ -267,7 +291,9 @@ class ArchiveExplorerViewModel(
                     true
                 },
                 onFailure = { e ->
-                    handleFailure(e, R.string.archive_update_failed)
+                    handleFailure(e, R.string.archive_update_failed) {
+                        renameEntry(from, newName)
+                    }
                     false
                 }
             )
@@ -293,7 +319,9 @@ class ArchiveExplorerViewModel(
                     true
                 },
                 onFailure = { e ->
-                    handleFailure(e, R.string.archive_update_failed)
+                    handleFailure(e, R.string.archive_update_failed) {
+                        setEntryModified(path, millis)
+                    }
                     false
                 }
             )
@@ -319,7 +347,9 @@ class ArchiveExplorerViewModel(
                     true
                 },
                 onFailure = { e ->
-                    handleFailure(e, R.string.archive_update_failed)
+                    handleFailure(e, R.string.archive_update_failed) {
+                        setEntryMode(path, mode)
+                    }
                     false
                 }
             )
@@ -342,7 +372,9 @@ class ArchiveExplorerViewModel(
                     doLoad()
                 },
                 onFailure = { e ->
-                    handleFailure(e, R.string.archive_update_failed)
+                    handleFailure(e, R.string.archive_update_failed) {
+                        addFiles(sources)
+                    }
                 }
             )
         } catch (_: CancellationException) {
@@ -371,7 +403,9 @@ class ArchiveExplorerViewModel(
                     true
                 },
                 onFailure = { e ->
-                    handleFailure(e, R.string.archive_extract_entries_failed)
+                    handleFailure(e, R.string.archive_extract_entries_failed) {
+                        extractPaths(paths, destDir)
+                    }
                     false
                 }
             )
@@ -405,7 +439,9 @@ class ArchiveExplorerViewModel(
                     true
                 },
                 onFailure = { e ->
-                    handleFailure(e, R.string.archive_extract_archive_failed)
+                    handleFailure(e, R.string.archive_extract_archive_failed) {
+                        extractAll(destDir)
+                    }
                     false
                 }
             )
@@ -425,7 +461,9 @@ class ArchiveExplorerViewModel(
                 _state.value = _state.value.copy(rows = rows, isLoading = false, error = null)
             },
             onFailure = { e ->
-                handleFailure(e, previewArchiveError(e))
+                handleFailure(e, previewArchiveError(e)) {
+                    doLoad()
+                }
             }
         )
     }

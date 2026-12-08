@@ -4,7 +4,6 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Environment
-import android.os.StatFs
 import android.os.SystemClock
 import androidx.annotation.StringRes
 import androidx.compose.runtime.getValue
@@ -19,10 +18,8 @@ import com.kerneldroid.karchiver.data.BatchRenameItem
 import com.kerneldroid.karchiver.data.CompressionLevels
 import com.kerneldroid.karchiver.data.DirectoryAccessIssue
 import com.kerneldroid.karchiver.data.FileItem
-import com.kerneldroid.karchiver.data.FileOpHistory
 import com.kerneldroid.karchiver.data.FileSystemRepository
 import com.kerneldroid.karchiver.data.ReversibleFileOp
-import com.kerneldroid.karchiver.data.StagedDeleteItem
 import com.kerneldroid.karchiver.data.buildCopyPlan
 import com.kerneldroid.karchiver.data.CompressFormat
 import com.kerneldroid.karchiver.data.compressionLevel
@@ -46,8 +43,6 @@ import com.kerneldroid.karchiver.data.search.SearchOptions
 import com.kerneldroid.karchiver.data.search.matchesSearch
 import com.kerneldroid.karchiver.data.search.parseSearchQuery
 import com.kerneldroid.karchiver.data.search.requiresDeepSearch
-import com.kerneldroid.karchiver.data.search.scanRecents
-import com.kerneldroid.karchiver.data.RustBridge
 import com.kerneldroid.karchiver.data.SettingsRepository
 import com.kerneldroid.karchiver.data.archive.ArchiveTask
 import com.kerneldroid.karchiver.data.archive.TaskManager
@@ -57,10 +52,6 @@ import com.kerneldroid.karchiver.data.TypeFilter
 import com.kerneldroid.karchiver.data.TestReport
 import com.kerneldroid.karchiver.data.storage.AppVolume
 import com.kerneldroid.karchiver.data.watch.DirectoryWatcher
-import com.kerneldroid.karchiver.data.storage.SafBridge
-import com.kerneldroid.karchiver.data.storage.SafGrants
-import com.kerneldroid.karchiver.data.storage.VolumeMonitor
-import com.kerneldroid.karchiver.data.storage.loadAppVolumes
 import com.kerneldroid.karchiver.data.trash.TrashRepository
 import com.kerneldroid.karchiver.presentation.storage.deepestVolumeFor
 import kotlinx.coroutines.CancellationException
@@ -167,8 +158,6 @@ class BrowserViewModel(
         private const val WATCH_DEBOUNCE_MILLIS = 500L
         private const val WATCH_MAX_WAIT_MILLIS = 1800L
         private const val MAX_FOLDER_SIZE_ENTRIES = 50_000
-        private const val MAX_UNDO_STAGE_COPY_BYTES = 128L * 1024L * 1024L
-        private const val MIN_CACHE_FREE_HEADROOM_BYTES = 64L * 1024L * 1024L
     }
 
     val repository: FileSystemRepository get() = repo
@@ -191,8 +180,12 @@ class BrowserViewModel(
     private var cachedDirPath: String? = null
     private var cachedDirItems: List<FileItem>? = null
 
-    private val _verifyActive = MutableStateFlow(false)
-    val verifyActive: StateFlow<Boolean> = _verifyActive
+    private val undoRedo = UndoRedoManager()
+    private val recentsController = RecentsController(viewModelScope, repo, rootDir)
+    private val previewCoordinator = ArchivePreviewCoordinator(viewModelScope, repo)
+    private val safVolumeController = SafVolumeController(viewModelScope, repo, rootDir)
+
+    val verifyActive: StateFlow<Boolean> = previewCoordinator.verifyActive
     val tasks: StateFlow<List<ArchiveTask>> = TaskManager.tasks
     val activeTaskCount: StateFlow<Int> = TaskManager.activeCount
     val progressTaskId = MutableStateFlow<Long?>(null)
@@ -211,13 +204,9 @@ class BrowserViewModel(
         progressTaskId.value = tasks.value.firstOrNull { it.isActive }?.id
     }
 
-    private val _preview = MutableStateFlow(ArchivePreviewUiState())
-    val preview: StateFlow<ArchivePreviewUiState> = _preview
+    val preview: StateFlow<ArchivePreviewUiState> = previewCoordinator.preview
+    val verify: StateFlow<VerifyUiState> = previewCoordinator.verify
 
-    private val _verify = MutableStateFlow(VerifyUiState())
-    val verify: StateFlow<VerifyUiState> = _verify
-
-    private var previewToken = 0
     private var lastShownOpRevision = 0L
 
     fun consumeUndoRedoPillRevision(revision: Long): Boolean {
@@ -225,7 +214,6 @@ class BrowserViewModel(
         lastShownOpRevision = revision
         return true
     }
-    private var verifyToken = 0
 
     private var settingsRepo: SettingsRepository? = null
     private var favoritesJob: Job? = null
@@ -290,97 +278,17 @@ class BrowserViewModel(
 
     fun openPreview(file: File, password: String = "") {
         recordInteraction(file)
-        val token = ++previewToken
-        _preview.value = ArchivePreviewUiState(file = file, isLoading = true, passwordUsed = password)
-        viewModelScope.launch {
-            val result = repo.previewArchive(file, password.ifEmpty { null }, elevationEngine(), _state.value.elevationMode)
-            if (token != previewToken) return@launch
-            result.fold(
-                onSuccess = { listing ->
-                    _preview.value = ArchivePreviewUiState(file = file, listing = listing, passwordUsed = password)
-                },
-                onFailure = { e ->
-                    _preview.value = ArchivePreviewUiState(file = file, error = previewArchiveError(e), passwordUsed = password)
-                }
-            )
-        }
+        previewCoordinator.openPreview(file, password, elevationEngine(), _state.value.elevationMode)
     }
 
-    fun closePreview() {
-        previewToken++
-        _preview.value = ArchivePreviewUiState()
-    }
-
-    private var verifyJob: Job? = null
-    @Volatile private var verifyTaskId: Long = 0L
+    fun closePreview() = previewCoordinator.closePreview()
 
     fun verifyArchive(file: File, password: String = "") {
         recordInteraction(file)
-        val prevTaskId = verifyTaskId
-        if (prevTaskId != 0L) {
-            runCatching { RustBridge.cancelTask(prevTaskId) }
-        }
-        verifyJob?.cancel()
-        val token = ++verifyToken
-        val taskId = 0x4000_0000L + token
-        verifyTaskId = taskId
-        _verify.value = VerifyUiState(file = file, isLoading = true, passwordUsed = password)
-        verifyJob = viewModelScope.launch {
-            _verifyActive.value = true
-            try {
-                val result = repo.testArchive(
-                    file,
-                    password.ifEmpty { null },
-                    elevationEngine(),
-                    _state.value.elevationMode,
-                    taskId = taskId
-                )
-                result.fold(
-                    onSuccess = { report ->
-                        if (token == verifyToken) {
-                            _verify.value = VerifyUiState(file = file, report = report, passwordUsed = password)
-                        }
-                    },
-                    onFailure = { e ->
-                        if (token == verifyToken) {
-                            _verify.value = VerifyUiState(file = file, error = verifyMessage(e), passwordUsed = password)
-                        }
-                    }
-                )
-            } catch (e: CancellationException) {
-                throw e
-            } finally {
-                if (token == verifyToken) {
-                    _verifyActive.value = false
-                    verifyTaskId = 0L
-                }
-            }
-        }
+        previewCoordinator.verifyArchive(file, password, elevationEngine(), _state.value.elevationMode)
     }
 
-    fun closeVerify() {
-        verifyToken++
-        val tid = verifyTaskId
-        verifyTaskId = 0L
-        if (tid != 0L) {
-            runCatching { RustBridge.cancelTask(tid) }
-        }
-        verifyJob?.cancel()
-        verifyJob = null
-        _verify.value = VerifyUiState()
-        _verifyActive.value = false
-    }
-
-    @StringRes
-    private fun verifyMessage(e: Throwable): Int {
-        val msg = e.message ?: ""
-        return when {
-            msg.contains("wrong password", ignoreCase = true) -> R.string.browser_wrong_password
-            msg.contains("password required", ignoreCase = true) -> R.string.browser_password_required
-            msg.contains("cancel", ignoreCase = true) -> R.string.browser_cancelled
-            else -> R.string.browser_verification_failed
-        }
-    }
+    fun closeVerify() = previewCoordinator.closeVerify()
 
     @StringRes
     fun archiveOpMessage(e: Throwable?, @StringRes successText: Int, @StringRes failureText: Int): Int {
@@ -396,21 +304,8 @@ class BrowserViewModel(
     }
 
     fun cancelArchiveOp() {
-        val tid = verifyTaskId
-        if (tid != 0L) {
-            runCatching { RustBridge.cancelTask(tid) }
-        }
-        verifyJob?.cancel()
-        if (_verify.value.isLoading) {
-            verifyToken++
-            verifyTaskId = 0L
-            _verify.value = VerifyUiState()
-            _verifyActive.value = false
-        }
-        try {
-            RustBridge.cancel()
-        } catch (_: Throwable) {
-        }
+        previewCoordinator.cancelActiveVerify()
+        progressTaskId.value?.let { TaskManager.cancel(it) }
     }
 
     fun cancelArchiveOp(context: Context) {
@@ -439,11 +334,6 @@ class BrowserViewModel(
     private var loadToken = 0
     private var searchJob: Job? = null
     private var searchDebounce: Job? = null
-    private val opHistory = FileOpHistory(onEvict = { op ->
-        if (op is ReversibleFileOp.StageDelete) {
-            purgeStagedDelete(op.items)
-        }
-    })
     private var searchSettings = SearchSettings()
 
     fun setSearchSettings(settings: SearchSettings) {
@@ -452,11 +342,9 @@ class BrowserViewModel(
         if (_state.value.query.isNotBlank()) refresh()
     }
 
-    val volumes = MutableStateFlow<List<AppVolume>>(emptyList())
+    val volumes: StateFlow<List<AppVolume>> = safVolumeController.volumes
 
-    private var volumeMonitor: VolumeMonitor? = null
     private var appCtx: Context? = null
-    private var safHelper: SafGrants? = null
     private var historyRepo: HistoryRepository? = null
     private var trashRepo: TrashRepository? = null
     private var historyEnabled = true
@@ -465,31 +353,15 @@ class BrowserViewModel(
     private var watchDebounce: Job? = null
     private var watchBurstStartedAt = 0L
 
-    private val _recents = MutableStateFlow<List<FileItem>>(emptyList())
-    val recents: StateFlow<List<FileItem>> = _recents
+    val recents: StateFlow<List<FileItem>> = recentsController.recents
+    val recentsScanning: StateFlow<Boolean> = recentsController.recentsScanning
+    val recentsScanned: StateFlow<Int> = recentsController.recentsScanned
+    val recentsCapped: StateFlow<Boolean> = recentsController.recentsCapped
 
-    private val _recentsScanning = MutableStateFlow(false)
-    val recentsScanning: StateFlow<Boolean> = _recentsScanning
-
-    private val _recentsScanned = MutableStateFlow(0)
-    val recentsScanned: StateFlow<Int> = _recentsScanned
-
-    private val _recentsCapped = MutableStateFlow(false)
-    val recentsCapped: StateFlow<Boolean> = _recentsCapped
-
-    private var recentsJob: Job? = null
-    private var recentsLoaded = false
-
-    private val _safGrants = MutableStateFlow<Map<String, Uri>>(emptyMap())
-    val safGrants: StateFlow<Map<String, Uri>> = _safGrants
-
-    private val _forcedSaf = MutableStateFlow<Set<String>>(emptySet())
-    val forcedSaf: StateFlow<Set<String>> = _forcedSaf
-
-    private val _safAutoFallback = MutableStateFlow(true)
-    val safAutoFallback: StateFlow<Boolean> = _safAutoFallback
-
-    val grantRequest = MutableStateFlow<AppVolume?>(null)
+    val safGrants: StateFlow<Map<String, Uri>> = safVolumeController.safGrants
+    val forcedSaf: StateFlow<Set<String>> = safVolumeController.forcedSaf
+    val safAutoFallback: StateFlow<Boolean> = safVolumeController.safAutoFallback
+    val grantRequest: StateFlow<AppVolume?> = safVolumeController.grantRequest
 
     fun initialize(
         initialPath: String?,
@@ -525,33 +397,12 @@ class BrowserViewModel(
             elevationMode = elevationMode,
             systemBrowsing = systemBrowsing
         )
-        volumeMonitor?.stop()
-        volumeMonitor = VolumeMonitor(ctx) { newVolumes ->
-            volumes.value = newVolumes
-            repo.safVolumes = newVolumes
-            try {
-                val current = _state.value.currentDir
-                if (!current.exists()) {
-                    navigateTo(deepestVolumeFor(current, newVolumes)?.root ?: rootDir)
-                }
-            } catch (_: Exception) {
-            }
-        }
-        volumeMonitor?.start()
-        val grants = SafGrants(ctx)
-        safHelper = grants
-        repo.safBridge = SafBridge(ctx, grants)
-        repo.safAutoFallback = safAutoFallback
-        _safAutoFallback.value = safAutoFallback
-        viewModelScope.launch {
-            grants.grants.collect { _safGrants.value = it }
-        }
-        viewModelScope.launch {
-            grants.forcedSaf.collect {
-                _forcedSaf.value = it
-                repo.safPreferredVolumes = it
-            }
-        }
+        safVolumeController.bind(
+            ctx = ctx,
+            safAutoFallback = safAutoFallback,
+            currentDirProvider = { _state.value.currentDir },
+            onCurrentDirMissing = { navigateTo(it) }
+        )
         refresh()
         ensureFolderSize(dir)
     }
@@ -674,105 +525,30 @@ class BrowserViewModel(
         return total
     }
 
-    fun refreshVolumes() {
-        val ctx = appCtx ?: return
-        viewModelScope.launch {
-            volumes.value = loadAppVolumes(ctx)
-            repo.safVolumes = volumes.value
-        }
-    }
+    fun refreshVolumes() = safVolumeController.refreshVolumes(appCtx)
 
-    fun loadRecents(force: Boolean = false) {
-        if (recentsLoaded && !force && _recents.value.isNotEmpty()) return
-        val ctx = appCtx ?: return
-        recentsJob?.cancel()
-        recentsJob = viewModelScope.launch {
-            val roots = volumes.value
-                .ifEmpty { runCatching { loadAppVolumes(ctx) }.getOrDefault(emptyList()) }
-                .map { it.root }
-                .ifEmpty { listOf(rootDir) }
-            _recentsScanning.value = true
-            _recentsScanned.value = 0
-            _recentsCapped.value = false
-            try {
-                val result = withContext(Dispatchers.IO) {
-                    scanRecents(
-                        roots = roots,
-                        listDir = { dir ->
-                            repo.listDir(
-                                dir,
-                                SortBy.DATE,
-                                ascending = false,
-                                foldersFirst = false,
-                                elevated = elevationEngine()
-                            )
-                        },
-                        onProgress = { _recentsScanned.value = it },
-                        onBatch = { items -> _recents.value = items }
-                    )
-                }
-                _recents.value = result.items
-                _recentsCapped.value = result.capped
-                recentsLoaded = true
-            } finally {
-                _recentsScanning.value = false
-            }
-        }
-    }
+    fun loadRecents(force: Boolean = false) =
+        recentsController.loadRecents(appCtx, volumes.value, ::elevationEngine, force)
 
     fun refreshRecents() = loadRecents(force = true)
 
-    fun currentVolumeRoot(): File {
-        return deepestVolumeFor(_state.value.currentDir, volumes.value)?.root ?: rootDir
-    }
+    fun currentVolumeRoot(): File = safVolumeController.currentVolumeRoot(_state.value.currentDir)
 
-    fun switchVolume(v: AppVolume) {
-        navigateTo(v.root)
-    }
+    fun switchVolume(v: AppVolume) = navigateTo(v.root)
 
-    fun forgetGrant(volumeId: String) {
-        viewModelScope.launch {
-            safHelper?.forget(volumeId)
-        }
-    }
+    fun forgetGrant(volumeId: String) = safVolumeController.forgetGrant(volumeId)
 
-    fun setForceSaf(volumeId: String, force: Boolean) {
-        viewModelScope.launch {
-            safHelper?.setForcedSaf(volumeId, force)
-        }
-    }
+    fun setForceSaf(volumeId: String, force: Boolean) = safVolumeController.setForceSaf(volumeId, force)
 
-    fun syncSafPrefs(value: Boolean) {
-        _safAutoFallback.value = value
-        repo.safAutoFallback = value
-    }
+    fun syncSafPrefs(value: Boolean) = safVolumeController.syncSafPrefs(value)
 
-    suspend fun onTreeGranted(uri: Uri, volumeId: String) {
-        safHelper?.takeGrant(volumeId, uri)
-        if (grantRequest.value?.id == volumeId) grantRequest.value = null
-        refreshVolumes()
-    }
+    suspend fun onTreeGranted(uri: Uri, volumeId: String) =
+        safVolumeController.onTreeGranted(uri, volumeId, appCtx)
 
-    fun dismissGrantRequest() {
-        grantRequest.value = null
-    }
+    fun dismissGrantRequest() = safVolumeController.dismissGrantRequest()
 
-    private fun maybeRequestGrant(result: Result<Unit>) {
-        if (result.isSuccess) return
-        val msg = result.exceptionOrNull()?.message.orEmpty()
-        val denied = msg.contains("denied", ignoreCase = true) ||
-            msg.contains("permission", ignoreCase = true) ||
-            msg.contains("EACCES", ignoreCase = true) ||
-            msg.contains("not allowed", ignoreCase = true) ||
-            msg.contains("could not create", ignoreCase = true) ||
-            msg.contains("failed", ignoreCase = true)
-        if (!denied) return
-        val volume = deepestVolumeFor(_state.value.currentDir, volumes.value)
-            ?.takeIf { it.isRemovable }
-            ?: return
-        if (_safGrants.value.containsKey(volume.id)) return
-        grantRequest.value = volume
-    }
+    private fun maybeRequestGrant(result: Result<Unit>) =
+        safVolumeController.maybeRequestGrant(result, _state.value.currentDir)
 
     fun setElevationMode(value: String) {
         if (_state.value.elevationMode == value) return
@@ -1288,76 +1064,7 @@ class BrowserViewModel(
         pendingExtractContext = null
     }
 
-    private suspend fun stageForUndoDelete(files: List<File>): List<StagedDeleteItem>? = withContext(Dispatchers.IO) {
-        val ctx = appCtx ?: return@withContext null
-        val root = File(ctx.cacheDir, "undo-delete").apply { mkdirs() }
-        val staged = ArrayList<StagedDeleteItem>(files.size)
-        for (file in files) {
-            if (!file.exists()) return@withContext null
-            val batchDir = File(root, java.util.UUID.randomUUID().toString()).apply { mkdirs() }
-            val dst = File(batchDir, file.name)
-            val moved = file.renameTo(dst) || run {
-                val neededBytes = estimateSizeCapped(file, MAX_UNDO_STAGE_COPY_BYTES) ?: return@run false
-                val availBytes = runCatching { StatFs(root.absolutePath).availableBytes }.getOrDefault(0L)
-                if (neededBytes > MAX_UNDO_STAGE_COPY_BYTES || availBytes < neededBytes + MIN_CACHE_FREE_HEADROOM_BYTES) {
-                    return@run false
-                }
-                runCatching {
-                    if (file.isDirectory) {
-                        file.copyRecursively(dst, overwrite = true) && file.deleteRecursively()
-                    } else {
-                        file.copyTo(dst, overwrite = true)
-                        file.delete()
-                    }
-                }.getOrDefault(false)
-            }
-            if (!moved) {
-                for (prev in staged) {
-                    runCatching { File(prev.stagedPath).renameTo(File(prev.originalPath)) }
-                }
-                runCatching { batchDir.deleteRecursively() }
-                return@withContext null
-            }
-            staged.add(StagedDeleteItem(file.absolutePath, dst.absolutePath))
-        }
-        staged
-    }
-
-    private fun estimateSizeCapped(target: File, limitBytes: Long): Long? {
-        if (!target.isDirectory) return target.length().takeIf { it <= limitBytes }
-        var total = 0L
-        var count = 0
-        val stack = ArrayDeque<File>()
-        stack.addLast(target)
-        while (stack.isNotEmpty()) {
-            val dir = stack.removeLast()
-            val kids = dir.listFiles() ?: return null
-            for (kid in kids) {
-                if (++count > MAX_FOLDER_SIZE_ENTRIES) return null
-                if (kid.isDirectory) {
-                    stack.addLast(kid)
-                } else {
-                    total += kid.length()
-                    if (total > limitBytes) return null
-                }
-            }
-        }
-        return total
-    }
-
-    private fun purgeStagedDelete(items: List<StagedDeleteItem>) {
-        viewModelScope.launch(Dispatchers.IO) {
-            for (item in items) {
-                val stagedFile = File(item.stagedPath)
-                runCatching {
-                    if (stagedFile.exists()) {
-                        if (stagedFile.isDirectory) stagedFile.deleteRecursively() else stagedFile.delete()
-                    }
-                    stagedFile.parentFile?.takeIf { it.list()?.isEmpty() == true }?.delete()
-                }
-            }
-        }
-    }
+    private suspend fun stageForUndoDelete(files: List<File>) = undoRedo.stageForUndoDelete(appCtx, files)
 
     fun deleteSelection(onDone: (Result<Unit>) -> Unit = {}) {
         val files = selectedFiles(); if (files.isEmpty()) return
@@ -1610,12 +1317,12 @@ class BrowserViewModel(
     }
 
     private fun recordOp(op: ReversibleFileOp) {
-        synchronized(opHistory) { opHistory.record(op) }
+        undoRedo.record(op)
         syncUndoRedoState()
     }
 
     private fun syncUndoRedoState(bumpRevision: Boolean = true) {
-        val (canU, canR) = synchronized(opHistory) { opHistory.canUndo to opHistory.canRedo }
+        val (canU, canR) = undoRedo.stateFlags()
         _state.update {
             it.copy(
                 canUndo = canU,
@@ -1626,7 +1333,7 @@ class BrowserViewModel(
     }
 
     fun undo(onDone: (Result<Unit>) -> Unit = {}) {
-        val op = synchronized(opHistory) { opHistory.popUndo() } ?: return
+        val op = undoRedo.popUndo() ?: return
         syncUndoRedoState()
         viewModelScope.launch {
             val elevated = elevationEngine()
@@ -1675,34 +1382,12 @@ class BrowserViewModel(
                         if (failed == null) Result.success(Unit) else Result.failure(failed)
                     }
                 }
-                is ReversibleFileOp.StageDelete -> {
-                    withContext(Dispatchers.IO) {
-                        runCatching {
-                            for (item in op.items.asReversed()) {
-                                val src = File(item.stagedPath)
-                                val dst = File(item.originalPath)
-                                dst.parentFile?.mkdirs()
-                                val restored = src.renameTo(dst) || run {
-                                    if (src.isDirectory) {
-                                        src.copyRecursively(dst, overwrite = true) && src.deleteRecursively()
-                                    } else {
-                                        src.copyTo(dst, overwrite = true)
-                                        src.delete()
-                                    }
-                                }
-                                if (!restored) error("Could not restore ${dst.name}")
-                                src.parentFile?.takeIf { it.list()?.isEmpty() == true }?.delete()
-                            }
-                        }
-                    }
-                }
+                is ReversibleFileOp.StageDelete -> undoRedo.restoreStagedDelete(op.items)
             }
-            synchronized(opHistory) {
-                if (r.isSuccess) {
-                    opHistory.pushRedo(op)
-                } else {
-                    opHistory.pushUndo(op)
-                }
+            if (r.isSuccess) {
+                undoRedo.pushRedo(op)
+            } else {
+                undoRedo.pushUndo(op)
             }
             syncUndoRedoState()
             invalidateFolderSize(recompute = true)
@@ -1712,7 +1397,7 @@ class BrowserViewModel(
     }
 
     fun redo(onDone: (Result<Unit>) -> Unit = {}) {
-        val op = synchronized(opHistory) { opHistory.popRedo() } ?: return
+        val op = undoRedo.popRedo() ?: return
         syncUndoRedoState()
         viewModelScope.launch {
             val elevated = elevationEngine()
@@ -1758,7 +1443,7 @@ class BrowserViewModel(
                         val files = op.entries.map { File(it.originalPath) }.filter { it.exists() }
                         val report = trash.trash(files, elevated)
                         if (report.isComplete) {
-                            synchronized(opHistory) { opHistory.pushUndo(ReversibleFileOp.TrashDelete(report.trashed)) }
+                            undoRedo.pushUndo(ReversibleFileOp.TrashDelete(report.trashed))
                             syncUndoRedoState()
                             invalidateFolderSize(recompute = true)
                             refresh()
@@ -1773,7 +1458,7 @@ class BrowserViewModel(
                     val files = op.items.map { File(it.originalPath) }.filter { it.exists() }
                     val restaged = stageForUndoDelete(files)
                     if (restaged != null && restaged.isNotEmpty()) {
-                        synchronized(opHistory) { opHistory.pushUndo(ReversibleFileOp.StageDelete(restaged)) }
+                        undoRedo.pushUndo(ReversibleFileOp.StageDelete(restaged))
                         syncUndoRedoState()
                         invalidateFolderSize(recompute = true)
                         refresh()
@@ -1784,12 +1469,10 @@ class BrowserViewModel(
                     }
                 }
             }
-            synchronized(opHistory) {
-                if (r.isSuccess) {
-                    opHistory.pushUndo(op)
-                } else {
-                    opHistory.pushRedo(op)
-                }
+            if (r.isSuccess) {
+                undoRedo.pushUndo(op)
+            } else {
+                undoRedo.pushRedo(op)
             }
             syncUndoRedoState()
             invalidateFolderSize(recompute = true)
@@ -1870,11 +1553,10 @@ class BrowserViewModel(
     }
 
     override fun onCleared() {
-        synchronized(opHistory) { opHistory.clear() }
+        undoRedo.clear()
         super.onCleared()
         stopWatching()
-        volumeMonitor?.stop()
-        volumeMonitor = null
+        safVolumeController.stop()
     }
 }
 

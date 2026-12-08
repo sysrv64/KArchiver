@@ -1,10 +1,14 @@
 package com.kerneldroid.karchiver.presentation.components
 
 import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.compose.material3.adaptive.ExperimentalMaterial3AdaptiveApi
+import androidx.compose.material3.adaptive.currentWindowAdaptiveInfo
+import androidx.compose.material3.adaptive.currentWindowDpSize
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.dp
+import androidx.window.core.layout.WindowSizeClass
 
 enum class WindowWidthClass {
     COMPACT,
@@ -14,24 +18,49 @@ enum class WindowWidthClass {
 
 data class AdaptiveLayoutInfo(
     val widthClass: WindowWidthClass,
-    val widthDp: Dp
+    val widthDp: Dp,
+    val windowSizeClass: WindowSizeClass
 ) {
     val isExpanded: Boolean get() = widthClass == WindowWidthClass.EXPANDED
     val isMediumOrExpanded: Boolean get() = widthClass != WindowWidthClass.COMPACT
 }
 
+@OptIn(ExperimentalMaterial3AdaptiveApi::class)
 @Composable
 fun rememberAdaptiveLayoutInfo(): AdaptiveLayoutInfo {
-    val widthDp = LocalConfiguration.current.screenWidthDp.dp
+    val windowSizeClass = currentWindowAdaptiveInfo().windowSizeClass
+    val widthDp = currentWindowDpSize().width
     val widthClass = when {
-        widthDp >= 840.dp -> WindowWidthClass.EXPANDED
-        widthDp >= 600.dp -> WindowWidthClass.MEDIUM
+        windowSizeClass.isWidthAtLeastBreakpoint(WindowSizeClass.WIDTH_DP_EXPANDED_LOWER_BOUND) ->
+            WindowWidthClass.EXPANDED
+        windowSizeClass.isWidthAtLeastBreakpoint(WindowSizeClass.WIDTH_DP_MEDIUM_LOWER_BOUND) ->
+            WindowWidthClass.MEDIUM
         else -> WindowWidthClass.COMPACT
     }
-    return AdaptiveLayoutInfo(widthClass = widthClass, widthDp = widthDp)
+    return AdaptiveLayoutInfo(
+        widthClass = widthClass,
+        widthDp = widthDp,
+        windowSizeClass = windowSizeClass
+    )
 }
 
-fun isChromeOsDevice(context: Context): Boolean {
+/**
+ * Detects native Android desktop PC form factors (e.g. Googlebook OS / Android 17 Desktop).
+ */
+fun isDesktopPcDevice(context: Context): Boolean {
+    val pm = context.packageManager
+    val pcFeature = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+        PackageManager.FEATURE_PC
+    } else {
+        "android.hardware.type.pc"
+    }
+    return pm.hasSystemFeature(pcFeature)
+}
+
+/**
+ * Detects ChromeOS ARCVM / ARC++ Android containers.
+ */
+fun isChromeOsArcvm(context: Context): Boolean {
     val pm = context.packageManager
     return pm.hasSystemFeature("org.chromium.arc") ||
         pm.hasSystemFeature("org.chromium.arc.device_management")

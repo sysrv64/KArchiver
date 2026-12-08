@@ -9,8 +9,6 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.LayoutCoordinates
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.BoxWithConstraints
 import com.kerneldroid.karchiver.ui.theme.LocalMicroAnimationsEnabled
 import androidx.compose.animation.core.snap
@@ -87,9 +85,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -355,7 +353,7 @@ fun KArchiverRoot(
 
     fun selectDestination(route: String) {
         haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
-        if (currentRoute != route) {
+        if (backStack?.destination?.route != route) {
             navController.navigate(route) {
                 popUpTo(navController.graph.startDestinationId) { saveState = true }
                 launchSingleTop = true
@@ -486,7 +484,8 @@ fun KArchiverRoot(
         DrawerDefaults.scrimColor
     }
 
-    val drawerInnerContent: @Composable () -> Unit = {
+    val drawerInnerContent = remember {
+        movableContentOf {
                 val shownIds = drawerTabs.map { it.id }.toSet()
                 val restorable = DrawerTab.entries.filter { it.id !in shownIds && !it.mandatory }
                 val drawerDensity = LocalDensity.current
@@ -544,8 +543,8 @@ fun KArchiverRoot(
                             ) {
                             DrawerTabRow(
                                 tab = tab,
-                                selected = currentRoute == tab.route ||
-                                    (tab == DrawerTab.SETTINGS && currentRoute?.startsWith("${RootRoute.SETTINGS}/") == true),
+                                selected = backStack?.destination?.route == tab.route ||
+                                    (tab == DrawerTab.SETTINGS && backStack?.destination?.route?.startsWith("${RootRoute.SETTINGS}/") == true),
                                 onSelected = { selectDestination(tab.route) },
                                 onLongClick = null,
                                 menuExpanded = tabMenuId == tab.id,
@@ -835,6 +834,7 @@ fun KArchiverRoot(
                         }
                     }
                 }
+        }
     }
     val mainScaffoldContent: @Composable () -> Unit = {
     CompositionLocalProvider(

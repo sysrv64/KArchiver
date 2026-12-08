@@ -6,58 +6,38 @@
 
 package com.kerneldroid.karchiver.presentation.browser
 
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.text.input.TextFieldValue
+import com.kerneldroid.karchiver.data.IncomingUriResolver
+import android.net.Uri
 import com.kerneldroid.karchiver.presentation.components.AppSymbols
-import com.kerneldroid.karchiver.presentation.components.AppSymbol
 import com.kerneldroid.karchiver.presentation.components.Icon
-import com.kerneldroid.karchiver.presentation.components.SymbolIcon
 
-import android.os.Environment
-import android.text.format.Formatter
 import android.content.pm.ResolveInfo
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.togetherWith
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.SizeTransform
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
-import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
-import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyListLayoutInfo
-import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyGridItemInfo
-import androidx.compose.foundation.lazy.grid.LazyGridLayoutInfo
-import androidx.compose.foundation.lazy.grid.LazyGridState
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
@@ -68,12 +48,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
-import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.input.pointer.PointerEventPass
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -87,17 +62,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import com.kerneldroid.karchiver.presentation.components.DismissibleSnackbarHost
-import com.kerneldroid.karchiver.presentation.components.KArchiverPasswordField
 import com.kerneldroid.karchiver.presentation.components.PasswordErrorKind
 import com.kerneldroid.karchiver.presentation.components.classifyPasswordError
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.text.input.TextFieldValue
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
@@ -112,10 +79,6 @@ import com.kerneldroid.karchiver.data.ConflictPolicy
 import com.kerneldroid.karchiver.data.FileItem
 import com.kerneldroid.karchiver.data.formatBytes
 import com.kerneldroid.karchiver.data.FormatRegistry
-import com.kerneldroid.karchiver.data.FileSystemRepository
-import com.kerneldroid.karchiver.data.isRarArchive
-import com.kerneldroid.karchiver.data.SortBy
-import com.kerneldroid.karchiver.data.TypeFilter
 import com.kerneldroid.karchiver.data.nameWithoutArchiveExtension
 import com.kerneldroid.karchiver.data.normalizeArchiveName
 import com.kerneldroid.karchiver.data.suggestedArchiveName
@@ -125,18 +88,12 @@ import com.kerneldroid.karchiver.presentation.LocalQuoteCopyPath
 import com.kerneldroid.karchiver.presentation.components.CreateFabMenu
 import com.kerneldroid.karchiver.presentation.components.CreateKind
 import com.kerneldroid.karchiver.presentation.components.CreateNameDialog
-import com.kerneldroid.karchiver.presentation.components.FileSearchField
 import com.kerneldroid.karchiver.presentation.components.SearchableTopBar
-import com.kerneldroid.karchiver.presentation.components.sortLabel
 import com.kerneldroid.karchiver.presentation.components.rememberAdaptiveLayoutInfo
 import com.kerneldroid.karchiver.presentation.components.RoundedTopScaffold
 import com.kerneldroid.karchiver.presentation.components.ScrollTopButton
 import com.kerneldroid.karchiver.presentation.components.detectBarHold
 import com.kerneldroid.karchiver.data.storage.AppVolume
-import com.kerneldroid.karchiver.data.storage.VolumeKind
-import com.kerneldroid.karchiver.presentation.storage.deepestVolumeFor
-import com.kerneldroid.karchiver.presentation.storage.isWithin
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import android.os.StatFs
@@ -144,10 +101,6 @@ import java.io.File
 import java.nio.file.Files
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
-import kotlin.math.roundToInt
 
 internal enum class ExtractDest { HERE, NEW_FOLDER, CUSTOM }
 
@@ -297,6 +250,117 @@ fun BrowserScreen(
     val handleItemLongClick: (FileItem) -> Unit = { item ->
         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
         vm.toggleSelect(item.file.absolutePath)
+    }
+
+    val itemContextActions = remember(confirmDelete, state.isSelectionMode) {
+        FileContextActions(
+            onOpenOrExtract = { item ->
+                when {
+                    item.isDirectory -> vm.navigateTo(item.file)
+                    FormatRegistry.isArchiveFile(item.name) -> {
+                        vm.recordInteraction(item.file)
+                        pendingExtract = item.file
+                    }
+                    else -> vm.openFile(context, item.file)
+                }
+            },
+            onCopy = { item ->
+                vm.setSelection(setOf(item.file.absolutePath))
+                vm.copySelection()
+            },
+            onCut = { item ->
+                vm.setSelection(setOf(item.file.absolutePath))
+                vm.cutSelection()
+            },
+            onRename = { item ->
+                renameFile = item.file
+            },
+            onCompress = { item ->
+                vm.setSelection(setOf(item.file.absolutePath))
+                showCompressDialog = true
+            },
+            onProperties = { item ->
+                propsFile = item.file
+            },
+            onDelete = { item ->
+                if (confirmDelete) {
+                    vm.setSelection(setOf(item.file.absolutePath))
+                    showDeleteConfirm = true
+                } else {
+                    vm.deleteFile(item.file) { r ->
+                        scope.launch {
+                            val res = snackbar.showSnackbar(
+                                message = if (r.isSuccess) {
+                                    context.getString(
+                                        if (vm.state.value.trashEnabled) R.string.browser_moved_to_trash else R.string.browser_deleted
+                                    )
+                                } else {
+                                    r.exceptionOrNull()?.message ?: context.getString(R.string.browser_delete_failed)
+                                },
+                                actionLabel = if (r.isSuccess) context.getString(R.string.action_undo) else null,
+                                duration = SnackbarDuration.Short
+                            )
+                            if (res == SnackbarResult.ActionPerformed) {
+                                vm.undo()
+                            }
+                        }
+                    }
+                }
+            }
+        )
+    }
+
+    val handleDropUris: (List<Uri>, File, () -> Unit) -> Unit = { uris, targetDir, onComplete ->
+        scope.launch {
+            val copied = try {
+                withContext(Dispatchers.IO) {
+                    var count = 0
+                    if (!targetDir.isDirectory) return@withContext 0
+                    val targetCanonical = runCatching { targetDir.canonicalPath }.getOrDefault(targetDir.absolutePath)
+                    val incomingCacheCanonical = runCatching { File(context.cacheDir, "incoming").canonicalPath }.getOrNull()
+                    for (uri in uris) {
+                        val source = runCatching { IncomingUriResolver.resolve(context, uri) }.getOrNull() ?: continue
+                        val sourceCanonical = runCatching { source.canonicalPath }.getOrDefault(source.absolutePath)
+                        val isStagedIncoming = incomingCacheCanonical != null &&
+                            sourceCanonical.startsWith(incomingCacheCanonical + File.separator)
+                        try {
+                            if (!source.exists()) continue
+                            val parentCanonical = source.parentFile?.let { p ->
+                                runCatching { p.canonicalPath }.getOrDefault(p.absolutePath)
+                            }
+                            if (sourceCanonical == targetCanonical ||
+                                parentCanonical == targetCanonical ||
+                                (source.isDirectory && targetCanonical.startsWith(sourceCanonical + File.separator))
+                            ) {
+                                continue
+                            }
+                            val dest = uniqueDropDestination(targetDir, source.name)
+                            val ok = runCatching {
+                                if (source.isDirectory) source.copyRecursively(dest, overwrite = false)
+                                else {
+                                    source.copyTo(dest, overwrite = false)
+                                    true
+                                }
+                            }.getOrDefault(false)
+                            if (ok) count++
+                        } finally {
+                            if (isStagedIncoming) {
+                                runCatching { source.delete() }
+                            }
+                        }
+                    }
+                    count
+                }
+            } finally {
+                onComplete()
+            }
+            if (copied > 0) {
+                vm.refresh(silent = true)
+                snackbar.showSnackbar(context.getString(R.string.browser_pasted))
+            } else {
+                snackbar.showSnackbar(context.getString(R.string.browser_paste_failed))
+            }
+        }
     }
 
     var showUndoRedoPill by remember { mutableStateOf(false) }
@@ -651,7 +715,9 @@ fun BrowserScreen(
                                 equalShapes = equalShapes,
                                 onSelectionChange = vm::setSelection,
                                 tabletGridState = tabletGridState,
-                                headerContent = searchChipsHeader
+                                headerContent = searchChipsHeader,
+                                contextActions = itemContextActions,
+                                onDropUris = handleDropUris
                             )
                             else -> FileGrid(
                                 state = state,
@@ -661,7 +727,9 @@ fun BrowserScreen(
                                 onNavigateUp = upAction,
                                 equalShapes = equalShapes,
                                 onSelectionChange = vm::setSelection,
-                                headerContent = searchChipsHeader
+                                headerContent = searchChipsHeader,
+                                contextActions = itemContextActions,
+                                onDropUris = handleDropUris
                             )
                         }
                     }
@@ -1823,8 +1891,8 @@ fun BrowserScreen(
                             Text(
                                 stringResource(
                                     R.string.browser_progress_of,
-                                    Formatter.formatShortFileSize(context, op.done),
-                                    Formatter.formatShortFileSize(context, op.total),
+                                    com.kerneldroid.karchiver.data.formatBytes(op.done),
+                                    com.kerneldroid.karchiver.data.formatBytes(op.total),
                                     percent
                                 )
                             )
@@ -1930,4 +1998,18 @@ private fun safeDirSizeBytes(root: File, maxEntries: Int = 25_000): Long {
         }
     }
     return total
+}
+
+private fun uniqueDropDestination(dir: File, name: String): File {
+    val candidate = File(dir, name)
+    if (!candidate.exists()) return candidate
+    val dot = name.lastIndexOf('.')
+    val base = if (dot > 0) name.substring(0, dot) else name
+    val ext = if (dot > 0) name.substring(dot) else ""
+    var idx = 1
+    while (true) {
+        val next = File(dir, "$base ($idx)$ext")
+        if (!next.exists()) return next
+        idx++
+    }
 }

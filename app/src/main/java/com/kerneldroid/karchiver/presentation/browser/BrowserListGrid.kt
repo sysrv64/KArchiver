@@ -6,42 +6,36 @@
 
 package com.kerneldroid.karchiver.presentation.browser
 
+import android.content.ClipData
+import android.net.Uri
+import android.os.Build
+import android.view.View
+import androidx.compose.foundation.draganddrop.dragAndDropSource
+import androidx.compose.foundation.draganddrop.dragAndDropTarget
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import androidx.compose.ui.draganddrop.DragAndDropEvent
+import androidx.compose.ui.draganddrop.DragAndDropTarget
+import androidx.compose.ui.draganddrop.DragAndDropTransferData
+import androidx.compose.ui.draganddrop.mimeTypes
+import androidx.compose.ui.draganddrop.toAndroidDragEvent
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.isSecondaryPressed
+import androidx.core.content.FileProvider
+import com.kerneldroid.karchiver.presentation.components.isChromeOsArcvm
+import com.kerneldroid.karchiver.presentation.components.isDesktopPcDevice
 import com.kerneldroid.karchiver.presentation.components.AppSymbols
-import com.kerneldroid.karchiver.presentation.components.AppSymbol
 import com.kerneldroid.karchiver.presentation.components.Icon
-import com.kerneldroid.karchiver.presentation.components.SymbolIcon
 
-import android.os.Environment
-import android.text.format.Formatter
-import android.content.pm.ResolveInfo
-import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.togetherWith
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.SizeTransform
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.expandHorizontally
-import androidx.compose.animation.shrinkVertically
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkHorizontally
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.basicMarquee
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListLayoutInfo
@@ -54,57 +48,21 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
-import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
-import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
-import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.input.key.Key
-import androidx.compose.ui.input.key.KeyEventType
-import androidx.compose.ui.input.key.isAltPressed
-import androidx.compose.ui.input.key.isCtrlPressed
-import androidx.compose.ui.input.key.isShiftPressed
-import androidx.compose.ui.input.key.key
-import androidx.compose.ui.input.key.onPreviewKeyEvent
-import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
-import com.kerneldroid.karchiver.presentation.components.DismissibleSnackbarHost
-import com.kerneldroid.karchiver.presentation.components.KArchiverPasswordField
-import com.kerneldroid.karchiver.presentation.components.PasswordErrorKind
-import com.kerneldroid.karchiver.presentation.components.classifyPasswordError
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.compose.LifecycleResumeEffect
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.kerneldroid.karchiver.R
-import com.kerneldroid.karchiver.ui.theme.KArchiverMotion
 import com.kerneldroid.karchiver.ui.theme.LocalMicroAnimationsEnabled
-import com.kerneldroid.karchiver.data.CompressFormat
-import com.kerneldroid.karchiver.data.ConflictPolicy
 import com.kerneldroid.karchiver.data.FileItem
 import com.kerneldroid.karchiver.data.DirectoryAccessReason
 import com.kerneldroid.karchiver.data.DirectoryAccessIssue
@@ -114,36 +72,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import com.kerneldroid.karchiver.data.formatBytes
 import com.kerneldroid.karchiver.data.FormatRegistry
-import com.kerneldroid.karchiver.data.FileSystemRepository
-import com.kerneldroid.karchiver.data.isRarArchive
-import com.kerneldroid.karchiver.data.SortBy
-import com.kerneldroid.karchiver.data.TypeFilter
-import com.kerneldroid.karchiver.data.nameWithoutArchiveExtension
-import com.kerneldroid.karchiver.data.normalizeArchiveName
-import com.kerneldroid.karchiver.data.archive.TaskKind
-import com.kerneldroid.karchiver.data.archive.TaskStatus
-import com.kerneldroid.karchiver.presentation.LocalQuoteCopyPath
-import com.kerneldroid.karchiver.presentation.components.CreateFabMenu
-import com.kerneldroid.karchiver.presentation.components.CreateKind
-import com.kerneldroid.karchiver.presentation.components.CreateNameDialog
-import com.kerneldroid.karchiver.presentation.components.FileSearchField
-import com.kerneldroid.karchiver.presentation.components.SearchableTopBar
-import com.kerneldroid.karchiver.presentation.components.sortLabel
 import com.kerneldroid.karchiver.presentation.components.rememberAdaptiveLayoutInfo
-import com.kerneldroid.karchiver.presentation.components.RoundedTopScaffold
-import com.kerneldroid.karchiver.presentation.components.ScrollTopButton
-import com.kerneldroid.karchiver.presentation.components.detectBarHold
-import com.kerneldroid.karchiver.data.storage.AppVolume
-import com.kerneldroid.karchiver.data.storage.VolumeKind
-import com.kerneldroid.karchiver.presentation.storage.deepestVolumeFor
-import com.kerneldroid.karchiver.presentation.storage.isWithin
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
-import android.os.StatFs
 import java.io.File
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -264,6 +194,197 @@ private fun Modifier.dragSelectGrid(
     }
 }
 
+internal data class FileContextActions(
+    val onOpenOrExtract: (FileItem) -> Unit,
+    val onCopy: (FileItem) -> Unit,
+    val onCut: (FileItem) -> Unit,
+    val onRename: (FileItem) -> Unit,
+    val onCompress: (FileItem) -> Unit,
+    val onProperties: (FileItem) -> Unit,
+    val onDelete: (FileItem) -> Unit
+)
+
+@Composable
+private fun FileContextMenu(
+    item: FileItem,
+    expanded: Boolean,
+    onDismiss: () -> Unit,
+    actions: FileContextActions
+) {
+    val isArchive = !item.isDirectory && FormatRegistry.isArchiveFile(item.name)
+    DropdownMenuPopup(
+        expanded = expanded,
+        onDismissRequest = onDismiss
+    ) {
+        DropdownMenuGroup(
+            shapes = MenuDefaults.groupShape(index = 0, count = 2)
+        ) {
+            DropdownMenuItem(
+                text = {
+                    Text(
+                        if (isArchive) stringResource(R.string.action_extract)
+                        else if (item.isDirectory) stringResource(R.string.word_folder)
+                        else stringResource(R.string.action_open_with)
+                    )
+                },
+                trailingIcon = {
+                    Icon(
+                        if (isArchive) AppSymbols.Archive
+                        else if (item.isDirectory) AppSymbols.FolderOpen
+                        else AppSymbols.OpenInNew,
+                        null,
+                        Modifier.size(20.dp)
+                    )
+                },
+                onClick = { onDismiss(); actions.onOpenOrExtract(item) }
+            )
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.action_copy)) },
+                trailingIcon = { Icon(AppSymbols.ContentCopy, null, Modifier.size(20.dp)) },
+                onClick = { onDismiss(); actions.onCopy(item) }
+            )
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.action_cut)) },
+                trailingIcon = { Icon(AppSymbols.ContentCut, null, Modifier.size(20.dp)) },
+                onClick = { onDismiss(); actions.onCut(item) }
+            )
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.action_rename)) },
+                trailingIcon = { Icon(AppSymbols.Edit, null, Modifier.size(20.dp)) },
+                onClick = { onDismiss(); actions.onRename(item) }
+            )
+        }
+        Spacer(Modifier.height(MenuDefaults.GroupSpacing))
+        DropdownMenuGroup(
+            shapes = MenuDefaults.groupShape(index = 1, count = 2)
+        ) {
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.action_compress)) },
+                trailingIcon = { Icon(AppSymbols.Archive, null, Modifier.size(20.dp)) },
+                onClick = { onDismiss(); actions.onCompress(item) }
+            )
+            DropdownMenuItem(
+                text = { Text(stringResource(R.string.action_properties)) },
+                trailingIcon = { Icon(AppSymbols.Info, null, Modifier.size(20.dp)) },
+                onClick = { onDismiss(); actions.onProperties(item) }
+            )
+            DropdownMenuItem(
+                text = {
+                    Text(
+                        stringResource(R.string.action_delete),
+                        color = MaterialTheme.colorScheme.error
+                    )
+                },
+                trailingIcon = {
+                    Icon(
+                        AppSymbols.Delete,
+                        null,
+                        Modifier.size(20.dp),
+                        tint = MaterialTheme.colorScheme.error
+                    )
+                },
+                onClick = { onDismiss(); actions.onDelete(item) }
+            )
+        }
+    }
+}
+
+@Composable
+private fun rememberUriDropTarget(
+    targetDir: File,
+    onHoverChanged: (Boolean) -> Unit = {},
+    onDropUris: (List<Uri>, File, () -> Unit) -> Unit
+): DragAndDropTarget {
+    val context = LocalContext.current
+    val latestTargetDir = rememberUpdatedState(targetDir)
+    val latestOnDrop = rememberUpdatedState(onDropUris)
+    return remember(context) {
+        object : DragAndDropTarget {
+            override fun onEntered(event: DragAndDropEvent) {
+                onHoverChanged(true)
+            }
+
+            override fun onExited(event: DragAndDropEvent) {
+                onHoverChanged(false)
+            }
+
+            override fun onEnded(event: DragAndDropEvent) {
+                onHoverChanged(false)
+            }
+
+            override fun onDrop(event: DragAndDropEvent): Boolean {
+                onHoverChanged(false)
+                val androidEvent = event.toAndroidDragEvent()
+                val clipData = androidEvent.clipData ?: return false
+                val uris = buildList {
+                    for (i in 0 until clipData.itemCount) {
+                        clipData.getItemAt(i)?.uri?.let { add(it) }
+                    }
+                }
+                if (uris.isEmpty()) return false
+                val activity = findHostActivity(context)
+                val dropPermissions = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                    runCatching { activity?.requestDragAndDropPermissions(androidEvent) }.getOrNull()
+                } else {
+                    null
+                }
+                latestOnDrop.value(uris, latestTargetDir.value) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                        runCatching { dropPermissions?.release() }
+                    }
+                }
+                return true
+            }
+        }
+    }
+}
+
+private tailrec fun findHostActivity(ctx: android.content.Context): android.app.Activity? = when (ctx) {
+    is android.app.Activity -> ctx
+    is android.content.ContextWrapper -> findHostActivity(ctx.baseContext)
+    else -> null
+}
+
+private fun Modifier.desktopFileDragSource(
+    context: android.content.Context,
+    item: FileItem,
+    enabled: Boolean
+): Modifier {
+    if (!enabled || item.isDirectory || Build.VERSION.SDK_INT < Build.VERSION_CODES.N) {
+        return this
+    }
+    return this.dragAndDropSource(
+        transferData = {
+            val uri = runCatching {
+                FileProvider.getUriForFile(context, "${context.packageName}.provider", item.file)
+            }.getOrNull() ?: return@dragAndDropSource null
+            DragAndDropTransferData(
+                clipData = ClipData.newUri(context.contentResolver, item.name, uri),
+                flags = View.DRAG_FLAG_GLOBAL or View.DRAG_FLAG_GLOBAL_URI_READ
+            )
+        }
+    )
+}
+
+private fun Modifier.secondaryClickMenu(
+    key: Any,
+    enabled: Boolean,
+    onSecondaryClick: () -> Unit
+): Modifier {
+    if (!enabled) return this
+    return this.pointerInput(key) {
+        awaitPointerEventScope {
+            while (true) {
+                val event = awaitPointerEvent()
+                if (event.type == PointerEventType.Press && event.buttons.isSecondaryPressed) {
+                    event.changes.forEach { it.consume() }
+                    onSecondaryClick()
+                }
+            }
+        }
+    }
+}
+
 @Composable
 internal fun FileList(
     state: BrowserUiState,
@@ -275,7 +396,9 @@ internal fun FileList(
     equalShapes: Boolean = false,
     onSelectionChange: (Set<String>) -> Unit = {},
     tabletGridState: LazyGridState = rememberLazyGridState(),
-    headerContent: (@Composable () -> Unit)? = null
+    headerContent: (@Composable () -> Unit)? = null,
+    contextActions: FileContextActions? = null,
+    onDropUris: ((List<Uri>, File, () -> Unit) -> Unit)? = null
 ) {
     val extra = if (onNavigateUp != null) 1 else 0
     val dragOffset = extra + (if (headerContent != null) 1 else 0)
@@ -287,12 +410,22 @@ internal fun FileList(
     val latestPathForIndex = rememberUpdatedState(pathForIndex)
     val latestOnSelectionChange = rememberUpdatedState(onSelectionChange)
     val adaptive = rememberAdaptiveLayoutInfo()
+    val containerDropModifier = if (onDropUris != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+        val dropTarget = rememberUriDropTarget(targetDir = state.currentDir, onDropUris = onDropUris)
+        Modifier.dragAndDropTarget(
+            shouldStartDragAndDrop = { it.mimeTypes().isNotEmpty() },
+            target = dropTarget
+        )
+    } else {
+        Modifier
+    }
     if (adaptive.isExpanded) {
         LazyVerticalGrid(
             columns = GridCells.Adaptive(minSize = 340.dp),
             state = tabletGridState,
             modifier = Modifier
                 .fillMaxSize()
+                .then(containerDropModifier)
                 .dragSelectGrid(
                     gridState = tabletGridState,
                     longPressTick = longPressTick,
@@ -338,6 +471,8 @@ internal fun FileList(
                     onIconClick = { onItemLongClick(item) },
                     enableThumbnails = enableThumbnails,
                     equalShapes = equalShapes,
+                    contextActions = contextActions,
+                    onDropUris = onDropUris,
                     modifier = if (LocalMicroAnimationsEnabled.current) Modifier.animateItem() else Modifier
                 )
             }
@@ -366,6 +501,7 @@ internal fun FileList(
         state = listState,
         modifier = Modifier
             .fillMaxSize()
+            .then(containerDropModifier)
             .dragSelectList(
                 listState = listState,
                 longPressTick = longPressTick,
@@ -411,6 +547,8 @@ internal fun FileList(
                 onIconClick = { onItemLongClick(item) },
                 enableThumbnails = enableThumbnails,
                 equalShapes = equalShapes,
+                contextActions = contextActions,
+                onDropUris = onDropUris,
                 modifier = if (LocalMicroAnimationsEnabled.current) Modifier.animateItem() else Modifier
             )
         }
@@ -446,7 +584,9 @@ internal fun FileGrid(
     enableThumbnails: Boolean = true,
     equalShapes: Boolean = false,
     onSelectionChange: (Set<String>) -> Unit = {},
-    headerContent: (@Composable () -> Unit)? = null
+    headerContent: (@Composable () -> Unit)? = null,
+    contextActions: FileContextActions? = null,
+    onDropUris: ((List<Uri>, File, () -> Unit) -> Unit)? = null
 ) {
     val extra = if (onNavigateUp != null) 1 else 0
     val dragOffset = extra + (if (headerContent != null) 1 else 0)
@@ -458,11 +598,21 @@ internal fun FileGrid(
     val latestPathForIndex = rememberUpdatedState(pathForIndex)
     val latestOnSelectionChange = rememberUpdatedState(onSelectionChange)
     val adaptiveGrid = rememberAdaptiveLayoutInfo()
+    val containerDropModifier = if (onDropUris != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+        val dropTarget = rememberUriDropTarget(targetDir = state.currentDir, onDropUris = onDropUris)
+        Modifier.dragAndDropTarget(
+            shouldStartDragAndDrop = { it.mimeTypes().isNotEmpty() },
+            target = dropTarget
+        )
+    } else {
+        Modifier
+    }
     LazyVerticalGrid(
         columns = GridCells.Adaptive(minSize = if (adaptiveGrid.isMediumOrExpanded) 144.dp else 104.dp),
         state = gridState,
         modifier = Modifier
             .fillMaxSize()
+            .then(containerDropModifier)
             .dragSelectGrid(
                 gridState = gridState,
                 longPressTick = longPressTick,
@@ -503,6 +653,8 @@ internal fun FileGrid(
                 },
                 enableThumbnails = enableThumbnails,
                 equalShapes = equalShapes,
+                contextActions = contextActions,
+                onDropUris = onDropUris,
                 modifier = if (LocalMicroAnimationsEnabled.current) Modifier.animateItem() else Modifier
             )
         }
@@ -658,19 +810,64 @@ internal fun FileRow(
     onIconClick: (() -> Unit)? = null,
     enableThumbnails: Boolean = true,
     equalShapes: Boolean = false,
+    contextActions: FileContextActions? = null,
+    onDropUris: ((List<Uri>, File, () -> Unit) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     val quickIconSelect = LocalQuickIconSelect.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val hovered by interactionSource.collectIsHoveredAsState()
+    var dropHovered by remember { mutableStateOf(false) }
+    var contextMenuExpanded by remember { mutableStateOf(false) }
+    val isDesktopFormFactor = remember(context) {
+        isDesktopPcDevice(context) || isChromeOsArcvm(context)
+    }
+    val folderDropModifier = if (item.isDirectory && onDropUris != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+        val dropTarget = rememberUriDropTarget(
+            targetDir = item.file,
+            onHoverChanged = { dropHovered = it },
+            onDropUris = onDropUris
+        )
+        Modifier.dragAndDropTarget(
+            shouldStartDragAndDrop = { it.mimeTypes().isNotEmpty() },
+            target = dropTarget
+        )
+    } else {
+        Modifier
+    }
+    val baseContainerColor = when {
+        selected -> MaterialTheme.colorScheme.primaryContainer
+        dropHovered -> MaterialTheme.colorScheme.secondaryContainer
+        favorite -> MaterialTheme.colorScheme.surfaceContainerHighest
+        else -> MaterialTheme.colorScheme.surfaceContainerHigh
+    }
+    val containerColor = if (hovered && !selected && !dropHovered) {
+        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f).compositeOver(baseContainerColor)
+    } else {
+        baseContainerColor
+    }
+    Box(modifier = modifier) {
     SegmentedListItem(
         onClick = onClick,
         onLongClick = onLongClick,
         shapes = ListItemDefaults.segmentedShapes(index = index, count = count),
         colors = ListItemDefaults.segmentedColors(
-            containerColor = if (selected) MaterialTheme.colorScheme.primaryContainer
-            else if (favorite) MaterialTheme.colorScheme.surfaceContainerHighest
-            else MaterialTheme.colorScheme.surfaceContainerHigh
+            containerColor = containerColor
         ),
-        modifier = modifier,
+        modifier = Modifier
+            .hoverable(interactionSource)
+            .secondaryClickMenu(
+                key = item.file.absolutePath,
+                enabled = contextActions != null,
+                onSecondaryClick = { contextMenuExpanded = true }
+            )
+            .desktopFileDragSource(
+                context = context,
+                item = item,
+                enabled = !selected && (isDesktopFormFactor || hovered)
+            )
+            .then(folderDropModifier),
         leadingContent = {
                 Box(
                     modifier = Modifier
@@ -741,6 +938,15 @@ internal fun FileRow(
                 }
             )
         }
+    if (contextActions != null) {
+        FileContextMenu(
+            item = item,
+            expanded = contextMenuExpanded,
+            onDismiss = { contextMenuExpanded = false },
+            actions = contextActions
+        )
+    }
+    }
 }
 
 @Composable
@@ -752,21 +958,66 @@ private fun FileGridCard(
     onLongClick: () -> Unit,
     enableThumbnails: Boolean = true,
     equalShapes: Boolean = false,
+    contextActions: FileContextActions? = null,
+    onDropUris: ((List<Uri>, File, () -> Unit) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val hovered by interactionSource.collectIsHoveredAsState()
+    var dropHovered by remember { mutableStateOf(false) }
+    var contextMenuExpanded by remember { mutableStateOf(false) }
+    val isDesktopFormFactor = remember(context) {
+        isDesktopPcDevice(context) || isChromeOsArcvm(context)
+    }
+    val folderDropModifier = if (item.isDirectory && onDropUris != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+        val dropTarget = rememberUriDropTarget(
+            targetDir = item.file,
+            onHoverChanged = { dropHovered = it },
+            onDropUris = onDropUris
+        )
+        Modifier.dragAndDropTarget(
+            shouldStartDragAndDrop = { it.mimeTypes().isNotEmpty() },
+            target = dropTarget
+        )
+    } else {
+        Modifier
+    }
+    val baseContainerColor = when {
+        selected -> MaterialTheme.colorScheme.primaryContainer
+        dropHovered -> MaterialTheme.colorScheme.secondaryContainer
+        favorite -> MaterialTheme.colorScheme.surfaceContainerHighest
+        else -> MaterialTheme.colorScheme.surfaceContainerHigh
+    }
+    val containerColor = if (hovered && !selected && !dropHovered) {
+        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f).compositeOver(baseContainerColor)
+    } else {
+        baseContainerColor
+    }
     val shape = RoundedCornerShape(if (selected) 20.dp else 16.dp)
     Box(modifier = modifier) {
     Surface(
-        color = if (selected) MaterialTheme.colorScheme.primaryContainer
-        else if (favorite) MaterialTheme.colorScheme.surfaceContainerHighest
-        else MaterialTheme.colorScheme.surfaceContainerHigh,
+        color = containerColor,
         contentColor = if (selected) MaterialTheme.colorScheme.onPrimaryContainer
         else MaterialTheme.colorScheme.onSurface,
+        tonalElevation = if (hovered && !selected) 3.dp else 0.dp,
         shape = shape,
         modifier = Modifier
             .fillMaxWidth()
             .then(if (equalShapes) Modifier.height(120.dp) else Modifier)
             .clip(shape)
+            .hoverable(interactionSource)
+            .secondaryClickMenu(
+                key = item.file.absolutePath,
+                enabled = contextActions != null,
+                onSecondaryClick = { contextMenuExpanded = true }
+            )
+            .desktopFileDragSource(
+                context = context,
+                item = item,
+                enabled = !selected && (isDesktopFormFactor || hovered)
+            )
+            .then(folderDropModifier)
             .combinedClickable(onClick = onClick, onLongClick = onLongClick)
     ) {
         Column(
@@ -833,6 +1084,14 @@ private fun FileGridCard(
             AppSymbols.Star, stringResource(R.string.browser_favorite),
             tint = MaterialTheme.colorScheme.tertiary,
             modifier = Modifier.align(Alignment.TopEnd).padding(8.dp).size(14.dp)
+        )
+    }
+    if (contextActions != null) {
+        FileContextMenu(
+            item = item,
+            expanded = contextMenuExpanded,
+            onDismiss = { contextMenuExpanded = false },
+            actions = contextActions
         )
     }
     }
@@ -993,17 +1252,9 @@ internal fun metaText(item: FileItem): String {
         val ext = item.extension.uppercase()
         if (ext.isEmpty()) stringResource(R.string.word_file) else ext
     }
-    val size = if (item.isDirectory) "" else " | ${formatSize(item.size)}"
+    val size = if (item.isDirectory) "" else " | ${formatBytes(item.size)}"
     val date = if (item.lastModified > 0) " | ${formatDate(item.lastModified)}" else ""
     return "$type$size$date"
-}
-
-
-internal fun formatSize(bytes: Long): String {
-    if (bytes < 1024) return "$bytes B"
-    val kb = bytes / 1024.0; if (kb < 1024) return String.format("%.1f KB", kb)
-    val mb = kb / 1024.0; if (mb < 1024) return String.format("%.1f MB", mb)
-    val gb = mb / 1024.0; return String.format("%.2f GB", gb)
 }
 
 private val dateFormat = object : ThreadLocal<SimpleDateFormat>() {

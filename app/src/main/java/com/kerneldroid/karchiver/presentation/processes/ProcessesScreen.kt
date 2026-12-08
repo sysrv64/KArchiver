@@ -9,7 +9,7 @@ import com.kerneldroid.karchiver.presentation.components.AppSymbols
 import com.kerneldroid.karchiver.presentation.components.AppSymbol
 import com.kerneldroid.karchiver.presentation.components.Icon
 
-import android.text.format.Formatter
+import com.kerneldroid.karchiver.data.formatBytes
 import androidx.activity.compose.BackHandler
 import androidx.annotation.StringRes
 import androidx.compose.foundation.background
@@ -245,8 +245,8 @@ private fun ActiveTaskRow(task: ArchiveTask, context: android.content.Context, i
                     progress = { animatedFraction },
                     modifier = Modifier.fillMaxWidth()
                 )
-                val doneStr = Formatter.formatShortFileSize(context, task.done)
-                val totalStr = Formatter.formatShortFileSize(context, task.total)
+                val doneStr = formatBytes(task.done)
+                val totalStr = formatBytes(task.total)
                 var sizeText = context.resources.getString(R.string.archive_progress_of, doneStr, totalStr)
                 if (!task.speedText.isNullOrBlank()) {
                     sizeText = context.resources.getString(R.string.archive_progress_detail, sizeText, task.speedText)
@@ -276,7 +276,7 @@ private fun FinishedTaskRow(task: ArchiveTask, context: android.content.Context,
         TaskStatus.FAILED -> MaterialTheme.colorScheme.errorContainer to MaterialTheme.colorScheme.onErrorContainer
         else -> MaterialTheme.colorScheme.surfaceContainerHighest to MaterialTheme.colorScheme.onSurfaceVariant
     }
-    val sizeSuffix = if (task.total > 0L) Formatter.formatShortFileSize(context, task.total) else null
+    val sizeSuffix = if (task.total > 0L) formatBytes(task.total) else null
     val subtitleLine = listOfNotNull(task.subtitle.takeIf { it.isNotBlank() }, sizeSuffix).joinToString(" • ")
     SegmentedListItem(
         onClick = {},
