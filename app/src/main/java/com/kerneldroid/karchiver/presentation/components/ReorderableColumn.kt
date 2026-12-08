@@ -46,7 +46,7 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 
 private val DragSlop = 6.dp
-private val LeftLongPressZoneWidth = 128.dp
+internal val DrawerLongPressZoneWidth = 128.dp
 
 @Composable
 fun <T> ReorderableColumn(
@@ -67,7 +67,7 @@ fun <T> ReorderableColumn(
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
     val stepPx = with(density) { (itemHeight + itemSpacing).toPx() }
-    val leftZonePx = with(density) { LeftLongPressZoneWidth.toPx() }
+    val leftZonePx = with(density) { DrawerLongPressZoneWidth.toPx() }
     val currentOnMove by rememberUpdatedState(onMove)
     val currentOnDragMoveStarted by rememberUpdatedState(onDragMoveStarted)
     val currentOnItemLongPress by rememberUpdatedState(onItemLongPress)

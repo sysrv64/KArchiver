@@ -2,6 +2,9 @@ package com.kerneldroid.karchiver
 
 import android.graphics.Bitmap
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.MaterialTheme
@@ -12,6 +15,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertIsDisplayed
@@ -22,6 +27,8 @@ import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.kerneldroid.karchiver.presentation.components.DrawerAnimatedGuideOverlay
+import com.kerneldroid.karchiver.presentation.components.CustomNavigationDrawerItem
+import com.kerneldroid.karchiver.presentation.components.AppSymbols
 import com.kerneldroid.karchiver.ui.theme.KArchiverTheme
 import java.io.File
 import org.junit.Assert.assertEquals
@@ -47,6 +54,13 @@ class DrawerGuideInstrumentedTest {
         compose.setContent {
             KArchiverTheme {
                 var visible by remember { mutableStateOf(true) }
+                var rootCoordinates by remember { mutableStateOf<LayoutCoordinates?>(null) }
+                var rowBounds by remember { mutableStateOf<Rect?>(null) }
+                var touchBounds by remember { mutableStateOf<Rect?>(null) }
+                var labelBounds by remember { mutableStateOf<Rect?>(null) }
+                var nextBounds by remember { mutableStateOf<Rect?>(null) }
+                fun localBounds(coords: LayoutCoordinates): Rect? = rootCoordinates?.takeIf { it.isAttached }
+                    ?.localBoundingBoxOf(coords, clipBounds = false)
                 val density = LocalDensity.current
                 fun px(value: Int) = with(density) { value.dp.toPx() }
                 Box(Modifier.fillMaxSize()) {
@@ -54,29 +68,50 @@ class DrawerGuideInstrumentedTest {
                         modifier = Modifier.width(280.dp).fillMaxSize().testTag("guideHost"),
                         color = MaterialTheme.colorScheme.surfaceContainerLow
                     ) {
-                        if (visible) {
-                            DrawerAnimatedGuideOverlay(
-                                targetTabIndex = 1,
-                                targetTabRect = Rect(0f, px(80), px(280), px(136)),
-                                nextTabRect = Rect(0f, px(140), px(280), px(196)),
-                                emptyAreaRect = Rect(0f, px(320), px(280), px(600)),
-                                onDemoDragUpdate = { index, offset ->
-                                    lastDragIndex = index
-                                    lastDragOffset = offset
-                                },
-                                onDemoShowRemoveMenu = {},
-                                onDemoShowAddMenu = {},
-                                onFinished = {
-                                    finished = true
-                                    visible = false
-                                }
-                            )
+                        Box(Modifier.fillMaxSize().onGloballyPositioned { rootCoordinates = it }) {
+                            Column {
+                                Spacer(Modifier.height(20.dp))
+                                CustomNavigationDrawerItem(true, {}, AppSymbols.Folder, "Files")
+                                CustomNavigationDrawerItem(false, {}, AppSymbols.Home, "Home",
+                                    modifier = Modifier.onGloballyPositioned { rowBounds = localBounds(it) },
+                                    onTouchBounds = { touchBounds = localBounds(it) },
+                                    onLabelBounds = { labelBounds = localBounds(it) })
+                                CustomNavigationDrawerItem(false, {}, AppSymbols.Schedule, "Recents",
+                                    modifier = Modifier.onGloballyPositioned { nextBounds = localBounds(it) })
+                                CustomNavigationDrawerItem(false, {}, AppSymbols.History, "History")
+                                CustomNavigationDrawerItem(false, {}, AppSymbols.Settings, "Settings")
+                            }
+                            if (visible) {
+                                DrawerAnimatedGuideOverlay(
+                                    targetTabIndex = 1,
+                                    targetTabRect = rowBounds,
+                                    targetTouchRect = touchBounds,
+                                    targetLabelRect = labelBounds,
+                                    nextTabRect = nextBounds,
+                                    emptyAreaRect = Rect(0f, px(320), px(280), px(600)),
+                                    onDemoDragUpdate = { index, offset ->
+                                        lastDragIndex = index
+                                        lastDragOffset = offset
+                                    },
+                                    onDemoShowRemoveMenu = {},
+                                    onDemoShowAddMenu = {},
+                                    onFinished = {
+                                        finished = true
+                                        visible = false
+                                    }
+                                )
+                            }
                         }
                     }
                 }
             }
         }
-        compose.mainClock.advanceTimeBy(1100L)
+        // Allow the measured caption height to reach the guide before advancing its clock.
+        repeat(2) {
+            compose.mainClock.advanceTimeByFrame()
+            compose.waitForIdle()
+        }
+        compose.mainClock.advanceTimeBy(650L)
         compose.waitForIdle()
         val host = compose.onNodeWithTag("guideHost", useUnmergedTree = true)
         val caption = compose.onNodeWithTag("drawerGuideCaption", useUnmergedTree = true)
@@ -96,7 +131,7 @@ class DrawerGuideInstrumentedTest {
         assertTrue("Instruction is separated from the header", textBounds.top - skipBounds.bottom <= 8 * density)
 
         instrumentation.uiAutomation.takeScreenshot()?.let { screenshot ->
-            File(context.cacheDir, "drawer-guide-first-step.png").outputStream().use {
+            File(context.cacheDir, "drawer-guide-highlight.png").outputStream().use {
                 screenshot.compress(Bitmap.CompressFormat.PNG, 100, it)
             }
             screenshot.recycle()

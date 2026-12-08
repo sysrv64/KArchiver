@@ -258,17 +258,19 @@ class BrowserViewModel(
         if (initialized) return
         val ctx = appContext.applicationContext as? Application
             ?: error("Application context unavailable")
-        initialized = true
+        val dir = if (initialPath != null) {
+            withContext(Dispatchers.IO) { File(initialPath).takeIf { it.isDirectory } } ?: rootDir
+        } else {
+            rootDir
+        }
+        // Settings changes can cancel initialization while resolving the saved path.
+        // Do not mark the browser initialized until the directory and controllers are ready.
+        if (initialized) return
         appCtx = ctx
         historyRepo = HistoryRepository.get(ctx)
         trashRepo = TrashRepository.get(ctx)
         if (repo.tempDir == null) {
             runCatching { repo.tempDir = ctx.cacheDir }
-        }
-        val dir = if (initialPath != null) {
-            withContext(Dispatchers.IO) { File(initialPath).takeIf { it.isDirectory } } ?: rootDir
-        } else {
-            rootDir
         }
         _state.value = _state.value.copy(
             currentDir = dir,
@@ -288,6 +290,7 @@ class BrowserViewModel(
             onCurrentDirMissing = { navigateTo(it) }
         )
         refresh()
+        initialized = true
     }
 
     fun ensureFolderSize(dir: File = _state.value.currentDir, forceRecompute: Boolean = false) {

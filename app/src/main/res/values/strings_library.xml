@@ -17,7 +17,9 @@
 <string name="library_drawer_tutorial_move">Hold right of the label and drag to reorder</string>
 <string name="library_drawer_tutorial_remove">Hold on the icon or label to remove a tab</string>
 <string name="library_drawer_tutorial_add">Hold an empty area below to restore tabs</string>
-<string name="library_drawer_guide_prompt_body">Watch a quick animated guide showing how to reorder, remove, and restore side menu tabs?</string>
+<string name="library_drawer_tutorial_favorites">Star a folder or use Add to favorites in the file menu. Tap the favorites count to collapse or expand the list.</string>
+<string name="library_drawer_tutorial_favorites_reorder">Hold a favorite and drag it to reorder. Tap it to open the file or folder.</string>
+<string name="library_drawer_guide_prompt_body">Watch a quick animated guide to menu tabs and favorites?</string>
 <string name="library_drawer_guide_start">Start guide</string>
 <string name="library_drawer_guide_skip">Skip</string>
 <string name="library_drawer_guide_badge_remove">Remove tab</string>

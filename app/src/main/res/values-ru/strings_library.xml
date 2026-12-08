@@ -17,7 +17,9 @@
 <string name="library_drawer_tutorial_move">Удерживайте правее названия и тяните, чтобы переставить</string>
 <string name="library_drawer_tutorial_remove">Удерживайте иконку или название, чтобы убрать вкладку</string>
 <string name="library_drawer_tutorial_add">Удерживайте пустое место снизу, чтобы вернуть вкладки</string>
-<string name="library_drawer_guide_prompt_body">Показать быстрый анимированный гайд по перемещению, удалению и добавлению вкладок бокового меню?</string>
+<string name="library_drawer_tutorial_favorites">Нажмите звезду у папки или добавьте файл в избранное через меню. Нажмите на счётчик, чтобы свернуть или развернуть список.</string>
+<string name="library_drawer_tutorial_favorites_reorder">Удерживайте избранное и перетаскивайте для изменения порядка. Нажмите, чтобы открыть файл или папку.</string>
+<string name="library_drawer_guide_prompt_body">Показать быстрый анимированный гайд по вкладкам меню и избранному?</string>
 <string name="library_drawer_guide_start">Начать гайд</string>
 <string name="library_drawer_guide_skip">Пропустить</string>
 <string name="library_drawer_guide_badge_remove">Убрать вкладку</string>

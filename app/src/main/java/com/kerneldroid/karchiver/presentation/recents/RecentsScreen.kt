@@ -80,7 +80,7 @@ fun RecentsScreen(
     val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
-    val showScrollTop by remember { derivedStateOf { listState.firstVisibleItemIndex > 3 } }
+    val showScrollTop by remember { derivedStateOf { listState.firstVisibleItemIndex > 4 } }
     val rawItems by vm.recents.collectAsStateWithLifecycle()
     var archivesOnly by rememberSaveable { mutableStateOf(false) }
     val items = remember(rawItems, archivesOnly) {
@@ -144,88 +144,93 @@ fun RecentsScreen(
         }
     ) { padding ->
         val pullRefreshState = rememberPullToRefreshState()
-        Column(Modifier.fillMaxSize().padding(padding)) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+        val showEmptyState = items.isEmpty() && !scanning
+        Box(Modifier.fillMaxSize().padding(padding)) {
+            PullToRefreshBox(
+                isRefreshing = scanning,
+                onRefresh = {
+                    haptics.performHapticFeedback(HapticFeedbackType.Confirm)
+                    vm.refreshRecents()
+                },
+                state = pullRefreshState,
+                modifier = Modifier.fillMaxSize(),
+                indicator = {}
             ) {
-                FilterChip(
-                    selected = archivesOnly,
-                    onClick = {
-                        haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
-                        archivesOnly = !archivesOnly
-                    },
-                    label = { Text(stringResource(R.string.library_recents_filter_archives)) },
-                    leadingIcon = { Icon(AppSymbols.FolderZip, null, Modifier.size(18.dp)) }
-                )
-            }
-            if (scanning) {
-                LinearWavyProgressIndicator(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 24.dp, vertical = 6.dp)
-                )
-                val scanningText = if (items.isEmpty()) stringResource(R.string.library_recents_scanning_storage)
-                else pluralStringResource(R.plurals.library_recents_scanning_folders, scanned, scanned)
-                Text(
-                    text = scanningText,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp)
-                )
-            } else if (items.isNotEmpty()) {
-                val countText = if (capped) pluralStringResource(R.plurals.library_recents_newest_items, items.size, items.size)
-                else pluralStringResource(R.plurals.library_recents_count, items.size, items.size)
-                Text(
-                    text = countText,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp)
-                )
-            }
-            Box(Modifier.fillMaxWidth().weight(1f)) {
-                PullToRefreshBox(
-                    isRefreshing = scanning,
-                    onRefresh = {
-                        haptics.performHapticFeedback(HapticFeedbackType.Confirm)
-                        vm.refreshRecents()
-                    },
-                    state = pullRefreshState,
+                LazyColumn(
+                    state = listState,
                     modifier = Modifier.fillMaxSize(),
-                    indicator = {}
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)
                 ) {
-                    if (items.isEmpty() && !scanning) {
-                        RecentsEmptyState()
-                    } else {
-                        LazyColumn(
-                            state = listState,
-                            modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                            verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)
+                    item(key = "recents-header") {
+                        Column(
+                            modifier = if (showEmptyState) {
+                                Modifier.fillParentMaxHeight().navigationBarsPadding()
+                            } else {
+                                Modifier.fillMaxWidth()
+                            }
                         ) {
-                            itemsIndexed(items, key = { _, item -> item.file.absolutePath }) { index, item ->
-                                RecentsRow(
-                                    item = item,
-                                    index = index,
-                                    count = items.size,
-                                    now = now,
-                                    onClick = { open(item) }
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                FilterChip(
+                                    selected = archivesOnly,
+                                    onClick = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
+                                        archivesOnly = !archivesOnly
+                                    },
+                                    label = { Text(stringResource(R.string.library_recents_filter_archives)) },
+                                    leadingIcon = { Icon(AppSymbols.FolderZip, null, Modifier.size(18.dp)) }
                                 )
                             }
-                            item {
-                                Spacer(Modifier.navigationBarsPadding())
+                            if (scanning) {
+                                LinearWavyProgressIndicator(
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp)
+                                )
+                                val scanningText = if (items.isEmpty()) stringResource(R.string.library_recents_scanning_storage)
+                                else pluralStringResource(R.plurals.library_recents_scanning_folders, scanned, scanned)
+                                Text(
+                                    text = scanningText,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp)
+                                )
+                            } else if (items.isNotEmpty()) {
+                                val countText = if (capped) pluralStringResource(R.plurals.library_recents_newest_items, items.size, items.size)
+                                else pluralStringResource(R.plurals.library_recents_count, items.size, items.size)
+                                Text(
+                                    text = countText,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp)
+                                )
+                            }
+                            if (showEmptyState) {
+                                RecentsEmptyState(Modifier.weight(1f))
                             }
                         }
                     }
+                    itemsIndexed(items, key = { _, item -> item.file.absolutePath }) { index, item ->
+                        RecentsRow(
+                            item = item,
+                            index = index,
+                            count = items.size,
+                            now = now,
+                            onClick = { open(item) }
+                        )
+                    }
+                    if (!showEmptyState) {
+                        item { Spacer(Modifier.navigationBarsPadding()) }
+                    }
                 }
-                PullToRefreshDefaults.LoadingIndicator(
-                    state = pullRefreshState,
-                    isRefreshing = scanning,
-                    modifier = Modifier.align(Alignment.TopCenter).padding(top = 8.dp)
-                )
             }
+            PullToRefreshDefaults.LoadingIndicator(
+                state = pullRefreshState,
+                isRefreshing = scanning,
+                modifier = Modifier.align(Alignment.TopCenter).padding(top = 8.dp)
+            )
         }
     }
 }
@@ -281,11 +286,11 @@ private fun RecentsRow(
 }
 
 @Composable
-private fun RecentsEmptyState() {
+private fun RecentsEmptyState(modifier: Modifier = Modifier) {
     Column(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxSize()
-            .padding(horizontal = 32.dp),
+            .padding(horizontal = 16.dp),
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally
     ) {

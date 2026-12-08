@@ -530,8 +530,18 @@ fun KArchiverRoot(
                 var emptyAreaCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
                 var drawerItemsHeightPx by remember { mutableIntStateOf(0) }
                 val drawerTabRects = remember { mutableStateMapOf<Int, Rect>() }
+                val drawerTouchRects = remember { mutableStateMapOf<Int, Rect>() }
+                val drawerLabelRects = remember { mutableStateMapOf<Int, Rect>() }
                 val drawerScroll = rememberScrollState()
                 var emptyAreaRect by remember { mutableStateOf<Rect?>(null) }
+                var demoFavorites by remember { mutableStateOf(false) }
+                var guideCaptionHeightPx by remember { mutableIntStateOf(0) }
+                var demoFavoritesCollapsed by remember { mutableStateOf(false) }
+                var demoFavoriteDragIndex by remember { mutableIntStateOf(-1) }
+                var demoFavoriteDragOffset by remember { mutableStateOf(0f) }
+                var favoriteToggleRect by remember { mutableStateOf<Rect?>(null) }
+                val favoriteRowRects = remember { mutableStateMapOf<Int, Rect>() }
+                val displayedFavorites = if (demoFavorites) listOf("Download", "Documents") else favoriteOrder
                 BoxWithConstraints(
                     modifier = Modifier
                         .fillMaxSize()
@@ -585,6 +595,18 @@ fun KArchiverRoot(
                                     (tab == DrawerTab.SETTINGS && backStack?.destination?.route?.startsWith("${RootRoute.SETTINGS}/") == true),
                                 onSelected = { selectDestination(tab.route) },
                                 onLongClick = null,
+                                onTouchBounds = { coords ->
+                                    val root = drawerRootCoords
+                                    if (root != null && root.isAttached && coords.isAttached) {
+                                        drawerTouchRects[tabIndex] = root.localBoundingBoxOf(coords, clipBounds = false)
+                                    }
+                                },
+                                onLabelBounds = { coords ->
+                                    val root = drawerRootCoords
+                                    if (root != null && root.isAttached && coords.isAttached) {
+                                        drawerLabelRects[tabIndex] = root.localBoundingBoxOf(coords, clipBounds = false)
+                                    }
+                                },
                                 menuExpanded = tabMenuId == tab.id,
                                 onMenuDismiss = { tabMenuId = null },
                                 onRemove = {
@@ -598,14 +620,14 @@ fun KArchiverRoot(
                             )
                             }
                         }
-                    if (favoriteOrder.isNotEmpty()) {
-                        val favDirs by produceState(initialValue = emptyMap<String, Boolean>(), favoriteOrder) {
+                    if (displayedFavorites.isNotEmpty()) {
+                        val favDirs by produceState(initialValue = emptyMap<String, Boolean>(), displayedFavorites, demoFavorites) {
                             value = withContext(Dispatchers.IO) {
-                                favoriteOrder.associateWith { File(it).isDirectory }
+                                displayedFavorites.associateWith { demoFavorites || File(it).isDirectory }
                             }
                         }
                         val microAnimations = LocalMicroAnimationsEnabled.current
-                        val favoritesCollapsed = settings?.favoritesCollapsed == true
+                        val favoritesCollapsed = if (demoFavorites) demoFavoritesCollapsed else settings?.favoritesCollapsed == true
                         var favBadgeArrow by remember { mutableStateOf<Boolean?>(null) }
                         var favBadgeJob by remember { mutableStateOf<Job?>(null) }
                         Surface(
@@ -642,8 +664,15 @@ fun KArchiverRoot(
                                     Box(
                                         modifier = Modifier
                                             .size(32.dp)
+                                            .onGloballyPositioned { coords ->
+                                                val root = drawerRootCoords
+                                                if (root != null && root.isAttached && coords.isAttached) {
+                                                    favoriteToggleRect = root.localBoundingBoxOf(coords, clipBounds = false)
+                                                }
+                                            }
                                             .clip(CircleShape)
                                             .clickable {
+                                                if (showDrawerGuideOverlay) return@clickable
                                                 val nextCollapsed = !favoritesCollapsed
                                                 haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
                                                 drawerScope.launch { settingsRepo.setFavoritesCollapsed(nextCollapsed) }
@@ -674,7 +703,7 @@ fun KArchiverRoot(
                                         ) { arrowUp ->
                                             when (arrowUp) {
                                                 null -> Text(
-                                                    text = favoriteOrder.size.toString(),
+                                                    text = displayedFavorites.size.toString(),
                                                     style = MaterialTheme.typography.labelSmall,
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                                 )
@@ -720,24 +749,34 @@ fun KArchiverRoot(
                                     Column {
                                         Spacer(Modifier.height(4.dp))
                                         ReorderableColumn(
-                                            items = favoriteOrder,
+                                            items = displayedFavorites,
                                             itemKey = { it },
                                             itemHeight = DrawerTabHeight,
                                             itemSpacing = DrawerTabSpacing,
+                                            demoDragIndex = demoFavoriteDragIndex,
+                                            demoDragOffsetPx = demoFavoriteDragOffset,
                                             onMove = { from, to ->
-                                                if (from in favoriteOrder.indices && to in favoriteOrder.indices) {
+                                                if (!showDrawerGuideOverlay && from in favoriteOrder.indices && to in favoriteOrder.indices) {
                                                     val moved = favoriteOrder.toMutableList().apply { add(to, removeAt(from)) }
                                                     drawerScope.launch { settingsRepo.setFavoriteOrder(moved) }
                                                 }
                                             }
-                                        ) { path, _, _ ->
-                                            val name = File(path).name.ifEmpty { path }
+                                        ) { path, index, _ ->
+                                            val name = if (demoFavorites) {
+                                                stringResource(if (index == 0) R.string.library_home_downloads else R.string.library_home_documents)
+                                            } else File(path).name.ifEmpty { path }
                                             CustomNavigationDrawerItem(
                                                 selected = false,
-                                                onSelected = { openFavorite(path) },
-                                                icon = if (favDirs[path] == true) AppSymbols.Folder
+                                                onSelected = { if (!showDrawerGuideOverlay) openFavorite(path) },
+                                                icon = if (demoFavorites || favDirs[path] == true) AppSymbols.Folder
                                                 else AppSymbols.InsertDriveFile,
-                                                text = name
+                                                text = name,
+                                                modifier = Modifier.onGloballyPositioned { coords ->
+                                                    val root = drawerRootCoords
+                                                    if (root != null && root.isAttached && coords.isAttached) {
+                                                        favoriteRowRects[index] = root.localBoundingBoxOf(coords, clipBounds = false)
+                                                    }
+                                                }
                                             )
                                         }
                                     }
@@ -794,6 +833,9 @@ fun KArchiverRoot(
                                 )
                             }
                     )
+                    if (showDrawerGuideOverlay) {
+                        Spacer(Modifier.height(with(drawerDensity) { guideCaptionHeightPx.toDp() }))
+                    }
                     }
                     if (showDrawerGuideOverlay) {
                         val demoIndex = drawerTabs.indexOfFirst { !it.mandatory }.coerceAtLeast(0)
@@ -802,6 +844,8 @@ fun KArchiverRoot(
                         DrawerAnimatedGuideOverlay(
                             targetTabIndex = demoIndex,
                             targetTabRect = drawerTabRects[demoIndex],
+                            targetTouchRect = drawerTouchRects[demoIndex],
+                            targetLabelRect = drawerLabelRects[demoIndex],
                             nextTabRect = drawerTabRects[adjacentIndex],
                             emptyAreaRect = emptyAreaRect,
                             onDemoDragUpdate = { idx, offset ->
@@ -821,12 +865,33 @@ fun KArchiverRoot(
                                 }
                             },
                             onRevealEmptyArea = { drawerScroll.animateScrollTo(drawerScroll.maxValue) },
+                            onCaptionHeightChanged = { guideCaptionHeightPx = it },
+                            canRestoreTabs = restorable.isNotEmpty(),
+                            favoriteToggleRect = favoriteToggleRect,
+                            favoriteRowRect = favoriteRowRects[0],
+                            nextFavoriteRowRect = favoriteRowRects[1],
+                            onShowFavoriteDemo = { demoFavorites = it },
+                            onDemoFavoriteCollapsed = { demoFavoritesCollapsed = it },
+                            onDemoFavoriteDrag = { index, offset ->
+                                demoFavoriteDragIndex = index
+                                demoFavoriteDragOffset = offset
+                            },
+                            onRevealFavorites = {
+                                favoriteToggleRect?.let { rect ->
+                                    val margin = with(drawerDensity) { 32.dp.toPx() }
+                                    val target = (drawerScroll.value + rect.top - margin).roundToInt()
+                                    drawerScroll.animateScrollTo(target.coerceIn(0, drawerScroll.maxValue))
+                                }
+                            },
                             onFinished = {
                                 demoDragIndex = -1
                                 demoDragOffsetPx = 0f
                                 tabMenuId = null
                                 emptyMenu = false
                                 restorePress = null
+                                demoFavorites = false
+                                demoFavoriteDragIndex = -1
+                                demoFavoriteDragOffset = 0f
                                 showDrawerGuideOverlay = false
                                 drawerScope.launch {
                                     drawerScroll.scrollTo(0)
@@ -885,7 +950,7 @@ fun KArchiverRoot(
     }
     val mainScaffoldContent = remember {
         movableContentOf<Boolean> { isExpanded ->
-        val currentBarLifted = settings?.barLifted == true
+        val currentBarLifted = settings?.barLifted ?: true
         val activeRoute = backStack?.destination?.route
     CompositionLocalProvider(
         LocalQuoteCopyPath provides (settings?.copyPathQuotes == true),
@@ -1236,7 +1301,9 @@ private fun DrawerTabRow(
     onLongClick: (() -> Unit)?,
     menuExpanded: Boolean,
     onMenuDismiss: () -> Unit,
-    onRemove: () -> Unit
+    onRemove: () -> Unit,
+    onTouchBounds: ((LayoutCoordinates) -> Unit)? = null,
+    onLabelBounds: ((LayoutCoordinates) -> Unit)? = null
 ) {
     Box(Modifier.fillMaxWidth()) {
         val tabTitle = stringResource(tab.titleRes)
@@ -1245,7 +1312,9 @@ private fun DrawerTabRow(
             onSelected = onSelected,
             onLongClick = onLongClick,
             icon = tab.icon,
-            text = tabTitle
+            text = tabTitle,
+            onTouchBounds = onTouchBounds,
+            onLabelBounds = onLabelBounds
         )
         DropdownMenuPopup(
             expanded = menuExpanded,

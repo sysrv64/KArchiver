@@ -17,7 +17,9 @@
 <string name="library_drawer_tutorial_move">长按名称右侧并拖动以调整顺序</string>
 <string name="library_drawer_tutorial_remove">长按图标或名称可移除标签页</string>
 <string name="library_drawer_tutorial_add">长按下方空白处可恢复标签页</string>
-<string name="library_drawer_guide_prompt_body">要观看快速动画引导，了解如何移动、移除和恢复侧边栏标签吗？</string>
+<string name="library_drawer_tutorial_favorites">点击文件夹的星标或通过文件菜单添加收藏。点击收藏数量可折叠或展开列表。</string>
+<string name="library_drawer_tutorial_favorites_reorder">长按收藏项并拖动可调整顺序。点击即可打开文件或文件夹。</string>
+<string name="library_drawer_guide_prompt_body">要观看侧边栏标签和收藏的快速动画引导吗？</string>
 <string name="library_drawer_guide_start">开始引导</string>
 <string name="library_drawer_guide_skip">跳过</string>
 <string name="library_drawer_guide_badge_remove">移除标签页</string>

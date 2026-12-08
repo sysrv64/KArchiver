@@ -19,10 +19,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.kerneldroid.karchiver.ui.theme.LocalMicroAnimationsEnabled
+
+internal val DrawerItemHeight = 60.dp
+internal val DrawerItemCornerRadius = 30.dp
+internal val DrawerItemShape = RoundedCornerShape(DrawerItemCornerRadius)
 
 @Composable
 fun CustomNavigationDrawerItem(
@@ -31,7 +37,9 @@ fun CustomNavigationDrawerItem(
     icon: AppSymbol,
     text: String,
     modifier: Modifier = Modifier,
-    onLongClick: (() -> Unit)? = null
+    onLongClick: (() -> Unit)? = null,
+    onTouchBounds: ((LayoutCoordinates) -> Unit)? = null,
+    onLabelBounds: ((LayoutCoordinates) -> Unit)? = null
 ) {
     val microAnimations = LocalMicroAnimationsEnabled.current
     val containerColor by animateColorAsState(
@@ -48,35 +56,43 @@ fun CustomNavigationDrawerItem(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp)
-            .height(60.dp)
-            .clip(RoundedCornerShape(30.dp))
-            .combinedClickable(onClick = onSelected, onLongClick = onLongClick)
-            .padding(horizontal = 8.dp, vertical = 2.dp),
-        contentAlignment = Alignment.CenterStart
     ) {
-        Row(
+        // Measure the actual clipped touch surface, excluding the outer layout padding.
+        Box(
             modifier = Modifier
-                .height(56.dp)
-                .clip(RoundedCornerShape(30.dp))
-                .background(containerColor)
-                .padding(horizontal = 16.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .fillMaxWidth()
+                .height(DrawerItemHeight)
+                .then(if (onTouchBounds != null) Modifier.onGloballyPositioned(onTouchBounds) else Modifier)
+                .clip(DrawerItemShape)
+                .combinedClickable(onClick = onSelected, onLongClick = onLongClick)
+                .padding(horizontal = 8.dp, vertical = 2.dp),
+            contentAlignment = Alignment.CenterStart
         ) {
-            SymbolIcon(
-                symbol = icon,
-                contentDescription = null,
-                tint = contentColor,
-                filled = selected
-            )
-            Text(
-                text = text,
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                color = contentColor,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(start = 12.dp, end = 4.dp)
-            )
+            Row(
+                modifier = Modifier
+                    .height(56.dp)
+                    .then(if (onLabelBounds != null) Modifier.onGloballyPositioned(onLabelBounds) else Modifier)
+                    .clip(DrawerItemShape)
+                    .background(containerColor)
+                    .padding(horizontal = 16.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                SymbolIcon(
+                    symbol = icon,
+                    contentDescription = null,
+                    tint = contentColor,
+                    filled = selected
+                )
+                Text(
+                    text = text,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                    color = contentColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(start = 12.dp, end = 4.dp)
+                )
+            }
         }
     }
 }
