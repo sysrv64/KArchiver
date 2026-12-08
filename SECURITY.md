@@ -6,12 +6,13 @@ Only the latest release on `main` / `dev` (currently `1.6-beta`) receives fixes 
 
 ## Threat Model & Guarantees
 
-### Offline Execution
+### Offline Execution & Permissions
 - KArchiver declares no `INTERNET` permission in `AndroidManifest.xml`.
 - No telemetry, analytics, crash uploaders, or remote update checkers exist in the codebase.
+- `POST_NOTIFICATIONS` (alongside `FOREGROUND_SERVICE` and `FOREGROUND_SERVICE_DATA_SYNC`) is declared solely to display local foreground progress notifications for active archive and file transfer operations.
 
 ### Archive Extraction Hardening (`rust/src/io_util.rs`)
-Every archive format (`ZIP`, `7Z`, `RAR`, `TAR` family, single-stream) passes through a shared Rust validation layer before writing to disk:
+All archive operations strictly require the native Rust core (`libkarchiver_rs.so`) with no JVM/Java fallback extractor, ensuring that every supported format (`ZIP`, `7Z`, `RAR`, `TAR` family, single-stream) passes through a shared Rust validation layer before writing to disk:
 - **Path traversal (Zip Slip):** Rejects `..` components, leading `/` or `\`, Windows drive prefixes, NUL bytes, and empty paths.
 - **Symlink & hardlink escape:** Rejects absolute, drive-prefixed, or escaping symlink targets, walks target components against the destination filesystem to block chained symlinks and `..` traversal across non-directory/symlink components, verifies every ancestor directory via `symlink_metadata` so an archive cannot extract a symlink and then write through it, and rejects TAR hardlinks (and fallback copies) targeting symlinks.
 - **Resource limits (Zip Bombs):** Enforces configurable `max_entries`, `max_entry_size`, `max_total_size`, `max_compression_ratio`, and `read_budget` limits across every backend (`ZIP`, `7Z`, `RAR`, `TAR` family, and single-stream) during both streaming extraction and archive verification, plus fail-fast entry/size bounds during source directory traversal.
