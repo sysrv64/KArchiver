@@ -8,13 +8,13 @@ use std::path::{Path, PathBuf};
 use crate::backend::collect_sources;
 use crate::backend::{
     CompressionOptions, ContentMatch, LevelScale, PreviewEntry, PreviewListing, TestFailure,
-    TestReport,
+    TestReport, push_test_failure,
 };
 use crate::content_search::{MAX_SEARCH_MATCHES, Scanner};
 use crate::error::{ArchiveError, Result, classify_io};
 use crate::io_util::{
     IO_BUF_CAP, fast_copy,
-    AtomicFile, LimitState, LimitedReader, Limits, check_cancelled, create_dir_all_checked,
+    AtomicFile, CancelReader, LimitState, LimitedReader, Limits, check_cancelled, create_dir_all_checked,
     create_output_file, log_warn, progress_add, progress_reset, reject_symlink_ancestors,
     ConcatReader, apply_dir_mtimes_bottom_up, safe_join, safe_link_target, sanitize_entry_name,
     set_file_mode, set_file_mtime,
@@ -644,6 +644,13 @@ fn extract_entries<R: Read + Seek>(
 
     for i in 0..zip.len() {
         check_cancelled()?;
+        if let Some(f) = filter {
+            let raw = zip.by_index_raw(i).map_err(ArchiveError::backend)?;
+            let raw_name = zip_entry_name(&raw);
+            if !crate::backend::filter_matches(&raw_name, f) {
+                continue;
+            }
+        }
         let mut entry = open_entry(zip, i, password)?;
         let name = zip_entry_name(&entry);
         let declared = entry.size();
@@ -652,10 +659,6 @@ fn extract_entries<R: Read + Seek>(
             .last_modified()
             .map(zip_datetime_to_millis)
             .unwrap_or(0);
-
-        if filter.is_some_and(|f| !crate::backend::filter_matches(&name, f)) {
-            continue;
-        }
 
         if entry.is_dir() {
             state.begin_entry(&name, Some(0))?;
@@ -769,7 +772,17 @@ fn extract_symlink<R: Read>(entry: &mut R, name: &str, root: &Path) -> Result<()
     safe_link_target(root, &out, &target)?;
 
     #[cfg(unix)]
-    std::os::unix::fs::symlink(&target, &out)?;
+    if let Err(e) = std::os::unix::fs::symlink(&target, &out) {
+        if crate::io_util::is_nonfatal_symlink_error(&e) {
+            log_warn(format!(
+                "skipping symlink {} -> {}: {e}",
+                out.display(),
+                target
+            ));
+            return Ok(());
+        }
+        return Err(e.into());
+    }
     #[cfg(not(unix))]
     log_warn(format!("skipping symlink {} -> {}", out.display(), target));
 
@@ -902,20 +915,24 @@ fn verify_zip_password<R: Read + Seek>(
     } else {
         u64::MAX
     };
-    let read_cap = MAX_VERIFY_BYTES.min(limits.max_entry_size);
+    let read_cap = declared
+        .saturating_add(1)
+        .min(MAX_VERIFY_BYTES)
+        .min(limits.max_entry_size);
     let mut buf = vec![0u8; 64 * 1024];
     let mut read_total = 0u64;
     loop {
         check_cancelled()?;
-        let to_read = if declared > read_cap {
-            let rem = read_cap.saturating_sub(read_total);
-            if rem == 0 {
-                break;
+        let rem = read_cap.saturating_sub(read_total);
+        if rem == 0 {
+            if read_total > declared {
+                return Err(ArchiveError::limit(format!(
+                    "encrypted entry '{entry_name}' exceeds declared size {declared}"
+                )));
             }
-            buf.len().min(rem as usize)
-        } else {
-            buf.len()
-        };
+            break;
+        }
+        let to_read = buf.len().min(rem as usize);
         match entry.read(&mut buf[..to_read]) {
             Ok(0) => break,
             Ok(n) => {
@@ -926,9 +943,9 @@ fn verify_zip_password<R: Read + Seek>(
                         "encrypted entry '{entry_name}' exceeds compression ratio allowance"
                     )));
                 }
-                if declared <= read_cap && read_total > declared && read_total > read_cap {
+                if read_total > declared {
                     return Err(ArchiveError::limit(format!(
-                        "encrypted entry '{entry_name}' exceeds verification limit {read_cap}"
+                        "encrypted entry '{entry_name}' exceeds declared size {declared}"
                     )));
                 }
             }
@@ -1183,14 +1200,20 @@ fn test_entries<R: Read + Seek>(
 
     for i in 0..total {
         check_cancelled()?;
+        let placeholder_name = format!("entry #{i}");
+        match state.begin_entry(&placeholder_name, Some(0)) {
+            Ok(()) => {}
+            Err(e) if e.is_fatal() => return Err(e),
+            Err(e) => {
+                push_test_failure(&mut failures, placeholder_name, e.to_string());
+                continue;
+            }
+        }
         let mut entry = match open_entry(zip, i, password) {
             Ok(e) => e,
             Err(e) if e.is_fatal() => return Err(e),
             Err(e) => {
-                failures.push(TestFailure {
-                    name: format!("entry #{i}"),
-                    reason: e.to_string(),
-                });
+                push_test_failure(&mut failures, placeholder_name, e.to_string());
                 continue;
             }
         };
@@ -1203,33 +1226,17 @@ fn test_entries<R: Read + Seek>(
             )));
         }
         if entry.is_dir() {
-            match state.begin_entry(&name, Some(0)) {
-                Ok(()) => {}
-                Err(e) if e.is_fatal() => return Err(e),
-                Err(e) => {
-                    failures.push(TestFailure {
-                        name,
-                        reason: e.to_string(),
-                    });
-                }
-            }
             continue;
         }
         if crate::io_util::sanitize_entry_name(&name).is_err() {
-            failures.push(TestFailure {
-                name,
-                reason: "unsafe entry name".to_string(),
-            });
+            push_test_failure(&mut failures, name, "unsafe entry name".to_string());
             continue;
         }
-        match state.begin_entry(&name, Some(declared)) {
+        match state.check_entry_size(&name, declared) {
             Ok(()) => {}
             Err(e) if e.is_fatal() => return Err(e),
             Err(e) => {
-                failures.push(TestFailure {
-                    name,
-                    reason: e.to_string(),
-                });
+                push_test_failure(&mut failures, name, e.to_string());
                 continue;
             }
         }
@@ -1271,10 +1278,7 @@ fn test_entries<R: Read + Seek>(
                     }
                     Err(e) if e.is_fatal() => return Err(e),
                     Err(e) => {
-                        failures.push(TestFailure {
-                            name,
-                            reason: e.to_string(),
-                        });
+                        push_test_failure(&mut failures, name, e.to_string());
                     }
                 }
             }
@@ -1284,10 +1288,7 @@ fn test_entries<R: Read + Seek>(
                 if archive_compressed > 0 {
                     state.check_ratio(&name, archive_compressed, state.total_out())?;
                 }
-                failures.push(TestFailure {
-                    name,
-                    reason: e.to_string(),
-                });
+                push_test_failure(&mut failures, name, e.to_string());
             }
         }
     }
@@ -1499,6 +1500,7 @@ fn needs_recompress<R: Read>(entry: &ZipFile<'_, R>) -> bool {
     entry.encrypted() && entry.get_metadata().aes_settings().is_none()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn write_file_entry<R: Read + Seek>(
     writer: &mut ZipWriter<BufWriter<File>>,
     name: &str,
@@ -1507,8 +1509,15 @@ fn write_file_entry<R: Read + Seek>(
     modified: Option<DateTime>,
     compression: CompressionMethod,
     password: Option<&[u8]>,
+    state: &mut LimitState,
 ) -> Result<()> {
     check_cancelled()?;
+    let declared = src.size();
+    let compressed = src.compressed_size();
+    state.begin_entry(name, Some(declared))?;
+    state.check_ratio(name, compressed, declared)?;
+    let entry_ratio_rem = state.ratio_allowance(compressed);
+    let allowance = state.allowance(Some(declared)).min(entry_ratio_rem);
     match password {
         Some(pw) if !pw.is_empty() => {
             let mut opts = SimpleFileOptions::default()
@@ -1544,8 +1553,14 @@ fn write_file_entry<R: Read + Seek>(
                 .map_err(ArchiveError::backend)?;
         }
     }
-    fast_copy(src, writer).map_err(classify_io)?;
-    Ok(())
+    let mut limited = LimitedReader::without_progress(CancelReader::new(src), allowance);
+    let copy_res = fast_copy(&mut limited, writer).map_err(classify_io);
+    let written = limited.count();
+    if let Err(err) = copy_res {
+        state.account_bytes(written)?;
+        return Err(err);
+    }
+    state.finish_entry(name, Some(declared), written)
 }
 
 pub fn delete_entries(archive: &Path, names: &[String], password: Option<&[u8]>) -> Result<()> {
@@ -1563,6 +1578,8 @@ pub fn delete_entries(archive: &Path, names: &[String], password: Option<&[u8]>)
         .write(true)
         .create_new(true)
         .open(af.path())?;
+    let limits = Limits::default();
+    let mut state = LimitState::new(&limits);
     let mut writer = ZipWriter::new(BufWriter::with_capacity(IO_BUF_CAP, out_file));
     for i in 0..total {
         check_cancelled()?;
@@ -1593,6 +1610,7 @@ pub fn delete_entries(archive: &Path, names: &[String], password: Option<&[u8]>)
                 modified,
                 compression,
                 pw,
+                &mut state,
             )?;
         } else {
             writer.raw_copy_file(entry).map_err(ArchiveError::backend)?;
@@ -1665,6 +1683,8 @@ pub fn rename_entry(archive: &Path, from: &str, to: &str, password: Option<&[u8]
         .write(true)
         .create_new(true)
         .open(af.path())?;
+    let limits = Limits::default();
+    let mut state = LimitState::new(&limits);
     let mut writer = ZipWriter::new(BufWriter::with_capacity(IO_BUF_CAP, out_file));
     for i in 0..total {
         check_cancelled()?;
@@ -1699,6 +1719,7 @@ pub fn rename_entry(archive: &Path, from: &str, to: &str, password: Option<&[u8]
                 modified,
                 compression,
                 pw,
+                &mut state,
             )?;
         } else {
             writer
@@ -1761,6 +1782,8 @@ pub fn add_files(
         .write(true)
         .create_new(true)
         .open(af.path())?;
+    let limits = Limits::default();
+    let mut state = LimitState::new(&limits);
     let mut writer = ZipWriter::new(BufWriter::with_capacity(IO_BUF_CAP, out_file));
     for i in 0..total {
         check_cancelled()?;
@@ -1791,6 +1814,7 @@ pub fn add_files(
                 modified,
                 compression,
                 pw,
+                &mut state,
             )?;
         } else {
             writer.raw_copy_file(entry).map_err(ArchiveError::backend)?;
@@ -1892,6 +1916,8 @@ pub fn set_entry_meta(
         .write(true)
         .create_new(true)
         .open(af.path())?;
+    let limits = Limits::default();
+    let mut state = LimitState::new(&limits);
     let mut writer = ZipWriter::new(BufWriter::with_capacity(IO_BUF_CAP, out_file));
     for i in 0..total {
         check_cancelled()?;
@@ -1936,6 +1962,7 @@ pub fn set_entry_meta(
                 entry_modified,
                 compression,
                 pw,
+                &mut state,
             )?;
         } else if is_target {
             writer
@@ -2273,5 +2300,125 @@ mod edit_tests {
             "archive must never be added into itself: {:?}",
             items.iter().map(|i| &i.name).collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn extract_filtered_skips_encrypted_entries_without_password() {
+        let dir = tempdir().unwrap();
+        let archive = dir.path().join("mixed.zip");
+        {
+            let f = File::create(&archive).unwrap();
+            let mut w = ZipWriter::new(f);
+            w.start_file(
+                "secret.txt",
+                SimpleFileOptions::default()
+                    .compression_method(CompressionMethod::Deflated)
+                    .with_aes_encryption_bytes(AesMode::Aes256, b"s3cr3t"),
+            )
+            .unwrap();
+            w.write_all(b"top secret").unwrap();
+            w.start_file(
+                "public.txt",
+                SimpleFileOptions::default().compression_method(CompressionMethod::Deflated),
+            )
+            .unwrap();
+            w.write_all(b"hello public").unwrap();
+            w.finish().unwrap();
+        }
+        let out = dir.path().join("out");
+        extract_filtered(&archive, &out, &Limits::default(), &["public.txt".to_string()]).unwrap();
+        assert_eq!(std::fs::read(out.join("public.txt")).unwrap(), b"hello public");
+        assert!(!out.join("secret.txt").exists());
+    }
+
+    #[test]
+    fn test_entries_counts_unsafe_names_and_caps_failures() {
+        let dir = tempdir().unwrap();
+        let archive = dir.path().join("many_bad.zip");
+        let total_bad = crate::backend::MAX_TEST_FAILURES + 25;
+        {
+            let f = File::create(&archive).unwrap();
+            let mut w = ZipWriter::new(f);
+            let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+            for i in 0..total_bad {
+                w.start_file(format!("../evil_{i}.txt"), opts).unwrap();
+                w.write_all(b"x").unwrap();
+            }
+            w.finish().unwrap();
+        }
+
+        // Tight max_entries must abort via LimitExceeded even though all names are unsafe.
+        let tight = Limits {
+            max_entries: 5,
+            ..Limits::default()
+        };
+        let err = test(&archive, &tight).unwrap_err();
+        assert!(matches!(err, ArchiveError::LimitExceeded(_)));
+
+        // Default limits must cap collected failures at MAX_TEST_FAILURES.
+        let report = test(&archive, &Limits::default()).unwrap();
+        assert_eq!(report.entries, total_bad);
+        assert_eq!(report.failures.len(), crate::backend::MAX_TEST_FAILURES);
+    }
+
+    #[test]
+    fn write_file_entry_enforces_limits_and_cancellation() {
+        let dir = tempdir().unwrap();
+        let src_zip = dir.path().join("src.zip");
+        {
+            let f = File::create(&src_zip).unwrap();
+            let mut w = ZipWriter::new(f);
+            w.start_file(
+                "big.bin",
+                SimpleFileOptions::default().compression_method(CompressionMethod::Stored),
+            )
+            .unwrap();
+            w.write_all(&vec![0xABu8; 4096]).unwrap();
+            w.finish().unwrap();
+        }
+
+        let mut zip = open_single(&src_zip).unwrap();
+        let mut entry = open_entry(&mut zip, 0, None).unwrap();
+        let out_file = File::create(dir.path().join("out.zip")).unwrap();
+        let mut writer = ZipWriter::new(BufWriter::with_capacity(IO_BUF_CAP, out_file));
+        let tight = Limits {
+            max_entry_size: 1024,
+            ..Limits::default()
+        };
+        let mut state = LimitState::new(&tight);
+        let err = write_file_entry(
+            &mut writer,
+            "big.bin",
+            &mut entry,
+            None,
+            None,
+            CompressionMethod::Stored,
+            None,
+            &mut state,
+        )
+        .unwrap_err();
+        assert!(matches!(err, ArchiveError::LimitExceeded(_)));
+    }
+
+    #[test]
+    fn verify_zip_password_handles_empty_and_small_encrypted_entries() {
+        let dir = tempdir().unwrap();
+        let archive = dir.path().join("enc_empty.zip");
+        {
+            let f = File::create(&archive).unwrap();
+            let mut w = ZipWriter::new(f);
+            w.start_file(
+                "empty.txt",
+                SimpleFileOptions::default()
+                    .compression_method(CompressionMethod::Deflated)
+                    .with_aes_encryption_bytes(AesMode::Aes256, b"pw123"),
+            )
+            .unwrap();
+            w.finish().unwrap();
+        }
+        let mut zip = open_single(&archive).unwrap();
+        verify_zip_password(&mut zip, Some(b"pw123")).unwrap();
+        let err = verify_zip_password(&mut zip, Some(b"wrong")).unwrap_err();
+        assert!(matches!(err, ArchiveError::WrongPassword(_)));
     }
 }

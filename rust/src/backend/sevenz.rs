@@ -4,6 +4,8 @@ use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use sevenz_rust2::encoder_options::{AesEncoderOptions, Lzma2Options};
 use sevenz_rust2::{ArchiveEntry, ArchiveReader, ArchiveWriter, NtTime, Password, SourceReader};
@@ -11,7 +13,7 @@ use sevenz_rust2::{ArchiveEntry, ArchiveReader, ArchiveWriter, NtTime, Password,
 use crate::backend::collect_sources;
 use crate::backend::{
     CompressionOptions, ContentMatch, LevelScale, PreviewEntry, PreviewListing, SourceEntry,
-    TestFailure, TestReport,
+    TestFailure, TestReport, push_test_failure,
 };
 use crate::content_search::{MAX_SEARCH_MATCHES, Scanner};
 use crate::error::{ArchiveError, CANCEL_MARKER, LIMIT_MARKER, Result, classify_io};
@@ -256,11 +258,35 @@ fn lzma2_options(level: Option<i32>) -> Lzma2Options {
     opts
 }
 
+/// `Read` adapter that records the exact number of bytes yielded into a shared
+/// atomic counter so [`flush_solid_batch`] can verify actual bytes read against
+/// the declared size after `sevenz-rust2` consumes the boxed readers.
+struct SharedCountReader<R> {
+    inner: R,
+    count: Arc<AtomicU64>,
+}
+
+impl<R: Read> SharedCountReader<R> {
+    fn new(inner: R, count: Arc<AtomicU64>) -> Self {
+        Self { inner, count }
+    }
+}
+
+impl<R: Read> Read for SharedCountReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        if n > 0 {
+            self.count.fetch_add(n as u64, Ordering::Relaxed);
+        }
+        Ok(n)
+    }
+}
+
 fn flush_solid_batch(
     writer: &mut ArchiveWriter<File>,
     entries: &mut Vec<ArchiveEntry>,
     readers: &mut Vec<SourceReader<Box<dyn Read>>>,
-    meta: &mut Vec<(String, u64)>,
+    meta: &mut Vec<(String, u64, Arc<AtomicU64>)>,
     state: &mut LimitState,
 ) -> Result<()> {
     if entries.is_empty() {
@@ -269,8 +295,9 @@ fn flush_solid_batch(
     writer
         .push_archive_entries(std::mem::take(entries), std::mem::take(readers))
         .map_err(map_err)?;
-    for (name, declared) in std::mem::take(meta) {
-        state.finish_entry(&name, Some(declared), declared)?;
+    for (name, declared, counter) in std::mem::take(meta) {
+        let actual = counter.load(Ordering::Relaxed);
+        state.finish_entry(&name, Some(declared), actual)?;
     }
     Ok(())
 }
@@ -299,7 +326,7 @@ fn compress_impl(
 
     let mut batch_entries: Vec<ArchiveEntry> = Vec::new();
     let mut batch_readers: Vec<SourceReader<Box<dyn Read>>> = Vec::new();
-    let mut batch_meta: Vec<(String, u64)> = Vec::new();
+    let mut batch_meta: Vec<(String, u64, Arc<AtomicU64>)> = Vec::new();
     let mut batch_bytes: u64 = 0;
 
     for e in &entries {
@@ -314,18 +341,22 @@ fn compress_impl(
         state.begin_entry(&e.name, Some(e.size))?;
         let entry = ArchiveEntry::from_path(&e.path, e.name.clone());
         let allowance = state.allowance(Some(e.size));
+        let read_count = Arc::new(AtomicU64::new(0));
         let reader: Box<dyn Read> = if e.size == 0 {
             Box::new(io::empty())
         } else {
-            Box::new(LimitedReader::new(
-                BufReader::with_capacity(READ_BUF_CAP, File::open(&e.path)?),
-                allowance,
+            Box::new(SharedCountReader::new(
+                LimitedReader::new(
+                    BufReader::with_capacity(READ_BUF_CAP, File::open(&e.path)?),
+                    allowance,
+                ),
+                Arc::clone(&read_count),
             ))
         };
         batch_bytes = batch_bytes.saturating_add(e.size);
         batch_entries.push(entry);
         batch_readers.push(SourceReader::new(reader));
-        batch_meta.push((e.name.clone(), e.size));
+        batch_meta.push((e.name.clone(), e.size, read_count));
         if batch_entries.len() >= SOLID_MAX_FILES || batch_bytes >= SOLID_MAX_BYTES {
             flush_solid_batch(
                 &mut writer,
@@ -973,10 +1004,7 @@ fn test_with_reader(
                     return Err(sevenz_rust2::Error::Unsupported("karchiver fatal".into()));
                 }
                 Err(e) => {
-                    failures.push(TestFailure {
-                        name,
-                        reason: e.to_string(),
-                    });
+                    push_test_failure(&mut failures, name, e.to_string());
                 }
             }
             return Ok(true);
@@ -1019,10 +1047,7 @@ fn test_with_reader(
                 fatal = Some(e);
                 return Err(sevenz_rust2::Error::Unsupported("karchiver fatal".into()));
             }
-            failures.push(TestFailure {
-                name: name.clone(),
-                reason: "unsafe entry name".to_string(),
-            });
+            push_test_failure(&mut failures, name.clone(), "unsafe entry name".to_string());
             if let Err(e) = drain_bounded(&mut *data, declared, &mut state, &name)
                 && e.is_fatal()
             {
@@ -1038,10 +1063,7 @@ fn test_with_reader(
                 return Err(sevenz_rust2::Error::Unsupported("karchiver fatal".into()));
             }
             Err(e) => {
-                failures.push(TestFailure {
-                    name: name.clone(),
-                    reason: e.to_string(),
-                });
+                push_test_failure(&mut failures, name.clone(), e.to_string());
                 if let Err(de) = drain_bounded(&mut *data, declared, &mut state, &name)
                     && de.is_fatal()
                 {
@@ -1098,10 +1120,7 @@ fn test_with_reader(
                         return Err(sevenz_rust2::Error::Unsupported("karchiver fatal".into()));
                     }
                     Err(e) => {
-                        failures.push(TestFailure {
-                            name,
-                            reason: e.to_string(),
-                        });
+                        push_test_failure(&mut failures, name, e.to_string());
                     }
                 }
                 Ok(true)
@@ -1120,10 +1139,7 @@ fn test_with_reader(
                     fatal = Some(ae);
                     return Err(sevenz_rust2::Error::Unsupported("karchiver fatal".into()));
                 }
-                failures.push(TestFailure {
-                    name: name.clone(),
-                    reason: e.to_string(),
-                });
+                push_test_failure(&mut failures, name.clone(), e.to_string());
                 if let Err(de) = drain_bounded(
                     &mut *data,
                     declared.saturating_sub(already),
@@ -1302,6 +1318,7 @@ fn edit_impl(
     }
 
     let limits = Limits::default();
+    let archive_compressed = archive_compressed_size(archive);
     let af = AtomicFile::new(archive)?;
     let mut state = LimitState::new(&limits);
     let mut writer = ArchiveWriter::create(af.path()).map_err(map_err)?;
@@ -1322,7 +1339,7 @@ fn edit_impl(
 
     let mut batch_entries: Vec<ArchiveEntry> = Vec::new();
     let mut batch_readers: Vec<SourceReader<Box<dyn Read>>> = Vec::new();
-    let mut batch_meta: Vec<(String, u64)> = Vec::new();
+    let mut batch_meta: Vec<(String, u64, Arc<AtomicU64>)> = Vec::new();
     let mut batch_bytes: u64 = 0;
     let mut fatal: Option<ArchiveError> = None;
 
@@ -1391,6 +1408,13 @@ fn edit_impl(
 
         let declared = entry.size();
         state.begin_entry(&final_name, Some(declared))?;
+        if archive_compressed > 0 {
+            state.check_ratio(
+                &final_name,
+                archive_compressed,
+                state.total_out().saturating_add(batch_bytes).saturating_add(declared),
+            )?;
+        }
         if declared >= SOLID_MAX_BYTES {
             flush_solid_batch(
                 &mut writer,
@@ -1400,7 +1424,14 @@ fn edit_impl(
                 &mut state,
             )?;
             batch_bytes = 0;
-            let allowance = state.allowance(Some(declared));
+            let ratio_rem = if archive_compressed > 0 {
+                state
+                    .ratio_allowance(archive_compressed)
+                    .saturating_sub(state.total_out())
+            } else {
+                u64::MAX
+            };
+            let allowance = state.allowance(Some(declared)).min(ratio_rem);
             let mut limited = LimitedReader::new(data, allowance);
             match writer
                 .push_archive_entry(out, Some(&mut limited))
@@ -1412,9 +1443,23 @@ fn edit_impl(
                 {
                     return Err(ArchiveError::wrong_password("incorrect password"));
                 }
-                Err(e) => return Err(e),
+                Err(e) => {
+                    state.account_bytes(limited.count())?;
+                    if archive_compressed > 0 {
+                        state.check_ratio(&final_name, archive_compressed, state.total_out())?;
+                    }
+                    return Err(e);
+                }
             }
-            state.finish_entry(&final_name, Some(declared), limited.count())?;
+            let written = limited.count();
+            if archive_compressed > 0 {
+                state.check_ratio(
+                    &final_name,
+                    archive_compressed,
+                    state.total_out().saturating_add(written),
+                )?;
+            }
+            state.finish_entry(&final_name, Some(declared), written)?;
         } else {
             if batch_entries.len() >= SOLID_MAX_FILES
                 || batch_bytes.saturating_add(declared) > SOLID_MAX_BYTES
@@ -1428,9 +1473,16 @@ fn edit_impl(
                 )?;
                 batch_bytes = 0;
             }
-            let allowance = state.allowance(Some(declared));
+            let ratio_rem = if archive_compressed > 0 {
+                state
+                    .ratio_allowance(archive_compressed)
+                    .saturating_sub(state.total_out().saturating_add(batch_bytes))
+            } else {
+                u64::MAX
+            };
+            let allowance = state.allowance(Some(declared)).min(ratio_rem);
             let mut limited = LimitedReader::new(data, allowance);
-            let mut buf = Vec::with_capacity(declared as usize);
+            let mut buf = Vec::with_capacity(declared.min(64 * 1024) as usize);
             match fast_copy(&mut limited, &mut buf).map_err(classify_io) {
                 Ok(_) => {}
                 Err(ArchiveError::Io(ref io_err))
@@ -1438,13 +1490,27 @@ fn edit_impl(
                 {
                     return Err(ArchiveError::wrong_password("incorrect password"));
                 }
-                Err(e) => return Err(e),
+                Err(e) => {
+                    state.account_bytes(limited.count())?;
+                    if archive_compressed > 0 {
+                        state.check_ratio(&final_name, archive_compressed, state.total_out())?;
+                    }
+                    return Err(e);
+                }
+            }
+            let actual = limited.count();
+            if archive_compressed > 0 {
+                state.check_ratio(
+                    &final_name,
+                    archive_compressed,
+                    state.total_out().saturating_add(batch_bytes).saturating_add(actual),
+                )?;
             }
             let reader: Box<dyn Read> = Box::new(io::Cursor::new(buf));
-            batch_bytes = batch_bytes.saturating_add(declared);
+            batch_bytes = batch_bytes.saturating_add(actual);
             batch_entries.push(out);
             batch_readers.push(SourceReader::new(reader));
-            batch_meta.push((final_name, declared));
+            batch_meta.push((final_name, declared, Arc::new(AtomicU64::new(actual))));
         }
         Ok(())
     };
@@ -1482,18 +1548,22 @@ fn edit_impl(
         state.begin_entry(&e.name, Some(e.size))?;
         let entry = ArchiveEntry::from_path(&e.path, e.name.clone());
         let allowance = state.allowance(Some(e.size));
+        let read_count = Arc::new(AtomicU64::new(0));
         let reader: Box<dyn Read> = if e.size == 0 {
             Box::new(io::empty())
         } else {
-            Box::new(LimitedReader::new(
-                BufReader::with_capacity(READ_BUF_CAP, File::open(&e.path)?),
-                allowance,
+            Box::new(SharedCountReader::new(
+                LimitedReader::new(
+                    BufReader::with_capacity(READ_BUF_CAP, File::open(&e.path)?),
+                    allowance,
+                ),
+                Arc::clone(&read_count),
             ))
         };
         batch_bytes = batch_bytes.saturating_add(e.size);
         batch_entries.push(entry);
         batch_readers.push(SourceReader::new(reader));
-        batch_meta.push((e.name.clone(), e.size));
+        batch_meta.push((e.name.clone(), e.size, read_count));
         if batch_entries.len() >= SOLID_MAX_FILES || batch_bytes >= SOLID_MAX_BYTES {
             flush_solid_batch(
                 &mut writer,
@@ -2093,5 +2163,40 @@ mod edit_tests {
         assert_eq!(lzma2_thread_cap(4, 8), 6);
         assert_eq!(lzma2_thread_cap(1, 16), 6);
         assert_eq!(lzma2_thread_cap(9, 1), 1);
+    }
+
+    #[test]
+    fn flush_solid_batch_detects_actual_exceeding_declared() {
+        let dir = tempdir().unwrap();
+        let out_path = dir.path().join("solid.7z");
+        let mut writer = ArchiveWriter::create(&out_path).unwrap();
+        writer.set_content_methods(vec![lzma2_options(Some(1)).into()]);
+        let mut state = LimitState::new(&Limits::default());
+        state.begin_entry("a.txt", Some(4)).unwrap();
+
+        let payload = b"123456".to_vec(); // 6 bytes > declared 4
+        let read_count = Arc::new(AtomicU64::new(0));
+        let reader: Box<dyn Read> = Box::new(SharedCountReader::new(
+            io::Cursor::new(payload),
+            Arc::clone(&read_count),
+        ));
+        let mut entry = ArchiveEntry::new_file("a.txt");
+        entry.size = 4;
+        let mut entries = vec![entry];
+        let mut readers = vec![SourceReader::new(reader)];
+        let mut meta = vec![("a.txt".to_string(), 4u64, read_count)];
+
+        let err = flush_solid_batch(
+            &mut writer,
+            &mut entries,
+            &mut readers,
+            &mut meta,
+            &mut state,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, ArchiveError::Invalid(_)),
+            "expected Invalid when actual > declared, got {err:?}"
+        );
     }
 }

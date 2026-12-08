@@ -10,7 +10,7 @@ use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::error::{ArchiveError, CANCEL_MARKER, LIMIT_MARKER, Result};
 
@@ -95,17 +95,47 @@ pub fn next_ephemeral_task_id() -> TaskId {
     }
 }
 
+/// How long an inactive (not yet entered or orphaned) task entry is retained
+/// before TTL cleanup may evict it when the registry grows large.
+const INACTIVE_TASK_TTL: Duration = Duration::from_secs(300);
+
 /// Progress and cancellation state for a single task.
-#[derive(Default)]
 pub struct TaskState {
     done: AtomicU64,
     total: AtomicU64,
     cancel: AtomicBool,
+    active: AtomicBool,
+    created_at: Instant,
+}
+
+impl Default for TaskState {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl TaskState {
     fn new() -> Self {
-        Self::default()
+        Self::with_created_at(Instant::now())
+    }
+
+    fn with_created_at(created_at: Instant) -> Self {
+        Self {
+            done: AtomicU64::new(0),
+            total: AtomicU64::new(0),
+            cancel: AtomicBool::new(false),
+            active: AtomicBool::new(false),
+            created_at,
+        }
+    }
+
+    fn set_active(&self, active: bool) {
+        self.active.store(active, Ordering::Relaxed);
+    }
+
+    /// Whether a worker is currently executing this task inside a [`TaskGuard`].
+    pub fn is_active(&self) -> bool {
+        self.active.load(Ordering::Relaxed)
     }
 
     /// Reset progress to `0/total` (does not touch the cancel flag).
@@ -172,7 +202,9 @@ pub fn task_register(id: TaskId) -> Arc<TaskState> {
 /// Drop `id` from the registry. No-op if it is absent.
 pub fn task_unregister(id: TaskId) {
     let mut map = tasks().lock().unwrap_or_else(|e| e.into_inner());
-    map.remove(&id);
+    if let Some(state) = map.remove(&id) {
+        state.set_active(false);
+    }
 }
 
 /// Look up the state for `id`, if it exists.
@@ -185,12 +217,16 @@ pub fn task_progress_get(id: TaskId) -> (u64, u64) {
     task_state(id).map(|s| s.get()).unwrap_or((0, 0))
 }
 
+fn prune_stale_tasks(map: &mut HashMap<TaskId, Arc<TaskState>>, now: Instant, ttl: Duration) {
+    map.retain(|_, st| st.is_active() || now.saturating_duration_since(st.created_at) < ttl);
+}
+
 /// Request cancellation of `id`, inserting a cancelled [`TaskState`] if the
 /// worker has not yet entered [`TaskGuard::new`].
 pub fn task_request_cancel(id: TaskId) {
     let mut map = tasks().lock().unwrap_or_else(|e| e.into_inner());
     if map.len() > 256 {
-        map.retain(|_, st| !st.is_cancelled() || st.get() != (0, 0));
+        prune_stale_tasks(&mut map, Instant::now(), INACTIVE_TASK_TTL);
     }
     let state = map
         .entry(id)
@@ -245,6 +281,7 @@ impl TaskGuard {
     /// Bind the calling thread to `id`.
     pub fn new(id: TaskId) -> Self {
         let state = task_register(id);
+        state.set_active(true);
         set_current_task(id);
         state.reset(0);
         Self(id)
@@ -910,11 +947,59 @@ pub fn create_output_file(path: &Path) -> Result<File> {
     Ok(File::create(path)?)
 }
 
+/// True when `chmod(2)` failed only because the underlying filesystem does not
+/// allow or support Unix permission changes (e.g. Android FUSE/sdcardfs, exFAT,
+/// vFAT, ChromeOS shared storage, or read-only mounts).
+#[cfg(unix)]
+pub(crate) fn is_nonfatal_mode_error(err: &io::Error) -> bool {
+    if matches!(
+        err.kind(),
+        io::ErrorKind::PermissionDenied
+            | io::ErrorKind::Unsupported
+            | io::ErrorKind::ReadOnlyFilesystem
+    ) {
+        return true;
+    }
+    const EPERM: i32 = 1;
+    const EROFS: i32 = 30;
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    const EOPNOTSUPP: i32 = 95;
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    const EOPNOTSUPP: i32 = 45;
+    matches!(err.raw_os_error(), Some(EPERM | EOPNOTSUPP | EROFS))
+}
+
+/// True when `symlink(2)` failed because the underlying filesystem denies or
+/// does not support symbolic links (e.g. Android shared storage / FUSE / FAT).
+#[cfg(unix)]
+pub(crate) fn is_nonfatal_symlink_error(err: &io::Error) -> bool {
+    if matches!(
+        err.kind(),
+        io::ErrorKind::PermissionDenied | io::ErrorKind::Unsupported
+    ) {
+        return true;
+    }
+    const EPERM: i32 = 1;
+    const EACCES: i32 = 13;
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    const EOPNOTSUPP: i32 = 95;
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    const EOPNOTSUPP: i32 = 45;
+    matches!(err.raw_os_error(), Some(EPERM | EACCES | EOPNOTSUPP))
+}
+
 /// Set a Unix mode, always masking off suid/sgid/sticky bits.
+///
+/// Treats `PermissionDenied`, `Unsupported`, and `EPERM`/`EOPNOTSUPP`/`EROFS`
+/// as non-fatal so extraction succeeds on Android FUSE/sdcardfs/exFAT/vFAT.
 #[cfg(unix)]
 pub fn set_mode(path: &Path, mode: u32) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
-    fs::set_permissions(path, fs::Permissions::from_mode(mode & 0o777))?;
+    if let Err(e) = fs::set_permissions(path, fs::Permissions::from_mode(mode & 0o777))
+        && !is_nonfatal_mode_error(&e)
+    {
+        return Err(e.into());
+    }
     Ok(())
 }
 
@@ -970,9 +1055,15 @@ pub fn apply_dir_mtimes_bottom_up(mut entries: Vec<(PathBuf, u64)>) {
 
 /// Virtual concatenated `Read + Seek` view across ordered multi-volume segment
 /// files (used by split ZIP `.z01`/`.zip.001` and multi-volume 7z `.7z.001`).
+///
+/// Keeps at most one segment [`File`] open at a time so archives split into
+/// hundreds or thousands of volumes never exhaust the per-process FD limit
+/// (`EMFILE`) on Android.
 pub struct ConcatReader {
-    files: Vec<File>,
+    paths: Vec<PathBuf>,
     sizes: Vec<u64>,
+    offsets: Vec<u64>,
+    current: Option<(usize, File)>,
     pos: u64,
     total: u64,
 }
@@ -980,40 +1071,52 @@ pub struct ConcatReader {
 impl ConcatReader {
     /// Open an ordered list of segment files as one contiguous seekable stream.
     pub fn open(paths: &[PathBuf]) -> io::Result<Self> {
-        let mut files = Vec::with_capacity(paths.len());
+        let mut stored_paths = Vec::with_capacity(paths.len());
         let mut sizes = Vec::with_capacity(paths.len());
+        let mut offsets = Vec::with_capacity(paths.len());
         let mut total = 0u64;
         for p in paths {
-            let f = File::open(p)?;
-            let len = f.metadata()?.len();
+            let len = fs::metadata(p)?.len();
+            offsets.push(total);
             total = total.saturating_add(len);
-            files.push(f);
+            stored_paths.push(p.clone());
             sizes.push(len);
         }
         Ok(Self {
-            files,
+            paths: stored_paths,
             sizes,
+            offsets,
+            current: None,
             pos: 0,
             total,
         })
     }
 
     fn locate(&self) -> (usize, u64) {
-        let mut base = 0u64;
-        for (i, s) in self.sizes.iter().enumerate() {
-            if self.pos < base.saturating_add(*s) {
-                return (i, self.pos.saturating_sub(base));
-            }
-            base = base.saturating_add(*s);
+        if self.paths.is_empty() {
+            return (0, 0);
         }
-        let last = self.files.len().saturating_sub(1);
-        (last, *self.sizes.last().unwrap_or(&0))
+        let idx = self
+            .offsets
+            .partition_point(|&off| off <= self.pos)
+            .saturating_sub(1);
+        (idx, self.pos.saturating_sub(self.offsets[idx]))
+    }
+
+    fn file_for(&mut self, idx: usize) -> io::Result<&mut File> {
+        if !matches!(self.current, Some((cur_idx, _)) if cur_idx == idx) {
+            // Drop the previous handle before opening the next so peak open FDs == 1.
+            self.current = None;
+            let file = File::open(&self.paths[idx])?;
+            self.current = Some((idx, file));
+        }
+        Ok(&mut self.current.as_mut().expect("current segment opened").1)
     }
 }
 
 impl Read for ConcatReader {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        if buf.is_empty() || self.pos >= self.total || self.files.is_empty() {
+        if buf.is_empty() || self.pos >= self.total || self.paths.is_empty() {
             return Ok(0);
         }
         let mut done = 0usize;
@@ -1023,10 +1126,11 @@ impl Read for ConcatReader {
             if off >= end {
                 break;
             }
-            self.files[idx].seek(SeekFrom::Start(off))?;
             let room = buf.len() - done;
             let cap = (end - off).min(room as u64) as usize;
-            let n = self.files[idx].read(&mut buf[done..done + cap])?;
+            let file = self.file_for(idx)?;
+            file.seek(SeekFrom::Start(off))?;
+            let n = file.read(&mut buf[done..done + cap])?;
             if n == 0 {
                 break;
             }
@@ -1620,5 +1724,150 @@ mod tests {
         let mut big = vec![0u8; 128 * 1024];
         let err2 = cancel_reader.read(&mut big).unwrap_err();
         assert!(err2.to_string().contains(CANCEL_MARKER));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn nonfatal_mode_and_symlink_error_classifiers() {
+        assert!(is_nonfatal_mode_error(&io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "denied"
+        )));
+        assert!(is_nonfatal_mode_error(&io::Error::new(
+            io::ErrorKind::Unsupported,
+            "unsupported"
+        )));
+        assert!(is_nonfatal_mode_error(&io::Error::from_raw_os_error(1))); // EPERM
+        assert!(is_nonfatal_mode_error(&io::Error::from_raw_os_error(30))); // EROFS
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        assert!(is_nonfatal_mode_error(&io::Error::from_raw_os_error(95))); // EOPNOTSUPP
+        assert!(!is_nonfatal_mode_error(&io::Error::new(
+            io::ErrorKind::NotFound,
+            "missing"
+        )));
+
+        // Non-existent path must still error out from set_mode.
+        let missing = Path::new("/nonexistent-karchiver-set-mode-test");
+        assert!(matches!(set_mode(missing, 0o644), Err(ArchiveError::Io(_))));
+
+        assert!(is_nonfatal_symlink_error(&io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "denied"
+        )));
+        assert!(is_nonfatal_symlink_error(&io::Error::new(
+            io::ErrorKind::Unsupported,
+            "unsupported"
+        )));
+        assert!(is_nonfatal_symlink_error(&io::Error::from_raw_os_error(1))); // EPERM
+        assert!(is_nonfatal_symlink_error(&io::Error::from_raw_os_error(13))); // EACCES
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        assert!(is_nonfatal_symlink_error(&io::Error::from_raw_os_error(95))); // EOPNOTSUPP
+        assert!(!is_nonfatal_symlink_error(&io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "exists"
+        )));
+    }
+
+    #[test]
+    fn concat_reader_uses_single_open_file_across_many_segments() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut paths = Vec::new();
+        let mut expected = Vec::new();
+        for i in 0..120u8 {
+            let seg = dir.path().join(format!("part.{i:03}"));
+            let data = if i % 10 == 0 {
+                Vec::new() // exercise zero-length segments
+            } else {
+                vec![i; (i as usize % 7) + 1]
+            };
+            fs::write(&seg, &data).unwrap();
+            expected.extend_from_slice(&data);
+            paths.push(seg);
+        }
+
+        let mut reader = ConcatReader::open(&paths).unwrap();
+        assert!(
+            reader.current.is_none(),
+            "open() must not hold segment file descriptors open"
+        );
+        let mut actual = Vec::new();
+        reader.read_to_end(&mut actual).unwrap();
+        assert_eq!(actual, expected);
+        assert!(reader.current.is_some());
+
+        // Seek backwards across segments and verify exact slice reads.
+        let mid = (expected.len() / 2) as u64;
+        assert_eq!(reader.seek(SeekFrom::Start(mid)).unwrap(), mid);
+        let mut slice = vec![0u8; 32];
+        reader.read_exact(&mut slice).unwrap();
+        assert_eq!(&slice[..], &expected[mid as usize..mid as usize + 32]);
+
+        // Seek from end and verify bounds check.
+        assert_eq!(
+            reader.seek(SeekFrom::End(-4)).unwrap(),
+            (expected.len() - 4) as u64
+        );
+        let mut tail = [0u8; 4];
+        reader.read_exact(&mut tail).unwrap();
+        assert_eq!(&tail[..], &expected[expected.len() - 4..]);
+        assert!(reader.seek(SeekFrom::End(1)).is_err());
+    }
+
+    #[test]
+    fn prune_stale_tasks_keeps_active_and_fresh_precancelled_entries() {
+        let now = Instant::now();
+        let ttl = Duration::from_secs(60);
+        let expired = now.checked_sub(Duration::from_secs(120)).unwrap_or(now);
+
+        let mut map: HashMap<TaskId, Arc<TaskState>> = HashMap::new();
+
+        // Active task older than TTL, cancelled with (0, 0) progress -> MUST be kept.
+        let active_old = Arc::new(TaskState::with_created_at(expired));
+        active_old.set_active(true);
+        active_old.request_cancel();
+        map.insert(1, active_old);
+
+        // Fresh inactive pre-cancelled task -> MUST be kept.
+        let fresh_precancel = Arc::new(TaskState::with_created_at(now));
+        fresh_precancel.request_cancel();
+        map.insert(2, fresh_precancel);
+
+        // Expired inactive task -> MUST be evicted (if clock allowed subtraction).
+        if expired < now {
+            let stale_inactive = Arc::new(TaskState::with_created_at(expired));
+            stale_inactive.request_cancel();
+            map.insert(3, stale_inactive);
+        }
+
+        prune_stale_tasks(&mut map, now, ttl);
+        assert!(map.contains_key(&1), "active task must never be evicted");
+        assert!(
+            map.contains_key(&2),
+            "fresh pre-cancelled task must not be evicted before TaskGuard::new"
+        );
+        if expired < now {
+            assert!(!map.contains_key(&3), "expired inactive task must be evicted");
+        }
+    }
+
+    #[test]
+    fn task_request_cancel_preserves_fresh_precancel_when_registry_exceeds_256() {
+        let _guard = PROGRESS_TEST_LOCK.lock().unwrap();
+        let base: TaskId = 0x55_0000;
+        let ids: Vec<TaskId> = (0..270).map(|i| base + i).collect();
+        for &id in &ids {
+            task_request_cancel(id);
+        }
+        // The very first fresh pre-cancelled task must still be cancelled when TaskGuard starts.
+        {
+            let _task = TaskGuard::new(ids[0]);
+            assert!(
+                is_cancelled(),
+                "fresh pre-cancelled task must survive >256 registry cleanup"
+            );
+        }
+        for &id in &ids[1..] {
+            task_unregister(id);
+        }
     }
 }

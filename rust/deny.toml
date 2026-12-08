@@ -1,0 +1,40 @@
+# cargo-deny configuration for karchiver_rs
+# Run with: cargo deny check
+
+[graph]
+targets = [
+    "aarch64-linux-android",
+    "x86_64-linux-android",
+    "x86_64-unknown-linux-gnu",
+]
+
+[advisories]
+yanked = "warn"
+ignore = [
+    { id = "CVE-2026-70622", reason = "tar::Builder::append_dir_all is never called; KArchiver walks sources explicitly with walkdir::WalkDir::follow_links(false) and skips symlinks." },
+]
+
+[licenses]
+allow = [
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "MIT",
+    "MPL-2.0",
+    "Unicode-3.0",
+    "Zlib",
+]
+
+[bans]
+multiple-versions = "warn"
+wildcards = "allow"
+skip = [
+    # Transitive split: zip 9.9.0 requires lzma-rust2 0.25.x while sevenz-rust2 0.27.0 and karchiver_rs use 0.26.x.
+    { crate = "lzma-rust2@0.25.0", reason = "Pinned transitively by zip 9.9.0; sevenz-rust2 0.27.0 and karchiver_rs use lzma-rust2 0.26.x." },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

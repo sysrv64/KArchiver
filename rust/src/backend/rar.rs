@@ -61,6 +61,8 @@ fn map_err(e: RarsError, have_password: bool) -> ArchiveError {
         }
         RarsError::Cancelled => ArchiveError::Cancelled,
         RarsError::MemoryLimitExceeded { .. }
+        | RarsError::MemberOutputLimitExceeded { .. }
+        | RarsError::TotalOutputLimitExceeded { .. }
         | RarsError::Rar50BufferedDecodeLimitExceeded { .. } => ArchiveError::limit(msg),
         RarsError::CrcMismatch { .. }
         | RarsError::Crc32Mismatch { .. }
@@ -505,8 +507,7 @@ fn compress_impl(
             )
             .map_err(|e| map_err(e, password.is_some()))?;
     }
-    let resources =
-        WriterResources::default().with_temp_dir(af.path().parent().unwrap_or(Path::new(".")));
+    let resources = WriterResources::default().with_temp_dir(std::env::temp_dir());
     let progress = CancelProgress::new();
     let out = File::options()
         .write(true)
@@ -1098,6 +1099,22 @@ fn test_impl(archive: &Path, limits: &Limits, password: Option<&[u8]>) -> Result
         state.check_ratio("archive", archive_compressed, total_size)?;
     }
     crate::io_util::progress_reset(total_size);
+    // `rars::Archive::test_with_options_and_callback` invokes `on_member` with
+    // `ExtractedEntryMeta` only (no decoded payload bytes are passed to the
+    // callback). To enforce `max_entry_size`, `max_total_size`, and compression
+    // ratio limits against the *actual* decoded byte stream (not just declared
+    // headers), pass `with_max_member_output_bytes` and `with_max_total_output_bytes`
+    // in `ArchiveReadOptions`, which `rars` enforces even on discarded test output.
+    let total_cap = if archive_compressed > 0 {
+        limits
+            .max_total_size
+            .min(state.ratio_allowance(archive_compressed))
+    } else {
+        limits.max_total_size
+    };
+    let test_opts = read_options(clean, limits)
+        .with_max_member_output_bytes(limits.max_entry_size)
+        .with_max_total_output_bytes(total_cap);
     let mut on_member = |meta: &ExtractedEntryMeta| -> RarsResult<()> {
         if is_cancelled() {
             return Err(rars::Error::Cancelled);
@@ -1110,13 +1127,9 @@ fn test_impl(archive: &Path, limits: &Limits, password: Option<&[u8]>) -> Result
         Ok(())
     };
     let test_res = if volumes.len() == 1 {
-        volumes[0].test_with_options_and_callback(read_options(clean, limits), &mut on_member)
+        volumes[0].test_with_options_and_callback(test_opts, &mut on_member)
     } else {
-        rars::test_volumes_with_options_and_callback(
-            &volumes,
-            read_options(clean, limits),
-            &mut on_member,
-        )
+        rars::test_volumes_with_options_and_callback(&volumes, test_opts, &mut on_member)
     };
     match test_res {
         Ok(()) => Ok(TestReport {
@@ -1144,5 +1157,40 @@ fn test_impl(archive: &Path, limits: &Limits, password: Option<&[u8]>) -> Result
                 }),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn rar_compress_uses_temp_dir_and_test_enforces_decoded_limits() {
+        let dir = tempdir().unwrap();
+        let src = dir.path().join("sample.txt");
+        let payload = vec![b'A'; 4096];
+        std::fs::write(&src, &payload).unwrap();
+        let archive = dir.path().join("sample.rar");
+
+        compress(
+            std::slice::from_ref(&src),
+            &archive,
+            &Limits::default(),
+            &CompressionOptions::default(),
+        )
+        .unwrap();
+
+        let report = test(&archive, &Limits::default()).unwrap();
+        assert!(report.ok());
+        assert_eq!(report.entries, 1);
+        assert_eq!(report.total_size, 4096);
+
+        let tight = Limits {
+            max_total_size: 1024,
+            ..Limits::default()
+        };
+        let err = test(&archive, &tight).unwrap_err();
+        assert!(matches!(err, ArchiveError::LimitExceeded(_)));
     }
 }

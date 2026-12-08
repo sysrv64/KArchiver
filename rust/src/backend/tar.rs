@@ -18,7 +18,7 @@ use zstd::stream::write::Encoder as ZstdEncoder;
 
 use crate::backend::{
     CompressionOptions, ContentMatch, LevelScale, PreviewEntry, PreviewListing, SourceEntry,
-    TestFailure, TestReport, collect_sources,
+    TestFailure, TestReport, collect_sources, push_test_failure,
 };
 use crate::content_search::{MAX_SEARCH_MATCHES, Scanner};
 use crate::error::{ArchiveError, Result, classify_io};
@@ -404,6 +404,8 @@ fn extract_entry<R: Read>(
         .map(|p| p.to_string_lossy().into_owned())
         .map_err(ArchiveError::backend)?;
 
+    state.begin_entry(&name, Some(0))?;
+
     if filter.is_some_and(|f| !crate::backend::filter_matches(&name, f)) {
         if entry_type.is_file() || entry.size() > 0 {
             let declared = entry.size();
@@ -442,7 +444,6 @@ fn extract_entry<R: Read>(
     }
 
     if entry_type == EntryType::Directory {
-        state.begin_entry(&name, Some(0))?;
         let out = safe_join(root, &name)?;
         create_dir_all_checked(root, &out)?;
         if mtime_millis > 0 {
@@ -452,7 +453,6 @@ fn extract_entry<R: Read>(
     }
 
     if entry_type == EntryType::Symlink {
-        state.begin_entry(&name, Some(0))?;
         let out = safe_join(root, &name)?;
         let parent = out
             .parent()
@@ -466,14 +466,23 @@ fn extract_entry<R: Read>(
         let target = target.to_string_lossy().into_owned();
         safe_link_target(root, &out, &target)?;
         #[cfg(unix)]
-        std::os::unix::fs::symlink(&target, &out)?;
+        if let Err(e) = std::os::unix::fs::symlink(&target, &out) {
+            if crate::io_util::is_nonfatal_symlink_error(&e) {
+                log_warn(format!(
+                    "skipping symlink {} -> {}: {e}",
+                    out.display(),
+                    target
+                ));
+                return Ok(());
+            }
+            return Err(e.into());
+        }
         #[cfg(not(unix))]
         log_warn(format!("skipping symlink {} -> {}", out.display(), target));
         return Ok(());
     }
 
     if entry_type == EntryType::Link {
-        state.begin_entry(&name, Some(0))?;
         let out = safe_join(root, &name)?;
         let parent = out
             .parent()
@@ -508,7 +517,7 @@ fn extract_entry<R: Read>(
     create_dir_all_checked(root, parent)?;
     reject_symlink_ancestors(root, &out)?;
 
-    state.begin_entry(&name, Some(declared))?;
+    state.check_entry_size(&name, declared)?;
     if archive_compressed > 0 {
         state.check_ratio(
             &name,
@@ -943,10 +952,8 @@ fn test_with_reader(
                 if err.is_fatal() {
                     return Err(err);
                 }
-                failures.push(TestFailure {
-                    name: "tar entry".to_string(),
-                    reason: err.to_string(),
-                });
+                state.begin_entry("tar entry", Some(0))?;
+                push_test_failure(&mut failures, "tar entry".to_string(), err.to_string());
                 continue;
             }
         };
@@ -954,25 +961,21 @@ fn test_with_reader(
         let name = match entry.path().map(|p| p.to_string_lossy().into_owned()) {
             Ok(n) => n,
             Err(e) => {
-                failures.push(TestFailure {
-                    name: "tar entry".to_string(),
-                    reason: e.to_string(),
-                });
+                state.begin_entry("tar entry", Some(0))?;
+                push_test_failure(&mut failures, "tar entry".to_string(), e.to_string());
                 continue;
             }
         };
         count += 1;
-        if entry_type == EntryType::Directory {
-            match state.begin_entry(&name, Some(0)) {
-                Ok(()) => {}
-                Err(e) if e.is_fatal() => return Err(e),
-                Err(e) => {
-                    failures.push(TestFailure {
-                        name,
-                        reason: e.to_string(),
-                    });
-                }
+        match state.begin_entry(&name, Some(0)) {
+            Ok(()) => {}
+            Err(e) if e.is_fatal() => return Err(e),
+            Err(e) => {
+                push_test_failure(&mut failures, name, e.to_string());
+                continue;
             }
+        }
+        if entry_type == EntryType::Directory {
             continue;
         }
         if entry_type == EntryType::Symlink || entry_type == EntryType::Link {
@@ -982,41 +985,44 @@ fn test_with_reader(
                 Ok(()) => {}
                 Err(e) if e.is_fatal() => return Err(e),
                 Err(e) => {
-                    failures.push(TestFailure {
-                        name,
-                        reason: e.to_string(),
-                    });
+                    push_test_failure(&mut failures, name, e.to_string());
                 }
             }
             continue;
         }
         if !entry_type.is_file() {
-            failures.push(TestFailure {
+            push_test_failure(
+                &mut failures,
                 name,
-                reason: format!("unsupported tar entry type {entry_type:?}"),
-            });
+                format!("unsupported tar entry type {entry_type:?}"),
+            );
             continue;
         }
         if crate::io_util::sanitize_entry_name(&name).is_err() {
-            failures.push(TestFailure {
-                name,
-                reason: "unsafe entry name".to_string(),
-            });
+            push_test_failure(&mut failures, name, "unsafe entry name".to_string());
+            let mut limited = LimitedReader::without_progress(&mut entry, state.allowance(None));
             let mut sink = io::sink();
-            let _ = io::copy(&mut entry, &mut sink);
+            if let Err(err) = fast_copy(&mut limited, &mut sink).map_err(classify_io)
+                && err.is_fatal()
+            {
+                return Err(err);
+            }
             continue;
         }
         let declared = entry.size();
-        match state.begin_entry(&name, Some(declared)) {
+        match state.check_entry_size(&name, declared) {
             Ok(()) => {}
             Err(e) if e.is_fatal() => return Err(e),
             Err(e) => {
-                failures.push(TestFailure {
-                    name,
-                    reason: e.to_string(),
-                });
+                push_test_failure(&mut failures, name, e.to_string());
+                let mut limited =
+                    LimitedReader::without_progress(&mut entry, state.allowance(None));
                 let mut sink = io::sink();
-                let _ = io::copy(&mut entry, &mut sink);
+                if let Err(err) = fast_copy(&mut limited, &mut sink).map_err(classify_io)
+                    && err.is_fatal()
+                {
+                    return Err(err);
+                }
                 continue;
             }
         }
@@ -1053,19 +1059,13 @@ fn test_with_reader(
                     }
                     Err(e) if e.is_fatal() => return Err(e),
                     Err(e) => {
-                        failures.push(TestFailure {
-                            name,
-                            reason: e.to_string(),
-                        });
+                        push_test_failure(&mut failures, name, e.to_string());
                     }
                 }
             }
             Err(e) if e.is_fatal() => return Err(e),
             Err(e) => {
-                failures.push(TestFailure {
-                    name,
-                    reason: e.to_string(),
-                });
+                push_test_failure(&mut failures, name, e.to_string());
             }
         }
     }
@@ -1076,10 +1076,7 @@ fn test_with_reader(
         if e.is_fatal() {
             return Err(e);
         }
-        failures.push(TestFailure {
-            name: String::new(),
-            reason: e.to_string(),
-        });
+        push_test_failure(&mut failures, String::new(), e.to_string());
     }
 
     Ok(TestReport {
@@ -1485,6 +1482,7 @@ fn edit_tar_inner<W: Write>(
             check_cancelled()?;
             let mtime = source_mtime(&a.path);
             if a.is_dir {
+                state.begin_entry(&a.name, Some(0))?;
                 let mut header = Header::new_gnu();
                 header.set_entry_type(EntryType::Directory);
                 header.set_mode(0o755);
@@ -1496,6 +1494,8 @@ fn edit_tar_inner<W: Write>(
                     .map_err(ArchiveError::backend)?;
             } else {
                 let size = std::fs::metadata(&a.path)?.len();
+                state.begin_entry(&a.name, Some(size))?;
+                let allowance = state.allowance(Some(size));
                 let mut header = Header::new_gnu();
                 header.set_entry_type(EntryType::Regular);
                 header.set_mode(0o644);
@@ -1503,10 +1503,19 @@ fn edit_tar_inner<W: Write>(
                 header.set_mtime(mtime);
                 header.set_cksum();
                 let file = File::open(&a.path)?;
-                let mut reader = BufReader::with_capacity(IO_BUF_CAP, file);
-                builder
+                let mut reader = LimitedReader::without_progress(
+                    CancelReader::new(BufReader::with_capacity(IO_BUF_CAP, file)),
+                    allowance,
+                );
+                let append_res = builder
                     .append_data(&mut header, &a.name, &mut reader)
-                    .map_err(ArchiveError::backend)?;
+                    .map_err(classify_io);
+                let written = reader.count();
+                if let Err(err) = append_res {
+                    state.account_bytes(written)?;
+                    return Err(err);
+                }
+                state.finish_entry(&a.name, Some(size), written)?;
             }
             progress_add(1);
         }
@@ -1786,5 +1795,113 @@ mod edit_tests {
             items.iter().all(|i| !i.name.ends_with("t.tar")),
             "archive must never be added into itself"
         );
+    }
+
+    #[test]
+    fn extract_counts_fifo_entries_against_max_entries() {
+        let dir = tempdir().unwrap();
+        let archive = dir.path().join("fifos.tar");
+        {
+            let f = File::create(&archive).unwrap();
+            let mut b = Builder::new(f);
+            for i in 0..4 {
+                let mut h = Header::new_gnu();
+                h.set_entry_type(EntryType::Fifo);
+                h.set_size(0);
+                h.set_mode(0o644);
+                h.set_cksum();
+                b.append_data(&mut h, format!("pipe_{i}"), io::empty()).unwrap();
+            }
+            b.finish().unwrap();
+        }
+        let tight = Limits {
+            max_entries: 2,
+            ..Limits::default()
+        };
+        let out = dir.path().join("out");
+        let err = extract(&archive, &out, Format::Tar, &tight).unwrap_err();
+        assert!(matches!(err, ArchiveError::LimitExceeded(_)));
+    }
+
+    #[test]
+    fn test_tar_counts_symlinks_caps_failures_and_propagates_fatal_on_drain() {
+        let dir = tempdir().unwrap();
+        // 1. Symlinks count toward max_entries.
+        let sym_tar = dir.path().join("syms.tar");
+        {
+            let f = File::create(&sym_tar).unwrap();
+            let mut b = Builder::new(f);
+            for i in 0..4 {
+                let mut h = Header::new_gnu();
+                h.set_entry_type(EntryType::Symlink);
+                h.set_size(0);
+                h.set_mode(0o777);
+                h.set_cksum();
+                b.append_link(&mut h, format!("link_{i}"), "target.txt").unwrap();
+            }
+            b.finish().unwrap();
+        }
+        let tight = Limits {
+            max_entries: 2,
+            ..Limits::default()
+        };
+        let err = test(&sym_tar, Format::Tar, &tight).unwrap_err();
+        assert!(matches!(err, ArchiveError::LimitExceeded(_)));
+
+        // 2. Cap failures at MAX_TEST_FAILURES.
+        let bad_tar = dir.path().join("many_bad.tar");
+        let total_bad = crate::backend::MAX_TEST_FAILURES + 20;
+        {
+            let f = File::create(&bad_tar).unwrap();
+            let mut b = Builder::new(f);
+            for i in 0..total_bad {
+                let mut h = Header::new_gnu();
+                h.set_entry_type(EntryType::Fifo);
+                h.set_size(0);
+                h.set_mode(0o644);
+                h.set_cksum();
+                b.append_data(&mut h, format!("fifo_{i}"), io::empty()).unwrap();
+            }
+            b.finish().unwrap();
+        }
+        let report = test(&bad_tar, Format::Tar, &Limits::default()).unwrap();
+        assert_eq!(report.entries, total_bad);
+        assert_eq!(report.failures.len(), crate::backend::MAX_TEST_FAILURES);
+
+        // 3. Draining an unsafe-named entry must propagate fatal LimitExceeded (read_budget).
+        let unsafe_tar = dir.path().join("unsafe_big.tar");
+        {
+            let f = File::create(&unsafe_tar).unwrap();
+            let mut b = Builder::new(f);
+            let payload = vec![0x42u8; 4096];
+            let mut h = Header::new_gnu();
+            h.set_entry_type(EntryType::Regular);
+            h.set_size(payload.len() as u64);
+            h.set_mode(0o644);
+            let raw_name = b"../escape.bin";
+            h.as_gnu_mut().unwrap().name[..raw_name.len()].copy_from_slice(raw_name);
+            h.set_cksum();
+            b.append(&h, &payload[..]).unwrap();
+            b.finish().unwrap();
+        }
+        let tiny_budget = Limits {
+            read_budget: 2048,
+            ..Limits::default()
+        };
+        let err = test(&unsafe_tar, Format::Tar, &tiny_budget).unwrap_err();
+        assert!(matches!(err, ArchiveError::LimitExceeded(_)));
+    }
+
+    #[test]
+    fn edit_tar_add_files_honors_cancellation() {
+        let dir = tempdir().unwrap();
+        let archive = make_tar(dir.path());
+        let extra_file = dir.path().join("extra.bin");
+        std::fs::write(&extra_file, vec![0x11u8; 1024]).unwrap();
+
+        let _task = crate::io_util::TaskGuard::ephemeral();
+        crate::io_util::request_cancel();
+        let err = add_files(&archive, Format::Tar, &[extra_file], "").unwrap_err();
+        assert!(matches!(err, ArchiveError::Cancelled));
     }
 }

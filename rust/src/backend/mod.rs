@@ -121,10 +121,25 @@ pub struct PreviewListing {
     pub encrypted: bool,
 }
 
+/// Hard cap on collected [`TestFailure`] records during archive verification so
+/// malformed archives with hundreds of thousands of bad entries cannot OOM the JVM.
+pub const MAX_TEST_FAILURES: usize = 1_000;
+
 #[derive(Debug, Clone)]
 pub struct TestFailure {
     pub name: String,
     pub reason: String,
+}
+
+/// Append a [`TestFailure`] up to [`MAX_TEST_FAILURES`].
+pub(crate) fn push_test_failure(
+    failures: &mut Vec<TestFailure>,
+    name: String,
+    reason: String,
+) {
+    if failures.len() < MAX_TEST_FAILURES {
+        failures.push(TestFailure { name, reason });
+    }
 }
 
 #[derive(Debug, Clone)]
