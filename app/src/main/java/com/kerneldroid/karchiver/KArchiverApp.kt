@@ -46,6 +46,7 @@ class KArchiverApp : Application(), SingletonImageLoader.Factory {
     private fun cleanupStaleCaches() {
         val now = System.currentTimeMillis()
         val incomingCutoff = now - INCOMING_STALE_MS
+        val stagingCutoff = now - STAGING_STALE_MS
         runCatching {
             File(cacheDir, "undo-delete").deleteRecursively()
         }
@@ -62,6 +63,15 @@ class KArchiverApp : Application(), SingletonImageLoader.Factory {
                 }
             }
         }
+        runCatching {
+            cacheDir.listFiles()?.forEach { child ->
+                val name = child.name
+                val isTempStaging = name == "open" || STALE_CACHE_PREFIXES.any { name.startsWith(it) }
+                if (isTempStaging && child.lastModified() in 1L until stagingCutoff) {
+                    runCatching { child.deleteRecursively() }
+                }
+            }
+        }
     }
 
     override fun newImageLoader(context: PlatformContext): ImageLoader =
@@ -74,5 +84,16 @@ class KArchiverApp : Application(), SingletonImageLoader.Factory {
 
     companion object {
         private const val INCOMING_STALE_MS = 15L * 60L * 1000L
+        private const val STAGING_STALE_MS = 60L * 60L * 1000L
+        private val STALE_CACHE_PREFIXES = listOf(
+            "elevated-compress-",
+            "saf-compress-",
+            "saf-extract-",
+            "elevated-out-",
+            "elevated-",
+            "saf-entries-",
+            "saf-meta-",
+            "explorer-",
+        )
     }
 }

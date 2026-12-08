@@ -43,4 +43,12 @@ class LogReportTest {
         val empty = tmp.newFile("empty.log")
         assertEquals("", LogReport.readTail(empty))
     }
+
+    @Test
+    fun readCappedBoundsOversizedStream() {
+        val payload = "A".repeat(4096)
+        val result = LogReport.readCapped(payload.byteInputStream(), maxBytes = 256)
+        assertTrue(result.startsWith("A".repeat(256)))
+        assertTrue(result.contains("truncated at 256 bytes"))
+    }
 }

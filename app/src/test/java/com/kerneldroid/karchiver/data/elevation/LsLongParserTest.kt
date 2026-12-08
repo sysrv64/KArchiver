@@ -1,6 +1,7 @@
 package com.kerneldroid.karchiver.data.elevation
 
 import java.io.File
+import java.util.Calendar
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -59,9 +60,25 @@ class LsLongParserTest {
     @Test
     fun parsesOldDateFormatWithYearAdjustment() {
         val output = "-rw-r--r-- 1 root root 5 Sep 18 12:34 old.txt\n"
-        val now = 1_700_000_000_000L
-        val entry = parseLsLong(dir, output, now = now).single()
-        assertTrue(entry.modified > 0L)
+        val refCurrentYear = Calendar.getInstance().apply {
+            set(2026, Calendar.NOVEMBER, 14, 10, 0, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+        val currentEntry = parseLsLong(dir, output, now = refCurrentYear).single()
+        val currentCal = Calendar.getInstance().apply { timeInMillis = currentEntry.modified }
+        assertEquals(2026, currentCal.get(Calendar.YEAR))
+        assertEquals(Calendar.SEPTEMBER, currentCal.get(Calendar.MONTH))
+        assertEquals(18, currentCal.get(Calendar.DAY_OF_MONTH))
+
+        val refRollover = Calendar.getInstance().apply {
+            set(2026, Calendar.FEBRUARY, 10, 10, 0, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+        val rolloverEntry = parseLsLong(dir, output, now = refRollover).single()
+        val rolloverCal = Calendar.getInstance().apply { timeInMillis = rolloverEntry.modified }
+        assertEquals(2025, rolloverCal.get(Calendar.YEAR))
+        assertEquals(Calendar.SEPTEMBER, rolloverCal.get(Calendar.MONTH))
+        assertEquals(18, rolloverCal.get(Calendar.DAY_OF_MONTH))
     }
 
     @Test

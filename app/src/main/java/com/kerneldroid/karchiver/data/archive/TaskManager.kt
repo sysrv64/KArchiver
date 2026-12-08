@@ -33,7 +33,7 @@ data class ArchiveTask(
 }
 
 object TaskManager {
-    const val MAX_PARALLEL = 3
+    const val MAX_PARALLEL = 2
 
     private val lock = Any()
     private val nextId = AtomicLong(0L)

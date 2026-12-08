@@ -70,9 +70,6 @@ class PrivilegedFSService : IPrivilegedFS.Stub() {
             for (i in offset until end) {
                 out.add(entries[i])
             }
-            if (end >= entries.size) {
-                evictSnapshot(key)
-            }
             return out
         } catch (_: Throwable) {
             return null
@@ -346,19 +343,19 @@ class PrivilegedFSService : IPrivilegedFS.Stub() {
         return dstCanon == srcCanon || dstCanon.startsWith("$srcCanon/")
     }
 
-    private fun copyRecursively(src: File, dst: File): Boolean {
+    private fun copyRecursively(src: File, dst: File, isRoot: Boolean = true): Boolean {
         val isLink = try {
             Files.isSymbolicLink(src.toPath())
         } catch (_: Throwable) {
             false
         }
-        if (isLink) return false
+        if (isLink) return !isRoot
         if (src.isDirectory) {
             if (isSameOrDescendant(src, dst)) return false
             if (!dst.exists() && !dst.mkdirs() && !dst.isDirectory) return false
             val children = src.listFiles() ?: return false
             for (child in children) {
-                if (!copyRecursively(child, File(dst, child.name))) return false
+                if (!copyRecursively(child, File(dst, child.name), isRoot = false)) return false
             }
             return true
         }

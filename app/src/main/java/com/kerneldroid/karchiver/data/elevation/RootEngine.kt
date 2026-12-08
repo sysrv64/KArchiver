@@ -30,8 +30,6 @@ sealed interface RootStatus {
     data object Unavailable : RootStatus
 }
 
-data class ExecResult(val code: Int, val stdout: String)
-
 object RootEngine : ElevatedFS {
     private const val TAG = "RootEngine"
     private const val PROBE_COMMAND = "id -u"
@@ -40,14 +38,11 @@ object RootEngine : ElevatedFS {
     private const val CALL_TIMEOUT_MS = 30_000L
     private const val CALL_MIN_TIMEOUT_MS = 1_000L
     private const val CALL_MAX_TIMEOUT_MS = 120_000L
-    private const val PROBE_ONESHOT_TIMEOUT_MS = 15_000L
-    private const val HANDSHAKE_TIMEOUT_MS = 6_000L
+    private const val HANDSHAKE_TIMEOUT_MS = 15_000L
     private const val KILL_GRACE_MS = 2_000L
-    private const val STREAM_JOIN_MS = 5_000L
+    private const val STDERR_JOIN_MS = 500L
     private const val MAX_OUTPUT_CHARS = 2_000_000
     private const val MAX_ERROR_CHARS = 8_192
-    private const val MISSING_CODE = 127
-    private const val FAILED_CODE = 125
     private const val MARK_PREFIX = "__KARCHIVER_MARK_"
     private const val HELLO_PREFIX = "__KARCHIVER_HELLO_"
     private const val SHELL_DEAD = "\u0000__KARCHIVER_SHELL_DEAD__"
@@ -76,8 +71,6 @@ object RootEngine : ElevatedFS {
     private var mountMasterRejected = false
     @kotlin.jvm.Volatile
     private var suBinarySeen = false
-    val degradedNamespace: Boolean
-        get() = mountMasterRejected
 
     private var shellProcess: Process? = null
     private var shellWriter: BufferedWriter? = null
@@ -92,16 +85,9 @@ object RootEngine : ElevatedFS {
     private enum class SpawnResult {
         Ready,
         Missing,
+        UnsupportedFlag,
         Failed,
     }
-
-    private data class OneShotRaw(
-        val code: Int,
-        val stdout: String,
-        val stderr: String,
-        val missing: Boolean,
-        val failed: Boolean,
-    )
 
     suspend fun refresh() {
         probe()
@@ -115,51 +101,6 @@ object RootEngine : ElevatedFS {
         withContext(Dispatchers.IO) {
             shellLock.withLock {
                 destroyShellLocked()
-            }
-        }
-    }
-
-    suspend fun execOneShot(script: String, timeoutMs: Long = 60000): ExecResult {
-        return withContext(Dispatchers.IO) {
-            try {
-                if (isFreshNegative()) {
-                    val absent = _status.value is RootStatus.Unavailable
-                    return@withContext ExecResult(if (absent) MISSING_CODE else FAILED_CODE, "")
-                }
-                val su = discoverSuBinary()
-                val useMaster = !mountMasterRejected
-                val first = runOneShotInternal(
-                    if (useMaster) listOf(su, "--mount-master", "-c", script) else listOf(su, "-c", script),
-                    timeoutMs,
-                )
-                if (first.missing) {
-                    if (suBinarySeen) invalidate() else noteMissing()
-                    return@withContext ExecResult(MISSING_CODE, first.stdout)
-                }
-                if (useMaster && first.code != 0 && isUnsupportedFlag(first.stdout, first.stderr)) {
-                    mountMasterRejected = true
-                    val second = runOneShotInternal(listOf(su, "-c", script), timeoutMs)
-                    if (second.missing) {
-                        if (suBinarySeen) invalidate() else noteMissing()
-                        return@withContext ExecResult(MISSING_CODE, second.stdout)
-                    }
-                    if (!second.failed) {
-                        if (second.code == 0) noteSuccess()
-                    } else {
-                        invalidate()
-                    }
-                    return@withContext ExecResult(second.code, second.stdout)
-                }
-                if (!first.failed) {
-                    if (first.code == 0) noteSuccess()
-                } else {
-                    invalidate()
-                }
-                ExecResult(first.code, first.stdout)
-            } catch (_: Exception) {
-                KLog.e(TAG, "execOneShot failed")
-                invalidate()
-                ExecResult(FAILED_CODE, "")
             }
         }
     }
@@ -386,7 +327,7 @@ object RootEngine : ElevatedFS {
                 try {
                     when (ensureShellLocked()) {
                         SpawnResult.Missing -> ExecOutcome.Missing
-                        SpawnResult.Failed -> ExecOutcome.Failed
+                        SpawnResult.Failed, SpawnResult.UnsupportedFlag -> ExecOutcome.Failed
                         SpawnResult.Ready -> {
                             val first = sendLocked(script, timeoutMs)
                             if (first !is ExecOutcome.Failed) {
@@ -396,7 +337,7 @@ object RootEngine : ElevatedFS {
                                 when (ensureShellLocked()) {
                                     SpawnResult.Ready -> sendLocked(script, timeoutMs)
                                     SpawnResult.Missing -> ExecOutcome.Missing
-                                    SpawnResult.Failed -> ExecOutcome.Failed
+                                    SpawnResult.Failed, SpawnResult.UnsupportedFlag -> ExecOutcome.Failed
                                 }
                             }
                         }
@@ -440,30 +381,26 @@ object RootEngine : ElevatedFS {
             } else {
                 destroyShellLocked()
             }
-            var masterAttemptFailed = false
             var anyNotMissing = false
             for (args in shellSpawnChain()) {
                 val isMasterForm = args.contains("--mount-master") || args.contains("-mm")
                 when (tryStartShell(args)) {
                     SpawnResult.Ready -> {
-                        if (!isMasterForm && masterAttemptFailed) {
-                            mountMasterRejected = true
-                        }
                         return SpawnResult.Ready
                     }
                     SpawnResult.Missing -> {}
-                    SpawnResult.Failed -> {
+                    SpawnResult.UnsupportedFlag -> {
                         anyNotMissing = true
-                        if (isMasterForm) masterAttemptFailed = true
+                        if (isMasterForm) {
+                            mountMasterRejected = true
+                        }
+                    }
+                    SpawnResult.Failed -> {
+                        return SpawnResult.Failed
                     }
                 }
             }
-            if (!anyNotMissing) {
-                return runOneShotInternal(listOf(discoverSuBinary(), "-c", PROBE_COMMAND), PROBE_ONESHOT_TIMEOUT_MS).let { raw ->
-                    if (raw.missing) SpawnResult.Missing else SpawnResult.Failed
-                }
-            }
-            return SpawnResult.Failed
+            return if (anyNotMissing) SpawnResult.Failed else SpawnResult.Missing
         } catch (_: Exception) {
             return SpawnResult.Failed
         }
@@ -501,24 +438,26 @@ object RootEngine : ElevatedFS {
             }
         }, "karchiver-root-stdout")
         readerThread.isDaemon = true
-        val stderrThread = Thread({
-            drainCapped(process.errorStream, MAX_ERROR_CHARS)
-        }, "karchiver-root-stderr")
-        stderrThread.isDaemon = true
+        val stderrDrain = startDrain(process.errorStream, MAX_ERROR_CHARS)
         readerThread.start()
-        stderrThread.start()
         val writer = BufferedWriter(OutputStreamWriter(process.outputStream))
         shellProcess = process
         shellWriter = writer
         shellLines = queue
         val token = HELLO_PREFIX + UUID.randomUUID().toString().replace("-", "")
+        val handshakeStdout = StringBuilder()
         try {
             writer.write("printf '\n%s\n' '$token'")
             writer.newLine()
             writer.flush()
         } catch (_: Exception) {
+            stderrDrain.join(STDERR_JOIN_MS)
             destroyShellLocked()
-            return SpawnResult.Failed
+            return if (isUnsupportedFlag(handshakeStdout.toString(), stderrDrain.content())) {
+                SpawnResult.UnsupportedFlag
+            } else {
+                SpawnResult.Failed
+            }
         }
         val deadline = SystemClock.elapsedRealtime() + HANDSHAKE_TIMEOUT_MS
         try {
@@ -529,13 +468,25 @@ object RootEngine : ElevatedFS {
                     return SpawnResult.Failed
                 }
                 val line = queue.poll(remaining, TimeUnit.MILLISECONDS)
-                if (line == null || line == SHELL_DEAD) {
+                if (line == null) {
                     destroyShellLocked()
                     return SpawnResult.Failed
+                }
+                if (line == SHELL_DEAD) {
+                    stderrDrain.join(STDERR_JOIN_MS)
+                    destroyShellLocked()
+                    return if (isUnsupportedFlag(handshakeStdout.toString(), stderrDrain.content())) {
+                        SpawnResult.UnsupportedFlag
+                    } else {
+                        SpawnResult.Failed
+                    }
                 }
                 if (line.contains(token)) {
                     suBinarySeen = true
                     return SpawnResult.Ready
+                }
+                if (handshakeStdout.length < MAX_ERROR_CHARS) {
+                    handshakeStdout.append(line).append('\n')
                 }
             }
         } catch (_: InterruptedException) {
@@ -641,56 +592,14 @@ object RootEngine : ElevatedFS {
         }
     }
 
-    private fun runOneShotInternal(args: List<String>, timeoutMs: Long): OneShotRaw {
-        var process: Process? = null
-        try {
-            try {
-                process = ProcessBuilder(args).redirectErrorStream(false).start()
-            } catch (_: IOException) {
-                return OneShotRaw(MISSING_CODE, "", "", true, false)
-            } catch (_: SecurityException) {
-                return OneShotRaw(MISSING_CODE, "", "", true, false)
-            }
-            val active = process ?: return OneShotRaw(MISSING_CODE, "", "", true, false)
-            suBinarySeen = true
-            val outputDrain = startDrain(active.inputStream, MAX_OUTPUT_CHARS)
-            val errorDrain = startDrain(active.errorStream, MAX_ERROR_CHARS)
-            val finished = try {
-                active.waitFor(timeoutMs.coerceIn(CALL_MIN_TIMEOUT_MS, CALL_MAX_TIMEOUT_MS), TimeUnit.MILLISECONDS)
-            } catch (_: InterruptedException) {
-                Thread.currentThread().interrupt()
-                false
-            } catch (_: Exception) {
-                false
-            }
-            if (!finished) {
-                destroyOneShot(active)
-                outputDrain.join(STREAM_JOIN_MS)
-                errorDrain.join(STREAM_JOIN_MS)
-                return OneShotRaw(FAILED_CODE, outputDrain.content(), errorDrain.content(), false, true)
-            }
-            outputDrain.join(STREAM_JOIN_MS)
-            errorDrain.join(STREAM_JOIN_MS)
-            val code = try {
-                active.exitValue()
-            } catch (_: Exception) {
-                FAILED_CODE
-            }
-            return OneShotRaw(code, outputDrain.content(), errorDrain.content(), false, false)
-        } catch (_: Exception) {
-            return OneShotRaw(FAILED_CODE, "", "", false, true)
-        } finally {
-            destroyOneShot(process)
-        }
-    }
-
-    private fun isUnsupportedFlag(stdout: String, stderr: String): Boolean {
+    internal fun isUnsupportedFlag(stdout: String, stderr: String): Boolean {
         val combined = (stdout + "\n" + stderr).lowercase(Locale.US)
         if (combined.contains("--mount-master")) return true
         if (combined.contains("mount-master")) return true
         if (combined.contains("unrecognized option")) return true
         if (combined.contains("unknown option")) return true
         if (combined.contains("invalid option")) return true
+        if (combined.contains("illegal option")) return true
         return false
     }
 
@@ -699,45 +608,6 @@ object RootEngine : ElevatedFS {
         handle.thread.isDaemon = true
         handle.thread.start()
         return handle
-    }
-
-    private fun drainCapped(stream: InputStream, cap: Int) {
-        var kept = 0
-        val buffer = ByteArray(4096)
-        try {
-            stream.use { input ->
-                while (true) {
-                    val read = try {
-                        input.read(buffer)
-                    } catch (_: Exception) {
-                        break
-                    }
-                    if (read < 0) break
-                    kept += read
-                    if (kept >= cap + 4096) {
-                        try {
-                            while (input.read(buffer) >= 0) {
-                            }
-                        } catch (_: Exception) {
-                        }
-                        break
-                    }
-                }
-            }
-        } catch (_: Exception) {
-        }
-    }
-
-    private fun destroyOneShot(process: Process?) {
-        if (process == null) return
-        try {
-            if (!process.isAlive) return
-            process.destroy()
-            if (!process.waitFor(KILL_GRACE_MS, TimeUnit.MILLISECONDS)) {
-                process.destroyForcibly()
-            }
-        } catch (_: Exception) {
-        }
     }
 
     private fun shellQuote(value: String): String {

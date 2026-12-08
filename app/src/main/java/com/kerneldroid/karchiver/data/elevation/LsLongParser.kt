@@ -113,12 +113,14 @@ private fun parseLsDate(date: String, time: String, now: Long): Long {
             SimpleDateFormat("MMM d yyyy", Locale.US).parse("$date $time")?.time ?: 0L
         } else {
             val parsed = SimpleDateFormat("MMM d HH:mm", Locale.US).parse("$date $time") ?: return 0L
-            val value = Calendar.getInstance().apply { timeInMillis = parsed.time }
             val reference = Calendar.getInstance().apply { timeInMillis = now }
-            val future = value.get(Calendar.MONTH) > reference.get(Calendar.MONTH) ||
-                (value.get(Calendar.MONTH) == reference.get(Calendar.MONTH) &&
-                    value.get(Calendar.DAY_OF_MONTH) > reference.get(Calendar.DAY_OF_MONTH))
-            if (future) value.add(Calendar.YEAR, -1)
+            val value = Calendar.getInstance().apply {
+                timeInMillis = parsed.time
+                set(Calendar.YEAR, reference.get(Calendar.YEAR))
+            }
+            if (value.after(reference)) {
+                value.add(Calendar.YEAR, -1)
+            }
             value.timeInMillis
         }
     } catch (_: Exception) {

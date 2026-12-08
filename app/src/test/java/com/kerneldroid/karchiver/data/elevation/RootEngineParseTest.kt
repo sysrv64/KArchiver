@@ -78,4 +78,12 @@ class RootEngineParseTest {
         assertEquals("beta", detailedTruncated[1].file.name)
         assertTrue(detailedTruncated[1].isDirectory)
     }
+
+    @Test
+    fun isUnsupportedFlagDistinguishesBadFlagFromPermissionDenied() {
+        assertTrue(RootEngine.isUnsupportedFlag("", "su: unrecognized option '--mount-master'"))
+        assertTrue(RootEngine.isUnsupportedFlag("", "su: invalid option -- m"))
+        assertFalse(RootEngine.isUnsupportedFlag("", "Permission denied"))
+        assertFalse(RootEngine.isUnsupportedFlag("", ""))
+    }
 }

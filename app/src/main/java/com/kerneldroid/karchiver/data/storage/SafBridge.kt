@@ -56,7 +56,7 @@ class SafBridge(private val context: Context, private val grants: SafGrants) {
         withContext(Dispatchers.IO) {
             try {
                 for (file in files) {
-                    val binding = bindingFor(file, volumes) ?: return@withContext false
+                    val binding = bindingFor(file, volumes, forWrite = true) ?: return@withContext false
                     if (binding.third.isEmpty()) return@withContext false
                     if (!SafFs.deleteRecursively(appContext, binding.second, binding.third)) {
                         return@withContext false
@@ -73,7 +73,7 @@ class SafBridge(private val context: Context, private val grants: SafGrants) {
             try {
                 val trimmed = name.trim()
                 if (trimmed.isEmpty() || trimmed.contains('/')) return@withContext false
-                val binding = bindingFor(parent, volumes) ?: return@withContext false
+                val binding = bindingFor(parent, volumes, forWrite = true) ?: return@withContext false
                 val rel = if (binding.third.isEmpty()) trimmed else binding.third + "/" + trimmed
                 SafFs.makeDirs(appContext, binding.second, rel)
             } catch (_: Exception) {
@@ -86,7 +86,7 @@ class SafBridge(private val context: Context, private val grants: SafGrants) {
             try {
                 val trimmed = name.trim()
                 if (trimmed.isEmpty() || trimmed.contains('/')) return@withContext false
-                val binding = bindingFor(parent, volumes) ?: return@withContext false
+                val binding = bindingFor(parent, volumes, forWrite = true) ?: return@withContext false
                 SafFs.createFile(appContext, binding.second, binding.third, trimmed)
             } catch (_: Exception) {
                 false
@@ -98,7 +98,7 @@ class SafBridge(private val context: Context, private val grants: SafGrants) {
             try {
                 val trimmed = newName.trim()
                 if (trimmed.isEmpty() || trimmed.contains('/')) return@withContext false
-                val binding = bindingFor(file, volumes) ?: return@withContext false
+                val binding = bindingFor(file, volumes, forWrite = true) ?: return@withContext false
                 if (binding.third.isEmpty()) return@withContext false
                 SafFs.rename(appContext, binding.second, binding.third, trimmed)
             } catch (_: Exception) {
@@ -113,7 +113,7 @@ class SafBridge(private val context: Context, private val grants: SafGrants) {
         volumes: List<AppVolume>
     ): Boolean = withContext(Dispatchers.IO) {
         try {
-            val binding = bindingFor(destDir, volumes) ?: return@withContext false
+            val binding = bindingFor(destDir, volumes, forWrite = true) ?: return@withContext false
             for (item in items) {
                 if (!item.source.exists()) return@withContext false
                 if (!SafFs.copyIn(appContext, binding.second, binding.third, item.source, item.destName)) {
@@ -123,11 +123,13 @@ class SafBridge(private val context: Context, private val grants: SafGrants) {
             if (move) {
                 for (item in items) {
                     val src = item.source
-                    try {
-                        val removed = if (src.isDirectory) src.deleteRecursively() else src.delete()
-                        if (!removed && src.exists()) return@withContext false
+                    val removed = try {
+                        if (src.isDirectory) src.deleteRecursively() else src.delete()
                     } catch (_: Exception) {
-                        return@withContext false
+                        false
+                    }
+                    if (!removed && src.exists()) {
+                        if (!deleteTargets(listOf(src), volumes)) return@withContext false
                     }
                 }
             }
@@ -169,7 +171,7 @@ class SafBridge(private val context: Context, private val grants: SafGrants) {
         withContext(Dispatchers.IO) {
             try {
                 if (!stagedDir.isDirectory || !stagedDir.canRead()) return@withContext false
-                val binding = bindingFor(destDir, volumes) ?: return@withContext false
+                val binding = bindingFor(destDir, volumes, forWrite = true) ?: return@withContext false
                 val kids = stagedDir.listFiles() ?: return@withContext false
                 for (kid in kids) {
                     if (!SafFs.copyIn(appContext, binding.second, binding.third, kid)) {
@@ -193,9 +195,13 @@ class SafBridge(private val context: Context, private val grants: SafGrants) {
             }
         }
 
-    private suspend fun bindingFor(file: File, volumes: List<AppVolume>): Triple<AppVolume, Uri, String>? {
+    private suspend fun bindingFor(
+        file: File,
+        volumes: List<AppVolume>,
+        forWrite: Boolean = false
+    ): Triple<AppVolume, Uri, String>? {
         return try {
-            val binding = grants.bindingForFile(file, volumes) ?: return null
+            val binding = grants.bindingForFile(file, volumes, forWrite = forWrite) ?: return null
             val base = binding.baseDir
             val rel = relativeTo(file, base) ?: return null
             Triple(binding.volume, binding.treeUri, rel)

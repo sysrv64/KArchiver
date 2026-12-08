@@ -10,9 +10,13 @@ import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.system.Os
 import java.io.File
+import java.io.InputStream
 import java.net.URLDecoder
+import java.util.UUID
 
 object IncomingUriResolver {
+
+    internal const val MAX_CACHE_COPY_BYTES: Long = 4L * 1024L * 1024L * 1024L
 
     fun resolve(context: Context, uri: Uri): File? {
         return when (uri.scheme?.lowercase()) {
@@ -222,37 +226,69 @@ object IncomingUriResolver {
         for (candidate in candidates) {
             if (candidate.isFile) return candidate
         }
-
-        val displayName = queryDisplayName(context.contentResolver, uri)
-            ?: rawPath.substringAfterLast('/').takeIf { it.isNotBlank() }
-        if (!displayName.isNullOrBlank()) {
-            val commonDirs = listOf(
-                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
-                File(externalRoot, "Download/Telegram"),
-                File(externalRoot, "Telegram/Telegram Documents"),
-                File(externalRoot, "Telegram/Telegram Files"),
-                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS)
-            )
-            for (dir in commonDirs) {
-                val candidate = File(dir, displayName)
-                if (candidate.isFile) return candidate
-            }
-        }
         null
     }.getOrNull()
 
     private fun copyToCache(context: Context, uri: Uri): File? = runCatching {
         val rawName = queryDisplayName(context.contentResolver, uri)
-            ?: uri.lastPathSegment?.substringAfterLast('/')
-            ?: "incoming-${System.currentTimeMillis()}"
-        val safeName = rawName.substringAfterLast('/').ifBlank { "incoming-${System.currentTimeMillis()}" }
-        val dir = File(context.cacheDir, "incoming").apply { mkdirs() }
+            ?: uri.lastPathSegment
+        val safeName = sanitizeIncomingFileName(rawName)
+        val dir = File(File(context.cacheDir, "incoming"), UUID.randomUUID().toString()).apply { mkdirs() }
         val out = File(dir, safeName)
-        context.contentResolver.openInputStream(uri)?.use { input ->
-            out.outputStream().use { input.copyTo(it) }
-        } ?: return null
+        val ok = context.contentResolver.openInputStream(uri)?.use { input ->
+            copyStreamWithLimit(input, out, MAX_CACHE_COPY_BYTES)
+        } ?: false
+        if (!ok) {
+            runCatching { dir.deleteRecursively() }
+            return null
+        }
         out
     }.getOrNull()
+
+    internal fun sanitizeIncomingFileName(rawName: String?): String {
+        val tail = rawName
+            ?.substringAfterLast('/')
+            ?.substringAfterLast('\\')
+            .orEmpty()
+        val cleaned = buildString(tail.length) {
+            for (ch in tail) {
+                if (ch == '/' || ch == '\\' || ch.code < 0x20 || ch.code == 0x7F) continue
+                append(ch)
+            }
+        }.trim()
+        if (cleaned.isEmpty() || cleaned == "." || cleaned == "..") {
+            return "incoming-${System.currentTimeMillis()}"
+        }
+        return if (cleaned.length > 200) cleaned.takeLast(200) else cleaned
+    }
+
+    internal fun copyStreamWithLimit(
+        input: InputStream,
+        out: File,
+        maxBytes: Long = MAX_CACHE_COPY_BYTES
+    ): Boolean {
+        val buffer = ByteArray(64 * 1024)
+        var total = 0L
+        return try {
+            out.outputStream().use { output ->
+                while (true) {
+                    val n = input.read(buffer)
+                    if (n < 0) break
+                    total += n
+                    if (total > maxBytes) {
+                        output.close()
+                        runCatching { out.delete() }
+                        return false
+                    }
+                    output.write(buffer, 0, n)
+                }
+            }
+            true
+        } catch (_: Exception) {
+            runCatching { out.delete() }
+            false
+        }
+    }
 
     internal fun queryDisplayName(resolver: ContentResolver, uri: Uri): String? = runCatching {
         resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->

@@ -160,8 +160,16 @@ class DeepSearch(private val repo: FileSystemRepository) {
             }
             return ContentMatch(line, snippet.orEmpty())
         }
-        val direct = runCatching { scanner.scan(item.file.inputStream(), distinct) }.getOrNull()
-        if (direct != null) return direct
+        var openedDirect = false
+        val direct = try {
+            item.file.inputStream().use { ins ->
+                openedDirect = true
+                scanner.scan(ins, distinct)
+            }
+        } catch (_: Exception) {
+            null
+        }
+        if (openedDirect) return direct
         if (elevated != null && canUseElevatedForPath(item.file.absolutePath, write = false)) {
             val pfd = runCatching { elevated.openReadFd(item.file.absolutePath) }.getOrNull()
             if (pfd != null) {
@@ -170,6 +178,25 @@ class DeepSearch(private val repo: FileSystemRepository) {
                         scanner.scan(ins, distinct)
                     }
                 }.getOrNull()
+            }
+            if (item.size > options.maxScanBytes) return null
+            val stageParent = repo.tempDir?.apply { mkdirs() }
+            val tmp = runCatching {
+                if (stageParent != null) File.createTempFile("elevated-search-", ".tmp", stageParent)
+                else File.createTempFile("elevated-search-", ".tmp")
+            }.getOrNull()
+            if (tmp != null) {
+                return try {
+                    if (elevated.copyInto(item.file, tmp)) {
+                        runCatching {
+                            tmp.inputStream().use { ins -> scanner.scan(ins, distinct) }
+                        }.getOrNull()
+                    } else {
+                        null
+                    }
+                } finally {
+                    runCatching { tmp.delete() }
+                }
             }
         }
         return null

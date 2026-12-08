@@ -874,6 +874,16 @@ class ArchiveService : Service() {
             return
         }
         cancelAll()
+        synchronized(lock) {
+            pollJob?.cancel()
+            pollJob = null
+            if (foregroundStarted) {
+                runCatching { ServiceCompat.stopForeground(this, Service.STOP_FOREGROUND_REMOVE) }
+                foregroundStarted = false
+            }
+        }
+        releaseWakeLock()
+        stopSelf()
     }
 
     override fun onDestroy() {

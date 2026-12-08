@@ -1,10 +1,18 @@
 package com.kerneldroid.karchiver.data
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
 
 class IncomingUriResolverTest {
+
+    @get:Rule
+    val tempFolder = TemporaryFolder()
 
     @Test
     fun normalizesPrimaryUser0Paths() {
@@ -52,5 +60,30 @@ class IncomingUriResolverTest {
     fun rejectsProcAndPipePaths() {
         assertNull(IncomingUriResolver.normalizeRealPath("/proc/self/fd/42", "/storage/emulated/10"))
         assertNull(IncomingUriResolver.normalizeRealPath("pipe:[12345]", "/storage/emulated/10"))
+    }
+
+    @Test
+    fun sanitizeIncomingFileNameStripsSeparatorsControlCharsAndDotNames() {
+        assertEquals("archive.zip", IncomingUriResolver.sanitizeIncomingFileName("foo/bar/archive.zip"))
+        assertEquals("archive.zip", IncomingUriResolver.sanitizeIncomingFileName("C:\\temp\\archive.zip"))
+        assertEquals("clean.7z", IncomingUriResolver.sanitizeIncomingFileName("cl\u0000e\nan\r\t.7z"))
+        assertTrue(IncomingUriResolver.sanitizeIncomingFileName("..").startsWith("incoming-"))
+        assertTrue(IncomingUriResolver.sanitizeIncomingFileName(".").startsWith("incoming-"))
+        assertTrue(IncomingUriResolver.sanitizeIncomingFileName("../../").startsWith("incoming-"))
+        assertTrue(IncomingUriResolver.sanitizeIncomingFileName(null).startsWith("incoming-"))
+    }
+
+    @Test
+    fun copyStreamWithLimitEnforcesCapAndDeletesPartialFile() {
+        val okOut = File(tempFolder.root, "ok.bin")
+        val okData = ByteArray(1024) { 0x2A }
+        assertTrue(IncomingUriResolver.copyStreamWithLimit(okData.inputStream(), okOut, maxBytes = 1024))
+        assertTrue(okOut.isFile)
+        assertEquals(1024L, okOut.length())
+
+        val tooBigOut = File(tempFolder.root, "too-big.bin")
+        val tooBigData = ByteArray(2048) { 0x55 }
+        assertFalse(IncomingUriResolver.copyStreamWithLimit(tooBigData.inputStream(), tooBigOut, maxBytes = 1024))
+        assertFalse(tooBigOut.exists())
     }
 }

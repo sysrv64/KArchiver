@@ -239,8 +239,10 @@ class FileSystemRepository {
             }
         }
 
-        val scopedStorageHiddenEmpty = raw != null &&
-            raw.isEmpty() &&
+        val ownPkg = com.kerneldroid.karchiver.BuildConfig.APPLICATION_ID
+        val onlyOwnPackageVisible = raw != null &&
+            (raw.isEmpty() || (raw.size == 1 && raw[0].name == ownPkg))
+        val scopedStorageHiddenEmpty = onlyOwnPackageVisible &&
             !safSucceeded &&
             !elevatedSucceeded &&
             isAndroidDataOrObbPath(path.absolutePath) &&
@@ -644,7 +646,8 @@ class FileSystemRepository {
         elevated.mkdirs(destDir)
         for (item in plan) {
             val dst = File(destDir, item.destName)
-            if (move && !dst.exists() && elevated.rename(item.source, dst)) {
+            val dstExists = dst.exists() || runCatching { elevated.stat(dst.absolutePath) }.getOrNull() != null
+            if (move && !dstExists && elevated.rename(item.source, dst)) {
                 continue
             }
             if (!elevated.copyInto(item.source, dst)) {
@@ -873,7 +876,11 @@ class FileSystemRepository {
         val fixed = File(dest.parentFile, normalizeArchiveName(dest.name, format))
         val bridge = if (safAutoFallback) safBridge else null
         val tmp = tempDir
-        var stagingRoot: File? = null
+        val stagingDirs = ArrayList<File>(2)
+        try {
+        var elevatedStageDir: File? = null
+        var safStageDir: File? = null
+        var sourcesStagedByElevated = false
         var effectiveSources = sources
         var outFile = fixed
         var destViaSaf = false
@@ -882,14 +889,16 @@ class FileSystemRepository {
             val needElevatedSrc = sources.any { !it.canRead() && canUseElevatedForPath(it.absolutePath, write = false) }
             if (needElevatedSrc) {
                 tmp.mkdirs()
-                stagingRoot = File(tmp, "elevated-compress-" + System.nanoTime()).apply { mkdirs() }
+                val dir = File(tmp, "elevated-compress-" + System.nanoTime()).apply { mkdirs() }
+                elevatedStageDir = dir
+                stagingDirs.add(dir)
                 val staged = ArrayList<File>(sources.size)
                 var ok = true
                 for (srcFile in sources) {
                     if (srcFile.canRead()) {
                         staged.add(srcFile)
                     } else if (canUseElevatedForPath(srcFile.absolutePath, write = false)) {
-                        val dstStage = File(stagingRoot, srcFile.name)
+                        val dstStage = File(dir, srcFile.name)
                         if (elevated.copyInto(srcFile, dstStage) && dstStage.exists()) {
                             staged.add(dstStage)
                         } else {
@@ -901,24 +910,30 @@ class FileSystemRepository {
                         break
                     }
                 }
-                if (ok) effectiveSources = staged
+                if (ok) {
+                    effectiveSources = staged
+                    sourcesStagedByElevated = true
+                }
             }
             val destParent = fixed.parentFile
             if (destParent != null && !destParent.canWrite() && canUseElevatedForPath(fixed.absolutePath, write = true)) {
-                if (stagingRoot == null) {
+                val dir = elevatedStageDir ?: File(tmp, "elevated-compress-" + System.nanoTime()).apply {
                     tmp.mkdirs()
-                    stagingRoot = File(tmp, "elevated-compress-" + System.nanoTime()).apply { mkdirs() }
+                    mkdirs()
+                    elevatedStageDir = this
+                    stagingDirs.add(this)
                 }
-                outFile = File(stagingRoot, fixed.name)
+                outFile = File(dir, fixed.name)
                 destViaElevated = true
             }
         }
         if (bridge != null && tmp != null) {
             try {
-                if (sources.any { bridge.needsStaging(it) }) {
+                if (!sourcesStagedByElevated && sources.any { bridge.needsStaging(it) }) {
                     tmp.mkdirs()
-                    stagingRoot = File(tmp, "saf-compress-" + System.nanoTime()).apply { mkdirs() }
-                    val root = stagingRoot
+                    val root = File(tmp, "saf-compress-" + System.nanoTime()).apply { mkdirs() }
+                    safStageDir = root
+                    stagingDirs.add(root)
                     val staged = ArrayList<File>(sources.size)
                     var stagedOk = true
                     for (src in sources) {
@@ -936,17 +951,19 @@ class FileSystemRepository {
                     if (stagedOk) effectiveSources = staged
                 }
                 val destParent = fixed.parentFile
-                if (destParent != null && !destParent.canWrite() && bridge.hasGrantFor(destParent, safVolumes)) {
-                    if (stagingRoot == null) {
+                if (!destViaElevated && destParent != null && !destParent.canWrite() && bridge.hasGrantFor(destParent, safVolumes)) {
+                    val dir = safStageDir ?: File(tmp, "saf-compress-" + System.nanoTime()).apply {
                         tmp.mkdirs()
-                        stagingRoot = File(tmp, "saf-compress-" + System.nanoTime()).apply { mkdirs() }
+                        mkdirs()
+                        safStageDir = this
+                        stagingDirs.add(this)
                     }
-                    outFile = File(stagingRoot, fixed.name)
+                    outFile = File(dir, fixed.name)
                     destViaSaf = true
                 }
             } catch (_: Exception) {
-                effectiveSources = sources
-                outFile = fixed
+                if (!sourcesStagedByElevated) effectiveSources = sources
+                if (!destViaElevated) outFile = fixed
                 destViaSaf = false
             }
         }
@@ -1004,11 +1021,12 @@ class FileSystemRepository {
         } else {
             result
         }
-        try {
-            stagingRoot?.deleteRecursively()
-        } catch (_: Exception) {
-        }
         final
+        } finally {
+            for (dir in stagingDirs) {
+                runCatching { dir.deleteRecursively() }
+            }
+        }
     }
 
     private fun isNonRetryableArchiveError(e: Throwable): Boolean {
@@ -1091,6 +1109,11 @@ class FileSystemRepository {
         if (!safAutoFallback) return false
         val bridge = safBridge ?: return false
         val tmp = tempDir ?: return false
+        val archiveReadable = runCatching { archive.canRead() }.getOrDefault(false)
+        val destWritable = runCatching { destDir.canWrite() || (!destDir.exists() && destDir.parentFile?.canWrite() == true) }.getOrDefault(false)
+        if (archiveReadable && destWritable) return false
+        if (!destWritable && !bridge.hasGrantFor(destDir, safVolumes)) return false
+        if (!archiveReadable && !bridge.hasGrantFor(archive, safVolumes)) return false
         return try {
             tmp.mkdirs()
             val staging = File(tmp, "saf-extract-" + System.nanoTime())

@@ -89,6 +89,8 @@ class SafGrants(private val context: Context) {
             val forced = prefs[Keys.FORCE_SAF] ?: emptySet()
             prefs[Keys.FORCE_SAF] = forced - volumeId
         }
+        persistedCache = null
+        persistedCacheAt = 0L
     }
 
     suspend fun grantFor(volumeId: String): Uri? {
