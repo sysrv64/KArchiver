@@ -78,7 +78,7 @@ fn read_content_bytes(env: &mut Env, value: &JByteArray) -> Result<WipedBytes> {
     let len = value
         .len(env)
         .map_err(|e| ArchiveError::backend(format!("invalid Java byte array length: {e}")))?;
-    if (len as usize) > MAX_ENTRY_EDIT_BYTES {
+    if len > MAX_ENTRY_EDIT_BYTES {
         return Err(ArchiveError::limit("content exceeds 16 MiB limit"));
     }
     env.convert_byte_array(value)
