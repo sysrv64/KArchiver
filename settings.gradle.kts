@@ -35,12 +35,15 @@ dependencyResolutionManagement {
 rootProject.name = "KArchiver"
 include(":app")
 
-val karchiverTextDir = file(
-    providers.gradleProperty("karchiver.tools.dir").orNull
-        ?: "../karchiver-tools/karchiver-text"
-)
+val karchiverTextDir = providers.gradleProperty("karchiver.tools.dir").orNull
+    ?.let(::file)
+    ?: listOf(
+        file("karchiver-tools/karchiver-text"),
+        file("../karchiver-tools/karchiver-text")
+    ).firstOrNull { it.isDirectory }
+    ?: file("karchiver-tools/karchiver-text")
 require(karchiverTextDir.isDirectory) {
-    "Missing :karchiver-text module directory at ${karchiverTextDir.absolutePath}"
+    "Missing :karchiver-text module directory at ${karchiverTextDir.absolutePath}. Run 'git submodule update --init --recursive'."
 }
 include(":karchiver-text")
 project(":karchiver-text").projectDir = karchiverTextDir

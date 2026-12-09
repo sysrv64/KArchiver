@@ -41,6 +41,8 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v6
+        with:
+          submodules: recursive
 
       - name: Python CI verification tests
         run: |

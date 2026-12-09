@@ -1,0 +1,3 @@
+[submodule "karchiver-tools"]
+	path = karchiver-tools
+	url = https://github.com/sysrv64/karchiver-tools.git
