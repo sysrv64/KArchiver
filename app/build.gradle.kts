@@ -117,6 +117,7 @@ ksp {
 }
 
 dependencies {
+    implementation(project(":karchiver-text"))
     coreLibraryDesugaring(libs.desugar.jdk.libs)
 
     implementation(libs.androidx.core.ktx)

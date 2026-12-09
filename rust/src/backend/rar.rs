@@ -853,6 +853,128 @@ fn list_detailed_impl(archive: &Path, password: Option<&[u8]>) -> Result<Preview
     Ok(PreviewListing::new(out))
 }
 
+pub fn read_entry_bytes(
+    archive: &Path,
+    entry_name: &str,
+    password: Option<&str>,
+    max_bytes: u64,
+) -> Result<Vec<u8>> {
+    let target = crate::io_util::sanitize_entry_name(entry_name)?
+        .trim_matches('/')
+        .to_string();
+    if target.is_empty() {
+        return Err(ArchiveError::invalid("empty entry name"));
+    }
+    let limits = Limits::default();
+    let clean = password.filter(|p| !p.is_empty()).map(|p| p.as_bytes());
+    let have_password = clean.is_some();
+    let volumes = open_volumes(archive, clean, &limits)?;
+    let archive_compressed = rar_archive_compressed_size(archive);
+    let mut state = LimitState::new(&limits);
+    let ratio_allowance = if archive_compressed > 0 {
+        state.ratio_allowance(archive_compressed)
+    } else {
+        u64::MAX
+    };
+    let shared = Rc::new(RefCell::new(Shared {
+        max_total: limits.max_total_size,
+        max_read: limits.read_budget,
+        ratio_allowance,
+        ..Shared::default()
+    }));
+    let collected: Rc<RefCell<Option<Vec<u8>>>> = Rc::new(RefCell::new(None));
+    let target_started = Rc::new(RefCell::new(false));
+    let early_stop = Arc::new(AtomicBool::new(false));
+
+    struct CollectWriter {
+        buf: Vec<u8>,
+        max_bytes: u64,
+        out: Rc<RefCell<Option<Vec<u8>>>>,
+        shared: Rc<RefCell<Shared>>,
+    }
+    impl Write for CollectWriter {
+        fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+            if is_cancelled() {
+                return Err(io::Error::other(CANCEL_MARKER));
+            }
+            self.shared.borrow_mut().account_written(data.len() as u64)?;
+            let next_len = (self.buf.len() as u64).saturating_add(data.len() as u64);
+            if next_len > self.max_bytes {
+                self.shared.borrow_mut().abort = Some(ArchiveError::limit(format!(
+                    "entry exceeds max {} bytes",
+                    self.max_bytes
+                )));
+                return Err(io::Error::other("karchiver_limit"));
+            }
+            self.buf.extend_from_slice(data);
+            Ok(data.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    impl Drop for CollectWriter {
+        fn drop(&mut self) {
+            if self.shared.borrow().abort.is_none() {
+                *self.out.borrow_mut() = Some(std::mem::take(&mut self.buf));
+            }
+        }
+    }
+
+    let mut open_cb = |meta: &ExtractedEntryMeta| {
+        if is_cancelled() {
+            return Err(rars::Error::Cancelled);
+        }
+        if *target_started.borrow() {
+            early_stop.store(true, Ordering::Relaxed);
+            return Err(rars::Error::Cancelled);
+        }
+        let name = meta.name_lossy();
+        if let Err(e) = state.begin_entry(&name, Some(0)) {
+            shared.borrow_mut().abort = Some(e);
+            return Err(rars::Error::Cancelled);
+        }
+        let trimmed = name.trim_end_matches('/');
+        if trimmed == target {
+            if meta.is_directory || is_symlink(meta) {
+                shared.borrow_mut().abort = Some(ArchiveError::invalid("entry is not a regular file"));
+                return Err(rars::Error::Cancelled);
+            }
+            *target_started.borrow_mut() = true;
+            return Ok(Box::new(CollectWriter {
+                buf: Vec::new(),
+                max_bytes,
+                out: Rc::clone(&collected),
+                shared: Rc::clone(&shared),
+            }) as Box<dyn Write>);
+        }
+        Ok(Box::new(Discard {
+            shared: Rc::clone(&shared),
+        }) as Box<dyn Write>)
+    };
+
+    let result = if volumes.len() == 1 {
+        volumes[0].extract_to_with_options(read_options(clean, &limits), open_cb)
+    } else {
+        rars::extract_volumes_to_with_options(&volumes, read_options(clean, &limits), &mut open_cb)
+    };
+    if is_cancelled() {
+        return Err(ArchiveError::Cancelled);
+    }
+    if let Some(fatal) = shared.borrow_mut().abort.take() {
+        return Err(fatal);
+    }
+    if !early_stop.load(Ordering::Relaxed)
+        && let Err(e) = result
+    {
+        return Err(map_err(e, have_password));
+    }
+    collected
+        .borrow_mut()
+        .take()
+        .ok_or_else(|| ArchiveError::invalid(format!("entry '{target}' not found")))
+}
+
 pub fn search_content(
     archive: &Path,
     needle: &str,

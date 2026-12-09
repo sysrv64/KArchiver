@@ -63,7 +63,24 @@ impl Drop for WipedBytes {
     }
 }
 
+const MAX_ENTRY_EDIT_BYTES: usize = 16 * 1024 * 1024;
+
 fn read_password(env: &mut Env, value: &JByteArray) -> Result<WipedBytes> {
+    env.convert_byte_array(value)
+        .map(WipedBytes)
+        .map_err(|e| ArchiveError::backend(format!("invalid Java byte array: {e}")))
+}
+
+fn read_content_bytes(env: &mut Env, value: &JByteArray) -> Result<WipedBytes> {
+    if value.is_null() {
+        return Err(ArchiveError::invalid("content bytes cannot be null"));
+    }
+    let len = value
+        .len(env)
+        .map_err(|e| ArchiveError::backend(format!("invalid Java byte array length: {e}")))?;
+    if (len as usize) > MAX_ENTRY_EDIT_BYTES {
+        return Err(ArchiveError::limit("content exceeds 16 MiB limit"));
+    }
     env.convert_byte_array(value)
         .map(WipedBytes)
         .map_err(|e| ArchiveError::backend(format!("invalid Java byte array: {e}")))
@@ -1354,6 +1371,133 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_setArchive
             do_set_entry_meta(&archive, &name, modified, mode, pw)
         }));
         finish_void(env, "setArchiveEntryMetaWithTask", outcome)
+    })
+}
+
+fn finish_byte_array<'local>(
+    env: &mut Env<'local>,
+    op: &str,
+    outcome: std::thread::Result<Result<WipedBytes>>,
+) -> JByteArray<'local> {
+    match outcome {
+        Ok(Ok(bytes)) => match env.byte_array_from_slice(&bytes.0) {
+            Ok(arr) => arr,
+            Err(e) => {
+                throw(env, format!("{op} failed: {e}"));
+                JByteArray::default()
+            }
+        },
+        Ok(Err(e)) => {
+            throw(env, format!("{op} failed: {e}"));
+            JByteArray::default()
+        }
+        Err(_) => {
+            throw(env, format!("{op} failed: internal panic"));
+            JByteArray::default()
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_readArchiveEntryBytes<'local>(
+    env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    archive_str: JString<'local>,
+    entry_str: JString<'local>,
+    password_bytes: JByteArray<'local>,
+    max_bytes: jlong,
+) -> JByteArray<'local> {
+    with_safe_env(env, |env| {
+        let outcome = catch_unwind(AssertUnwindSafe(|| -> Result<WipedBytes> {
+            let archive = PathBuf::from(read_string(env, &archive_str)?);
+            let entry_name = read_string(env, &entry_str)?;
+            let password = if password_bytes.is_null() {
+                WipedBytes(Vec::new())
+            } else {
+                read_password(env, &password_bytes)?
+            };
+            let format = format::detect(&archive)?;
+            let cap = if max_bytes <= 0 {
+                16 * 1024 * 1024
+            } else {
+                max_bytes as u64
+            };
+            let bytes =
+                backend::read_entry_bytes(&archive, format, &entry_name, &password.0, cap)?;
+            Ok(WipedBytes(bytes))
+        }));
+        finish_byte_array(env, "readArchiveEntryBytes", outcome)
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_readArchiveEntryBytesFd<'local>(
+    env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    fd: jint,
+    entry_str: JString<'local>,
+    password_bytes: JByteArray<'local>,
+    max_bytes: jlong,
+    name_hint: JString<'local>,
+) -> JByteArray<'local> {
+    with_safe_env(env, |env| {
+        let outcome = catch_unwind(AssertUnwindSafe(|| -> Result<WipedBytes> {
+            let entry_name = read_string(env, &entry_str)?;
+            let password = if password_bytes.is_null() {
+                WipedBytes(Vec::new())
+            } else {
+                read_password(env, &password_bytes)?
+            };
+            let hint = read_optional_string(env, &name_hint)?;
+            let cap = if max_bytes <= 0 {
+                16 * 1024 * 1024
+            } else {
+                max_bytes as u64
+            };
+            let bytes = backend::read_entry_bytes_from_fd(
+                fd,
+                &entry_name,
+                &password.0,
+                cap,
+                hint.as_deref(),
+            )?;
+            Ok(WipedBytes(bytes))
+        }));
+        finish_byte_array(env, "readArchiveEntryBytesFd", outcome)
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_updateArchiveEntryBytes(
+    env: EnvUnowned,
+    _class: JClass,
+    task_id: jlong,
+    archive_str: JString,
+    entry_str: JString,
+    content_bytes: JByteArray,
+    password_bytes: JByteArray,
+) {
+    with_safe_env(env, |env| {
+        let outcome = catch_unwind(AssertUnwindSafe(|| -> Result<()> {
+            let _guard = TaskGuard::for_id(task_id);
+            let archive = PathBuf::from(read_string(env, &archive_str)?);
+            let entry_name = read_string(env, &entry_str)?;
+            let content = read_content_bytes(env, &content_bytes)?;
+            let password = if password_bytes.is_null() {
+                WipedBytes(Vec::new())
+            } else {
+                read_password(env, &password_bytes)?
+            };
+            let format = format::detect(&archive)?;
+            backend::update_entry_bytes_with_password(
+                &archive,
+                format,
+                &entry_name,
+                &content.0,
+                &password.0,
+            )
+        }));
+        finish_void(env, "updateArchiveEntryBytes", outcome)
     })
 }
 

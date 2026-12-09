@@ -309,6 +309,78 @@ fn search_content_with_reader(
     }
 }
 
+pub fn read_entry_bytes(
+    archive: &Path,
+    format: Format,
+    entry_name: &str,
+    max_bytes: u64,
+) -> Result<Vec<u8>> {
+    let expected = output_name(archive)?;
+    let target = crate::io_util::sanitize_entry_name(entry_name)?
+        .trim_matches('/')
+        .to_string();
+    if target.is_empty() {
+        return Err(ArchiveError::invalid("empty entry name"));
+    }
+    if target != expected.trim_matches('/') {
+        return Err(ArchiveError::invalid(format!("entry '{target}' not found")));
+    }
+    let compressed = std::fs::metadata(archive).map(|m| m.len()).unwrap_or(0);
+    let reader = open_decoder(archive, format)?;
+    read_entry_bytes_with_reader(reader, &expected, compressed, max_bytes)
+}
+
+pub fn read_entry_bytes_from_file(
+    file: File,
+    format: Format,
+    entry_name: &str,
+    max_bytes: u64,
+) -> Result<Vec<u8>> {
+    let expected = output_name_opt(None)?;
+    let target = crate::io_util::sanitize_entry_name(entry_name)?
+        .trim_matches('/')
+        .to_string();
+    if target.is_empty() {
+        return Err(ArchiveError::invalid("empty entry name"));
+    }
+    if target != expected.trim_matches('/') {
+        return Err(ArchiveError::invalid(format!("entry '{target}' not found")));
+    }
+    let compressed = file.metadata().map(|m| m.len()).unwrap_or(0);
+    let reader = open_decoder_from_file(file, format)?;
+    read_entry_bytes_with_reader(reader, &expected, compressed, max_bytes)
+}
+
+fn read_entry_bytes_with_reader(
+    reader: Box<dyn Read>,
+    name: &str,
+    compressed: u64,
+    max_bytes: u64,
+) -> Result<Vec<u8>> {
+    check_cancelled()?;
+    let limits = Limits::default();
+    let mut state = LimitState::new(&limits);
+    state.begin_entry(name, None)?;
+    let allowance = state
+        .allowance(None)
+        .min(state.ratio_allowance(compressed));
+    let cap = max_bytes.min(allowance).saturating_add(1);
+    let mut limited = LimitedReader::without_progress(reader, cap);
+    let mut buf = Vec::new();
+    fast_copy(&mut limited, &mut buf).map_err(classify_io)?;
+    let read_bytes = limited.count();
+    state.account_bytes(read_bytes)?;
+    if compressed > 0 {
+        state.check_ratio(name, compressed, read_bytes)?;
+    }
+    if (buf.len() as u64) > max_bytes {
+        return Err(ArchiveError::limit(format!(
+            "entry '{name}' exceeds max {max_bytes} bytes"
+        )));
+    }
+    Ok(buf)
+}
+
 pub fn search_content(
     archive: &Path,
     format: Format,

@@ -106,6 +106,8 @@ import com.kerneldroid.karchiver.data.compressionLevel
 import com.kerneldroid.karchiver.data.defaultCompressFormatEnum
 import com.kerneldroid.karchiver.data.normalizeArchiveName
 import com.kerneldroid.karchiver.data.storage.SafFs
+import com.kerneldroid.karchiver.text.api.KArchiverTextRuntime
+import com.kerneldroid.karchiver.text.api.TextDocumentSource
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -149,6 +151,13 @@ fun ArchiveExplorerRoute(
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
     val haptics = LocalHapticFeedback.current
+    val textEditorLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == android.app.Activity.RESULT_OK) {
+            vm.refresh()
+        }
+    }
 
     val isTempCacheCopy by produceState(
         initialValue = isInsideCacheDirFast(context, archive),
@@ -337,6 +346,25 @@ fun ArchiveExplorerRoute(
             }
             return
         }
+        if (FormatRegistry.isTextFile(entryName) && settings?.useKarchiverTextDefault == true) {
+            val pwChars = vm.currentPasswordChars()
+            try {
+                val intent = KArchiverTextRuntime.createLaunchIntent(
+                    context = context,
+                    source = TextDocumentSource.ArchiveEntry(
+                        archivePath = archive.absolutePath,
+                        entryPath = normalizedPath,
+                        editable = canEdit,
+                        isEncrypted = pwChars != null
+                    ),
+                    passwordChars = pwChars
+                )
+                textEditorLauncher.launch(intent)
+            } finally {
+                pwChars?.fill('\u0000')
+            }
+            return
+        }
         scope.launch {
             val dir = stageSelectionToCache("open", listOf(normalizedPath)) ?: return@launch
             val staged = File(dir, normalizedPath)
@@ -368,18 +396,47 @@ fun ArchiveExplorerRoute(
         }
     }
 
+    var openWithEntryPath by remember { mutableStateOf<String?>(null) }
+
     fun dismissOpenWith() {
         val dir = openWithDir
         openWithDir = null
         openWithFile = null
+        openWithEntryPath = null
         if (dir != null) deleteStaged(dir)
     }
 
     fun pickOpenWith(app: ResolveInfo) {
         val target = openWithFile ?: return
         val dir = openWithDir
+        val entryPath = openWithEntryPath
         openWithDir = null
         openWithFile = null
+        openWithEntryPath = null
+        if (app.activityInfo.packageName == context.packageName &&
+            (app.activityInfo.name == "com.kerneldroid.karchiver.text.ui.ExternalTextOpenActivity" ||
+                app.activityInfo.name == "com.kerneldroid.karchiver.text.ui.KArchiverTextActivity") &&
+            entryPath != null
+        ) {
+            if (dir != null) deleteStaged(dir)
+            val pwChars = vm.currentPasswordChars()
+            try {
+                val intent = KArchiverTextRuntime.createLaunchIntent(
+                    context = context,
+                    source = TextDocumentSource.ArchiveEntry(
+                        archivePath = archive.absolutePath,
+                        entryPath = entryPath,
+                        editable = canEdit,
+                        isEncrypted = pwChars != null
+                    ),
+                    passwordChars = pwChars
+                )
+                textEditorLauncher.launch(intent)
+            } finally {
+                pwChars?.fill('\u0000')
+            }
+            return
+        }
         val mime = FormatRegistry.forExtension(target.extension).mime
         launchOpenWith(context, target, mime, app).onFailure {
             addError = context.getString(R.string.archive_cannot_open_with)
@@ -404,6 +461,7 @@ fun ArchiveExplorerRoute(
             openWithApps = queryOpenWith(context, staged, mime)
             openWithDir = dir
             openWithFile = staged
+            openWithEntryPath = normalizedPath
         }
     }
 

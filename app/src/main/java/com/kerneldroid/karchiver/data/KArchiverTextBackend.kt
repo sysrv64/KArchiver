@@ -1,0 +1,564 @@
+package com.kerneldroid.karchiver.data
+
+import android.content.Context
+import android.net.Uri
+import android.os.Environment
+import android.os.ParcelFileDescriptor
+import android.system.Os
+import com.kerneldroid.karchiver.data.elevation.ElevatedFS
+import com.kerneldroid.karchiver.data.elevation.NightzukuEngine
+import com.kerneldroid.karchiver.data.elevation.RootEngine
+import com.kerneldroid.karchiver.data.elevation.ShizukuEngine
+import com.kerneldroid.karchiver.data.elevation.canUseElevatedForPath
+import com.kerneldroid.karchiver.data.elevation.elevationEngineFor
+import com.kerneldroid.karchiver.data.elevation.isAndroidDataOrObbPath
+import com.kerneldroid.karchiver.data.elevation.isAndroidSystemPath
+import com.kerneldroid.karchiver.data.storage.SafBridge
+import com.kerneldroid.karchiver.data.storage.SafGrants
+import com.kerneldroid.karchiver.data.storage.loadAppVolumes
+import com.kerneldroid.karchiver.text.api.DirectoryEntry
+import com.kerneldroid.karchiver.text.api.LineEnding
+import com.kerneldroid.karchiver.text.api.LoadedTextDocument
+import com.kerneldroid.karchiver.text.api.TextAccessMode
+import com.kerneldroid.karchiver.text.api.TextDocumentBackend
+import com.kerneldroid.karchiver.text.api.TextDocumentSource
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileOutputStream
+import java.io.InputStream
+import java.nio.charset.Charset
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
+
+object KArchiverTaskIdAllocator {
+    private val seq = AtomicLong(1_000_000L)
+    fun next(): Long = seq.incrementAndGet()
+}
+
+class KArchiverTextBackend(private val appContext: Context) : TextDocumentBackend {
+
+    private val settingsRepo = SettingsRepository(appContext)
+    private val safGrants = SafGrants(appContext)
+    private val safBridge = SafBridge(appContext, safGrants)
+
+    override suspend fun loadDocument(
+        source: TextDocumentSource,
+        passwordChars: CharArray?
+    ): Result<LoadedTextDocument> = withContext(Dispatchers.IO) {
+        runCatching {
+            when (source) {
+                is TextDocumentSource.ArchiveEntry -> loadArchiveEntry(source, passwordChars)
+                is TextDocumentSource.LocalFile -> loadLocalFile(source)
+                is TextDocumentSource.UriDocument -> loadUriDocument(source)
+                is TextDocumentSource.Scratch -> LoadedTextDocument(
+                    source = source,
+                    bytes = ByteArray(0),
+                    accessMode = TextAccessMode.LOCAL_WRITABLE
+                )
+            }
+        }
+    }
+
+    override suspend fun saveDocument(
+        source: TextDocumentSource,
+        bytes: ByteArray,
+        passwordChars: CharArray?
+    ): Result<TextAccessMode> = withContext(Dispatchers.IO) {
+        runCatching {
+            when (source) {
+                is TextDocumentSource.ArchiveEntry -> {
+                    val archive = File(source.archivePath)
+                    val canonArchive = canonicalOrNull(archive) ?: error("Invalid archive path")
+                    if (isOwnPrivatePath(canonArchive.absolutePath) || isInsideCacheDir(canonArchive)) {
+                        error("Archive is read-only")
+                    }
+                    if (!source.editable ||
+                        !FormatRegistry.isEditableArchiveName(canonArchive.name) ||
+                        !canonArchive.isFile ||
+                        !canonArchive.canWrite() ||
+                        isAndroidSystemPath(canonArchive.absolutePath)
+                    ) {
+                        error("Archive is read-only")
+                    }
+                    if (!RustBridge.isLoaded()) error("Native engine unavailable")
+                    val taskId = KArchiverTaskIdAllocator.next()
+                    withWipedPasswordSource(null, passwordChars) { pwBytes ->
+                        RustBridge.updateArchiveEntryBytes(
+                            taskId = taskId,
+                            archivePath = canonArchive.absolutePath,
+                            entryName = source.entryPath,
+                            content = bytes,
+                            password = pwBytes
+                        )
+                    }
+                    TextAccessMode.ARCHIVE_EDITABLE
+                }
+                is TextDocumentSource.LocalFile -> {
+                    val rawFile = File(source.path)
+                    val canonFile = canonicalOrNull(rawFile) ?: error("Invalid file path")
+                    if (isOwnPrivatePath(canonFile.absolutePath) || isInsideCacheDir(canonFile)) {
+                        error("Application private/cache files are read-only")
+                    }
+                    if (isAndroidSystemPath(canonFile.absolutePath)) {
+                        error("Root/system directories are read-only in KArchiver Text")
+                    }
+                    if (canonFile.canWrite() || (!canonFile.exists() && canonFile.parentFile?.canWrite() == true)) {
+                        writeAtomicLocal(canonFile, bytes)
+                        TextAccessMode.LOCAL_WRITABLE
+                    } else {
+                        val settings = settingsRepo.settings.first()
+                        val shizuku = shizukuOnlyEngine(settings.elevationMode)
+                        if (shizuku != null &&
+                            isAndroidDataOrObbPath(canonFile.absolutePath) &&
+                            canUseElevatedForPath(canonFile.absolutePath, write = true, settings.elevatedScopes)
+                        ) {
+                            writeAtomicShizuku(shizuku, canonFile, bytes)
+                            TextAccessMode.SHIZUKU_WRITABLE
+                        } else {
+                            error("File is not writable")
+                        }
+                    }
+                }
+                is TextDocumentSource.UriDocument -> {
+                    val uri = Uri.parse(source.uriString)
+                    if (uri.authority.equals("${appContext.packageName}.provider", ignoreCase = true)) {
+                        error("Internal provider URIs cannot be overwritten")
+                    }
+                    val out = appContext.contentResolver.openOutputStream(uri, "wt")
+                        ?: appContext.contentResolver.openOutputStream(uri, "rwt")
+                        ?: error("Cannot open URI for truncated writing")
+                    out.use {
+                        it.write(bytes)
+                        it.flush()
+                    }
+                    TextAccessMode.LOCAL_WRITABLE
+                }
+                is TextDocumentSource.Scratch -> error("Use Save As for untitled documents")
+            }
+        }
+    }
+
+    override suspend fun saveAsLocal(
+        suggestedName: String,
+        bytes: ByteArray,
+        targetDir: String,
+        overwrite: Boolean
+    ): Result<TextDocumentSource.LocalFile> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cleanName = sanitizeFileName(suggestedName)
+            val rawDir = File(targetDir)
+            val canonDir = canonicalOrNull(rawDir) ?: error("Invalid target directory")
+            if (isOwnPrivatePath(canonDir.absolutePath) || isInsideCacheDir(canonDir)) {
+                error("Cannot save into application private/cache directories")
+            }
+            if (isAndroidSystemPath(canonDir.absolutePath)) {
+                error("Cannot save into root/system directories")
+            }
+            val rawTarget = File(canonDir, cleanName)
+            val canonTarget = canonicalOrNull(rawTarget) ?: error("Invalid target file path")
+            if (canonTarget.parentFile != canonDir) {
+                error("Path traversal is not allowed")
+            }
+            if (isOwnPrivatePath(canonTarget.absolutePath) || isAndroidSystemPath(canonTarget.absolutePath)) {
+                error("Cannot save into protected directories")
+            }
+            val settings = settingsRepo.settings.first()
+            val shizuku = shizukuOnlyEngine(settings.elevationMode)
+            val mode = if (canonDir.canWrite()) {
+                if (!overwrite && canonTarget.exists()) {
+                    error("Target file already exists")
+                }
+                writeAtomicLocal(canonTarget, bytes)
+                TextAccessMode.LOCAL_WRITABLE
+            } else if (shizuku != null &&
+                isAndroidDataOrObbPath(canonTarget.absolutePath) &&
+                canUseElevatedForPath(canonTarget.absolutePath, write = true, settings.elevatedScopes)
+            ) {
+                if (!overwrite && shizuku.stat(canonTarget.absolutePath) != null) {
+                    error("Target file already exists")
+                }
+                writeAtomicShizuku(shizuku, canonTarget, bytes)
+                TextAccessMode.SHIZUKU_WRITABLE
+            } else {
+                error("Target directory is not writable")
+            }
+            TextDocumentSource.LocalFile(canonTarget.absolutePath, mode)
+        }
+    }
+
+    override suspend fun checkLocalFileExists(dirPath: String, fileName: String): Boolean =
+        withContext(Dispatchers.IO) {
+            val cleanName = runCatching { sanitizeFileName(fileName) }.getOrNull() ?: return@withContext false
+            val canonDir = canonicalOrNull(File(dirPath)) ?: return@withContext false
+            val canonTarget = canonicalOrNull(File(canonDir, cleanName)) ?: return@withContext false
+            if (canonTarget.parentFile != canonDir) return@withContext false
+            if (canonTarget.exists()) return@withContext true
+            val settings = settingsRepo.settings.first()
+            val shizuku = shizukuOnlyEngine(settings.elevationMode)
+            if (shizuku != null &&
+                isAndroidDataOrObbPath(canonTarget.absolutePath) &&
+                canUseElevatedForPath(canonTarget.absolutePath, write = false, settings.elevatedScopes)
+            ) {
+                shizuku.stat(canonTarget.absolutePath) != null
+            } else {
+                false
+            }
+        }
+
+    override suspend fun getSourceModifiedMillis(source: TextDocumentSource): Long =
+        withContext(Dispatchers.IO) {
+            when (source) {
+                is TextDocumentSource.LocalFile -> File(source.path).lastModified()
+                is TextDocumentSource.ArchiveEntry -> File(source.archivePath).lastModified()
+                else -> 0L
+            }
+        }
+
+    override suspend fun listDirectory(dirPath: String?): Result<Pair<String, List<DirectoryEntry>>> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val resolved = dirPath?.takeIf { it.isNotBlank() }
+                    ?: Environment.getExternalStorageDirectory().absolutePath
+                val dir = canonicalOrNull(File(resolved)) ?: error("Invalid directory")
+                if (isOwnPrivatePath(dir.absolutePath) || isAndroidSystemPath(dir.absolutePath)) {
+                    error("Directory is restricted")
+                }
+                val settings = settingsRepo.settings.first()
+                val rawFiles = dir.listFiles()?.toList()
+                val entries = if (rawFiles != null) {
+                    rawFiles.map { f ->
+                        val p = f.absolutePath
+                        DirectoryEntry(
+                            name = f.name,
+                            path = p,
+                            isDirectory = f.isDirectory,
+                            size = if (f.isDirectory) 0L else f.length(),
+                            isShizukuPath = isAndroidDataOrObbPath(p),
+                            isRootReadOnly = isAndroidSystemPath(p)
+                        )
+                    }
+                } else {
+                    // Save As does not allow root writes; only Shizuku/Nightzuku directories are listed here.
+                    val eng = shizukuOnlyEngine(settings.elevationMode)
+                    if (eng != null && canUseElevatedForPath(dir.absolutePath, write = false, settings.elevatedScopes)) {
+                        eng.listDetailed(dir)?.map { e ->
+                            val p = e.file.absolutePath
+                            DirectoryEntry(
+                                name = e.file.name,
+                                path = p,
+                                isDirectory = e.isDirectory,
+                                size = e.size,
+                                isShizukuPath = isAndroidDataOrObbPath(p),
+                                isRootReadOnly = isAndroidSystemPath(p)
+                            )
+                        } ?: emptyList()
+                    } else {
+                        emptyList()
+                    }
+                }
+                val sorted = entries.sortedWith(
+                    compareByDescending<DirectoryEntry> { it.isDirectory }
+                        .thenBy { it.name.lowercase() }
+                )
+                dir.absolutePath to sorted
+            }
+        }
+
+    private suspend fun loadArchiveEntry(
+        source: TextDocumentSource.ArchiveEntry,
+        passwordChars: CharArray?
+    ): LoadedTextDocument {
+        if (!RustBridge.isLoaded()) error("Native engine unavailable")
+        val archive = canonicalOrNull(File(source.archivePath)) ?: error("Invalid archive path")
+        if (isOwnPrivatePath(archive.absolutePath)) {
+            error("Access to application private files is denied")
+        }
+        val bytes = withWipedPasswordSource(null, passwordChars) { pwBytes ->
+            if (archive.canRead()) {
+                RustBridge.readArchiveEntryBytes(
+                    archivePath = archive.absolutePath,
+                    entryName = source.entryPath,
+                    password = pwBytes,
+                    maxBytes = MAX_TEXT_BYTES
+                )
+            } else {
+                val volumes = runCatching { loadAppVolumes(appContext) }.getOrDefault(emptyList())
+                val pfd = safBridge.openReadFdFor(archive, volumes)
+                    ?: shizukuOrElevatedReadFd(archive.absolutePath)
+                    ?: error("Cannot read archive")
+                try {
+                    RustBridge.readArchiveEntryBytesFd(
+                        fd = pfd.fd,
+                        entryName = source.entryPath,
+                        password = pwBytes,
+                        maxBytes = MAX_TEXT_BYTES,
+                        nameHint = archive.name
+                    )
+                } finally {
+                    runCatching { pfd.close() }
+                }
+            }
+        }
+        val editable = source.editable &&
+            FormatRegistry.isEditableArchiveName(archive.name) &&
+            archive.isFile &&
+            archive.canWrite() &&
+            !isInsideCacheDir(archive) &&
+            !isAndroidSystemPath(archive.absolutePath)
+        val (charsetName, bomLen) = detectCharsetAndBom(bytes)
+        return LoadedTextDocument(
+            source = source.copy(editable = editable),
+            bytes = bytes,
+            accessMode = if (editable) TextAccessMode.ARCHIVE_EDITABLE else TextAccessMode.ARCHIVE_READ_ONLY,
+            charsetName = charsetName,
+            bomLength = bomLen,
+            lineEnding = detectLineEnding(bytes, charsetName, bomLen),
+            lastModifiedMillis = archive.lastModified()
+        )
+    }
+
+    private suspend fun loadLocalFile(source: TextDocumentSource.LocalFile): LoadedTextDocument {
+        val rawFile = File(source.path)
+        val canonFile = canonicalOrNull(rawFile) ?: error("Invalid file path")
+        if (isOwnPrivatePath(canonFile.absolutePath)) {
+            error("Access to application private files is denied")
+        }
+        val inCache = isInsideCacheDir(canonFile)
+        val isRootPath = isAndroidSystemPath(canonFile.absolutePath)
+        val settings = settingsRepo.settings.first()
+        val bytes = if (canonFile.canRead()) {
+            if (!canonFile.isFile) error("Not a regular file")
+            canonFile.inputStream().use { ins -> readBounded(ins, MAX_TEXT_BYTES) }
+        } else {
+            val eng = elevationEngineFor(settings.elevationMode)
+            if (eng != null && canUseElevatedForPath(canonFile.absolutePath, write = false, settings.elevatedScopes)) {
+                val pfd = eng.openReadFd(canonFile.absolutePath) ?: error("Cannot open elevated file")
+                ParcelFileDescriptor.AutoCloseInputStream(pfd).use { ins ->
+                    readBounded(ins, MAX_TEXT_BYTES)
+                }
+            } else {
+                val volumes = runCatching { loadAppVolumes(appContext) }.getOrDefault(emptyList())
+                val pfd = safBridge.openReadFdFor(canonFile, volumes) ?: error("Permission denied")
+                ParcelFileDescriptor.AutoCloseInputStream(pfd).use { ins ->
+                    readBounded(ins, MAX_TEXT_BYTES)
+                }
+            }
+        }
+        val mode = when {
+            isRootPath -> TextAccessMode.ROOT_READ_ONLY
+            inCache -> TextAccessMode.SAF_READ_ONLY
+            canonFile.canWrite() -> TextAccessMode.LOCAL_WRITABLE
+            isAndroidDataOrObbPath(canonFile.absolutePath) &&
+                shizukuOnlyEngine(settings.elevationMode) != null &&
+                canUseElevatedForPath(canonFile.absolutePath, write = true, settings.elevatedScopes) ->
+                TextAccessMode.SHIZUKU_WRITABLE
+            else -> TextAccessMode.SAF_READ_ONLY
+        }
+        val (charsetName, bomLen) = detectCharsetAndBom(bytes)
+        return LoadedTextDocument(
+            source = source.copy(path = canonFile.absolutePath, accessMode = mode),
+            bytes = bytes,
+            accessMode = mode,
+            charsetName = charsetName,
+            bomLength = bomLen,
+            lineEnding = detectLineEnding(bytes, charsetName, bomLen),
+            lastModifiedMillis = canonFile.lastModified()
+        )
+    }
+
+    private fun loadUriDocument(source: TextDocumentSource.UriDocument): LoadedTextDocument {
+        val uri = Uri.parse(source.uriString)
+        val isOwnProvider = uri.authority.equals("${appContext.packageName}.provider", ignoreCase = true)
+        if (isOwnProvider) {
+            error("Internal provider URIs are not allowed")
+        }
+        val bytes = appContext.contentResolver.openInputStream(uri)?.use { readBounded(it, MAX_TEXT_BYTES) }
+            ?: error("Cannot open URI")
+        val mode = if (source.canWrite) TextAccessMode.LOCAL_WRITABLE else TextAccessMode.SAF_READ_ONLY
+        val (charsetName, bomLen) = detectCharsetAndBom(bytes)
+        return LoadedTextDocument(
+            source = source,
+            bytes = bytes,
+            accessMode = mode,
+            charsetName = charsetName,
+            bomLength = bomLen,
+            lineEnding = detectLineEnding(bytes, charsetName, bomLen)
+        )
+    }
+
+    private suspend fun shizukuOrElevatedReadFd(path: String): ParcelFileDescriptor? {
+        val settings = settingsRepo.settings.first()
+        val eng = elevationEngineFor(settings.elevationMode) ?: return null
+        if (!canUseElevatedForPath(path, write = false, settings.elevatedScopes)) return null
+        return eng.openReadFd(path)
+    }
+
+    private fun shizukuOnlyEngine(mode: String): ElevatedFS? = when (mode) {
+        "shizuku" -> ShizukuEngine
+        "nightzuku" -> NightzukuEngine
+        else -> null
+    }
+
+    private suspend fun writeAtomicShizuku(shizuku: ElevatedFS, target: File, bytes: ByteArray) {
+        val parent = target.parentFile
+        if (parent != null) {
+            val tmp = File(parent, ".${target.name}.${UUID.randomUUID()}.kt-tmp")
+            val tmpPfd = shizuku.openCreateExclusiveFd(tmp.absolutePath)
+            if (tmpPfd != null) {
+                var moved = false
+                try {
+                    ParcelFileDescriptor.AutoCloseOutputStream(tmpPfd).use { out ->
+                        out.write(bytes)
+                        out.flush()
+                        runCatching { out.fd.sync() }
+                    }
+                    moved = shizuku.rename(tmp, target)
+                    if (moved) return
+                } finally {
+                    if (!moved) {
+                        runCatching { shizuku.deleteRecursively(listOf(tmp)) }
+                    }
+                }
+            }
+        }
+        val pfd = shizuku.openWriteFd(target.absolutePath)
+            ?: error("Shizuku write descriptor unavailable")
+        ParcelFileDescriptor.AutoCloseOutputStream(pfd).use { out ->
+            out.write(bytes)
+            out.flush()
+        }
+    }
+
+    private fun readBounded(ins: InputStream, maxBytes: Long): ByteArray {
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(16 * 1024)
+        var total = 0L
+        while (true) {
+            val n = ins.read(buf)
+            if (n <= 0) break
+            total += n
+            if (total > maxBytes) error("File exceeds 16 MiB limit")
+            out.write(buf, 0, n)
+        }
+        return out.toByteArray()
+    }
+
+    private fun writeAtomicLocal(target: File, bytes: ByteArray) {
+        val parent = target.parentFile ?: error("Missing parent directory")
+        if (!parent.exists()) parent.mkdirs()
+        val preservedMode = if (target.exists() && !Files.isSymbolicLink(target.toPath())) {
+            runCatching { Os.stat(target.absolutePath).st_mode and 0xFFF }.getOrNull()
+        } else {
+            null
+        }
+        val tmp = File(parent, ".${target.name}.${UUID.randomUUID()}.kt-tmp")
+        var committed = false
+        try {
+            FileOutputStream(tmp).use { out ->
+                out.write(bytes)
+                out.flush()
+                runCatching { out.fd.sync() }
+            }
+            if (preservedMode != null) {
+                runCatching { Os.chmod(tmp.absolutePath, preservedMode) }
+            }
+            committed = runCatching {
+                Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
+                true
+            }.getOrElse {
+                tmp.renameTo(target)
+            }
+            if (!committed) error("Failed to replace target file")
+        } finally {
+            if (!committed) {
+                runCatching { tmp.delete() }
+            }
+        }
+    }
+
+    private fun sanitizeFileName(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty() || trimmed == "." || trimmed == "..") {
+            error("Invalid file name")
+        }
+        if (trimmed.indexOf('/') >= 0 || trimmed.indexOf('\\') >= 0 || trimmed.indexOf('\u0000') >= 0) {
+            error("File name contains invalid characters")
+        }
+        return trimmed
+    }
+
+    private fun canonicalOrNull(file: File): File? =
+        runCatching { file.canonicalFile }.getOrNull()
+
+    private fun isOwnPrivatePath(canonicalPath: String): Boolean {
+        val dataDir = runCatching { appContext.dataDir.canonicalPath }.getOrNull()
+        if (dataDir != null && (canonicalPath == dataDir || canonicalPath.startsWith("$dataDir/"))) {
+            return true
+        }
+        val pkg = appContext.packageName
+        if (canonicalPath.startsWith("/data/data/$pkg") ||
+            Regex("^/data/user/\\d+/$pkg(/|$)").containsMatchIn(canonicalPath)
+        ) {
+            return true
+        }
+        return false
+    }
+
+    private fun isInsideCacheDir(canonicalFile: File): Boolean {
+        val cache = runCatching { appContext.cacheDir.canonicalFile }.getOrNull() ?: return false
+        val p = canonicalFile.absolutePath
+        val c = cache.absolutePath
+        return p == c || p.startsWith("$c/")
+    }
+
+    private companion object {
+        const val MAX_TEXT_BYTES = 16L * 1024L * 1024L
+    }
+}
+
+internal fun detectCharsetAndBom(bytes: ByteArray): Pair<String, Int> {
+    if (bytes.size >= 3 &&
+        bytes[0] == 0xEF.toByte() &&
+        bytes[1] == 0xBB.toByte() &&
+        bytes[2] == 0xBF.toByte()
+    ) {
+        return "UTF-8" to 3
+    }
+    if (bytes.size >= 2) {
+        if (bytes[0] == 0xFF.toByte() && bytes[1] == 0xFE.toByte()) {
+            return "UTF-16LE" to 2
+        }
+        if (bytes[0] == 0xFE.toByte() && bytes[1] == 0xFF.toByte()) {
+            return "UTF-16BE" to 2
+        }
+    }
+    return "UTF-8" to 0
+}
+
+internal fun detectLineEnding(bytes: ByteArray, charsetName: String = "UTF-8", bomLength: Int = 0): LineEnding {
+    val start = bomLength.coerceIn(0, bytes.size)
+    val charset = runCatching { Charset.forName(charsetName) }.getOrElse { Charsets.UTF_8 }
+    val text = String(bytes, start, bytes.size - start, charset)
+    var crlf = 0
+    var lfOnly = 0
+    var i = 0
+    while (i < text.length) {
+        val ch = text[i]
+        if (ch == '\r') {
+            if (i + 1 < text.length && text[i + 1] == '\n') {
+                crlf++
+                i += 2
+                continue
+            }
+        } else if (ch == '\n') {
+            lfOnly++
+        }
+        i++
+    }
+    return if (crlf > lfOnly) LineEnding.CRLF else LineEnding.LF
+}

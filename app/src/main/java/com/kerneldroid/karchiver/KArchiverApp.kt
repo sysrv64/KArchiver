@@ -6,18 +6,27 @@ import coil3.PlatformContext
 import coil3.SingletonImageLoader
 import coil3.svg.SvgDecoder
 import coil3.video.VideoFrameDecoder
+import com.kerneldroid.karchiver.data.KArchiverTextBackend
+import com.kerneldroid.karchiver.data.LocaleStore
 import com.kerneldroid.karchiver.data.RustBridge
 import com.kerneldroid.karchiver.data.SettingsRepository
+import com.kerneldroid.karchiver.data.ThemeMode
 import com.kerneldroid.karchiver.data.archive.TaskManager
 import com.kerneldroid.karchiver.data.elevation.NightzukuEngine
 import com.kerneldroid.karchiver.data.elevation.ShizukuEngine
 import com.kerneldroid.karchiver.data.log.KLog
 import com.kerneldroid.karchiver.data.log.LogReport
+import com.kerneldroid.karchiver.text.api.KArchiverTextRuntime
+import com.kerneldroid.karchiver.text.api.TextAppearanceState
+import com.kerneldroid.karchiver.text.api.TextThemeMode
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
 class KArchiverApp : Application(), SingletonImageLoader.Factory {
@@ -29,6 +38,25 @@ class KArchiverApp : Application(), SingletonImageLoader.Factory {
         TaskManager.attach(this)
         ShizukuEngine.attachContext(this)
         NightzukuEngine.attachContext(this)
+        KArchiverTextRuntime.backend = KArchiverTextBackend(this)
+        KArchiverTextRuntime.localeContextWrapper = { LocaleStore.wrap(it) }
+        KArchiverTextRuntime.appearanceFlow = SettingsRepository(this).settings
+            .map { s ->
+                TextAppearanceState(
+                    themeMode = when (s.themeMode) {
+                        ThemeMode.SYSTEM -> TextThemeMode.SYSTEM
+                        ThemeMode.LIGHT -> TextThemeMode.LIGHT
+                        ThemeMode.DARK -> TextThemeMode.DARK
+                        ThemeMode.OLED -> TextThemeMode.OLED
+                    },
+                    dynamicColor = s.dynamicColor,
+                    seedColor = s.seedColor,
+                    microAnimations = s.microAnimations,
+                    equalShapes = s.equalShapes,
+                    barLifted = s.barLifted
+                )
+            }
+            .stateIn(appScope, SharingStarted.Eagerly, TextAppearanceState())
         runCatching { android.system.Os.setenv("TMPDIR", cacheDir.absolutePath, true) }
         try {
             System.loadLibrary("karchiver_rs")

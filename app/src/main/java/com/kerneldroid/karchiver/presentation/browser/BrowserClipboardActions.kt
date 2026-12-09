@@ -8,7 +8,11 @@ import com.kerneldroid.karchiver.R
 import com.kerneldroid.karchiver.data.BatchRenameItem
 import com.kerneldroid.karchiver.data.ConflictPolicy
 import com.kerneldroid.karchiver.data.FormatRegistry
+import com.kerneldroid.karchiver.data.SettingsRepository
 import com.kerneldroid.karchiver.data.ReversibleFileOp
+import com.kerneldroid.karchiver.text.api.KArchiverTextRuntime
+import com.kerneldroid.karchiver.text.api.TextAccessMode
+import com.kerneldroid.karchiver.text.api.TextDocumentSource
 import com.kerneldroid.karchiver.data.archive.TaskManager
 import com.kerneldroid.karchiver.data.archive.TaskStatus
 import com.kerneldroid.karchiver.data.buildCopyPlan
@@ -17,6 +21,7 @@ import com.kerneldroid.karchiver.data.elevation.ElevatedFS
 import com.kerneldroid.karchiver.data.trash.TrashEntry
 import java.io.File
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
@@ -516,6 +521,17 @@ internal fun BrowserViewModel.openFileImpl(context: Context, file: File) {
         }
         if (FormatRegistry.isArchiveFile(file.name)) return@launch
         recordInteraction(file)
+        if (FormatRegistry.isTextFile(file.name)) {
+            val useDefault = runCatching { SettingsRepository(context.applicationContext).settings.first().useKarchiverTextDefault }.getOrDefault(false)
+            if (useDefault) {
+                val intent = KArchiverTextRuntime.createLaunchIntent(
+                    context,
+                    TextDocumentSource.LocalFile(file.absolutePath, TextAccessMode.LOCAL_WRITABLE)
+                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                context.startActivity(intent)
+                return@launch
+            }
+        }
         val canRead = withContext(Dispatchers.IO) { file.canRead() }
         if (canRead && shareFile(context, file)) return@launch
         val staged = repository.stageForOpen(file, elevationEngine()).getOrNull() ?: return@launch

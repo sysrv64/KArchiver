@@ -1198,6 +1198,111 @@ fn search_entries<R: Read + Seek>(
     Ok(out)
 }
 
+pub fn read_entry_bytes_from_file(
+    file: File,
+    entry_name: &str,
+    password: Option<&[u8]>,
+    max_bytes: u64,
+) -> Result<Vec<u8>> {
+    let archive_compressed = file.metadata().map(|m| m.len()).unwrap_or(0);
+    let mut zip = open_from_file(file)?;
+    read_entry_bytes_inner(&mut zip, archive_compressed, entry_name, password, max_bytes)
+}
+
+pub fn read_entry_bytes(
+    archive: &Path,
+    entry_name: &str,
+    password: Option<&[u8]>,
+    max_bytes: u64,
+) -> Result<Vec<u8>> {
+    match resolve_split_segments(archive)? {
+        None => {
+            let archive_compressed = std::fs::metadata(archive).map(|m| m.len()).unwrap_or(0);
+            let mut zip = open_single(archive)?;
+            read_entry_bytes_inner(&mut zip, archive_compressed, entry_name, password, max_bytes)
+        }
+        Some(segments) => {
+            let archive_compressed = segments_total_len(&segments);
+            let mut zip = open_split(&segments)?;
+            read_entry_bytes_inner(&mut zip, archive_compressed, entry_name, password, max_bytes)
+        }
+    }
+}
+
+fn read_entry_bytes_inner<R: Read + Seek>(
+    zip: &mut ZipArchive<R>,
+    archive_compressed: u64,
+    entry_name: &str,
+    password: Option<&[u8]>,
+    max_bytes: u64,
+) -> Result<Vec<u8>> {
+    let target = trim_name(&sanitize_entry_name(entry_name)?);
+    if target.is_empty() {
+        return Err(ArchiveError::invalid("empty entry name"));
+    }
+    let limits = Limits::default();
+    if zip.len() > limits.max_entries {
+        return Err(ArchiveError::limit(format!(
+            "entry count {} exceeds limit {}",
+            zip.len(),
+            limits.max_entries
+        )));
+    }
+    let pw = password.filter(|p| !p.is_empty());
+    let mut state = LimitState::new(&limits);
+    for i in 0..zip.len() {
+        check_cancelled()?;
+        let name = {
+            let raw = zip.by_index_raw(i).map_err(ArchiveError::backend)?;
+            zip_entry_name(&raw)
+        };
+        if trim_name(&name) != target {
+            continue;
+        }
+        let mut entry = open_entry(zip, i, pw)?;
+        if entry.is_dir() {
+            return Err(ArchiveError::invalid("entry is a directory"));
+        }
+        let declared = entry.size();
+        if declared > max_bytes {
+            return Err(ArchiveError::limit(format!(
+                "entry '{target}' size {declared} exceeds max {max_bytes} bytes"
+            )));
+        }
+        state.begin_entry(&name, Some(declared))?;
+        let compressed = entry.compressed_size();
+        let archive_ratio_rem = if archive_compressed > 0 {
+            state
+                .ratio_allowance(archive_compressed)
+                .saturating_sub(state.total_out())
+        } else {
+            u64::MAX
+        };
+        let entry_ratio_rem = state.ratio_allowance(compressed);
+        let allowance = max_bytes
+            .min(state.allowance(Some(declared)))
+            .min(archive_ratio_rem)
+            .min(entry_ratio_rem)
+            .saturating_add(1);
+        let mut limited = LimitedReader::without_progress(&mut entry, allowance);
+        let mut buf = Vec::with_capacity((declared.min(max_bytes).min(1024 * 1024)) as usize);
+        let copy_res = fast_copy(&mut limited, &mut buf).map_err(classify_io);
+        let read_bytes = limited.count();
+        state.account_bytes(read_bytes)?;
+        if archive_compressed > 0 {
+            state.check_ratio(&name, archive_compressed, state.total_out())?;
+        }
+        copy_res?;
+        if (buf.len() as u64) > max_bytes {
+            return Err(ArchiveError::limit(format!(
+                "entry '{target}' exceeds max {max_bytes} bytes"
+            )));
+        }
+        return Ok(buf);
+    }
+    Err(ArchiveError::invalid(format!("entry '{target}' not found")))
+}
+
 pub fn test(archive: &Path, limits: &Limits) -> Result<TestReport> {
     test_impl(archive, limits, None)
 }
@@ -1666,6 +1771,142 @@ pub fn delete_entries(archive: &Path, names: &[String], password: Option<&[u8]>)
             writer.raw_copy_file(entry).map_err(ArchiveError::backend)?;
         }
     }
+    let buffered = writer.finish().map_err(ArchiveError::backend)?;
+    buffered
+        .into_inner()
+        .map_err(|e| ArchiveError::Io(e.into_error()))?;
+    af.commit()
+}
+
+pub fn update_entry_bytes(
+    archive: &Path,
+    entry_name: &str,
+    content: &[u8],
+    password: Option<&[u8]>,
+) -> Result<()> {
+    check_cancelled()?;
+    ensure_plain_no_split(archive)?;
+    let target = trim_name(&sanitize_entry_name(entry_name)?);
+    if target.is_empty() {
+        return Err(ArchiveError::invalid("empty entry name"));
+    }
+    let pw = password.filter(|p| !p.is_empty());
+    let mut zip = open_for_edit(archive, pw)?;
+    let total = zip.len();
+    let limits = Limits::default();
+    if total > limits.max_entries {
+        return Err(ArchiveError::limit(format!(
+            "archive has {} entries, exceeding limit {}",
+            total, limits.max_entries
+        )));
+    }
+    let mut kept_existing: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut orig_mode: Option<u32> = None;
+    let mut orig_compression: Option<CompressionMethod> = None;
+    for i in 0..total {
+        check_cancelled()?;
+        let e = zip.by_index_raw(i).map_err(ArchiveError::backend)?;
+        let trimmed = trim_name(&zip_entry_name(&e));
+        if trimmed == target {
+            orig_mode = e.unix_mode();
+            orig_compression = Some(e.compression());
+        } else {
+            kept_existing.insert(trimmed);
+        }
+    }
+    let mut need_dirs: Vec<String> = Vec::new();
+    {
+        let mut parts: Vec<&str> = target.split('/').collect();
+        parts.pop();
+        let mut cur = String::new();
+        for p in parts {
+            if !cur.is_empty() {
+                cur.push('/');
+            }
+            cur.push_str(p);
+            if !kept_existing.contains(&cur) {
+                need_dirs.push(cur.clone());
+            }
+        }
+    }
+    progress_reset((total + 1 + need_dirs.len()) as u64);
+    let af = AtomicFile::new(archive)?;
+    let out_file = File::options()
+        .write(true)
+        .create_new(true)
+        .open(af.path())?;
+    let mut state = LimitState::new(&limits);
+    let mut writer = ZipWriter::new(BufWriter::with_capacity(IO_BUF_CAP, out_file));
+    for i in 0..total {
+        check_cancelled()?;
+        let entry = zip.by_index_raw(i).map_err(ArchiveError::backend)?;
+        let name = zip_entry_name(&entry);
+        progress_add(1);
+        if trim_name(&name) == target {
+            continue;
+        }
+        if entry.is_dir() {
+            let opts = dir_options_from(entry.unix_mode(), entry.last_modified());
+            writer
+                .add_directory(trim_name(&name), opts)
+                .map_err(ArchiveError::backend)?;
+            continue;
+        }
+        if needs_recompress(&entry) {
+            let mode = entry.unix_mode();
+            let modified = entry.last_modified();
+            let compression = entry.compression();
+            drop(entry);
+            let mut src = open_entry(&mut zip, i, pw)?;
+            write_file_entry(
+                &mut writer,
+                &name,
+                &mut src,
+                mode,
+                modified,
+                compression,
+                pw,
+                &mut state,
+            )?;
+        } else {
+            let entry_size = entry.size();
+            state.begin_entry(&name, Some(entry_size))?;
+            writer.raw_copy_file(entry).map_err(ArchiveError::backend)?;
+            state.finish_entry(&name, Some(entry_size), entry_size)?;
+        }
+    }
+    for d in need_dirs {
+        check_cancelled()?;
+        writer
+            .add_directory(d, dir_options())
+            .map_err(ArchiveError::backend)?;
+        progress_add(1);
+    }
+    let file_size = content.len() as u64;
+    state.begin_entry(&target, Some(file_size))?;
+    let allowance = state.allowance(Some(file_size));
+    let mut opts = match pw {
+        Some(p) => file_options_encrypted(p, None),
+        None => file_options(None),
+    };
+    if let Some(m) = orig_mode {
+        opts = opts.unix_permissions(m);
+    }
+    if let Some(comp) = orig_compression {
+        opts = opts.compression_method(comp);
+    }
+    writer
+        .start_file(target.clone(), opts)
+        .map_err(ArchiveError::backend)?;
+    let mut limited = LimitedReader::without_progress(CancelReader::new(io::Cursor::new(content)), allowance);
+    let copy_res = fast_copy(&mut limited, &mut writer).map_err(classify_io);
+    let written = limited.count();
+    if let Err(err) = copy_res {
+        state.account_bytes(written)?;
+        return Err(err);
+    }
+    state.finish_entry(&target, Some(file_size), written)?;
+    progress_add(1);
     let buffered = writer.finish().map_err(ArchiveError::backend)?;
     buffered
         .into_inner()

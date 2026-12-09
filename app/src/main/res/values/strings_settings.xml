@@ -186,4 +186,6 @@
     <string name="settings_reset_all_confirm_title">Reset settings &amp; history?</string>
     <string name="settings_reset_all_confirm_message">All app preferences, favorites, search history, opening history, and first-run guide flags will be reset. Your files on storage will not be affected.</string>
     <string name="settings_reset_all_confirm_action">Reset all</string>
+    <string name="settings_use_karchiver_text_default">Use KArchiver Text as default app</string>
+    <string name="settings_use_karchiver_text_default_subtitle">Open text files directly in KArchiver Text instead of Open with.</string>
 </resources>

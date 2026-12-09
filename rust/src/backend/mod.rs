@@ -791,6 +791,117 @@ pub fn add_files_with_password(
     }
 }
 
+pub fn read_entry_bytes(
+    archive: &Path,
+    format: Format,
+    entry_name: &str,
+    password: &[u8],
+    max_bytes: u64,
+) -> Result<Vec<u8>> {
+    let pw_bytes = edit_password(password);
+    let pw_str = match pw_bytes {
+        Some(p) => Some(
+            std::str::from_utf8(p)
+                .map_err(|_| ArchiveError::invalid("password is not valid UTF-8"))?,
+        ),
+        None => None,
+    };
+    match format {
+        Format::Zip => zip::read_entry_bytes(archive, entry_name, pw_bytes, max_bytes),
+        Format::SevenZ => sevenz::read_entry_bytes(archive, entry_name, pw_str, max_bytes),
+        Format::Rar => rar::read_entry_bytes(archive, entry_name, pw_str, max_bytes),
+        f if f.is_tar() => tar::read_entry_bytes(archive, f, entry_name, max_bytes),
+        Format::Gzip | Format::Bzip2 | Format::Xz | Format::Zstd | Format::Lz4 => {
+            single::read_entry_bytes(archive, format, entry_name, max_bytes)
+        }
+        other => Err(ArchiveError::Unsupported(format!(
+            "reading entry bytes from {} is not supported",
+            other.label()
+        ))),
+    }
+}
+
+pub fn read_entry_bytes_from_fd(
+    fd: i32,
+    entry_name: &str,
+    password: &[u8],
+    max_bytes: u64,
+    name_hint: Option<&str>,
+) -> Result<Vec<u8>> {
+    let _hint = crate::io_util::NameHintGuard::new(name_hint.map(str::to_string));
+    let pw_bytes = edit_password(password);
+    let pw_str = match pw_bytes {
+        Some(p) => Some(
+            std::str::from_utf8(p)
+                .map_err(|_| ArchiveError::invalid("password is not valid UTF-8"))?,
+        ),
+        None => None,
+    };
+    let limits = Limits::default();
+    match prepare_fd_source(fd, name_hint, &limits)? {
+        FdSource::Direct(file, format) => match format {
+            Format::Zip => zip::read_entry_bytes_from_file(file, entry_name, pw_bytes, max_bytes),
+            Format::SevenZ => {
+                sevenz::read_entry_bytes_from_file(file, entry_name, pw_str, max_bytes)
+            }
+            f if f.is_tar() => tar::read_entry_bytes_from_file(file, f, entry_name, max_bytes),
+            Format::Gzip | Format::Bzip2 | Format::Xz | Format::Zstd | Format::Lz4 => {
+                single::read_entry_bytes_from_file(file, format, entry_name, max_bytes)
+            }
+            other => Err(ArchiveError::Unsupported(format!(
+                "reading entry bytes from {} is not supported",
+                other.label()
+            ))),
+        },
+        FdSource::Spooled(tmp, format) => {
+            read_entry_bytes(tmp.path(), format, entry_name, password, max_bytes)
+        }
+    }
+}
+
+pub fn update_entry_bytes_with_password(
+    archive: &Path,
+    format: Format,
+    entry_name: &str,
+    content: &[u8],
+    password: &[u8],
+) -> Result<()> {
+    match format {
+        Format::Zip => zip::update_entry_bytes(archive, entry_name, content, edit_password(password)),
+        f if f.is_tar() => {
+            if !password.is_empty() {
+                return Err(ArchiveError::Unsupported(format!(
+                    "Password-protected editing of {} archives is not supported",
+                    f.label()
+                )));
+            }
+            tar::update_entry_bytes(archive, f, entry_name, content)
+        }
+        Format::SevenZ => {
+            let pw = if password.is_empty() {
+                None
+            } else {
+                Some(
+                    std::str::from_utf8(password)
+                        .map_err(|_| ArchiveError::invalid("password is not valid UTF-8"))?,
+                )
+            };
+            sevenz::update_entry_bytes(archive, entry_name, content, pw)
+        }
+        Format::Rar => Err(ArchiveError::Unsupported(
+            "Editing RAR archives is not supported".to_string(),
+        )),
+        f if f.is_single_stream() => Err(ArchiveError::Unsupported(format!(
+            "Editing {} archives is not supported",
+            f.label()
+        ))),
+        other => Err(ArchiveError::Unsupported(format!(
+            "Editing {} archives is not supported",
+            other.label()
+        ))),
+    }
+}
+
 pub fn set_entry_meta(
     archive: &Path,
     format: Format,
@@ -1158,6 +1269,214 @@ mod tests {
         assert_eq!(
             fs::read_to_string(out_dir.join("dir/other.txt")).unwrap(),
             "skip me"
+        );
+    }
+
+    #[test]
+    fn read_and_update_encrypted_7z_in_memory_preserves_encryption_and_siblings() {
+        let dir = tempdir().unwrap();
+        let src = dir.path().join("src");
+        fs::create_dir_all(&src).unwrap();
+        fs::write(src.join("notes.md"), b"# Hello\ninitial").unwrap();
+        fs::write(src.join("keep.json"), br#"{"ok":true}"#).unwrap();
+
+        let archive = dir.path().join("secret.7z");
+        let pw = b"s3cret-pass";
+        let opts = CompressionOptions {
+            encrypt_header: true,
+            ..CompressionOptions::default()
+        };
+        compress_with_password(
+            &[src.join("notes.md"), src.join("keep.json")],
+            &archive,
+            Format::SevenZ,
+            &Limits::default(),
+            "s3cret-pass",
+            &opts,
+        )
+        .unwrap();
+
+        let original = read_entry_bytes(&archive, Format::SevenZ, "notes.md", pw, 1024 * 1024).unwrap();
+        assert_eq!(original, b"# Hello\ninitial");
+
+        // Wrong password fails on both read and update without touching archive.
+        assert!(read_entry_bytes(&archive, Format::SevenZ, "notes.md", b"wrong", 1024 * 1024).is_err());
+        assert!(update_entry_bytes_with_password(
+            &archive,
+            Format::SevenZ,
+            "notes.md",
+            b"corrupt",
+            b"wrong"
+        )
+        .is_err());
+
+        // Update in-memory with correct password.
+        update_entry_bytes_with_password(
+            &archive,
+            Format::SevenZ,
+            "notes.md",
+            b"# Hello\nupdated in memory",
+            pw,
+        )
+        .unwrap();
+
+        // Still requires password (encryption preserved!).
+        assert!(list_detailed(&archive, Format::SevenZ).is_err());
+        let updated = read_entry_bytes(&archive, Format::SevenZ, "notes.md", pw, 1024 * 1024).unwrap();
+        assert_eq!(updated, b"# Hello\nupdated in memory");
+        let sibling = read_entry_bytes(&archive, Format::SevenZ, "keep.json", pw, 1024 * 1024).unwrap();
+        assert_eq!(sibling, br#"{"ok":true}"#);
+    }
+
+    #[test]
+    fn read_and_update_encrypted_zip_and_targz_in_memory() {
+        let dir = tempdir().unwrap();
+        let src = dir.path().join("src");
+        fs::create_dir_all(&src).unwrap();
+        fs::write(src.join("doc.tex"), b"\\section{Init}").unwrap();
+        fs::write(src.join("other.txt"), b"keep").unwrap();
+
+        let zip_path = dir.path().join("enc.zip");
+        let pw = b"zip-pass";
+        compress_with_password(
+            &[src.join("doc.tex"), src.join("other.txt")],
+            &zip_path,
+            Format::Zip,
+            &Limits::default(),
+            "zip-pass",
+            &CompressionOptions::default(),
+        )
+        .unwrap();
+
+        update_entry_bytes_with_password(
+            &zip_path,
+            Format::Zip,
+            "doc.tex",
+            b"\\section{Updated}",
+            pw,
+        )
+        .unwrap();
+        assert_eq!(
+            read_entry_bytes(&zip_path, Format::Zip, "doc.tex", pw, 1024 * 1024).unwrap(),
+            b"\\section{Updated}"
+        );
+        assert_eq!(
+            read_entry_bytes(&zip_path, Format::Zip, "other.txt", pw, 1024 * 1024).unwrap(),
+            b"keep"
+        );
+
+        let tar_path = dir.path().join("bundle.tar.gz");
+        compress(
+            &[src.join("doc.tex"), src.join("other.txt")],
+            &tar_path,
+            Format::TarGz,
+            &Limits::default(),
+            &CompressionOptions::default(),
+        )
+        .unwrap();
+        update_entry_bytes_with_password(
+            &tar_path,
+            Format::TarGz,
+            "doc.tex",
+            b"\\section{TarUpdated}",
+            b"",
+        )
+        .unwrap();
+        assert_eq!(
+            read_entry_bytes(&tar_path, Format::TarGz, "doc.tex", b"", 1024 * 1024).unwrap(),
+            b"\\section{TarUpdated}"
+        );
+        assert_eq!(
+            read_entry_bytes(&tar_path, Format::TarGz, "other.txt", b"", 1024 * 1024).unwrap(),
+            b"keep"
+        );
+    }
+
+    #[test]
+    fn read_entry_bytes_fd_limits_empty_7z_unencrypted_header_and_mode_preservation() {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempdir().unwrap();
+        let src = dir.path().join("src");
+        fs::create_dir_all(&src).unwrap();
+        let script = src.join("run.sh");
+        fs::write(&script, b"#!/bin/sh\necho hi\n").unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::write(src.join("empty.txt"), b"").unwrap();
+        fs::write(src.join("exact.txt"), b"12345").unwrap();
+
+        // 1. Zip: FD read, empty file, exact max_bytes boundary, >128KB update, and unix_mode preservation
+        let zip_path = dir.path().join("test.zip");
+        compress(
+            &[script.clone(), src.join("empty.txt"), src.join("exact.txt")],
+            &zip_path,
+            Format::Zip,
+            &Limits::default(),
+            &CompressionOptions::default(),
+        )
+        .unwrap();
+        let f = fs::File::open(&zip_path).unwrap();
+        assert_eq!(
+            read_entry_bytes_from_fd(f.as_raw_fd(), "empty.txt", b"", 1024, Some("test.zip")).unwrap(),
+            b""
+        );
+        assert_eq!(
+            read_entry_bytes_from_fd(f.as_raw_fd(), "exact.txt", b"", 5, Some("test.zip")).unwrap(),
+            b"12345"
+        );
+        let err = read_entry_bytes_from_fd(f.as_raw_fd(), "exact.txt", b"", 4, Some("test.zip")).unwrap_err();
+        assert!(err.to_string().contains("max"), "unexpected error: {err}");
+        drop(f);
+
+        set_entry_meta(&zip_path, Format::Zip, "run.sh", None, Some(0o755), None).unwrap();
+        let large_payload = vec![b'A'; 150_000];
+        update_entry_bytes_with_password(&zip_path, Format::Zip, "run.sh", &large_payload, b"").unwrap();
+        assert_eq!(
+            read_entry_bytes(&zip_path, Format::Zip, "run.sh", b"", 256 * 1024).unwrap(),
+            large_payload
+        );
+        let zip_listing = list_detailed(&zip_path, Format::Zip).unwrap();
+        let sh_entry = zip_listing.entries.iter().find(|e| e.name == "run.sh").unwrap();
+        assert_eq!(sh_entry.mode & 0o777, 0o755);
+
+        // 2. Tar: unix_mode preservation across update_entry_bytes
+        let tar_path = dir.path().join("test.tar");
+        compress(
+            std::slice::from_ref(&script),
+            &tar_path,
+            Format::Tar,
+            &Limits::default(),
+            &CompressionOptions::default(),
+        )
+        .unwrap();
+        set_entry_meta(&tar_path, Format::Tar, "run.sh", None, Some(0o755), None).unwrap();
+        update_entry_bytes_with_password(&tar_path, Format::Tar, "run.sh", b"#!/bin/sh\necho ok\n", b"").unwrap();
+        let tar_listing = list_detailed(&tar_path, Format::Tar).unwrap();
+        let tar_sh = tar_listing.entries.iter().find(|e| e.name == "run.sh").unwrap();
+        assert_eq!(tar_sh.mode & 0o777, 0o755);
+
+        // 3. 7z with encrypt_header = false without password -> PasswordRequired
+        let sz_path = dir.path().join("plain_hdr.7z");
+        let opts = CompressionOptions {
+            level: Some(5),
+            encrypt_header: false,
+            ..CompressionOptions::default()
+        };
+        compress_with_password(
+            &[src.join("exact.txt")],
+            &sz_path,
+            Format::SevenZ,
+            &Limits::default(),
+            "secret7z",
+            &opts,
+        )
+        .unwrap();
+        let err = read_entry_bytes(&sz_path, Format::SevenZ, "exact.txt", b"", 1024).unwrap_err();
+        assert!(matches!(err, ArchiveError::PasswordRequired(_)));
+        assert_eq!(
+            read_entry_bytes(&sz_path, Format::SevenZ, "exact.txt", b"secret7z", 1024).unwrap(),
+            b"12345"
         );
     }
 }

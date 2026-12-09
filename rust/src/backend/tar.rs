@@ -827,6 +827,97 @@ pub fn search_content_from_file(
     )
 }
 
+pub fn read_entry_bytes(
+    archive: &Path,
+    format: Format,
+    entry_name: &str,
+    max_bytes: u64,
+) -> Result<Vec<u8>> {
+    let archive_compressed = std::fs::metadata(archive).map(|m| m.len()).unwrap_or(0);
+    read_entry_bytes_with_reader(
+        open_tar_reader(archive, format)?,
+        archive_compressed,
+        entry_name,
+        max_bytes,
+    )
+}
+
+pub fn read_entry_bytes_from_file(
+    file: File,
+    format: Format,
+    entry_name: &str,
+    max_bytes: u64,
+) -> Result<Vec<u8>> {
+    let archive_compressed = file.metadata().map(|m| m.len()).unwrap_or(0);
+    read_entry_bytes_with_reader(
+        open_tar_reader_from_file(file, format)?,
+        archive_compressed,
+        entry_name,
+        max_bytes,
+    )
+}
+
+fn read_entry_bytes_with_reader(
+    reader: Box<dyn Read>,
+    archive_compressed: u64,
+    entry_name: &str,
+    max_bytes: u64,
+) -> Result<Vec<u8>> {
+    let target = trim_tar_name(&sanitize_entry_name(entry_name)?);
+    if target.is_empty() {
+        return Err(ArchiveError::invalid("empty entry name"));
+    }
+    let limits = Limits::default();
+    let mut state = LimitState::new(&limits);
+    let outer = wrap_outer_stream(reader, archive_compressed, &limits);
+    let mut tar = Archive::new(outer);
+    for entry in tar.entries().map_err(classify_io)? {
+        check_cancelled()?;
+        let entry = entry.map_err(classify_io)?;
+        let name = entry
+            .path()
+            .map(|p| p.to_string_lossy().into_owned())
+            .map_err(classify_io)?;
+        let trimmed = trim_tar_name(&name);
+        let declared = if entry.header().entry_type() == EntryType::Directory {
+            0
+        } else {
+            entry.size()
+        };
+        state.begin_entry(&name, Some(declared))?;
+        if trimmed != target {
+            continue;
+        }
+        if entry.header().entry_type() == EntryType::Directory {
+            return Err(ArchiveError::invalid("entry is a directory"));
+        }
+        if !matches!(
+            entry.header().entry_type(),
+            EntryType::Regular | EntryType::Continuous | EntryType::GNUSparse
+        ) {
+            return Err(ArchiveError::invalid("entry is not a regular file"));
+        }
+        if declared > max_bytes {
+            return Err(ArchiveError::limit(format!(
+                "entry '{target}' size {declared} exceeds max {max_bytes} bytes"
+            )));
+        }
+        let allowance = max_bytes.min(state.allowance(Some(declared))).saturating_add(1);
+        let mut limited = LimitedReader::without_progress(entry, allowance);
+        let mut buf = Vec::with_capacity((declared.min(max_bytes).min(1024 * 1024)) as usize);
+        let copy_res = fast_copy(&mut limited, &mut buf).map_err(classify_io);
+        state.account_bytes(limited.count())?;
+        copy_res?;
+        if (buf.len() as u64) > max_bytes {
+            return Err(ArchiveError::limit(format!(
+                "entry '{target}' exceeds max {max_bytes} bytes"
+            )));
+        }
+        return Ok(buf);
+    }
+    Err(ArchiveError::invalid(format!("entry '{target}' not found")))
+}
+
 fn test_link_target(entry: &tar::Entry<'_, impl Read>, name: &str) -> Result<()> {
     let target = entry
         .link_name()
@@ -1252,6 +1343,10 @@ enum EditOp<'a> {
         to: &'a str,
     },
     Add(&'a [TarAddSource]),
+    UpdateBytes {
+        target: &'a str,
+        content: &'a [u8],
+    },
     Meta {
         target: &'a str,
         modified_millis: Option<u64>,
@@ -1341,6 +1436,7 @@ fn edit_tar_inner<W: Write>(
     let mut found = false;
     let mut outside: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut candidates: Vec<String> = Vec::new();
+    let mut orig_mode: Option<u32> = None;
     let limits = Limits::default();
     let mut state = LimitState::new(&limits);
     let add_set: std::collections::HashSet<String> = match op {
@@ -1384,6 +1480,15 @@ fn edit_tar_inner<W: Write>(
             EditOp::Add(_) => {
                 let trimmed = trim_tar_name(&name);
                 if add_set.contains(&trimmed) {
+                    progress_add(1);
+                    continue;
+                }
+                trimmed
+            }
+            EditOp::UpdateBytes { target, .. } => {
+                let trimmed = trim_tar_name(&name);
+                if trimmed == *target {
+                    orig_mode = entry.header().mode().ok();
                     progress_add(1);
                     continue;
                 }
@@ -1459,7 +1564,37 @@ fn edit_tar_inner<W: Write>(
                 return Err(ArchiveError::invalid(format!("entry '{target}' not found")));
             }
         }
-        EditOp::Delete(_) | EditOp::Add(_) => {}
+        EditOp::Delete(_) | EditOp::Add(_) | EditOp::UpdateBytes { .. } => {}
+    }
+    if let EditOp::UpdateBytes { target, content } = op {
+        check_cancelled()?;
+        let size = content.len() as u64;
+        state.begin_entry(target, Some(size))?;
+        let allowance = state.allowance(Some(size));
+        let now_secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let mut header = Header::new_gnu();
+        header.set_entry_type(EntryType::Regular);
+        header.set_mode(orig_mode.unwrap_or(0o644));
+        header.set_size(size);
+        header.set_mtime(now_secs);
+        header.set_cksum();
+        let mut reader = LimitedReader::without_progress(
+            CancelReader::new(io::Cursor::new(*content)),
+            allowance,
+        );
+        let append_res = builder
+            .append_data(&mut header, *target, &mut reader)
+            .map_err(classify_io);
+        let written = reader.count();
+        if let Err(err) = append_res {
+            state.account_bytes(written)?;
+            return Err(err);
+        }
+        state.finish_entry(target, Some(size), written)?;
+        progress_add(1);
     }
     if let EditOp::Add(additions) = op {
         let mut ordered: Vec<&TarAddSource> = additions.iter().collect();
@@ -1549,6 +1684,26 @@ pub fn add_files(
 ) -> Result<()> {
     let additions = collect_tar_add_sources(sources, dest_dir, archive, &Limits::default())?;
     edit_tar(archive, format, &EditOp::Add(&additions))
+}
+
+pub fn update_entry_bytes(
+    archive: &Path,
+    format: Format,
+    entry_name: &str,
+    content: &[u8],
+) -> Result<()> {
+    let target = trim_tar_name(&sanitize_entry_name(entry_name)?);
+    if target.is_empty() {
+        return Err(ArchiveError::invalid("empty entry name"));
+    }
+    edit_tar(
+        archive,
+        format,
+        &EditOp::UpdateBytes {
+            target: &target,
+            content,
+        },
+    )
 }
 
 pub fn set_entry_meta(

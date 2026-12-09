@@ -186,4 +186,6 @@
     <string name="settings_reset_all_confirm_title">重置设置与历史记录？</string>
     <string name="settings_reset_all_confirm_message">所有应用偏好设置、收藏夹、搜索历史、打开历史及首次引导标记都将被重置。存储中的文件不会受到影响。</string>
     <string name="settings_reset_all_confirm_action">全部重置</string>
+    <string name="settings_use_karchiver_text_default">默认使用 KArchiver Text</string>
+    <string name="settings_use_karchiver_text_default_subtitle">直接用 KArchiver Text 打开文本文件，而不是弹出“打开方式”。</string>
 </resources>

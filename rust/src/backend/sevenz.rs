@@ -922,6 +922,179 @@ pub fn search_content_from_file(
     )
 }
 
+pub fn read_entry_bytes(
+    archive: &Path,
+    entry_name: &str,
+    password: Option<&str>,
+    max_bytes: u64,
+) -> Result<Vec<u8>> {
+    let (pw, have_password) = match password.filter(|p| !p.is_empty()) {
+        Some(p) => password_of(p),
+        None => (Password::empty(), false),
+    };
+    let archive_compressed = archive_compressed_size(archive);
+    let reader = open_reader(archive, pw, have_password)?;
+    read_entry_bytes_with_reader(
+        reader,
+        archive_compressed,
+        entry_name,
+        have_password,
+        max_bytes,
+    )
+}
+
+pub fn read_entry_bytes_from_file(
+    file: File,
+    entry_name: &str,
+    password: Option<&str>,
+    max_bytes: u64,
+) -> Result<Vec<u8>> {
+    let (pw, have_password) = match password.filter(|p| !p.is_empty()) {
+        Some(p) => password_of(p),
+        None => (Password::empty(), false),
+    };
+    let archive_compressed = file.metadata().map(|m| m.len()).unwrap_or(0);
+    let reader = open_reader_from_file(file, pw, have_password)?;
+    read_entry_bytes_with_reader(
+        reader,
+        archive_compressed,
+        entry_name,
+        have_password,
+        max_bytes,
+    )
+}
+
+fn read_entry_bytes_with_reader(
+    mut reader: ArchiveReader<SevenZSource>,
+    archive_compressed: u64,
+    entry_name: &str,
+    have_password: bool,
+    max_bytes: u64,
+) -> Result<Vec<u8>> {
+    let target = trim_name(&sanitize_entry_name(entry_name)?);
+    if target.is_empty() {
+        return Err(ArchiveError::invalid("empty entry name"));
+    }
+    if !have_password {
+        let parsed = reader.archive();
+        for (idx, f) in parsed.files.iter().enumerate() {
+            if trim_name(f.name()) == target && !f.is_directory() && entry_is_encrypted(parsed, idx) {
+                return Err(ArchiveError::password_required("archive entry requires a password"));
+            }
+        }
+    }
+    let limits = Limits::default();
+    let mut state = LimitState::new(&limits);
+    let mut found: Option<Vec<u8>> = None;
+    let mut fatal: Option<ArchiveError> = None;
+    let result = reader.for_each_entries(|entry, data| {
+        if is_cancelled() {
+            fatal = Some(ArchiveError::Cancelled);
+            return Err(sevenz_rust2::Error::Unsupported("karchiver fatal".into()));
+        }
+        if fatal.is_some() || found.is_some() {
+            return Ok(false);
+        }
+        let name = entry.name().to_string();
+        let trimmed = trim_name(&name);
+        if let Err(e) = state.begin_entry(&name, Some(0)) {
+            fatal = Some(e);
+            return Err(sevenz_rust2::Error::Unsupported("karchiver fatal".into()));
+        }
+        if entry.is_directory() {
+            if trimmed == target {
+                fatal = Some(ArchiveError::invalid("entry is a directory"));
+                return Err(sevenz_rust2::Error::Unsupported("karchiver fatal".into()));
+            }
+            return Ok(true);
+        }
+        let ratio_rem = if archive_compressed > 0 {
+            state
+                .ratio_allowance(archive_compressed)
+                .saturating_sub(state.total_out())
+        } else {
+            u64::MAX
+        };
+        let allowance = state.allowance(None).min(ratio_rem);
+        if trimmed == target {
+            if entry.size() > max_bytes {
+                fatal = Some(ArchiveError::limit(format!(
+                    "entry '{target}' size {} exceeds max {} bytes",
+                    entry.size(),
+                    max_bytes
+                )));
+                return Err(sevenz_rust2::Error::Unsupported("karchiver fatal".into()));
+            }
+            let cap = max_bytes.min(allowance).saturating_add(1);
+            let mut limited = LimitedReader::without_progress(&mut *data, cap);
+            let mut buf = Vec::with_capacity((entry.size().min(max_bytes).min(1024 * 1024)) as usize);
+            let read_res = fast_copy(&mut limited, &mut buf).map_err(classify_io);
+            let read_bytes = limited.count();
+            if let Err(e) = state.account_bytes(read_bytes) {
+                fatal = Some(e);
+                return Err(sevenz_rust2::Error::Unsupported("karchiver fatal".into()));
+            }
+            if archive_compressed > 0
+                && let Err(e) = state.check_ratio(&name, archive_compressed, state.total_out())
+            {
+                fatal = Some(e);
+                return Err(sevenz_rust2::Error::Unsupported("karchiver fatal".into()));
+            }
+            if let Err(err) = read_res {
+                let err = match err {
+                    ArchiveError::Io(ref io_err) if have_password && is_likely_decrypt_io(io_err) => {
+                        ArchiveError::wrong_password("incorrect password")
+                    }
+                    other => other,
+                };
+                fatal = Some(err);
+                return Err(sevenz_rust2::Error::Unsupported("karchiver fatal".into()));
+            }
+            if (buf.len() as u64) > max_bytes {
+                fatal = Some(ArchiveError::limit(format!(
+                    "entry '{target}' exceeds max {} bytes",
+                    max_bytes
+                )));
+                return Err(sevenz_rust2::Error::Unsupported("karchiver fatal".into()));
+            }
+            found = Some(buf);
+            return Ok(false);
+        }
+
+        let mut limited = LimitedReader::without_progress(&mut *data, allowance);
+        let drain_res = fast_copy(&mut limited, &mut io::sink()).map_err(classify_io);
+        let drained = limited.count();
+        if let Err(e) = state.account_bytes(drained) {
+            fatal = Some(e);
+            return Err(sevenz_rust2::Error::Unsupported("karchiver fatal".into()));
+        }
+        if archive_compressed > 0
+            && let Err(e) = state.check_ratio(&name, archive_compressed, state.total_out())
+        {
+            fatal = Some(e);
+            return Err(sevenz_rust2::Error::Unsupported("karchiver fatal".into()));
+        }
+        if let Err(err) = drain_res {
+            let err = match err {
+                ArchiveError::Io(ref io_err) if have_password && is_likely_decrypt_io(io_err) => {
+                    ArchiveError::wrong_password("incorrect password")
+                }
+                other => other,
+            };
+            fatal = Some(err);
+            return Err(sevenz_rust2::Error::Unsupported("karchiver fatal".into()));
+        }
+        Ok(true)
+    });
+    if let Some(e) = fatal {
+        return Err(e);
+    }
+    if found.is_none() {
+        result.map_err(|e| map_open_err_pw(e, have_password))?;
+    }
+    found.ok_or_else(|| ArchiveError::invalid(format!("entry '{target}' not found")))
+}
+
 pub fn test(archive: &Path, limits: &Limits) -> Result<TestReport> {
     test_impl(archive, limits, None)
 }
@@ -1322,6 +1495,17 @@ fn edit_impl_with_limits(
     additions: &[SourceEntry],
     limits: &Limits,
 ) -> Result<()> {
+    edit_impl_full(archive, password, kind, additions, &[], limits)
+}
+
+fn edit_impl_full(
+    archive: &Path,
+    password: Option<&str>,
+    kind: EditKind,
+    additions: &[SourceEntry],
+    mem_additions: &[(&str, &[u8])],
+    limits: &Limits,
+) -> Result<()> {
     if resolve_split_segments(archive)?.is_some() {
         return Err(ArchiveError::Unsupported(
             "Editing split 7z archives is not supported".to_string(),
@@ -1381,7 +1565,12 @@ fn edit_impl_with_limits(
     let addition_bytes = additions
         .iter()
         .filter(|e| !e.is_dir)
-        .fold(0u64, |acc, e| acc.saturating_add(e.size));
+        .fold(0u64, |acc, e| acc.saturating_add(e.size))
+        .saturating_add(
+            mem_additions
+                .iter()
+                .fold(0u64, |acc, (_, b)| acc.saturating_add(b.len() as u64)),
+        );
     progress_reset(existing_bytes.saturating_add(addition_bytes));
 
     let mut batch_entries: Vec<ArchiveEntry> = Vec::new();
@@ -1638,6 +1827,60 @@ fn edit_impl_with_limits(
         &mut state,
     )?;
 
+    for (name, bytes) in mem_additions {
+        check_cancelled()?;
+        let size = bytes.len() as u64;
+        state.begin_entry(name, Some(size))?;
+        let mut entry = ArchiveEntry::new_file(name);
+        entry.size = size;
+        entry.has_stream = !bytes.is_empty();
+        let now = NtTime::now();
+        entry.last_modified_date = now;
+        entry.has_last_modified_date = true;
+        let allowance = state.allowance(Some(size));
+        let read_count = Arc::new(AtomicU64::new(0));
+        let reader: Box<dyn Read> = if bytes.is_empty() {
+            Box::new(io::empty())
+        } else {
+            struct WipedCursor(io::Cursor<Vec<u8>>);
+            impl Read for WipedCursor {
+                fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                    self.0.read(buf)
+                }
+            }
+            impl Drop for WipedCursor {
+                fn drop(&mut self) {
+                    crate::io_util::wipe_bytes(self.0.get_mut());
+                }
+            }
+            Box::new(SharedCountReader::new(
+                LimitedReader::new(WipedCursor(io::Cursor::new(bytes.to_vec())), allowance),
+                Arc::clone(&read_count),
+            ))
+        };
+        batch_bytes = batch_bytes.saturating_add(size);
+        batch_entries.push(entry);
+        batch_readers.push(SourceReader::new(reader));
+        batch_meta.push(((*name).to_string(), size, read_count));
+        if batch_entries.len() >= SOLID_MAX_FILES || batch_bytes >= SOLID_MAX_BYTES {
+            flush_solid_batch(
+                &mut writer,
+                &mut batch_entries,
+                &mut batch_readers,
+                &mut batch_meta,
+                &mut state,
+            )?;
+            batch_bytes = 0;
+        }
+    }
+    flush_solid_batch(
+        &mut writer,
+        &mut batch_entries,
+        &mut batch_readers,
+        &mut batch_meta,
+        &mut state,
+    )?;
+
     writer.finish()?;
     af.commit()
 }
@@ -1720,6 +1963,29 @@ pub fn add_files_with_password(
         return add_files(archive, sources, dest_dir);
     }
     add_impl(archive, sources, dest_dir, Some(password))
+}
+
+pub fn update_entry_bytes(
+    archive: &Path,
+    entry_name: &str,
+    content: &[u8],
+    password: Option<&str>,
+) -> Result<()> {
+    let target = trim_name(&sanitize_entry_name(entry_name)?);
+    if target.is_empty() {
+        return Err(ArchiveError::invalid("empty entry name"));
+    }
+    let pw = password.filter(|p| !p.is_empty());
+    let mut replace = HashSet::new();
+    replace.insert(target.clone());
+    edit_impl_full(
+        archive,
+        pw,
+        EditKind::Add { replace },
+        &[],
+        &[(target.as_str(), content)],
+        &Limits::default(),
+    )
 }
 
 fn add_impl(

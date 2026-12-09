@@ -68,6 +68,9 @@ class ArchiveExplorerViewModel(
     val state: StateFlow<ExplorerUiState> = _state
 
     private var currentPassword: String = initialPassword
+
+    fun currentPasswordChars(): CharArray? =
+        currentPassword.takeIf { it.isNotEmpty() }?.toCharArray()
     private var elevationMode: String = elevationMode
     private var cachedListing: PreviewListing? = null
     private var pendingPasswordAction: (suspend () -> Unit)? = null
@@ -280,7 +283,7 @@ class ArchiveExplorerViewModel(
         withTaskId: Boolean,
         block: suspend (taskId: Long) -> T
     ): T {
-        val taskId = if (withTaskId) nextExplorerTaskId.incrementAndGet() else 0L
+        val taskId = if (withTaskId) nextTaskId() else 0L
         val wl = acquireTimedWakeLock()
         return try {
             coroutineScope {
@@ -645,7 +648,7 @@ class ArchiveExplorerViewModel(
 
     companion object {
         private const val WAKELOCK_TIMEOUT_MS = 30L * 60L * 1000L
-        private val nextExplorerTaskId = AtomicLong(1_000_000L)
+        private fun nextTaskId(): Long = com.kerneldroid.karchiver.data.KArchiverTaskIdAllocator.next()
         private val cleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     }
 }

@@ -108,6 +108,9 @@ import com.kerneldroid.karchiver.data.FileChecksums
 import com.kerneldroid.karchiver.data.FileProperties
 import com.kerneldroid.karchiver.data.FileSystemRepository
 import com.kerneldroid.karchiver.data.FormatRegistry
+import com.kerneldroid.karchiver.text.api.KArchiverTextRuntime
+import com.kerneldroid.karchiver.text.api.TextAccessMode
+import com.kerneldroid.karchiver.text.api.TextDocumentSource
 import com.kerneldroid.karchiver.data.formatBytes
 import java.io.File
 import java.text.SimpleDateFormat
@@ -1119,11 +1122,38 @@ suspend fun queryOpenWith(
             0
         )
         val found = query(mime).ifEmpty { query("*/*") }
-        found.filter { it.activityInfo.packageName != context.packageName }
+        val textAlias = "com.kerneldroid.karchiver.text.ui.ExternalTextOpenActivity"
+        val textActivity = "com.kerneldroid.karchiver.text.ui.KArchiverTextActivity"
+        val filtered = found.filter {
+            it.activityInfo.packageName != context.packageName ||
+                it.activityInfo.name == textAlias ||
+                it.activityInfo.name == textActivity
+        }.toMutableList()
+        if ((FormatRegistry.isTextFile(target.name) || target.extension.equals("svg", ignoreCase = true)) &&
+            filtered.none { it.activityInfo.packageName == context.packageName }
+        ) {
+            val ownText = query("text/plain").firstOrNull {
+                it.activityInfo.packageName == context.packageName &&
+                    (it.activityInfo.name == textAlias || it.activityInfo.name == textActivity)
+            }
+            if (ownText != null) filtered.add(ownText)
+        }
+        filtered.distinctBy { it.activityInfo.packageName + "/" + it.activityInfo.name }
     }
 
 fun launchOpenWith(context: Context, file: File, mime: String, app: ResolveInfo): Result<Unit> =
     runCatching {
+        if (app.activityInfo.packageName == context.packageName &&
+            (app.activityInfo.name == "com.kerneldroid.karchiver.text.ui.ExternalTextOpenActivity" ||
+                app.activityInfo.name == "com.kerneldroid.karchiver.text.ui.KArchiverTextActivity")
+        ) {
+            val intent = KArchiverTextRuntime.createLaunchIntent(
+                context,
+                TextDocumentSource.LocalFile(file.absolutePath, TextAccessMode.LOCAL_WRITABLE)
+            )
+            context.startActivity(intent)
+            return@runCatching
+        }
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.provider", file)
         val intent = Intent(Intent.ACTION_VIEW)
             .setDataAndType(uri, mime)

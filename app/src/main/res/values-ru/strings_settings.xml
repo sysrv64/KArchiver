@@ -186,4 +186,6 @@
     <string name="settings_reset_all_confirm_title">Сбросить настройки и историю?</string>
     <string name="settings_reset_all_confirm_message">Все настройки приложения, избранное, история поиска, история открытий и флаги обучения будут сброшены. Ваши файлы на накопителе затронуты не будут.</string>
     <string name="settings_reset_all_confirm_action">Сбросить всё</string>
+    <string name="settings_use_karchiver_text_default">KArchiver Text по умолчанию</string>
+    <string name="settings_use_karchiver_text_default_subtitle">Открывать текстовые файлы сразу в KArchiver Text вместо диалога «Открыть с помощью».</string>
 </resources>

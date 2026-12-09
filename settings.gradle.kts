@@ -34,3 +34,13 @@ dependencyResolutionManagement {
 }
 rootProject.name = "KArchiver"
 include(":app")
+
+val karchiverTextDir = file(
+    providers.gradleProperty("karchiver.tools.dir").orNull
+        ?: "../karchiver-tools/karchiver-text"
+)
+require(karchiverTextDir.isDirectory) {
+    "Missing :karchiver-text module directory at ${karchiverTextDir.absolutePath}"
+}
+include(":karchiver-text")
+project(":karchiver-text").projectDir = karchiverTextDir

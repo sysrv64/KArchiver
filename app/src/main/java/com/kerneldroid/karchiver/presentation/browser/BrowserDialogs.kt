@@ -39,6 +39,8 @@ import com.kerneldroid.karchiver.presentation.components.sortLabel
 import com.kerneldroid.karchiver.data.storage.AppVolume
 import com.kerneldroid.karchiver.data.storage.VolumeKind
 import com.kerneldroid.karchiver.presentation.storage.isWithin
+import com.kerneldroid.karchiver.text.ui.FolderPickerItem
+import com.kerneldroid.karchiver.text.ui.KArchiverFolderPickerDialog
 import java.io.File
 
 @Composable
@@ -159,61 +161,18 @@ internal fun FolderPickerDialog(
     onPick: (File) -> Unit,
     onDismiss: () -> Unit
 ) {
-    var current by remember { mutableStateOf(startDir) }
-    val dirs by produceState(initialValue = emptyList<File>(), current) {
-        value = vm.listSubfolders(current)
-    }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        icon = { Icon(AppSymbols.FolderOpen, null) },
-        title = { Text(stringResource(R.string.browser_choose_folder), maxLines = 1, overflow = TextOverflow.Ellipsis) },
-        text = {
-            Column {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(
-                        onClick = { current.parentFile?.let { current = it } },
-                        enabled = current.parentFile != null
-                    ) {
-                        Icon(AppSymbols.ArrowBack, stringResource(R.string.browser_up))
-                    }
-                    Text(
-                        current.absolutePath,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-                HorizontalDivider()
-                if (dirs.isEmpty()) {
-                    Text(
-                        stringResource(R.string.browser_no_subfolders),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(vertical = 16.dp)
-                    )
-                } else {
-                    LazyColumn(modifier = Modifier.heightIn(max = 320.dp)) {
-                        items(dirs, key = { it.absolutePath }) { dir ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable { current = dir }
-                                    .padding(vertical = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(AppSymbols.Folder, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                                Spacer(Modifier.width(12.dp))
-                                Text(dir.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                        }
-                    }
-                }
-            }
+    KArchiverFolderPickerDialog(
+        startPath = startDir.absolutePath,
+        title = stringResource(R.string.browser_choose_folder),
+        confirmLabel = stringResource(R.string.browser_select_this_folder),
+        cancelLabel = stringResource(R.string.action_cancel),
+        emptyLabel = stringResource(R.string.browser_no_subfolders),
+        upContentDescription = stringResource(R.string.browser_up),
+        listSubfolders = { path ->
+            vm.listSubfolders(File(path)).map { FolderPickerItem(it.absolutePath, it.name) }
         },
-        confirmButton = { Button(onClick = { onPick(current) }) { Text(stringResource(R.string.browser_select_this_folder)) } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_cancel)) } }
+        onPick = { dirPath, _ -> onPick(File(dirPath)) },
+        onDismiss = onDismiss
     )
 }
 
