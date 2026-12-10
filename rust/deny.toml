@@ -31,8 +31,9 @@ allow = [
 multiple-versions = "warn"
 wildcards = "allow"
 skip = [
-    # Transitive split: zip 9.9.0 requires lzma-rust2 0.25.x while sevenz-rust2 0.27.0 and karchiver_rs use 0.26.x.
-    { crate = "lzma-rust2@0.25.0", reason = "Pinned transitively by zip 9.9.0; sevenz-rust2 0.27.0 and karchiver_rs use lzma-rust2 0.26.x." },
+    { crate = "lzma-rust2@0.15.8", reason = "Pinned transitively by zesven 3.2.0; zip 9.9.0 and karchiver_rs share lzma-rust2 0.25.x." },
+    { crate = "zstd@0.13.6", reason = "Pinned transitively by zesven 3.2.0 zstd feature; both zstd 0.13.6 and 0.14.x link unified zstd-sys 2.2.0." },
+    { crate = "lz4_flex@0.11.7", reason = "Pinned transitively by zesven 3.2.0 lz4 feature; karchiver_rs uses lz4_flex 0.14.x." },
 ]
 
 [sources]

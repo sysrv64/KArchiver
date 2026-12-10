@@ -248,16 +248,42 @@ fn sevenz_test_rejects_traversal_bomb_with_limit_exceeded() {
     let dir = tempdir().unwrap();
     let archive = dir.path().join("traversal_bomb.7z");
 
-    // Create a 7z archive with an unsafe entry name "../bomb.bin" containing 2 MiB of zeros.
     {
-        let mut writer = sevenz_rust2::ArchiveWriter::create(&archive).unwrap();
-        let mut entry = sevenz_rust2::ArchiveEntry::new_file("../bomb.bin");
+        let mut writer = zesven::Writer::create_path(&archive).unwrap();
         let payload = vec![0u8; 2 * 1024 * 1024];
-        entry.size = payload.len() as u64;
         writer
-            .push_archive_entry(entry, Some(Cursor::new(payload)))
+            .add_bytes(zesven::ArchivePath::new("xx/bomb.bin").unwrap(), &payload)
             .unwrap();
-        writer.finish().unwrap();
+        let _ = writer.finish().unwrap();
+
+        let mut raw = std::fs::read(&archive).unwrap();
+        let needle: Vec<u8> = "xx/bomb.bin"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        let replacement: Vec<u8> = "../bomb.bin"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        let pos = raw
+            .windows(needle.len())
+            .position(|w| w == needle.as_slice())
+            .expect("expected uncompressed UTF-16LE filename in 7z header");
+        raw[pos..pos + replacement.len()].copy_from_slice(&replacement);
+
+        let next_header_offset = u64::from_le_bytes(raw[12..20].try_into().unwrap()) as usize;
+        let next_header_size = u64::from_le_bytes(raw[20..28].try_into().unwrap()) as usize;
+        let header_start = 32 + next_header_offset;
+        let mut hasher = zesven::streaming::Crc32Sink::new();
+        std::io::Write::write_all(&mut hasher, &raw[header_start..header_start + next_header_size])
+            .unwrap();
+        let next_header_crc = hasher.finalize();
+        raw[28..32].copy_from_slice(&next_header_crc.to_le_bytes());
+        let mut start_hasher = zesven::streaming::Crc32Sink::new();
+        std::io::Write::write_all(&mut start_hasher, &raw[12..32]).unwrap();
+        let start_header_crc = start_hasher.finalize();
+        raw[8..12].copy_from_slice(&start_header_crc.to_le_bytes());
+        std::fs::write(&archive, raw).unwrap();
     }
 
     let limits = Limits {

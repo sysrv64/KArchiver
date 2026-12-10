@@ -16,7 +16,7 @@
 - **Languages/versions:** Kotlin (Compose), Rust (core), Gradle/AGP, JDK 17.
 - **Frameworks/libraries:** Jetpack Compose with Material 3 Expressive,
   Navigation Compose, DataStore, Room, Coil 3, kotlinx.serialization,
-  coroutines; Rust uses `zip`, `sevenz-rust2`, `rars`, `tar`, `jni`.
+  coroutines; Rust uses `zip`, `zesven`, `rars`, `tar`, `jni`.
 - **Infrastructure:** GitHub Actions builds debug and release APKs on every
   push to `main`; release APKs are signed with a keystore held in repository
   secrets. The app targets Android 8.0+ (minSdk 26, targetSdk 37, compileSdk 37.2, Material 3 1.5.0, Compose BOM 2026.12.00).

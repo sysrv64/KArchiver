@@ -58,7 +58,7 @@ fn read_options<'a>(password: Option<&'a [u8]>, limits: &Limits) -> ArchiveReadO
         RAR_WORKSPACE_LIMIT_DEFAULT
     };
     ArchiveReadOptions::with_optional_password(password)
-        .with_rar50_dictionary_size_limit(dict_limit)
+        .with_max_rar50_dictionary_bytes(dict_limit)
         .with_max_reader_workspace_bytes(workspace_limit)
 }
 
