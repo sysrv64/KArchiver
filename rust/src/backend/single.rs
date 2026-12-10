@@ -253,13 +253,20 @@ pub fn list(archive: &Path, _format: Format) -> Result<Vec<String>> {
 pub fn list_detailed(archive: &Path, _format: Format) -> Result<PreviewListing> {
     check_cancelled()?;
     let name = output_name(archive)?;
-    let size = std::fs::metadata(archive).map(|m| m.len()).unwrap_or(0);
+    let md = std::fs::metadata(archive).ok();
+    let size = md.as_ref().map(|m| m.len()).unwrap_or(0);
+    let modified = md
+        .as_ref()
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
     Ok(PreviewListing::new(vec![PreviewEntry {
         name,
         size,
         is_dir: false,
         encrypted: false,
-        modified: 0,
+        modified,
         mode: 0,
     }]))
 }
@@ -267,13 +274,20 @@ pub fn list_detailed(archive: &Path, _format: Format) -> Result<PreviewListing> 
 pub fn list_detailed_from_file(file: File, _format: Format) -> Result<PreviewListing> {
     check_cancelled()?;
     let name = output_name_opt(None)?;
-    let size = file.metadata().map(|m| m.len()).unwrap_or(0);
+    let md = file.metadata().ok();
+    let size = md.as_ref().map(|m| m.len()).unwrap_or(0);
+    let modified = md
+        .as_ref()
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
     Ok(PreviewListing::new(vec![PreviewEntry {
         name,
         size,
         is_dir: false,
         encrypted: false,
-        modified: 0,
+        modified,
         mode: 0,
     }]))
 }

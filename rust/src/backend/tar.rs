@@ -436,6 +436,12 @@ fn extract_entry<R: Read>(
     }
 
     if entry_type == EntryType::Directory {
+        if crate::io_util::is_root_dir_entry(&name) {
+            if mtime_millis > 0 {
+                dir_mtimes.push((root.to_path_buf(), mtime_millis));
+            }
+            return Ok(());
+        }
         let out = safe_join(root, &name)?;
         create_dir_all_checked(root, &out)?;
         if mtime_millis > 0 {
@@ -1456,6 +1462,12 @@ fn edit_tar_inner<W: Write>(
             entry.size()
         };
         state.begin_entry(&name, Some(entry_size))?;
+        if entry.header().entry_type() == EntryType::Directory
+            && crate::io_util::is_root_dir_entry(&name)
+        {
+            progress_add(1);
+            continue;
+        }
         let out_name = match op {
             EditOp::Delete(targets) => {
                 if targets.iter().any(|t| tar_matches(&name, t)) {
@@ -1531,7 +1543,17 @@ fn edit_tar_inner<W: Write>(
                 .link_name()
                 .map_err(ArchiveError::backend)?
                 .map(|p| p.into_owned());
-            if let Some(target) = link_target {
+            if let Some(mut target) = link_target {
+                if entry_type == EntryType::Link
+                    && let EditOp::Rename { from, to } = op
+                {
+                    let target_str = target.to_string_lossy().into_owned();
+                    let trimmed_target = trim_tar_name(&target_str);
+                    if tar_matches(&target_str, from) {
+                        let rest = &trimmed_target[from.len()..];
+                        target = PathBuf::from(format!("{to}{rest}"));
+                    }
+                }
                 builder
                     .append_link(&mut header, &out_name, &target)
                     .map_err(ArchiveError::backend)?;

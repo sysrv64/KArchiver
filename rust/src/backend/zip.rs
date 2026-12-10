@@ -719,6 +719,12 @@ fn extract_entries<R: Read + Seek>(
 
         if entry.is_dir() {
             state.begin_entry(&name, Some(0))?;
+            if crate::io_util::is_root_dir_entry(&name) {
+                if mtime_millis > 0 {
+                    dir_mtimes.push((dest_root.to_path_buf(), mtime_millis));
+                }
+                continue;
+            }
             let out = safe_join(dest_root, &name)?;
             create_dir_all_checked(dest_root, &out)?;
             if mtime_millis > 0 {
@@ -1730,13 +1736,19 @@ pub fn delete_entries(archive: &Path, names: &[String], password: Option<&[u8]>)
     let pw = password.filter(|p| !p.is_empty());
     let mut zip = open_for_edit(archive, pw)?;
     let total = zip.len();
+    let limits = Limits::default();
+    if total > limits.max_entries {
+        return Err(ArchiveError::limit(format!(
+            "archive has more than {} entries",
+            limits.max_entries
+        )));
+    }
     progress_reset(total as u64);
     let af = AtomicFile::new(archive)?;
     let out_file = File::options()
         .write(true)
         .create_new(true)
         .open(af.path())?;
-    let limits = Limits::default();
     let mut state = LimitState::new(&limits);
     let mut writer = ZipWriter::new(BufWriter::with_capacity(IO_BUF_CAP, out_file));
     for i in 0..total {
@@ -1748,9 +1760,13 @@ pub fn delete_entries(archive: &Path, names: &[String], password: Option<&[u8]>)
             continue;
         }
         if entry.is_dir() {
+            let trimmed = trim_name(&name);
+            if trimmed.is_empty() {
+                continue;
+            }
             let opts = dir_options_from(entry.unix_mode(), entry.last_modified());
             writer
-                .add_directory(trim_name(&name), opts)
+                .add_directory(trimmed, opts)
                 .map_err(ArchiveError::backend)?;
             continue;
         }
@@ -1841,9 +1857,13 @@ pub fn update_entry_bytes(
             continue;
         }
         if entry.is_dir() {
+            let trimmed = trim_name(&name);
+            if trimmed.is_empty() {
+                continue;
+            }
             let opts = dir_options_from(entry.unix_mode(), entry.last_modified());
             writer
-                .add_directory(trim_name(&name), opts)
+                .add_directory(trimmed, opts)
                 .map_err(ArchiveError::backend)?;
             continue;
         }
@@ -1877,6 +1897,13 @@ pub fn update_entry_bytes(
         Some(p) => file_options_encrypted(p, None),
         None => file_options(None),
     };
+    let now_millis = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    if now_millis > 0 {
+        opts = opts.last_modified_time(millis_to_zip_datetime(now_millis));
+    }
     if let Some(m) = orig_mode {
         opts = opts.unix_permissions(m);
     }
@@ -1927,6 +1954,13 @@ pub fn rename_entry(archive: &Path, from: &str, to: &str, password: Option<&[u8]
     let pw = password.filter(|p| !p.is_empty());
     let mut zip = open_for_edit(archive, pw)?;
     let total = zip.len();
+    let limits = Limits::default();
+    if total > limits.max_entries {
+        return Err(ArchiveError::limit(format!(
+            "archive has more than {} entries",
+            limits.max_entries
+        )));
+    }
     let mut existing: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut from_found = false;
     for i in 0..total {
@@ -1985,9 +2019,13 @@ pub fn rename_entry(archive: &Path, from: &str, to: &str, password: Option<&[u8]
             name.clone()
         };
         if entry.is_dir() {
+            let trimmed = trim_name(&new_name);
+            if trimmed.is_empty() {
+                continue;
+            }
             let opts = dir_options_from(entry.unix_mode(), entry.last_modified());
             writer
-                .add_directory(trim_name(&new_name), opts)
+                .add_directory(trimmed, opts)
                 .map_err(ArchiveError::backend)?;
             continue;
         }
@@ -2042,6 +2080,12 @@ pub(crate) fn add_files_with_limits(
     let additions = collect_add_sources(sources, dest_dir, archive, limits)?;
     let mut zip = open_for_edit(archive, pw)?;
     let total = zip.len();
+    if total > limits.max_entries {
+        return Err(ArchiveError::limit(format!(
+            "archive has more than {} entries",
+            limits.max_entries
+        )));
+    }
     let mut add_names: std::collections::HashSet<String> = std::collections::HashSet::new();
     for a in &additions {
         add_names.insert(trim_name(&a.name));
@@ -2120,11 +2164,19 @@ pub(crate) fn add_files_with_limits(
     let mut written_dirs: std::collections::HashSet<String> = kept_existing;
     let mut ordered_dirs: Vec<String> = need_dirs.into_iter().collect();
     ordered_dirs.sort();
+    let now_dir_dt = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()
+        .map(|d| millis_to_zip_datetime(d.as_millis() as u64));
     for d in ordered_dirs {
         check_cancelled()?;
         if written_dirs.insert(d.clone()) {
+            let mut opts = dir_options();
+            if let Some(dt) = now_dir_dt {
+                opts = opts.last_modified_time(dt);
+            }
             writer
-                .add_directory(d, dir_options())
+                .add_directory(d, opts)
                 .map_err(ArchiveError::backend)?;
         }
         progress_add(1);
@@ -2205,6 +2257,13 @@ pub fn set_entry_meta(
     let pw = password.filter(|p| !p.is_empty());
     let mut zip = open_for_edit(archive, pw)?;
     let total = zip.len();
+    let limits = Limits::default();
+    if total > limits.max_entries {
+        return Err(ArchiveError::limit(format!(
+            "archive has more than {} entries",
+            limits.max_entries
+        )));
+    }
     let mut found = false;
     for i in 0..total {
         let e = zip.by_index_raw(i).map_err(ArchiveError::backend)?;

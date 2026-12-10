@@ -166,13 +166,16 @@ impl Seek for SevenZSource {
     }
 }
 
+const SEVENZ_MEMORY_LIMIT_KB: usize = 256 * 1024;
+
 fn open_reader_from_file(
     file: File,
     pw: Password,
     have_password: bool,
 ) -> Result<ArchiveReader<SevenZSource>> {
     let source = SevenZSource::Single(BufReader::with_capacity(IO_BUF_CAP, file));
-    ArchiveReader::new(source, pw).map_err(|e| map_open_err_pw(e, have_password))
+    ArchiveReader::new_with_memory_limit(source, pw, SEVENZ_MEMORY_LIMIT_KB)
+        .map_err(|e| map_open_err_pw(e, have_password))
 }
 
 fn open_reader(
@@ -190,7 +193,8 @@ fn open_reader(
             SevenZSource::Single(BufReader::with_capacity(IO_BUF_CAP, file))
         }
     };
-    ArchiveReader::new(source, pw).map_err(|e| map_open_err_pw(e, have_password))
+    ArchiveReader::new_with_memory_limit(source, pw, SEVENZ_MEMORY_LIMIT_KB)
+        .map_err(|e| map_open_err_pw(e, have_password))
 }
 
 fn entry_mtime_millis(entry: &ArchiveEntry) -> u64 {
@@ -404,6 +408,12 @@ fn extract_entry(
     let mtime_millis = entry_mtime_millis(entry);
     if entry.is_directory() {
         state.begin_entry(&name, Some(0))?;
+        if crate::io_util::is_root_dir_entry(&name) {
+            if mtime_millis > 0 {
+                dir_mtimes.push((root.to_path_buf(), mtime_millis));
+            }
+            return Ok(());
+        }
         let out = safe_join(root, &name)?;
         create_dir_all_checked(root, &out)?;
         if mtime_millis > 0 {
@@ -987,13 +997,13 @@ fn read_entry_bytes_with_reader(
     let mut state = LimitState::new(&limits);
     let mut found: Option<Vec<u8>> = None;
     let mut fatal: Option<ArchiveError> = None;
-    let result = reader.for_each_entries(|entry, data| {
+    let result = reader.for_each_entries_with_decision(|entry, data| {
         if is_cancelled() {
             fatal = Some(ArchiveError::Cancelled);
             return Err(sevenz_rust2::Error::Unsupported("karchiver fatal".into()));
         }
         if fatal.is_some() || found.is_some() {
-            return Ok(false);
+            return Ok(sevenz_rust2::EntryDecision::Stop);
         }
         let name = entry.name().to_string();
         let trimmed = trim_name(&name);
@@ -1006,7 +1016,7 @@ fn read_entry_bytes_with_reader(
                 fatal = Some(ArchiveError::invalid("entry is a directory"));
                 return Err(sevenz_rust2::Error::Unsupported("karchiver fatal".into()));
             }
-            return Ok(true);
+            return Ok(sevenz_rust2::EntryDecision::Continue);
         }
         let ratio_rem = if archive_compressed > 0 {
             state
@@ -1061,7 +1071,7 @@ fn read_entry_bytes_with_reader(
                 return Err(sevenz_rust2::Error::Unsupported("karchiver fatal".into()));
             }
             found = Some(buf);
-            return Ok(false);
+            return Ok(sevenz_rust2::EntryDecision::Stop);
         }
 
         let mut limited = LimitedReader::without_progress(&mut *data, allowance);
@@ -1090,7 +1100,7 @@ fn read_entry_bytes_with_reader(
             fatal = Some(err);
             return Err(sevenz_rust2::Error::Unsupported("karchiver fatal".into()));
         }
-        Ok(true)
+        Ok(sevenz_rust2::EntryDecision::Continue)
     });
     if let Some(e) = fatal {
         return Err(e);
@@ -1521,8 +1531,12 @@ fn edit_impl_full(
         Some(p) => password_of(p),
         None => (Password::empty(), false),
     };
-    let mut reader =
-        ArchiveReader::open(archive, pw).map_err(|e| map_open_err_pw(e, have_password))?;
+    let mut reader = ArchiveReader::new_with_memory_limit(
+        BufReader::with_capacity(IO_BUF_CAP, File::open(archive)?),
+        pw,
+        SEVENZ_MEMORY_LIMIT_KB,
+    )
+    .map_err(|e| map_open_err_pw(e, have_password))?;
 
     let (existing, existing_dirs, encrypted_names, existing_bytes): (
         Vec<String>,

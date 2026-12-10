@@ -707,6 +707,26 @@ fn has_windows_drive_prefix(value: &str) -> bool {
     bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
 }
 
+/// True when `raw` is a harmless current-directory entry such as `"."` or `"./"`.
+/// Rejects empty strings, NUL bytes, Windows drive prefixes, absolute paths, and `".."`.
+pub fn is_root_dir_entry(raw: &str) -> bool {
+    if raw.is_empty() {
+        return false;
+    }
+    let normalized = raw.replace('\\', "/");
+    if normalized.as_bytes().contains(&0) || has_windows_drive_prefix(&normalized) {
+        return false;
+    }
+    let mut saw_cur = false;
+    for component in Path::new(&normalized).components() {
+        match component {
+            Component::CurDir => saw_cur = true,
+            _ => return false,
+        }
+    }
+    saw_cur
+}
+
 pub fn sanitize_entry_name(raw: &str) -> Result<String> {
     if raw.is_empty() {
         return Err(ArchiveError::invalid("empty entry name"));
@@ -1344,7 +1364,7 @@ pub fn spool_to_tempfile<R: Read>(
             writer.write_all(prefix)?;
         }
         let budget = limits.read_budget.saturating_sub(prefix.len() as u64);
-        let mut limited = LimitedReader::new(reader, budget);
+        let mut limited = LimitedReader::without_progress(reader, budget);
         fast_copy(&mut limited, &mut writer).map_err(crate::error::classify_io)?;
         writer.flush()?;
     }

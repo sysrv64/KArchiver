@@ -14,7 +14,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use rars::{
     ArchiveReadOptions, ArchiveReader, ArchiveVersion, AttrSource, Builder,
-    ExtractedEntryMeta, WriteProgress, WriteProgressEvent, WriterResources,
+    ExtractedEntryMeta, Rar50Scratch, ReadCancellation, WriteProgress, WriteProgressEvent,
+    WriterResources,
 };
 
 use crate::backend::{
@@ -35,9 +36,39 @@ type RarsResult<T> = rars::Result<T>;
 
 const CANCEL_CHECK_INTERVAL: u64 = 65536;
 
+const RAR5_DICT_LIMIT_DEFAULT: u64 = 64 * 1024 * 1024;
+const RAR5_DICT_LIMIT_RELAXED: u64 = 256 * 1024 * 1024;
+const RAR_WORKSPACE_LIMIT_DEFAULT: u64 = 64 * 1024 * 1024;
+const RAR_WORKSPACE_LIMIT_RELAXED: u64 = 128 * 1024 * 1024;
+const RAR5_SCRATCH_MAX_BYTES: u64 = 512 * 1024 * 1024;
+
+fn is_relaxed_limits(limits: &Limits) -> bool {
+    limits.max_total_size > Limits::default().max_total_size
+}
+
 fn read_options<'a>(password: Option<&'a [u8]>, limits: &Limits) -> ArchiveReadOptions<'a> {
+    let relaxed = is_relaxed_limits(limits);
+    let dict_limit = if relaxed {
+        RAR5_DICT_LIMIT_RELAXED
+    } else {
+        RAR5_DICT_LIMIT_DEFAULT
+    };
+    let workspace_limit = if relaxed {
+        RAR_WORKSPACE_LIMIT_RELAXED
+    } else {
+        RAR_WORKSPACE_LIMIT_DEFAULT
+    };
     ArchiveReadOptions::with_optional_password(password)
-        .with_rar50_buffered_decode_limit(limits.max_total_size)
+        .with_rar50_dictionary_size_limit(dict_limit)
+        .with_max_reader_workspace_bytes(workspace_limit)
+}
+
+fn rar50_scratch(limits: &Limits) -> Rar50Scratch {
+    let cap = limits
+        .max_entry_size
+        .saturating_mul(2)
+        .clamp(32 * 1024 * 1024, RAR5_SCRATCH_MAX_BYTES);
+    Rar50Scratch::new(std::env::temp_dir(), cap)
 }
 
 fn root_cause(e: &RarsError) -> &RarsError {
@@ -202,6 +233,19 @@ fn open_volumes(
             break;
         };
         if !next_path.exists() {
+            for probe in (index + 1)..=(index + 3) {
+                if let Some(later) = volumes[0].volume_path(archive, probe)
+                    && later.exists()
+                {
+                    return Err(ArchiveError::invalid(format!(
+                        "missing RAR volume: {}",
+                        next_path
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| next_path.display().to_string())
+                    )));
+                }
+            }
             break;
         }
         let vol = ArchiveReader::read_path_with_options(&next_path, read_options(clean, limits))
@@ -643,7 +687,26 @@ fn extract_impl(
     let mut warnings: Vec<String> = Vec::new();
     let mut counter: usize = 0;
 
+    let scratch = rar50_scratch(limits);
+    let cancel = ReadCancellation::new();
+    if is_cancelled() {
+        cancel.cancel();
+        return Err(ArchiveError::Cancelled);
+    }
+    let total_cap = limits.max_total_size.min(ratio_allowance);
+    let extract_opts = read_options(clean, limits)
+        .with_rar50_scratch(&scratch)
+        .with_max_member_output_bytes(limits.max_entry_size)
+        .with_max_total_output_bytes(total_cap)
+        .with_cancellation(&cancel);
+    let cancel_cb = cancel.clone();
+
     let mut open_cb = |meta: &ExtractedEntryMeta| {
+        if is_cancelled() {
+            cancel_cb.cancel();
+            shared.borrow_mut().abort = Some(ArchiveError::Cancelled);
+            return Err(rars::Error::Cancelled);
+        }
         if filter.is_some_and(|f| !crate::backend::filter_matches(&meta.name_lossy(), f)) {
             return Ok(Box::new(Discard {
                 shared: Rc::clone(&shared),
@@ -662,9 +725,9 @@ fn extract_impl(
     };
 
     let result = if volumes.len() == 1 {
-        volumes[0].extract_to_with_options(read_options(clean, limits), open_cb)
+        volumes[0].extract_to_with_options(extract_opts, open_cb)
     } else {
-        rars::extract_volumes_to_with_options(&volumes, read_options(clean, limits), &mut open_cb)
+        rars::extract_volumes_to_with_options(&volumes, extract_opts, &mut open_cb)
     };
 
     if let Some(fatal) = shared.borrow_mut().abort.take() {
@@ -720,7 +783,19 @@ fn open_entry(
         .get_mut(&meta.name)
         .and_then(VecDeque::pop_front)
         .unwrap_or(0);
-    let name = match sanitize_entry_name(&meta.name_lossy()) {
+    let raw_name = meta.name_lossy();
+    if meta.is_directory && crate::io_util::is_root_dir_entry(&raw_name) {
+        if mtime_ms > 0 {
+            shared
+                .borrow_mut()
+                .dir_mtimes
+                .push((dest_root.to_path_buf(), mtime_ms));
+        }
+        return Ok(Box::new(Discard {
+            shared: Rc::clone(shared),
+        }));
+    }
+    let name = match sanitize_entry_name(&raw_name) {
         Ok(n) => n,
         Err(e) => {
             shared.borrow_mut().abort = Some(e);
@@ -1201,11 +1276,17 @@ fn test_impl(archive: &Path, limits: &Limits, password: Option<&[u8]>) -> Result
     } else {
         limits.max_total_size
     };
+    let scratch = rar50_scratch(limits);
+    let cancel = ReadCancellation::new();
     let test_opts = read_options(clean, limits)
+        .with_rar50_scratch(&scratch)
         .with_max_member_output_bytes(limits.max_entry_size)
-        .with_max_total_output_bytes(total_cap);
+        .with_max_total_output_bytes(total_cap)
+        .with_cancellation(&cancel);
+    let cancel_cb = cancel.clone();
     let mut on_member = |meta: &ExtractedEntryMeta| -> RarsResult<()> {
         if is_cancelled() {
+            cancel_cb.cancel();
             return Err(rars::Error::Cancelled);
         }
         if !meta.is_directory
