@@ -50,8 +50,61 @@ object RustBridge {
     @JvmStatic external fun readArchiveEntryBytes(taskId: Long, archivePath: String, entryName: String, password: ByteArray, maxBytes: Long): ByteArray
     @JvmStatic external fun readArchiveEntryBytesFd(taskId: Long, fd: Int, entryName: String, password: ByteArray, maxBytes: Long, nameHint: String): ByteArray
     @JvmStatic external fun updateArchiveEntryBytes(taskId: Long, archivePath: String, entryName: String, content: ByteArray, password: ByteArray)
+    @JvmStatic external fun takeLastArchiveEditNotice(): String?
     @JvmStatic external fun getTaskProgress(taskId: Long): LongArray
     @JvmStatic external fun cancelTask(taskId: Long)
+
+    fun consumeLastArchiveEditNotice(): String? {
+        if (!isLoaded()) return null
+        return try {
+            takeLastArchiveEditNotice()?.takeIf { it.isNotBlank() }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+}
+
+enum class ArchiveKdfNoticeKind { UPGRADED, PRESERVED, CAPPED }
+
+data class ArchiveKdfNotice(
+    val kind: ArchiveKdfNoticeKind,
+    val effectivePower: Int,
+    val sourcePower: Int? = null
+)
+
+internal fun parseArchiveEditSecurityNotice(raw: String?): ArchiveKdfNotice? {
+    val value = raw?.trim().orEmpty()
+    if (value.isEmpty()) return null
+    val parts = value.split(':')
+    return when (parts.firstOrNull()) {
+        "7z_kdf_upgraded" -> {
+            val from = parts.getOrNull(1)?.toIntOrNull()
+            val to = parts.getOrNull(2)?.toIntOrNull() ?: return null
+            ArchiveKdfNotice(ArchiveKdfNoticeKind.UPGRADED, effectivePower = to, sourcePower = from)
+        }
+        "7z_kdf_preserved" -> {
+            val power = parts.getOrNull(1)?.toIntOrNull() ?: return null
+            ArchiveKdfNotice(ArchiveKdfNoticeKind.PRESERVED, effectivePower = power)
+        }
+        "7z_kdf_capped" -> {
+            val from = parts.getOrNull(1)?.toIntOrNull()
+            val to = parts.getOrNull(2)?.toIntOrNull() ?: return null
+            ArchiveKdfNotice(ArchiveKdfNoticeKind.CAPPED, effectivePower = to, sourcePower = from)
+        }
+        else -> null
+    }
+}
+
+internal fun formatArchiveEditSecurityNotice(context: android.content.Context, raw: String?): String? {
+    val parsed = parseArchiveEditSecurityNotice(raw) ?: return null
+    return when (parsed.kind) {
+        ArchiveKdfNoticeKind.UPGRADED ->
+            context.getString(com.kerneldroid.karchiver.R.string.archive_kdf_upgraded, parsed.effectivePower)
+        ArchiveKdfNoticeKind.PRESERVED ->
+            context.getString(com.kerneldroid.karchiver.R.string.archive_kdf_preserved, parsed.effectivePower)
+        ArchiveKdfNoticeKind.CAPPED ->
+            context.getString(com.kerneldroid.karchiver.R.string.archive_kdf_capped, parsed.effectivePower)
+    }
 }
 
 internal inline fun <T> withWipedPassword(password: String, block: (ByteArray) -> T): T {

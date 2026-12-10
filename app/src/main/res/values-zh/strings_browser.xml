@@ -231,4 +231,7 @@
     <string name="browser_access_reason_not_found">此路径已不存在，或对应的存储卷已卸载。</string>
     <string name="browser_access_reason_not_dir">目标路径不是目录。</string>
     <string name="browser_access_reason_io_error">读取此文件夹时系统返回了 I/O 错误。</string>
+    <string name="archive_kdf_upgraded">7Z 加密强度已提升至 7zAES:%1$d</string>
+    <string name="archive_kdf_preserved">已保留高强度 7Z 加密 (7zAES:%1$d)</string>
+    <string name="archive_kdf_capped">7Z 加密强度已调整至支持的上限 (7zAES:%1$d)</string>
 </resources>

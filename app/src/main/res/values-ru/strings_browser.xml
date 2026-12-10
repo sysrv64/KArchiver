@@ -261,4 +261,7 @@
     <string name="browser_access_reason_not_found">Этот путь больше не существует или накопитель был отмонтирован.</string>
     <string name="browser_access_reason_not_dir">Указанный путь не является каталогом.</string>
     <string name="browser_access_reason_io_error">Система вернула ошибку ввода-вывода при чтении этой папки.</string>
+    <string name="archive_kdf_upgraded">Шифрование 7Z повышено до 7zAES:%1$d</string>
+    <string name="archive_kdf_preserved">Сохранено усиленное шифрование 7Z (7zAES:%1$d)</string>
+    <string name="archive_kdf_capped">Шифрование 7Z ограничено максимумом (7zAES:%1$d)</string>
 </resources>

@@ -1,11 +1,16 @@
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
-use std::io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
+use std::io::{self, BufReader, BufWriter, Cursor, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use zesven::codec::CodecMethod;
-use zesven::crypto::NoncePolicy;
+use zesven::crypto::{AesProperties, MAX_NUM_CYCLES_POWER, NoncePolicy};
+use zesven::format::header::{StartHeader, find_signature};
+use zesven::format::parser::ArchiveHeader;
+use zesven::format::property_id;
+use zesven::format::streams::{Folder, PackInfo, ResourceLimits, UnpackInfo};
 use zesven::streaming::{Crc32Sink, EntryIterator, StreamingArchive, StreamingConfig, TeeSink};
 use zesven::write::{EntryMeta, SolidOptions};
 use zesven::{ArchivePath, Entry, Password, Threads, Timestamp, WriteOptions, Writer};
@@ -20,7 +25,7 @@ use crate::error::{ArchiveError, CANCEL_MARKER, LIMIT_MARKER, Result, classify_i
 use crate::io_util::{
     AtomicFile, CancelReader, ConcatReader, IO_BUF_CAP, LimitState, LimitedReader, Limits,
     PendingOutput, apply_dir_mtimes_bottom_up, check_cancelled, create_dir_all_checked, fast_copy,
-    is_cancelled, progress_add, progress_reset, reject_symlink_ancestors, safe_join,
+    is_cancelled, log_warn, progress_add, progress_reset, reject_symlink_ancestors, safe_join,
     sanitize_entry_name, set_file_mode, set_file_mtime,
 };
 
@@ -30,7 +35,25 @@ const SOLID_MAX_BYTES: u64 = 16 * 1024 * 1024;
 const READ_BUF_CAP: usize = 65536;
 const LZMA2_DEFAULT_LEVEL: i32 = 5;
 const AES_KDF_CYCLES_POWER: u8 = 19;
+const AES_KDF_NO_DERIVATION_SENTINEL: u8 = 0x3F;
 const AES_SALT_BYTES: usize = 16;
+const ENCODED_HEADER_INSPECT_MAX_BYTES: u64 = 4 * 1024 * 1024;
+
+static LAST_KDF_NOTICE: Mutex<Option<String>> = Mutex::new(None);
+
+pub fn take_last_kdf_notice() -> Option<String> {
+    match LAST_KDF_NOTICE.lock() {
+        Ok(mut guard) => guard.take(),
+        Err(poisoned) => poisoned.into_inner().take(),
+    }
+}
+
+fn set_last_kdf_notice(notice: Option<String>) {
+    match LAST_KDF_NOTICE.lock() {
+        Ok(mut guard) => *guard = notice,
+        Err(poisoned) => *poisoned.into_inner() = notice,
+    }
+}
 
 fn map_err(e: zesven::Error) -> ArchiveError {
     match e {
@@ -335,11 +358,21 @@ pub(crate) fn lzma2_thread_cap(level: i32, available: usize) -> u32 {
 }
 
 fn build_write_options(level: Option<i32>, password: Option<&str>, encrypt_header: bool) -> WriteOptions {
+    build_write_options_with_cycles(level, password, encrypt_header, AES_KDF_CYCLES_POWER)
+}
+
+fn build_write_options_with_cycles(
+    level: Option<i32>,
+    password: Option<&str>,
+    encrypt_header: bool,
+    kdf_cycles_power: u8,
+) -> WriteOptions {
     let avail = std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(2);
     let clamped = level.unwrap_or(LZMA2_DEFAULT_LEVEL).clamp(0, 9);
     let threads = lzma2_thread_cap(clamped, avail) as usize;
+    let effective_power = kdf_cycles_power.clamp(AES_KDF_CYCLES_POWER, MAX_NUM_CYCLES_POWER);
     let mut opts = WriteOptions::new()
         .method(CodecMethod::Lzma2)
         .level_clamped(clamped as u32)
@@ -353,12 +386,122 @@ fn build_write_options(level: Option<i32>, password: Option<&str>, encrypt_heade
         opts = opts
             .password(Password::new(pw))
             .nonce_policy(NoncePolicy::random_with_params(
-                AES_KDF_CYCLES_POWER,
+                effective_power,
                 AES_SALT_BYTES,
             ))
             .encrypt_header(encrypt_header);
     }
     opts
+}
+
+fn collect_aes_powers_from_folders(folders: &[Folder], out: &mut Vec<u8>) {
+    for folder in folders {
+        for coder in &folder.coders {
+            if coder.method_id.as_slice() == zesven::codec::method::AES
+                && let Some(props) = coder.properties.as_deref()
+                && let Ok(aes_props) = AesProperties::parse(props)
+            {
+                out.push(aes_props.num_cycles_power);
+            }
+        }
+    }
+}
+
+fn inspect_encoded_header_kdf_powers(archive: &Path, out: &mut Vec<u8>) {
+    let Ok(mut file) = File::open(archive) else {
+        return;
+    };
+    let start = match StartHeader::parse(&mut file) {
+        Ok(header) => header,
+        Err(_) => {
+            if file.seek(SeekFrom::Start(0)).is_err() {
+                return;
+            }
+            let Ok(Some(offset)) = find_signature(&mut file, None) else {
+                return;
+            };
+            if file.seek(SeekFrom::Start(offset)).is_err() {
+                return;
+            }
+            let Ok(mut header) = StartHeader::parse(&mut file) else {
+                return;
+            };
+            header.sfx_offset = offset;
+            header
+        }
+    };
+    if start.next_header_size == 0 || start.next_header_size > ENCODED_HEADER_INSPECT_MAX_BYTES {
+        return;
+    }
+    if file.seek(SeekFrom::Start(start.next_header_position())).is_err() {
+        return;
+    }
+    let mut buf = vec![0u8; start.next_header_size as usize];
+    if file.read_exact(&mut buf).is_err() {
+        return;
+    }
+    if buf.first().copied() != Some(property_id::ENCODED_HEADER) {
+        return;
+    }
+    let mut cur = Cursor::new(&buf[1..]);
+    let limits = ResourceLimits::default();
+    loop {
+        let mut prop = [0u8; 1];
+        if cur.read_exact(&mut prop).is_err() {
+            break;
+        }
+        match prop[0] {
+            property_id::END => break,
+            property_id::PACK_INFO => {
+                if PackInfo::parse(&mut cur, &limits).is_err() {
+                    break;
+                }
+            }
+            property_id::UNPACK_INFO => {
+                if let Ok(unpack) = UnpackInfo::parse(&mut cur, &limits) {
+                    collect_aes_powers_from_folders(&unpack.folders, out);
+                }
+                break;
+            }
+            _ => break,
+        }
+    }
+}
+
+fn inspect_archive_kdf_powers(archive: &Path, header: &ArchiveHeader) -> Vec<u8> {
+    let mut powers = Vec::new();
+    collect_aes_powers_from_folders(header.folders(), &mut powers);
+    inspect_encoded_header_kdf_powers(archive, &mut powers);
+    powers
+}
+
+fn resolve_edit_kdf_policy(powers: &[u8]) -> (u8, Option<String>) {
+    let mut saw_bypass = false;
+    let mut min_valid: Option<u8> = None;
+    let mut max_valid: Option<u8> = None;
+    for &power in powers {
+        if power == AES_KDF_NO_DERIVATION_SENTINEL {
+            saw_bypass = true;
+            continue;
+        }
+        min_valid = Some(min_valid.map_or(power, |m| m.min(power)));
+        max_valid = Some(max_valid.map_or(power, |m| m.max(power)));
+    }
+    let effective = max_valid
+        .unwrap_or(0)
+        .clamp(AES_KDF_CYCLES_POWER, MAX_NUM_CYCLES_POWER);
+    let notice = if let Some(raw_max) = max_valid.filter(|&p| p > MAX_NUM_CYCLES_POWER) {
+        Some(format!("7z_kdf_capped:{raw_max}:{effective}"))
+    } else if effective > AES_KDF_CYCLES_POWER {
+        Some(format!("7z_kdf_preserved:{effective}"))
+    } else if saw_bypass {
+        Some(format!("7z_kdf_upgraded:0:{effective}"))
+    } else {
+        min_valid
+            .filter(|&p| p < AES_KDF_CYCLES_POWER)
+            .map(|weak| format!("7z_kdf_upgraded:{weak}:{effective}"))
+    };
+    (effective, notice)
 }
 
 pub fn compress(
@@ -1534,11 +1677,18 @@ fn edit_impl_full(
         }
     }
 
+    set_last_kdf_notice(None);
     let archive_compressed = archive_compressed_size(archive);
     let af = AtomicFile::new(archive)?;
     let mut state = LimitState::new(limits);
     let encrypt_header = reader.header().header_encrypted || have_password;
-    let write_opts = build_write_options(None, password, encrypt_header);
+    let (kdf_cycles_power, kdf_notice) = if have_password {
+        let existing_powers = inspect_archive_kdf_powers(archive, reader.header());
+        resolve_edit_kdf_policy(&existing_powers)
+    } else {
+        (AES_KDF_CYCLES_POWER, None)
+    };
+    let write_opts = build_write_options_with_cycles(None, password, encrypt_header, kdf_cycles_power);
     let out_file = BufWriter::with_capacity(IO_BUF_CAP, File::create(af.path())?);
     let mut writer = Writer::create(out_file).map_err(map_err)?.options(write_opts);
 
@@ -1737,7 +1887,12 @@ fn edit_impl_full(
     let (_, mut inner) = writer.finish_into_inner().map_err(map_err)?;
     inner.flush()?;
     drop(inner);
-    af.commit()
+    af.commit()?;
+    if let Some(ref notice) = kdf_notice {
+        log_warn(format!("7z edit KDF notice: {notice}"));
+    }
+    set_last_kdf_notice(kdf_notice);
+    Ok(())
 }
 
 pub fn delete_entries(archive: &Path, names: &[String]) -> Result<()> {
@@ -2469,5 +2624,109 @@ mod edit_tests {
             matches!(drain_err, ArchiveError::LimitExceeded(_)),
             "expected Limit when drained stream exceeds allowance, got {drain_err:?}"
         );
+    }
+
+    #[test]
+    fn resolve_edit_kdf_policy_enforces_floor_preserves_strong_and_rejects_bypass() {
+        assert_eq!(resolve_edit_kdf_policy(&[19]), (19, None));
+        assert_eq!(
+            resolve_edit_kdf_policy(&[8]),
+            (19, Some("7z_kdf_upgraded:8:19".to_string()))
+        );
+        assert_eq!(
+            resolve_edit_kdf_policy(&[AES_KDF_NO_DERIVATION_SENTINEL]),
+            (19, Some("7z_kdf_upgraded:0:19".to_string()))
+        );
+        assert_eq!(
+            resolve_edit_kdf_policy(&[8, 22]),
+            (22, Some("7z_kdf_preserved:22".to_string()))
+        );
+        assert_eq!(
+            resolve_edit_kdf_policy(&[19, 24, AES_KDF_NO_DERIVATION_SENTINEL]),
+            (24, Some("7z_kdf_preserved:24".to_string()))
+        );
+        assert_eq!(
+            resolve_edit_kdf_policy(&[MAX_NUM_CYCLES_POWER + 2]),
+            (
+                MAX_NUM_CYCLES_POWER,
+                Some(format!(
+                    "7z_kdf_capped:{}:{MAX_NUM_CYCLES_POWER}",
+                    MAX_NUM_CYCLES_POWER + 2
+                ))
+            )
+        );
+    }
+
+    #[test]
+    fn edit_preserves_strong_kdf_and_upgrades_weak_kdf_with_notices() {
+        let dir = tempdir().unwrap();
+        let pw = "StrongKdfPass!2026";
+
+        let weak_archive = dir.path().join("weak8.7z");
+        {
+            let opts = WriteOptions::new()
+                .method(CodecMethod::Lzma2)
+                .level_clamped(1)
+                .password(Password::new(pw))
+                .nonce_policy(NoncePolicy::random_with_params(8, 16))
+                .encrypt_header(true);
+            let mut writer = Writer::create_path(&weak_archive).unwrap().options(opts);
+            writer
+                .add_bytes(ArchivePath::new("a.txt").unwrap(), b"weak payload")
+                .unwrap();
+            let _ = writer.finish().unwrap();
+        }
+        update_entry_bytes(&weak_archive, "a.txt", b"upgraded payload", Some(pw)).unwrap();
+        assert_eq!(
+            take_last_kdf_notice().as_deref(),
+            Some("7z_kdf_upgraded:8:19")
+        );
+        let weak_opened =
+            zesven::Archive::open_path_with_password(&weak_archive, Password::new(pw)).unwrap();
+        assert_eq!(
+            weak_opened.info().encryption_info.as_ref().unwrap().num_cycles_power,
+            19
+        );
+
+        let strong_archive = dir.path().join("strong21.7z");
+        {
+            let opts = WriteOptions::new()
+                .method(CodecMethod::Lzma2)
+                .level_clamped(1)
+                .password(Password::new(pw))
+                .nonce_policy(NoncePolicy::random_with_params(21, 16))
+                .encrypt_header(true);
+            let mut writer = Writer::create_path(&strong_archive).unwrap().options(opts);
+            writer
+                .add_bytes(ArchivePath::new("s.txt").unwrap(), b"strong payload")
+                .unwrap();
+            let _ = writer.finish().unwrap();
+        }
+        update_entry_bytes(&strong_archive, "s.txt", b"strong edited", Some(pw)).unwrap();
+        assert_eq!(
+            take_last_kdf_notice().as_deref(),
+            Some("7z_kdf_preserved:21")
+        );
+        let strong_opened =
+            zesven::Archive::open_path_with_password(&strong_archive, Password::new(pw)).unwrap();
+        assert_eq!(
+            strong_opened.info().encryption_info.as_ref().unwrap().num_cycles_power,
+            21
+        );
+        let mut header_powers = Vec::new();
+        inspect_encoded_header_kdf_powers(&strong_archive, &mut header_powers);
+        assert_eq!(header_powers, vec![21]);
+        if let Ok(output) = std::process::Command::new("7z")
+            .args(["l", "-slt", &format!("-p{pw}")])
+            .arg(&strong_archive)
+            .output()
+            && output.status.success()
+        {
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                stdout.contains("7zAES:21"),
+                "expected 7zAES:21 in 7z l -slt output, got:\n{stdout}"
+            );
+        }
     }
 }

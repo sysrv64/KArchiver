@@ -151,6 +151,14 @@ fun ArchiveExplorerRoute(
     val settings by settingsRepo.settings.collectAsStateWithLifecycle(initialValue = null)
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
+    LaunchedEffect(state.editNotice) {
+        val raw = state.editNotice ?: return@LaunchedEffect
+        vm.clearEditNotice()
+        val msg = com.kerneldroid.karchiver.data.formatArchiveEditSecurityNotice(context, raw)
+        if (msg != null) {
+            snackbar.showSnackbar(msg)
+        }
+    }
     val haptics = LocalHapticFeedback.current
     val textEditorLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult()

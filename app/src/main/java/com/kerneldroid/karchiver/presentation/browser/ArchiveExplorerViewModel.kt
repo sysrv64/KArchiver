@@ -51,7 +51,8 @@ data class ExplorerUiState(
     val isWritable: Boolean = false,
     @StringRes val error: Int? = null,
     @StringRes val passwordPromptError: Int? = null,
-    val archiveName: String = ""
+    val archiveName: String = "",
+    val editNotice: String? = null
 )
 
 class ArchiveExplorerViewModel(
@@ -350,6 +351,7 @@ class ArchiveExplorerViewModel(
             result.fold(
                 onSuccess = {
                     _state.value = _state.value.copy(selected = emptySet())
+                    recordLastEditNotice()
                     doLoad()
                     true
                 },
@@ -363,6 +365,17 @@ class ArchiveExplorerViewModel(
         } catch (_: CancellationException) {
             _state.value = _state.value.copy(isLoading = false)
             false
+        }
+    }
+
+    fun clearEditNotice() {
+        _state.value = _state.value.copy(editNotice = null)
+    }
+
+    private fun recordLastEditNotice() {
+        val notice = com.kerneldroid.karchiver.data.RustBridge.consumeLastArchiveEditNotice()
+        if (notice != null) {
+            _state.value = _state.value.copy(editNotice = notice)
         }
     }
 
@@ -392,6 +405,7 @@ class ArchiveExplorerViewModel(
             }
             result.fold(
                 onSuccess = {
+                    recordLastEditNotice()
                     doLoad()
                     true
                 },
@@ -421,6 +435,7 @@ class ArchiveExplorerViewModel(
             }
             result.fold(
                 onSuccess = {
+                    recordLastEditNotice()
                     doLoad()
                     true
                 },
@@ -450,6 +465,7 @@ class ArchiveExplorerViewModel(
             }
             result.fold(
                 onSuccess = {
+                    recordLastEditNotice()
                     doLoad()
                     true
                 },
@@ -485,6 +501,7 @@ class ArchiveExplorerViewModel(
             }
             result.fold(
                 onSuccess = {
+                    recordLastEditNotice()
                     doLoad()
                 },
                 onFailure = { e ->

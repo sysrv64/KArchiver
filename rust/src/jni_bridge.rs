@@ -1505,6 +1505,22 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_updateArch
     })
 }
 
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_takeLastArchiveEditNotice<
+    'local,
+>(
+    env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+) -> JString<'local> {
+    with_safe_env(env, |env| {
+        let outcome = catch_unwind(AssertUnwindSafe(backend::sevenz::take_last_kdf_notice));
+        match outcome {
+            Ok(Some(notice)) => env.new_string(notice).unwrap_or_default(),
+            _ => JString::default(),
+        }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

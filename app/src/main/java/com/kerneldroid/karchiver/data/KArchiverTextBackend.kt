@@ -48,6 +48,9 @@ class KArchiverTextBackend(private val appContext: Context) : TextDocumentBacken
     private val settingsRepo = SettingsRepository(appContext)
     private val safGrants = SafGrants(appContext)
     private val safBridge = SafBridge(appContext, safGrants)
+    private val lastSaveNotice = java.util.concurrent.atomic.AtomicReference<String?>(null)
+
+    override fun consumeLastSaveNotice(): String? = lastSaveNotice.getAndSet(null)
 
     override suspend fun loadDocument(
         source: TextDocumentSource,
@@ -72,6 +75,7 @@ class KArchiverTextBackend(private val appContext: Context) : TextDocumentBacken
         bytes: ByteArray,
         passwordChars: CharArray?
     ): Result<TextAccessMode> = withContext(Dispatchers.IO) {
+        lastSaveNotice.set(null)
         runCatching {
             when (source) {
                 is TextDocumentSource.ArchiveEntry -> {
@@ -99,6 +103,12 @@ class KArchiverTextBackend(private val appContext: Context) : TextDocumentBacken
                             password = pwBytes
                         )
                     }
+                    lastSaveNotice.set(
+                        formatArchiveEditSecurityNotice(
+                            appContext,
+                            RustBridge.consumeLastArchiveEditNotice()
+                        )
+                    )
                     TextAccessMode.ARCHIVE_EDITABLE
                 }
                 is TextDocumentSource.LocalFile -> {
