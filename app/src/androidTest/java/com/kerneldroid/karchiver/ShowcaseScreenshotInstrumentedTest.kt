@@ -99,7 +99,6 @@ class ShowcaseScreenshotInstrumentedTest {
             mkdirs()
         }
 
-        val upDesc = context.getString(R.string.browser_up)
         val menuDesc = context.getString(R.string.browser_menu)
         val compressDesc = context.getString(R.string.action_compress)
         val compressTitle = context.getString(R.string.browser_compress_title)
@@ -134,10 +133,6 @@ class ShowcaseScreenshotInstrumentedTest {
             compose.onNodeWithText(cancelLabel).performClick()
             compose.waitForIdle()
             compose.onNodeWithContentDescription(cancelLabel).performClick()
-            compose.waitUntil(5_000) {
-                compose.onAllNodesWithContentDescription(upDesc).fetchSemanticsNodes().isNotEmpty()
-            }
-            compose.onNodeWithContentDescription(upDesc).performClick()
             compose.waitUntil(10_000) {
                 compose.onAllNodesWithContentDescription(menuDesc).fetchSemanticsNodes().isNotEmpty()
             }
