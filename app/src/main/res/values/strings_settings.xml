@@ -120,7 +120,7 @@
     <string name="settings_link_source">Source code</string>
     <string name="settings_link_releases">Releases</string>
     <string name="settings_link_readme">Readme</string>
-    <string name="settings_link_qa">Wiki</string>
+    <string name="settings_link_wiki">Wiki</string>
     <string name="settings_link_issue">Report an issue</string>
 
     <string name="settings_storage_direct_note">SD card and USB-OTG use direct file access on Android 11+. SAF is only a fallback.</string>

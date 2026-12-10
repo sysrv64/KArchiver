@@ -6,25 +6,25 @@
 
 Android file manager and archive utility built with Jetpack Compose (Material 3 Expressive) and a Rust archive core over JNI.
 
-- **Platform:** Android 8.0+ (API 26), `arm64-v8a` / `x86_64`, adaptive layout for phones, tablets, **Android Desktop** (PC form factor, `android.hardware.type.pc`), and legacy **Chromebook** (ChromeOS ARCVM, `org.chromium.arc`, `/mnt/chromeos/MyFiles`, `user 10`).
+- **Platform:** Android 8.0+ (API 26), `arm64-v8a` / `x86_64`, adaptive layout for phones, tablets, **Android Desktop & Googlebook OS** (PC form factor `android.hardware.type.pc`, Headless System User Mode / HSUM multi-user paths), and legacy **Chromebook** (ChromeOS ARCVM, `org.chromium.arc`, `/mnt/chromeos/MyFiles`, `user 10`).
 - **Network:** No `INTERNET` permission. All file and archive operations run offline.
 - **License:** Android application under GPL-3.0-only; Rust core (`rust/`) under Apache-2.0.
 
 ## Capabilities
 
-- **Archive formats:** Create, extract, browse, and test `ZIP` (including split `.z01`/`.zip.001`), `7Z` (with optional header encryption), `RAR` (native read and write via `rars`), and `TAR` (`tar`, `tar.gz`, `tar.bz2`, `tar.xz`, `tar.zst`). Read, extract, browse, test, and edit `tar.lz4`; read, extract, browse, and test single-stream compressed files (`gz`, `bz2`, `xz`, `zst`, `lz4`). In-place add, rename, and delete for `ZIP`, `7Z`, and the full `TAR` family (including `tar.lz4`).
+- **Archive formats:** Create, extract, browse, and test `ZIP` (including split `.z01`/`.zip.001`), `7Z` (via `zesven` with `7zAES:19` and optional header encryption), `RAR` (native read and write via `rars`), and `TAR` (`tar`, `tar.gz`, `tar.bz2`, `tar.xz`, `tar.zst`). Read, extract, browse, test, and edit `tar.lz4`; read, extract, browse, and test single-stream compressed files (`gz`, `bz2`, `xz`, `zst`, `lz4`). In-place add, rename, and delete for `ZIP`, `7Z`, and the full `TAR` family (including `tar.lz4`).
 - **File management:** Multi-volume storage browser (Internal, SD card, USB OTG, and legacy Chromebook `My files` at `/mnt/chromeos/MyFiles`), list and adaptive grid views, global sorting and type filter for Browser and Trash, with newest-first chronological defaults in Recents and History, multi-select with drag-select, copy/cut/paste with conflict resolution, Undo/Redo, bulk Favorites, Trash, and MediaStore scanning after extraction.
 - **Search:** Filter by name, extension, date, size, and type, plus `content:` inside text files and `archive:` inside archive entries.
 - **Privileged access:** Optional Nightzuku, Shizuku (`IPrivilegedFS` v5), and persistent-shell Root (Magisk / KernelSU / APatch) engines for restricted paths, with automatic SAF fallback.
-- **Input and large screens:** Permanent navigation drawer and two-pane Settings on screens `>= 840 dp`, two-column file list on tablets, Android Desktop, and Chromebooks, and hardware keyboard shortcuts (`Ctrl+F`, `Ctrl+A`, `Ctrl+C/X/V`, `Ctrl+Z`, `Alt+Left`, `Esc`).
+- **Input and large screens:** Permanent navigation drawer and two-pane Settings on screens `>= 840 dp`, two-column file list on tablets, Android Desktop / Googlebook OS, and Chromebooks, and hardware keyboard shortcuts (`Ctrl+F`, `Ctrl+A`, `Ctrl+C/X/V`, `Ctrl+Z`, `Alt+Left`, `Esc`).
 
 ## Documentation
 
 Detailed guides live in the [Wiki](https://github.com/sysrv64/KArchiver/wiki):
 
 - [Supported Formats & Compression](https://github.com/sysrv64/KArchiver/wiki/Supported-Formats)
-- [Shizuku & Root Access](https://github.com/sysrv64/KArchiver/wiki/Shizuku-and-Root)
-- [Storage, Tablets, Android Desktop & Chromebooks](https://github.com/sysrv64/KArchiver/wiki/Storage-and-Chromebooks)
+- [Nightzuku, Shizuku & Root Access](https://github.com/sysrv64/KArchiver/wiki/Shizuku-and-Root)
+- [Storage, Tablets, Android Desktop (Googlebook OS / HSUM) & Chromebooks](https://github.com/sysrv64/KArchiver/wiki/Storage-and-Chromebooks)
 - [Keyboard Shortcuts](https://github.com/sysrv64/KArchiver/wiki/Keyboard-Shortcuts)
 - [Building & Testing from Source](https://github.com/sysrv64/KArchiver/wiki/Building-and-Testing)
 - [Troubleshooting & Logs](https://github.com/sysrv64/KArchiver/wiki/Troubleshooting)

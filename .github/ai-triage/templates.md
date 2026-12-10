@@ -31,7 +31,7 @@ no thumbnail.
 > This is expected behavior, not a bug: it is a documented limitation of the
 > app (see [Wiki](https://github.com/sysrv64/KArchiver/wiki) and the repository context). [state the specific reason]
 
-### Pattern: request already answered by the wiki or QA
+### Pattern: request already answered by the wiki
 **Recognize when:** the issue asks how to do something that is already
 covered by the wiki, with no bug behind it.
 **Verdict / label:** valid / invalid

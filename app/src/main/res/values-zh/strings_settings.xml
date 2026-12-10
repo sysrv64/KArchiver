@@ -120,7 +120,7 @@
     <string name="settings_link_source">源代码</string>
     <string name="settings_link_releases">版本发布</string>
     <string name="settings_link_readme">说明文档</string>
-    <string name="settings_link_qa">Wiki</string>
+    <string name="settings_link_wiki">Wiki</string>
     <string name="settings_link_issue">报告问题</string>
 
     <string name="settings_storage_direct_note">SD 卡和 USB-OTG 在 Android 11+ 上使用直接文件访问。SAF 仅作为后备方案。</string>

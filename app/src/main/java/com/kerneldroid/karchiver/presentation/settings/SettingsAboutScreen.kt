@@ -90,7 +90,7 @@ fun SettingsAboutScreen(
         AboutLink(stringResource(R.string.settings_link_source), "https://github.com/sysrv64/KArchiver", AppSymbols.Code),
         AboutLink(stringResource(R.string.settings_link_releases), "https://github.com/sysrv64/KArchiver/releases", AppSymbols.Download),
         AboutLink(stringResource(R.string.settings_link_readme), "https://github.com/sysrv64/KArchiver/blob/main/README.md", AppSymbols.Description),
-        AboutLink(stringResource(R.string.settings_link_qa), "https://github.com/sysrv64/KArchiver/wiki", AppSymbols.Info),
+        AboutLink(stringResource(R.string.settings_link_wiki), "https://github.com/sysrv64/KArchiver/wiki", AppSymbols.Info),
         AboutLink(stringResource(R.string.settings_link_issue), "https://github.com/sysrv64/KArchiver/issues", AppSymbols.Warning)
     )
     SettingsScaffold(stringResource(R.string.settings_category_about), onBack, barLifted, showBack = showBack) {

@@ -55,7 +55,7 @@ missing required data as `needs-info`:
   behavior described) is `needs-info`, not `confirmed`.
 - An empty body, or a body that only repeats the template headings with no
   content, is `trash`.
-- A request already answered by the wiki, README or QA.md, with no bug behind
+- A request already answered by the wiki or README, with no bug behind
   it, is `invalid` (point to the wiki and note it is a Question, not a bug).
 - A report that matches a documented limitation (see `repo_context.md`) is
   `invalid`, with the reason.

@@ -120,7 +120,7 @@
     <string name="settings_link_source">Исходный код</string>
     <string name="settings_link_releases">Релизы</string>
     <string name="settings_link_readme">Readme</string>
-    <string name="settings_link_qa">Вики</string>
+    <string name="settings_link_wiki">Вики</string>
     <string name="settings_link_issue">Сообщить о проблеме</string>
 
     <string name="settings_storage_direct_note">SD-карта и USB-OTG используют прямой доступ к файлам на Android 11+. SAF — только резервный вариант.</string>
