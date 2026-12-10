@@ -77,7 +77,7 @@ class ShowcaseScreenshotInstrumentedTest {
         runBlocking {
             settingsRepo.resetAll(keepDrawerGuide = true)
             settingsRepo.setThemeMode(themeMode)
-            settingsRepo.setSeedColor(0xFF6750A4L)
+            settingsRepo.setDynamicColor(false)
             settingsRepo.setOpenLastFolder(true)
             settingsRepo.setLastPath(showcaseDir.absolutePath)
             settingsRepo.setDefaultView("list")
