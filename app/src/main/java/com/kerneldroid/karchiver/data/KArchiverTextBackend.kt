@@ -448,8 +448,8 @@ class KArchiverTextBackend(private val appContext: Context) : TextDocumentBacken
             }
         }
         val mode = when {
-            isRootPath -> TextAccessMode.ROOT_READ_ONLY
             inCache -> TextAccessMode.SAF_READ_ONLY
+            isRootPath -> TextAccessMode.ROOT_READ_ONLY
             canonFile.canWrite() -> TextAccessMode.LOCAL_WRITABLE
             isAndroidDataOrObbPath(canonFile.absolutePath) &&
                 shizukuOnlyEngine(settings.elevationMode) != null &&
