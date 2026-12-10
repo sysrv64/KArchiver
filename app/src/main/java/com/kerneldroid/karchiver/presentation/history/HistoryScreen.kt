@@ -127,13 +127,9 @@ fun HistoryScreen(
     var confirmClear by remember { mutableStateOf(false) }
     var openMenu by remember { mutableStateOf<String?>(null) }
 
-    BackHandler {
-        if (searchActive) {
-            searchActive = false
-            vm.setQuery("")
-        } else {
-            onBack()
-        }
+    BackHandler(enabled = searchActive) {
+        searchActive = false
+        vm.setQuery("")
     }
 
     val now = remember(entries) { System.currentTimeMillis() }

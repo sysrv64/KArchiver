@@ -6,7 +6,6 @@ import com.kerneldroid.karchiver.presentation.components.Icon
 
 import android.os.Environment
 import android.os.StatFs
-import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
@@ -90,7 +89,6 @@ fun HomeScreen(
 
     showMenuButton: Boolean = true
 ) {
-    BackHandler { onBack() }
     val context = LocalContext.current
     val entries = remember { homeEntries() }
     val recents by produceState(initialValue = emptyList<String>(), recentFolders, historyEnabled) {

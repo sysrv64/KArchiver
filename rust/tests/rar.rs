@@ -162,7 +162,11 @@ fn rar_pack_with_password_roundtrip() {
         &CompressionOptions::default(),
     )
     .unwrap();
-    let listing = backend::list_detailed(&dest, Format::Rar).unwrap();
+    assert!(matches!(
+        backend::list_detailed(&dest, Format::Rar),
+        Err(karchiver_rs::error::ArchiveError::PasswordRequired(_))
+    ));
+    let listing = backend::list_detailed_with_password(&dest, Format::Rar, "karchiver").unwrap();
     assert!(listing.encrypted);
     let out = dir.path().join("out");
     backend::extract_with_password(&dest, &out, Format::Rar, &Limits::default(), "karchiver")

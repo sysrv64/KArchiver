@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{self, BufReader, BufWriter, Cursor, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use zesven::codec::CodecMethod;
@@ -24,9 +24,9 @@ use crate::content_search::{MAX_SEARCH_MATCHES, Scanner};
 use crate::error::{ArchiveError, CANCEL_MARKER, LIMIT_MARKER, Result, classify_io};
 use crate::io_util::{
     AtomicFile, CancelReader, ConcatReader, IO_BUF_CAP, LimitState, LimitedReader, Limits,
-    PendingOutput, apply_dir_mtimes_bottom_up, check_cancelled, create_dir_all_checked, fast_copy,
-    is_cancelled, log_warn, progress_add, progress_reset, reject_symlink_ancestors, safe_join,
-    sanitize_entry_name, set_file_mode, set_file_mtime,
+    PendingOutput, TaskId, apply_dir_mtimes_bottom_up, check_cancelled, create_dir_all_checked,
+    current_task, fast_copy, is_cancelled, log_warn, progress_add, progress_reset,
+    reject_symlink_ancestors, safe_join, sanitize_entry_name, set_file_mode, set_file_mtime,
 };
 
 const SEVENZ_MEMORY_LIMIT_BYTES: usize = 256 * 1024 * 1024;
@@ -38,20 +38,55 @@ const AES_KDF_CYCLES_POWER: u8 = 19;
 const AES_KDF_NO_DERIVATION_SENTINEL: u8 = 0x3F;
 const AES_SALT_BYTES: usize = 16;
 const ENCODED_HEADER_INSPECT_MAX_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_PENDING_KDF_NOTICES: usize = 64;
 
-static LAST_KDF_NOTICE: Mutex<Option<String>> = Mutex::new(None);
+static LAST_KDF_NOTICES: OnceLock<Mutex<HashMap<TaskId, String>>> = OnceLock::new();
+
+fn kdf_notices() -> &'static Mutex<HashMap<TaskId, String>> {
+    LAST_KDF_NOTICES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+pub fn take_kdf_notice_for_task(task_id: TaskId) -> Option<String> {
+    let mut guard = match kdf_notices().lock() {
+        Ok(g) => g,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    guard.remove(&task_id)
+}
 
 pub fn take_last_kdf_notice() -> Option<String> {
-    match LAST_KDF_NOTICE.lock() {
-        Ok(mut guard) => guard.take(),
-        Err(poisoned) => poisoned.into_inner().take(),
+    let tid = current_task();
+    let mut guard = match kdf_notices().lock() {
+        Ok(g) => g,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    if let Some(notice) = guard.remove(&tid) {
+        return Some(notice);
     }
+    if tid == 0
+        && let Some(&key) = guard.keys().next()
+    {
+        return guard.remove(&key);
+    }
+    None
 }
 
 fn set_last_kdf_notice(notice: Option<String>) {
-    match LAST_KDF_NOTICE.lock() {
-        Ok(mut guard) => *guard = notice,
-        Err(poisoned) => *poisoned.into_inner() = notice,
+    let tid = current_task();
+    let mut guard = match kdf_notices().lock() {
+        Ok(g) => g,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    match notice {
+        Some(value) => {
+            if guard.len() >= MAX_PENDING_KDF_NOTICES && !guard.contains_key(&tid) {
+                guard.clear();
+            }
+            guard.insert(tid, value);
+        }
+        None => {
+            guard.remove(&tid);
+        }
     }
 }
 
@@ -2728,5 +2763,27 @@ mod edit_tests {
                 "expected 7zAES:21 in 7z l -slt output, got:\n{stdout}"
             );
         }
+    }
+
+    #[test]
+    fn kdf_notices_are_isolated_per_task_id() {
+        let g1 = crate::io_util::TaskGuard::new(91001);
+        set_last_kdf_notice(Some("7z_kdf_upgraded:8:19".to_string()));
+        drop(g1);
+
+        let g2 = crate::io_util::TaskGuard::new(91002);
+        set_last_kdf_notice(Some("7z_kdf_preserved:21".to_string()));
+        drop(g2);
+
+        assert_eq!(
+            take_kdf_notice_for_task(91001).as_deref(),
+            Some("7z_kdf_upgraded:8:19")
+        );
+        assert_eq!(take_kdf_notice_for_task(91001), None);
+        assert_eq!(
+            take_kdf_notice_for_task(91002).as_deref(),
+            Some("7z_kdf_preserved:21")
+        );
+        assert_eq!(take_kdf_notice_for_task(91002), None);
     }
 }

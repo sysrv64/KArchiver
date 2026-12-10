@@ -87,13 +87,17 @@ object IncomingUriResolver {
         val dataMediaRegex = Regex("^/data/media/\\d+/(.*)$")
         val storageEmulatedRegex = Regex("^/storage/emulated/\\d+/(.*)$")
         val userMountRegex = Regex("^/mnt/(?:user|pass_through)/\\d+/(.*)$")
+        val emulatedMatch = emulatedMountRegex.matchEntire(cleaned)
+        val dataMediaMatch = dataMediaRegex.matchEntire(cleaned)
+        val storageEmulatedMatch = storageEmulatedRegex.matchEntire(cleaned)
+        val userMountMatch = userMountRegex.matchEntire(cleaned)
         val mapped = when {
-            emulatedMountRegex.matches(cleaned) ->
-                primaryRoot + "/" + emulatedMountRegex.matchEntire(cleaned)!!.groupValues[1]
-            dataMediaRegex.matches(cleaned) ->
-                primaryRoot + "/" + dataMediaRegex.matchEntire(cleaned)!!.groupValues[1]
-            storageEmulatedRegex.matches(cleaned) && !File(cleaned).exists() ->
-                primaryRoot + "/" + storageEmulatedRegex.matchEntire(cleaned)!!.groupValues[1]
+            emulatedMatch != null ->
+                primaryRoot + "/" + emulatedMatch.groupValues[1]
+            dataMediaMatch != null ->
+                primaryRoot + "/" + dataMediaMatch.groupValues[1]
+            storageEmulatedMatch != null && !File(cleaned).exists() ->
+                primaryRoot + "/" + storageEmulatedMatch.groupValues[1]
             cleaned.startsWith("/mnt/media_rw/") ->
                 "/storage/" + cleaned.removePrefix("/mnt/media_rw/")
             cleaned.startsWith("/mnt/runtime/write/") ->
@@ -102,8 +106,8 @@ object IncomingUriResolver {
                 "/storage/" + cleaned.removePrefix("/mnt/runtime/read/")
             cleaned.startsWith("/mnt/runtime/default/") ->
                 "/storage/" + cleaned.removePrefix("/mnt/runtime/default/")
-            userMountRegex.matches(cleaned) ->
-                "/storage/" + userMountRegex.matchEntire(cleaned)!!.groupValues[1]
+            userMountMatch != null ->
+                "/storage/" + userMountMatch.groupValues[1]
             else -> cleaned
         }
         val candidate = File(mapped)

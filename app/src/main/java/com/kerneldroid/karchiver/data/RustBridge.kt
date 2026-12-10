@@ -51,6 +51,7 @@ object RustBridge {
     @JvmStatic external fun readArchiveEntryBytesFd(taskId: Long, fd: Int, entryName: String, password: ByteArray, maxBytes: Long, nameHint: String): ByteArray
     @JvmStatic external fun updateArchiveEntryBytes(taskId: Long, archivePath: String, entryName: String, content: ByteArray, password: ByteArray)
     @JvmStatic external fun takeLastArchiveEditNotice(): String?
+    @JvmStatic external fun takeArchiveEditNoticeForTask(taskId: Long): String?
     @JvmStatic external fun getTaskProgress(taskId: Long): LongArray
     @JvmStatic external fun cancelTask(taskId: Long)
 
@@ -58,6 +59,16 @@ object RustBridge {
         if (!isLoaded()) return null
         return try {
             takeLastArchiveEditNotice()?.takeIf { it.isNotBlank() }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    fun consumeArchiveEditNotice(taskId: Long): String? {
+        if (!isLoaded()) return null
+        return try {
+            val notice = if (taskId != 0L) takeArchiveEditNoticeForTask(taskId) else takeLastArchiveEditNotice()
+            notice?.takeIf { it.isNotBlank() }
         } catch (_: Throwable) {
             null
         }

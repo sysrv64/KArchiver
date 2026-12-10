@@ -60,7 +60,7 @@ object LocaleStore {
         val manager = context.getSystemService(LocaleManager::class.java) ?: return
         if (!manager.applicationLocales.isEmpty) return
         val stored = AppLanguage.fromId(prefs(context).getString(KEY_LANGUAGE, null))
-        if (stored.locale != null) manager.applicationLocales = LocaleList(stored.locale!!)
+        stored.locale?.let { manager.applicationLocales = LocaleList(it) }
     }
 
     fun applyLanguage(activity: Activity, language: AppLanguage) {

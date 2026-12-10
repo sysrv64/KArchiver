@@ -142,7 +142,7 @@ class ArchiveService : Service() {
     private var foregroundStarted = false
     private var lastStartId: Int = -1
     private var wakeLock: PowerManager.WakeLock? = null
-    private lateinit var sharedRepo: FileSystemRepository
+    private lateinit var sharedSafBridge: SafBridge
     private lateinit var sharedGrants: SafGrants
     private lateinit var sharedSettings: SettingsRepository
     @Volatile private var cachedVolumes: List<AppVolume> = emptyList()
@@ -160,10 +160,7 @@ class ArchiveService : Service() {
         super.onCreate()
         sharedGrants = SafGrants(applicationContext)
         sharedSettings = SettingsRepository(applicationContext)
-        sharedRepo = FileSystemRepository().apply {
-            tempDir = cacheDir
-            safBridge = SafBridge(applicationContext, sharedGrants)
-        }
+        sharedSafBridge = SafBridge(applicationContext, sharedGrants)
         runCatching {
             ContextCompat.registerReceiver(
                 this,
@@ -313,7 +310,10 @@ class ArchiveService : Service() {
     }
 
     private suspend fun executeOp(spec: OpSpec): OpOutcome {
-        val repo = sharedRepo
+        val repo = FileSystemRepository().apply {
+            tempDir = cacheDir
+            safBridge = sharedSafBridge
+        }
         runCatching {
             repo.safVolumes = freshVolumes()
             repo.safPreferredVolumes = runCatching { sharedGrants.forcedSaf.first() }.getOrDefault(emptySet())

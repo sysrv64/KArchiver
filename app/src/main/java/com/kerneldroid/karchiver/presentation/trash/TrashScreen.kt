@@ -95,13 +95,9 @@ fun TrashScreen(
     val now = remember(entries) { System.currentTimeMillis() }
     val totalSize = remember(entries) { entries.sumOf { it.size } }
 
-    BackHandler {
-        if (searchActive) {
-            searchActive = false
-            vm.setQuery("")
-        } else {
-            onBack()
-        }
+    BackHandler(enabled = searchActive) {
+        searchActive = false
+        vm.setQuery("")
     }
 
     fun restore(entry: TrashEntry) {

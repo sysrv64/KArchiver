@@ -28,10 +28,16 @@ internal object ApkIconLoader {
     private val cache = LruCache<String, Bitmap>(MAX_CACHE_ENTRIES)
     private val gate = Semaphore(permits = 2)
 
+    private fun cacheKey(path: String, lastModified: Long, size: Long): String =
+        "$path:$lastModified:$size"
+
     private fun cacheKey(file: File): String =
-        "${file.absolutePath}:${file.lastModified()}:${file.length()}"
+        cacheKey(file.absolutePath, file.lastModified(), file.length())
 
     fun peek(file: File): Bitmap? = cache.get(cacheKey(file))
+
+    fun peek(path: String, lastModified: Long, size: Long): Bitmap? =
+        cache.get(cacheKey(path, lastModified, size))
 
     suspend fun load(context: Context, file: File): Bitmap? {
         val key = cacheKey(file)

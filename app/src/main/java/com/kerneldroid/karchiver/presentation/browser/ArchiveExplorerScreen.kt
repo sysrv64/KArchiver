@@ -100,7 +100,9 @@ import com.kerneldroid.karchiver.data.FormatRegistry
 import com.kerneldroid.karchiver.data.deleteSingle
 import com.kerneldroid.karchiver.data.MediaScanHelper
 import com.kerneldroid.karchiver.data.PreviewEntry
+import com.kerneldroid.karchiver.data.PreviewListing
 import com.kerneldroid.karchiver.data.SettingsRepository
+import com.kerneldroid.karchiver.data.SortBy
 import com.kerneldroid.karchiver.data.archive.TaskManager
 import com.kerneldroid.karchiver.data.archive.TaskStatus
 import com.kerneldroid.karchiver.data.uniqueName
@@ -132,6 +134,10 @@ fun ArchiveExplorerRoute(
     modifier: Modifier = Modifier,
     elevationMode: String = "off",
     fallbackExtractDir: File? = null,
+    initialListing: PreviewListing? = null,
+    sortBy: SortBy = SortBy.NAME,
+    sortAscending: Boolean = true,
+    foldersFirst: Boolean = true,
     onExitToFolder: (File) -> Unit = {}
 ) {
     val context = LocalContext.current
@@ -139,12 +145,24 @@ fun ArchiveExplorerRoute(
     val vm: ArchiveExplorerViewModel = viewModel(
         key = "explorer:${archive.absolutePath}"
     ) {
-        ArchiveExplorerViewModel(archive, password, elevationMode = elevationMode, tempDir = context.cacheDir, appContext = context.applicationContext)
+        ArchiveExplorerViewModel(
+            archive = archive,
+            initialPassword = password,
+            elevationMode = elevationMode,
+            tempDir = context.cacheDir,
+            appContext = context.applicationContext,
+            initialListing = initialListing,
+            sortBy = sortBy,
+            sortAscending = sortAscending,
+            foldersFirst = foldersFirst
+        )
     }
     LaunchedEffect(vm, password, elevationMode) {
         vm.syncConfig(password, elevationMode)
     }
-    LaunchedEffect(vm) { vm.refresh() }
+    LaunchedEffect(vm, sortBy, sortAscending, foldersFirst) {
+        vm.syncSort(sortBy, sortAscending, foldersFirst)
+    }
     DisposableEffect(vm) {
         onDispose { vm.cancelActiveOperation() }
     }
@@ -260,8 +278,8 @@ fun ArchiveExplorerRoute(
         }
     }
 
-    BackHandler {
-        if (!vm.navigateUp()) onClose()
+    BackHandler(enabled = state.insidePath.isNotEmpty()) {
+        vm.navigateUp()
     }
 
     val rowsByPath = remember(state.rows) { state.rows.associateBy { it.path } }
@@ -274,7 +292,7 @@ fun ArchiveExplorerRoute(
                 isDirectory = row.isDir,
                 extension = if (row.isDir) "" else row.displayName.substringAfterLast('.', "").lowercase(),
                 size = row.size,
-                lastModified = 0
+                lastModified = row.modified
             )
         }
     }
@@ -715,7 +733,11 @@ fun ArchiveExplorerRoute(
                         )
                     }
                 },
-                navigationIcon = {},
+                navigationIcon = {
+                    IconButton(onClick = onClose) {
+                        Icon(AppSymbols.Close, stringResource(R.string.action_close))
+                    }
+                },
                 actions = {
                     if (canEdit) {
                         IconButton(enabled = !state.isLoading, onClick = { addPicker.launch(arrayOf("*/*")) }) {

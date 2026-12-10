@@ -832,6 +832,9 @@ fun BrowserScreen(
             elevationMode = state.elevationMode,
             barLifted = barLifted,
             fallbackExtractDir = state.currentDir,
+            sortBy = state.sortBy,
+            sortAscending = state.ascending,
+            foldersFirst = state.foldersFirst,
             onDismiss = vm::closePreview,
             onExitToFolder = { vm.closePreview(); vm.navigateTo(it) },
             onUnlock = { password -> vm.openPreview(file, password) }

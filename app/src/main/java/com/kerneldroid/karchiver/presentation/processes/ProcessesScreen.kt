@@ -10,7 +10,6 @@ import com.kerneldroid.karchiver.presentation.components.AppSymbol
 import com.kerneldroid.karchiver.presentation.components.Icon
 
 import com.kerneldroid.karchiver.data.formatBytes
-import androidx.activity.compose.BackHandler
 import androidx.annotation.StringRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -98,7 +97,6 @@ fun ProcessesScreen(
     barLifted: Boolean = false,
 
 ) {
-    BackHandler { onBack() }
     val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
     val tasks by TaskManager.tasks.collectAsStateWithLifecycle()

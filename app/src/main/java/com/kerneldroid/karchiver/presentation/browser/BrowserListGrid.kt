@@ -1321,5 +1321,8 @@ private val dateFormat = object : ThreadLocal<SimpleDateFormat>() {
     override fun initialValue() = SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.getDefault())
 }
 
-internal fun formatDate(ms: Long): String = dateFormat.get()!!.format(Date(ms))
+internal fun formatDate(ms: Long): String {
+    val fmt = dateFormat.get() ?: SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.getDefault())
+    return fmt.format(Date(ms))
+}
 

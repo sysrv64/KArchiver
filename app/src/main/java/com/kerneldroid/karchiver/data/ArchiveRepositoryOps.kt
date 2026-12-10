@@ -66,13 +66,18 @@ internal suspend fun FileSystemRepository.compressImpl(
                 elevatedStageDir = dir
                 stagingDirs.add(dir)
                 val staged = ArrayList<File>(sources.size)
+                val takenNames = HashSet<String>(sources.size)
                 var ok = true
                 TaskManager.withStaging(taskId) {
                     for (srcFile in sources) {
                         if (srcFile.canRead()) {
+                            takenNames.add(srcFile.name)
                             staged.add(srcFile)
                         } else if (canUseElevatedForPath(srcFile.absolutePath, write = false)) {
-                            val dstStage = File(dir, srcFile.name)
+                            val baseName = srcFile.name.ifEmpty { "staged" }
+                            val uniqueStageName = uniqueName(baseName, takenNames)
+                            takenNames.add(uniqueStageName)
+                            val dstStage = File(dir, uniqueStageName)
                             if (elevated.copyInto(srcFile, dstStage) && dstStage.exists()) {
                                 staged.add(dstStage)
                             } else {

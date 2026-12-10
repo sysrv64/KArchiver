@@ -114,6 +114,8 @@ fun KArchiverTheme(
     }
 }
 
+// Bounce is intentionally disabled (DampingRatioNoBouncy) so tab and screen transitions
+// do not overshoot or wobble file list cards, keeping items immediately tappable.
 object KArchiverMotion {
     const val WIDTH_FRACTION = 0.25f
 

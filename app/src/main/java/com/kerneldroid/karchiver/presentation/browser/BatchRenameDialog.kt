@@ -467,19 +467,22 @@ internal fun BatchRenameDialog(
                                                     modifier = Modifier.weight(1f, fill = false)
                                                 )
                                             }
-                                            val conflictRes = when (entry.conflict!!) {
-                                                BatchRenameConflict.EMPTY -> R.string.browser_batch_rename_conflict_empty
-                                                BatchRenameConflict.INVALID_CHARS -> R.string.browser_batch_rename_conflict_invalid
-                                                BatchRenameConflict.DUPLICATE_TARGET -> R.string.browser_batch_rename_conflict_duplicate
-                                                BatchRenameConflict.ALREADY_EXISTS -> R.string.browser_batch_rename_conflict_exists
+                                            val conflict = entry.conflict
+                                            if (conflict != null) {
+                                                val conflictRes = when (conflict) {
+                                                    BatchRenameConflict.EMPTY -> R.string.browser_batch_rename_conflict_empty
+                                                    BatchRenameConflict.INVALID_CHARS -> R.string.browser_batch_rename_conflict_invalid
+                                                    BatchRenameConflict.DUPLICATE_TARGET -> R.string.browser_batch_rename_conflict_duplicate
+                                                    BatchRenameConflict.ALREADY_EXISTS -> R.string.browser_batch_rename_conflict_exists
+                                                }
+                                                Text(
+                                                    text = stringResource(conflictRes),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.error,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
                                             }
-                                            Text(
-                                                text = stringResource(conflictRes),
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.error,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
                                         }
 
                                         entry.hasChanged -> {

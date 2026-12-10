@@ -11,6 +11,7 @@ import com.kerneldroid.karchiver.data.PreviewListing
 import com.kerneldroid.karchiver.data.PreviewEntry
 import com.kerneldroid.karchiver.data.RustBridge
 import com.kerneldroid.karchiver.data.SettingsRepository
+import com.kerneldroid.karchiver.data.SortBy
 import com.kerneldroid.karchiver.data.deleteSingle
 import com.kerneldroid.karchiver.data.elevation.elevationEngineFor
 import com.kerneldroid.karchiver.data.storage.SafBridge
@@ -61,12 +62,23 @@ class ArchiveExplorerViewModel(
     private val repo: FileSystemRepository = FileSystemRepository(),
     elevationMode: String = "off",
     tempDir: File? = null,
-    appContext: Context? = null
+    appContext: Context? = null,
+    initialListing: PreviewListing? = null,
+    sortBy: SortBy = SortBy.NAME,
+    sortAscending: Boolean = true,
+    foldersFirst: Boolean = true
 ) : ViewModel() {
 
-    // Only the process application may outlive the explorer composition.
     private val appCtx = appContext?.applicationContext as? android.app.Application
-    private val _state = MutableStateFlow(ExplorerUiState(archiveName = archive.name, isLoading = true))
+    private var activeSortBy: SortBy = sortBy
+    private var activeSortAscending: Boolean = sortAscending
+    private var activeFoldersFirst: Boolean = foldersFirst
+    private val _state = MutableStateFlow(
+        ExplorerUiState(
+            archiveName = archive.name,
+            isLoading = initialListing == null
+        )
+    )
     val state: StateFlow<ExplorerUiState> = _state
 
     private var currentPassword: String = initialPassword
@@ -74,7 +86,7 @@ class ArchiveExplorerViewModel(
     fun currentPasswordChars(): CharArray? =
         currentPassword.takeIf { it.isNotEmpty() }?.toCharArray()
     private var elevationMode: String = elevationMode
-    private var cachedListing: PreviewListing? = null
+    private var cachedListing: PreviewListing? = initialListing
     private var pendingPasswordAction: (suspend () -> Unit)? = null
     private var pendingExtractPassword: CompletableDeferred<String?>? = null
     private var pendingStagingDir: File? = null
@@ -105,11 +117,32 @@ class ArchiveExplorerViewModel(
                 repo.safAutoFallback = runCatching { SettingsRepository(ctx).settings.first().safAutoFallback }.getOrDefault(true)
             }
         }
-        refresh()
+        if (initialListing != null) {
+            val initialRows = buildRows("", initialListing)
+            _state.value = _state.value.copy(rows = initialRows, isLoading = false)
+            viewModelScope.launch(Dispatchers.IO) {
+                val writable = runCatching { archive.isFile && archive.canWrite() }.getOrDefault(false)
+                _state.value = _state.value.copy(isWritable = writable)
+            }
+        } else {
+            refresh()
+        }
     }
 
     private suspend fun ensureSafConfigured() {
         safInitJob?.join()
+    }
+
+    fun syncSort(sortBy: SortBy, ascending: Boolean, foldersFirst: Boolean) {
+        if (activeSortBy == sortBy && activeSortAscending == ascending && activeFoldersFirst == foldersFirst) {
+            return
+        }
+        activeSortBy = sortBy
+        activeSortAscending = ascending
+        activeFoldersFirst = foldersFirst
+        val listing = cachedListing ?: return
+        val rows = buildRows(_state.value.insidePath, listing)
+        _state.value = _state.value.copy(rows = rows)
     }
 
     fun syncConfig(password: String, elevationMode: String) {
@@ -345,13 +378,15 @@ class ArchiveExplorerViewModel(
         if (paths.isEmpty() || operationUnavailable()) return false
         _state.value = _state.value.copy(isLoading = true, error = null)
         return try {
+            var opTaskId = 0L
             val result = runHeavyOp(withTaskId = true) { taskId ->
+                opTaskId = taskId
                 repo.deleteArchiveEntries(archive, paths, currentPassword.ifEmpty { null }, taskId = taskId)
             }
             result.fold(
                 onSuccess = {
                     _state.value = _state.value.copy(selected = emptySet())
-                    recordLastEditNotice()
+                    recordLastEditNotice(opTaskId)
                     doLoad()
                     true
                 },
@@ -372,8 +407,8 @@ class ArchiveExplorerViewModel(
         _state.value = _state.value.copy(editNotice = null)
     }
 
-    private fun recordLastEditNotice() {
-        val notice = com.kerneldroid.karchiver.data.RustBridge.consumeLastArchiveEditNotice()
+    private fun recordLastEditNotice(taskId: Long) {
+        val notice = com.kerneldroid.karchiver.data.RustBridge.consumeArchiveEditNotice(taskId)
         if (notice != null) {
             _state.value = _state.value.copy(editNotice = notice)
         }
@@ -400,12 +435,14 @@ class ArchiveExplorerViewModel(
         if (operationUnavailable()) return false
         _state.value = _state.value.copy(isLoading = true, error = null)
         return try {
+            var opTaskId = 0L
             val result = runHeavyOp(withTaskId = true) { taskId ->
+                opTaskId = taskId
                 repo.renameArchiveEntry(archive, from, target, currentPassword.ifEmpty { null }, taskId = taskId)
             }
             result.fold(
                 onSuccess = {
-                    recordLastEditNotice()
+                    recordLastEditNotice(opTaskId)
                     doLoad()
                     true
                 },
@@ -430,12 +467,14 @@ class ArchiveExplorerViewModel(
         }
         _state.value = _state.value.copy(isLoading = true, error = null)
         return try {
+            var opTaskId = 0L
             val result = runHeavyOp(withTaskId = true) { taskId ->
+                opTaskId = taskId
                 repo.setArchiveEntryMeta(archive, path, millis, -1, currentPassword.ifEmpty { null }, taskId = taskId)
             }
             result.fold(
                 onSuccess = {
-                    recordLastEditNotice()
+                    recordLastEditNotice(opTaskId)
                     doLoad()
                     true
                 },
@@ -460,12 +499,14 @@ class ArchiveExplorerViewModel(
         }
         _state.value = _state.value.copy(isLoading = true, error = null)
         return try {
+            var opTaskId = 0L
             val result = runHeavyOp(withTaskId = true) { taskId ->
+                opTaskId = taskId
                 repo.setArchiveEntryMeta(archive, path, -1L, mode, currentPassword.ifEmpty { null }, taskId = taskId)
             }
             result.fold(
                 onSuccess = {
-                    recordLastEditNotice()
+                    recordLastEditNotice(opTaskId)
                     doLoad()
                     true
                 },
@@ -496,12 +537,14 @@ class ArchiveExplorerViewModel(
         _state.value = _state.value.copy(isLoading = true, error = null)
         var keepStaging = false
         try {
+            var opTaskId = 0L
             val result = runHeavyOp(withTaskId = true) { taskId ->
+                opTaskId = taskId
                 repo.addFilesToArchive(archive, sources, dest, currentPassword.ifEmpty { null }, taskId = taskId)
             }
             result.fold(
                 onSuccess = {
-                    recordLastEditNotice()
+                    recordLastEditNotice(opTaskId)
                     doLoad()
                 },
                 onFailure = { e ->
@@ -662,7 +705,7 @@ class ArchiveExplorerViewModel(
                 }
             }
         }
-        return names.map { (path, display) ->
+        val rows = names.map { (path, display) ->
             val isDir = dirFlags.contains(path)
             val entryMeta = meta[path]
             ExplorerRow(
@@ -674,7 +717,22 @@ class ArchiveExplorerViewModel(
                 mode = entryMeta?.second ?: 0,
                 encrypted = encryptedFlags.contains(path)
             )
-        }.sortedWith(compareBy<ExplorerRow> { !it.isDir }.thenBy { it.displayName.lowercase() }.thenBy { it.displayName })
+        }
+        val baseComparator: Comparator<ExplorerRow> = when (activeSortBy) {
+            SortBy.NAME -> compareBy<ExplorerRow> { it.displayName.lowercase() }.thenBy { it.displayName }
+            SortBy.DATE -> compareBy<ExplorerRow> { it.modified }.thenBy { it.displayName.lowercase() }
+            SortBy.SIZE -> compareBy<ExplorerRow> { it.size }.thenBy { it.displayName.lowercase() }
+            SortBy.TYPE -> compareBy<ExplorerRow> {
+                if (it.isDir) "" else it.displayName.substringAfterLast('.', "").lowercase()
+            }.thenBy { it.displayName.lowercase() }
+        }
+        val ordered = if (activeSortAscending) baseComparator else baseComparator.reversed()
+        val finalComparator = if (activeFoldersFirst) {
+            compareBy<ExplorerRow> { !it.isDir }.then(ordered)
+        } else {
+            ordered
+        }
+        return rows.sortedWith(finalComparator)
     }
 
     companion object {

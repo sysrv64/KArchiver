@@ -486,7 +486,7 @@ fun SettingsArchivesScreen(
                         modifier = Modifier.heightIn(max = 320.dp),
                         verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
-                        items((spec.min..spec.max).toList()) { level ->
+                        items((spec.min..spec.max).toList(), key = { it }) { level ->
                             val marker = compressionMarkerLabel(CompressionLevels.marker(format, level))
                             ChoiceRow(
                                 selected = level == current,

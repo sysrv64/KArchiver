@@ -26,7 +26,8 @@ object KLog {
     private fun log(priority: Int, level: String, tag: String, msg: String, tr: Throwable?) {
         val detail = if (tr != null) "$msg\n${Log.getStackTraceString(tr)}" else msg
         Log.println(priority, tag, detail)
-        val text = "${stamp.get()!!.format(Date())} $level $tag: $detail"
+        val fmt = stamp.get() ?: SimpleDateFormat("MM-dd HH:mm:ss.SSS", Locale.US)
+        val text = "${fmt.format(Date())} $level $tag: $detail"
         synchronized(lock) {
             lines.addLast(text)
             while (lines.size > MAX_LINES) lines.removeFirst()

@@ -2,21 +2,22 @@
 
 ## Supported Versions
 
-Only the latest release on `main` / `dev` (currently `1.6.0`) receives fixes and dependency updates. Older builds are not backported.
+Only the latest CalVer release on `main` / `dev` (currently `2026.12.x-beta`) receives security fixes and dependency updates. Older builds are not backported.
 
 ## Threat Model & Guarantees
 
-### Offline Execution & Permissions
+### Offline Execution, Permissions & Backup Isolation
 - KArchiver declares no `INTERNET` permission in `AndroidManifest.xml`.
 - No telemetry, analytics, crash uploaders, or remote update checkers exist in the codebase.
 - `POST_NOTIFICATIONS` (alongside `FOREGROUND_SERVICE` and `FOREGROUND_SERVICE_DATA_SYNC`) is declared solely to display local foreground progress notifications for active archive and file transfer operations.
+- `android:allowBackup="false"` is enforced alongside explicit `backup_rules.xml` (`fullBackupContent`) and `data_extraction_rules.xml` (`dataExtractionRules`) excluding Room databases, DataStore preferences, and internal files from cloud backup and device transfer.
 
-### Archive Extraction Hardening (`rust/src/io_util.rs`)
-All archive operations strictly require the native Rust core (`libkarchiver_rs.so`) with no JVM/Java fallback extractor, ensuring that every supported format (`ZIP`, `7Z`, `RAR`, `TAR` family, single-stream) passes through a shared Rust validation layer before writing to disk:
+### Archive Extraction & Compression Hardening (`rust/src/`)
+All archive extraction, compression, verification, and in-place editing strictly require the native Rust core (`libkarchiver_rs.so`) with no JVM/Java fallback extractor, ensuring that every supported format (`ZIP`, `7Z`, `RAR`, `TAR` family, single-stream) passes through a shared Rust validation layer before writing to disk. (Read-only `java.util.zip.ZipFile` is used solely inside `ApkIconLoader` with strict entry-size caps to extract preview thumbnails from `.apks`/`.apkm`/`.xapk` app bundles.)
 - **Path traversal (Zip Slip):** Rejects `..` components, leading `/` or `\`, Windows drive prefixes, NUL bytes, and empty paths.
 - **Symlink & hardlink escape:** Rejects absolute, drive-prefixed, or escaping symlink targets, walks target components against the destination filesystem to block chained symlinks and `..` traversal across non-directory/symlink components, verifies every ancestor directory via `symlink_metadata` so an archive cannot extract a symlink and then write through it, and rejects TAR hardlinks (and fallback copies) targeting symlinks.
 - **Resource limits (Zip Bombs):** Enforces configurable `max_entries`, `max_entry_size`, `max_total_size`, `max_compression_ratio`, and `read_budget` limits across every backend (`ZIP`, `7Z`, `RAR`, `TAR` family, and single-stream) during both streaming extraction and archive verification, plus fail-fast entry/size bounds during source directory traversal.
-- **Memory & log hygiene:** Password-protected ZIP operations use `zeroize` (and volatile wiping for JNI password buffers) to clear sensitive key material after use, AES-256 ZIP edits verify password validity before modifying an archive, 7z archive creation encrypts file headers by default when a password is set, and native warning logs rotate at 1 MiB.
+- **Strong encryption & KDF preservation:** 7Z archives use pure-Rust `zesven 3.2` enforcing `7zAES:19` (524,288 SHA-256 rounds) with fresh random 16-byte salt and IV values, upgrading weak/`0x3F` work factors on edit while preserving stronger work factors (`> 19`) across content blocks and encrypted headers. RAR5 creation honors `encrypt_header`, and password-protected ZIP operations use `zeroize` with volatile wiping for JNI password buffers.
 - **Panic safety:** Malformed, truncated, or corrupted archives return typed errors across JNI rather than unwinding across FFI boundaries.
 
 ### Privileged Access Boundaries (Nightzuku, Shizuku & Root)

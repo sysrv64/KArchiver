@@ -727,7 +727,7 @@ fun PropertiesSheet(
                         }
                     }
                     else -> {
-                        val cs = checksums!!
+                        val cs = checksums ?: return@Column
                         val hashEntries = remember(cs) {
                             listOf(
                                 "MD5" to cs.md5,
@@ -982,7 +982,16 @@ fun OpenWithDialog(
             } else {
                 LazyColumn {
                     items(apps, key = { it.activityInfo.packageName + it.activityInfo.name }) { app ->
-                        val label = remember(app) { app.loadLabel(packageManager).toString() }
+                        val fallbackLabel = remember(app) {
+                            app.activityInfo.nonLocalizedLabel?.toString()
+                                ?: app.activityInfo.name.substringAfterLast('.')
+                        }
+                        val label by produceState(initialValue = fallbackLabel, app) {
+                            value = withContext(Dispatchers.IO) {
+                                runCatching { app.loadLabel(packageManager).toString() }
+                                    .getOrDefault(fallbackLabel)
+                            }
+                        }
                         val icon by produceState<ImageBitmap?>(initialValue = null, app) {
                             value = withContext(Dispatchers.IO) {
                                 runCatching { app.loadIcon(packageManager).toBitmap().asImageBitmap() }

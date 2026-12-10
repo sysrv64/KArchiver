@@ -106,7 +106,7 @@ class KArchiverTextBackend(private val appContext: Context) : TextDocumentBacken
                     lastSaveNotice.set(
                         formatArchiveEditSecurityNotice(
                             appContext,
-                            RustBridge.consumeLastArchiveEditNotice()
+                            RustBridge.consumeArchiveEditNotice(taskId)
                         )
                     )
                     TextAccessMode.ARCHIVE_EDITABLE

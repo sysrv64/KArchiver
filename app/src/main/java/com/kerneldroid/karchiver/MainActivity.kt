@@ -61,6 +61,7 @@ class MainActivity : ComponentActivity() {
         if (savedInstanceState == null) {
             resolveIncomingAsync(intent)
         }
+        val cachedTheme = readCachedThemePrefs()
         setContent {
             val settingsRepo = remember { SettingsRepository(applicationContext) }
             val themePrefsFlow = remember(settingsRepo) {
@@ -75,12 +76,15 @@ class MainActivity : ComponentActivity() {
                     }
                     .distinctUntilChanged()
             }
-            val prefs by themePrefsFlow.collectAsStateWithLifecycle(initialValue = null)
+            val prefs by themePrefsFlow.collectAsStateWithLifecycle(initialValue = cachedTheme)
+            LaunchedEffect(prefs) {
+                saveCachedThemePrefs(prefs)
+            }
             KArchiverTheme(
-                themeMode = prefs?.themeMode ?: ThemeMode.SYSTEM,
-                dynamicColor = prefs?.dynamicColor ?: true,
-                seedColor = prefs?.seedColor?.let { Color(it.toULong()) },
-                microAnimations = prefs?.microAnimations ?: true
+                themeMode = prefs.themeMode,
+                dynamicColor = prefs.dynamicColor,
+                seedColor = prefs.seedColor?.let { Color(it.toULong()) },
+                microAnimations = prefs.microAnimations
             ) {
                 var hasPerm by remember { mutableStateOf(hasStoragePermission(this)) }
                 LifecycleResumeEffect(Unit) {
@@ -109,6 +113,33 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         resolveIncomingAsync(intent)
+    }
+
+    private fun readCachedThemePrefs(): MainThemePrefs {
+        val sp = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+        val mode = runCatching {
+            ThemeMode.valueOf(sp.getString(KEY_THEME_MODE, ThemeMode.SYSTEM.name) ?: ThemeMode.SYSTEM.name)
+        }.getOrDefault(ThemeMode.SYSTEM)
+        val dynamicColor = sp.getBoolean(KEY_DYNAMIC_COLOR, true)
+        val seedColor = if (sp.contains(KEY_SEED_COLOR)) sp.getLong(KEY_SEED_COLOR, 0L) else null
+        val microAnimations = sp.getBoolean(KEY_MICRO_ANIMATIONS, true)
+        return MainThemePrefs(
+            themeMode = mode,
+            dynamicColor = dynamicColor,
+            seedColor = seedColor,
+            microAnimations = microAnimations
+        )
+    }
+
+    private fun saveCachedThemePrefs(prefs: MainThemePrefs) {
+        val sp = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+        sp.edit().apply {
+            putString(KEY_THEME_MODE, prefs.themeMode.name)
+            putBoolean(KEY_DYNAMIC_COLOR, prefs.dynamicColor)
+            if (prefs.seedColor != null) putLong(KEY_SEED_COLOR, prefs.seedColor) else remove(KEY_SEED_COLOR)
+            putBoolean(KEY_MICRO_ANIMATIONS, prefs.microAnimations)
+            apply()
+        }
     }
 
     private fun maybeRequestNotificationPermission() {
@@ -148,5 +179,9 @@ class MainActivity : ComponentActivity() {
         const val EXTRA_INCOMING_HANDLED = "com.kerneldroid.karchiver.INCOMING_HANDLED"
         const val PREFS_NAME = "karchiver_prefs"
         const val KEY_NOTIF_PERM_REQUESTED = "notif_perm_requested"
+        const val KEY_THEME_MODE = "cached_theme_mode"
+        const val KEY_DYNAMIC_COLOR = "cached_dynamic_color"
+        const val KEY_SEED_COLOR = "cached_seed_color"
+        const val KEY_MICRO_ANIMATIONS = "cached_micro_animations"
     }
 }
