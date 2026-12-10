@@ -6,7 +6,7 @@ import android.os.Environment
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasContentDescription
-import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithContentDescription
@@ -54,25 +54,29 @@ class FullAppUiInstrumentedTest {
     private lateinit var workDir: File
 
     @Before
-    fun setUp() = runBlocking {
-        context = ApplicationProvider.getApplicationContext()
-        settingsRepo = SettingsRepository(context)
-        context.getSharedPreferences("karchiver_prefs", Context.MODE_PRIVATE)
-            .edit()
-            .putBoolean("notif_perm_requested", true)
-            .commit()
-        val downloads = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-        workDir = File(downloads, "karchiver-ui-${UUID.randomUUID()}")
-        workDir.mkdirs()
+    fun setUp() {
+        runBlocking {
+            context = ApplicationProvider.getApplicationContext()
+            settingsRepo = SettingsRepository(context)
+            context.getSharedPreferences("karchiver_prefs", Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean("notif_perm_requested", true)
+                .commit()
+            val downloads = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+            workDir = File(downloads, "karchiver-ui-${UUID.randomUUID()}")
+            workDir.mkdirs()
+        }
     }
 
     @After
-    fun tearDown() = runBlocking {
-        if (::workDir.isInitialized) {
-            workDir.deleteRecursively()
-        }
-        if (::settingsRepo.isInitialized) {
-            settingsRepo.setLastPath(null)
+    fun tearDown() {
+        runBlocking {
+            if (::workDir.isInitialized) {
+                workDir.deleteRecursively()
+            }
+            if (::settingsRepo.isInitialized) {
+                settingsRepo.setLastPath(null)
+            }
         }
     }
 
@@ -142,12 +146,11 @@ class FullAppUiInstrumentedTest {
             compose.waitForIdle()
 
             compose.onNodeWithContentDescription(searchDesc).performClick()
-            val searchPlaceholder = context.getString(R.string.library_search_files)
             val searchBackDesc = context.getString(R.string.library_desc_back)
             compose.waitUntil(5_000) {
-                compose.onAllNodesWithText(searchPlaceholder).fetchSemanticsNodes().isNotEmpty()
+                compose.onAllNodes(hasSetTextAction()).fetchSemanticsNodes().isNotEmpty()
             }
-            compose.onNode(hasText(searchPlaceholder)).performTextInput("alpha")
+            compose.onNode(hasSetTextAction()).performTextInput("alpha")
             compose.waitUntil(5_000) {
                 compose.onAllNodesWithText("alpha.txt").fetchSemanticsNodes().isNotEmpty() &&
                     compose.onAllNodesWithText("beta.txt").fetchSemanticsNodes().isEmpty()
@@ -283,25 +286,27 @@ class FullAppUiInstrumentedTest {
     }
 
     @Test
-    fun settingsRepositoryAndApkIconLoaderRoundTrip() = runBlocking {
-        settingsRepo.resetAll(keepDrawerGuide = true)
-        settingsRepo.setThemeMode(ThemeMode.DARK)
-        settingsRepo.setDefaultSort(SortBy.SIZE)
-        settingsRepo.setDefaultView("grid")
-        settingsRepo.setDefaultCompressFormat(CompressFormat.SEVEN_Z)
-        settingsRepo.setCompressionLevel(CompressFormat.SEVEN_Z, 7)
-        settingsRepo.addSearchHistory("content:hello")
-        val loaded = settingsRepo.settings.first()
-        assertEquals(ThemeMode.DARK, loaded.themeMode)
-        assertEquals(SortBy.SIZE, loaded.defaultSort)
-        assertEquals("grid", loaded.defaultView)
-        assertEquals(CompressFormat.SEVEN_Z.name, loaded.defaultCompressFormat)
-        assertEquals(7, loaded.sevenZCompressionLevel)
-        assertEquals(listOf("content:hello"), loaded.searchHistory)
+    fun settingsRepositoryAndApkIconLoaderRoundTrip() {
+        runBlocking {
+            settingsRepo.resetAll(keepDrawerGuide = true)
+            settingsRepo.setThemeMode(ThemeMode.DARK)
+            settingsRepo.setDefaultSort(SortBy.SIZE)
+            settingsRepo.setDefaultView("grid")
+            settingsRepo.setDefaultCompressFormat(CompressFormat.SEVEN_Z)
+            settingsRepo.setCompressionLevel(CompressFormat.SEVEN_Z, 7)
+            settingsRepo.addSearchHistory("content:hello")
+            val loaded = settingsRepo.settings.first()
+            assertEquals(ThemeMode.DARK, loaded.themeMode)
+            assertEquals(SortBy.SIZE, loaded.defaultSort)
+            assertEquals("grid", loaded.defaultView)
+            assertEquals(CompressFormat.SEVEN_Z.name, loaded.defaultCompressFormat)
+            assertEquals(7, loaded.sevenZCompressionLevel)
+            assertEquals(listOf("content:hello"), loaded.searchHistory)
 
-        val selfApk = File(context.applicationInfo.sourceDir)
-        val iconBitmap = ApkIconLoader.load(context, selfApk)
-        assertNotNull("Expected non-null APK icon bitmap", iconBitmap)
-        assertTrue(iconBitmap!!.width > 0 && iconBitmap.height > 0)
+            val selfApk = File(context.applicationInfo.sourceDir)
+            val iconBitmap = ApkIconLoader.load(context, selfApk)
+            assertNotNull("Expected non-null APK icon bitmap", iconBitmap)
+            assertTrue(iconBitmap!!.width > 0 && iconBitmap.height > 0)
+        }
     }
 }

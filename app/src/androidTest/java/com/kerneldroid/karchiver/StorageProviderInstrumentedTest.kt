@@ -35,6 +35,19 @@ class StorageProviderInstrumentedTest {
         val automation = instrumentation.uiAutomation
         automation.adoptShellPermissionIdentity("android.permission.MANAGE_DOCUMENTS")
         try {
+            val probeUri = DocumentsContract.buildDocumentUriUsingTree(tree, "primary:Download/$name")
+            val hasExternalSafAccess = try {
+                context.contentResolver.query(
+                    probeUri,
+                    arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID),
+                    null,
+                    null,
+                    null
+                )?.use { true } ?: false
+            } catch (_: SecurityException) {
+                false
+            }
+            assumeTrue("ExternalStorageProvider requires MANAGE_DOCUMENTS or persisted SAF grant", hasExternalSafAccess)
             val source = File(local, "source.txt").apply { writeText("original") }
             assertTrue(SafFs.makeDirs(context, tree, "nested"))
             assertTrue(SafFs.createFile(context, tree, "nested", "empty.txt"))
