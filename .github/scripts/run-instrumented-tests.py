@@ -53,6 +53,8 @@ def prepare_device() -> None:
 
 
 def install_apks(app_apk: Path, test_apk: Path) -> None:
+    run_adb(["uninstall", APP_PACKAGE], check=False, capture=True)
+    run_adb(["uninstall", TEST_PACKAGE], check=False, capture=True)
     print(f"Installing app APK: {app_apk}")
     run_adb(["install", "-r", "-t", "-g", str(app_apk)])
     print(f"Installing androidTest APK: {test_apk}")
