@@ -3,6 +3,7 @@ package com.kerneldroid.karchiver
 import android.content.Context
 import android.os.Build
 import android.os.Environment
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasContentDescription
@@ -16,6 +17,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.test.core.app.ActivityScenario
@@ -178,7 +180,8 @@ class FullAppUiInstrumentedTest {
             compose.waitUntil(5_000) {
                 compose.onAllNodesWithContentDescription(compressLabel).fetchSemanticsNodes().isNotEmpty()
             }
-            compose.onNodeWithContentDescription(compressLabel).performClick()
+            compose.waitForIdle()
+            compose.onNodeWithContentDescription(compressLabel).performSemanticsAction(SemanticsActions.OnClick)
             compose.waitUntil(5_000) {
                 compose.onAllNodesWithText(compressTitle).fetchSemanticsNodes().isNotEmpty()
             }

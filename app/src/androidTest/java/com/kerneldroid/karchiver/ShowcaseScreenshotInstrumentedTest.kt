@@ -9,6 +9,7 @@ import android.graphics.Shader
 import android.os.Build
 import android.os.Environment
 import android.os.SystemClock
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.longClick
@@ -17,6 +18,7 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -121,7 +123,7 @@ class ShowcaseScreenshotInstrumentedTest {
             }
             compose.onNodeWithText("karchiver_logo.svg").performClick()
             compose.waitForIdle()
-            compose.onNodeWithContentDescription(compressDesc).performClick()
+            compose.onNodeWithContentDescription(compressDesc).performSemanticsAction(SemanticsActions.OnClick)
             compose.waitUntil(5_000) {
                 compose.onAllNodesWithText(compressTitle).fetchSemanticsNodes().isNotEmpty()
             }
