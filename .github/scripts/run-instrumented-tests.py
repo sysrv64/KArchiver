@@ -193,10 +193,25 @@ def dump_logcat(target: Path) -> None:
     target.write_text(res.stdout[-200_000:], encoding="utf-8", errors="replace")
 
 
+def resolve_apks(apk_dir: Path | None, app_apk: Path | None, test_apk: Path | None) -> tuple[Path, Path]:
+    if apk_dir is not None:
+        all_apks = sorted(p for p in apk_dir.rglob("*.apk") if p.is_file())
+        if test_apk is None:
+            test_apk = next((p for p in all_apks if "androidTest" in p.name or "androidtest" in p.name.lower()), None)
+        if app_apk is None:
+            app_apk = next((p for p in all_apks if p != test_apk and "androidtest" not in p.name.lower()), None)
+    if app_apk is None or not app_apk.is_file():
+        raise RuntimeError(f"App APK not found (apk_dir={apk_dir}, app_apk={app_apk})")
+    if test_apk is None or not test_apk.is_file():
+        raise RuntimeError(f"AndroidTest APK not found (apk_dir={apk_dir}, test_apk={test_apk})")
+    return app_apk, test_apk
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Run KArchiver Android instrumented tests and screenshot capture.")
-    parser.add_argument("--app-apk", type=Path, required=True)
-    parser.add_argument("--test-apk", type=Path, required=True)
+    parser.add_argument("--apk-dir", type=Path, default=None)
+    parser.add_argument("--app-apk", type=Path, default=None)
+    parser.add_argument("--test-apk", type=Path, default=None)
     parser.add_argument("--mode", choices=("functional", "screenshots", "all"), default="functional")
     parser.add_argument("--showcase-assets", type=Path, default=None)
     parser.add_argument("--screenshots-out", type=Path, default=Path("screenshots"))
@@ -204,9 +219,10 @@ def main() -> int:
     parser.add_argument("--logcat-out", type=Path, default=Path("build/androidTest-logcat.txt"))
     args = parser.parse_args()
 
+    app_apk, test_apk = resolve_apks(args.apk_dir, args.app_apk, args.test_apk)
     wait_for_device()
     prepare_device()
-    install_apks(args.app_apk, args.test_apk)
+    install_apks(app_apk, test_apk)
     run_adb(["logcat", "-c"], check=False, capture=True)
 
     sections: list[tuple[str, list[tuple[str, str, str]]]] = []

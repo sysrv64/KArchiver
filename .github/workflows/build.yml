@@ -358,7 +358,7 @@ jobs:
           path: |
             ~/.android/avd/*
             ~/.android/adb*
-          key: avd-ci-api-34-aosp_atd-x86_64-pixel_6-v1
+          key: avd-ci-api-34-aosp_atd-x86_64-pixel_6-v2
 
       - name: Create AVD snapshot on cache miss
         if: steps.avd-cache.outputs.cache-hit != 'true'
@@ -369,6 +369,8 @@ jobs:
           arch: x86_64
           profile: pixel_6
           force-avd-creation: false
+          disk-size: 4096M
+          ram-size: 3072M
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           disable-animations: false
           script: echo "CI AVD snapshot created"
@@ -385,15 +387,7 @@ jobs:
           ram-size: 3072M
           emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           disable-animations: true
-          script: |
-            set -e
-            APP_APK=$(find build/apks/debug -name '*.apk' | head -n 1)
-            TEST_APK=$(find build/apks/androidTest -name '*.apk' | head -n 1)
-            python3 .github/scripts/run-instrumented-tests.py \
-              --app-apk "$APP_APK" \
-              --test-apk "$TEST_APK" \
-              --mode functional \
-              --logcat-out build/androidTest-logcat.txt
+          script: python3 .github/scripts/run-instrumented-tests.py --apk-dir build/apks --mode functional --logcat-out build/androidTest-logcat.txt
 
       - name: Upload logcat on failure
         if: failure()

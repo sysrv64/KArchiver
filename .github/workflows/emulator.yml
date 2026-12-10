@@ -231,7 +231,7 @@ jobs:
           path: |
             ~/.android/avd/*
             ~/.android/adb*
-          key: avd-static-api-${{ env.API_LEVEL }}-aosp_atd-x86_64-pixel_6-v1
+          key: avd-static-api-${{ env.API_LEVEL }}-aosp_atd-x86_64-pixel_6-v2
 
       - name: Create cached AVD snapshot (static mode cache miss)
         if: steps.profile.outputs.cache_avd == 'true' && steps.avd-cache.outputs.cache-hit != 'true'
@@ -242,6 +242,8 @@ jobs:
           arch: x86_64
           profile: pixel_6
           force-avd-creation: false
+          disk-size: 4096M
+          ram-size: 3072M
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           disable-animations: false
           script: echo "Static AVD snapshot created"
@@ -258,20 +260,7 @@ jobs:
           ram-size: 3072M
           emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           disable-animations: true
-          script: |
-            set -e
-            APP_APK=$(find build/emulator-apks -name '*.apk' ! -name '*-androidTest.apk' | head -n 1)
-            TEST_APK=$(find build/emulator-apks -name '*-androidTest.apk' | head -n 1)
-            EXTRA_ARGS=""
-            if [ "${{ steps.profile.outputs.runner_mode }}" != "functional" ]; then
-              EXTRA_ARGS="--showcase-assets $RUNNER_TEMP/showcase-assets --screenshots-out screenshots --theme $UI_THEME"
-            fi
-            python3 .github/scripts/run-instrumented-tests.py \
-              --app-apk "$APP_APK" \
-              --test-apk "$TEST_APK" \
-              --mode "${{ steps.profile.outputs.runner_mode }}" \
-              $EXTRA_ARGS \
-              --logcat-out build/androidTest-logcat.txt
+          script: python3 .github/scripts/run-instrumented-tests.py --apk-dir build/emulator-apks --mode "${{ steps.profile.outputs.runner_mode }}" --showcase-assets "$RUNNER_TEMP/showcase-assets" --screenshots-out screenshots --theme "$UI_THEME" --logcat-out build/androidTest-logcat.txt
 
       - name: Upload captured screenshots
         if: steps.profile.outputs.runner_mode != 'functional'
