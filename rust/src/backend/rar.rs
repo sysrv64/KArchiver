@@ -934,7 +934,8 @@ pub fn read_entry_bytes(
             shared.borrow_mut().abort = Some(e);
             return Err(rars::Error::Cancelled);
         }
-        let trimmed = name.trim_end_matches('/');
+        let normalized = name.replace('\\', "/");
+        let trimmed = normalized.trim_matches('/');
         if trimmed == target {
             if meta.is_directory || is_symlink(meta) {
                 shared.borrow_mut().abort = Some(ArchiveError::invalid("entry is not a regular file"));

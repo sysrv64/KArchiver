@@ -1402,6 +1402,7 @@ fn finish_byte_array<'local>(
 pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_readArchiveEntryBytes<'local>(
     env: EnvUnowned<'local>,
     _class: JClass<'local>,
+    task_id: jlong,
     archive_str: JString<'local>,
     entry_str: JString<'local>,
     password_bytes: JByteArray<'local>,
@@ -1409,6 +1410,7 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_readArchiv
 ) -> JByteArray<'local> {
     with_safe_env(env, |env| {
         let outcome = catch_unwind(AssertUnwindSafe(|| -> Result<WipedBytes> {
+            let _guard = TaskGuard::for_id(task_id);
             let archive = PathBuf::from(read_string(env, &archive_str)?);
             let entry_name = read_string(env, &entry_str)?;
             let password = if password_bytes.is_null() {
@@ -1434,6 +1436,7 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_readArchiv
 pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_readArchiveEntryBytesFd<'local>(
     env: EnvUnowned<'local>,
     _class: JClass<'local>,
+    task_id: jlong,
     fd: jint,
     entry_str: JString<'local>,
     password_bytes: JByteArray<'local>,
@@ -1442,6 +1445,7 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_readArchiv
 ) -> JByteArray<'local> {
     with_safe_env(env, |env| {
         let outcome = catch_unwind(AssertUnwindSafe(|| -> Result<WipedBytes> {
+            let _guard = TaskGuard::for_id(task_id);
             let entry_name = read_string(env, &entry_str)?;
             let password = if password_bytes.is_null() {
                 WipedBytes(Vec::new())

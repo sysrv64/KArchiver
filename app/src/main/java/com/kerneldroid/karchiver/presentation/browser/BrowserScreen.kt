@@ -180,6 +180,7 @@ fun BrowserScreen(
     var renameFile by remember { mutableStateOf<File?>(null) }
     var showBatchRename by remember { mutableStateOf(false) }
     var openWithFile by remember { mutableStateOf<File?>(null) }
+    var openWithOriginalFile by remember { mutableStateOf<File?>(null) }
     var openWithApps by remember { mutableStateOf<List<ResolveInfo>>(emptyList()) }
     var pendingExtract by remember { mutableStateOf<File?>(null) }
     var createKind by remember { mutableStateOf<CreateKind?>(null) }
@@ -764,6 +765,7 @@ fun BrowserScreen(
                                             val mime = if (target.isDirectory) "*/*"
                                             else FormatRegistry.forExtension(target.extension).mime
                                             openWithApps = queryOpenWith(context, target, mime)
+                                            openWithOriginalFile = single
                                             openWithFile = target
                                         }
                                     }
@@ -854,12 +856,17 @@ fun BrowserScreen(
         showBatchRename = showBatchRename,
         onDismissBatchRename = { showBatchRename = false },
         openWithFile = openWithFile,
+        openWithOriginalFile = openWithOriginalFile,
         openWithApps = openWithApps,
         onOpenWithReady = { file, apps ->
             openWithApps = apps
+            openWithOriginalFile = null
             openWithFile = file
         },
-        onDismissOpenWith = { openWithFile = null },
+        onDismissOpenWith = {
+            openWithFile = null
+            openWithOriginalFile = null
+        },
         conflict = conflict,
         showDeleteConfirm = showDeleteConfirm,
         onDismissDeleteConfirm = { showDeleteConfirm = false },

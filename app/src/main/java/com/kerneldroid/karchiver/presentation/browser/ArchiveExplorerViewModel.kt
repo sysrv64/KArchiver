@@ -18,7 +18,6 @@ import com.kerneldroid.karchiver.data.storage.loadAppVolumes
 import com.kerneldroid.karchiver.presentation.components.PasswordErrorKind
 import com.kerneldroid.karchiver.presentation.components.classifyPasswordError
 import java.io.File
-import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred

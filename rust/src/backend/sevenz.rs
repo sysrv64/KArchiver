@@ -1045,6 +1045,9 @@ fn read_entry_bytes_with_reader(
                     ArchiveError::Io(ref io_err) if have_password && is_likely_decrypt_io(io_err) => {
                         ArchiveError::wrong_password("incorrect password")
                     }
+                    ArchiveError::Io(ref io_err) if !have_password && is_likely_decrypt_io(io_err) => {
+                        ArchiveError::password_required("archive entry requires a password")
+                    }
                     other => other,
                 };
                 fatal = Some(err);
@@ -1078,6 +1081,9 @@ fn read_entry_bytes_with_reader(
             let err = match err {
                 ArchiveError::Io(ref io_err) if have_password && is_likely_decrypt_io(io_err) => {
                     ArchiveError::wrong_password("incorrect password")
+                }
+                ArchiveError::Io(ref io_err) if !have_password && is_likely_decrypt_io(io_err) => {
+                    ArchiveError::password_required("archive entry requires a password")
                 }
                 other => other,
             };
@@ -1518,9 +1524,20 @@ fn edit_impl_full(
     let mut reader =
         ArchiveReader::open(archive, pw).map_err(|e| map_open_err_pw(e, have_password))?;
 
-    let (existing, encrypted_names, existing_bytes): (Vec<String>, HashSet<String>, u64) = {
+    let (existing, existing_dirs, encrypted_names, existing_bytes): (
+        Vec<String>,
+        HashSet<String>,
+        HashSet<String>,
+        u64,
+    ) = {
         let parsed = reader.archive();
         let names = parsed.files.iter().map(|f| trim_name(f.name())).collect();
+        let dirs = parsed
+            .files
+            .iter()
+            .filter(|f| f.is_directory())
+            .map(|f| trim_name(f.name()))
+            .collect();
         let enc = parsed
             .files
             .iter()
@@ -1533,7 +1550,7 @@ fn edit_impl_full(
             .iter()
             .filter(|f| !f.is_directory())
             .fold(0u64, |acc, f| acc.saturating_add(f.size()));
-        (names, enc, bytes)
+        (names, dirs, enc, bytes)
     };
     if !encrypted_names.is_empty() && !have_password {
         return Err(ArchiveError::password_required(
@@ -1547,6 +1564,14 @@ fn edit_impl_full(
         && !existing.iter().any(|n| n == target)
     {
         return Err(ArchiveError::invalid(format!("entry '{target}' not found")));
+    }
+    for (name, _) in mem_additions {
+        if existing_dirs.contains(*name) {
+            return Err(ArchiveError::invalid(format!("entry '{name}' is a directory")));
+        }
+        if !existing.iter().any(|n| n == name) {
+            return Err(ArchiveError::invalid(format!("entry '{name}' not found")));
+        }
     }
 
     let archive_compressed = archive_compressed_size(archive);

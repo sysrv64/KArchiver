@@ -75,6 +75,7 @@ internal fun BrowserActionFlows(
     showBatchRename: Boolean,
     onDismissBatchRename: () -> Unit,
     openWithFile: File?,
+    openWithOriginalFile: File? = null,
     openWithApps: List<ResolveInfo>,
     onOpenWithReady: (File, List<ResolveInfo>) -> Unit,
     onDismissOpenWith: () -> Unit,
@@ -220,7 +221,7 @@ internal fun BrowserActionFlows(
             onPick = { app ->
                 val mime = if (openWithFile.isDirectory) "*/*"
                 else FormatRegistry.forExtension(openWithFile.extension).mime
-                launchOpenWith(context, openWithFile, mime, app).onFailure {
+                launchOpenWith(context, openWithFile, mime, app, originalFile = openWithOriginalFile).onFailure {
                     scope.launch { snackbar.showSnackbar(context.getString(R.string.browser_cannot_open_with)) }
                 }
                 onDismissOpenWith()

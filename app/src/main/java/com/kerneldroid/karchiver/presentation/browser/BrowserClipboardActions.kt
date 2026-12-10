@@ -527,7 +527,11 @@ internal fun BrowserViewModel.openFileImpl(context: Context, file: File) {
                 val intent = KArchiverTextRuntime.createLaunchIntent(
                     context,
                     TextDocumentSource.LocalFile(file.absolutePath, TextAccessMode.LOCAL_WRITABLE)
-                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                ).apply {
+                    if (context !is android.app.Activity) {
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                }
                 context.startActivity(intent)
                 return@launch
             }

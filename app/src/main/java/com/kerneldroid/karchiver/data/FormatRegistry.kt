@@ -41,7 +41,7 @@ object FormatRegistry {
         listOf("srt","vtt","ass").forEach { put(it, FormatInfo(it,"text/plain", AppSymbols.Subtitles, FormatCategory.SUBTITLE)) }
 
         listOf("pdf" to "application/pdf","docx" to "application/vnd.openxmlformats-officedocument.wordprocessingml.document","xlsx" to "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet","pptx" to "application/vnd.openxmlformats-officedocument.presentationml.presentation","txt" to "text/plain","rtf" to "application/rtf","epub" to "application/epub+zip","fb2" to "application/x-fictionbook+xml","mobi" to "application/x-mobipocket-ebook","djvu" to "image/vnd.djvu","cbr" to "application/x-cbr","cbz" to "application/x-cbz").forEach { (e,m) -> put(e, FormatInfo(e,m, AppSymbols.Description, FormatCategory.DOCUMENT)) }
-        listOf("md" to "text/markdown","json" to "application/json","xml" to "application/xml","yaml" to "text/yaml","yml" to "text/yaml","csv" to "text/csv","log" to "text/plain","html" to "text/html","htm" to "text/html","sh" to "application/x-sh","ini" to "text/plain","conf" to "text/plain","cfg" to "text/plain","toml" to "text/plain","kt" to "text/plain","kts" to "text/plain","rs" to "text/plain","py" to "text/plain","js" to "text/plain","ts" to "text/plain","tsx" to "text/plain","jsx" to "text/plain","java" to "text/plain","c" to "text/plain","cpp" to "text/plain","h" to "text/plain","hpp" to "text/plain","gradle" to "text/plain","tex" to "application/x-tex","latex" to "application/x-latex","bib" to "text/plain").forEach { (e,m) -> put(e, FormatInfo(e,m, AppSymbols.Code, FormatCategory.CODE)) }
+        listOf("md" to "text/markdown","json" to "application/json","xml" to "application/xml","yaml" to "text/yaml","yml" to "text/yaml","csv" to "text/csv","log" to "text/plain","html" to "text/html","htm" to "text/html","sh" to "application/x-sh","ini" to "text/plain","conf" to "text/plain","cfg" to "text/plain","toml" to "text/plain","kt" to "text/plain","kts" to "text/plain","rs" to "text/plain","py" to "text/plain","js" to "text/plain","tsx" to "text/plain","jsx" to "text/plain","java" to "text/plain","c" to "text/plain","cpp" to "text/plain","h" to "text/plain","hpp" to "text/plain","gradle" to "text/plain","tex" to "application/x-tex","latex" to "application/x-latex","bib" to "text/plain").forEach { (e,m) -> put(e, FormatInfo(e,m, AppSymbols.Code, FormatCategory.CODE)) }
         listOf("vcf" to "text/vcard","ics" to "text/calendar","iso" to "application/x-iso9660-image","img" to "application/x-raw-disk-image","torrent" to "application/x-bittorrent","crt" to "application/x-x509-ca-cert","pem" to "application/x-pem-file").forEach { (e,m) -> put(e, FormatInfo(e,m, AppSymbols.Settings, FormatCategory.SYSTEM)) }
     }
 
@@ -53,7 +53,7 @@ object FormatRegistry {
         "json", "jsonl", "geojson", "json5", "xml", "html", "htm", "xhtml", "gradle",
         "yml", "yaml", "ini", "conf", "cfg", "toml", "prop", "properties", "env",
         "csv", "log", "sh", "bash", "zsh", "kt", "kts", "java", "rs", "py",
-        "js", "ts", "tsx", "jsx", "c", "cpp", "h", "hpp", "sql", "css", "scss",
+        "js", "tsx", "jsx", "c", "cpp", "h", "hpp", "sql", "css", "scss",
         "go", "dart", "lua", "smali", "srt", "vtt", "ass"
     )
 

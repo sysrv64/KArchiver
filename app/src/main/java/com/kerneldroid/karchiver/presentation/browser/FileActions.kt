@@ -1141,16 +1141,27 @@ suspend fun queryOpenWith(
         filtered.distinctBy { it.activityInfo.packageName + "/" + it.activityInfo.name }
     }
 
-fun launchOpenWith(context: Context, file: File, mime: String, app: ResolveInfo): Result<Unit> =
+fun launchOpenWith(
+    context: Context,
+    file: File,
+    mime: String,
+    app: ResolveInfo,
+    originalFile: File? = null
+): Result<Unit> =
     runCatching {
         if (app.activityInfo.packageName == context.packageName &&
             (app.activityInfo.name == "com.kerneldroid.karchiver.text.ui.ExternalTextOpenActivity" ||
                 app.activityInfo.name == "com.kerneldroid.karchiver.text.ui.KArchiverTextActivity")
         ) {
+            val directFile = originalFile ?: file
             val intent = KArchiverTextRuntime.createLaunchIntent(
                 context,
-                TextDocumentSource.LocalFile(file.absolutePath, TextAccessMode.LOCAL_WRITABLE)
-            )
+                TextDocumentSource.LocalFile(directFile.absolutePath, TextAccessMode.LOCAL_WRITABLE)
+            ).apply {
+                if (context !is android.app.Activity) {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            }
             context.startActivity(intent)
             return@runCatching
         }
@@ -1159,6 +1170,9 @@ fun launchOpenWith(context: Context, file: File, mime: String, app: ResolveInfo)
             .setDataAndType(uri, mime)
             .setClassName(app.activityInfo.packageName, app.activityInfo.name)
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        if (context !is android.app.Activity) {
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
         context.startActivity(intent)
     }
 

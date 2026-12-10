@@ -7,7 +7,6 @@ import android.os.ParcelFileDescriptor
 import android.system.Os
 import com.kerneldroid.karchiver.data.elevation.ElevatedFS
 import com.kerneldroid.karchiver.data.elevation.NightzukuEngine
-import com.kerneldroid.karchiver.data.elevation.RootEngine
 import com.kerneldroid.karchiver.data.elevation.ShizukuEngine
 import com.kerneldroid.karchiver.data.elevation.canUseElevatedForPath
 import com.kerneldroid.karchiver.data.elevation.elevationEngineFor
@@ -31,7 +30,10 @@ import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 
@@ -129,8 +131,8 @@ class KArchiverTextBackend(private val appContext: Context) : TextDocumentBacken
                     if (uri.authority.equals("${appContext.packageName}.provider", ignoreCase = true)) {
                         error("Internal provider URIs cannot be overwritten")
                     }
-                    val out = appContext.contentResolver.openOutputStream(uri, "wt")
-                        ?: appContext.contentResolver.openOutputStream(uri, "rwt")
+                    val out = runCatching { appContext.contentResolver.openOutputStream(uri, "wt") }.getOrNull()
+                        ?: runCatching { appContext.contentResolver.openOutputStream(uri, "rwt") }.getOrNull()
                         ?: error("Cannot open URI for truncated writing")
                     out.use {
                         it.write(bytes)
@@ -212,12 +214,28 @@ class KArchiverTextBackend(private val appContext: Context) : TextDocumentBacken
 
     override suspend fun getSourceModifiedMillis(source: TextDocumentSource): Long =
         withContext(Dispatchers.IO) {
-            when (source) {
-                is TextDocumentSource.LocalFile -> File(source.path).lastModified()
-                is TextDocumentSource.ArchiveEntry -> File(source.archivePath).lastModified()
-                else -> 0L
+            val targetPath = when (source) {
+                is TextDocumentSource.LocalFile -> source.path
+                is TextDocumentSource.ArchiveEntry -> source.archivePath
+                else -> return@withContext 0L
             }
+            modifiedMillisForPath(targetPath)
         }
+
+    private suspend fun modifiedMillisForPath(path: String): Long {
+        val direct = File(path).lastModified()
+        if (direct > 0L) return direct
+        val settings = settingsRepo.settings.first()
+        val shizuku = shizukuOnlyEngine(settings.elevationMode)
+        return if (shizuku != null &&
+            isAndroidDataOrObbPath(path) &&
+            canUseElevatedForPath(path, write = false, settings.elevatedScopes)
+        ) {
+            shizuku.stat(path)?.modified ?: 0L
+        } else {
+            0L
+        }
+    }
 
     override suspend fun listDirectory(dirPath: String?): Result<Pair<String, List<DirectoryEntry>>> =
         withContext(Dispatchers.IO) {
@@ -278,31 +296,43 @@ class KArchiverTextBackend(private val appContext: Context) : TextDocumentBacken
         if (isOwnPrivatePath(archive.absolutePath)) {
             error("Access to application private files is denied")
         }
-        val bytes = withWipedPasswordSource(null, passwordChars) { pwBytes ->
-            if (archive.canRead()) {
-                RustBridge.readArchiveEntryBytes(
-                    archivePath = archive.absolutePath,
-                    entryName = source.entryPath,
-                    password = pwBytes,
-                    maxBytes = MAX_TEXT_BYTES
-                )
-            } else {
-                val volumes = runCatching { loadAppVolumes(appContext) }.getOrDefault(emptyList())
-                val pfd = safBridge.openReadFdFor(archive, volumes)
-                    ?: shizukuOrElevatedReadFd(archive.absolutePath)
-                    ?: error("Cannot read archive")
-                try {
-                    RustBridge.readArchiveEntryBytesFd(
-                        fd = pfd.fd,
+        val taskId = KArchiverTaskIdAllocator.next()
+        val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
+            if (cause is CancellationException) {
+                runCatching { RustBridge.cancelTask(taskId) }
+            }
+        }
+        val bytes = try {
+            withWipedPasswordSource(null, passwordChars) { pwBytes ->
+                if (archive.canRead()) {
+                    RustBridge.readArchiveEntryBytes(
+                        taskId = taskId,
+                        archivePath = archive.absolutePath,
                         entryName = source.entryPath,
                         password = pwBytes,
-                        maxBytes = MAX_TEXT_BYTES,
-                        nameHint = archive.name
+                        maxBytes = MAX_TEXT_BYTES
                     )
-                } finally {
-                    runCatching { pfd.close() }
+                } else {
+                    val volumes = runCatching { loadAppVolumes(appContext) }.getOrDefault(emptyList())
+                    val pfd = safBridge.openReadFdFor(archive, volumes)
+                        ?: shizukuOrElevatedReadFd(archive.absolutePath)
+                        ?: error("Cannot read archive")
+                    try {
+                        RustBridge.readArchiveEntryBytesFd(
+                            taskId = taskId,
+                            fd = pfd.fd,
+                            entryName = source.entryPath,
+                            password = pwBytes,
+                            maxBytes = MAX_TEXT_BYTES,
+                            nameHint = archive.name
+                        )
+                    } finally {
+                        runCatching { pfd.close() }
+                    }
                 }
             }
+        } finally {
+            cancelHandle?.dispose()
         }
         val editable = source.editable &&
             FormatRegistry.isEditableArchiveName(archive.name) &&
@@ -318,7 +348,7 @@ class KArchiverTextBackend(private val appContext: Context) : TextDocumentBacken
             charsetName = charsetName,
             bomLength = bomLen,
             lineEnding = detectLineEnding(bytes, charsetName, bomLen),
-            lastModifiedMillis = archive.lastModified()
+            lastModifiedMillis = modifiedMillisForPath(archive.absolutePath)
         )
     }
 
@@ -367,7 +397,7 @@ class KArchiverTextBackend(private val appContext: Context) : TextDocumentBacken
             charsetName = charsetName,
             bomLength = bomLen,
             lineEnding = detectLineEnding(bytes, charsetName, bomLen),
-            lastModifiedMillis = canonFile.lastModified()
+            lastModifiedMillis = modifiedMillisForPath(canonFile.absolutePath)
         )
     }
 
@@ -442,7 +472,7 @@ class KArchiverTextBackend(private val appContext: Context) : TextDocumentBacken
             val n = ins.read(buf)
             if (n <= 0) break
             total += n
-            if (total > maxBytes) error("File exceeds 16 MiB limit")
+            if (total > maxBytes) error("File exceeds ${maxBytes / (1024L * 1024L)} MiB limit")
             out.write(buf, 0, n)
         }
         return out.toByteArray()
@@ -452,7 +482,7 @@ class KArchiverTextBackend(private val appContext: Context) : TextDocumentBacken
         val parent = target.parentFile ?: error("Missing parent directory")
         if (!parent.exists()) parent.mkdirs()
         val preservedMode = if (target.exists() && !Files.isSymbolicLink(target.toPath())) {
-            runCatching { Os.stat(target.absolutePath).st_mode and 0xFFF }.getOrNull()
+            runCatching { Os.stat(target.absolutePath).st_mode and 0x1FF }.getOrNull()
         } else {
             null
         }
@@ -517,7 +547,7 @@ class KArchiverTextBackend(private val appContext: Context) : TextDocumentBacken
     }
 
     private companion object {
-        const val MAX_TEXT_BYTES = 16L * 1024L * 1024L
+        const val MAX_TEXT_BYTES = 2L * 1024L * 1024L
     }
 }
 
@@ -542,8 +572,14 @@ internal fun detectCharsetAndBom(bytes: ByteArray): Pair<String, Int> {
 
 internal fun detectLineEnding(bytes: ByteArray, charsetName: String = "UTF-8", bomLength: Int = 0): LineEnding {
     val start = bomLength.coerceIn(0, bytes.size)
+    val avail = bytes.size - start
+    if (avail <= 0) return LineEnding.LF
+    val isUtf16 = charsetName.startsWith("UTF-16", ignoreCase = true)
+    var sampleLen = minOf(avail, 64 * 1024)
+    if (isUtf16 && (sampleLen and 1) != 0) sampleLen--
+    if (sampleLen <= 0) return LineEnding.LF
     val charset = runCatching { Charset.forName(charsetName) }.getOrElse { Charsets.UTF_8 }
-    val text = String(bytes, start, bytes.size - start, charset)
+    val text = String(bytes, start, sampleLen, charset)
     var crlf = 0
     var lfOnly = 0
     var i = 0

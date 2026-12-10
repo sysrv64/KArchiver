@@ -1488,6 +1488,15 @@ fn edit_tar_inner<W: Write>(
             EditOp::UpdateBytes { target, .. } => {
                 let trimmed = trim_tar_name(&name);
                 if trimmed == *target {
+                    if !matches!(
+                        entry.header().entry_type(),
+                        EntryType::Regular | EntryType::Continuous | EntryType::GNUSparse
+                    ) {
+                        return Err(ArchiveError::invalid(format!(
+                            "entry '{target}' is not a regular file"
+                        )));
+                    }
+                    found = true;
                     orig_mode = entry.header().mode().ok();
                     progress_add(1);
                     continue;
@@ -1559,12 +1568,12 @@ fn edit_tar_inner<W: Write>(
                 )));
             }
         }
-        EditOp::Meta { target, .. } => {
+        EditOp::Meta { target, .. } | EditOp::UpdateBytes { target, .. } => {
             if !found {
                 return Err(ArchiveError::invalid(format!("entry '{target}' not found")));
             }
         }
-        EditOp::Delete(_) | EditOp::Add(_) | EditOp::UpdateBytes { .. } => {}
+        EditOp::Delete(_) | EditOp::Add(_) => {}
     }
     if let EditOp::UpdateBytes { target, content } = op {
         check_cancelled()?;

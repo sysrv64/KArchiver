@@ -1289,6 +1289,9 @@ fn read_entry_bytes_inner<R: Read + Seek>(
         let copy_res = fast_copy(&mut limited, &mut buf).map_err(classify_io);
         let read_bytes = limited.count();
         state.account_bytes(read_bytes)?;
+        if compressed > 0 {
+            state.check_ratio(&name, compressed, read_bytes)?;
+        }
         if archive_compressed > 0 {
             state.check_ratio(&name, archive_compressed, state.total_out())?;
         }
@@ -1800,7 +1803,7 @@ pub fn update_entry_bytes(
             total, limits.max_entries
         )));
     }
-    let mut kept_existing: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut found = false;
     let mut orig_mode: Option<u32> = None;
     let mut orig_compression: Option<CompressionMethod> = None;
     for i in 0..total {
@@ -1808,28 +1811,20 @@ pub fn update_entry_bytes(
         let e = zip.by_index_raw(i).map_err(ArchiveError::backend)?;
         let trimmed = trim_name(&zip_entry_name(&e));
         if trimmed == target {
+            if e.is_dir() {
+                return Err(ArchiveError::invalid(format!(
+                    "entry '{target}' is a directory"
+                )));
+            }
+            found = true;
             orig_mode = e.unix_mode();
             orig_compression = Some(e.compression());
-        } else {
-            kept_existing.insert(trimmed);
         }
     }
-    let mut need_dirs: Vec<String> = Vec::new();
-    {
-        let mut parts: Vec<&str> = target.split('/').collect();
-        parts.pop();
-        let mut cur = String::new();
-        for p in parts {
-            if !cur.is_empty() {
-                cur.push('/');
-            }
-            cur.push_str(p);
-            if !kept_existing.contains(&cur) {
-                need_dirs.push(cur.clone());
-            }
-        }
+    if !found {
+        return Err(ArchiveError::invalid(format!("entry '{target}' not found")));
     }
-    progress_reset((total + 1 + need_dirs.len()) as u64);
+    progress_reset((total + 1) as u64);
     let af = AtomicFile::new(archive)?;
     let out_file = File::options()
         .write(true)
@@ -1875,13 +1870,6 @@ pub fn update_entry_bytes(
             state.finish_entry(&name, Some(entry_size), entry_size)?;
         }
     }
-    for d in need_dirs {
-        check_cancelled()?;
-        writer
-            .add_directory(d, dir_options())
-            .map_err(ArchiveError::backend)?;
-        progress_add(1);
-    }
     let file_size = content.len() as u64;
     state.begin_entry(&target, Some(file_size))?;
     let allowance = state.allowance(Some(file_size));
@@ -1893,7 +1881,14 @@ pub fn update_entry_bytes(
         opts = opts.unix_permissions(m);
     }
     if let Some(comp) = orig_compression {
-        opts = opts.compression_method(comp);
+        let writable_comp = match comp {
+            CompressionMethod::Stored
+            | CompressionMethod::Deflated
+            | CompressionMethod::Bzip2
+            | CompressionMethod::Zstd => comp,
+            _ => CompressionMethod::Deflated,
+        };
+        opts = opts.compression_method(writable_comp);
     }
     writer
         .start_file(target.clone(), opts)

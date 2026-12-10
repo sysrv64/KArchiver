@@ -47,8 +47,8 @@ object RustBridge {
     @JvmStatic external fun addFilesToArchiveWithTask(taskId: Long, archivePath: String, srcPaths: Array<String>, destDir: String, password: ByteArray)
     @JvmStatic external fun setArchiveEntryMeta(archivePath: String, name: String, modifiedMillis: Long, mode: Int, password: ByteArray)
     @JvmStatic external fun setArchiveEntryMetaWithTask(taskId: Long, archivePath: String, name: String, modifiedMillis: Long, mode: Int, password: ByteArray)
-    @JvmStatic external fun readArchiveEntryBytes(archivePath: String, entryName: String, password: ByteArray, maxBytes: Long): ByteArray
-    @JvmStatic external fun readArchiveEntryBytesFd(fd: Int, entryName: String, password: ByteArray, maxBytes: Long, nameHint: String): ByteArray
+    @JvmStatic external fun readArchiveEntryBytes(taskId: Long, archivePath: String, entryName: String, password: ByteArray, maxBytes: Long): ByteArray
+    @JvmStatic external fun readArchiveEntryBytesFd(taskId: Long, fd: Int, entryName: String, password: ByteArray, maxBytes: Long, nameHint: String): ByteArray
     @JvmStatic external fun updateArchiveEntryBytes(taskId: Long, archivePath: String, entryName: String, content: ByteArray, password: ByteArray)
     @JvmStatic external fun getTaskProgress(taskId: Long): LongArray
     @JvmStatic external fun cancelTask(taskId: Long)
