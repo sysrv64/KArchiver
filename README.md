@@ -21,6 +21,15 @@ Android file manager and archive utility built with Jetpack Compose (Material 3 
 - **Privileged access:** Optional Nightzuku, Shizuku (`IPrivilegedFS` v5), and persistent-shell Root (Magisk / KernelSU / APatch) engines for restricted paths, with automatic SAF fallback.
 - **Input and large screens:** Permanent navigation drawer and two-pane Settings on screens `>= 840 dp`, two-column file list on tablets, Android Desktop / Googlebook OS, and Chromebooks, and hardware keyboard shortcuts (`Ctrl+F`, `Ctrl+A`, `Ctrl+C/X/V`, `Ctrl+Z`, `Alt+Left`, `Esc`).
 
+## Screenshots
+
+<p align="center">
+  <img src="screenshots/01_browser.png" width="23%" alt="File Browser">
+  <img src="screenshots/03_drawer.png" width="23%" alt="Navigation Drawer">
+  <img src="screenshots/04_compress_dialog.png" width="23%" alt="Compress Dialog">
+  <img src="screenshots/02_settings.png" width="23%" alt="Settings">
+</p>
+
 ## Documentation
 
 Detailed guides live in the [Wiki](https://github.com/sysrv64/KArchiver/wiki):
