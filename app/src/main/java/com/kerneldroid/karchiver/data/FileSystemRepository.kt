@@ -387,19 +387,16 @@ class FileSystemRepository {
         }
         val allowElevatedRead = elevated && canUseElevatedForPath(file.absolutePath, write = false)
         if (allowElevatedRead && (octal == null || (!file.exists() && modified == 0L))) {
-            val parent = file.parentFile
-            if (parent != null) {
-                val engine: ElevatedFS = elevatedFs ?: preferredActiveEngine()
-                val entry = runCatching { engine.listDetailed(parent)?.firstOrNull { it.file.name == file.name } }.getOrNull()
-                if (entry != null) {
-                    isDir = entry.isDirectory
-                    if (!isDir && sizeBytes == null) sizeBytes = entry.size
-                    if (modified <= 0L) modified = entry.modified
-                    if (octal == null && entry.mode > 0) {
-                        val parsedOctal = entry.mode and 0x1FF
-                        octal = parsedOctal
-                        symbolic = octalToSymbolicString(parsedOctal)
-                    }
+            val engine: ElevatedFS = elevatedFs ?: preferredActiveEngine()
+            val entry = runCatching { engine.stat(file.absolutePath) }.getOrNull()
+            if (entry != null) {
+                isDir = entry.isDirectory
+                if (!isDir && sizeBytes == null) sizeBytes = entry.size
+                if (modified <= 0L) modified = entry.modified
+                if (octal == null && entry.mode > 0) {
+                    val parsedOctal = entry.mode and 0x1FF
+                    octal = parsedOctal
+                    symbolic = octalToSymbolicString(parsedOctal)
                 }
             }
         }
@@ -503,7 +500,7 @@ class FileSystemRepository {
             val cache = tempDir ?: error("No cache directory")
             val staging = File(cache, "open").apply { mkdirs() }
             val existing = staging.listFiles()
-            if (existing != null && existing.size > 40) existing.forEach { it.deleteRecursively() }
+            if (existing != null && existing.size > 40) existing.forEach { deleteSingle(it) }
             val dest = File(staging, file.name.ifEmpty { "file" })
             if (dest.exists() && !dest.delete()) error("Could not stage file")
             if (file.canRead()) {

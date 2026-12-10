@@ -203,7 +203,7 @@ internal suspend fun FileSystemRepository.compressImpl(
         }
     } finally {
         for (dir in stagingDirs) {
-            runCatching { dir.deleteRecursively() }
+            runCatching { deleteSingle(dir) }
         }
     }
 }
@@ -316,7 +316,7 @@ private suspend fun FileSystemRepository.trySafExtract(
             }
         } finally {
             try {
-                staging.deleteRecursively()
+                deleteSingle(staging)
             } catch (_: Exception) {
             }
         }
@@ -478,7 +478,7 @@ private suspend fun FileSystemRepository.extractElevated(
     } catch (e: Exception) {
         return Result.failure(e)
     } finally {
-        runCatching { stagedOut?.deleteRecursively() }
+        runCatching { stagedOut?.let { deleteSingle(it) } }
     }
 }
 

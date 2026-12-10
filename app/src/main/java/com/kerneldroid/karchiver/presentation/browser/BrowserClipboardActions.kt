@@ -8,8 +8,12 @@ import com.kerneldroid.karchiver.R
 import com.kerneldroid.karchiver.data.BatchRenameItem
 import com.kerneldroid.karchiver.data.ConflictPolicy
 import com.kerneldroid.karchiver.data.FormatRegistry
+import com.kerneldroid.karchiver.data.MediaScanHelper
 import com.kerneldroid.karchiver.data.SettingsRepository
 import com.kerneldroid.karchiver.data.ReversibleFileOp
+import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.util.Locale
 import com.kerneldroid.karchiver.text.api.KArchiverTextRuntime
 import com.kerneldroid.karchiver.text.api.TextAccessMode
 import com.kerneldroid.karchiver.text.api.TextDocumentSource
@@ -112,13 +116,14 @@ internal fun BrowserViewModel.performPaste(
                 }
                 if (r.isSuccess) {
                     if (plan.isNotEmpty()) {
+                        val existingLower = existingNames.mapTo(HashSet(existingNames.size)) { it.lowercase(Locale.ROOT) }
                         val pairs = withContext(Dispatchers.IO) {
                             plan.mapNotNull { item ->
                                 val dst = File(destDir, item.destName)
                                 val sameFile = runCatching { item.source.canonicalPath == dst.canonicalPath }
                                     .getOrElse { item.source.absolutePath == dst.absolutePath }
                                 if (sameFile) return@mapNotNull null
-                                if (existingNames.contains(item.destName)) return@mapNotNull null
+                                if (existingLower.contains(item.destName.lowercase(Locale.ROOT))) return@mapNotNull null
                                 item.source to dst
                             }
                         }
@@ -200,9 +205,18 @@ internal fun BrowserViewModel.deleteSelectionImpl(onDone: (Result<Unit>) -> Unit
             val staged = if (elevated == null) undoRedo.stageForUndoDelete(appCtx, files) else null
             if (staged != null && staged.isNotEmpty()) {
                 recordOp(ReversibleFileOp.StageDelete(staged))
+                appCtx?.let { ctx ->
+                    MediaScanHelper.scanPaths(ctx, files.flatMap { listOfNotNull(it.absolutePath, it.parentFile?.absolutePath) })
+                }
                 Result.success(Unit)
             } else {
-                repository.delete(files, elevated)
+                repository.delete(files, elevated).also { res ->
+                    if (res.isSuccess) {
+                        appCtx?.let { ctx ->
+                            MediaScanHelper.scanPaths(ctx, files.flatMap { listOfNotNull(it.absolutePath, it.parentFile?.absolutePath) })
+                        }
+                    }
+                }
             }
         }
         clearSelection()
@@ -263,7 +277,11 @@ internal fun BrowserViewModel.createFileImpl(name: String, onDone: (Result<Unit>
     val parent = _state.value.currentDir
     viewModelScope.launch {
         val r = repository.createFile(parent, trimmed, elevationEngine())
-        if (r.isSuccess) recordOp(ReversibleFileOp.CreateFile(File(parent, trimmed)))
+        if (r.isSuccess) {
+            val created = File(parent, trimmed)
+            recordOp(ReversibleFileOp.CreateFile(created))
+            appCtx?.let { ctx -> MediaScanHelper.scanTree(ctx, created) }
+        }
         invalidateFolderSize(recompute = false)
         refresh()
         maybeRequestGrant(r)
@@ -286,6 +304,9 @@ internal fun BrowserViewModel.renameFileImpl(file: File, newName: String, onDone
             val parent = file.parentFile ?: renamed.parentFile
             if (parent != null && file.name != renamed.name) {
                 recordOp(ReversibleFileOp.Rename(parent, file.name, renamed.name))
+            }
+            appCtx?.let { ctx ->
+                MediaScanHelper.scanPaths(ctx, listOfNotNull(file.absolutePath, renamed.absolutePath, parent?.absolutePath))
             }
         }
         refresh()
@@ -342,6 +363,19 @@ internal fun BrowserViewModel.syncUndoRedoState(bumpRevision: Boolean = true) {
     }
 }
 
+private suspend fun BrowserViewModel.destAlreadyExists(
+    dst: File,
+    elevated: ElevatedFS?
+): Boolean = withContext(Dispatchers.IO) {
+    if (runCatching { Files.exists(dst.toPath(), LinkOption.NOFOLLOW_LINKS) }.getOrElse { dst.exists() }) {
+        return@withContext true
+    }
+    if (elevated != null && repository.canUseElevatedForPath(dst.absolutePath, write = false)) {
+        if (runCatching { elevated.stat(dst.absolutePath) }.getOrNull() != null) return@withContext true
+    }
+    false
+}
+
 private suspend fun BrowserViewModel.executeMovePairs(
     pairs: List<Pair<File, File>>,
     elevated: ElevatedFS?
@@ -357,6 +391,8 @@ private suspend fun BrowserViewModel.executeMovePairs(
     for ((src, dst) in pairs) {
         val res = if (src.parentFile == dst.parentFile) {
             repository.renameFile(src, dst.name, elevated).map { }
+        } else if (destAlreadyExists(dst, elevated)) {
+            Result.failure(java.nio.file.FileAlreadyExistsException(dst.absolutePath))
         } else {
             repository.moveExact(src, dst, elevated)
         }
@@ -464,7 +500,11 @@ internal fun BrowserViewModel.redoImpl(onDone: (Result<Unit>) -> Unit) {
                 is ReversibleFileOp.Copy -> {
                     var failed: Throwable? = null
                     for ((origSrc, createdDst) in op.pairs) {
-                        val res = repository.copyExact(origSrc, createdDst, elevated)
+                        val res = if (destAlreadyExists(createdDst, elevated)) {
+                            Result.failure(java.nio.file.FileAlreadyExistsException(createdDst.absolutePath))
+                        } else {
+                            repository.copyExact(origSrc, createdDst, elevated)
+                        }
                         if (res.isFailure) failed = res.exceptionOrNull()
                     }
                     if (failed == null) Result.success(Unit) else Result.failure(failed)

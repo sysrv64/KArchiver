@@ -169,6 +169,16 @@ class DeepSearch(private val repo: FileSystemRepository) {
             null
         }
         if (openedDirect) return direct
+        if (repo.safAutoFallback) {
+            val safPfd = runCatching { repo.safBridge?.openReadFdFor(item.file, repo.safVolumes) }.getOrNull()
+            if (safPfd != null) {
+                return runCatching {
+                    ParcelFileDescriptor.AutoCloseInputStream(safPfd).use { ins ->
+                        scanner.scan(ins, distinct)
+                    }
+                }.getOrNull()
+            }
+        }
         if (elevated != null && canUseElevatedForPath(item.file.absolutePath, write = false)) {
             val pfd = runCatching { elevated.openReadFd(item.file.absolutePath) }.getOrNull()
             if (pfd != null) {

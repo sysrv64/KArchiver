@@ -34,12 +34,13 @@ class StorageStatsTest {
     fun formatBytesTransitionsAcrossSiKbMbAndGbBoundaries() {
         assertEquals("1.0 KB", formatBytes(1_000L))
         assertEquals("1.5 KB", formatBytes(1_500L))
-        assertEquals("1000.0 KB", formatBytes(999_999L))
+        assertEquals("1.0 MB", formatBytes(999_999L))
         assertEquals("1.0 MB", formatBytes(1_000_000L))
         assertEquals("2.5 MB", formatBytes(2_500_000L))
         assertEquals("1.00 GB", formatBytes(1_000_000_000L))
         assertEquals("2.50 GB", formatBytes(2_500_000_000L))
-        assertEquals("2000.00 GB", formatBytes(2_000_000_000_000L))
+        assertEquals("1.00 TB", formatBytes(1_000_000_000_000L))
+        assertEquals("2.00 TB", formatBytes(2_000_000_000_000L))
     }
 
     @Test

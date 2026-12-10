@@ -114,20 +114,32 @@ class SafBridge(private val context: Context, private val grants: SafGrants) {
         move: Boolean,
         volumes: List<AppVolume>
     ): Boolean = withContext(Dispatchers.IO) {
+        var stagingDir: File? = null
         try {
             val binding = bindingFor(destDir, volumes, forWrite = true) ?: return@withContext false
-            if (move && items.any { !com.kerneldroid.karchiver.data.isLinkFreeTree(it.source) }) return@withContext false
+            if (move && items.any { existsLocalNoFollow(it.source) && !com.kerneldroid.karchiver.data.isLinkFreeTree(it.source) }) {
+                return@withContext false
+            }
             for (item in items) {
-                if (!item.source.exists()) return@withContext false
-                if (!SafFs.copyIn(appContext, binding.second, binding.third, item.source, item.destName)) {
+                val effectiveSource = if (item.source.canRead()) {
+                    item.source
+                } else {
+                    val dir = stagingDir ?: File(appContext.cacheDir, "saf-copy-${System.nanoTime()}").apply {
+                        mkdirs()
+                        stagingDir = this
+                    }
+                    stageInTree(item.source, volumes, dir) ?: return@withContext false
+                }
+                if (!effectiveSource.exists()) return@withContext false
+                if (!SafFs.copyIn(appContext, binding.second, binding.third, effectiveSource, item.destName)) {
                     return@withContext false
                 }
             }
             if (move) {
                 for (item in items) {
                     val src = item.source
-                    val removed = deleteSingle(src)
-                    if (!removed && existsLocalNoFollow(src)) {
+                    val removed = existsLocalNoFollow(src) && deleteSingle(src)
+                    if (!removed) {
                         if (!deleteTargets(listOf(src), volumes)) return@withContext false
                     }
                 }
@@ -135,6 +147,8 @@ class SafBridge(private val context: Context, private val grants: SafGrants) {
             true
         } catch (_: Exception) {
             false
+        } finally {
+            stagingDir?.let { runCatching { deleteSingle(it) } }
         }
     }
 
@@ -148,7 +162,7 @@ class SafBridge(private val context: Context, private val grants: SafGrants) {
                 if (!staging.isDirectory) return@withContext null
                 val dst = uniqueFile(staging, src.name.ifEmpty { "staged" })
                 if (!SafFs.copyOut(appContext, binding.second, binding.third, dst)) {
-                    try { dst.deleteRecursively() } catch (_: Exception) {
+                    try { deleteSingle(dst) } catch (_: Exception) {
                     }
                     return@withContext null
                 }

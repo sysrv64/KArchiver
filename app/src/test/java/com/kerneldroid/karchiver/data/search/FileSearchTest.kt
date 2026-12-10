@@ -136,14 +136,18 @@ class FileSearchTest {
 
     @Test
     fun sizeOperatorsAndUnits() {
-        val mb = 1024L * 1024L
+        val mbSi = 1_000L * 1_000L
+        val mib = 1024L * 1024L
         val q = parseSearchQuery("size:>10MB")
-        assertTrue(q.matches("a.zip", "zip", false, 11 * mb, 0))
-        assertFalse(q.matches("a.zip", "zip", false, 10 * mb, 0))
-        assertFalse(q.matches("a.zip", "zip", false, 5 * mb, 0))
+        assertTrue(q.matches("a.zip", "zip", false, 11 * mbSi, 0))
+        assertFalse(q.matches("a.zip", "zip", false, 10 * mbSi, 0))
+        assertFalse(q.matches("a.zip", "zip", false, 5 * mbSi, 0))
+        val qBin = parseSearchQuery("size:>10MiB")
+        assertTrue(qBin.matches("a.zip", "zip", false, 10 * mib + 1, 0))
+        assertFalse(qBin.matches("a.zip", "zip", false, 10 * mib, 0))
         val range = parseSearchQuery("size:1KB..1MB")
-        assertTrue(range.matches("a", "", false, 512 * 1024L, 0))
-        assertFalse(range.matches("a", "", false, 2 * mb, 0))
+        assertTrue(range.matches("a", "", false, 500_000L, 0))
+        assertFalse(range.matches("a", "", false, 2 * mbSi, 0))
     }
 
     @Test

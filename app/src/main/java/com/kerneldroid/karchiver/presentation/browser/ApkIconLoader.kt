@@ -9,6 +9,8 @@ import android.graphics.drawable.Drawable
 import android.os.Build
 import android.util.LruCache
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
@@ -37,14 +39,21 @@ internal object ApkIconLoader {
         return gate.withPermit {
             cache.get(key)?.let { return@withPermit it }
             withContext(Dispatchers.IO) {
-                runCatching { decodeIcon(context.applicationContext, file) }.getOrNull()
+                try {
+                    decodeIcon(context.applicationContext, file)
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    null
+                }
             }?.also { bmp ->
                 cache.put(key, bmp)
             }
         }
     }
 
-    private fun decodeIcon(context: Context, file: File): Bitmap? {
+    private suspend fun decodeIcon(context: Context, file: File): Bitmap? {
+        currentCoroutineContext().ensureActive()
         if (!file.isFile || !file.canRead()) return null
         val ext = file.extension.lowercase()
         return when (ext) {
@@ -69,8 +78,9 @@ internal object ApkIconLoader {
         return drawableToBoundedBitmap(drawable)
     }
 
-    private fun loadFromBundleZip(context: Context, bundleFile: File): Bitmap? {
+    private suspend fun loadFromBundleZip(context: Context, bundleFile: File): Bitmap? {
         ZipFile(bundleFile).use { zip ->
+            currentCoroutineContext().ensureActive()
             val directIcon = zip.getEntry("icon.png")
                 ?: zip.getEntry("icon.webp")
                 ?: zip.entries().asSequence().firstOrNull { entry ->
@@ -86,6 +96,7 @@ internal object ApkIconLoader {
                 }
             }
 
+            currentCoroutineContext().ensureActive()
             val baseEntry = zip.getEntry("base.apk")
                 ?: zip.entries().asSequence().firstOrNull { entry ->
                     !entry.isDirectory && entry.name.endsWith(".apk", ignoreCase = true)
@@ -102,6 +113,7 @@ internal object ApkIconLoader {
                         val buf = ByteArray(64 * 1024)
                         var copied = 0L
                         while (true) {
+                            currentCoroutineContext().ensureActive()
                             val n = input.read(buf)
                             if (n <= 0) break
                             copied += n
@@ -110,6 +122,7 @@ internal object ApkIconLoader {
                         }
                     }
                 }
+                currentCoroutineContext().ensureActive()
                 return loadFromApkFile(context, tmpApk)
             } finally {
                 tmpApk.delete()
@@ -117,12 +130,13 @@ internal object ApkIconLoader {
         }
     }
 
-    private fun readEntryCapped(zip: ZipFile, entry: ZipEntry, maxBytes: Long): ByteArray? {
+    private suspend fun readEntryCapped(zip: ZipFile, entry: ZipEntry, maxBytes: Long): ByteArray? {
         zip.getInputStream(entry).use { input ->
             val out = ByteArrayOutputStream()
             val buf = ByteArray(16 * 1024)
             var total = 0L
             while (true) {
+                currentCoroutineContext().ensureActive()
                 val n = input.read(buf)
                 if (n <= 0) break
                 total += n

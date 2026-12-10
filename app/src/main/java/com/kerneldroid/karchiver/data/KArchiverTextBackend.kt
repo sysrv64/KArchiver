@@ -226,12 +226,11 @@ class KArchiverTextBackend(private val appContext: Context) : TextDocumentBacken
         val direct = File(path).lastModified()
         if (direct > 0L) return direct
         val settings = settingsRepo.settings.first()
-        val shizuku = shizukuOnlyEngine(settings.elevationMode)
-        return if (shizuku != null &&
-            isAndroidDataOrObbPath(path) &&
+        val eng = elevationEngineFor(settings.elevationMode)
+        return if (eng != null &&
             canUseElevatedForPath(path, write = false, settings.elevatedScopes)
         ) {
-            shizuku.stat(path)?.modified ?: 0L
+            eng.stat(path)?.modified ?: 0L
         } else {
             0L
         }
@@ -316,18 +315,47 @@ class KArchiverTextBackend(private val appContext: Context) : TextDocumentBacken
                     val volumes = runCatching { loadAppVolumes(appContext) }.getOrDefault(emptyList())
                     val pfd = safBridge.openReadFdFor(archive, volumes)
                         ?: shizukuOrElevatedReadFd(archive.absolutePath)
-                        ?: error("Cannot read archive")
-                    try {
-                        RustBridge.readArchiveEntryBytesFd(
-                            taskId = taskId,
-                            fd = pfd.fd,
-                            entryName = source.entryPath,
-                            password = pwBytes,
-                            maxBytes = MAX_TEXT_BYTES,
-                            nameHint = archive.name
-                        )
-                    } finally {
-                        runCatching { pfd.close() }
+                    if (pfd != null) {
+                        try {
+                            RustBridge.readArchiveEntryBytesFd(
+                                taskId = taskId,
+                                fd = pfd.fd,
+                                entryName = source.entryPath,
+                                password = pwBytes,
+                                maxBytes = MAX_TEXT_BYTES,
+                                nameHint = archive.name
+                            )
+                        } finally {
+                            runCatching { pfd.close() }
+                        }
+                    } else {
+                        val settings = settingsRepo.settings.first()
+                        val eng = elevationEngineFor(settings.elevationMode)
+                            ?.takeIf { canUseElevatedForPath(archive.absolutePath, write = false, settings.elevatedScopes) }
+                            ?: error("Cannot read archive")
+                        val st = eng.stat(archive.absolutePath)
+                        if (st != null) {
+                            if (st.isDirectory) error("Not a regular file")
+                            if (st.size > MAX_ARCHIVE_STAGE_BYTES) {
+                                error("Archive exceeds ${MAX_ARCHIVE_STAGE_BYTES / (1024L * 1024L)} MiB staging limit")
+                            }
+                        }
+                        val stageDir = File(appContext.cacheDir, "elevated-text-stage-${UUID.randomUUID()}").apply { mkdirs() }
+                        val staged = File(stageDir, archive.name.ifEmpty { "archive" })
+                        try {
+                            if (!eng.copyInto(archive, staged) || !staged.isFile) {
+                                error("Cannot read archive")
+                            }
+                            RustBridge.readArchiveEntryBytes(
+                                taskId = taskId,
+                                archivePath = staged.absolutePath,
+                                entryName = source.entryPath,
+                                password = pwBytes,
+                                maxBytes = MAX_TEXT_BYTES
+                            )
+                        } finally {
+                            runCatching { deleteSingle(stageDir) }
+                        }
                     }
                 }
             }
@@ -367,9 +395,29 @@ class KArchiverTextBackend(private val appContext: Context) : TextDocumentBacken
         } else {
             val eng = elevationEngineFor(settings.elevationMode)
             if (eng != null && canUseElevatedForPath(canonFile.absolutePath, write = false, settings.elevatedScopes)) {
-                val pfd = eng.openReadFd(canonFile.absolutePath) ?: error("Cannot open elevated file")
-                ParcelFileDescriptor.AutoCloseInputStream(pfd).use { ins ->
-                    readBounded(ins, MAX_TEXT_BYTES)
+                val pfd = eng.openReadFd(canonFile.absolutePath)
+                if (pfd != null) {
+                    ParcelFileDescriptor.AutoCloseInputStream(pfd).use { ins ->
+                        readBounded(ins, MAX_TEXT_BYTES)
+                    }
+                } else {
+                    val st = eng.stat(canonFile.absolutePath)
+                    if (st != null) {
+                        if (st.isDirectory) error("Not a regular file")
+                        if (st.size > MAX_TEXT_BYTES) {
+                            error("File exceeds ${MAX_TEXT_BYTES / (1024L * 1024L)} MiB limit")
+                        }
+                    }
+                    val stageDir = File(appContext.cacheDir, "elevated-text-stage-${UUID.randomUUID()}").apply { mkdirs() }
+                    val staged = File(stageDir, canonFile.name.ifEmpty { "file" })
+                    try {
+                        if (!eng.copyInto(canonFile, staged) || !staged.isFile) {
+                            error("Cannot open elevated file")
+                        }
+                        staged.inputStream().use { ins -> readBounded(ins, MAX_TEXT_BYTES) }
+                    } finally {
+                        runCatching { deleteSingle(stageDir) }
+                    }
                 }
             } else {
                 val volumes = runCatching { loadAppVolumes(appContext) }.getOrDefault(emptyList())
@@ -447,7 +495,7 @@ class KArchiverTextBackend(private val appContext: Context) : TextDocumentBacken
                         out.flush()
                         runCatching { out.fd.sync() }
                     }
-                    moved = shizuku.rename(tmp, target)
+                    moved = shizuku.replaceFile(tmp, target) || shizuku.rename(tmp, target)
                     if (moved) return
                 } finally {
                     if (!moved) {
@@ -548,6 +596,7 @@ class KArchiverTextBackend(private val appContext: Context) : TextDocumentBacken
 
     private companion object {
         const val MAX_TEXT_BYTES = 2L * 1024L * 1024L
+        const val MAX_ARCHIVE_STAGE_BYTES = 512L * 1024L * 1024L
     }
 }
 

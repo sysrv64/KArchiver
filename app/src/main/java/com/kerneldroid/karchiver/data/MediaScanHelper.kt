@@ -62,6 +62,17 @@ object MediaScanHelper {
         }
     }
 
+    fun scanPaths(context: Context, paths: List<String>) {
+        if (paths.isEmpty()) return
+        val appContext = context.applicationContext
+        for (chunk in paths.distinct().chunked(BATCH_SIZE)) {
+            try {
+                MediaScannerConnection.scanFile(appContext, chunk.toTypedArray(), null, null)
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
     private fun isSymlink(file: File): Boolean = try {
         Files.isSymbolicLink(file.toPath())
     } catch (_: Throwable) {

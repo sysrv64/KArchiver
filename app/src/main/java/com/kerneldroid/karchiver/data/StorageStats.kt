@@ -27,11 +27,13 @@ fun loadVolumeStats(context: Context): List<VolumeStats> {
 fun formatBytes(bytes: Long): String {
     if (bytes < 1000L) return "$bytes B"
     val kb = bytes / 1000.0
-    if (kb < 1000.0) return String.format(Locale.US, "%.1f KB", kb)
+    if (kb < 999.95) return String.format(Locale.US, "%.1f KB", kb)
     val mb = kb / 1000.0
-    if (mb < 1000.0) return String.format(Locale.US, "%.1f MB", mb)
+    if (mb < 999.95) return String.format(Locale.US, "%.1f MB", mb)
     val gb = mb / 1000.0
-    return String.format(Locale.US, "%.2f GB", gb)
+    if (gb < 999.995) return String.format(Locale.US, "%.2f GB", gb)
+    val tb = gb / 1000.0
+    return String.format(Locale.US, "%.2f TB", tb)
 }
 
 private fun statOf(label: String, root: File): VolumeStats? {

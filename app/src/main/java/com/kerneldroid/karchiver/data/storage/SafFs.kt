@@ -528,8 +528,6 @@ object SafFs {
             val resolver = context.contentResolver
             if (src.isDirectory) {
                 val kids = src.listFiles() ?: return false
-                var dirDocId: String? = null
-                var dirUri: Uri? = null
                 val existing = lookupChild(context, treeUri, parentDocId, destName)
                 if (existing != null) {
                     val existingUri =
@@ -538,34 +536,59 @@ object SafFs {
                     if (existingMime != DocumentsContract.Document.MIME_TYPE_DIR) {
                         // A type conflict must not destroy the existing document.
                         return false
+                    }
+                }
+                val token = UUID.randomUUID().toString()
+                val tempName = ".karchiver-$token-dir"
+                val bakName = ".karchiver-$token-bak"
+                val tempUri = try {
+                    DocumentsContract.createDocument(
+                        resolver,
+                        parentUri,
+                        DocumentsContract.Document.MIME_TYPE_DIR,
+                        tempName
+                    )
+                } catch (_: Exception) {
+                    null
+                } ?: return false
+                val tempDocId = try {
+                    DocumentsContract.getDocumentId(tempUri)
+                } catch (_: Exception) {
+                    runCatching { DocumentsContract.deleteDocument(resolver, tempUri) }
+                    return false
+                }
+                val tempDirUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, tempDocId)
+                var stagedUri: Uri? = tempDirUri
+                var backupUri: Uri? = null
+                var published = false
+                try {
+                    for (kid in kids) {
+                        if (!copyInRecursive(context, treeUri, tempDirUri, tempDocId, kid)) return false
+                    }
+                    if (existing != null) {
+                        val existingUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, existing.docId)
+                        backupUri = DocumentsContract.renameDocument(resolver, existingUri, bakName)
+                            ?: return false
+                    }
+                    val finalUri = DocumentsContract.renameDocument(resolver, tempDirUri, destName)
+                        ?: return false
+                    stagedUri = finalUri
+                    if (getDisplayName(context, finalUri) != destName) return false
+                    published = true
+                    true
+                } finally {
+                    if (published) {
+                        backupUri?.let { runCatching { DocumentsContract.deleteDocument(resolver, it) } }
                     } else {
-                        dirDocId = existing.docId
-                        dirUri = existingUri
+                        stagedUri?.let { runCatching { DocumentsContract.deleteDocument(resolver, it) } }
+                        backupUri?.let {
+                            val restored = runCatching { DocumentsContract.renameDocument(resolver, it, destName) }.getOrNull()
+                            if (restored == null || getDisplayName(context, restored) != destName) {
+                                KLog.w(TAG, "Directory copy rollback incomplete; backup retained: $bakName")
+                            }
+                        }
                     }
                 }
-                if (dirDocId == null) {
-                    val created = try {
-                        DocumentsContract.createDocument(
-                            resolver,
-                            parentUri,
-                            DocumentsContract.Document.MIME_TYPE_DIR,
-                            destName
-                        )
-                    } catch (_: Exception) {
-                        null
-                    } ?: return false
-                    val newId = try {
-                        DocumentsContract.getDocumentId(created)
-                    } catch (_: Exception) {
-                        return false
-                    }
-                    dirDocId = newId
-                    dirUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, newId)
-                }
-                for (kid in kids) {
-                    if (!copyInRecursive(context, treeUri, dirUri!!, dirDocId!!, kid)) return false
-                }
-                true
             } else {
                 if (!Files.isRegularFile(src.toPath(), LinkOption.NOFOLLOW_LINKS)) return false
                 val existing = lookupChild(context, treeUri, parentDocId, destName)

@@ -868,7 +868,7 @@ internal fun FileRow(
             .desktopFileDragSource(
                 context = context,
                 item = item,
-                enabled = !selected && (isDesktopFormFactor || hovered)
+                enabled = !selected && hovered
             )
             .then(folderDropModifier),
         leadingContent = {
@@ -1016,7 +1016,7 @@ private fun FileGridCard(
             .desktopFileDragSource(
                 context = context,
                 item = item,
-                enabled = !selected && (isDesktopFormFactor || hovered)
+                enabled = !selected && hovered
             )
             .then(folderDropModifier)
             .combinedClickable(onClick = onClick, onLongClick = onLongClick)

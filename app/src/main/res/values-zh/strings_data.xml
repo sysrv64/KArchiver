@@ -1,5 +1,6 @@
 <resources>
     <string name="data_internal_storage">内部存储</string>
+    <string name="data_chromeos_my_files">我的文件 (ChromeOS)</string>
     <string name="data_sd_card">SD 卡 (%1$s)</string>
     <string name="data_just_now">刚刚</string>
     <plurals name="data_minutes_ago">

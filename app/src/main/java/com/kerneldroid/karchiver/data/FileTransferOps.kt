@@ -333,6 +333,59 @@ internal suspend fun FileSystemRepository.trySafCopy(plan: List<CopyItem>, destD
     }
 }
 
+internal suspend fun FileSystemRepository.trySafSourceCopyOrMove(
+    plan: List<CopyItem>,
+    destDir: File,
+    move: Boolean,
+    isCancelled: () -> Boolean = { false }
+): Boolean {
+    if (!safAutoFallback) return false
+    val bridge = safBridge ?: return false
+    val tmp = tempDir ?: return false
+    val destWritable = runCatching {
+        destDir.canWrite() || (!destDir.exists() && destDir.parentFile?.canWrite() == true)
+    }.getOrDefault(false)
+    if (!destWritable) return false
+    if (plan.none { bridge.needsStaging(it.source) }) return false
+    if (!plan.all { !bridge.needsStaging(it.source) || bridge.hasGrantFor(it.source, safVolumes) }) return false
+    tmp.mkdirs()
+    val stageRoot = File(tmp, "saf-src-" + System.nanoTime()).apply { mkdirs() }
+    val copiedSources = ArrayList<File>(plan.size)
+    return try {
+        destDir.mkdirs()
+        for (item in plan) {
+            if (isCancelled()) throw CancellationException("Cancelled")
+            val effective = if (bridge.needsStaging(item.source)) {
+                bridge.stageInTree(item.source, safVolumes, stageRoot) ?: return false
+            } else {
+                item.source
+            }
+            transactionalCopy(
+                src = effective,
+                dst = File(destDir, item.destName),
+                isCancelled = isCancelled,
+                preserveNestedLinks = move
+            )
+            copiedSources.add(item.source)
+        }
+        if (move) {
+            for (src in copiedSources) {
+                val removed = existsLocalNoFollow(src) && deleteSingle(src)
+                if (!removed && !bridge.deleteTargets(listOf(src), safVolumes)) {
+                    return false
+                }
+            }
+        }
+        true
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        false
+    } finally {
+        runCatching { deleteSingle(stageRoot) }
+    }
+}
+
 internal suspend fun FileSystemRepository.tryElevatedCopyOrMove(
     plan: List<CopyItem>,
     destDir: File,
@@ -419,7 +472,11 @@ internal suspend fun FileSystemRepository.copyImpl(
             onProgress(totalBytes, totalBytes)
             return@recoverCatching
         }
-        if (!withTransferStaging(taskId) { trySafCopy(plan, destDir, move = false) }) throw e
+        if (!withTransferStaging(taskId) {
+                trySafCopy(plan, destDir, move = false) ||
+                    trySafSourceCopyOrMove(plan, destDir, move = false, isCancelled = isCancelled)
+            }
+        ) throw e
         onProgress(totalBytes, totalBytes)
     }
 }
@@ -524,7 +581,11 @@ internal suspend fun FileSystemRepository.cutImpl(
             onProgress(totalBytes, totalBytes)
             return@recoverCatching
         }
-        if (!withTransferStaging(taskId) { trySafCopy(pending, destDir, move = true) }) throw e
+        if (!withTransferStaging(taskId) {
+                trySafCopy(pending, destDir, move = true) ||
+                    trySafSourceCopyOrMove(pending, destDir, move = true, isCancelled = isCancelled)
+            }
+        ) throw e
         if (copiedPendingDelete.isNotEmpty()) throw e
         onProgress(totalBytes, totalBytes)
     }
@@ -547,7 +608,7 @@ internal suspend fun FileSystemRepository.copyExactImpl(
         nativeCopy(plan, parent)
     }.recoverCatching { e ->
         if (tryElevatedCopyOrMove(plan, parent, move = false, elevated = elevated)) return@recoverCatching
-        if (!trySafCopy(plan, parent, move = false)) throw e
+        if (!trySafCopy(plan, parent, move = false) && !trySafSourceCopyOrMove(plan, parent, move = false)) throw e
     }
 }
 
@@ -577,6 +638,6 @@ internal suspend fun FileSystemRepository.moveExactImpl(
     }.recoverCatching { e ->
         if (moved) return@recoverCatching
         if (tryElevatedCopyOrMove(plan, parent, move = true, elevated = elevated)) return@recoverCatching
-        if (!trySafCopy(plan, parent, move = true)) throw e
+        if (!trySafCopy(plan, parent, move = true) && !trySafSourceCopyOrMove(plan, parent, move = true)) throw e
     }
 }

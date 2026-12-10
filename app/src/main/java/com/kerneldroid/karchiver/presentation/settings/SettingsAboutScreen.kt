@@ -51,6 +51,7 @@ import com.kerneldroid.karchiver.data.LocaleStore
 import com.kerneldroid.karchiver.data.findActivity
 import com.kerneldroid.karchiver.data.log.LogReport
 import com.kerneldroid.karchiver.data.SettingsRepository
+import com.kerneldroid.karchiver.data.deleteSingle
 import com.kerneldroid.karchiver.data.elevation.RootEngine
 import coil3.SingletonImageLoader
 import com.kerneldroid.karchiver.data.elevation.NightzukuEngine
@@ -283,7 +284,11 @@ fun SettingsAboutScreen(
                             val appCtx = context.applicationContext
                             withContext(Dispatchers.IO) {
                                 runCatching { TaskManager.cancelAll() }
-                                runCatching { SettingsRepository(appCtx).resetAll() }
+                                runCatching {
+                                    val repo = SettingsRepository(appCtx)
+                                    repo.resetAll()
+                                    repo.setDrawerGuideCompleted(true)
+                                }
                                 runCatching { HistoryRepository.get(appCtx).clear() }
                                 runCatching {
                                     val safGrants = SafGrants(appCtx)
@@ -299,12 +304,12 @@ fun SettingsAboutScreen(
                                 runCatching { RootEngine.closeShell() }
                                 runCatching { ShizukuEngine.disconnect() }
                                 runCatching { NightzukuEngine.disconnect() }
-                                runCatching { File(appCtx.cacheDir, "undo-delete").deleteRecursively() }
-                                runCatching { File(appCtx.cacheDir, "incoming").deleteRecursively() }
-                                runCatching { File(appCtx.cacheDir, "apk_icon_tmp").deleteRecursively() }
+                                runCatching { deleteSingle(File(appCtx.cacheDir, "undo-delete")) }
+                                runCatching { deleteSingle(File(appCtx.cacheDir, "incoming")) }
+                                runCatching { deleteSingle(File(appCtx.cacheDir, "apk_icon_tmp")) }
                                 runCatching { File(appCtx.cacheDir, "karchiver-rust.log").delete() }
                                 runCatching { File(appCtx.cacheDir, "karchiver-rust.log.1").delete() }
-                                runCatching { File(appCtx.cacheDir, "open").deleteRecursively() }
+                                runCatching { deleteSingle(File(appCtx.cacheDir, "open")) }
                                 runCatching {
                                     appCtx.cacheDir.listFiles()?.forEach { child ->
                                         val name = child.name
@@ -312,7 +317,7 @@ fun SettingsAboutScreen(
                                             name.startsWith("elevated-") ||
                                             name.startsWith("saf-")
                                         ) {
-                                            runCatching { child.deleteRecursively() }
+                                            runCatching { deleteSingle(child) }
                                         }
                                     }
                                 }

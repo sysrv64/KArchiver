@@ -27,8 +27,17 @@ import com.kerneldroid.karchiver.ui.theme.KArchiverTheme
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+private data class MainThemePrefs(
+    val themeMode: ThemeMode,
+    val dynamicColor: Boolean,
+    val seedColor: Long?,
+    val microAnimations: Boolean
+)
 
 class MainActivity : ComponentActivity() {
 
@@ -54,7 +63,19 @@ class MainActivity : ComponentActivity() {
         }
         setContent {
             val settingsRepo = remember { SettingsRepository(applicationContext) }
-            val prefs by settingsRepo.settings.collectAsStateWithLifecycle(initialValue = null)
+            val themePrefsFlow = remember(settingsRepo) {
+                settingsRepo.settings
+                    .map { s ->
+                        MainThemePrefs(
+                            themeMode = s.themeMode,
+                            dynamicColor = s.dynamicColor,
+                            seedColor = s.seedColor,
+                            microAnimations = s.microAnimations
+                        )
+                    }
+                    .distinctUntilChanged()
+            }
+            val prefs by themePrefsFlow.collectAsStateWithLifecycle(initialValue = null)
             KArchiverTheme(
                 themeMode = prefs?.themeMode ?: ThemeMode.SYSTEM,
                 dynamicColor = prefs?.dynamicColor ?: true,

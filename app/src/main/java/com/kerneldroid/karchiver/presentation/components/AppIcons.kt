@@ -1,17 +1,15 @@
 package com.kerneldroid.karchiver.presentation.components
 
-import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.material3.LocalContentColor
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -19,13 +17,14 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.isSpecified
 import androidx.compose.ui.unit.sp
 import com.kerneldroid.karchiver.R
 
@@ -51,8 +50,10 @@ fun SymbolIcon(
     tint: Color = LocalContentColor.current,
     filled: Boolean = false,
 ) {
-    val density = LocalDensity.current
     val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val mirror = isRtl && symbol.autoMirrored
+    val fontFamily = if (filled) MaterialSymbolsRoundedFilled else MaterialSymbolsRoundedOutlined
+    val textMeasurer = rememberTextMeasurer()
     val semMod = if (contentDescription != null) {
         Modifier.semantics {
             this.contentDescription = contentDescription
@@ -61,40 +62,48 @@ fun SymbolIcon(
     } else {
         Modifier
     }
-    val mirrorMod = if (isRtl && symbol.autoMirrored) {
-        Modifier.graphicsLayer { scaleX = -1f }
-    } else {
-        Modifier
-    }
-    BoxWithConstraints(
+    Spacer(
         modifier = modifier
             .size(24.dp)
             .then(semMod)
-            .then(mirrorMod),
-        contentAlignment = Alignment.Center,
-    ) {
-        val targetDp = if (maxWidth.isSpecified && maxWidth > 0.dp && maxWidth < 256.dp) maxWidth else 24.dp
-        val fontSizeSp = with(density) { (targetDp * 0.94f).toSp() }
-        Text(
-            text = symbol.ligature,
-            color = tint,
-            fontFamily = if (filled) MaterialSymbolsRoundedFilled else MaterialSymbolsRoundedOutlined,
-            fontSize = fontSizeSp,
-            lineHeight = fontSizeSp,
-            letterSpacing = 0.sp,
-            maxLines = 1,
-            softWrap = false,
-            modifier = Modifier.wrapContentSize(align = Alignment.Center, unbounded = true),
-            style = TextStyle(
-                fontFeatureSettings = "liga",
-                platformStyle = PlatformTextStyle(includeFontPadding = false),
-                lineHeightStyle = LineHeightStyle(
-                    alignment = LineHeightStyle.Alignment.Center,
-                    trim = LineHeightStyle.Trim.Both,
+            .drawWithCache {
+                val maxPx = 256.dp.toPx()
+                val rawPx = size.minDimension
+                val targetPx = if (rawPx > 0f && rawPx < maxPx) rawPx else 24.dp.toPx()
+                val fontSizeSp = (targetPx * 0.94f).toSp()
+                val layoutResult = textMeasurer.measure(
+                    text = symbol.ligature,
+                    style = TextStyle(
+                        color = tint,
+                        fontFamily = fontFamily,
+                        fontSize = fontSizeSp,
+                        lineHeight = fontSizeSp,
+                        letterSpacing = 0.sp,
+                        fontFeatureSettings = "liga",
+                        platformStyle = PlatformTextStyle(includeFontPadding = false),
+                        lineHeightStyle = LineHeightStyle(
+                            alignment = LineHeightStyle.Alignment.Center,
+                            trim = LineHeightStyle.Trim.Both,
+                        )
+                    ),
+                    softWrap = false,
+                    maxLines = 1,
                 )
-            )
-        )
-    }
+                val topLeft = Offset(
+                    x = (size.width - layoutResult.size.width) / 2f,
+                    y = (size.height - layoutResult.size.height) / 2f,
+                )
+                onDrawBehind {
+                    if (mirror) {
+                        scale(scaleX = -1f, scaleY = 1f, pivot = center) {
+                            drawText(textLayoutResult = layoutResult, color = tint, topLeft = topLeft)
+                        }
+                    } else {
+                        drawText(textLayoutResult = layoutResult, color = tint, topLeft = topLeft)
+                    }
+                }
+            }
+    )
 }
 
 @Composable

@@ -11,6 +11,7 @@ import com.kerneldroid.karchiver.data.PreviewListing
 import com.kerneldroid.karchiver.data.PreviewEntry
 import com.kerneldroid.karchiver.data.RustBridge
 import com.kerneldroid.karchiver.data.SettingsRepository
+import com.kerneldroid.karchiver.data.deleteSingle
 import com.kerneldroid.karchiver.data.elevation.elevationEngineFor
 import com.kerneldroid.karchiver.data.storage.SafBridge
 import com.kerneldroid.karchiver.data.storage.SafGrants
@@ -38,7 +39,8 @@ data class ExplorerRow(
     val isDir: Boolean,
     val size: Long,
     val modified: Long = 0L,
-    val mode: Int = 0
+    val mode: Int = 0,
+    val encrypted: Boolean = false
 )
 
 data class ExplorerUiState(
@@ -138,7 +140,7 @@ class ArchiveExplorerViewModel(
     private fun scheduleCleanup(dir: File?) {
         if (dir == null) return
         cleanupScope.launch {
-            runCatching { dir.deleteRecursively() }
+            runCatching { deleteSingle(dir) }
         }
     }
 
@@ -180,7 +182,7 @@ class ArchiveExplorerViewModel(
     }
 
     fun navigateUp(): Boolean {
-        if (_state.value.isLoading || pendingExtractPassword != null) return true
+        if (_state.value.isLoading || pendingExtractPassword != null) return false
         val current = _state.value.insidePath
         if (current.isEmpty()) return false
         val trimmed = current.trimEnd('/')
@@ -591,6 +593,7 @@ class ArchiveExplorerViewModel(
         val prefix = normalizeInside(insidePath)
         val sizes = HashMap<String, Long>()
         val dirFlags = HashSet<String>()
+        val encryptedFlags = HashSet<String>()
         val names = HashMap<String, String>()
         val meta = HashMap<String, Pair<Long, Int>>()
         for (entry in listing.entries) {
@@ -611,6 +614,7 @@ class ArchiveExplorerViewModel(
             val childPath = prefix + first
             names[childPath] = first
             meta[clean] = entry.modified to entry.mode
+            if (entry.encrypted) encryptedFlags.add(childPath)
             if (parts.size > 1) {
                 dirFlags.add(childPath)
                 if (!isDirEntry) {
@@ -640,7 +644,8 @@ class ArchiveExplorerViewModel(
                 isDir = isDir,
                 size = sizes[path] ?: 0L,
                 modified = entryMeta?.first ?: 0L,
-                mode = entryMeta?.second ?: 0
+                mode = entryMeta?.second ?: 0,
+                encrypted = encryptedFlags.contains(path)
             )
         }.sortedWith(compareBy<ExplorerRow> { !it.isDir }.thenBy { it.displayName.lowercase() }.thenBy { it.displayName })
     }

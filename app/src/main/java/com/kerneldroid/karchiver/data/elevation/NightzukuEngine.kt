@@ -274,6 +274,10 @@ object NightzukuEngine : ElevatedFS {
         withServiceRetry("rename") { it.renamePath(src.absolutePath, dst.absolutePath) == SUCCESS } == true
     }
 
+    override suspend fun replaceFile(src: File, dst: File): Boolean = withContext(Dispatchers.IO) {
+        withServiceRetry("replaceFile") { it.replacePath(src.absolutePath, dst.absolutePath) == SUCCESS } == true
+    }
+
     override suspend fun copyInto(src: File, dst: File): Boolean = withContext(Dispatchers.IO) {
         copyWithFdFallback(src, dst) { s, d ->
             withServiceRetry("copyInto") { it.copyPath(s.absolutePath, d.absolutePath) == SUCCESS } == true

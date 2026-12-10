@@ -217,10 +217,14 @@ fun parseSizeBytes(value: String): Long? {
     if (amount < 0) return null
     val mult = when (m.groupValues[3].lowercase()) {
         "", "b" -> 1L
-        "k", "kb", "kib" -> 1024L
-        "m", "mb", "mib" -> 1024L * 1024L
-        "g", "gb", "gib" -> 1024L * 1024L * 1024L
-        "t", "tb", "tib" -> 1024L * 1024L * 1024L * 1024L
+        "k", "kb" -> 1_000L
+        "kib" -> 1024L
+        "m", "mb" -> 1_000_000L
+        "mib" -> 1024L * 1024L
+        "g", "gb" -> 1_000_000_000L
+        "gib" -> 1024L * 1024L * 1024L
+        "t", "tb" -> 1_000_000_000_000L
+        "tib" -> 1024L * 1024L * 1024L * 1024L
         else -> return null
     }
     return (amount * mult).toLong()

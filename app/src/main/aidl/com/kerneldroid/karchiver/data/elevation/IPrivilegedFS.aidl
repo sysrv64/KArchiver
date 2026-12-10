@@ -12,4 +12,5 @@ interface IPrivilegedFS {
     int copyPath(String src, String dst) = 7;
     int setLastModified(String path, long millis) = 8;
     List<String> listDirPaged(String path, int offset, int limit) = 9;
+    int replacePath(String src, String dst) = 10;
 }

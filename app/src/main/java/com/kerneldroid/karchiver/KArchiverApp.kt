@@ -11,6 +11,7 @@ import com.kerneldroid.karchiver.data.LocaleStore
 import com.kerneldroid.karchiver.data.RustBridge
 import com.kerneldroid.karchiver.data.SettingsRepository
 import com.kerneldroid.karchiver.data.ThemeMode
+import com.kerneldroid.karchiver.data.deleteSingle
 import com.kerneldroid.karchiver.data.archive.TaskManager
 import com.kerneldroid.karchiver.data.elevation.NightzukuEngine
 import com.kerneldroid.karchiver.data.elevation.ShizukuEngine
@@ -85,17 +86,17 @@ class KArchiverApp : Application(), SingletonImageLoader.Factory {
         val incomingCutoff = now - INCOMING_STALE_MS
         val stagingCutoff = now - STAGING_STALE_MS
         runCatching {
-            File(cacheDir, "undo-delete").deleteRecursively()
+            deleteSingle(File(cacheDir, "undo-delete"))
         }
         runCatching {
-            File(cacheDir, "apk_icon_tmp").deleteRecursively()
+            deleteSingle(File(cacheDir, "apk_icon_tmp"))
         }
         runCatching {
             val incomingDir = File(cacheDir, "incoming")
             if (incomingDir.isDirectory) {
                 incomingDir.listFiles()?.forEach { child ->
                     if (child.lastModified() in 1L until incomingCutoff) {
-                        runCatching { child.deleteRecursively() }
+                        runCatching { deleteSingle(child) }
                     }
                 }
             }
@@ -105,7 +106,7 @@ class KArchiverApp : Application(), SingletonImageLoader.Factory {
                 val name = child.name
                 val isTempStaging = name == "open" || STALE_CACHE_PREFIXES.any { name.startsWith(it) }
                 if (isTempStaging && child.lastModified() in 1L until stagingCutoff) {
-                    runCatching { child.deleteRecursively() }
+                    runCatching { deleteSingle(child) }
                 }
             }
         }

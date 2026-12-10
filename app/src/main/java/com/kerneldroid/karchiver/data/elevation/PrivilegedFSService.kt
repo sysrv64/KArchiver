@@ -19,7 +19,7 @@ import kotlin.math.abs
 class PrivilegedFSService : IPrivilegedFS.Stub() {
 
     companion object {
-        const val VERSION: Int = 5
+        const val VERSION: Int = 6
 
         const val OPEN_MODE_READ = 0
         const val OPEN_MODE_WRITE_TRUNCATE = 1
@@ -250,6 +250,32 @@ class PrivilegedFSService : IPrivilegedFS.Stub() {
         }
     }
 
+    override fun replacePath(src: String?, dst: String?): Int {
+        try {
+            if (src.isNullOrEmpty() || dst.isNullOrEmpty()) return FAILURE
+            val srcFile = File(src)
+            val dstFile = File(dst)
+            if (!srcFile.isAbsolute || !dstFile.isAbsolute) return FAILURE
+            val srcStat = try { Os.lstat(src) } catch (_: Throwable) { return FAILURE }
+            if (OsConstants.S_ISLNK(srcStat.st_mode) || OsConstants.S_ISDIR(srcStat.st_mode)) {
+                return FAILURE
+            }
+            val dstStat = try { Os.lstat(dst) } catch (_: Throwable) { null }
+            if (dstStat != null && (OsConstants.S_ISLNK(dstStat.st_mode) || OsConstants.S_ISDIR(dstStat.st_mode))) {
+                return FAILURE
+            }
+            dstFile.parentFile?.let { parent ->
+                if (!parent.exists()) parent.mkdirs()
+            }
+            Os.rename(src, dst)
+            invalidateSnapshotsFor(src)
+            invalidateSnapshotsFor(dst)
+            return SUCCESS
+        } catch (_: Throwable) {
+            return FAILURE
+        }
+    }
+
     override fun copyPath(src: String?, dst: String?): Int {
         try {
             if (src.isNullOrEmpty() || dst.isNullOrEmpty()) return FAILURE
@@ -431,7 +457,19 @@ internal fun copyRecursivelySafe(src: File, dst: File, isRoot: Boolean = true): 
     } catch (_: Throwable) {
         false
     }
-    if (srcIsLink) return !isRoot
+    if (srcIsLink) {
+        if (isRoot) return false
+        return try {
+            dst.parentFile?.let { parent ->
+                if (!parent.exists() && !parent.mkdirs() && !parent.isDirectory) return false
+            }
+            val linkTarget = Files.readSymbolicLink(src.toPath())
+            Files.createSymbolicLink(dst.toPath(), linkTarget)
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
     val dstIsLink = try {
         Files.isSymbolicLink(dst.toPath())
     } catch (_: Throwable) {

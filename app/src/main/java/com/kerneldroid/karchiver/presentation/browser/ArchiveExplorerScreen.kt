@@ -96,6 +96,7 @@ import com.kerneldroid.karchiver.data.CompressFormat
 import com.kerneldroid.karchiver.data.CompressionLevels
 import com.kerneldroid.karchiver.data.FileItem
 import com.kerneldroid.karchiver.data.FormatRegistry
+import com.kerneldroid.karchiver.data.deleteSingle
 import com.kerneldroid.karchiver.data.MediaScanHelper
 import com.kerneldroid.karchiver.data.PreviewEntry
 import com.kerneldroid.karchiver.data.SettingsRepository
@@ -190,7 +191,7 @@ fun ArchiveExplorerRoute(
     val gridState = rememberLazyGridState()
 
     fun deleteStaged(dir: File) {
-        cleanupScope.launch { runCatching { dir.deleteRecursively() } }
+        cleanupScope.launch { runCatching { deleteSingle(dir) } }
     }
 
     LaunchedEffect(Unit) {
@@ -199,7 +200,7 @@ fun ArchiveExplorerRoute(
             runCatching {
                 context.cacheDir.listFiles { file ->
                     file.isDirectory && file.name.startsWith("explorer-") && file.lastModified() < cutoff
-                }?.forEach { runCatching { it.deleteRecursively() } }
+                }?.forEach { runCatching { deleteSingle(it) } }
             }
         }
     }
@@ -239,7 +240,7 @@ fun ArchiveExplorerRoute(
                 ) {
                     cleanupScope.launch {
                         runCatching { TaskManager.await(activeCompressId) }
-                        runCatching { activeCompressDir.deleteRecursively() }
+                        runCatching { deleteSingle(activeCompressDir) }
                     }
                 } else {
                     deleteStaged(activeCompressDir)
@@ -299,7 +300,7 @@ fun ArchiveExplorerRoute(
             keep = true
             return dir
         } finally {
-            if (created && !keep) withContext(NonCancellable + Dispatchers.IO) { runCatching { dir.deleteRecursively() } }
+            if (created && !keep) withContext(NonCancellable + Dispatchers.IO) { runCatching { deleteSingle(dir) } }
         }
     }
 
@@ -355,7 +356,7 @@ fun ArchiveExplorerRoute(
                         archivePath = archive.absolutePath,
                         entryPath = normalizedPath,
                         editable = canEdit,
-                        isEncrypted = pwChars != null
+                        isEncrypted = (pwChars != null) || (rowsByPath[normalizedPath]?.encrypted == true)
                     ),
                     passwordChars = pwChars
                 )
@@ -371,7 +372,7 @@ fun ArchiveExplorerRoute(
             if (staged.isFile) {
                 openStagedFile(staged)
             } else {
-                withContext(Dispatchers.IO) { runCatching { dir.deleteRecursively() } }
+                withContext(Dispatchers.IO) { runCatching { deleteSingle(dir) } }
             }
         }
     }
@@ -386,7 +387,7 @@ fun ArchiveExplorerRoute(
             }
             if (files.isEmpty()) {
                 addError = context.getString(R.string.archive_nothing_to_share)
-                withContext(Dispatchers.IO) { runCatching { dir.deleteRecursively() } }
+                withContext(Dispatchers.IO) { runCatching { deleteSingle(dir) } }
                 return@launch
             }
             shareFiles(context, files).onFailure {
@@ -427,7 +428,7 @@ fun ArchiveExplorerRoute(
                         archivePath = archive.absolutePath,
                         entryPath = entryPath,
                         editable = canEdit,
-                        isEncrypted = pwChars != null
+                        isEncrypted = (pwChars != null) || (rowsByPath[entryPath]?.encrypted == true)
                     ),
                     passwordChars = pwChars
                 )
@@ -454,7 +455,7 @@ fun ArchiveExplorerRoute(
             val dir = stageSelectionToCache("openwith", listOf(normalizedPath)) ?: return@launch
             val staged = File(dir, normalizedPath)
             if (!staged.isFile) {
-                withContext(Dispatchers.IO) { runCatching { dir.deleteRecursively() } }
+                withContext(Dispatchers.IO) { runCatching { deleteSingle(dir) } }
                 return@launch
             }
             val mime = FormatRegistry.forExtension(staged.extension).mime
@@ -541,7 +542,7 @@ fun ArchiveExplorerRoute(
                 } catch (_: IOException) {
                     failures = uris.size
                 } finally {
-                    if (!transferred) withContext(NonCancellable + Dispatchers.IO) { runCatching { stageDir.deleteRecursively() } }
+                    if (!transferred) withContext(NonCancellable + Dispatchers.IO) { runCatching { deleteSingle(stageDir) } }
                 }
                 addError = if (failures > 0) resources.getQuantityString(R.plurals.archive_add_failed_count, failures, failures) else null
             }
@@ -602,7 +603,7 @@ fun ArchiveExplorerRoute(
                         else addError = context.getString(R.string.archive_extract_entries_failed)
                     }
                 } finally {
-                    withContext(NonCancellable + Dispatchers.IO) { runCatching { staging.deleteRecursively() } }
+                    withContext(NonCancellable + Dispatchers.IO) { runCatching { deleteSingle(staging) } }
                 }
             }
         }
@@ -1046,7 +1047,7 @@ fun ArchiveExplorerRoute(
                                     if (prevId != null && TaskManager.tasks.value.firstOrNull { it.id == prevId }?.isActive == true) {
                                         cleanupScope.launch {
                                             runCatching { TaskManager.await(prevId) }
-                                            runCatching { prevDir.deleteRecursively() }
+                                            runCatching { deleteSingle(prevDir) }
                                         }
                                     } else {
                                         deleteStaged(prevDir)
@@ -1077,7 +1078,7 @@ fun ArchiveExplorerRoute(
                                 addError = context.getString(R.string.archive_nothing_to_compress)
                             }
                         } finally {
-                            if (!handedOff) withContext(NonCancellable + Dispatchers.IO) { runCatching { staging.deleteRecursively() } }
+                            if (!handedOff) withContext(NonCancellable + Dispatchers.IO) { runCatching { deleteSingle(staging) } }
                         }
                         if (handedOff) vm.clearSelection()
                     }

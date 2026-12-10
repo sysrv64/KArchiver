@@ -298,7 +298,7 @@ fun loadAppVolumes(context: Context): List<AppVolume> {
             found.add(
                 AppVolume(
                     id = "chromeos-myfiles",
-                    label = "My files (ChromeOS)",
+                    label = context.getString(R.string.data_chromeos_my_files),
                     root = chromeOsMyFiles,
                     isRemovable = false,
                     isPrimary = false,

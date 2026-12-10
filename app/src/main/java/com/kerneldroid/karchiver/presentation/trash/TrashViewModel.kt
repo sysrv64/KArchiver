@@ -33,18 +33,13 @@ class TrashViewModel(application: Application) : AndroidViewModel(application) {
     private val stored: StateFlow<List<TrashEntry>> = repo.entries
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
-    private val globalPrefs: StateFlow<Triple<SortBy, Boolean, TypeFilter>> = settingsRepo.settings
-        .map { Triple(it.defaultSort, it.defaultAscending, it.defaultTypeFilter) }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), Triple(SortBy.DATE, false, TypeFilter.ALL))
+    private val globalPrefs: StateFlow<Pair<SortBy, Boolean>> = settingsRepo.settings
+        .map { it.defaultSort to it.defaultAscending }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), SortBy.DATE to false)
 
     val entries: StateFlow<List<TrashEntry>> =
-        combine(stored, query, globalPrefs) { list, q, (sortBy, ascending, typeFilter) ->
-            val searched = filterTrash(list, parseSearchQuery(q))
-            val filtered = when (typeFilter) {
-                TypeFilter.ALL -> searched
-                TypeFilter.FOLDERS -> searched.filter { it.isDirectory }
-                TypeFilter.FILES -> searched.filter { !it.isDirectory }
-            }
+        combine(stored, query, globalPrefs) { list, q, (sortBy, ascending) ->
+            val filtered = filterTrash(list, parseSearchQuery(q))
             val cmp: Comparator<TrashEntry> = when (sortBy) {
                 SortBy.NAME -> compareBy(String.CASE_INSENSITIVE_ORDER) { it.name }
                 SortBy.DATE -> compareBy { it.deletedAt }

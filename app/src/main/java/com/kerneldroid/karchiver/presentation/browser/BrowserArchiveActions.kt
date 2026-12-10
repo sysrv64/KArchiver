@@ -135,7 +135,8 @@ internal fun BrowserViewModel.startCompressImpl(
         }
         effectiveTaken.addAll(localConflicts)
         val finalName = uniqueName(safeName, effectiveTaken)
-        if (finalName in effectiveTaken) {
+        val effectiveTakenLower = effectiveTaken.mapTo(HashSet(effectiveTaken.size)) { it.lowercase(java.util.Locale.ROOT) }
+        if (finalName.lowercase(java.util.Locale.ROOT) in effectiveTakenLower) {
             onDone(Result.failure(IllegalStateException("No unused archive name")))
             return@launch
         }
@@ -177,6 +178,10 @@ internal fun BrowserViewModel.startExtractToImpl(
     }
     viewModelScope.launch {
         val dest = destDir
+        if (relaxLimits) {
+            performExtract(context, file, dest, password, null, onDone, relaxLimits = true)
+            return@launch
+        }
         val existing = repository.listNames(dest, elevationEngine())
         val topLevel = if (existing.isEmpty()) {
             emptyList()
@@ -259,17 +264,48 @@ internal fun BrowserViewModel.resolveExtractConflict(
             context, request.archive, request.destDir, request.password, null, done, request.relaxLimits
         )
         ConflictPolicy.SKIP -> {
-            val only = request.topLevel.filterNot { request.existingNames.contains(it) }
-            if (only.isEmpty()) {
-                done(Result.failure(Exception("Nothing to extract")), request.destDir)
-                return
+            viewModelScope.launch {
+                val listing = repository.previewArchive(
+                    request.archive,
+                    request.password.ifEmpty { null },
+                    elevationEngine(),
+                    _state.value.elevationMode
+                ).getOrNull()
+                val only: List<String> = if (listing != null) {
+                    withContext(Dispatchers.IO) {
+                        val dirNamesCache = HashMap<String, Set<String>>()
+                        listing.entries.mapNotNull { entry ->
+                            if (entry.isDir) return@mapNotNull null
+                            val norm = normalizeArchiveEntryPath(entry.name)
+                            if (norm.isEmpty()) return@mapNotNull null
+                            val target = File(request.destDir, norm)
+                            val parent = target.parentFile ?: request.destDir
+                            val siblingsLower = dirNamesCache.getOrPut(parent.absolutePath) {
+                                parent.list()?.mapTo(HashSet()) { it.lowercase(java.util.Locale.ROOT) }
+                                    ?: emptySet()
+                            }
+                            if (siblingsLower.contains(target.name.lowercase(java.util.Locale.ROOT))) {
+                                null
+                            } else {
+                                norm
+                            }
+                        }
+                    }
+                } else {
+                    val existingLower = request.existingNames.mapTo(HashSet()) { it.lowercase(java.util.Locale.ROOT) }
+                    request.topLevel.filterNot { existingLower.contains(it.lowercase(java.util.Locale.ROOT)) }
+                }
+                if (only.isEmpty()) {
+                    done(Result.failure(Exception("Nothing to extract")), request.destDir)
+                    return@launch
+                }
+                performExtract(
+                    context, request.archive, request.destDir, request.password, only,
+                    { result, dest ->
+                        done(if (result.isSuccess) Result.failure(PartialExtraction()) else result, dest)
+                    }, request.relaxLimits
+                )
             }
-            performExtract(
-                context, request.archive, request.destDir, request.password, only,
-                { result, dest ->
-                    done(if (result.isSuccess) Result.failure(PartialExtraction()) else result, dest)
-                }, request.relaxLimits
-            )
         }
         ConflictPolicy.KEEP_BOTH -> {
             viewModelScope.launch {

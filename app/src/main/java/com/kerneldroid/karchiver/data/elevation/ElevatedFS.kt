@@ -108,6 +108,7 @@ interface ElevatedFS {
     suspend fun mkdirs(dir: File): Boolean
     suspend fun chmod(path: File, mode: Int): Boolean
     suspend fun rename(src: File, dst: File): Boolean = false
+    suspend fun replaceFile(src: File, dst: File): Boolean = false
     suspend fun setLastModified(path: File, millis: Long): Boolean = false
     suspend fun stat(path: String): ElevatedEntry? {
         val target = File(path)

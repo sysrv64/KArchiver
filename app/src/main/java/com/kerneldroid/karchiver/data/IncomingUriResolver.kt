@@ -19,11 +19,42 @@ object IncomingUriResolver {
     internal const val MAX_CACHE_COPY_BYTES: Long = 4L * 1024L * 1024L * 1024L
 
     fun resolve(context: Context, uri: Uri): File? {
+        val dataDir = context.dataDir
+        val incomingCacheDir = File(context.cacheDir, "incoming")
         return when (uri.scheme?.lowercase()) {
-            "file" -> uri.path?.let { File(it) }?.takeIf { it.exists() }
-            "content" -> resolveContentPath(context, uri) ?: copyToCache(context, uri)
+            "file" -> uri.path?.let { File(it) }?.takeIf {
+                it.exists() && !isInsideAppDataDir(it, dataDir, incomingCacheDir)
+            }
+            "content" -> {
+                val resolved = resolveContentPath(context, uri)
+                if (resolved != null) {
+                    if (isInsideAppDataDir(resolved, dataDir, incomingCacheDir)) null else resolved
+                } else {
+                    copyToCache(context, uri)
+                }
+            }
             else -> null
         }
+    }
+
+    internal fun isInsideAppDataDir(
+        file: File,
+        dataDir: File?,
+        allowedSubdir: File? = null
+    ): Boolean {
+        if (dataDir == null) return false
+        val canonData = runCatching { dataDir.canonicalFile }.getOrElse { dataDir.absoluteFile }
+        val canonFile = runCatching { file.canonicalFile }.getOrElse { file.absoluteFile }
+        val dataPath = canonData.path.trimEnd('/')
+        val filePath = canonFile.path
+        val inData = filePath == dataPath || filePath.startsWith("$dataPath/")
+        if (!inData) return false
+        if (allowedSubdir != null) {
+            val canonAllowed = runCatching { allowedSubdir.canonicalFile }.getOrElse { allowedSubdir.absoluteFile }
+            val allowedPath = canonAllowed.path.trimEnd('/')
+            if (filePath.startsWith("$allowedPath/")) return false
+        }
+        return true
     }
 
     internal fun resolveContentPath(context: Context, uri: Uri): File? {
@@ -95,12 +126,21 @@ object IncomingUriResolver {
                 if (parts.size != 2) return null
                 val type = parts[0]
                 val rel = parts[1].trimStart('/')
+                if (type.isBlank() || type.contains('/') || type.contains('\\') || type == "." || type == "..") {
+                    return null
+                }
+                if (rel.split('/', '\\').any { it == ".." }) return null
                 val root = when {
                     type.equals("primary", ignoreCase = true) -> Environment.getExternalStorageDirectory()
                     type.equals("home", ignoreCase = true) -> Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS)
                     else -> File("/storage", type)
                 }
-                File(root, rel).takeIf { it.isFile }
+                val candidate = File(root, rel)
+                val canonRoot = runCatching { root.canonicalFile }.getOrElse { root.absoluteFile }
+                val canonCand = runCatching { candidate.canonicalFile }.getOrElse { candidate.absoluteFile }
+                val rootPath = canonRoot.path.trimEnd('/')
+                if (canonCand.path != rootPath && !canonCand.path.startsWith("$rootPath/")) return null
+                candidate.takeIf { it.isFile }
             }
             "com.android.providers.downloads.documents" -> {
                 if (docId.startsWith("raw:")) {
@@ -285,7 +325,7 @@ object IncomingUriResolver {
             copyStreamWithLimit(input, out, MAX_CACHE_COPY_BYTES)
         } ?: false
         if (!ok) {
-            runCatching { dir.deleteRecursively() }
+            runCatching { deleteSingle(dir) }
             return null
         }
         out

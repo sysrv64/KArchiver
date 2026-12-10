@@ -1,5 +1,6 @@
 <resources>
     <string name="data_internal_storage">Внутреннее хранилище</string>
+    <string name="data_chromeos_my_files">Мои файлы (ChromeOS)</string>
     <string name="data_sd_card">SD-карта (%1$s)</string>
     <string name="data_just_now">Только что</string>
     <plurals name="data_minutes_ago">

@@ -98,6 +98,11 @@ object FormatRegistry {
             val tail = lower.substring(zIdx + 2)
             if (tail.isNotEmpty() && tail.all { it.isDigit() }) return true
         }
+        val rIdx = lower.lastIndexOf(".r")
+        if (rIdx > 0 && !lower.endsWith(".rar")) {
+            val tail = lower.substring(rIdx + 2)
+            if (tail.length >= 2 && tail.all { it.isDigit() }) return true
+        }
         return false
     }
 

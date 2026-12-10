@@ -153,8 +153,11 @@ object RootEngine : ElevatedFS {
     override suspend fun deleteRecursively(targets: List<File>): Boolean {
         if (targets.isEmpty()) return true
         return try {
-            val quoted = targets.joinToString(" ") { shellQuote(it.absolutePath) }
-            runShellBool("rm -rf -- $quoted", timeoutMs = 60_000L)
+            for (chunk in targets.chunked(200)) {
+                val quoted = chunk.joinToString(" ") { shellQuote(it.absolutePath) }
+                if (!runShellBool("rm -rf -- $quoted", timeoutMs = 60_000L)) return false
+            }
+            true
         } catch (_: Exception) {
             KLog.e(TAG, "deleteRecursively failed")
             false
@@ -423,7 +426,12 @@ object RootEngine : ElevatedFS {
                         }
                     }
                     SpawnResult.Failed -> {
-                        return SpawnResult.Failed
+                        anyNotMissing = true
+                        if (isMasterForm) {
+                            mountMasterRejected = true
+                        } else {
+                            return SpawnResult.Failed
+                        }
                     }
                 }
             }

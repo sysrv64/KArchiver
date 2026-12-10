@@ -4,6 +4,8 @@ import android.content.Context
 import com.kerneldroid.karchiver.R
 import com.kerneldroid.karchiver.data.CopyItem
 import com.kerneldroid.karchiver.data.FileItem
+import com.kerneldroid.karchiver.data.MediaScanHelper
+import com.kerneldroid.karchiver.data.SettingsRepository
 import com.kerneldroid.karchiver.data.deleteSingle
 import com.kerneldroid.karchiver.data.elevation.ElevatedFS
 import com.kerneldroid.karchiver.data.elevation.canUseElevatedForPath
@@ -20,6 +22,7 @@ import java.nio.file.StandardCopyOption
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 
 data class TrashReport(
@@ -35,8 +38,12 @@ class TrashRepository private constructor(
 ) {
 
     private val dao = db.trashDao()
+    private val settingsRepo = SettingsRepository(appContext)
     private val safGrants = SafGrants(appContext)
     private val safBridge = SafBridge(appContext, safGrants)
+
+    private suspend fun isSafEnabled(): Boolean =
+        runCatching { settingsRepo.settings.first().safAutoFallback }.getOrDefault(true)
 
     val entries: Flow<List<TrashEntry>> = dao.observeAll()
 
@@ -70,6 +77,7 @@ class TrashRepository private constructor(
         runCatching { Files.isSymbolicLink(file.toPath()) }.getOrDefault(false)
 
     private suspend fun safStatOf(file: File, volumes: List<AppVolume>): FileItem? {
+        if (!isSafEnabled()) return null
         val parent = file.parentFile ?: return null
         val name = file.name
         if (name.isEmpty()) return null
@@ -83,7 +91,7 @@ class TrashRepository private constructor(
         if (dir.mkdirs() || dir.isDirectory) return true
         if (elevatedForWrite(elevated, dir)?.mkdirs(dir) == true) return true
         val parent = dir.parentFile
-        if (parent != null && dir.name.isNotEmpty() && safBridge.makeDir(parent, dir.name, volumes)) {
+        if (isSafEnabled() && parent != null && dir.name.isNotEmpty() && safBridge.makeDir(parent, dir.name, volumes)) {
             return true
         }
         return false
@@ -159,7 +167,19 @@ class TrashRepository private constructor(
             size = size,
             deletedAt = System.currentTimeMillis()
         )
-        dao.insert(entry)
+        try {
+            dao.insert(entry)
+        } catch (t: Throwable) {
+            runCatching {
+                relocate(dest, file, elevated, volumes)
+                removeEntryDir(entry, elevated, volumes)
+            }
+            throw t
+        }
+        MediaScanHelper.scanPaths(
+            appContext,
+            listOfNotNull(file.absolutePath, file.parentFile?.absolutePath)
+        )
         return entry
     }
 
@@ -199,6 +219,7 @@ class TrashRepository private constructor(
             if (existsNoFollow(stored)) error(appContext.getString(R.string.data_trash_could_not_restore))
             removeEntryDir(entry, elevated, volumes)
             dao.remove(entry.id)
+            MediaScanHelper.scanTree(appContext, dest)
             dest
         }
     }
@@ -301,6 +322,7 @@ class TrashRepository private constructor(
     }
 
     private suspend fun relocateViaSaf(src: File, dst: File, volumes: List<AppVolume>): Boolean {
+        if (!isSafEnabled()) return false
         val dstParent = dst.parentFile ?: return false
         val dstHasSaf = safBridge.hasGrantFor(dstParent, volumes)
         val srcHasSaf = safBridge.hasGrantFor(src, volumes)

@@ -113,6 +113,10 @@ import com.kerneldroid.karchiver.ui.theme.KArchiverMotion
 import com.kerneldroid.karchiver.data.AppSettings
 import com.kerneldroid.karchiver.data.DEFAULT_DRAWER_TABS
 import com.kerneldroid.karchiver.data.SettingsRepository
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.distinctUntilChanged
+import com.kerneldroid.karchiver.data.IncomingUriResolver
 import com.kerneldroid.karchiver.data.elevation.ElevatedPolicy
 import com.kerneldroid.karchiver.data.elevation.NightzukuEngine
 import com.kerneldroid.karchiver.data.elevation.RootEngine
@@ -267,7 +271,10 @@ fun KArchiverRoot(
     val context = LocalContext.current
     val settingsRepo = remember { SettingsRepository(context.applicationContext) }
     val settings by produceState<AppSettings?>(initialValue = null, settingsRepo) {
-        settingsRepo.settings.collect { value = it }
+        settingsRepo.settings
+            .map { it.copy(lastPath = null, searchHistory = emptyList()) }
+            .distinctUntilChanged()
+            .collect { value = it }
     }
     val vm: BrowserViewModel = viewModel()
     val browserState by vm.state.collectAsStateWithLifecycle()
@@ -325,11 +332,8 @@ fun KArchiverRoot(
         val file = incomingFile ?: return@LaunchedEffect
         if (!ready) return@LaunchedEffect
         val parent = withContext(Dispatchers.IO) {
-            val cacheCanonical = runCatching { context.cacheDir.canonicalPath.trimEnd(File.separatorChar) }
-                .getOrElse { context.cacheDir.absolutePath.trimEnd(File.separatorChar) }
-            val fileCanonical = runCatching { file.canonicalPath }.getOrElse { file.absolutePath }
-            val inCache = fileCanonical == cacheCanonical || fileCanonical.startsWith(cacheCanonical + File.separator)
-            if (inCache) null else file.parentFile?.takeIf { it.isDirectory }
+            val inAppData = IncomingUriResolver.isInsideAppDataDir(file, context.dataDir)
+            if (inAppData) null else file.parentFile?.takeIf { it.isDirectory }
         }
         if (parent != null) {
             vm.navigateTo(parent)
@@ -424,8 +428,13 @@ fun KArchiverRoot(
 
     LaunchedEffect(settings) {
         val s = settings ?: return@LaunchedEffect
+        val savedLastPath = if (!ready && s.openLastFolder) {
+            runCatching { settingsRepo.settings.first().lastPath }.getOrNull()
+        } else {
+            null
+        }
         vm.initialize(
-            initialPath = s.lastPath.takeIf { s.openLastFolder },
+            initialPath = savedLastPath,
             hideHidden = s.hideHidden,
             sortBy = s.defaultSort,
             ascending = s.defaultAscending,

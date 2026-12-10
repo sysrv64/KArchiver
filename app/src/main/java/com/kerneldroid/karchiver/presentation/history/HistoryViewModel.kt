@@ -22,7 +22,6 @@ import kotlinx.coroutines.launch
 class HistoryViewModel(application: Application) : AndroidViewModel(application) {
 
     private val repo = HistoryRepository.get(application)
-    private val settingsRepo = SettingsRepository(application)
 
     private val query = MutableStateFlow("")
     val queryText: StateFlow<String> = query
@@ -30,18 +29,9 @@ class HistoryViewModel(application: Application) : AndroidViewModel(application)
     private val stored: StateFlow<List<HistoryEntry>> = repo.entries
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
-    private val typeFilter: StateFlow<TypeFilter> = settingsRepo.settings
-        .map { it.defaultTypeFilter }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), TypeFilter.ALL)
-
     val entries: StateFlow<List<HistoryEntry>> =
-        combine(stored, query, typeFilter) { entries, q, filter ->
-            val mappedFilter = when (filter) {
-                TypeFilter.ALL -> HistoryTypeFilter.ALL
-                TypeFilter.FOLDERS -> HistoryTypeFilter.FOLDERS
-                TypeFilter.FILES -> HistoryTypeFilter.FILES
-            }
-            val effective = parseSearchQuery(q).forHistory(mappedFilter)
+        combine(stored, query) { entries, q ->
+            val effective = parseSearchQuery(q).forHistory(HistoryTypeFilter.ALL)
             val filtered = if (effective.isEmpty) entries else entries.filter { effective.matches(it) }
             filtered.sortedByDescending { it.lastVisitedAt }
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())

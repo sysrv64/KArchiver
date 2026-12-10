@@ -78,7 +78,7 @@ class PrivilegedFSServiceCopyTest {
     }
 
     @Test
-    fun copyPathTransactional_rejectsRootSymlinkSrcAndSkipsNestedSymlinks() {
+    fun copyPathTransactional_rejectsRootSymlinkSrcAndPreservesNestedSymlinks() {
         val parent = tmp.newFolder("sym_src")
         val realFile = File(parent, "real.txt").apply { writeText("real") }
         val rootLink = File(parent, "root_link")
@@ -96,7 +96,9 @@ class PrivilegedFSServiceCopyTest {
         val dstDir = File(parent, "dst_dir")
         assertTrue(copyPathTransactional(srcDir, dstDir))
         assertEquals("ok", File(dstDir, "ok.txt").readText())
-        assertFalse(Files.exists(File(dstDir, "nested_link").toPath(), LinkOption.NOFOLLOW_LINKS))
+        val copiedLink = File(dstDir, "nested_link").toPath()
+        assertTrue(Files.isSymbolicLink(copiedLink))
+        assertEquals(realFile.toPath(), Files.readSymbolicLink(copiedLink))
         assertNoTempLeftovers(parent)
     }
 

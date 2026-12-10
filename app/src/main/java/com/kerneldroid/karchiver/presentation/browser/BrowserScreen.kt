@@ -296,8 +296,9 @@ fun BrowserScreen(
         if (state.query.isNotEmpty()) vm.setQuery("")
     }
 
-    BackHandler(enabled = searchActive || state.isSelectionMode || vm.canGoUp()) {
+    BackHandler(enabled = fabMenuExpanded || searchActive || state.isSelectionMode || vm.canGoUp()) {
         when {
+            fabMenuExpanded -> fabMenuExpanded = false
             searchActive -> closeSearch()
             state.isSelectionMode -> vm.clearSelection()
             else -> {
@@ -313,6 +314,7 @@ fun BrowserScreen(
             when {
                 event.isCtrlPressed && event.key == Key.F -> { searchActive = true; true }
                 event.key == Key.Escape -> when {
+                    fabMenuExpanded -> { fabMenuExpanded = false; true }
                     searchActive -> { closeSearch(); true }
                     state.isSelectionMode -> { vm.clearSelection(); true }
                     else -> false
