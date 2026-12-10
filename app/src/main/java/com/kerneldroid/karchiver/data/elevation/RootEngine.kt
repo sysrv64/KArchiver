@@ -217,7 +217,6 @@ object RootEngine : ElevatedFS {
                 "(cp -Lf -- $qSrc $qTmp 2>/dev/null || cat -- $qSrc > $qTmp) && " +
                 "[ ! -L $qTmp ] && [ -f $qTmp ] && " +
                 "chown $uid:$gid -- $qTmp && chmod 0600 -- $qTmp && " +
-                "(restorecon -- $qTmp 2>/dev/null || restorecon $qTmp 2>/dev/null || true) && " +
                 "mv -f -- $qTmp $qDst) || { rm -f -- $qTmp 2>/dev/null || true; false; }"
             runShellBool(fullCmd, timeoutMs = 600_000L)
         } catch (_: Exception) {

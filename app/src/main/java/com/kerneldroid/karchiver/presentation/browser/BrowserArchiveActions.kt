@@ -280,53 +280,55 @@ internal fun BrowserViewModel.resolveExtractConflict(
                     elevated,
                     _state.value.elevationMode
                 ).getOrNull()
-                val only: List<String> = if (listing != null) {
-                    val dirEntriesCache = HashMap<String, Map<String, FileItem>>()
-                    suspend fun entriesIn(dir: File): Map<String, FileItem> {
-                        return dirEntriesCache[dir.absolutePath] ?: run {
-                            val items = runCatching {
-                                repository.listDir(
-                                    dir,
-                                    elevated = elevated,
-                                    elevatedFirst = elevated != null && !dir.isDirectory
-                                )
-                            }.getOrDefault(emptyList())
-                            val map = HashMap<String, FileItem>(items.size)
-                            for (item in items) {
-                                map[item.name.lowercase(java.util.Locale.ROOT)] = item
-                            }
-                            dirEntriesCache[dir.absolutePath] = map
-                            map
-                        }
-                    }
-                    val result = ArrayList<String>()
-                    for (entry in listing.entries) {
-                        if (entry.isDir) continue
-                        val norm = normalizeArchiveEntryPath(entry.name)
-                        if (norm.isEmpty()) continue
-                        val segments = norm.split('/')
-                        var currentDir = request.destDir
-                        var blocked = false
-                        for (i in segments.indices) {
-                            val segLower = segments[i].lowercase(java.util.Locale.ROOT)
-                            val existingItem = entriesIn(currentDir)[segLower]
-                            if (i == segments.lastIndex) {
-                                if (existingItem != null) blocked = true
-                            } else {
-                                if (existingItem == null) break
-                                if (!existingItem.isDirectory) {
-                                    blocked = true
-                                    break
+                val only: List<String> = withContext(Dispatchers.Default) {
+                    if (listing != null) {
+                        val dirEntriesCache = HashMap<String, Map<String, FileItem>>()
+                        suspend fun entriesIn(dir: File): Map<String, FileItem> {
+                            return dirEntriesCache[dir.absolutePath] ?: run {
+                                val items = runCatching {
+                                    repository.listDir(
+                                        dir,
+                                        elevated = elevated,
+                                        elevatedFirst = elevated != null && !dir.isDirectory
+                                    )
+                                }.getOrDefault(emptyList())
+                                val map = HashMap<String, FileItem>(items.size)
+                                for (item in items) {
+                                    map[item.name.lowercase(java.util.Locale.ROOT)] = item
                                 }
-                                currentDir = existingItem.file
+                                dirEntriesCache[dir.absolutePath] = map
+                                map
                             }
                         }
-                        if (!blocked) result.add(norm)
+                        val result = ArrayList<String>()
+                        for (entry in listing.entries) {
+                            if (entry.isDir) continue
+                            val norm = normalizeArchiveEntryPath(entry.name)
+                            if (norm.isEmpty()) continue
+                            val segments = norm.split('/')
+                            var currentDir = request.destDir
+                            var blocked = false
+                            for (i in segments.indices) {
+                                val segLower = segments[i].lowercase(java.util.Locale.ROOT)
+                                val existingItem = entriesIn(currentDir)[segLower]
+                                if (i == segments.lastIndex) {
+                                    if (existingItem != null) blocked = true
+                                } else {
+                                    if (existingItem == null) break
+                                    if (!existingItem.isDirectory) {
+                                        blocked = true
+                                        break
+                                    }
+                                    currentDir = existingItem.file
+                                }
+                            }
+                            if (!blocked) result.add(norm)
+                        }
+                        result
+                    } else {
+                        val existingLower = request.existingNames.mapTo(HashSet()) { it.lowercase(java.util.Locale.ROOT) }
+                        request.topLevel.filterNot { existingLower.contains(it.lowercase(java.util.Locale.ROOT)) }
                     }
-                    result
-                } else {
-                    val existingLower = request.existingNames.mapTo(HashSet()) { it.lowercase(java.util.Locale.ROOT) }
-                    request.topLevel.filterNot { existingLower.contains(it.lowercase(java.util.Locale.ROOT)) }
                 }
                 if (only.isEmpty()) {
                     done(Result.failure(Exception("Nothing to extract")), request.destDir)

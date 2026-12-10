@@ -509,7 +509,11 @@ class FileSystemRepository {
             }
             val engine = elevated?.takeIf { canUseElevatedForPath(file.absolutePath, write = false) }
                 ?: error("Needs elevated access")
-            var copied = engine.copyInto(file, dest) && dest.exists()
+            var copied = if (engine is com.kerneldroid.karchiver.data.elevation.RootEngine) {
+                engine.stageFileForAppRead(file, dest) && dest.exists() && dest.canRead()
+            } else {
+                engine.copyInto(file, dest) && dest.exists() && dest.canRead()
+            }
             if (!copied) {
                 val pfd = engine.openReadFd(file.absolutePath)
                 if (pfd != null) {

@@ -72,7 +72,7 @@ fn rar50_scratch_cap(limits: &Limits) -> u64 {
 }
 
 fn rar50_scratch(limits: &Limits) -> Rar50Scratch {
-    Rar50Scratch::new(std::env::temp_dir(), rar50_scratch_cap(limits))
+    Rar50Scratch::new(crate::io_util::temp_dir(), rar50_scratch_cap(limits))
 }
 
 fn scoped_read_cancellation() -> (ReadCancellation, crate::io_util::CancelHookGuard) {
@@ -1138,7 +1138,13 @@ pub fn read_entry_bytes(
         }) as Box<dyn Write>)
     };
 
-    let opts = read_options(clean, &limits).with_cancellation(&cancel);
+    let scratch = rar50_scratch(&limits);
+    let total_cap = limits.max_total_size.min(ratio_allowance);
+    let opts = read_options(clean, &limits)
+        .with_rar50_scratch(&scratch)
+        .with_max_member_output_bytes(limits.max_entry_size)
+        .with_max_total_output_bytes(total_cap)
+        .with_cancellation(&cancel);
     let result = if volumes.len() == 1 {
         volumes[0].extract_to_with_options(opts, open_cb)
     } else {
@@ -1226,7 +1232,13 @@ pub fn search_content(
             }) as Box<dyn Write>),
         }
     };
-    let opts = read_options(clean, &limits).with_cancellation(&cancel);
+    let scratch = rar50_scratch(&limits);
+    let total_cap = limits.max_total_size.min(ratio_allowance);
+    let opts = read_options(clean, &limits)
+        .with_rar50_scratch(&scratch)
+        .with_max_member_output_bytes(limits.max_entry_size)
+        .with_max_total_output_bytes(total_cap)
+        .with_cancellation(&cancel);
     let result = if volumes.len() == 1 {
         volumes[0].extract_to_with_options(opts, open_cb)
     } else {

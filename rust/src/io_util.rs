@@ -1424,16 +1424,9 @@ pub fn spool_to_tempfile<R: Read>(
             limits.read_budget
         )));
     }
-    let log_dir = LOG_PATH
-        .lock()
-        .ok()
-        .and_then(|g| g.as_ref().and_then(|p| p.parent().map(|d| d.to_path_buf())));
-    let mut tmp = match log_dir {
-        Some(dir) if dir.is_dir() => {
-            tempfile::NamedTempFile::new_in(dir).or_else(|_| tempfile::NamedTempFile::new())?
-        }
-        _ => tempfile::NamedTempFile::new()?,
-    };
+    let dir = temp_dir();
+    let mut tmp =
+        tempfile::NamedTempFile::new_in(&dir).or_else(|_| tempfile::NamedTempFile::new())?;
     {
         let mut writer = BufWriter::with_capacity(IO_BUF_CAP, tmp.as_file_mut());
         if !prefix.is_empty() {
@@ -1452,6 +1445,21 @@ static LOG_WRITE_LOCK: Mutex<()> = Mutex::new(());
 
 /// Maximum size (1 MiB) of `karchiver-rust.log` before rotating to `.1`.
 pub const MAX_LOG_BYTES: u64 = 1024 * 1024;
+
+/// Returns the app-configured cache/temp directory (the parent of `LOG_PATH`
+/// when available) or falls back to `std::env::temp_dir()`.
+///
+/// On Android 8-12 (API 26-32), `std::env::temp_dir()` falls back to
+/// `/data/local/tmp` when `TMPDIR` is unset, which fails with `EACCES`.
+pub(crate) fn temp_dir() -> PathBuf {
+    if let Ok(guard) = LOG_PATH.lock()
+        && let Some(dir) = guard.as_ref().and_then(|p| p.parent())
+        && dir.is_dir()
+    {
+        return dir.to_path_buf();
+    }
+    std::env::temp_dir()
+}
 
 /// Route warnings to an append-only file in addition to stderr.
 pub fn set_log_path(path: Option<PathBuf>) {
