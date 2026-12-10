@@ -1,0 +1,42 @@
+{
+  "organization": "sysrv64",
+  "issue_fields": [
+    {
+      "name": "Priority",
+      "description": "Urgency and scheduling priority",
+      "data_type": "single_select",
+      "visibility": "all",
+      "options": [
+        { "name": "Critical", "description": "Blocking release, crash, data loss, or security issue", "color": "red" },
+        { "name": "High", "description": "Important defect or key milestone item", "color": "orange" },
+        { "name": "Medium", "description": "Normal planned priority", "color": "yellow" },
+        { "name": "Low", "description": "Nice-to-have or minor polish", "color": "green" }
+      ]
+    },
+    {
+      "name": "Area",
+      "description": "Universal subsystem affected across sysrv64 repositories",
+      "data_type": "single_select",
+      "visibility": "all",
+      "options": [
+        { "name": "UI", "description": "Interface, layout, theming, or UX", "color": "blue" },
+        { "name": "Core", "description": "Engine, native/Rust backend, or data layer", "color": "purple" },
+        { "name": "Platform", "description": "OS integration, storage, permissions, or hardware", "color": "orange" },
+        { "name": "DevOps", "description": "Build system, CI/CD, tests, or release pipeline", "color": "gray" },
+        { "name": "Docs", "description": "README, wiki, or specifications", "color": "green" }
+      ]
+    },
+    {
+      "name": "Size",
+      "description": "Rough effort estimate for planning and Kanban boards",
+      "data_type": "single_select",
+      "visibility": "all",
+      "options": [
+        { "name": "XS", "description": "Trivial change", "color": "green" },
+        { "name": "S", "description": "Small scoped change", "color": "blue" },
+        { "name": "M", "description": "Moderate multi-file change", "color": "yellow" },
+        { "name": "L", "description": "Large feature or refactor", "color": "red" }
+      ]
+    }
+  ]
+}

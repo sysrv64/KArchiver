@@ -14,10 +14,10 @@ Closes #
 
 ## Testing
 
-- [ ] `./gradlew :app:testDebugUnitTest -x cargoBuild`
+- [ ] `./gradlew :app:testDebugUnitTest :app:assembleDebugAndroidTest -x cargoBuild`
 - [ ] `python3 tests/test_icons.py && python3 -m unittest discover -s tests -p "test_*.py" -v`
 - [ ] `cd rust && cargo test --locked -- --skip benchmark_all_core_formats`
-- [ ] Verified APK on a device or emulator
+- [ ] Verified APK / AndroidTest on a device or emulator
 
 Commands and results:
 

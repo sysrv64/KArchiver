@@ -19,7 +19,7 @@ but your own diagnosis must be English. Keep the comment to 1-4 sentences.
   happens.
 - Never confirm a defect without naming a file you actually read and what it
   shows. If you read no matching code, the verdict is `needs-info` or
-  `invalid`, never `bug`.
+  `invalid`, never `confirmed`.
 - Separate observation from inference. Say what the code does; do not invent
   hidden context, motivations, versions, measurements, or causal links.
 - State uncertainty explicitly instead of filling gaps. If the report is
@@ -40,19 +40,23 @@ but your own diagnosis must be English. Keep the comment to 1-4 sentences.
 ## Reacting to the issue and PR templates
 
 This repository uses GitHub issue forms (`bug_report.yml`,
-`feature_request.yml`) and a pull request template. Verify the template was
-actually filled in, and treat missing required data as `needs-info`:
+`feature_request.yml`), organization Issue Types (`Bug`, `Feature`, `Task`,
+`Documentation`, `Question`, `Security`, `Chore`), organization Issue Fields
+(`Priority`, `Area`, `Size`), and a pull request template. Issues use Issue
+Types instead of type labels; PRs use dedicated `pr: *`, `good-pr`, and
+`needs-work` labels. Verify the template was actually filled in, and treat
+missing required data as `needs-info`:
 
 - A runtime bug (crash, freeze, wrong result) without logs is `needs-info`.
   Ask for Settings -> About -> Save logs, or the relevant logcat lines.
 - A bug report without the app version, device, or reproduction steps is
   `needs-info`. Ask for exactly the missing field.
 - A feature request with no concrete proposal (only "please add X" with no
-  behavior described) is `needs-info`, not `enhancement`.
+  behavior described) is `needs-info`, not `confirmed`.
 - An empty body, or a body that only repeats the template headings with no
   content, is `trash`.
 - A request already answered by the wiki, README or QA.md, with no bug behind
-  it, is `question`.
+  it, is `invalid` (point to the wiki and note it is a Question, not a bug).
 - A report that matches a documented limitation (see `repo_context.md`) is
   `invalid`, with the reason.
 

@@ -158,6 +158,13 @@ jobs:
           chmod +x ./gradlew
           ./gradlew :app:assembleDebug -x cargoBuild --no-daemon -x lint --stacktrace
 
+      - name: Build AndroidTest APK
+        env:
+          GITHUB_ACTOR: ${{ github.actor }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          ./gradlew :app:assembleDebugAndroidTest -x cargoBuild --no-daemon --stacktrace
+
       - name: Build signed release APK
         if: github.event_name != 'pull_request'
         env:
@@ -284,6 +291,14 @@ jobs:
           if-no-files-found: error
           compression-level: 0
 
+      - name: Upload AndroidTest APK
+        uses: actions/upload-artifact@v6
+        with:
+          name: KArchiver-androidTest
+          path: app/build/outputs/apk/androidTest/debug/*.apk
+          if-no-files-found: error
+          compression-level: 0
+
       - name: Upload release bundle
         if: steps.stage.outputs.has_release == 'true'
         uses: actions/upload-artifact@v6
@@ -308,3 +323,82 @@ jobs:
             echo "$(basename "$file"): $SIZE bytes, sha256 $HASH"
             echo "| $(basename "$file") | $SIZE | \`$HASH\` |" >> "$GITHUB_STEP_SUMMARY"
           done
+
+  android-test:
+    name: Android Instrumented Tests
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Download debug APK
+        uses: actions/download-artifact@v8
+        with:
+          name: KArchiver-debug
+          path: build/apks/debug
+
+      - name: Download AndroidTest APK
+        uses: actions/download-artifact@v8
+        with:
+          name: KArchiver-androidTest
+          path: build/apks/androidTest
+
+      - name: Enable KVM for hardware-accelerated emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -la /dev/kvm
+
+      - name: AVD cache
+        id: avd-cache
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.android/avd/*
+            ~/.android/adb*
+          key: avd-ci-api-34-aosp_atd-x86_64-pixel_6-v1
+
+      - name: Create AVD snapshot on cache miss
+        if: steps.avd-cache.outputs.cache-hit != 'true'
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: aosp_atd
+          arch: x86_64
+          profile: pixel_6
+          force-avd-creation: false
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          disable-animations: false
+          script: echo "CI AVD snapshot created"
+
+      - name: Run AndroidTest suite on emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: aosp_atd
+          arch: x86_64
+          profile: pixel_6
+          force-avd-creation: false
+          disk-size: 4096M
+          ram-size: 3072M
+          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          disable-animations: true
+          script: |
+            set -e
+            APP_APK=$(find build/apks/debug -name '*.apk' | head -n 1)
+            TEST_APK=$(find build/apks/androidTest -name '*.apk' | head -n 1)
+            python3 .github/scripts/run-instrumented-tests.py \
+              --app-apk "$APP_APK" \
+              --test-apk "$TEST_APK" \
+              --mode functional \
+              --logcat-out build/androidTest-logcat.txt
+
+      - name: Upload logcat on failure
+        if: failure()
+        uses: actions/upload-artifact@v6
+        with:
+          name: KArchiver-androidTest-logcat
+          path: build/androidTest-logcat.txt
+          if-no-files-found: ignore

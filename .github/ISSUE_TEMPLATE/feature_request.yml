@@ -1,7 +1,7 @@
 name: Feature request
 description: Propose a scoped change to KArchiver.
 title: "feat: "
-labels: ["enhancement"]
+type: Feature
 body:
   - type: checkboxes
     id: preflight

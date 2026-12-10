@@ -1,0 +1,60 @@
+name: Sync GitHub Governance
+
+on:
+  workflow_dispatch:
+    inputs:
+      sync_labels:
+        description: "Sync repository labels (delete redundant labels, create triage + PR labels)"
+        type: boolean
+        default: true
+      sync_org_types:
+        description: "Sync organization Issue Types on sysrv64 (requires ORG_ADMIN_TOKEN)"
+        type: boolean
+        default: true
+      sync_org_fields:
+        description: "Sync organization Issue Fields on sysrv64 (requires ORG_ADMIN_TOKEN)"
+        type: boolean
+        default: true
+      dry_run:
+        description: "Preview changes without modifying GitHub"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  sync:
+    name: Apply Labels, Org Issue Types & Issue Fields
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Sync repository labels
+        if: inputs.sync_labels == true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          DRY_FLAG=""
+          if [ "${{ inputs.dry_run }}" = "true" ]; then DRY_FLAG="--dry-run"; fi
+          python3 .github/scripts/sync-github-governance.py \
+            --repo "${{ github.repository }}" \
+            --labels $DRY_FLAG
+
+      - name: Sync organization Issue Types and Issue Fields
+        if: inputs.sync_org_types == true || inputs.sync_org_fields == true
+        env:
+          GH_TOKEN: ${{ secrets.ORG_ADMIN_TOKEN || secrets.PROJECT_TOKEN }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::warning::ORG_ADMIN_TOKEN (or PROJECT_TOKEN with org admin scopes) is not set; skipping org Issue Types/Fields sync."
+            exit 0
+          fi
+          FLAGS=""
+          if [ "${{ inputs.sync_org_types }}" = "true" ]; then FLAGS="$FLAGS --org-types"; fi
+          if [ "${{ inputs.sync_org_fields }}" = "true" ]; then FLAGS="$FLAGS --org-fields"; fi
+          if [ "${{ inputs.dry_run }}" = "true" ]; then FLAGS="$FLAGS --dry-run"; fi
+          python3 .github/scripts/sync-github-governance.py \
+            --org "${{ github.repository_owner }}" \
+            $FLAGS

@@ -1,0 +1,116 @@
+{
+  "repository": "sysrv64/KArchiver",
+  "delete_labels": [
+    "bug",
+    "enhancement",
+    "documentation",
+    "question",
+    "priority:high",
+    "priority:medium",
+    "priority:low"
+  ],
+  "labels": [
+    {
+      "name": "needs-info",
+      "color": "d4c5f9",
+      "description": "Missing reproduction steps, version, logs, or required details",
+      "scope": "shared"
+    },
+    {
+      "name": "confirmed",
+      "color": "0e8a16",
+      "description": "Reproduced or verified against the codebase",
+      "scope": "issue"
+    },
+    {
+      "name": "blocked",
+      "color": "b60205",
+      "description": "Waiting on an upstream fix, external dependency, or decision",
+      "scope": "shared"
+    },
+    {
+      "name": "duplicate",
+      "color": "cfd3d7",
+      "description": "Already tracked by another issue or pull request",
+      "scope": "shared"
+    },
+    {
+      "name": "invalid",
+      "color": "e4e669",
+      "description": "Not a bug, expected behavior, or documented limitation",
+      "scope": "issue"
+    },
+    {
+      "name": "wontfix",
+      "color": "ededed",
+      "description": "Out of scope or intentionally will not be implemented",
+      "scope": "shared"
+    },
+    {
+      "name": "trash",
+      "color": "b60205",
+      "description": "Spam, abuse, or empty submission",
+      "scope": "shared"
+    },
+    {
+      "name": "good first issue",
+      "color": "7057ff",
+      "description": "Scoped task suitable for new contributors",
+      "scope": "issue"
+    },
+    {
+      "name": "help wanted",
+      "color": "008672",
+      "description": "Community contributions are welcome",
+      "scope": "issue"
+    },
+    {
+      "name": "pr: feature",
+      "color": "a2eeef",
+      "description": "PR introduces new functionality or enhancement",
+      "scope": "pull_request"
+    },
+    {
+      "name": "pr: fix",
+      "color": "d73a4a",
+      "description": "PR fixes a bug or regression",
+      "scope": "pull_request"
+    },
+    {
+      "name": "pr: refactor",
+      "color": "5319e7",
+      "description": "PR refactors code without changing user-facing behavior",
+      "scope": "pull_request"
+    },
+    {
+      "name": "pr: docs",
+      "color": "0075ca",
+      "description": "PR updates documentation only",
+      "scope": "pull_request"
+    },
+    {
+      "name": "pr: ci",
+      "color": "bfdadc",
+      "description": "PR updates CI/CD workflows, tests, or build tooling",
+      "scope": "pull_request"
+    },
+    {
+      "name": "pr: breaking",
+      "color": "b60205",
+      "description": "PR introduces a breaking change",
+      "scope": "pull_request"
+    },
+    {
+      "name": "good-pr",
+      "color": "0e8a16",
+      "description": "Reviewed PR: clean diff, solves stated problem, follows conventions",
+      "scope": "pull_request"
+    },
+    {
+      "name": "needs-work",
+      "color": "fbca04",
+      "description": "Legitimate PR that still needs fixes, tests, or style adjustments",
+      "scope": "pull_request"
+    }
+  ]
+}

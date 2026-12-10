@@ -1,0 +1,307 @@
+name: Emulator Verification & Screenshots
+
+on:
+  workflow_dispatch:
+    inputs:
+      emulator_mode:
+        description: "Emulator mode: real (full Google APIs) or static (lightweight cached AOSP ATD)"
+        type: choice
+        default: real
+        options:
+          - real
+          - static
+      task:
+        description: "What to run: all (full tests + screenshots), tests only, or screenshots only"
+        type: choice
+        default: all
+        options:
+          - all
+          - tests
+          - screenshots
+      api_level:
+        description: "Android API level"
+        type: choice
+        default: "34"
+        options:
+          - "34"
+          - "35"
+          - "33"
+      theme:
+        description: "UI theme for captured screenshots"
+        type: choice
+        default: dark
+        options:
+          - dark
+          - light
+          - oled
+      commit_screenshots:
+        description: "Commit captured PNGs into screenshots/ on this branch"
+        type: boolean
+        default: true
+  workflow_call:
+    inputs:
+      emulator_mode:
+        type: string
+        default: real
+      task:
+        type: string
+        default: all
+      api_level:
+        type: string
+        default: "34"
+      theme:
+        type: string
+        default: dark
+      commit_screenshots:
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: karchiver-emulator-${{ github.ref }}-${{ inputs.emulator_mode || 'real' }}-${{ inputs.task || 'all' }}
+  cancel-in-progress: true
+
+jobs:
+  build-apks:
+    name: Build x86_64 Debug & AndroidTest APKs
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          submodules: recursive
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 17
+          cache: gradle
+
+      - name: Setup Android SDK
+        run: |
+          set -e
+          if [ -x /usr/local/lib/android/sdk/cmdline-tools/latest/bin/sdkmanager ]; then
+            SDK=/usr/local/lib/android/sdk
+          else
+            sudo apt-get update -qq && sudo apt-get install -y -qq unzip > /dev/null
+            SDK="$HOME/android-sdk"
+            mkdir -p "$SDK/cmdline-tools"
+            curl -sSLo /tmp/cmdtools.zip https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
+            unzip -q /tmp/cmdtools.zip -d "$SDK/cmdline-tools"
+            mv "$SDK/cmdline-tools/cmdline-tools" "$SDK/cmdline-tools/latest"
+            rm /tmp/cmdtools.zip
+          fi
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$SDK/ndk/28.2.13676358" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_ROOT=$SDK/ndk/28.2.13676358" >> "$GITHUB_ENV"
+          echo "$SDK/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+          echo "$SDK/platform-tools" >> "$GITHUB_PATH"
+          export ANDROID_SDK_ROOT="$SDK"
+          export PATH="$SDK/cmdline-tools/latest/bin:$PATH"
+          yes | sdkmanager --licenses > /dev/null
+          sdkmanager --install "platforms;android-37.2" || sdkmanager --install "platforms;android-37.0"
+          sdkmanager --install "build-tools;37.0.0"
+          sdkmanager --install "ndk;28.2.13676358"
+          if [ -d "$SDK/platforms/android-37.2" ] && [ ! -e "$SDK/platforms/android-37" ]; then
+            ln -s android-37.2 "$SDK/platforms/android-37"
+          elif [ -d "$SDK/platforms/android-37.0" ] && [ ! -e "$SDK/platforms/android-37" ]; then
+            ln -s android-37.0 "$SDK/platforms/android-37"
+          fi
+
+      - name: Install Rust pinned toolchain (x86_64)
+        run: |
+          TOOLCHAIN=$(grep -E '^\s*channel\s*=' rust/rust-toolchain.toml | cut -d'"' -f2)
+          rustup toolchain install "$TOOLCHAIN"
+          rustup target add --toolchain "$TOOLCHAIN" x86_64-linux-android
+
+      - name: Install cargo-ndk
+        run: command -v cargo-ndk >/dev/null 2>&1 || cargo install cargo-ndk --locked
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+
+      - name: Build Rust .so for x86_64
+        run: |
+          cd rust
+          cargo ndk -t x86_64 --platform 26 -o ../app/src/main/jniLibs build --release --lib --locked
+          ls -la ../app/src/main/jniLibs/x86_64/
+
+      - name: Generate throwaway debug keystore
+        run: |
+          set -e
+          export DEBUG_STORE_PASSWORD=$(head -c 48 /dev/urandom | base64 | tr -d '/+=' | head -c 40)
+          keytool -genkeypair -v -keystore "$RUNNER_TEMP/karchiver-debug.jks" -alias karchiver-debug \
+            -keyalg RSA -keysize 2048 -validity 30 -storetype PKCS12 \
+            -storepass:env DEBUG_STORE_PASSWORD -keypass:env DEBUG_STORE_PASSWORD \
+            -dname "CN=KArchiver Debug, OU=CI, O=KArchiver, C=US" 2>&1 | tail -2
+          {
+            echo "KARCHIVER_DEBUG_KEYSTORE=$RUNNER_TEMP/karchiver-debug.jks"
+            echo "KARCHIVER_DEBUG_KEY_ALIAS=karchiver-debug"
+            echo "KARCHIVER_DEBUG_STORE_PASSWORD=$DEBUG_STORE_PASSWORD"
+            echo "KARCHIVER_DEBUG_KEY_PASSWORD=$DEBUG_STORE_PASSWORD"
+          } >> "$GITHUB_ENV"
+
+      - name: Assemble debug and androidTest APKs
+        run: |
+          chmod +x ./gradlew
+          ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest -x cargoBuild --no-daemon -x lint --stacktrace
+
+      - name: Upload APKs for emulator job
+        uses: actions/upload-artifact@v6
+        with:
+          name: karchiver-emulator-apks
+          path: |
+            app/build/outputs/apk/debug/*.apk
+            app/build/outputs/apk/androidTest/debug/*.apk
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
+
+  emulator-run:
+    name: Emulator (${{ inputs.emulator_mode || 'real' }} / API ${{ inputs.api_level || '34' }} / ${{ inputs.task || 'all' }})
+    needs: build-apks
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      EMULATOR_MODE: ${{ inputs.emulator_mode || 'real' }}
+      TASK_MODE: ${{ inputs.task || 'all' }}
+      API_LEVEL: ${{ inputs.api_level || '34' }}
+      UI_THEME: ${{ inputs.theme || 'dark' }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Download built APKs
+        uses: actions/download-artifact@v8
+        with:
+          name: karchiver-emulator-apks
+          path: build/emulator-apks
+
+      - name: Enable KVM for hardware-accelerated emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -la /dev/kvm
+
+      - name: Resolve emulator image profile
+        id: profile
+        run: |
+          if [ "$EMULATOR_MODE" = "static" ]; then
+            echo "target=aosp_atd" >> "$GITHUB_OUTPUT"
+            echo "profile=pixel_6" >> "$GITHUB_OUTPUT"
+            echo "cache_avd=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "target=google_apis" >> "$GITHUB_OUTPUT"
+            echo "profile=pixel_6" >> "$GITHUB_OUTPUT"
+            echo "cache_avd=false" >> "$GITHUB_OUTPUT"
+          fi
+          case "$TASK_MODE" in
+            tests) echo "runner_mode=functional" >> "$GITHUB_OUTPUT" ;;
+            screenshots) echo "runner_mode=screenshots" >> "$GITHUB_OUTPUT" ;;
+            *) echo "runner_mode=all" >> "$GITHUB_OUTPUT" ;;
+          esac
+
+      - name: Prepare showcase media assets (.apk, .svg, .png, .mp4, .zip)
+        if: steps.profile.outputs.runner_mode != 'functional'
+        run: |
+          set -e
+          if ! command -v ffmpeg >/dev/null 2>&1; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg > /dev/null
+          fi
+          APP_APK=$(find build/emulator-apks -name '*.apk' ! -name '*-androidTest.apk' | head -n 1)
+          python3 .github/scripts/prepare-showcase-assets.py \
+            --apk "$APP_APK" \
+            --out-dir "$RUNNER_TEMP/showcase-assets" \
+            --require-mp4
+          ls -lh "$RUNNER_TEMP/showcase-assets"
+
+      - name: AVD cache (static emulator mode)
+        id: avd-cache
+        if: steps.profile.outputs.cache_avd == 'true'
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.android/avd/*
+            ~/.android/adb*
+          key: avd-static-api-${{ env.API_LEVEL }}-aosp_atd-x86_64-pixel_6-v1
+
+      - name: Create cached AVD snapshot (static mode cache miss)
+        if: steps.profile.outputs.cache_avd == 'true' && steps.avd-cache.outputs.cache-hit != 'true'
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ env.API_LEVEL }}
+          target: aosp_atd
+          arch: x86_64
+          profile: pixel_6
+          force-avd-creation: false
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          disable-animations: false
+          script: echo "Static AVD snapshot created"
+
+      - name: Run full functional tests and screenshots on emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ env.API_LEVEL }}
+          target: ${{ steps.profile.outputs.target }}
+          arch: x86_64
+          profile: ${{ steps.profile.outputs.profile }}
+          force-avd-creation: false
+          disk-size: 4096M
+          ram-size: 3072M
+          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          disable-animations: true
+          script: |
+            set -e
+            APP_APK=$(find build/emulator-apks -name '*.apk' ! -name '*-androidTest.apk' | head -n 1)
+            TEST_APK=$(find build/emulator-apks -name '*-androidTest.apk' | head -n 1)
+            EXTRA_ARGS=""
+            if [ "${{ steps.profile.outputs.runner_mode }}" != "functional" ]; then
+              EXTRA_ARGS="--showcase-assets $RUNNER_TEMP/showcase-assets --screenshots-out screenshots --theme $UI_THEME"
+            fi
+            python3 .github/scripts/run-instrumented-tests.py \
+              --app-apk "$APP_APK" \
+              --test-apk "$TEST_APK" \
+              --mode "${{ steps.profile.outputs.runner_mode }}" \
+              $EXTRA_ARGS \
+              --logcat-out build/androidTest-logcat.txt
+
+      - name: Upload captured screenshots
+        if: steps.profile.outputs.runner_mode != 'functional'
+        uses: actions/upload-artifact@v6
+        with:
+          name: karchiver-screenshots-${{ env.EMULATOR_MODE }}-api${{ env.API_LEVEL }}-${{ env.UI_THEME }}
+          path: screenshots/*.png
+          if-no-files-found: error
+
+      - name: Upload logcat on failure
+        if: failure()
+        uses: actions/upload-artifact@v6
+        with:
+          name: karchiver-emulator-logcat
+          path: build/androidTest-logcat.txt
+          if-no-files-found: ignore
+
+      - name: Commit updated screenshots to repository
+        if: >
+          steps.profile.outputs.runner_mode != 'functional' &&
+          (inputs.commit_screenshots == true) &&
+          github.event_name != 'pull_request'
+        run: |
+          set -e
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add screenshots/*.png
+          if git diff --cached --quiet; then
+            echo "No screenshot changes to commit."
+            exit 0
+          fi
+          git commit -m "chore(ci): update UI screenshots from emulator (${EMULATOR_MODE}, API ${API_LEVEL}, ${UI_THEME})"
+          git push origin "HEAD:${GITHUB_REF_NAME}"

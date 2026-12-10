@@ -1,0 +1,48 @@
+{
+  "organization": "sysrv64",
+  "stock_types": ["Bug", "Feature", "Task"],
+  "issue_types": [
+    {
+      "name": "Bug",
+      "description": "A reproducible defect or unexpected behavior",
+      "color": "red",
+      "is_enabled": true
+    },
+    {
+      "name": "Feature",
+      "description": "A request for new functionality or an enhancement",
+      "color": "blue",
+      "is_enabled": true
+    },
+    {
+      "name": "Task",
+      "description": "A concrete piece of work or checklist item",
+      "color": "yellow",
+      "is_enabled": true
+    },
+    {
+      "name": "Documentation",
+      "description": "Improvements, fixes, or additions to docs, wiki, or guides",
+      "color": "green",
+      "is_enabled": true
+    },
+    {
+      "name": "Question",
+      "description": "Support question or usage clarification",
+      "color": "purple",
+      "is_enabled": true
+    },
+    {
+      "name": "Security",
+      "description": "Security vulnerability, hardening, or safety issue",
+      "color": "pink",
+      "is_enabled": true
+    },
+    {
+      "name": "Chore",
+      "description": "Maintenance, refactoring, dependencies, or CI/DevOps work",
+      "color": "gray",
+      "is_enabled": true
+    }
+  ]
+}

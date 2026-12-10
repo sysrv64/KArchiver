@@ -33,7 +33,10 @@
 | `rust/src/` | The archive core: `jni_bridge.rs` (JNI ABI), `backend/` (zip, 7z, tar, rar, single-stream), `io_util.rs` (path safety, limits), `content_search.rs`. Archive read/write bugs go here. |
 | `rust/tests/` | Rust integration tests. |
 | `app/src/test/` | JVM unit tests for pure Kotlin logic. |
-| `.github/workflows/build.yml` | CI: builds and signs debug and release APKs. |
+| `app/src/androidTest/` | Android instrumented tests (Rust FUSE/archive tests, SAF/file workflows, UI & showcase screenshots). |
+| `.github/workflows/build.yml` | CI: builds debug/release/androidTest APKs and runs AndroidTest on emulator. |
+| `.github/workflows/emulator.yml` | Emulator verification (`real` / `static`) and UI screenshot capture into `screenshots/`. |
+| `.github/workflows/project-sync.yml` | Automatically syncs issues and PRs to personal Kanban `AndroidProject` and applies `pr: *` labels. |
 | `README.md`, `[Wiki](https://github.com/sysrv64/KArchiver/wiki)` | Feature list and user-facing questions/answers. |
 
 ## Conventions and code style

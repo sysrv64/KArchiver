@@ -1,21 +1,9 @@
 {
   "labels": [
     {
-      "name": "bug",
-      "color": "d73a4a",
-      "description": "Confirmed bug: the claimed behavior reproduces and is backed up by the code",
-      "applies_to": ["issue"]
-    },
-    {
-      "name": "enhancement",
-      "color": "a2eeef",
-      "description": "A well-reasoned proposal for an improvement or new functionality",
-      "applies_to": ["issue"]
-    },
-    {
-      "name": "question",
-      "color": "d876e3",
-      "description": "A genuine question about using or understanding the project, not a bug report",
+      "name": "confirmed",
+      "color": "0e8a16",
+      "description": "Reproduced or verified against the codebase (Issue Type classifies Bug/Feature/Question/Documentation)",
       "applies_to": ["issue"]
     },
     {
@@ -37,10 +25,40 @@
       "applies_to": ["issue", "pull_request"]
     },
     {
-      "name": "documentation",
-      "color": "0075ca",
-      "description": "About documentation, not code",
+      "name": "trash",
+      "color": "b60205",
+      "description": "Junk: spam, ads, abuse, or no real content",
       "applies_to": ["issue", "pull_request"]
+    },
+    {
+      "name": "pr: feature",
+      "color": "a2eeef",
+      "description": "PR introduces new functionality or enhancement",
+      "applies_to": ["pull_request"]
+    },
+    {
+      "name": "pr: fix",
+      "color": "d73a4a",
+      "description": "PR fixes a bug or regression",
+      "applies_to": ["pull_request"]
+    },
+    {
+      "name": "pr: refactor",
+      "color": "5319e7",
+      "description": "PR refactors code without changing user-facing behavior",
+      "applies_to": ["pull_request"]
+    },
+    {
+      "name": "pr: docs",
+      "color": "0075ca",
+      "description": "PR updates documentation only",
+      "applies_to": ["pull_request"]
+    },
+    {
+      "name": "pr: ci",
+      "color": "bfdadc",
+      "description": "PR updates CI/CD workflows, tests, or build tooling",
+      "applies_to": ["pull_request"]
     },
     {
       "name": "good-pr",
@@ -53,12 +71,6 @@
       "color": "fbca04",
       "description": "A legitimate PR, but the diff has issues: style, bugs, missing tests",
       "applies_to": ["pull_request"]
-    },
-    {
-      "name": "trash",
-      "color": "b60205",
-      "description": "Junk: spam, ads, abuse, or no real content",
-      "applies_to": ["issue", "pull_request"]
     }
   ]
 }

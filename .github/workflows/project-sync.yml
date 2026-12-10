@@ -1,0 +1,296 @@
+name: Project Sync & PR Labels
+
+on:
+  issues:
+    types: [opened, reopened, transferred]
+  pull_request_target:
+    types: [opened, reopened, edited, ready_for_review]
+  workflow_dispatch:
+    inputs:
+      sync_open:
+        description: "Backfill all currently open issues and pull requests into AndroidProject"
+        type: boolean
+        default: true
+
+permissions:
+  issues: write
+  pull-requests: write
+
+concurrency:
+  group: project-sync-${{ github.event_name }}-${{ github.event.issue.number || github.event.pull_request.number || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  label-pr:
+    name: Auto-label Pull Request
+    if: github.event_name == 'pull_request_target'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Apply PR-only type label from conventional title
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          REPO: ${{ github.repository }}
+        run: |
+          python3 - <<'PY'
+          import os, re, subprocess, sys
+
+          title = os.environ["PR_TITLE"].strip()
+          pr_num = os.environ["PR_NUMBER"]
+          repo = os.environ["REPO"]
+
+          labels = []
+          m = re.match(r"^([a-zA-Z]+)(?:\([^)]*\))?(!)?\s*:", title)
+          if m:
+              kind = m.group(1).lower()
+              breaking = bool(m.group(2))
+              mapping = {
+                  "feat": "pr: feature",
+                  "feature": "pr: feature",
+                  "fix": "pr: fix",
+                  "bugfix": "pr: fix",
+                  "perf": "pr: refactor",
+                  "refactor": "pr: refactor",
+                  "docs": "pr: docs",
+                  "ci": "pr: ci",
+                  "build": "pr: ci",
+                  "chore": "pr: ci",
+                  "test": "pr: ci",
+              }
+              if kind in mapping:
+                  labels.append(mapping[kind])
+              if breaking:
+                  labels.append("pr: breaking")
+
+          if not labels:
+              print(f"No conventional prefix matched for PR #{pr_num}: {title!r}")
+              sys.exit(0)
+
+          for label in labels:
+              res = subprocess.run(
+                  ["gh", "pr", "edit", pr_num, "-R", repo, "--add-label", label],
+                  text=True,
+                  capture_output=True,
+              )
+              if res.returncode == 0:
+                  print(f"Applied label {label!r} to PR #{pr_num}")
+              else:
+                  print(f"WARN: could not add label {label!r}: {res.stderr.strip()}", file=sys.stderr)
+          PY
+
+  add-to-android-project:
+    name: Add to AndroidProject Kanban
+    runs-on: ubuntu-latest
+    steps:
+      - name: Sync Issue/PR to personal AndroidProject
+        env:
+          GH_TOKEN: ${{ secrets.PROJECT_TOKEN }}
+          REPO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PROJECT_OWNER: ${{ vars.ANDROID_PROJECT_OWNER || 'kerneldroid' }}
+          PROJECT_TITLE: ${{ vars.ANDROID_PROJECT_TITLE || 'AndroidProject' }}
+          PROJECT_NUMBER: ${{ vars.ANDROID_PROJECT_NUMBER || '' }}
+          EVENT_NAME: ${{ github.event_name }}
+          SYNC_OPEN: ${{ inputs.sync_open || 'false' }}
+          ITEM_NODE_ID: ${{ github.event.issue.node_id || github.event.pull_request.node_id || '' }}
+          IS_PR: ${{ github.event_name == 'pull_request_target' }}
+          REPO: ${{ github.repository }}
+        run: |
+          python3 - <<'PY'
+          import json, os, subprocess, sys
+
+          token = os.environ.get("GH_TOKEN", "").strip()
+          event_name = os.environ["EVENT_NAME"]
+          if not token:
+              msg = (
+                  "Secret PROJECT_TOKEN is not configured. Create a GitHub PAT with `project` "
+                  "(and `repo` for private repos) scope and add it as repository secret PROJECT_TOKEN "
+                  "so Issues and PRs can be added to personal project AndroidProject."
+              )
+              print(f"::warning::{msg}")
+              summary = os.environ.get("GITHUB_STEP_SUMMARY")
+              if summary:
+                  with open(summary, "a", encoding="utf-8") as fh:
+                      fh.write(f"### AndroidProject Sync Skipped\n\n{msg}\n")
+              sys.exit(1 if event_name == "workflow_dispatch" else 0)
+
+          def gql(query: str, variables: dict, use_repo_token: bool = False) -> dict:
+              env = os.environ.copy()
+              if use_repo_token:
+                  env["GH_TOKEN"] = os.environ["REPO_TOKEN"]
+              cmd = ["gh", "api", "graphql", "-f", f"query={query}"]
+              for k, v in variables.items():
+                  if isinstance(v, int):
+                      cmd.extend(["-F", f"{k}={v}"])
+                  else:
+                      cmd.extend(["-f", f"{k}={v}"])
+              res = subprocess.run(cmd, env=env, text=True, capture_output=True)
+              if res.returncode != 0:
+                  raise RuntimeError(f"GraphQL failed: {res.stderr.strip() or res.stdout.strip()}")
+              data = json.loads(res.stdout)
+              if data.get("errors"):
+                  raise RuntimeError(f"GraphQL errors: {data['errors']}")
+              return data["data"]
+
+          owner = os.environ["PROJECT_OWNER"]
+          title = os.environ["PROJECT_TITLE"]
+          explicit_num = os.environ.get("PROJECT_NUMBER", "").strip()
+
+          project = None
+          if explicit_num.isdigit():
+              data = gql(
+                  """
+                  query($login: String!, $number: Int!) {
+                    user(login: $login) {
+                      projectV2(number: $number) {
+                        id
+                        title
+                        url
+                        fields(first: 30) {
+                          nodes {
+                            ... on ProjectV2SingleSelectField {
+                              id
+                              name
+                              options { id name }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                  """,
+                  {"login": owner, "number": int(explicit_num)},
+              )
+              project = (data.get("user") or {}).get("projectV2")
+          else:
+              data = gql(
+                  """
+                  query($login: String!) {
+                    user(login: $login) {
+                      projectsV2(first: 50) {
+                        nodes {
+                          id
+                          number
+                          title
+                          url
+                          closed
+                          fields(first: 30) {
+                            nodes {
+                              ... on ProjectV2SingleSelectField {
+                                id
+                                name
+                                options { id name }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                  """,
+                  {"login": owner},
+              )
+              nodes = ((data.get("user") or {}).get("projectsV2") or {}).get("nodes") or []
+              for node in nodes:
+                  if node and not node.get("closed") and node.get("title", "").strip().lower() == title.lower():
+                      project = node
+                      break
+
+          if not project:
+              raise RuntimeError(f"Could not find open personal Project V2 titled {title!r} under user {owner!r}")
+
+          project_id = project["id"]
+          print(f"Resolved project: {project['title']} ({project['url']})")
+
+          status_field = None
+          for field in (project.get("fields") or {}).get("nodes") or []:
+              if field and field.get("name", "").lower() == "status" and field.get("options"):
+                  status_field = field
+                  break
+
+          def pick_status_option(is_pr: bool) -> str | None:
+              if not status_field:
+                  return None
+              options = status_field["options"]
+              preferred = (
+                  ["in review", "review", "in progress", "todo", "backlog"]
+                  if is_pr
+                  else ["todo", "to do", "backlog", "triage", "ready"]
+              )
+              by_lower = {opt["name"].strip().lower(): opt["id"] for opt in options}
+              for name in preferred:
+                  if name in by_lower:
+                      return by_lower[name]
+              return options[0]["id"]
+
+          def add_item(content_id: str, is_pr: bool) -> None:
+              res = gql(
+                  """
+                  mutation($projectId: ID!, $contentId: ID!) {
+                    addProjectV2ItemById(input: {projectId: $projectId, contentId: $contentId}) {
+                      item {
+                        id
+                        fieldValueByName(name: "Status") {
+                          ... on ProjectV2ItemFieldSingleSelectValue { name }
+                        }
+                      }
+                    }
+                  }
+                  """,
+                  {"projectId": project_id, "contentId": content_id},
+              )
+              item = res["addProjectV2ItemById"]["item"]
+              item_id = item["id"]
+              cur_status = (item.get("fieldValueByName") or {}).get("name")
+              print(f"Synced item {content_id} -> project item {item_id} (current status: {cur_status})")
+              if not cur_status and status_field:
+                  opt_id = pick_status_option(is_pr)
+                  if opt_id:
+                      gql(
+                          """
+                          mutation($projectId: ID!, $itemId: ID!, $fieldId: ID!, $optionId: String!) {
+                            updateProjectV2ItemFieldValue(
+                              input: {
+                                projectId: $projectId,
+                                itemId: $itemId,
+                                fieldId: $fieldId,
+                                value: { singleSelectOptionId: $optionId }
+                              }
+                            ) { projectV2Item { id } }
+                          }
+                          """,
+                          {
+                              "projectId": project_id,
+                              "itemId": item_id,
+                              "fieldId": status_field["id"],
+                              "optionId": opt_id,
+                          },
+                      )
+                      print(f"Assigned initial Kanban status option {opt_id} to item {item_id}")
+
+          if event_name == "workflow_dispatch" and os.environ.get("SYNC_OPEN") == "true":
+              repo_owner, repo_name = os.environ["REPO"].split("/", 1)
+              open_data = gql(
+                  """
+                  query($owner: String!, $name: String!) {
+                    repository(owner: $owner, name: $name) {
+                      issues(states: OPEN, first: 100) { nodes { id number } }
+                      pullRequests(states: OPEN, first: 100) { nodes { id number } }
+                    }
+                  }
+                  """,
+                  {"owner": repo_owner, "name": repo_name},
+                  use_repo_token=True,
+              )
+              repo_obj = open_data["repository"]
+              for issue in repo_obj["issues"]["nodes"]:
+                  add_item(issue["id"], is_pr=False)
+              for pr in repo_obj["pullRequests"]["nodes"]:
+                  add_item(pr["id"], is_pr=True)
+          else:
+              node_id = os.environ.get("ITEM_NODE_ID", "").strip()
+              if not node_id:
+                  print("No issue or PR node_id in event payload; nothing to sync.")
+                  sys.exit(0)
+              add_item(node_id, is_pr=os.environ.get("IS_PR", "").lower() == "true")
+          PY

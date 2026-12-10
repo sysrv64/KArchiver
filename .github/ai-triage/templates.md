@@ -34,7 +34,7 @@ no thumbnail.
 ### Pattern: request already answered by the wiki or QA
 **Recognize when:** the issue asks how to do something that is already
 covered by the wiki, with no bug behind it.
-**Verdict / label:** valid / question
+**Verdict / label:** valid / invalid
 **Canned comment:**
 > This is covered by the documentation: see the wiki
 > (https://github.com/sysrv64/KArchiver/wiki). If something there
