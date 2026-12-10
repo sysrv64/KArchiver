@@ -3,8 +3,6 @@ package com.kerneldroid.karchiver.presentation.history
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import com.kerneldroid.karchiver.data.SettingsRepository
-import com.kerneldroid.karchiver.data.TypeFilter
 import com.kerneldroid.karchiver.data.history.HistoryEntry
 import com.kerneldroid.karchiver.data.history.HistoryRepository
 import com.kerneldroid.karchiver.data.history.HistoryTypeFilter

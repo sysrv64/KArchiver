@@ -7,6 +7,7 @@ import android.os.ParcelFileDescriptor
 import android.system.Os
 import com.kerneldroid.karchiver.data.elevation.ElevatedFS
 import com.kerneldroid.karchiver.data.elevation.NightzukuEngine
+import com.kerneldroid.karchiver.data.elevation.RootEngine
 import com.kerneldroid.karchiver.data.elevation.ShizukuEngine
 import com.kerneldroid.karchiver.data.elevation.canUseElevatedForPath
 import com.kerneldroid.karchiver.data.elevation.elevationEngineFor
@@ -333,18 +334,24 @@ class KArchiverTextBackend(private val appContext: Context) : TextDocumentBacken
                         val eng = elevationEngineFor(settings.elevationMode)
                             ?.takeIf { canUseElevatedForPath(archive.absolutePath, write = false, settings.elevatedScopes) }
                             ?: error("Cannot read archive")
-                        val st = eng.stat(archive.absolutePath)
-                        if (st != null) {
-                            if (st.isDirectory) error("Not a regular file")
-                            if (st.size > MAX_ARCHIVE_STAGE_BYTES) {
-                                error("Archive exceeds ${MAX_ARCHIVE_STAGE_BYTES / (1024L * 1024L)} MiB staging limit")
-                            }
+                        val st = eng.stat(archive.absolutePath) ?: error("Cannot read archive")
+                        if (st.isDirectory) error("Not a regular file")
+                        if (st.size > MAX_ARCHIVE_STAGE_BYTES) {
+                            error("Archive exceeds ${MAX_ARCHIVE_STAGE_BYTES / (1024L * 1024L)} MiB staging limit")
                         }
                         val stageDir = File(appContext.cacheDir, "elevated-text-stage-${UUID.randomUUID()}").apply { mkdirs() }
                         val staged = File(stageDir, archive.name.ifEmpty { "archive" })
                         try {
-                            if (!eng.copyInto(archive, staged) || !staged.isFile) {
+                            val copied = if (eng is RootEngine) {
+                                eng.stageFileForAppRead(archive, staged, MAX_ARCHIVE_STAGE_BYTES)
+                            } else {
+                                eng.copyInto(archive, staged)
+                            }
+                            if (!copied || !staged.isFile || !staged.canRead()) {
                                 error("Cannot read archive")
+                            }
+                            if (staged.length() > MAX_ARCHIVE_STAGE_BYTES) {
+                                error("Archive exceeds ${MAX_ARCHIVE_STAGE_BYTES / (1024L * 1024L)} MiB staging limit")
                             }
                             RustBridge.readArchiveEntryBytes(
                                 taskId = taskId,
@@ -401,17 +408,20 @@ class KArchiverTextBackend(private val appContext: Context) : TextDocumentBacken
                         readBounded(ins, MAX_TEXT_BYTES)
                     }
                 } else {
-                    val st = eng.stat(canonFile.absolutePath)
-                    if (st != null) {
-                        if (st.isDirectory) error("Not a regular file")
-                        if (st.size > MAX_TEXT_BYTES) {
-                            error("File exceeds ${MAX_TEXT_BYTES / (1024L * 1024L)} MiB limit")
-                        }
+                    val st = eng.stat(canonFile.absolutePath) ?: error("Cannot open elevated file")
+                    if (st.isDirectory) error("Not a regular file")
+                    if (st.size > MAX_TEXT_BYTES) {
+                        error("File exceeds ${MAX_TEXT_BYTES / (1024L * 1024L)} MiB limit")
                     }
                     val stageDir = File(appContext.cacheDir, "elevated-text-stage-${UUID.randomUUID()}").apply { mkdirs() }
                     val staged = File(stageDir, canonFile.name.ifEmpty { "file" })
                     try {
-                        if (!eng.copyInto(canonFile, staged) || !staged.isFile) {
+                        val copied = if (eng is RootEngine) {
+                            eng.stageFileForAppRead(canonFile, staged, MAX_TEXT_BYTES)
+                        } else {
+                            eng.copyInto(canonFile, staged)
+                        }
+                        if (!copied || !staged.isFile || !staged.canRead()) {
                             error("Cannot open elevated file")
                         }
                         staged.inputStream().use { ins -> readBounded(ins, MAX_TEXT_BYTES) }

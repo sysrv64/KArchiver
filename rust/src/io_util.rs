@@ -99,6 +99,10 @@ pub fn next_ephemeral_task_id() -> TaskId {
 /// before TTL cleanup may evict it when the registry grows large.
 const INACTIVE_TASK_TTL: Duration = Duration::from_secs(300);
 
+type CancelHook = Box<dyn Fn() + Send + Sync>;
+
+static NEXT_CANCEL_HOOK_ID: AtomicU64 = AtomicU64::new(1);
+
 /// Progress and cancellation state for a single task.
 pub struct TaskState {
     done: AtomicU64,
@@ -106,6 +110,7 @@ pub struct TaskState {
     cancel: AtomicBool,
     active: AtomicBool,
     created_at: Instant,
+    cancel_hooks: Mutex<Vec<(u64, CancelHook)>>,
 }
 
 impl Default for TaskState {
@@ -126,6 +131,7 @@ impl TaskState {
             cancel: AtomicBool::new(false),
             active: AtomicBool::new(false),
             created_at,
+            cancel_hooks: Mutex::new(Vec::new()),
         }
     }
 
@@ -169,20 +175,73 @@ impl TaskState {
         )
     }
 
-    /// Ask this task's worker to stop.
+    /// Ask this task's worker to stop, immediately invoking any registered
+    /// cancellation hooks (such as active RAR5 reader cancellation tokens).
     pub fn request_cancel(&self) {
-        self.cancel.store(true, Ordering::Relaxed);
+        self.cancel.store(true, Ordering::SeqCst);
+        let hooks = self.cancel_hooks.lock().unwrap_or_else(|e| e.into_inner());
+        for (_, hook) in hooks.iter() {
+            hook();
+        }
     }
 
     /// Clear this task's cancellation request.
     pub fn clear_cancel(&self) {
-        self.cancel.store(false, Ordering::Relaxed);
+        self.cancel.store(false, Ordering::SeqCst);
     }
 
     /// Whether this task has been asked to stop.
     pub fn is_cancelled(&self) -> bool {
         self.cancel.load(Ordering::Relaxed)
     }
+
+    /// Register a lightweight callback to be invoked immediately when this task
+    /// is cancelled (or right away if it is already cancelled). Dropping the
+    /// returned [`CancelHookGuard`] unregisters the callback.
+    pub fn register_cancel_hook(
+        self: &Arc<Self>,
+        hook: impl Fn() + Send + Sync + 'static,
+    ) -> CancelHookGuard {
+        let hook_id = NEXT_CANCEL_HOOK_ID.fetch_add(1, Ordering::Relaxed);
+        let mut hook_opt = Some(hook);
+        {
+            let mut hooks = self.cancel_hooks.lock().unwrap_or_else(|e| e.into_inner());
+            if !self.cancel.load(Ordering::SeqCst)
+                && let Some(h) = hook_opt.take()
+            {
+                hooks.push((hook_id, Box::new(h)));
+            }
+        }
+        if let Some(h) = hook_opt {
+            h();
+        }
+        CancelHookGuard {
+            state: Arc::clone(self),
+            hook_id,
+        }
+    }
+}
+
+/// RAII guard that unregisters a task cancellation hook on drop.
+pub struct CancelHookGuard {
+    state: Arc<TaskState>,
+    hook_id: u64,
+}
+
+impl Drop for CancelHookGuard {
+    fn drop(&mut self) {
+        let mut hooks = self
+            .state
+            .cancel_hooks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        hooks.retain(|(id, _)| *id != self.hook_id);
+    }
+}
+
+/// Register a cancellation hook on the calling thread's current task.
+pub fn register_cancel_hook(hook: impl Fn() + Send + Sync + 'static) -> CancelHookGuard {
+    task_register(current_task()).register_cancel_hook(hook)
 }
 
 static TASKS: OnceLock<Mutex<HashMap<TaskId, Arc<TaskState>>>> = OnceLock::new();
@@ -330,7 +389,11 @@ impl NameHintGuard {
     pub fn new(hint: Option<String>) -> Self {
         let cleaned = hint
             .filter(|s| !s.is_empty())
-            .and_then(|s| Path::new(&s).file_name().map(|n| n.to_string_lossy().into_owned()))
+            .and_then(|s| {
+                Path::new(&s)
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+            })
             .filter(|s| !s.is_empty());
         let prev = CURRENT_NAME_HINT.with(|cell| cell.replace(cleaned));
         Self(prev)
@@ -812,14 +875,18 @@ pub fn safe_link_target(root: &Path, link_path: &Path, target: &str) -> Result<P
         )));
     }
     if !link_path.starts_with(root) {
-        return Err(ArchiveError::security("symlink path escapes destination root"));
+        return Err(ArchiveError::security(
+            "symlink path escapes destination root",
+        ));
     }
     reject_symlink_ancestors(root, link_path)?;
     let base = link_path
         .parent()
         .ok_or_else(|| ArchiveError::security("symlink has no parent directory"))?;
     if !base.starts_with(root) {
-        return Err(ArchiveError::security("symlink parent escapes destination root"));
+        return Err(ArchiveError::security(
+            "symlink parent escapes destination root",
+        ));
     }
 
     let mut cur = base.to_path_buf();
@@ -988,12 +1055,20 @@ pub(crate) struct PendingOutput {
 impl PendingOutput {
     pub(crate) fn new(dest: &Path) -> Result<(Self, File)> {
         validate_output_path(dest)?;
-        let parent = dest.parent().ok_or_else(|| ArchiveError::invalid("entry has no parent"))?;
+        let parent = dest
+            .parent()
+            .ok_or_else(|| ArchiveError::invalid("entry has no parent"))?;
         let (file, temp) = tempfile::Builder::new()
             .prefix(".karchiver-entry-")
             .tempfile_in(parent)?
             .into_parts();
-        Ok((Self { temp, dest: dest.to_path_buf() }, file))
+        Ok((
+            Self {
+                temp,
+                dest: dest.to_path_buf(),
+            },
+            file,
+        ))
     }
 
     pub(crate) fn path(&self) -> &Path {
@@ -1354,8 +1429,9 @@ pub fn spool_to_tempfile<R: Read>(
         .ok()
         .and_then(|g| g.as_ref().and_then(|p| p.parent().map(|d| d.to_path_buf())));
     let mut tmp = match log_dir {
-        Some(dir) if dir.is_dir() => tempfile::NamedTempFile::new_in(dir)
-            .or_else(|_| tempfile::NamedTempFile::new())?,
+        Some(dir) if dir.is_dir() => {
+            tempfile::NamedTempFile::new_in(dir).or_else(|_| tempfile::NamedTempFile::new())?
+        }
         _ => tempfile::NamedTempFile::new()?,
     };
     {
@@ -1399,10 +1475,7 @@ fn rotate_log_if_needed(path: &Path, max_bytes: u64) {
         rotated_os.push(".1");
         let rotated = PathBuf::from(rotated_os);
         if fs::rename(path, &rotated).is_err() {
-            let _ = fs::OpenOptions::new()
-                .write(true)
-                .truncate(true)
-                .open(path);
+            let _ = fs::OpenOptions::new().write(true).truncate(true).open(path);
         }
     }
 }
@@ -1726,7 +1799,10 @@ mod tests {
         task_request_cancel(tid);
         {
             let _task = TaskGuard::new(tid);
-            assert!(is_cancelled(), "pre-arrival cancel must survive TaskGuard::new");
+            assert!(
+                is_cancelled(),
+                "pre-arrival cancel must survive TaskGuard::new"
+            );
             assert!(matches!(check_cancelled(), Err(ArchiveError::Cancelled)));
         }
         assert!(task_state(tid).is_none());
@@ -1927,7 +2003,10 @@ mod tests {
             "fresh pre-cancelled task must not be evicted before TaskGuard::new"
         );
         if expired < now {
-            assert!(!map.contains_key(&3), "expired inactive task must be evicted");
+            assert!(
+                !map.contains_key(&3),
+                "expired inactive task must be evicted"
+            );
         }
     }
 
@@ -1950,5 +2029,34 @@ mod tests {
         for &id in &ids[1..] {
             task_unregister(id);
         }
+    }
+
+    #[test]
+    fn cancel_hook_fires_cross_thread_and_unregisters_on_drop() {
+        let _guard = PROGRESS_TEST_LOCK.lock().unwrap();
+        let task = TaskGuard::ephemeral();
+        let tid = task.id();
+
+        let fired_active = Arc::new(AtomicBool::new(false));
+        let fired_dropped = Arc::new(AtomicBool::new(false));
+
+        let active_flag = Arc::clone(&fired_active);
+        let _active_guard = register_cancel_hook(move || {
+            active_flag.store(true, Ordering::SeqCst);
+        });
+
+        let dropped_flag = Arc::clone(&fired_dropped);
+        let dropped_guard = register_cancel_hook(move || {
+            dropped_flag.store(true, Ordering::SeqCst);
+        });
+        drop(dropped_guard);
+
+        let handle = std::thread::spawn(move || {
+            task_request_cancel(tid);
+        });
+        handle.join().unwrap();
+
+        assert!(fired_active.load(Ordering::SeqCst));
+        assert!(!fired_dropped.load(Ordering::SeqCst));
     }
 }

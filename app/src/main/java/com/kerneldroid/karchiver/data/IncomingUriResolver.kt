@@ -20,15 +20,14 @@ object IncomingUriResolver {
 
     fun resolve(context: Context, uri: Uri): File? {
         val dataDir = context.dataDir
-        val incomingCacheDir = File(context.cacheDir, "incoming")
         return when (uri.scheme?.lowercase()) {
             "file" -> uri.path?.let { File(it) }?.takeIf {
-                it.exists() && !isInsideAppDataDir(it, dataDir, incomingCacheDir)
+                it.exists() && !isInsideAppDataDir(it, dataDir)
             }
             "content" -> {
                 val resolved = resolveContentPath(context, uri)
                 if (resolved != null) {
-                    if (isInsideAppDataDir(resolved, dataDir, incomingCacheDir)) null else resolved
+                    if (isInsideAppDataDir(resolved, dataDir)) null else resolved
                 } else {
                     copyToCache(context, uri)
                 }

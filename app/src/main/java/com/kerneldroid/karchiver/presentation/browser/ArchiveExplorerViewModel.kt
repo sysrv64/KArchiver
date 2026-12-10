@@ -182,8 +182,18 @@ class ArchiveExplorerViewModel(
     }
 
     fun navigateUp(): Boolean {
-        if (_state.value.isLoading || pendingExtractPassword != null) return false
+        if (pendingExtractPassword != null) {
+            dismissPasswordPrompt()
+            return true
+        }
         val current = _state.value.insidePath
+        if (_state.value.isLoading) {
+            if (current.isEmpty() && loadJob?.isActive == true && activeOpJob.get() == null) {
+                cancelActiveOperation()
+                return false
+            }
+            return true
+        }
         if (current.isEmpty()) return false
         val trimmed = current.trimEnd('/')
         val idx = trimmed.lastIndexOf('/')

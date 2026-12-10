@@ -35,7 +35,8 @@ object SafFs {
 
     private data class ChildHit(
         val docId: String,
-        val mime: String?
+        val mime: String?,
+        val displayName: String? = null
     )
 
     private class DirectLookup(val hit: ChildHit?)
@@ -78,6 +79,7 @@ object SafFs {
                 uri,
                 arrayOf(
                     DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                    DocumentsContract.Document.COLUMN_DISPLAY_NAME,
                     DocumentsContract.Document.COLUMN_MIME_TYPE
                 ),
                 null,
@@ -87,6 +89,26 @@ object SafFs {
                 if (!c.moveToFirst()) {
                     DirectLookup(null)
                 } else {
+                    val idIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+                    val resolvedId = if (idIdx >= 0) {
+                        try {
+                            c.getString(idIdx)?.takeIf { it.isNotEmpty() }
+                        } catch (_: Exception) {
+                            null
+                        }
+                    } else {
+                        null
+                    } ?: childId
+                    val nameIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                    val displayName = if (nameIdx >= 0) {
+                        try {
+                            c.getString(nameIdx)
+                        } catch (_: Exception) {
+                            null
+                        }
+                    } else {
+                        null
+                    }
                     val mimeIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
                     val mime = if (mimeIdx >= 0) {
                         try {
@@ -97,7 +119,7 @@ object SafFs {
                     } else {
                         null
                     }
-                    DirectLookup(ChildHit(childId, mime))
+                    DirectLookup(ChildHit(resolvedId, mime, displayName))
                 }
             } ?: DirectLookup(null)
         } catch (fnf: java.io.FileNotFoundException) {
@@ -276,7 +298,7 @@ object SafFs {
                 } catch (_: Exception) {
                     return@withContext false
                 }
-                val existing = lookupChild(context, treeUri, parentDocId, trimmed)
+                val existing = lookupChild(context, treeUri, parentDocId, trimmed, ignoreCase = true)
                 if (existing != null) return@withContext false
                 val created = try {
                     DocumentsContract.createDocument(
@@ -314,7 +336,7 @@ object SafFs {
                 } catch (_: Exception) {
                     return@withContext false
                 }
-                val taken = lookupChild(context, treeUri, parentDocId, trimmed)
+                val taken = lookupChild(context, treeUri, parentDocId, trimmed, ignoreCase = true)
                 if (taken != null && taken.docId != currentDocId) return@withContext false
                 DocumentsContract.renameDocument(context.contentResolver, docUri, trimmed) != null
             } catch (_: Exception) {
@@ -418,10 +440,13 @@ object SafFs {
         context: Context,
         treeUri: Uri,
         parentDocId: String,
-        name: String
+        name: String,
+        ignoreCase: Boolean = false
     ): ChildHit? {
         val direct = directLookupChild(context, treeUri, parentDocId, name)
-        if (direct != null) return direct.hit
+        if (direct != null) {
+            if (direct.hit != null || !ignoreCase) return direct.hit
+        }
         return try {
             val childrenUri =
                 DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
@@ -430,13 +455,17 @@ object SafFs {
                 val nameIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
                 val mimeIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
                 if (idIdx < 0 || nameIdx < 0) return null
+                var caseInsensitiveHit: ChildHit? = null
                 while (c.moveToNext()) {
                     val display = try {
                         c.getString(nameIdx)
                     } catch (_: Exception) {
                         null
                     } ?: continue
-                    if (display != name) continue
+                    val exact = display == name
+                    if (!exact && (!ignoreCase || caseInsensitiveHit != null || !display.equals(name, ignoreCase = true))) {
+                        continue
+                    }
                     val id = try {
                         c.getString(idIdx)
                     } catch (_: Exception) {
@@ -451,9 +480,11 @@ object SafFs {
                             null
                         }
                     }
-                    return ChildHit(id, mime)
+                    val hit = ChildHit(id, mime, display)
+                    if (exact) return hit
+                    caseInsensitiveHit = hit
                 }
-                null
+                caseInsensitiveHit
             }
         } catch (_: Exception) {
             null
@@ -528,7 +559,8 @@ object SafFs {
             val resolver = context.contentResolver
             if (src.isDirectory) {
                 val kids = src.listFiles() ?: return false
-                val existing = lookupChild(context, treeUri, parentDocId, destName)
+                val existing = lookupChild(context, treeUri, parentDocId, destName, ignoreCase = true)
+                val restoreName = existing?.displayName ?: destName
                 if (existing != null) {
                     val existingUri =
                         DocumentsContract.buildDocumentUriUsingTree(treeUri, existing.docId)
@@ -582,8 +614,8 @@ object SafFs {
                     } else {
                         stagedUri?.let { runCatching { DocumentsContract.deleteDocument(resolver, it) } }
                         backupUri?.let {
-                            val restored = runCatching { DocumentsContract.renameDocument(resolver, it, destName) }.getOrNull()
-                            if (restored == null || getDisplayName(context, restored) != destName) {
+                            val restored = runCatching { DocumentsContract.renameDocument(resolver, it, restoreName) }.getOrNull()
+                            if (restored == null || getDisplayName(context, restored) != restoreName) {
                                 KLog.w(TAG, "Directory copy rollback incomplete; backup retained: $bakName")
                             }
                         }
@@ -591,7 +623,8 @@ object SafFs {
                 }
             } else {
                 if (!Files.isRegularFile(src.toPath(), LinkOption.NOFOLLOW_LINKS)) return false
-                val existing = lookupChild(context, treeUri, parentDocId, destName)
+                val existing = lookupChild(context, treeUri, parentDocId, destName, ignoreCase = true)
+                val restoreName = existing?.displayName ?: destName
                 if (existing != null) {
                     val existingUri =
                         DocumentsContract.buildDocumentUriUsingTree(treeUri, existing.docId)
@@ -629,8 +662,8 @@ object SafFs {
                     } else {
                         stagedUri?.let { runCatching { DocumentsContract.deleteDocument(resolver, it) } }
                         backupUri?.let {
-                            val restored = runCatching { DocumentsContract.renameDocument(resolver, it, destName) }.getOrNull()
-                            if (restored == null || getDisplayName(context, restored) != destName) {
+                            val restored = runCatching { DocumentsContract.renameDocument(resolver, it, restoreName) }.getOrNull()
+                            if (restored == null || getDisplayName(context, restored) != restoreName) {
                                 KLog.w(TAG, "Copy rollback incomplete; backup retained: $bakName")
                             }
                         }

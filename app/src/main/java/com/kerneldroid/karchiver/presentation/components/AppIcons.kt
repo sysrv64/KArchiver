@@ -74,7 +74,6 @@ fun SymbolIcon(
                 val layoutResult = textMeasurer.measure(
                     text = symbol.ligature,
                     style = TextStyle(
-                        color = tint,
                         fontFamily = fontFamily,
                         fontSize = fontSizeSp,
                         lineHeight = fontSizeSp,

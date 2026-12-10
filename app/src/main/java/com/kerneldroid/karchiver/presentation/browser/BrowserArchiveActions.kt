@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import com.kerneldroid.karchiver.R
 import com.kerneldroid.karchiver.data.CompressFormat
 import com.kerneldroid.karchiver.data.ConflictPolicy
+import com.kerneldroid.karchiver.data.FileItem
 import com.kerneldroid.karchiver.data.FormatRegistry
 import com.kerneldroid.karchiver.data.archive.TaskManager
 import com.kerneldroid.karchiver.data.archive.TaskStatus
@@ -178,22 +179,29 @@ internal fun BrowserViewModel.startExtractToImpl(
     }
     viewModelScope.launch {
         val dest = destDir
-        if (relaxLimits) {
-            performExtract(context, file, dest, password, null, onDone, relaxLimits = true)
-            return@launch
-        }
-        val existing = repository.listNames(dest, elevationEngine())
+        val elevated = elevationEngine()
+        val existing = runCatching {
+            repository.listDir(
+                dest,
+                elevated = elevated,
+                elevatedFirst = elevated != null && !dest.isDirectory
+            ).mapTo(HashSet()) { it.name }
+        }.getOrDefault(emptySet())
         val topLevel = if (existing.isEmpty()) {
             emptyList()
         } else {
             val listing = repository.previewArchive(
                 file,
                 password.ifEmpty { null },
-                elevationEngine(),
+                elevated,
                 _state.value.elevationMode
             )
             val error = listing.exceptionOrNull()
             if (error != null) {
+                if (relaxLimits && isResourceLimitError(error)) {
+                    performExtract(context, file, dest, password, null, onDone, relaxLimits = true)
+                    return@launch
+                }
                 onDone(Result.failure(error), dest)
                 return@launch
             }
@@ -265,32 +273,57 @@ internal fun BrowserViewModel.resolveExtractConflict(
         )
         ConflictPolicy.SKIP -> {
             viewModelScope.launch {
+                val elevated = elevationEngine()
                 val listing = repository.previewArchive(
                     request.archive,
                     request.password.ifEmpty { null },
-                    elevationEngine(),
+                    elevated,
                     _state.value.elevationMode
                 ).getOrNull()
                 val only: List<String> = if (listing != null) {
-                    withContext(Dispatchers.IO) {
-                        val dirNamesCache = HashMap<String, Set<String>>()
-                        listing.entries.mapNotNull { entry ->
-                            if (entry.isDir) return@mapNotNull null
-                            val norm = normalizeArchiveEntryPath(entry.name)
-                            if (norm.isEmpty()) return@mapNotNull null
-                            val target = File(request.destDir, norm)
-                            val parent = target.parentFile ?: request.destDir
-                            val siblingsLower = dirNamesCache.getOrPut(parent.absolutePath) {
-                                parent.list()?.mapTo(HashSet()) { it.lowercase(java.util.Locale.ROOT) }
-                                    ?: emptySet()
+                    val dirEntriesCache = HashMap<String, Map<String, FileItem>>()
+                    suspend fun entriesIn(dir: File): Map<String, FileItem> {
+                        return dirEntriesCache[dir.absolutePath] ?: run {
+                            val items = runCatching {
+                                repository.listDir(
+                                    dir,
+                                    elevated = elevated,
+                                    elevatedFirst = elevated != null && !dir.isDirectory
+                                )
+                            }.getOrDefault(emptyList())
+                            val map = HashMap<String, FileItem>(items.size)
+                            for (item in items) {
+                                map[item.name.lowercase(java.util.Locale.ROOT)] = item
                             }
-                            if (siblingsLower.contains(target.name.lowercase(java.util.Locale.ROOT))) {
-                                null
-                            } else {
-                                norm
-                            }
+                            dirEntriesCache[dir.absolutePath] = map
+                            map
                         }
                     }
+                    val result = ArrayList<String>()
+                    for (entry in listing.entries) {
+                        if (entry.isDir) continue
+                        val norm = normalizeArchiveEntryPath(entry.name)
+                        if (norm.isEmpty()) continue
+                        val segments = norm.split('/')
+                        var currentDir = request.destDir
+                        var blocked = false
+                        for (i in segments.indices) {
+                            val segLower = segments[i].lowercase(java.util.Locale.ROOT)
+                            val existingItem = entriesIn(currentDir)[segLower]
+                            if (i == segments.lastIndex) {
+                                if (existingItem != null) blocked = true
+                            } else {
+                                if (existingItem == null) break
+                                if (!existingItem.isDirectory) {
+                                    blocked = true
+                                    break
+                                }
+                                currentDir = existingItem.file
+                            }
+                        }
+                        if (!blocked) result.add(norm)
+                    }
+                    result
                 } else {
                     val existingLower = request.existingNames.mapTo(HashSet()) { it.lowercase(java.util.Locale.ROOT) }
                     request.topLevel.filterNot { existingLower.contains(it.lowercase(java.util.Locale.ROOT)) }

@@ -81,14 +81,14 @@ impl Format {
     }
 
     fn is_old_split_rar_suffix(lower: &str) -> bool {
-    let Some((_, ext)) = lower.rsplit_once('.') else {
-        return false;
-    };
-    let bytes = ext.as_bytes();
-    bytes.len() >= 3 && bytes[0] == b'r' && bytes[1..].iter().all(|b| b.is_ascii_digit())
-}
+        let Some((_, ext)) = lower.rsplit_once('.') else {
+            return false;
+        };
+        let bytes = ext.as_bytes();
+        bytes.len() >= 3 && bytes[0] == b'r' && bytes[1..].iter().all(|b| b.is_ascii_digit())
+    }
 
-/// Identify by file name suffix. Compound suffixes are checked first.
+    /// Identify by file name suffix. Compound suffixes are checked first.
     pub fn from_extension(name: &str) -> Option<Format> {
         let lower = name.to_ascii_lowercase();
         if is_split_zip_suffix(&lower) {

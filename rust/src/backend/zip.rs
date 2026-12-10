@@ -13,11 +13,10 @@ use crate::backend::{
 use crate::content_search::{MAX_SEARCH_MATCHES, Scanner};
 use crate::error::{ArchiveError, Result, classify_io};
 use crate::io_util::{
-    IO_BUF_CAP, fast_copy,
-    AtomicFile, CancelReader, LimitState, LimitedReader, Limits, check_cancelled, create_dir_all_checked,
-    PendingOutput, log_warn, progress_add, progress_reset, reject_symlink_ancestors,
-    ConcatReader, apply_dir_mtimes_bottom_up, safe_join, safe_link_target, sanitize_entry_name,
-    set_file_mode, set_file_mtime,
+    AtomicFile, CancelReader, ConcatReader, IO_BUF_CAP, LimitState, LimitedReader, Limits,
+    PendingOutput, apply_dir_mtimes_bottom_up, check_cancelled, create_dir_all_checked, fast_copy,
+    log_warn, progress_add, progress_reset, reject_symlink_ancestors, safe_join, safe_link_target,
+    sanitize_entry_name, set_file_mode, set_file_mtime,
 };
 use ::zip::read::{HasZipMetadata, ZipFile};
 use ::zip::result::ZipError;
@@ -384,7 +383,9 @@ fn split_zip_segments(src_path: &Path, dest: &Path, chunk: u64) -> Result<bool> 
                 let to_read = (buf.len() as u64).min(remaining) as usize;
                 let n = reader.read(&mut buf[..to_read])?;
                 if n == 0 {
-                    return Err(ArchiveError::invalid("split source ended before its declared size"));
+                    return Err(ArchiveError::invalid(
+                        "split source ended before its declared size",
+                    ));
                 }
                 out.write_all(&buf[..n])?;
                 remaining -= n as u64;
@@ -427,9 +428,12 @@ fn publish_split_parts(dir: &Path, parts: Vec<(PathBuf, AtomicFile)>) -> Result<
     for (path, _) in &parts {
         match fs::symlink_metadata(path) {
             Ok(md) if md.is_file() => {}
-            Ok(_) => return Err(ArchiveError::invalid(format!(
-                "split destination is not a regular file: {}", path.display()
-            ))),
+            Ok(_) => {
+                return Err(ArchiveError::invalid(format!(
+                    "split destination is not a regular file: {}",
+                    path.display()
+                )));
+            }
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => return Err(e.into()),
         }
@@ -450,9 +454,12 @@ fn publish_split_parts(dir: &Path, parts: Vec<(PathBuf, AtomicFile)>) -> Result<
                     fs::rename(&path, &backup)?;
                     backups.push((path.clone(), backup));
                 }
-                Ok(_) => return Err(ArchiveError::invalid(format!(
-                    "split destination is not a regular file: {}", path.display()
-                ))),
+                Ok(_) => {
+                    return Err(ArchiveError::invalid(format!(
+                        "split destination is not a regular file: {}",
+                        path.display()
+                    )));
+                }
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {}
                 Err(e) => return Err(e.into()),
             }
@@ -479,7 +486,8 @@ fn publish_split_parts(dir: &Path, parts: Vec<(PathBuf, AtomicFile)>) -> Result<
             let recovery = backup_dir.keep();
             return Err(ArchiveError::backend(format!(
                 "split publication failed: {error}; rollback incomplete: {}; backups retained at {}",
-                rollback_errors.join("; "), recovery.display()
+                rollback_errors.join("; "),
+                recovery.display()
             )));
         }
         return Err(error);
@@ -639,14 +647,7 @@ pub fn extract_from_file(
     let pw = password.filter(|p| !p.is_empty());
     let mut zip = open_from_file(file)?;
     progress_reset(zip_unpacked_total(&mut zip, None));
-    extract_entries(
-        &mut zip,
-        &dest_root,
-        limits,
-        archive_compressed,
-        pw,
-        None,
-    )
+    extract_entries(&mut zip, &dest_root, limits, archive_compressed, pw, None)
 }
 
 fn extract_impl(
@@ -948,9 +949,9 @@ fn verify_zip_password<R: Read + Seek>(
     let Some(idx) = smallest_encrypted.map(|(i, _)| i).or(fallback_dir) else {
         return Ok(());
     };
-    let pw = password.filter(|p| !p.is_empty()).ok_or_else(|| {
-        ArchiveError::password_required("archive requires a password")
-    })?;
+    let pw = password
+        .filter(|p| !p.is_empty())
+        .ok_or_else(|| ArchiveError::password_required("archive requires a password"))?;
     let mut entry = open_entry(zip, idx, Some(pw))?;
     let entry_name = zip_entry_name(&entry);
     let declared = entry.size();
@@ -1212,7 +1213,13 @@ pub fn read_entry_bytes_from_file(
 ) -> Result<Vec<u8>> {
     let archive_compressed = file.metadata().map(|m| m.len()).unwrap_or(0);
     let mut zip = open_from_file(file)?;
-    read_entry_bytes_inner(&mut zip, archive_compressed, entry_name, password, max_bytes)
+    read_entry_bytes_inner(
+        &mut zip,
+        archive_compressed,
+        entry_name,
+        password,
+        max_bytes,
+    )
 }
 
 pub fn read_entry_bytes(
@@ -1225,12 +1232,24 @@ pub fn read_entry_bytes(
         None => {
             let archive_compressed = std::fs::metadata(archive).map(|m| m.len()).unwrap_or(0);
             let mut zip = open_single(archive)?;
-            read_entry_bytes_inner(&mut zip, archive_compressed, entry_name, password, max_bytes)
+            read_entry_bytes_inner(
+                &mut zip,
+                archive_compressed,
+                entry_name,
+                password,
+                max_bytes,
+            )
         }
         Some(segments) => {
             let archive_compressed = segments_total_len(&segments);
             let mut zip = open_split(&segments)?;
-            read_entry_bytes_inner(&mut zip, archive_compressed, entry_name, password, max_bytes)
+            read_entry_bytes_inner(
+                &mut zip,
+                archive_compressed,
+                entry_name,
+                password,
+                max_bytes,
+            )
         }
     }
 }
@@ -1323,11 +1342,7 @@ pub fn test_with_password(archive: &Path, limits: &Limits, password: &[u8]) -> R
     test_impl(archive, limits, Some(password))
 }
 
-pub fn test_from_file(
-    file: File,
-    limits: &Limits,
-    password: Option<&[u8]>,
-) -> Result<TestReport> {
+pub fn test_from_file(file: File, limits: &Limits, password: Option<&[u8]>) -> Result<TestReport> {
     progress_reset(0);
     let archive_compressed = file.metadata().map(|m| m.len()).unwrap_or(0);
     let pw = password.filter(|p| !p.is_empty());
@@ -1920,7 +1935,8 @@ pub fn update_entry_bytes(
     writer
         .start_file(target.clone(), opts)
         .map_err(ArchiveError::backend)?;
-    let mut limited = LimitedReader::without_progress(CancelReader::new(io::Cursor::new(content)), allowance);
+    let mut limited =
+        LimitedReader::without_progress(CancelReader::new(io::Cursor::new(content)), allowance);
     let copy_res = fast_copy(&mut limited, &mut writer).map_err(classify_io);
     let written = limited.count();
     if let Err(err) = copy_res {
@@ -2098,6 +2114,9 @@ pub(crate) fn add_files_with_limits(
         check_cancelled()?;
         let e = zip.by_index_raw(i).map_err(ArchiveError::backend)?;
         let trimmed = trim_name(&zip_entry_name(&e));
+        if trimmed.is_empty() {
+            continue;
+        }
         if !add_names.contains(&trimmed) {
             kept_existing.insert(trimmed);
         }
@@ -2135,9 +2154,13 @@ pub(crate) fn add_files_with_limits(
             continue;
         }
         if entry.is_dir() {
+            let trimmed = trim_name(&name);
+            if trimmed.is_empty() {
+                continue;
+            }
             let opts = dir_options_from(entry.unix_mode(), entry.last_modified());
             writer
-                .add_directory(trim_name(&name), opts)
+                .add_directory(trimmed, opts)
                 .map_err(ArchiveError::backend)?;
             continue;
         }
@@ -2304,6 +2327,10 @@ pub fn set_entry_meta(
         };
         progress_add(1);
         if entry.is_dir() {
+            let trimmed = trim_name(&entry_name);
+            if trimmed.is_empty() {
+                continue;
+            }
             let mut opts = SimpleFileOptions::default();
             if let Some(m) = entry_mode {
                 opts = opts.unix_permissions(m);
@@ -2312,7 +2339,7 @@ pub fn set_entry_meta(
                 opts = opts.last_modified_time(dt);
             }
             writer
-                .add_directory(trim_name(&entry_name), opts)
+                .add_directory(trimmed, opts)
                 .map_err(ArchiveError::backend)?;
             continue;
         }
@@ -2714,8 +2741,17 @@ mod edit_tests {
             w.finish().unwrap();
         }
         let out = dir.path().join("out");
-        extract_filtered(&archive, &out, &Limits::default(), &["public.txt".to_string()]).unwrap();
-        assert_eq!(std::fs::read(out.join("public.txt")).unwrap(), b"hello public");
+        extract_filtered(
+            &archive,
+            &out,
+            &Limits::default(),
+            &["public.txt".to_string()],
+        )
+        .unwrap();
+        assert_eq!(
+            std::fs::read(out.join("public.txt")).unwrap(),
+            b"hello public"
+        );
         assert!(!out.join("secret.txt").exists());
     }
 
@@ -2865,5 +2901,4 @@ mod edit_tests {
             "expected LimitExceeded for max_total_size, got {err:?}"
         );
     }
-
 }

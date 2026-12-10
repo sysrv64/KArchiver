@@ -257,11 +257,11 @@ class PrivilegedFSService : IPrivilegedFS.Stub() {
             val dstFile = File(dst)
             if (!srcFile.isAbsolute || !dstFile.isAbsolute) return FAILURE
             val srcStat = try { Os.lstat(src) } catch (_: Throwable) { return FAILURE }
-            if (OsConstants.S_ISLNK(srcStat.st_mode) || OsConstants.S_ISDIR(srcStat.st_mode)) {
+            if (!OsConstants.S_ISREG(srcStat.st_mode)) {
                 return FAILURE
             }
             val dstStat = try { Os.lstat(dst) } catch (_: Throwable) { null }
-            if (dstStat != null && (OsConstants.S_ISLNK(dstStat.st_mode) || OsConstants.S_ISDIR(dstStat.st_mode))) {
+            if (dstStat != null && !OsConstants.S_ISREG(dstStat.st_mode)) {
                 return FAILURE
             }
             dstFile.parentFile?.let { parent ->

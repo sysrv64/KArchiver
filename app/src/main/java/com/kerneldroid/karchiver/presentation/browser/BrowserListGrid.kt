@@ -23,8 +23,6 @@ import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.core.content.FileProvider
-import com.kerneldroid.karchiver.presentation.components.isChromeOsArcvm
-import com.kerneldroid.karchiver.presentation.components.isDesktopPcDevice
 import com.kerneldroid.karchiver.presentation.components.AppSymbols
 import com.kerneldroid.karchiver.presentation.components.Icon
 
@@ -407,8 +405,6 @@ internal fun FileList(
     val pathForIndex: (Int) -> String? = { i -> state.items.getOrNull(i - dragOffset)?.file?.absolutePath }
     val latestPathForIndex = rememberUpdatedState(pathForIndex)
     val latestOnSelectionChange = rememberUpdatedState(onSelectionChange)
-    val context = LocalContext.current
-    val isDesktopFormFactor = remember(context) { isDesktopPcDevice(context) || isChromeOsArcvm(context) }
     val adaptive = rememberAdaptiveLayoutInfo()
     val containerDropModifier = if (onDropUris != null) {
         val dropTarget = rememberUriDropTarget(targetDir = state.currentDir, onDropUris = onDropUris)
@@ -473,7 +469,6 @@ internal fun FileList(
                     equalShapes = equalShapes,
                     contextActions = contextActions,
                     onDropUris = onDropUris,
-                    isDesktopFormFactor = isDesktopFormFactor,
                     modifier = if (LocalMicroAnimationsEnabled.current) Modifier.animateItem() else Modifier
                 )
             }
@@ -550,7 +545,6 @@ internal fun FileList(
                 equalShapes = equalShapes,
                 contextActions = contextActions,
                 onDropUris = onDropUris,
-                isDesktopFormFactor = isDesktopFormFactor,
                 modifier = if (LocalMicroAnimationsEnabled.current) Modifier.animateItem() else Modifier
             )
         }
@@ -599,8 +593,6 @@ internal fun FileGrid(
     val pathForIndex: (Int) -> String? = { i -> state.items.getOrNull(i - dragOffset)?.file?.absolutePath }
     val latestPathForIndex = rememberUpdatedState(pathForIndex)
     val latestOnSelectionChange = rememberUpdatedState(onSelectionChange)
-    val context = LocalContext.current
-    val isDesktopFormFactor = remember(context) { isDesktopPcDevice(context) || isChromeOsArcvm(context) }
     val adaptiveGrid = rememberAdaptiveLayoutInfo()
     val containerDropModifier = if (onDropUris != null) {
         val dropTarget = rememberUriDropTarget(targetDir = state.currentDir, onDropUris = onDropUris)
@@ -659,7 +651,6 @@ internal fun FileGrid(
                 equalShapes = equalShapes,
                 contextActions = contextActions,
                 onDropUris = onDropUris,
-                isDesktopFormFactor = isDesktopFormFactor,
                 modifier = if (LocalMicroAnimationsEnabled.current) Modifier.animateItem() else Modifier
             )
         }
@@ -817,7 +808,6 @@ internal fun FileRow(
     equalShapes: Boolean = false,
     contextActions: FileContextActions? = null,
     onDropUris: ((List<Uri>, File, () -> Unit) -> Unit)? = null,
-    isDesktopFormFactor: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -963,7 +953,6 @@ private fun FileGridCard(
     equalShapes: Boolean = false,
     contextActions: FileContextActions? = null,
     onDropUris: ((List<Uri>, File, () -> Unit) -> Unit)? = null,
-    isDesktopFormFactor: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current

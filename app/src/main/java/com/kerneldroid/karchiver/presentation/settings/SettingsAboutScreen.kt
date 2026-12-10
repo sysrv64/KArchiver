@@ -285,9 +285,7 @@ fun SettingsAboutScreen(
                             withContext(Dispatchers.IO) {
                                 runCatching { TaskManager.cancelAll() }
                                 runCatching {
-                                    val repo = SettingsRepository(appCtx)
-                                    repo.resetAll()
-                                    repo.setDrawerGuideCompleted(true)
+                                    SettingsRepository(appCtx).resetAll(keepDrawerGuide = true)
                                 }
                                 runCatching { HistoryRepository.get(appCtx).clear() }
                                 runCatching {

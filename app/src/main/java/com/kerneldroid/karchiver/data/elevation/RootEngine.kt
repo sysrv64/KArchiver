@@ -187,6 +187,45 @@ object RootEngine : ElevatedFS {
     private fun isOwnAppDataPath(path: String): Boolean =
         isOwnAppDataPathForPackage(path, com.kerneldroid.karchiver.BuildConfig.APPLICATION_ID)
 
+    suspend fun stageFileForAppRead(src: File, dst: File, maxBytes: Long = -1L): Boolean {
+        return try {
+            if (isSameOrDescendantPath(src, dst)) {
+                KLog.e(TAG, "stageFileForAppRead rejected: destination is same as or inside source")
+                return false
+            }
+            val uid = runCatching { android.system.Os.getuid() }.getOrElse {
+                runCatching { android.os.Process.myUid() }.getOrDefault(-1)
+            }
+            val gid = runCatching { android.system.Os.getgid() }.getOrDefault(uid)
+            if (uid <= 0 || gid <= 0) {
+                KLog.e(TAG, "stageFileForAppRead rejected: invalid app uid/gid")
+                return false
+            }
+            val parentDir = dst.parentFile ?: dst.absoluteFile.parentFile ?: return false
+            if (!parentDir.exists()) parentDir.mkdirs()
+            val tmpFile = File(parentDir, ".${dst.name}.${UUID.randomUUID()}.karchiver-stage-tmp")
+            val qSrc = shellQuote(src.absolutePath)
+            val qDst = shellQuote(dst.absolutePath)
+            val qTmp = shellQuote(tmpFile.absolutePath)
+            val qParent = shellQuote(parentDir.absolutePath)
+            val sizeGuard = if (maxBytes > 0L) {
+                " && { sz=\$(stat -L -c %s -- $qSrc 2>/dev/null); case \"\$sz\" in ''|*[!0-9]*) true;; *) [ \"\$sz\" -le $maxBytes ];; esac; }"
+            } else {
+                ""
+            }
+            val fullCmd = "([ -f $qSrc ]$sizeGuard && mkdir -p -- $qParent && " +
+                "(cp -Lf -- $qSrc $qTmp 2>/dev/null || cat -- $qSrc > $qTmp) && " +
+                "[ ! -L $qTmp ] && [ -f $qTmp ] && " +
+                "chown $uid:$gid -- $qTmp && chmod 0600 -- $qTmp && " +
+                "(restorecon -- $qTmp 2>/dev/null || restorecon $qTmp 2>/dev/null || true) && " +
+                "mv -f -- $qTmp $qDst) || { rm -f -- $qTmp 2>/dev/null || true; false; }"
+            runShellBool(fullCmd, timeoutMs = 600_000L)
+        } catch (_: Exception) {
+            KLog.e(TAG, "stageFileForAppRead failed")
+            false
+        }
+    }
+
     override suspend fun copyInto(src: File, dst: File): Boolean {
         return try {
             if (isSameOrDescendantPath(src, dst)) {

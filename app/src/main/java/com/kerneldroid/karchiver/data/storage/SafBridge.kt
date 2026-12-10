@@ -130,9 +130,15 @@ class SafBridge(private val context: Context, private val grants: SafGrants) {
                     }
                     stageInTree(item.source, volumes, dir) ?: return@withContext false
                 }
-                if (!effectiveSource.exists()) return@withContext false
-                if (!SafFs.copyIn(appContext, binding.second, binding.third, effectiveSource, item.destName)) {
-                    return@withContext false
+                try {
+                    if (!effectiveSource.exists()) return@withContext false
+                    if (!SafFs.copyIn(appContext, binding.second, binding.third, effectiveSource, item.destName)) {
+                        return@withContext false
+                    }
+                } finally {
+                    if (effectiveSource != item.source) {
+                        runCatching { deleteSingle(effectiveSource) }
+                    }
                 }
             }
             if (move) {

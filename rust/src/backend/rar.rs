@@ -13,9 +13,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use rars::{
-    ArchiveReadOptions, ArchiveReader, ArchiveVersion, AttrSource, Builder,
-    ExtractedEntryMeta, Rar50Scratch, ReadCancellation, WriteProgress, WriteProgressEvent,
-    WriterResources,
+    ArchiveReadOptions, ArchiveReader, ArchiveVersion, AttrSource, Builder, ExtractedEntryMeta,
+    Rar50Scratch, ReadCancellation, WriteProgress, WriteProgressEvent, WriterResources,
 };
 
 use crate::backend::{
@@ -25,10 +24,9 @@ use crate::backend::{
 use crate::content_search::{MAX_SEARCH_MATCHES, Scanner};
 use crate::error::{ArchiveError, CANCEL_MARKER, LIMIT_MARKER, Result, classify_io};
 use crate::io_util::{
-    IO_BUF_CAP,
-    AtomicFile, LimitState, Limits, PendingOutput, check_cancelled, create_dir_all_checked,
-    apply_dir_mtimes_bottom_up, is_cancelled, log_warn, reject_symlink_ancestors, safe_join,
-    sanitize_entry_name, set_file_mode, set_file_mtime,
+    AtomicFile, IO_BUF_CAP, LimitState, Limits, PendingOutput, apply_dir_mtimes_bottom_up,
+    check_cancelled, create_dir_all_checked, is_cancelled, log_warn, reject_symlink_ancestors,
+    safe_join, sanitize_entry_name, set_file_mode, set_file_mtime,
 };
 
 type RarsError = rars::Error;
@@ -38,9 +36,10 @@ const CANCEL_CHECK_INTERVAL: u64 = 65536;
 
 const RAR5_DICT_LIMIT_DEFAULT: u64 = 64 * 1024 * 1024;
 const RAR5_DICT_LIMIT_RELAXED: u64 = 256 * 1024 * 1024;
-const RAR_WORKSPACE_LIMIT_DEFAULT: u64 = 64 * 1024 * 1024;
-const RAR_WORKSPACE_LIMIT_RELAXED: u64 = 128 * 1024 * 1024;
-const RAR5_SCRATCH_MAX_BYTES: u64 = 512 * 1024 * 1024;
+const RAR_WORKSPACE_LIMIT_DEFAULT: u64 = 128 * 1024 * 1024;
+const RAR_WORKSPACE_LIMIT_RELAXED: u64 = 384 * 1024 * 1024;
+const RAR5_SCRATCH_MIN_BYTES: u64 = 64 * 1024 * 1024;
+const RAR5_SCRATCH_MAX_BYTES: u64 = 64 * 1024 * 1024 * 1024;
 
 fn is_relaxed_limits(limits: &Limits) -> bool {
     limits.max_total_size > Limits::default().max_total_size
@@ -63,12 +62,26 @@ fn read_options<'a>(password: Option<&'a [u8]>, limits: &Limits) -> ArchiveReadO
         .with_max_reader_workspace_bytes(workspace_limit)
 }
 
-fn rar50_scratch(limits: &Limits) -> Rar50Scratch {
-    let cap = limits
+fn rar50_scratch_cap(limits: &Limits) -> u64 {
+    // `rars::Rar50Scratch` admission reserves room for twice the declared
+    // member size, so scale with `limits.max_entry_size` up to 64 GiB.
+    limits
         .max_entry_size
         .saturating_mul(2)
-        .clamp(32 * 1024 * 1024, RAR5_SCRATCH_MAX_BYTES);
-    Rar50Scratch::new(std::env::temp_dir(), cap)
+        .clamp(RAR5_SCRATCH_MIN_BYTES, RAR5_SCRATCH_MAX_BYTES)
+}
+
+fn rar50_scratch(limits: &Limits) -> Rar50Scratch {
+    Rar50Scratch::new(std::env::temp_dir(), rar50_scratch_cap(limits))
+}
+
+fn scoped_read_cancellation() -> (ReadCancellation, crate::io_util::CancelHookGuard) {
+    let cancel = ReadCancellation::new();
+    let cancel_for_hook = cancel.clone();
+    let guard = crate::io_util::register_cancel_hook(move || {
+        cancel_for_hook.cancel();
+    });
+    (cancel, guard)
 }
 
 fn root_cause(e: &RarsError) -> &RarsError {
@@ -94,7 +107,8 @@ fn map_err(e: RarsError, have_password: bool) -> ArchiveError {
         RarsError::MemoryLimitExceeded { .. }
         | RarsError::MemberOutputLimitExceeded { .. }
         | RarsError::TotalOutputLimitExceeded { .. }
-        | RarsError::Rar50BufferedDecodeLimitExceeded { .. } => ArchiveError::limit(msg),
+        | RarsError::Rar50BufferedDecodeLimitExceeded { .. }
+        | RarsError::Rar50ScratchLimitExceeded { .. } => ArchiveError::limit(msg),
         RarsError::CrcMismatch { .. }
         | RarsError::Crc32Mismatch { .. }
         | RarsError::HashMismatch { .. } => ArchiveError::backend(msg),
@@ -199,6 +213,63 @@ fn resolve_rar_part_volumes(archive: &Path) -> Result<Option<Vec<PathBuf>>> {
     Ok(Some(indices.iter().map(|i| parts[i].clone()).collect()))
 }
 
+fn is_old_style_split_rar_ext(ext: &str) -> bool {
+    let bytes = ext.as_bytes();
+    bytes.len() >= 3
+        && bytes[0].eq_ignore_ascii_case(&b'r')
+        && bytes[1..].iter().all(|b| b.is_ascii_digit())
+}
+
+/// If `archive` is an old-style split RAR continuation volume (`.r00`, `.r01`, …),
+/// resolve it to the sibling `.rar` first volume (case-insensitive on extension)
+/// when that sibling exists.
+fn resolve_old_style_first_volume(archive: &Path) -> Option<PathBuf> {
+    let ext = archive.extension()?.to_str()?;
+    if !is_old_style_split_rar_ext(ext) {
+        return None;
+    }
+    for candidate_ext in ["rar", "RAR"] {
+        let candidate = archive.with_extension(candidate_ext);
+        if candidate.exists() {
+            return Some(candidate);
+        }
+    }
+    let dir = archive
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let target_stem = archive.file_stem()?;
+    let entries = std::fs::read_dir(dir).ok()?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.file_stem() == Some(target_stem)
+            && path
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("rar"))
+        {
+            return Some(path);
+        }
+    }
+    None
+}
+
+fn resolve_existing_volume_path(candidate: &Path) -> Option<PathBuf> {
+    if candidate.exists() {
+        return Some(candidate.to_path_buf());
+    }
+    let ext = candidate.extension()?.to_str()?;
+    let lower = candidate.with_extension(ext.to_ascii_lowercase());
+    if lower.exists() {
+        return Some(lower);
+    }
+    let upper = candidate.with_extension(ext.to_ascii_uppercase());
+    if upper.exists() {
+        return Some(upper);
+    }
+    None
+}
+
 fn open_volumes(
     archive: &Path,
     password: Option<&[u8]>,
@@ -206,20 +277,29 @@ fn open_volumes(
 ) -> Result<Vec<rars::Archive>> {
     let have_password = password.is_some_and(|p| !p.is_empty());
     let clean = if have_password { password } else { None };
+    let (cancel, _cancel_guard) = scoped_read_cancellation();
 
     if let Some(paths) = resolve_rar_part_volumes(archive)? {
         let mut out = Vec::with_capacity(paths.len());
         for p in paths {
             check_cancelled()?;
-            let vol = ArchiveReader::read_path_with_options(&p, read_options(clean, limits))
-                .map_err(|e| map_err(e, have_password))?;
+            let vol = ArchiveReader::read_path_with_options(
+                &p,
+                read_options(clean, limits).with_cancellation(&cancel),
+            )
+            .map_err(|e| map_err(e, have_password))?;
             out.push(vol);
         }
         return Ok(out);
     }
 
-    let first = ArchiveReader::read_path_with_options(archive, read_options(clean, limits))
-        .map_err(|e| map_err(e, have_password))?;
+    let first_path =
+        resolve_old_style_first_volume(archive).unwrap_or_else(|| archive.to_path_buf());
+    let first = ArchiveReader::read_path_with_options(
+        &first_path,
+        read_options(clean, limits).with_cancellation(&cancel),
+    )
+    .map_err(|e| map_err(e, have_password))?;
     if !first.is_volume() {
         return Ok(vec![first]);
     }
@@ -229,13 +309,13 @@ fn open_volumes(
     let mut index = 1usize;
     loop {
         check_cancelled()?;
-        let Some(next_path) = volumes[0].volume_path(archive, index) else {
+        let Some(next_path) = volumes[0].volume_path(&first_path, index) else {
             break;
         };
-        if !next_path.exists() {
+        let Some(resolved_next) = resolve_existing_volume_path(&next_path) else {
             for probe in (index + 1)..=(index + 3) {
-                if let Some(later) = volumes[0].volume_path(archive, probe)
-                    && later.exists()
+                if let Some(later) = volumes[0].volume_path(&first_path, probe)
+                    && resolve_existing_volume_path(&later).is_some()
                 {
                     return Err(ArchiveError::invalid(format!(
                         "missing RAR volume: {}",
@@ -247,16 +327,22 @@ fn open_volumes(
                 }
             }
             break;
-        }
-        let vol = ArchiveReader::read_path_with_options(&next_path, read_options(clean, limits))
-            .map_err(|e| map_err(e, have_password))?;
+        };
+        let vol = ArchiveReader::read_path_with_options(
+            &resolved_next,
+            read_options(clean, limits).with_cancellation(&cancel),
+        )
+        .map_err(|e| map_err(e, have_password))?;
         volumes.push(vol);
         index += 1;
     }
     Ok(volumes)
 }
 
-fn collect_members(volumes: &[rars::Archive], have_password: bool) -> Result<Vec<rars::ArchiveMember>> {
+fn collect_members(
+    volumes: &[rars::Archive],
+    have_password: bool,
+) -> Result<Vec<rars::ArchiveMember>> {
     if volumes.len() == 1 {
         Ok(volumes[0].members().collect())
     } else {
@@ -345,6 +431,7 @@ struct BudgetWriter<W: Write> {
     since_cancel_check: u64,
     shared: Rc<RefCell<Shared>>,
     index: usize,
+    cancel: ReadCancellation,
 }
 
 impl<W: Write> BudgetWriter<W> {
@@ -355,6 +442,7 @@ impl<W: Write> BudgetWriter<W> {
         if self.since_cancel_check >= CANCEL_CHECK_INTERVAL {
             self.since_cancel_check = 0;
             if is_cancelled() {
+                self.cancel.cancel();
                 return Err(io::Error::other(CANCEL_MARKER));
             }
         }
@@ -405,6 +493,7 @@ impl<W: Write> Drop for BudgetWriter<W> {
 
 struct Discard {
     shared: Rc<RefCell<Shared>>,
+    cancel: ReadCancellation,
 }
 
 impl Write for Discard {
@@ -416,6 +505,7 @@ impl Write for Discard {
             }
         }
         if is_cancelled() {
+            self.cancel.cancel();
             return Err(io::Error::other(CANCEL_MARKER));
         }
         self.shared.borrow_mut().account_written(buf.len() as u64)?;
@@ -688,7 +778,7 @@ fn extract_impl(
     let mut counter: usize = 0;
 
     let scratch = rar50_scratch(limits);
-    let cancel = ReadCancellation::new();
+    let (cancel, _cancel_guard) = scoped_read_cancellation();
     if is_cancelled() {
         cancel.cancel();
         return Err(ArchiveError::Cancelled);
@@ -710,6 +800,7 @@ fn extract_impl(
         if filter.is_some_and(|f| !crate::backend::filter_matches(&meta.name_lossy(), f)) {
             return Ok(Box::new(Discard {
                 shared: Rc::clone(&shared),
+                cancel: cancel_cb.clone(),
             }) as Box<dyn Write>);
         }
         open_entry(
@@ -721,6 +812,7 @@ fn extract_impl(
             &mut mtimes,
             &mut warnings,
             &mut counter,
+            &cancel_cb,
         )
     };
 
@@ -770,11 +862,13 @@ fn open_entry(
     mtimes: &mut HashMap<Vec<u8>, VecDeque<u64>>,
     warnings: &mut Vec<String>,
     counter: &mut usize,
+    cancel: &ReadCancellation,
 ) -> RarsResult<Box<dyn Write>> {
     if shared.borrow().abort.is_some() {
         return Err(rars::Error::Cancelled);
     }
     if is_cancelled() {
+        cancel.cancel();
         shared.borrow_mut().abort = Some(ArchiveError::Cancelled);
         return Err(rars::Error::Cancelled);
     }
@@ -793,6 +887,7 @@ fn open_entry(
         }
         return Ok(Box::new(Discard {
             shared: Rc::clone(shared),
+            cancel: cancel.clone(),
         }));
     }
     let name = match sanitize_entry_name(&raw_name) {
@@ -819,12 +914,14 @@ fn open_entry(
         }
         return Ok(Box::new(Discard {
             shared: Rc::clone(shared),
+            cancel: cancel.clone(),
         }));
     }
     if is_symlink(meta) {
         warnings.push(format!("{name}: symlinks are not extracted"));
         return Ok(Box::new(Discard {
             shared: Rc::clone(shared),
+            cancel: cancel.clone(),
         }));
     }
     let out = match safe_join(dest_root, &name) {
@@ -881,6 +978,7 @@ fn open_entry(
         since_cancel_check: 0,
         shared: Rc::clone(shared),
         index,
+        cancel: cancel.clone(),
     }))
 }
 
@@ -961,18 +1059,25 @@ pub fn read_entry_bytes(
     let target_started = Rc::new(RefCell::new(false));
     let early_stop = Arc::new(AtomicBool::new(false));
 
+    let (cancel, _cancel_guard) = scoped_read_cancellation();
+    let cancel_cb = cancel.clone();
+
     struct CollectWriter {
         buf: Vec<u8>,
         max_bytes: u64,
         out: Rc<RefCell<Option<Vec<u8>>>>,
         shared: Rc<RefCell<Shared>>,
+        cancel: ReadCancellation,
     }
     impl Write for CollectWriter {
         fn write(&mut self, data: &[u8]) -> io::Result<usize> {
             if is_cancelled() {
+                self.cancel.cancel();
                 return Err(io::Error::other(CANCEL_MARKER));
             }
-            self.shared.borrow_mut().account_written(data.len() as u64)?;
+            self.shared
+                .borrow_mut()
+                .account_written(data.len() as u64)?;
             let next_len = (self.buf.len() as u64).saturating_add(data.len() as u64);
             if next_len > self.max_bytes {
                 self.shared.borrow_mut().abort = Some(ArchiveError::limit(format!(
@@ -998,6 +1103,7 @@ pub fn read_entry_bytes(
 
     let mut open_cb = |meta: &ExtractedEntryMeta| {
         if is_cancelled() {
+            cancel_cb.cancel();
             return Err(rars::Error::Cancelled);
         }
         if *target_started.borrow() {
@@ -1013,7 +1119,8 @@ pub fn read_entry_bytes(
         let trimmed = normalized.trim_matches('/');
         if trimmed == target {
             if meta.is_directory || is_symlink(meta) {
-                shared.borrow_mut().abort = Some(ArchiveError::invalid("entry is not a regular file"));
+                shared.borrow_mut().abort =
+                    Some(ArchiveError::invalid("entry is not a regular file"));
                 return Err(rars::Error::Cancelled);
             }
             *target_started.borrow_mut() = true;
@@ -1022,17 +1129,20 @@ pub fn read_entry_bytes(
                 max_bytes,
                 out: Rc::clone(&collected),
                 shared: Rc::clone(&shared),
+                cancel: cancel_cb.clone(),
             }) as Box<dyn Write>);
         }
         Ok(Box::new(Discard {
             shared: Rc::clone(&shared),
+            cancel: cancel_cb.clone(),
         }) as Box<dyn Write>)
     };
 
+    let opts = read_options(clean, &limits).with_cancellation(&cancel);
     let result = if volumes.len() == 1 {
-        volumes[0].extract_to_with_options(read_options(clean, &limits), open_cb)
+        volumes[0].extract_to_with_options(opts, open_cb)
     } else {
-        rars::extract_volumes_to_with_options(&volumes, read_options(clean, &limits), &mut open_cb)
+        rars::extract_volumes_to_with_options(&volumes, opts, &mut open_cb)
     };
     if is_cancelled() {
         return Err(ArchiveError::Cancelled);
@@ -1078,8 +1188,11 @@ pub fn search_content(
     let out: Rc<RefCell<Vec<ContentMatch>>> = Rc::new(RefCell::new(Vec::new()));
     let early_stop = Arc::new(AtomicBool::new(false));
     let needle = needle.to_string();
+    let (cancel, _cancel_guard) = scoped_read_cancellation();
+    let cancel_cb = cancel.clone();
     let mut open_cb = |meta: &ExtractedEntryMeta| {
         if is_cancelled() {
+            cancel_cb.cancel();
             return Err(rars::Error::Cancelled);
         }
         if out.borrow().len() >= MAX_SEARCH_MATCHES {
@@ -1094,6 +1207,7 @@ pub fn search_content(
         if meta.is_directory || is_symlink(meta) {
             return Ok(Box::new(Discard {
                 shared: Rc::clone(&shared),
+                cancel: cancel_cb.clone(),
             }) as Box<dyn Write>);
         }
         match Scanner::new(&needle, case_sensitive, max_bytes) {
@@ -1104,16 +1218,19 @@ pub fn search_content(
                 shared: Rc::clone(&shared),
                 early_stop: Arc::clone(&early_stop),
                 max_matches: MAX_SEARCH_MATCHES,
+                cancel: cancel_cb.clone(),
             }) as Box<dyn Write>),
             None => Ok(Box::new(Discard {
                 shared: Rc::clone(&shared),
+                cancel: cancel_cb.clone(),
             }) as Box<dyn Write>),
         }
     };
+    let opts = read_options(clean, &limits).with_cancellation(&cancel);
     let result = if volumes.len() == 1 {
-        volumes[0].extract_to_with_options(read_options(clean, &limits), open_cb)
+        volumes[0].extract_to_with_options(opts, open_cb)
     } else {
-        rars::extract_volumes_to_with_options(&volumes, read_options(clean, &limits), &mut open_cb)
+        rars::extract_volumes_to_with_options(&volumes, opts, &mut open_cb)
     };
     if is_cancelled() {
         return Err(ArchiveError::Cancelled);
@@ -1137,11 +1254,13 @@ struct SearchWriter {
     shared: Rc<RefCell<Shared>>,
     early_stop: Arc<AtomicBool>,
     max_matches: usize,
+    cancel: ReadCancellation,
 }
 
 impl Write for SearchWriter {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         if is_cancelled() {
+            self.cancel.cancel();
             return Err(io::Error::other(CANCEL_MARKER));
         }
         self.shared.borrow_mut().account_written(buf.len() as u64)?;
@@ -1194,9 +1313,11 @@ fn rar_archive_compressed_size(archive: &Path) -> u64 {
             .filter_map(|p| std::fs::metadata(p).ok().map(|m| m.len()))
             .fold(0u64, u64::saturating_add);
     }
-    let mut total = std::fs::metadata(archive).map(|m| m.len()).unwrap_or(0);
+    let first_path =
+        resolve_old_style_first_volume(archive).unwrap_or_else(|| archive.to_path_buf());
+    let mut total = std::fs::metadata(&first_path).map(|m| m.len()).unwrap_or(0);
     // Also sum legacy multi-volume sets: `<base>.rar`, `<base>.r00`, `<base>.r01`, ...
-    let is_rar = archive
+    let is_rar = first_path
         .extension()
         .is_some_and(|ext| ext.to_string_lossy().eq_ignore_ascii_case("rar"));
     if is_rar {
@@ -1210,8 +1331,8 @@ fn rar_archive_compressed_size(archive: &Path) -> u64 {
             let num = index % 100;
             let lower_ext = format!("{}{:02}", letter as char, num);
             let upper_ext = format!("{}{:02}", (letter as char).to_ascii_uppercase(), num);
-            let next_lower = archive.with_extension(&lower_ext);
-            let next_upper = archive.with_extension(&upper_ext);
+            let next_lower = first_path.with_extension(&lower_ext);
+            let next_upper = first_path.with_extension(&upper_ext);
             let next = if next_lower.exists() {
                 next_lower
             } else if next_upper.exists() {
@@ -1277,7 +1398,7 @@ fn test_impl(archive: &Path, limits: &Limits, password: Option<&[u8]>) -> Result
         limits.max_total_size
     };
     let scratch = rar50_scratch(limits);
-    let cancel = ReadCancellation::new();
+    let (cancel, _cancel_guard) = scoped_read_cancellation();
     let test_opts = read_options(clean, limits)
         .with_rar50_scratch(&scratch)
         .with_max_member_output_bytes(limits.max_entry_size)
@@ -1290,7 +1411,9 @@ fn test_impl(archive: &Path, limits: &Limits, password: Option<&[u8]>) -> Result
             return Err(rars::Error::Cancelled);
         }
         if !meta.is_directory
-            && let Some(sz) = member_sizes.get_mut(&meta.name).and_then(VecDeque::pop_front)
+            && let Some(sz) = member_sizes
+                .get_mut(&meta.name)
+                .and_then(VecDeque::pop_front)
         {
             crate::io_util::progress_add(sz);
         }
@@ -1362,5 +1485,112 @@ mod tests {
         };
         let err = test(&archive, &tight).unwrap_err();
         assert!(matches!(err, ArchiveError::LimitExceeded(_)));
+    }
+
+    #[test]
+    fn rar_workspace_limits_exceed_dictionary_limits_and_scratch_scales() {
+        const { assert!(RAR_WORKSPACE_LIMIT_DEFAULT > RAR5_DICT_LIMIT_DEFAULT) };
+        const { assert!(RAR_WORKSPACE_LIMIT_RELAXED > RAR5_DICT_LIMIT_RELAXED) };
+
+        let default_cap = rar50_scratch_cap(&Limits::default());
+        let relaxed_cap = rar50_scratch_cap(&Limits::relaxed());
+        assert!(default_cap >= Limits::default().max_entry_size);
+        assert_eq!(relaxed_cap, RAR5_SCRATCH_MAX_BYTES);
+        assert!(relaxed_cap > default_cap);
+    }
+
+    #[test]
+    fn rar_read_cancellation_fires_immediately_from_another_thread() {
+        let task = crate::io_util::TaskGuard::ephemeral();
+        let tid = task.id();
+
+        let (cancel, guard) = scoped_read_cancellation();
+        assert!(!cancel.is_cancelled());
+
+        let handle = std::thread::spawn(move || {
+            crate::io_util::task_request_cancel(tid);
+        });
+        handle.join().unwrap();
+        assert!(
+            cancel.is_cancelled(),
+            "task_request_cancel from another thread must immediately cancel ReadCancellation"
+        );
+        drop(guard);
+
+        // New cancellation token registered on an already-cancelled task is immediately cancelled.
+        let (cancel2, _guard2) = scoped_read_cancellation();
+        assert!(cancel2.is_cancelled());
+    }
+
+    #[test]
+    fn rar_old_style_split_r00_and_r01_resolve_to_first_volume() {
+        let dir = tempdir().unwrap();
+        let mut state: u32 = 0x1234_5678;
+        let payload: Vec<u8> = (0..10_000)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                (state & 0xFF) as u8
+            })
+            .collect();
+        let src_file = dir.path().join("data.bin");
+        std::fs::write(&src_file, &payload).unwrap();
+        let first = dir.path().join("bundle.rar");
+
+        let mut builder = Builder::new(ArchiveVersion::Rar20)
+            .compression_level(Some(0))
+            .volume_size(Some(2048));
+        builder
+            .add_source(
+                b"data.bin".to_vec(),
+                rars::EntrySource::from_path(src_file),
+                None,
+                None,
+            )
+            .unwrap();
+        let written = builder
+            .write_volumes_to_path(&first, true, &WriterResources::default(), None)
+            .unwrap();
+        assert!(
+            written.len() >= 3,
+            "expected at least 3 old-style volumes (.rar, .r00, .r01), got {:?}",
+            written
+        );
+        let vol_r00 = dir.path().join("bundle.r00");
+        let vol_r01 = dir.path().join("bundle.r01");
+        assert!(vol_r00.exists());
+        assert!(vol_r01.exists());
+
+        // Opening .r00 or .r01 must resolve to bundle.rar and read the entire chain.
+        for clicked in [&vol_r00, &vol_r01] {
+            assert_eq!(
+                resolve_old_style_first_volume(clicked).as_deref(),
+                Some(first.as_path())
+            );
+            let names = list(clicked).unwrap();
+            assert_eq!(names, vec!["data.bin".to_string()]);
+            let report = test(clicked, &Limits::default()).unwrap();
+            assert!(report.ok());
+            assert_eq!(report.total_size, payload.len() as u64);
+
+            let out = tempdir().unwrap();
+            extract(clicked, out.path(), &Limits::default()).unwrap();
+            assert_eq!(std::fs::read(out.path().join("data.bin")).unwrap(), payload);
+        }
+
+        // Case-insensitive extension resolution: bundle.RAR + bundle.r00.
+        let upper_first = dir.path().join("bundle.RAR");
+        std::fs::rename(&first, &upper_first).unwrap();
+        assert_eq!(
+            resolve_old_style_first_volume(&vol_r00).as_deref(),
+            Some(upper_first.as_path())
+        );
+        let out_upper = tempdir().unwrap();
+        extract(&vol_r00, out_upper.path(), &Limits::default()).unwrap();
+        assert_eq!(
+            std::fs::read(out_upper.path().join("data.bin")).unwrap(),
+            payload
+        );
     }
 }

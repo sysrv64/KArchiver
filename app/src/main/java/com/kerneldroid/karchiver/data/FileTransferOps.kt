@@ -360,12 +360,18 @@ internal suspend fun FileSystemRepository.trySafSourceCopyOrMove(
             } else {
                 item.source
             }
-            transactionalCopy(
-                src = effective,
-                dst = File(destDir, item.destName),
-                isCancelled = isCancelled,
-                preserveNestedLinks = move
-            )
+            try {
+                transactionalCopy(
+                    src = effective,
+                    dst = File(destDir, item.destName),
+                    isCancelled = isCancelled,
+                    preserveNestedLinks = move
+                )
+            } finally {
+                if (effective != item.source) {
+                    runCatching { deleteSingle(effective) }
+                }
+            }
             copiedSources.add(item.source)
         }
         if (move) {

@@ -373,6 +373,14 @@ private suspend fun BrowserViewModel.destAlreadyExists(
     if (elevated != null && repository.canUseElevatedForPath(dst.absolutePath, write = false)) {
         if (runCatching { elevated.stat(dst.absolutePath) }.getOrNull() != null) return@withContext true
     }
+    val parent = dst.parentFile
+    val bridge = repository.safBridge
+    if (parent != null && bridge != null && repository.safAutoFallback) {
+        val safItems = runCatching { bridge.itemsFor(parent, repository.safVolumes) }.getOrNull()
+        if (safItems?.any { it.name.equals(dst.name, ignoreCase = true) } == true) {
+            return@withContext true
+        }
+    }
     false
 }
 

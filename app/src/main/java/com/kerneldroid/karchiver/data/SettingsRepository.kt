@@ -385,7 +385,12 @@ class SettingsRepository(private val appContext: Context) {
         p[Keys.DRAWER_TABS] = ids.map { it.trim() }.filter { it.isNotEmpty() }.distinct().joinToString("\n")
     }
 
-    suspend fun resetAll() = appContext.dataStore.edit { it.clear() }
+    suspend fun resetAll(keepDrawerGuide: Boolean = false) = appContext.dataStore.edit { p ->
+        p.clear()
+        if (keepDrawerGuide) {
+            p[Keys.DRAWER_GUIDE_COMPLETED] = true
+        }
+    }
 
     suspend fun setDrawerGuideCompleted(value: Boolean) = appContext.dataStore.edit {
         it[Keys.DRAWER_GUIDE_COMPLETED] = value

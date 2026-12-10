@@ -24,11 +24,10 @@ use crate::content_search::{MAX_SEARCH_MATCHES, Scanner};
 use crate::error::{ArchiveError, Result, classify_io};
 use crate::format::Format;
 use crate::io_util::{
-    IO_BUF_CAP, fast_copy, worker_threads,
-    AtomicFile, CancelReader, LimitState, LimitedReader, Limits, check_cancelled, create_dir_all_checked,
-    PendingOutput, finish_bufwriter, log_warn, progress_add, progress_reset,
-    apply_dir_mtimes_bottom_up, reject_symlink_ancestors, safe_join, safe_link_target,
-    sanitize_entry_name, set_file_mode, set_file_mtime,
+    AtomicFile, CancelReader, IO_BUF_CAP, LimitState, LimitedReader, Limits, PendingOutput,
+    apply_dir_mtimes_bottom_up, check_cancelled, create_dir_all_checked, fast_copy,
+    finish_bufwriter, log_warn, progress_add, progress_reset, reject_symlink_ancestors, safe_join,
+    safe_link_target, sanitize_entry_name, set_file_mode, set_file_mtime, worker_threads,
 };
 
 fn source_mtime(path: &Path) -> u64 {
@@ -497,8 +496,13 @@ fn extract_entry<R: Read>(
         return Ok(());
     }
 
-    if matches!(entry_type, EntryType::Fifo | EntryType::Char | EntryType::Block) {
-        log_warn(format!("skipping special tar entry {name} ({entry_type:?})"));
+    if matches!(
+        entry_type,
+        EntryType::Fifo | EntryType::Char | EntryType::Block
+    ) {
+        log_warn(format!(
+            "skipping special tar entry {name} ({entry_type:?})"
+        ));
         return Ok(());
     }
     if !entry_type.is_file() {
@@ -908,7 +912,9 @@ fn read_entry_bytes_with_reader(
                 "entry '{target}' size {declared} exceeds max {max_bytes} bytes"
             )));
         }
-        let allowance = max_bytes.min(state.allowance(Some(declared))).saturating_add(1);
+        let allowance = max_bytes
+            .min(state.allowance(Some(declared)))
+            .saturating_add(1);
         let mut limited = LimitedReader::without_progress(entry, allowance);
         let mut buf = Vec::with_capacity((declared.min(max_bytes).min(1024 * 1024)) as usize);
         let copy_res = fast_copy(&mut limited, &mut buf).map_err(classify_io);
@@ -1549,8 +1555,9 @@ fn edit_tar_inner<W: Write>(
                 {
                     let target_str = target.to_string_lossy().into_owned();
                     let trimmed_target = trim_tar_name(&target_str);
-                    if tar_matches(&target_str, from) {
-                        let rest = &trimmed_target[from.len()..];
+                    if tar_matches(&target_str, from)
+                        && let Some(rest) = trimmed_target.strip_prefix(from)
+                    {
                         target = PathBuf::from(format!("{to}{rest}"));
                     }
                 }
@@ -1982,7 +1989,8 @@ mod edit_tests {
                 h.set_size(0);
                 h.set_mode(0o644);
                 h.set_cksum();
-                b.append_data(&mut h, format!("pipe_{i}"), io::empty()).unwrap();
+                b.append_data(&mut h, format!("pipe_{i}"), io::empty())
+                    .unwrap();
             }
             b.finish().unwrap();
         }
@@ -2009,7 +2017,8 @@ mod edit_tests {
                 h.set_size(0);
                 h.set_mode(0o777);
                 h.set_cksum();
-                b.append_link(&mut h, format!("link_{i}"), "target.txt").unwrap();
+                b.append_link(&mut h, format!("link_{i}"), "target.txt")
+                    .unwrap();
             }
             b.finish().unwrap();
         }
@@ -2032,7 +2041,8 @@ mod edit_tests {
                 h.set_size(0);
                 h.set_mode(0o644);
                 h.set_cksum();
-                b.append_data(&mut h, format!("fifo_{i}"), io::empty()).unwrap();
+                b.append_data(&mut h, format!("fifo_{i}"), io::empty())
+                    .unwrap();
             }
             b.finish().unwrap();
         }
