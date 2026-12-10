@@ -13,15 +13,43 @@ on:
         type: boolean
         default: false
       release_tag:
-        description: "Release tag (e.g. v1.6-beta). Defaults to v<versionName> when empty."
+        description: "Release tag (e.g. v2026.12.1-beta). Defaults to v<versionName> when empty."
         type: string
         default: ""
       prerelease:
-        description: "Mark release as pre-release"
+        description: "Mark release as pre-release (must be false when make_latest is true)"
+        type: boolean
+        default: false
+      make_latest:
+        description: "Mark published release as Latest"
         type: boolean
         default: true
       draft:
         description: "Leave release as draft (do not lock immutable release yet)"
+        type: boolean
+        default: false
+      skip_python_tests:
+        description: "Skip Python CI verification tests"
+        type: boolean
+        default: false
+      skip_rust_audit:
+        description: "Skip Rust cargo-deny security audit"
+        type: boolean
+        default: false
+      skip_rust_tests:
+        description: "Skip Rust clippy and unit/integration tests"
+        type: boolean
+        default: false
+      skip_jvm_tests:
+        description: "Skip Android JVM unit tests"
+        type: boolean
+        default: false
+      skip_lint:
+        description: "Skip Android Lint"
+        type: boolean
+        default: false
+      skip_android_test:
+        description: "Skip AndroidTest APK build and emulator test job"
         type: boolean
         default: false
 
@@ -45,6 +73,7 @@ jobs:
           submodules: recursive
 
       - name: Python CI verification tests
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.skip_python_tests == true) }}
         run: |
           python3 tests/test_icons.py
           python3 -m unittest discover -s tests -p "test_*.py" -v
@@ -103,15 +132,18 @@ jobs:
           workspaces: rust
 
       - name: Rust security audit (cargo-deny)
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.skip_rust_audit == true) }}
         uses: EmbarkStudios/cargo-deny-action@v2
         with:
           manifest-path: rust/Cargo.toml
           command: check advisories
 
       - name: Rust clippy lints
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.skip_rust_tests == true) }}
         run: cd rust && cargo clippy --locked --all-targets -- -D warnings
 
       - name: Rust unit & integration tests
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.skip_rust_tests == true) }}
         run: cd rust && cargo test --locked -- --skip benchmark_all_core_formats
 
       - name: Build Rust .so for arm64-v8a and x86_64 (release)
@@ -136,6 +168,7 @@ jobs:
           } >> "$GITHUB_ENV"
 
       - name: Android JVM unit tests
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.skip_jvm_tests == true) }}
         env:
           GITHUB_ACTOR: ${{ github.actor }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -144,6 +177,7 @@ jobs:
           ./gradlew :app:testDebugUnitTest -x cargoBuild --no-daemon --stacktrace
 
       - name: Android Lint
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.skip_lint == true) }}
         env:
           GITHUB_ACTOR: ${{ github.actor }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -159,6 +193,7 @@ jobs:
           ./gradlew :app:assembleDebug -x cargoBuild --no-daemon -x lint --stacktrace
 
       - name: Build AndroidTest APK
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.skip_android_test == true) }}
         env:
           GITHUB_ACTOR: ${{ github.actor }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -265,7 +300,14 @@ jobs:
             TAG="v${{ steps.stage.outputs.version_name }}"
           fi
           PRE_FLAG=""
-          if [[ "${{ inputs.prerelease }}" == "true" ]] || [[ "$TAG" == *-* ]]; then
+          LATEST_FLAG=""
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            if [[ "${{ inputs.prerelease }}" == "true" ]]; then
+              PRE_FLAG="--prerelease"
+            elif [[ "${{ inputs.make_latest }}" == "true" ]]; then
+              LATEST_FLAG="--latest"
+            fi
+          elif [[ "$TAG" == *-* ]]; then
             PRE_FLAG="--prerelease"
           fi
           # Create as draft first, upload all assets, then publish so GitHub Immutable Releases locks all assets atomically.
@@ -280,7 +322,7 @@ jobs:
             --draft \
             $PRE_FLAG
           if [[ "${{ inputs.draft }}" != "true" ]]; then
-            gh release edit "$TAG" --draft=false
+            gh release edit "$TAG" --draft=false $LATEST_FLAG
           fi
 
       - name: Upload debug APK
@@ -292,6 +334,7 @@ jobs:
           compression-level: 0
 
       - name: Upload AndroidTest APK
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.skip_android_test == true) }}
         uses: actions/upload-artifact@v6
         with:
           name: KArchiver-androidTest
@@ -327,6 +370,7 @@ jobs:
   android-test:
     name: Android Instrumented Tests
     needs: build
+    if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.skip_android_test == true) }}
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:

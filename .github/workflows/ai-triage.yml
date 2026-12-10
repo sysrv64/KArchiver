@@ -9,6 +9,16 @@ on:
     types: [created]
   issue_comment:
     types: [created]
+  workflow_dispatch:
+    inputs:
+      commit_sha:
+        description: Full commit SHA to review
+        required: true
+        type: string
+      question:
+        description: Optional focus for the review
+        required: false
+        type: string
 
 permissions:
   issues: write
@@ -18,7 +28,7 @@ permissions:
   actions: write
 
 concurrency:
-  group: ai-triage-${{ github.event.issue.number || github.event.pull_request.number || github.event.discussion.number || github.event.comment.commit_id }}
+  group: ai-triage-${{ github.event.issue.number || github.event.pull_request.number || github.event.discussion.number || github.event.inputs.commit_sha || github.run_id }}
   cancel-in-progress: false
 
 jobs:
@@ -26,10 +36,23 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - name: Checkout
+      - name: Checkout default branch
         uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
       - name: Run AI Triage Bot
-        uses: sysv86/ai-triage-bot@v1
+        uses: sysv86/ai-triage-bot@dd5b34761c63379a8143b155dcbb8f5e7f228080
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           gemini-api-keys: ${{ secrets.GEMINI_API_KEYS }}
+          gemini-model: ${{ vars.AI_TRIAGE_MODEL || 'gemini-flash-latest' }}
+          gemini-agent-model: ${{ vars.AI_TRIAGE_AGENT_MODEL || '' }}
+          gemini-review-model: ${{ vars.AI_TRIAGE_REVIEW_MODEL || '' }}
+          issue-code-discovery: ${{ vars.AI_TRIAGE_CODE_DISCOVERY || 'true' }}
+          issue-metadata: ${{ vars.AI_TRIAGE_ISSUE_METADATA || '' }}
+          agent-enabled: ${{ vars.AI_TRIAGE_AGENT_ENABLED || 'true' }}
+          agent-mode: ${{ vars.AI_TRIAGE_AGENT_MODE || 'comment' }}
+          discussions-enabled: ${{ vars.AI_TRIAGE_DISCUSSIONS_ENABLED || 'true' }}
+          commit-review-enabled: ${{ vars.AI_TRIAGE_COMMIT_REVIEW_ENABLED || 'true' }}

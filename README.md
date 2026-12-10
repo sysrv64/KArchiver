@@ -10,6 +10,9 @@ Android file manager and archive utility built with Jetpack Compose (Material 3 
 - **Network:** No `INTERNET` permission. All file and archive operations run offline.
 - **License:** Android application under GPL-3.0-only; Rust core (`rust/`) under Apache-2.0.
 
+> [!WARNING]
+> **Disclaimer:** KArchiver is still under active development (including stable beta releases). Always keep a backup of sensitive or irreplaceable data before performing archive or file operations. The developer is not responsible for any data loss.
+
 ## Capabilities
 
 - **Archive formats:** Create, extract, browse, and test `ZIP` (including split `.z01`/`.zip.001`), `7Z` (via `zesven` with `7zAES:19` and optional header encryption), `RAR` (native read and write via `rars`), and `TAR` (`tar`, `tar.gz`, `tar.bz2`, `tar.xz`, `tar.zst`). Read, extract, browse, test, and edit `tar.lz4`; read, extract, browse, and test single-stream compressed files (`gz`, `bz2`, `xz`, `zst`, `lz4`). In-place add, rename, and delete for `ZIP`, `7Z`, and the full `TAR` family (including `tar.lz4`).
