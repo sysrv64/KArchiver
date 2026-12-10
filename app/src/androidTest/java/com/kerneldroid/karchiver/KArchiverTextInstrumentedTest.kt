@@ -1,0 +1,223 @@
+package com.kerneldroid.karchiver
+
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.os.Environment
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithText
+import androidx.core.content.FileProvider
+import androidx.lifecycle.Lifecycle
+import androidx.test.core.app.ActivityScenario
+import androidx.test.core.app.ApplicationProvider
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.kerneldroid.karchiver.data.KArchiverTextBackend
+import com.kerneldroid.karchiver.data.SettingsRepository
+import com.kerneldroid.karchiver.presentation.browser.queryOpenWith
+import com.kerneldroid.karchiver.text.api.KArchiverTextRuntime
+import com.kerneldroid.karchiver.text.api.OwnProviderLaunchRegistry
+import com.kerneldroid.karchiver.text.api.TextAccessMode
+import com.kerneldroid.karchiver.text.api.TextDocumentSource
+import com.kerneldroid.karchiver.text.api.TextSessionStore
+import com.kerneldroid.karchiver.text.ui.KArchiverTextActivity
+import java.io.File
+import java.io.FileOutputStream
+import java.util.UUID
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+
+@OptIn(ExperimentalTestApi::class)
+@RunWith(AndroidJUnit4::class)
+class KArchiverTextInstrumentedTest {
+
+    @get:Rule
+    val composeRule = createEmptyComposeRule()
+
+    private lateinit var context: Context
+    private lateinit var workDir: File
+
+    @Before
+    fun setUp() {
+        context = ApplicationProvider.getApplicationContext()
+        val extBase = context.getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS)
+            ?: File(Environment.getExternalStorageDirectory(), "Download")
+        workDir = File(extBase, "kt-test-${UUID.randomUUID()}").apply { mkdirs() }
+    }
+
+    @After
+    fun tearDown() {
+        workDir.deleteRecursively()
+        runBlocking {
+            SettingsRepository(context).setDynamicColor(true)
+        }
+    }
+
+    @Test
+    fun externalAliasOpensRegisteredOwnProviderUri() {
+        val file = File(workDir, "chooser_repro.txt").apply {
+            writeText("Chooser handoff verified content")
+        }
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.provider", file)
+        val source = TextDocumentSource.LocalFile(file.absolutePath, TextAccessMode.LOCAL_WRITABLE)
+        OwnProviderLaunchRegistry.register(uri.toString(), source)
+
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            component = ComponentName(
+                context.packageName,
+                "com.kerneldroid.karchiver.text.ui.ExternalTextOpenActivity"
+            )
+            setDataAndType(uri, "text/plain")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+
+        ActivityScenario.launch<KArchiverTextActivity>(intent).use { scenario ->
+            composeRule.waitUntil(timeoutMillis = 10_000L) {
+                composeRule.onAllNodesWithText("chooser_repro.txt").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithText("chooser_repro.txt").assertIsDisplayed()
+            composeRule.waitUntil(timeoutMillis = 10_000L) {
+                composeRule.onAllNodesWithText("Chooser handoff verified content", substring = true)
+                    .fetchSemanticsNodes()
+                    .isNotEmpty()
+            }
+            assertEquals(Lifecycle.State.RESUMED, scenario.state)
+        }
+        TextSessionStore.remove(source.sessionKey)
+    }
+
+    @Test
+    fun externalAliasRejectsUnregisteredOwnProviderUri() {
+        val file = File(workDir, "unregistered_secret.txt").apply {
+            writeText("Should never open without registration")
+        }
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.provider", file)
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            component = ComponentName(
+                context.packageName,
+                "com.kerneldroid.karchiver.text.ui.ExternalTextOpenActivity"
+            )
+            setDataAndType(uri, "text/plain")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+
+        ActivityScenario.launch<KArchiverTextActivity>(intent).use { scenario ->
+            composeRule.waitUntil(timeoutMillis = 10_000L) {
+                scenario.state == Lifecycle.State.DESTROYED
+            }
+            assertEquals(Lifecycle.State.DESTROYED, scenario.state)
+        }
+    }
+
+    @Test
+    fun directLaunchOpensLocalFileWithCustomSeedColor() {
+        runBlocking {
+            val repo = SettingsRepository(context)
+            repo.setDynamicColor(false)
+            repo.setSeedColor(Color(0xFF1E88E5).value.toLong())
+        }
+        val file = File(workDir, "direct_note.md").apply {
+            writeText("# Direct Heading\nBody line for custom theme")
+        }
+        val source = TextDocumentSource.LocalFile(file.absolutePath, TextAccessMode.LOCAL_WRITABLE)
+        val intent = KArchiverTextRuntime.createLaunchIntent(context, source)
+
+        ActivityScenario.launch<KArchiverTextActivity>(intent).use { scenario ->
+            composeRule.waitUntil(timeoutMillis = 10_000L) {
+                composeRule.onAllNodesWithText("direct_note.md").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithText("direct_note.md").assertIsDisplayed()
+            composeRule.waitUntil(timeoutMillis = 10_000L) {
+                composeRule.onAllNodesWithText("Body line for custom theme", substring = true)
+                    .fetchSemanticsNodes()
+                    .isNotEmpty()
+            }
+            assertEquals(Lifecycle.State.RESUMED, scenario.state)
+        }
+        TextSessionStore.remove(source.sessionKey)
+    }
+
+    @Test
+    fun directLaunchOpensZipArchiveEntry() {
+        val zipFile = File(workDir, "sample_notes.zip")
+        ZipOutputStream(FileOutputStream(zipFile)).use { zos ->
+            zos.putNextEntry(ZipEntry("docs/inside.txt"))
+            zos.write("Inside archive text payload".toByteArray(Charsets.UTF_8))
+            zos.closeEntry()
+        }
+        val source = TextDocumentSource.ArchiveEntry(
+            archivePath = zipFile.absolutePath,
+            entryPath = "docs/inside.txt",
+            editable = true,
+            isEncrypted = false
+        )
+        val intent = KArchiverTextRuntime.createLaunchIntent(context, source)
+
+        ActivityScenario.launch<KArchiverTextActivity>(intent).use { scenario ->
+            composeRule.waitUntil(timeoutMillis = 10_000L) {
+                composeRule.onAllNodesWithText("inside.txt").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithText("inside.txt").assertIsDisplayed()
+            composeRule.waitUntil(timeoutMillis = 10_000L) {
+                composeRule.onAllNodesWithText("Inside archive text payload", substring = true)
+                    .fetchSemanticsNodes()
+                    .isNotEmpty()
+            }
+            assertEquals(Lifecycle.State.RESUMED, scenario.state)
+        }
+        TextSessionStore.remove(source.sessionKey)
+    }
+
+    @Test
+    fun openWithQueryIncludesExternalTextAlias() {
+        val file = File(workDir, "query_check.txt").apply { writeText("hello") }
+        val apps = runBlocking { queryOpenWith(context, file, "text/plain") }
+        assertTrue(
+            apps.any {
+                it.activityInfo.packageName == context.packageName &&
+                    it.activityInfo.name == "com.kerneldroid.karchiver.text.ui.ExternalTextOpenActivity"
+            }
+        )
+    }
+
+    @Test
+    fun backendAllowsStagedCacheReadOnlyAndDeniesPrivateDataDir() {
+        val backend = KArchiverTextBackend(context)
+        val incomingDir = File(context.cacheDir, "incoming").apply { mkdirs() }
+        val stagedFile = File(incomingDir, "staged_${UUID.randomUUID()}.txt").apply {
+            writeText("Staged incoming text")
+        }
+        val privateFile = File(context.filesDir, "private_${UUID.randomUUID()}.txt").apply {
+            writeText("Private secret")
+        }
+        try {
+            val stagedSource = TextDocumentSource.LocalFile(stagedFile.absolutePath, TextAccessMode.LOCAL_WRITABLE)
+            val loaded = runBlocking { backend.loadDocument(stagedSource) }
+            assertTrue(loaded.isSuccess)
+            val doc = loaded.getOrThrow()
+            assertEquals(TextAccessMode.SAF_READ_ONLY, doc.accessMode)
+            assertEquals("Staged incoming text", String(doc.bytes, Charsets.UTF_8))
+
+            val saveRes = runBlocking { backend.saveDocument(stagedSource, "x".toByteArray()) }
+            assertTrue(saveRes.isFailure)
+
+            val privateSource = TextDocumentSource.LocalFile(privateFile.absolutePath, TextAccessMode.LOCAL_WRITABLE)
+            val denied = runBlocking { backend.loadDocument(privateSource) }
+            assertTrue(denied.isFailure)
+        } finally {
+            stagedFile.delete()
+            privateFile.delete()
+        }
+    }
+}

@@ -10,6 +10,7 @@ import com.kerneldroid.karchiver.presentation.components.AppSymbols
 import com.kerneldroid.karchiver.presentation.components.DismissibleSnackbarHost
 import com.kerneldroid.karchiver.presentation.components.Icon
 
+import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.ResolveInfo
 import android.net.Uri
@@ -108,6 +109,8 @@ import com.kerneldroid.karchiver.data.defaultCompressFormatEnum
 import com.kerneldroid.karchiver.data.normalizeArchiveName
 import com.kerneldroid.karchiver.data.storage.SafFs
 import com.kerneldroid.karchiver.text.api.KArchiverTextRuntime
+import com.kerneldroid.karchiver.text.api.OwnProviderLaunchRegistry
+import com.kerneldroid.karchiver.text.api.TextAccessMode
 import com.kerneldroid.karchiver.text.api.TextDocumentSource
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -312,7 +315,7 @@ fun ArchiveExplorerRoute(
         }
     }
 
-    fun openStagedFile(file: File) {
+    fun openStagedFile(file: File, entryPath: String? = null) {
         val ext = file.extension.lowercase()
         if (FormatRegistry.isArchiveFile(file.name)) {
             scope.launch {
@@ -326,20 +329,49 @@ fun ArchiveExplorerRoute(
         } catch (_: Exception) {
             return
         }
+        if (entryPath != null) {
+            val pwChars = vm.currentPasswordChars()
+            try {
+                OwnProviderLaunchRegistry.register(
+                    uriString = uri.toString(),
+                    source = TextDocumentSource.ArchiveEntry(
+                        archivePath = archive.absolutePath,
+                        entryPath = entryPath,
+                        editable = canEdit,
+                        isEncrypted = (pwChars != null) || (rowsByPath[entryPath]?.encrypted == true)
+                    ),
+                    passwordChars = pwChars
+                )
+            } finally {
+                pwChars?.fill('\u0000')
+            }
+        } else {
+            OwnProviderLaunchRegistry.register(
+                uriString = uri.toString(),
+                source = TextDocumentSource.LocalFile(file.absolutePath, TextAccessMode.SAF_READ_ONLY)
+            )
+        }
+        val excluded = arrayOf(ComponentName(context.packageName, "com.kerneldroid.karchiver.MainActivity"))
         val intent = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(uri, mime)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         try {
-            context.startActivity(Intent.createChooser(intent, file.name))
+            val chooser = Intent.createChooser(intent, file.name).apply {
+                putExtra(Intent.EXTRA_EXCLUDE_COMPONENTS, excluded)
+            }
+            context.startActivity(chooser)
         } catch (_: Exception) {
             val fallback = Intent(Intent.ACTION_VIEW).apply {
                 setDataAndType(uri, "*/*")
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
             try {
-                context.startActivity(Intent.createChooser(fallback, file.name))
+                val chooser = Intent.createChooser(fallback, file.name).apply {
+                    putExtra(Intent.EXTRA_EXCLUDE_COMPONENTS, excluded)
+                }
+                context.startActivity(chooser)
             } catch (_: Exception) {
             }
         }
@@ -378,7 +410,7 @@ fun ArchiveExplorerRoute(
             val dir = stageSelectionToCache("open", listOf(normalizedPath)) ?: return@launch
             val staged = File(dir, normalizedPath)
             if (staged.isFile) {
-                openStagedFile(staged)
+                openStagedFile(staged, normalizedPath)
             } else {
                 withContext(Dispatchers.IO) { runCatching { deleteSingle(dir) } }
             }

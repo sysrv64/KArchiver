@@ -1,5 +1,6 @@
 package com.kerneldroid.karchiver.presentation.browser
 
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import androidx.core.content.FileProvider
@@ -15,6 +16,7 @@ import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.util.Locale
 import com.kerneldroid.karchiver.text.api.KArchiverTextRuntime
+import com.kerneldroid.karchiver.text.api.OwnProviderLaunchRegistry
 import com.kerneldroid.karchiver.text.api.TextAccessMode
 import com.kerneldroid.karchiver.text.api.TextDocumentSource
 import com.kerneldroid.karchiver.data.archive.TaskManager
@@ -585,13 +587,13 @@ internal fun BrowserViewModel.openFileImpl(context: Context, file: File) {
             }
         }
         val canRead = withContext(Dispatchers.IO) { file.canRead() }
-        if (canRead && shareFile(context, file)) return@launch
+        if (canRead && shareFile(context, file, originalFile = file)) return@launch
         val staged = repository.stageForOpen(file, elevationEngine()).getOrNull() ?: return@launch
-        shareFile(context, staged)
+        shareFile(context, staged, originalFile = file)
     }
 }
 
-private fun shareFile(context: Context, file: File): Boolean {
+private fun shareFile(context: Context, file: File, originalFile: File = file): Boolean {
     val ext = file.extension.lowercase()
     val mime = FormatRegistry.forExtension(ext).mime
     val uri = try {
@@ -599,13 +601,21 @@ private fun shareFile(context: Context, file: File): Boolean {
     } catch (_: Exception) {
         return false
     }
+    OwnProviderLaunchRegistry.register(
+        uri.toString(),
+        TextDocumentSource.LocalFile(originalFile.absolutePath, TextAccessMode.LOCAL_WRITABLE)
+    )
+    val excluded = arrayOf(ComponentName(context.packageName, "com.kerneldroid.karchiver.MainActivity"))
     val intent = Intent(Intent.ACTION_VIEW).apply {
         setDataAndType(uri, mime)
         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     }
     try {
-        context.startActivity(Intent.createChooser(intent, file.name))
+        val chooser = Intent.createChooser(intent, file.name).apply {
+            putExtra(Intent.EXTRA_EXCLUDE_COMPONENTS, excluded)
+        }
+        context.startActivity(chooser)
         return true
     } catch (_: Exception) {
         val fallback = Intent(Intent.ACTION_VIEW).apply {
@@ -613,7 +623,10 @@ private fun shareFile(context: Context, file: File): Boolean {
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         try {
-            context.startActivity(Intent.createChooser(fallback, file.name))
+            val chooser = Intent.createChooser(fallback, file.name).apply {
+                putExtra(Intent.EXTRA_EXCLUDE_COMPONENTS, excluded)
+            }
+            context.startActivity(chooser)
             return true
         } catch (_: Exception) {
         }

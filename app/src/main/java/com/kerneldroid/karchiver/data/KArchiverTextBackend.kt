@@ -400,10 +400,10 @@ class KArchiverTextBackend(private val appContext: Context) : TextDocumentBacken
     private suspend fun loadLocalFile(source: TextDocumentSource.LocalFile): LoadedTextDocument {
         val rawFile = File(source.path)
         val canonFile = canonicalOrNull(rawFile) ?: error("Invalid file path")
-        if (isOwnPrivatePath(canonFile.absolutePath)) {
+        val inCache = isInsideCacheDir(canonFile)
+        if (isOwnPrivatePath(canonFile.absolutePath) && !isAllowedStagedCacheFile(canonFile)) {
             error("Access to application private files is denied")
         }
-        val inCache = isInsideCacheDir(canonFile)
         val isRootPath = isAndroidSystemPath(canonFile.absolutePath)
         val settings = settingsRepo.settings.first()
         val bytes = if (canonFile.canRead()) {
@@ -612,6 +612,19 @@ class KArchiverTextBackend(private val appContext: Context) : TextDocumentBacken
         val p = canonicalFile.absolutePath
         val c = cache.absolutePath
         return p == c || p.startsWith("$c/")
+    }
+
+    private fun isAllowedStagedCacheFile(canonicalFile: File): Boolean {
+        if (!isInsideCacheDir(canonicalFile)) return false
+        val cache = runCatching { appContext.cacheDir.canonicalFile }.getOrNull() ?: return false
+        val rel = canonicalFile.absolutePath.removePrefix(cache.absolutePath).removePrefix("/")
+        if (rel.isEmpty()) return false
+        val topSegment = rel.substringBefore('/')
+        return topSegment == "incoming" ||
+            topSegment == "open" ||
+            topSegment.startsWith("explorer-") ||
+            topSegment.startsWith("elevated-") ||
+            topSegment.startsWith("saf-")
     }
 
     private companion object {
