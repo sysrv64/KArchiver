@@ -62,7 +62,9 @@ class MainActivity : ComponentActivity() {
         }
         super.onCreate(savedInstanceState)
         if (savedInstanceState == null) {
-            resolveIncomingAsync(intent)
+            if (!handleOwnProviderTextIntent(intent)) {
+                resolveIncomingAsync(intent)
+            }
         }
         val cachedTheme = readCachedThemePrefs()
         setContent {
@@ -114,8 +116,35 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        setIntent(intent)
-        resolveIncomingAsync(intent)
+        if (!handleOwnProviderTextIntent(intent)) {
+            setIntent(intent)
+            resolveIncomingAsync(intent)
+        }
+    }
+
+    private fun handleOwnProviderTextIntent(intent: Intent?): Boolean {
+        if (intent == null || intent.action != Intent.ACTION_VIEW) return false
+        if (intent.getBooleanExtra(EXTRA_INCOMING_HANDLED, false)) return false
+        val uri = intent.data ?: return false
+        if (!uri.scheme.equals("content", ignoreCase = true) ||
+            !uri.authority.equals("$packageName.provider", ignoreCase = true)
+        ) {
+            return false
+        }
+        intent.putExtra(EXTRA_INCOMING_HANDLED, true)
+        intent.action = null
+        intent.data = null
+        val registered = OwnProviderLaunchRegistry.take(uri.toString())
+        if (registered != null &&
+            (FormatRegistry.isTextFile(registered.displayName) ||
+                registered.displayName.endsWith(".svg", ignoreCase = true))
+        ) {
+            val launchIntent = KArchiverTextRuntime.createLaunchIntent(this, registered)
+            lifecycleScope.launch {
+                startActivity(launchIntent)
+            }
+        }
+        return true
     }
 
     private fun readCachedThemePrefs(): MainThemePrefs {
@@ -167,21 +196,6 @@ class MainActivity : ComponentActivity() {
         intent.putExtra(EXTRA_INCOMING_HANDLED, true)
         intent.action = null
         intent.data = null
-        if (uri.scheme.equals("content", ignoreCase = true) &&
-            uri.authority.equals("$packageName.provider", ignoreCase = true)
-        ) {
-            val registered = OwnProviderLaunchRegistry.take(uri.toString())
-            if (registered != null &&
-                (FormatRegistry.isTextFile(registered.displayName) ||
-                    registered.displayName.endsWith(".svg", ignoreCase = true))
-            ) {
-                val launchIntent = KArchiverTextRuntime.createLaunchIntent(this, registered)
-                lifecycleScope.launch {
-                    startActivity(launchIntent)
-                }
-            }
-            return
-        }
         incomingJob?.cancel()
         incomingJob = lifecycleScope.launch {
             val resolved = withContext(Dispatchers.IO) {
