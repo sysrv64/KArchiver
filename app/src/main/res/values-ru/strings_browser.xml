@@ -264,4 +264,6 @@
     <string name="archive_kdf_upgraded">Шифрование 7Z повышено до 7zAES:%1$d</string>
     <string name="archive_kdf_preserved">Сохранено усиленное шифрование 7Z (7zAES:%1$d)</string>
     <string name="archive_kdf_capped">Шифрование 7Z ограничено максимумом (7zAES:%1$d)</string>
+    <string name="archive_kdf_weak_detected">Слабое шифрование 7Z (7zAES:%1$d). Пересохранение усилит его до 7zAES:%2$d</string>
+    <string name="archive_kdf_disabled_rejected">Заблокировано: в архиве 7Z отключён KDF (0x3F / сырой ключ)</string>
 </resources>

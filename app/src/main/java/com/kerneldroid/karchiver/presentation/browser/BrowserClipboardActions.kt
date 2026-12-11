@@ -595,7 +595,12 @@ internal fun BrowserViewModel.openFileImpl(context: Context, file: File) {
 
 private fun shareFile(context: Context, file: File, originalFile: File = file): Boolean {
     val ext = file.extension.lowercase()
-    val mime = FormatRegistry.forExtension(ext).mime
+    val rawMime = FormatRegistry.forExtension(ext).mime
+    val mime = if (rawMime == "application/octet-stream" && FormatRegistry.isTextFile(file.name)) {
+        "text/plain"
+    } else {
+        rawMime
+    }
     val uri = try {
         FileProvider.getUriForFile(context, "${context.packageName}.provider", file)
     } catch (_: Exception) {
@@ -609,7 +614,9 @@ private fun shareFile(context: Context, file: File, originalFile: File = file): 
     val intent = Intent(Intent.ACTION_VIEW).apply {
         setDataAndType(uri, mime)
         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (context !is android.app.Activity) {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
     }
     try {
         val chooser = Intent.createChooser(intent, file.name).apply {
@@ -621,6 +628,9 @@ private fun shareFile(context: Context, file: File, originalFile: File = file): 
         val fallback = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(uri, "*/*")
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            if (context !is android.app.Activity) {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
         }
         try {
             val chooser = Intent.createChooser(fallback, file.name).apply {

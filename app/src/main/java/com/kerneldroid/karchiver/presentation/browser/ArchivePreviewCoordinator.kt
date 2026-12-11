@@ -44,10 +44,12 @@ internal class ArchivePreviewCoordinator(
             if (token != previewToken) return@launch
             result.fold(
                 onSuccess = { listing ->
+                    val notice = RustBridge.consumeArchiveEditNotice(0L)
                     _preview.value = ArchivePreviewUiState(
                         file = file,
                         listing = listing,
-                        passwordUsed = password
+                        passwordUsed = password,
+                        securityNotice = notice
                     )
                 },
                 onFailure = { e ->
@@ -145,6 +147,8 @@ internal class ArchivePreviewCoordinator(
     private fun verifyMessage(e: Throwable): Int {
         val msg = e.message ?: ""
         return when {
+            msg.contains("0x3F", ignoreCase = true) ||
+                msg.contains("disabled key derivation", ignoreCase = true) -> R.string.archive_kdf_disabled_rejected
             msg.contains("wrong password", ignoreCase = true) -> R.string.browser_wrong_password
             msg.contains("password required", ignoreCase = true) -> R.string.browser_password_required
             msg.contains("cancel", ignoreCase = true) -> R.string.browser_cancelled

@@ -25,7 +25,8 @@ data class ArchivePreviewUiState(
     val isLoading: Boolean = false,
     val listing: PreviewListing? = null,
     @StringRes val error: Int? = null,
-    val passwordUsed: String = ""
+    val passwordUsed: String = "",
+    val securityNotice: String? = null
 )
 
 data class VerifyUiState(
@@ -96,6 +97,8 @@ data class BrowserUiState(
 internal fun previewArchiveError(e: Throwable): Int {
     val msg = e.message ?: ""
     return when {
+        msg.contains("0x3F", ignoreCase = true) ||
+            msg.contains("disabled key derivation", ignoreCase = true) -> R.string.archive_kdf_disabled_rejected
         msg.contains("wrong password", ignoreCase = true) -> R.string.browser_wrong_password
         msg.contains("password required", ignoreCase = true) -> R.string.browser_password_required
         msg.contains("cancel", ignoreCase = true) -> R.string.browser_cancelled

@@ -64,6 +64,7 @@ class ArchiveExplorerViewModel(
     tempDir: File? = null,
     appContext: Context? = null,
     initialListing: PreviewListing? = null,
+    initialNotice: String? = null,
     sortBy: SortBy = SortBy.NAME,
     sortAscending: Boolean = true,
     foldersFirst: Boolean = true
@@ -76,7 +77,8 @@ class ArchiveExplorerViewModel(
     private val _state = MutableStateFlow(
         ExplorerUiState(
             archiveName = archive.name,
-            isLoading = initialListing == null
+            isLoading = initialListing == null,
+            editNotice = initialNotice
         )
     )
     val state: StateFlow<ExplorerUiState> = _state
@@ -319,7 +321,15 @@ class ArchiveExplorerViewModel(
             }
             PasswordErrorKind.NONE -> {
                 pendingPasswordAction = null
-                _state.value = _state.value.copy(isLoading = false, error = fallback)
+                val msg = e.message.orEmpty()
+                val resolvedError = if (msg.contains("0x3F", ignoreCase = true) ||
+                    msg.contains("disabled key derivation", ignoreCase = true)
+                ) {
+                    R.string.archive_kdf_disabled_rejected
+                } else {
+                    fallback
+                }
+                _state.value = _state.value.copy(isLoading = false, error = resolvedError)
             }
         }
     }
@@ -642,7 +652,17 @@ class ArchiveExplorerViewModel(
             onSuccess = { listing ->
                 cachedListing = listing
                 val rows = buildRows(_state.value.insidePath, listing)
-                _state.value = _state.value.copy(rows = rows, selected = _state.value.selected.intersect(rows.map { it.path }.toSet()), isLoading = false, isWritable = writable, error = null, passwordPromptError = null)
+                val openNotice = RustBridge.consumeArchiveEditNotice(0L)
+                val nextNotice = _state.value.editNotice ?: openNotice
+                _state.value = _state.value.copy(
+                    rows = rows,
+                    selected = _state.value.selected.intersect(rows.map { it.path }.toSet()),
+                    isLoading = false,
+                    isWritable = writable,
+                    error = null,
+                    passwordPromptError = null,
+                    editNotice = nextNotice
+                )
             },
             onFailure = { e ->
                 handleFailure(e, previewArchiveError(e)) {

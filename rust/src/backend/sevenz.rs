@@ -97,7 +97,15 @@ fn map_err(e: zesven::Error) -> ArchiveError {
             ArchiveError::password_required("archive requires a password")
         }
         zesven::Error::WrongPassword { .. } => ArchiveError::wrong_password("incorrect password"),
-        zesven::Error::ResourceLimitExceeded(msg) => ArchiveError::limit(msg),
+        zesven::Error::ResourceLimitExceeded(msg) => {
+            if msg.contains("cycles_power 63") {
+                ArchiveError::security(
+                    "rejected 7z archive with disabled key derivation (7zAES cycles_power=0x3F / raw password key)",
+                )
+            } else {
+                ArchiveError::limit(msg)
+            }
+        }
         zesven::Error::PathTraversal { path, .. } => ArchiveError::security(format!(
             "path traversal rejected: {path}"
         )),
@@ -306,19 +314,32 @@ fn open_streaming_from_file(
     limits: Option<&Limits>,
 ) -> Result<StreamingArchive<SevenZSource>> {
     let probe_file = file.try_clone().ok();
-    let source = SevenZSource::Single(BufReader::with_capacity(IO_BUF_CAP, file));
-    StreamingArchive::open_with_config(source, pw, streaming_config_for(limits)).map_err(|e| {
-        if let Some(pf) = probe_file
-            && probe_encrypted_header(BufReader::with_capacity(IO_BUF_CAP, pf), limits)
-        {
-            return if have_password {
-                ArchiveError::wrong_password("incorrect password")
-            } else {
-                ArchiveError::password_required("archive header is encrypted")
-            };
-        }
-        map_open_err_pw(e, have_password)
-    })
+    let mut source = SevenZSource::Single(BufReader::with_capacity(IO_BUF_CAP, file));
+    let mut preflight_powers = Vec::new();
+    inspect_encoded_header_kdf_powers_reader(&mut source, &mut preflight_powers);
+    let _ = source.seek(SeekFrom::Start(0));
+    validate_kdf_powers_for_open(&preflight_powers)?;
+    let reader = StreamingArchive::open_with_config(source, pw, streaming_config_for(limits))
+        .map_err(|e| {
+            if let Some(pf) = probe_file
+                && probe_encrypted_header(BufReader::with_capacity(IO_BUF_CAP, pf), limits)
+            {
+                return if have_password {
+                    ArchiveError::wrong_password("incorrect password")
+                } else {
+                    ArchiveError::password_required("archive header is encrypted")
+                };
+            }
+            map_open_err_pw(e, have_password)
+        })?;
+    let mut all_powers = preflight_powers;
+    collect_aes_powers_from_folders(reader.header().folders(), &mut all_powers);
+    validate_kdf_powers_for_open(&all_powers)?;
+    if let Some(notice) = detect_weak_kdf_notice(&all_powers) {
+        log_warn(format!("7z open KDF notice: {notice}"));
+        set_last_kdf_notice(Some(notice));
+    }
+    Ok(reader)
 }
 
 fn open_source(archive: &Path) -> Result<SevenZSource> {
@@ -344,19 +365,32 @@ fn open_streaming(
     have_password: bool,
     limits: Option<&Limits>,
 ) -> Result<StreamingArchive<SevenZSource>> {
-    let source = open_source(archive)?;
-    StreamingArchive::open_with_config(source, pw, streaming_config_for(limits)).map_err(|e| {
-        if let Ok(probe_src) = open_source(archive)
-            && probe_encrypted_header(probe_src, limits)
-        {
-            return if have_password {
-                ArchiveError::wrong_password("incorrect password")
-            } else {
-                ArchiveError::password_required("archive header is encrypted")
-            };
-        }
-        map_open_err_pw(e, have_password)
-    })
+    let mut source = open_source(archive)?;
+    let mut preflight_powers = Vec::new();
+    inspect_encoded_header_kdf_powers_reader(&mut source, &mut preflight_powers);
+    let _ = source.seek(SeekFrom::Start(0));
+    validate_kdf_powers_for_open(&preflight_powers)?;
+    let reader = StreamingArchive::open_with_config(source, pw, streaming_config_for(limits))
+        .map_err(|e| {
+            if let Ok(probe_src) = open_source(archive)
+                && probe_encrypted_header(probe_src, limits)
+            {
+                return if have_password {
+                    ArchiveError::wrong_password("incorrect password")
+                } else {
+                    ArchiveError::password_required("archive header is encrypted")
+                };
+            }
+            map_open_err_pw(e, have_password)
+        })?;
+    let mut all_powers = preflight_powers;
+    collect_aes_powers_from_folders(reader.header().folders(), &mut all_powers);
+    validate_kdf_powers_for_open(&all_powers)?;
+    if let Some(notice) = detect_weak_kdf_notice(&all_powers) {
+        log_warn(format!("7z open KDF notice: {notice}"));
+        set_last_kdf_notice(Some(notice));
+    }
+    Ok(reader)
 }
 
 fn entry_mtime_millis(entry: &Entry) -> u64 {
@@ -442,23 +476,23 @@ fn collect_aes_powers_from_folders(folders: &[Folder], out: &mut Vec<u8>) {
     }
 }
 
-fn inspect_encoded_header_kdf_powers(archive: &Path, out: &mut Vec<u8>) {
-    let Ok(mut file) = File::open(archive) else {
+fn inspect_encoded_header_kdf_powers_reader<R: Read + Seek>(reader: &mut R, out: &mut Vec<u8>) {
+    if reader.seek(SeekFrom::Start(0)).is_err() {
         return;
-    };
-    let start = match StartHeader::parse(&mut file) {
+    }
+    let start = match StartHeader::parse(reader) {
         Ok(header) => header,
         Err(_) => {
-            if file.seek(SeekFrom::Start(0)).is_err() {
+            if reader.seek(SeekFrom::Start(0)).is_err() {
                 return;
             }
-            let Ok(Some(offset)) = find_signature(&mut file, None) else {
+            let Ok(Some(offset)) = find_signature(reader, None) else {
                 return;
             };
-            if file.seek(SeekFrom::Start(offset)).is_err() {
+            if reader.seek(SeekFrom::Start(offset)).is_err() {
                 return;
             }
-            let Ok(mut header) = StartHeader::parse(&mut file) else {
+            let Ok(mut header) = StartHeader::parse(reader) else {
                 return;
             };
             header.sfx_offset = offset;
@@ -468,11 +502,14 @@ fn inspect_encoded_header_kdf_powers(archive: &Path, out: &mut Vec<u8>) {
     if start.next_header_size == 0 || start.next_header_size > ENCODED_HEADER_INSPECT_MAX_BYTES {
         return;
     }
-    if file.seek(SeekFrom::Start(start.next_header_position())).is_err() {
+    if reader
+        .seek(SeekFrom::Start(start.next_header_position()))
+        .is_err()
+    {
         return;
     }
     let mut buf = vec![0u8; start.next_header_size as usize];
-    if file.read_exact(&mut buf).is_err() {
+    if reader.read_exact(&mut buf).is_err() {
         return;
     }
     if buf.first().copied() != Some(property_id::ENCODED_HEADER) {
@@ -503,6 +540,13 @@ fn inspect_encoded_header_kdf_powers(archive: &Path, out: &mut Vec<u8>) {
     }
 }
 
+fn inspect_encoded_header_kdf_powers(archive: &Path, out: &mut Vec<u8>) {
+    let Ok(mut file) = File::open(archive) else {
+        return;
+    };
+    inspect_encoded_header_kdf_powers_reader(&mut file, out);
+}
+
 fn inspect_archive_kdf_powers(archive: &Path, header: &ArchiveHeader) -> Vec<u8> {
     let mut powers = Vec::new();
     collect_aes_powers_from_folders(header.folders(), &mut powers);
@@ -510,33 +554,50 @@ fn inspect_archive_kdf_powers(archive: &Path, header: &ArchiveHeader) -> Vec<u8>
     powers
 }
 
-fn resolve_edit_kdf_policy(powers: &[u8]) -> (u8, Option<String>) {
-    let mut saw_bypass = false;
+fn validate_kdf_powers_for_open(powers: &[u8]) -> Result<()> {
+    for &power in powers {
+        if power == AES_KDF_NO_DERIVATION_SENTINEL {
+            return Err(ArchiveError::security(
+                "rejected 7z archive with disabled key derivation (7zAES cycles_power=0x3F / raw password key)",
+            ));
+        }
+        if power > MAX_NUM_CYCLES_POWER {
+            return Err(ArchiveError::limit(format!(
+                "7z key derivation cycles_power {power} exceeds maximum supported {MAX_NUM_CYCLES_POWER}"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn detect_weak_kdf_notice(powers: &[u8]) -> Option<String> {
+    let min_weak = powers
+        .iter()
+        .copied()
+        .filter(|&p| p < AES_KDF_CYCLES_POWER)
+        .min()?;
+    Some(format!("7z_kdf_weak:{min_weak}:{AES_KDF_CYCLES_POWER}"))
+}
+
+fn resolve_edit_kdf_policy(powers: &[u8]) -> Result<(u8, Option<String>)> {
+    validate_kdf_powers_for_open(powers)?;
     let mut min_valid: Option<u8> = None;
     let mut max_valid: Option<u8> = None;
     for &power in powers {
-        if power == AES_KDF_NO_DERIVATION_SENTINEL {
-            saw_bypass = true;
-            continue;
-        }
         min_valid = Some(min_valid.map_or(power, |m| m.min(power)));
         max_valid = Some(max_valid.map_or(power, |m| m.max(power)));
     }
     let effective = max_valid
         .unwrap_or(0)
         .clamp(AES_KDF_CYCLES_POWER, MAX_NUM_CYCLES_POWER);
-    let notice = if let Some(raw_max) = max_valid.filter(|&p| p > MAX_NUM_CYCLES_POWER) {
-        Some(format!("7z_kdf_capped:{raw_max}:{effective}"))
-    } else if effective > AES_KDF_CYCLES_POWER {
+    let notice = if effective > AES_KDF_CYCLES_POWER {
         Some(format!("7z_kdf_preserved:{effective}"))
-    } else if saw_bypass {
-        Some(format!("7z_kdf_upgraded:0:{effective}"))
     } else {
         min_valid
             .filter(|&p| p < AES_KDF_CYCLES_POWER)
             .map(|weak| format!("7z_kdf_upgraded:{weak}:{effective}"))
     };
-    (effective, notice)
+    Ok((effective, notice))
 }
 
 pub fn compress(
@@ -952,6 +1013,7 @@ fn list_detailed_with_archive(archive: StreamingArchive<SevenZSource>) -> Result
 }
 
 fn list_detailed_impl(archive: &Path, password: Option<&str>) -> Result<PreviewListing> {
+    set_last_kdf_notice(None);
     let (pw, have_password) = match password {
         Some(p) => password_of(p),
         None => (Password::new(""), false),
@@ -961,6 +1023,7 @@ fn list_detailed_impl(archive: &Path, password: Option<&str>) -> Result<PreviewL
 }
 
 pub fn list_detailed_from_file(file: File, password: Option<&str>) -> Result<PreviewListing> {
+    set_last_kdf_notice(None);
     let (pw, have_password) = match password.filter(|p| !p.is_empty()) {
         Some(p) => password_of(p),
         None => (Password::new(""), false),
@@ -1719,7 +1782,7 @@ fn edit_impl_full(
     let encrypt_header = reader.header().header_encrypted || have_password;
     let (kdf_cycles_power, kdf_notice) = if have_password {
         let existing_powers = inspect_archive_kdf_powers(archive, reader.header());
-        resolve_edit_kdf_policy(&existing_powers)
+        resolve_edit_kdf_policy(&existing_powers)?
     } else {
         (AES_KDF_CYCLES_POWER, None)
     };
@@ -2661,34 +2724,158 @@ mod edit_tests {
         );
     }
 
+    fn crc32_ieee(data: &[u8]) -> u32 {
+        let mut sink = Crc32Sink::new();
+        sink.write_all(data).unwrap();
+        sink.crc()
+    }
+
+    fn rewrite_7z_aes_cycles_power(path: &Path, new_power: u8) -> usize {
+        let mut raw = std::fs::read(path).unwrap();
+        assert!(raw.len() >= 32);
+        let next_off = u64::from_le_bytes(raw[12..20].try_into().unwrap()) as usize;
+        let next_size = u64::from_le_bytes(raw[20..28].try_into().unwrap()) as usize;
+        let hdr_start = 32 + next_off;
+        let hdr_end = hdr_start + next_size;
+        assert!(hdr_end <= raw.len());
+        let aes_sig: [u8; 5] = [0x24, 0x06, 0xF1, 0x07, 0x01];
+        let mut patched = 0usize;
+        let mut i = hdr_start;
+        while i + aes_sig.len() + 2 <= hdr_end {
+            if raw[i..i + aes_sig.len()] == aes_sig {
+                let props_len = raw[i + aes_sig.len()] as usize;
+                let props_pos = i + aes_sig.len() + 1;
+                if props_len > 0 && props_pos + props_len <= hdr_end {
+                    raw[props_pos] = (raw[props_pos] & 0xC0) | (new_power & 0x3F);
+                    patched += 1;
+                    i = props_pos + props_len;
+                    continue;
+                }
+            }
+            i += 1;
+        }
+        assert!(patched > 0, "no 7zAES coder properties found to patch");
+        let next_crc = crc32_ieee(&raw[hdr_start..hdr_end]);
+        raw[28..32].copy_from_slice(&next_crc.to_le_bytes());
+        let start_crc = crc32_ieee(&raw[12..32]);
+        raw[8..12].copy_from_slice(&start_crc.to_le_bytes());
+        std::fs::write(path, &raw).unwrap();
+        patched
+    }
+
     #[test]
     fn resolve_edit_kdf_policy_enforces_floor_preserves_strong_and_rejects_bypass() {
-        assert_eq!(resolve_edit_kdf_policy(&[19]), (19, None));
+        assert_eq!(resolve_edit_kdf_policy(&[19]).unwrap(), (19, None));
         assert_eq!(
-            resolve_edit_kdf_policy(&[8]),
+            resolve_edit_kdf_policy(&[8]).unwrap(),
             (19, Some("7z_kdf_upgraded:8:19".to_string()))
         );
-        assert_eq!(
+        assert!(matches!(
             resolve_edit_kdf_policy(&[AES_KDF_NO_DERIVATION_SENTINEL]),
-            (19, Some("7z_kdf_upgraded:0:19".to_string()))
-        );
+            Err(ArchiveError::Security(_))
+        ));
         assert_eq!(
-            resolve_edit_kdf_policy(&[8, 22]),
+            resolve_edit_kdf_policy(&[8, 22]).unwrap(),
             (22, Some("7z_kdf_preserved:22".to_string()))
         );
-        assert_eq!(
+        assert!(matches!(
             resolve_edit_kdf_policy(&[19, 24, AES_KDF_NO_DERIVATION_SENTINEL]),
-            (24, Some("7z_kdf_preserved:24".to_string()))
-        );
-        assert_eq!(
+            Err(ArchiveError::Security(_))
+        ));
+        assert!(matches!(
             resolve_edit_kdf_policy(&[MAX_NUM_CYCLES_POWER + 2]),
-            (
-                MAX_NUM_CYCLES_POWER,
-                Some(format!(
-                    "7z_kdf_capped:{}:{MAX_NUM_CYCLES_POWER}",
-                    MAX_NUM_CYCLES_POWER + 2
-                ))
-            )
+            Err(ArchiveError::LimitExceeded(_))
+        ));
+        assert_eq!(
+            detect_weak_kdf_notice(&[8]).as_deref(),
+            Some("7z_kdf_weak:8:19")
+        );
+        assert_eq!(detect_weak_kdf_notice(&[19]), None);
+        assert_eq!(detect_weak_kdf_notice(&[21]), None);
+    }
+
+    #[test]
+    fn no_kdf_0x3f_archives_fail_closed_with_security_error_without_modification() {
+        let dir = tempdir().unwrap();
+        let pw = "SentinelTest!2026";
+        let limits = Limits::default();
+
+        for (label, encrypt_header) in [("enc_header", true), ("plain_header", false)] {
+            let archive = dir.path().join(format!("zero_kdf_{label}.7z"));
+            {
+                let opts = WriteOptions::new()
+                    .method(CodecMethod::Lzma2)
+                    .level_clamped(1)
+                    .password(Password::new(pw))
+                    .nonce_policy(NoncePolicy::random_with_params(19, 16))
+                    .encrypt_header(encrypt_header);
+                let mut writer = Writer::create_path(&archive).unwrap().options(opts);
+                writer
+                    .add_bytes(ArchivePath::new("secret.txt").unwrap(), b"classified")
+                    .unwrap();
+                let _ = writer.finish().unwrap();
+            }
+            rewrite_7z_aes_cycles_power(&archive, AES_KDF_NO_DERIVATION_SENTINEL);
+            let snapshot_before = std::fs::read(&archive).unwrap();
+
+            let list_no_pw = super::list_detailed(&archive).unwrap_err();
+            assert!(
+                matches!(list_no_pw, ArchiveError::Security(_)),
+                "{label}: expected Security on list_detailed, got {list_no_pw:?}"
+            );
+            let list_pw = list_detailed_with_password(&archive, pw).unwrap_err();
+            assert!(
+                matches!(list_pw, ArchiveError::Security(_)),
+                "{label}: expected Security on list_detailed_with_password, got {list_pw:?}"
+            );
+            let list_fd = list_detailed_from_file(File::open(&archive).unwrap(), Some(pw)).unwrap_err();
+            assert!(
+                matches!(list_fd, ArchiveError::Security(_)),
+                "{label}: expected Security on list_detailed_from_file, got {list_fd:?}"
+            );
+            let out_dir = dir.path().join(format!("out_{label}"));
+            let extract_err = extract_with_password(&archive, &out_dir, &limits, pw).unwrap_err();
+            assert!(
+                matches!(extract_err, ArchiveError::Security(_)),
+                "{label}: expected Security on extract_with_password, got {extract_err:?}"
+            );
+            let test_err = test_with_password(&archive, &limits, pw).unwrap_err();
+            assert!(
+                matches!(test_err, ArchiveError::Security(_)),
+                "{label}: expected Security on test_with_password, got {test_err:?}"
+            );
+            let edit_err =
+                update_entry_bytes(&archive, "secret.txt", b"modified", Some(pw)).unwrap_err();
+            assert!(
+                matches!(edit_err, ArchiveError::Security(_)),
+                "{label}: expected Security on update_entry_bytes, got {edit_err:?}"
+            );
+            assert_eq!(
+                std::fs::read(&archive).unwrap(),
+                snapshot_before,
+                "{label}: rejected 0x3F archive must remain byte-for-byte untouched"
+            );
+        }
+
+        let dos_archive = dir.path().join("excessive_kdf_40.7z");
+        {
+            let opts = WriteOptions::new()
+                .method(CodecMethod::Lzma2)
+                .level_clamped(1)
+                .password(Password::new(pw))
+                .nonce_policy(NoncePolicy::random_with_params(19, 16))
+                .encrypt_header(true);
+            let mut writer = Writer::create_path(&dos_archive).unwrap().options(opts);
+            writer
+                .add_bytes(ArchivePath::new("dos.txt").unwrap(), b"dos payload")
+                .unwrap();
+            let _ = writer.finish().unwrap();
+        }
+        rewrite_7z_aes_cycles_power(&dos_archive, 40);
+        let dos_err = list_detailed_with_password(&dos_archive, pw).unwrap_err();
+        assert!(
+            matches!(dos_err, ArchiveError::LimitExceeded(_)),
+            "expected LimitExceeded for cycles_power=40, got {dos_err:?}"
         );
     }
 
@@ -2711,6 +2898,13 @@ mod edit_tests {
                 .unwrap();
             let _ = writer.finish().unwrap();
         }
+        let listing = list_detailed_with_password(&weak_archive, pw).unwrap();
+        assert_eq!(listing.entries.len(), 1);
+        assert_eq!(
+            take_last_kdf_notice().as_deref(),
+            Some("7z_kdf_weak:8:19")
+        );
+
         update_entry_bytes(&weak_archive, "a.txt", b"upgraded payload", Some(pw)).unwrap();
         assert_eq!(
             take_last_kdf_notice().as_deref(),

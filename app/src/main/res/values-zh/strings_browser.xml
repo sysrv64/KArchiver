@@ -234,4 +234,6 @@
     <string name="archive_kdf_upgraded">7Z 加密强度已提升至 7zAES:%1$d</string>
     <string name="archive_kdf_preserved">已保留高强度 7Z 加密 (7zAES:%1$d)</string>
     <string name="archive_kdf_capped">7Z 加密强度已调整至支持的上限 (7zAES:%1$d)</string>
+    <string name="archive_kdf_weak_detected">检测到弱 7Z 加密 (7zAES:%1$d)，重新保存将升级至 7zAES:%2$d</string>
+    <string name="archive_kdf_disabled_rejected">已阻止：该 7Z 归档禁用了密钥派生 (0x3F / 原始密码密钥)</string>
 </resources>

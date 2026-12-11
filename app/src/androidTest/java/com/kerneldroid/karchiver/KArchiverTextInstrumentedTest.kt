@@ -220,4 +220,144 @@ class KArchiverTextInstrumentedTest {
             privateFile.delete()
         }
     }
+
+    @Test
+    fun externalAliasOpensRegisteredOwnProviderArchiveEntryUri() {
+        val zipFile = File(workDir, "picker_archive.zip")
+        ZipOutputStream(FileOutputStream(zipFile)).use { zos ->
+            zos.putNextEntry(ZipEntry("notes/from_picker.txt"))
+            zos.write("Opened from archive via system picker".toByteArray(Charsets.UTF_8))
+            zos.closeEntry()
+        }
+        val stageDir = File(context.cacheDir, "explorer-open-${UUID.randomUUID()}").apply { mkdirs() }
+        val stagedFile = File(stageDir, "from_picker.txt").apply {
+            writeText("Opened from archive via system picker")
+        }
+        val source = TextDocumentSource.ArchiveEntry(
+            archivePath = zipFile.absolutePath,
+            entryPath = "notes/from_picker.txt",
+            editable = true,
+            isEncrypted = false
+        )
+        try {
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.provider", stagedFile)
+            OwnProviderLaunchRegistry.register(uri.toString(), source)
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                component = ComponentName(
+                    context.packageName,
+                    "com.kerneldroid.karchiver.text.ui.ExternalTextOpenActivity"
+                )
+                setDataAndType(uri, "text/plain")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            ActivityScenario.launch<KArchiverTextActivity>(intent).use { scenario ->
+                composeRule.waitUntil(timeoutMillis = 10_000L) {
+                    composeRule.onAllNodesWithText("from_picker.txt").fetchSemanticsNodes().isNotEmpty()
+                }
+                composeRule.onNodeWithText("from_picker.txt").assertIsDisplayed()
+                composeRule.waitUntil(timeoutMillis = 10_000L) {
+                    composeRule.onAllNodesWithText("Opened from archive via system picker", substring = true)
+                        .fetchSemanticsNodes()
+                        .isNotEmpty()
+                }
+                assertEquals(Lifecycle.State.RESUMED, scenario.state)
+            }
+        } finally {
+            TextSessionStore.remove(source.sessionKey)
+            stageDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun mainActivityHandsOffRegisteredOwnProviderArchiveTextUri() {
+        val zipFile = File(workDir, "handoff_archive.zip")
+        ZipOutputStream(FileOutputStream(zipFile)).use { zos ->
+            zos.putNextEntry(ZipEntry("handoff.txt"))
+            zos.write("MainActivity picker handoff succeeded".toByteArray(Charsets.UTF_8))
+            zos.closeEntry()
+        }
+        val stageDir = File(context.cacheDir, "explorer-open-${UUID.randomUUID()}").apply { mkdirs() }
+        val stagedFile = File(stageDir, "handoff.txt").apply {
+            writeText("MainActivity picker handoff succeeded")
+        }
+        val source = TextDocumentSource.ArchiveEntry(
+            archivePath = zipFile.absolutePath,
+            entryPath = "handoff.txt",
+            editable = true,
+            isEncrypted = false
+        )
+        try {
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.provider", stagedFile)
+            OwnProviderLaunchRegistry.register(uri.toString(), source)
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                component = ComponentName(
+                    context.packageName,
+                    "com.kerneldroid.karchiver.MainActivity"
+                )
+                setDataAndType(uri, "text/plain")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            ActivityScenario.launch<MainActivity>(intent).use {
+                composeRule.waitUntil(timeoutMillis = 12_000L) {
+                    composeRule.onAllNodesWithText("MainActivity picker handoff succeeded", substring = true)
+                        .fetchSemanticsNodes()
+                        .isNotEmpty()
+                }
+                composeRule.onNodeWithText("handoff.txt").assertIsDisplayed()
+            }
+        } finally {
+            TextSessionStore.remove(source.sessionKey)
+            stageDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun longDocumentRendersCleanlyWithSmartScrollbar() {
+        val body = (1..180).joinToString("\n") { idx -> "Line $idx payload for smart scrollbar test" }
+        val file = File(workDir, "long_doc.txt").apply { writeText(body) }
+        val source = TextDocumentSource.LocalFile(file.absolutePath, TextAccessMode.LOCAL_WRITABLE)
+        val intent = KArchiverTextRuntime.createLaunchIntent(context, source)
+        ActivityScenario.launch<KArchiverTextActivity>(intent).use { scenario ->
+            composeRule.waitUntil(timeoutMillis = 10_000L) {
+                composeRule.onAllNodesWithText("long_doc.txt").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.waitUntil(timeoutMillis = 10_000L) {
+                composeRule.onAllNodesWithText("Line 1 payload for smart scrollbar test", substring = true)
+                    .fetchSemanticsNodes()
+                    .isNotEmpty()
+            }
+            assertEquals(Lifecycle.State.RESUMED, scenario.state)
+        }
+        TextSessionStore.remove(source.sessionKey)
+    }
+
+    @Test
+    fun backendAllowsStagedCacheArchiveEntryReadOnly() {
+        val backend = KArchiverTextBackend(context)
+        val incomingDir = File(context.cacheDir, "incoming").apply { mkdirs() }
+        val stagedZip = File(incomingDir, "staged_${UUID.randomUUID()}.zip")
+        ZipOutputStream(FileOutputStream(stagedZip)).use { zos ->
+            zos.putNextEntry(ZipEntry("readme.txt"))
+            zos.write("Staged archive entry text".toByteArray(Charsets.UTF_8))
+            zos.closeEntry()
+        }
+        try {
+            val src = TextDocumentSource.ArchiveEntry(
+                archivePath = stagedZip.absolutePath,
+                entryPath = "readme.txt",
+                editable = true,
+                isEncrypted = false
+            )
+            val loaded = runBlocking { backend.loadDocument(src) }
+            assertTrue(loaded.isSuccess)
+            val doc = loaded.getOrThrow()
+            assertEquals(TextAccessMode.ARCHIVE_READ_ONLY, doc.accessMode)
+            assertEquals("Staged archive entry text", String(doc.bytes, Charsets.UTF_8))
+
+            val saveRes = runBlocking { backend.saveDocument(src, "blocked".toByteArray()) }
+            assertTrue(saveRes.isFailure)
+        } finally {
+            stagedZip.delete()
+        }
+    }
 }

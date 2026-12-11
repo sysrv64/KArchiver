@@ -387,6 +387,7 @@ internal fun PreviewSheet(
                 elevationMode = elevationMode,
                 fallbackExtractDir = fallbackExtractDir,
                 initialListing = preview.listing,
+                initialNotice = preview.securityNotice,
                 sortBy = sortBy,
                 sortAscending = sortAscending,
                 foldersFirst = foldersFirst,

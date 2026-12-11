@@ -16,6 +16,7 @@ import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
+import com.kerneldroid.karchiver.data.FormatRegistry
 import com.kerneldroid.karchiver.data.IncomingUriResolver
 import com.kerneldroid.karchiver.data.LocaleStore
 import com.kerneldroid.karchiver.data.SettingsRepository
@@ -23,6 +24,8 @@ import com.kerneldroid.karchiver.data.ThemeMode
 import com.kerneldroid.karchiver.presentation.KArchiverRoot
 import com.kerneldroid.karchiver.presentation.onboard.OnboardScreen
 import com.kerneldroid.karchiver.presentation.onboard.hasStoragePermission
+import com.kerneldroid.karchiver.text.api.KArchiverTextRuntime
+import com.kerneldroid.karchiver.text.api.OwnProviderLaunchRegistry
 import com.kerneldroid.karchiver.ui.theme.KArchiverTheme
 import java.io.File
 import kotlinx.coroutines.Dispatchers
@@ -164,6 +167,18 @@ class MainActivity : ComponentActivity() {
         intent.putExtra(EXTRA_INCOMING_HANDLED, true)
         intent.action = null
         intent.data = null
+        if (uri.scheme.equals("content", ignoreCase = true) &&
+            uri.authority.equals("$packageName.provider", ignoreCase = true)
+        ) {
+            val registered = OwnProviderLaunchRegistry.take(uri.toString())
+            if (registered != null &&
+                (FormatRegistry.isTextFile(registered.displayName) ||
+                    registered.displayName.endsWith(".svg", ignoreCase = true))
+            ) {
+                startActivity(KArchiverTextRuntime.createLaunchIntent(this, registered))
+            }
+            return
+        }
         incomingJob?.cancel()
         incomingJob = lifecycleScope.launch {
             val resolved = withContext(Dispatchers.IO) {

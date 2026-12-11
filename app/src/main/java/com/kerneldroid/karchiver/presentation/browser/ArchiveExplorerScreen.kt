@@ -135,6 +135,7 @@ fun ArchiveExplorerRoute(
     elevationMode: String = "off",
     fallbackExtractDir: File? = null,
     initialListing: PreviewListing? = null,
+    initialNotice: String? = null,
     sortBy: SortBy = SortBy.NAME,
     sortAscending: Boolean = true,
     foldersFirst: Boolean = true,
@@ -152,6 +153,7 @@ fun ArchiveExplorerRoute(
             tempDir = context.cacheDir,
             appContext = context.applicationContext,
             initialListing = initialListing,
+            initialNotice = initialNotice,
             sortBy = sortBy,
             sortAscending = sortAscending,
             foldersFirst = foldersFirst
@@ -341,7 +343,12 @@ fun ArchiveExplorerRoute(
             }
             return
         }
-        val mime = FormatRegistry.forExtension(ext).mime
+        val rawMime = FormatRegistry.forExtension(ext).mime
+        val mime = if (rawMime == "application/octet-stream" && FormatRegistry.isTextFile(file.name)) {
+            "text/plain"
+        } else {
+            rawMime
+        }
         val uri = try {
             FileProvider.getUriForFile(context, "${context.packageName}.provider", file)
         } catch (_: Exception) {
@@ -373,23 +380,36 @@ fun ArchiveExplorerRoute(
         val intent = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(uri, mime)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (context !is android.app.Activity) {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
         }
         try {
             val chooser = Intent.createChooser(intent, file.name).apply {
                 putExtra(Intent.EXTRA_EXCLUDE_COMPONENTS, excluded)
             }
-            context.startActivity(chooser)
+            if (context is android.app.Activity && entryPath != null) {
+                textEditorLauncher.launch(chooser)
+            } else {
+                context.startActivity(chooser)
+            }
         } catch (_: Exception) {
             val fallback = Intent(Intent.ACTION_VIEW).apply {
                 setDataAndType(uri, "*/*")
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                if (context !is android.app.Activity) {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
             }
             try {
                 val chooser = Intent.createChooser(fallback, file.name).apply {
                     putExtra(Intent.EXTRA_EXCLUDE_COMPONENTS, excluded)
                 }
-                context.startActivity(chooser)
+                if (context is android.app.Activity && entryPath != null) {
+                    textEditorLauncher.launch(chooser)
+                } else {
+                    context.startActivity(chooser)
+                }
             } catch (_: Exception) {
             }
         }

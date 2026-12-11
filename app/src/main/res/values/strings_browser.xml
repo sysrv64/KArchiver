@@ -244,4 +244,6 @@
     <string name="archive_kdf_upgraded">7Z encryption upgraded to 7zAES:%1$d</string>
     <string name="archive_kdf_preserved">Preserved strong 7Z encryption (7zAES:%1$d)</string>
     <string name="archive_kdf_capped">7Z encryption adjusted to max supported (7zAES:%1$d)</string>
+    <string name="archive_kdf_weak_detected">Weak 7Z encryption (7zAES:%1$d). Re-saving will upgrade to 7zAES:%2$d</string>
+    <string name="archive_kdf_disabled_rejected">Blocked: 7Z archive disables key derivation (0x3F / raw password key)</string>
 </resources>

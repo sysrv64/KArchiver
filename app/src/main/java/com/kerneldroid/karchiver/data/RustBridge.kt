@@ -75,7 +75,7 @@ object RustBridge {
     }
 }
 
-enum class ArchiveKdfNoticeKind { UPGRADED, PRESERVED, CAPPED }
+enum class ArchiveKdfNoticeKind { UPGRADED, PRESERVED, CAPPED, WEAK_DETECTED }
 
 data class ArchiveKdfNotice(
     val kind: ArchiveKdfNoticeKind,
@@ -102,6 +102,11 @@ internal fun parseArchiveEditSecurityNotice(raw: String?): ArchiveKdfNotice? {
             val to = parts.getOrNull(2)?.toIntOrNull() ?: return null
             ArchiveKdfNotice(ArchiveKdfNoticeKind.CAPPED, effectivePower = to, sourcePower = from)
         }
+        "7z_kdf_weak" -> {
+            val from = parts.getOrNull(1)?.toIntOrNull() ?: return null
+            val to = parts.getOrNull(2)?.toIntOrNull() ?: 19
+            ArchiveKdfNotice(ArchiveKdfNoticeKind.WEAK_DETECTED, effectivePower = to, sourcePower = from)
+        }
         else -> null
     }
 }
@@ -115,6 +120,12 @@ internal fun formatArchiveEditSecurityNotice(context: android.content.Context, r
             context.getString(com.kerneldroid.karchiver.R.string.archive_kdf_preserved, parsed.effectivePower)
         ArchiveKdfNoticeKind.CAPPED ->
             context.getString(com.kerneldroid.karchiver.R.string.archive_kdf_capped, parsed.effectivePower)
+        ArchiveKdfNoticeKind.WEAK_DETECTED ->
+            context.getString(
+                com.kerneldroid.karchiver.R.string.archive_kdf_weak_detected,
+                parsed.sourcePower ?: 0,
+                parsed.effectivePower
+            )
     }
 }
 

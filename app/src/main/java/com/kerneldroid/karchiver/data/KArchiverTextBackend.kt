@@ -303,7 +303,7 @@ class KArchiverTextBackend(private val appContext: Context) : TextDocumentBacken
     ): LoadedTextDocument {
         if (!RustBridge.isLoaded()) error("Native engine unavailable")
         val archive = canonicalOrNull(File(source.archivePath)) ?: error("Invalid archive path")
-        if (isOwnPrivatePath(archive.absolutePath)) {
+        if (isOwnPrivatePath(archive.absolutePath) && !isAllowedStagedCacheFile(archive)) {
             error("Access to application private files is denied")
         }
         val taskId = KArchiverTaskIdAllocator.next()
