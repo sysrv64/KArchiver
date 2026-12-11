@@ -54,6 +54,10 @@ class KArchiverTextInstrumentedTest {
     @Before
     fun setUp() {
         context = ApplicationProvider.getApplicationContext()
+        context.getSharedPreferences("karchiver_prefs", Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean("notif_perm_requested", true)
+            .commit()
         val extBase = context.getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS)
             ?: File(Environment.getExternalStorageDirectory(), "Download")
         workDir = File(extBase, "kt-test-${UUID.randomUUID()}").apply { mkdirs() }
@@ -311,12 +315,15 @@ class KArchiverTextInstrumentedTest {
                 }
                 composeRule.onNodeWithText("handoff.txt").assertIsDisplayed()
                 InstrumentationRegistry.getInstrumentation().runOnMainSync {
-                    ActivityLifecycleMonitorRegistry.getInstance()
-                        .getActivitiesInStage(Stage.RESUMED)
+                    val monitor = ActivityLifecycleMonitorRegistry.getInstance()
+                    listOf(Stage.RESUMED, Stage.PAUSED, Stage.STARTED, Stage.CREATED)
+                        .flatMap { stage -> monitor.getActivitiesInStage(stage) }
                         .filterIsInstance<KArchiverTextActivity>()
                         .forEach { it.finish() }
                 }
-                InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+                composeRule.waitUntil(timeoutMillis = 10_000L) {
+                    scenario.state == Lifecycle.State.RESUMED
+                }
             }
         } finally {
             TextSessionStore.remove(source.sessionKey)
