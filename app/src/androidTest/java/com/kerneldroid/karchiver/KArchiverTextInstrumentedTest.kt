@@ -15,6 +15,9 @@ import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
+import androidx.test.runner.lifecycle.Stage
 import com.kerneldroid.karchiver.data.KArchiverTextBackend
 import com.kerneldroid.karchiver.data.SettingsRepository
 import com.kerneldroid.karchiver.presentation.browser.queryOpenWith
@@ -307,6 +310,13 @@ class KArchiverTextInstrumentedTest {
                         .isNotEmpty()
                 }
                 composeRule.onNodeWithText("handoff.txt").assertIsDisplayed()
+                InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                    ActivityLifecycleMonitorRegistry.getInstance()
+                        .getActivitiesInStage(Stage.RESUMED)
+                        .filterIsInstance<KArchiverTextActivity>()
+                        .forEach { it.finish() }
+                }
+                InstrumentationRegistry.getInstrumentation().waitForIdleSync()
             }
         } finally {
             TextSessionStore.remove(source.sessionKey)
