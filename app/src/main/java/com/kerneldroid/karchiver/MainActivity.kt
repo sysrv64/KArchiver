@@ -175,7 +175,10 @@ class MainActivity : ComponentActivity() {
                 (FormatRegistry.isTextFile(registered.displayName) ||
                     registered.displayName.endsWith(".svg", ignoreCase = true))
             ) {
-                startActivity(KArchiverTextRuntime.createLaunchIntent(this, registered))
+                val launchIntent = KArchiverTextRuntime.createLaunchIntent(this, registered)
+                lifecycleScope.launch {
+                    startActivity(launchIntent)
+                }
             }
             return
         }

@@ -297,7 +297,10 @@ class KArchiverTextInstrumentedTest {
                 setDataAndType(uri, "text/plain")
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
-            ActivityScenario.launch<MainActivity>(intent).use {
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                scenario.onActivity { activity ->
+                    activity.startActivity(intent)
+                }
                 composeRule.waitUntil(timeoutMillis = 12_000L) {
                     composeRule.onAllNodesWithText("MainActivity picker handoff succeeded", substring = true)
                         .fetchSemanticsNodes()
