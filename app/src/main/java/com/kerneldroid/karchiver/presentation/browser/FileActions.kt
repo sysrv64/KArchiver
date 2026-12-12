@@ -1174,6 +1174,15 @@ fun launchOpenWith(
             context.startActivity(intent)
             return@runCatching
         }
+        if (needsInstallPermission(context, file, mime, app)) {
+            val settings = Intent(
+                android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                android.net.Uri.parse("package:${context.packageName}")
+            )
+            if (context !is android.app.Activity) settings.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(settings)
+            return@runCatching
+        }
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.provider", file)
         val intent = Intent(Intent.ACTION_VIEW)
             .setDataAndType(uri, mime)
@@ -1184,6 +1193,14 @@ fun launchOpenWith(
         }
         context.startActivity(intent)
     }
+
+private fun needsInstallPermission(context: Context, file: File, mime: String, app: ResolveInfo): Boolean {
+    val isApk = mime == "application/vnd.android.package-archive" ||
+        file.extension.equals("apk", ignoreCase = true)
+    if (!isApk || app.activityInfo.packageName == context.packageName) return false
+    val system = (app.activityInfo.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0
+    return system && !context.packageManager.canRequestPackageInstalls()
+}
 
 @Composable
 private fun PropRow(label: String, value: String) {
