@@ -649,7 +649,7 @@ class KArchiverTextBackend(
             val current = regularIdentity(Os.fstat(pfd.fileDescriptor))
             if (current == null ||
                 !current.sameFileAs(binding.identity) ||
-                descriptorSharedStoragePath(pfd) != binding.path
+                mediaStoreDescriptorPath(pfd, current) != binding.path
             ) {
                 error("The document no longer refers to the same file; use Save As to keep your edits")
             }
