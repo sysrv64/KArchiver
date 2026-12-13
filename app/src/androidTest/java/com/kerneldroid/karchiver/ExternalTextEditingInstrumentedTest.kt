@@ -9,6 +9,7 @@ import android.content.pm.PackageManager
 import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.os.Environment
 import android.os.ParcelFileDescriptor
 import android.os.Process
@@ -392,7 +393,12 @@ class ExternalTextEditingInstrumentedTest {
         val trashedUri = indexedDocument(trashed)
         val trashValues = ContentValues().apply { put(MediaStore.MediaColumns.IS_TRASHED, 1) }
         if (runCatching { context.contentResolver.update(trashedUri, trashValues, null, null) }.getOrDefault(0) == 1) {
-            val trashedFile = workDir.listFiles().orEmpty().first { it.name.endsWith("trashed.txt") }
+            val args = Bundle().apply { putInt(MediaStore.QUERY_ARG_MATCH_TRASHED, MediaStore.MATCH_INCLUDE) }
+            val trashedPath = context.contentResolver.query(
+                trashedUri, arrayOf(MediaStore.MediaColumns.DATA), args, null
+            )?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
+            val trashedFile = File(requireNotNull(trashedPath))
+            extraCleanup += trashedFile
             assertReadOnly("trashed item", trashedUri, trashedFile)
         }
         android.util.Log.i("ExternalTextEditing", "ineligible MediaStore cases checked: $checked")
