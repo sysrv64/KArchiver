@@ -98,6 +98,22 @@ internal object ExternalLocalDocuments {
         return descriptorPath
     }
 
+    /**
+     * MediaProvider may open a shared-storage file through its per-user FUSE view, so a descriptor
+     * for `/storage/emulated/<user>/x` can read back as `/mnt/user/<user>/emulated/<user>/x`
+     * (seen on One UI 9 / Android 17). Map that view back to the primary root for the calling
+     * user only. The result is a candidate: the caller must still check that it names the
+     * descriptor's device and inode.
+     */
+    fun mediaProviderDescriptorPath(descriptorPath: String, primaryRoot: String, userId: Int): String? {
+        sharedStoragePath(descriptorPath, primaryRoot)?.let { return it }
+        val root = primaryRoot.trimEnd('/')
+        if (userId < 0 || root != "/storage/emulated/$userId") return null
+        val userView = "/mnt/user/$userId/emulated/$userId/"
+        if (!descriptorPath.startsWith(userView)) return null
+        return sharedStoragePath(root + "/" + descriptorPath.removePrefix(userView), primaryRoot)
+    }
+
     fun mediaStoreFileItemId(
         authority: String?,
         pathSegments: List<String>,

@@ -566,7 +566,7 @@ class KArchiverTextBackend(
         val pfd = appContext.contentResolver.openFileDescriptor(uri, "r") ?: return null
         return ParcelFileDescriptor.AutoCloseInputStream(pfd).use { ins ->
             val before = regularIdentity(Os.fstat(pfd.fileDescriptor)) ?: return null
-            if (descriptorSharedStoragePath(pfd) != path || !canOpenMediaStoreForWriting(uri, before)) return null
+            if (mediaStoreDescriptorPath(pfd, before) != path || !canOpenMediaStoreForWriting(uri, before)) return null
             val content = readBounded(ins, MAX_TEXT_BYTES)
             val after = regularIdentity(Os.fstat(pfd.fileDescriptor))
             if (after != before || content.size.toLong() != before.size) {
@@ -742,8 +742,8 @@ class KArchiverTextBackend(
     private fun isSameMediaStoreFile(uri: Uri, binding: ExternalEditBinding): Boolean =
         runCatching {
             appContext.contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
-                regularIdentity(Os.fstat(pfd.fileDescriptor))?.sameFileAs(binding.identity) == true &&
-                    descriptorSharedStoragePath(pfd) == binding.path
+                val identity = regularIdentity(Os.fstat(pfd.fileDescriptor))
+                identity?.sameFileAs(binding.identity) == true && mediaStoreDescriptorPath(pfd, identity) == binding.path
             } == true
         }.getOrDefault(false)
 
@@ -758,6 +758,22 @@ class KArchiverTextBackend(
         val link = runCatching { Os.readlink("/proc/self/fd/${pfd.fd}") }.getOrNull() ?: return null
         val primaryRoot = Environment.getExternalStorageDirectory().absolutePath
         return ExternalLocalDocuments.sharedStoragePath(link, primaryRoot)
+    }
+
+    /**
+     * The shared-storage path of a descriptor MediaProvider opened. When it reads back through
+     * the provider's per-user FUSE view, accept the mapped path only if it is the same file.
+     */
+    private fun mediaStoreDescriptorPath(pfd: ParcelFileDescriptor, descriptor: LocalFileIdentity): String? {
+        val link = runCatching { Os.readlink("/proc/self/fd/${pfd.fd}") }.getOrNull() ?: return null
+        val primaryRoot = Environment.getExternalStorageDirectory().absolutePath
+        val path = ExternalLocalDocuments.mediaProviderDescriptorPath(
+            link,
+            primaryRoot,
+            Process.myUid() / PER_USER_UID_RANGE
+        ) ?: return null
+        if (path == link) return path
+        return path.takeIf { pathIdentity(it)?.sameFileAs(descriptor) == true }
     }
 
     private fun isPermittedExternalTarget(path: String): Boolean {
@@ -965,6 +981,8 @@ class KArchiverTextBackend(
 
     private companion object {
         const val MAX_TEXT_BYTES = 2L * 1024L * 1024L
+        /** Android assigns each user a block of this many UIDs (UserHandle.PER_USER_RANGE). */
+        const val PER_USER_UID_RANGE = 100_000
         const val MAX_ARCHIVE_STAGE_BYTES = 512L * 1024L * 1024L
     }
 }

@@ -94,6 +94,46 @@ class ExternalLocalDocumentsTest {
     }
 
     @Test
+    fun mapsMediaProviderUserViewToPrimaryStorage() {
+        assertEquals(
+            "/storage/emulated/0/Documents/Rw-test2.txt",
+            ExternalLocalDocuments.mediaProviderDescriptorPath("/mnt/user/0/emulated/0/Documents/Rw-test2.txt", root, 0)
+        )
+        assertEquals(
+            "/storage/emulated/0/Documents/notes.txt",
+            ExternalLocalDocuments.mediaProviderDescriptorPath("/storage/emulated/0/Documents/notes.txt", root, 0)
+        )
+        assertEquals(
+            "/storage/emulated/10/a.txt",
+            ExternalLocalDocuments.mediaProviderDescriptorPath("/mnt/user/10/emulated/10/a.txt", "/storage/emulated/10", 10)
+        )
+    }
+
+    @Test
+    fun rejectsMediaProviderViewsOfOtherUsersOrLocations() {
+        listOf(
+            "/mnt/user/0/emulated/150/Documents/a.txt",
+            "/mnt/user/150/emulated/150/Documents/a.txt",
+            "/mnt/user/150/emulated/0/Documents/a.txt",
+            "/mnt/user/0/emulated/0/Android/data/x/a.txt",
+            "/mnt/user/0/emulated/0/../0/Documents/a.txt",
+            "/mnt/user/0/emulated/0//Documents/a.txt",
+            "/mnt/user/0/emulated/0/Documents/a.txt (deleted)",
+            "/mnt/user/0/emulated/0/",
+            "/mnt/user/0/emulated/0",
+            "/mnt/pass_through/0/emulated/0/Documents/a.txt",
+            "/mnt/media_rw/1234-5678/a.txt",
+            "/data/media/0/Documents/a.txt",
+            "/mnt/user/0/1234-5678/a.txt"
+        ).forEach { path ->
+            assertNull(path, ExternalLocalDocuments.mediaProviderDescriptorPath(path, root, 0))
+        }
+        assertNull(ExternalLocalDocuments.mediaProviderDescriptorPath("/mnt/user/0/emulated/0/a.txt", "/storage/emulated/10", 10))
+        assertNull(ExternalLocalDocuments.mediaProviderDescriptorPath("/mnt/user/0/emulated/0/a.txt", "/sdcard", 0))
+        assertNull(ExternalLocalDocuments.mediaProviderDescriptorPath("/mnt/user/0/emulated/0/a.txt", root, -1))
+    }
+
+    @Test
     fun identityRequiresDeviceAndInode() {
         val base = LocalFileIdentity(device = 93, inode = 1610007, size = 40, modifiedSeconds = 100)
         assertTrue(base.sameFileAs(base.copy(size = 41, modifiedSeconds = 200)))
