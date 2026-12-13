@@ -887,7 +887,7 @@ class KArchiverTextBackend(
                 runCatching { Os.chmod(tmp.absolutePath, preservedMode) }
             }
             committed = runCatching {
-                Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
+                Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE)
                 true
             }.getOrElse {
                 tmp.renameTo(target)

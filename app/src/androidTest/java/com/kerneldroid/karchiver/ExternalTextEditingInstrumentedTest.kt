@@ -38,9 +38,15 @@ import com.kerneldroid.karchiver.text.api.TextDocumentSource
 import com.kerneldroid.karchiver.text.api.TextSessionStore
 import com.kerneldroid.karchiver.text.ui.KArchiverTextActivity
 import java.io.File
+import java.io.FileInputStream
+import java.io.FileNotFoundException
+import java.io.IOException
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.concurrent.thread
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -591,6 +597,40 @@ class ExternalTextEditingInstrumentedTest {
         assertTrue(runBlocking { backend.loadDocument(source) }.isFailure)
         assertTrue(save(backend, again.source, "stale session").isFailure)
         assertFalse(file.exists())
+    }
+
+    @Test
+    fun localSavesNeverExposeAMissingTarget() {
+        val file = File(workDir, "replace-check.txt").apply { writeText("v0") }
+        val backend = KArchiverTextBackend(context)
+        val provider = providerUri(ExternalDocumentTestProvider.MODE_FILE, file)
+        grantToApp(provider)
+        val trusted = trustedTestProviderBackend()
+        val indirect = TextDocumentSource.LocalFile(file.absolutePath, TextAccessMode.LOCAL_WRITABLE)
+        val stop = AtomicBoolean(false)
+        val missing = AtomicInteger()
+        val reader = thread {
+            while (!stop.get()) {
+                try {
+                    FileInputStream(file).use { it.read() }
+                } catch (e: FileNotFoundException) {
+                    missing.incrementAndGet()
+                } catch (e: IOException) {
+                }
+            }
+        }
+        try {
+            repeat(60) { i -> assertTrue(save(backend, indirect, "indirect $i").isSuccess) }
+            val direct = load(trusted, readOnlyLaunch(provider))
+            assertEquals(TextAccessMode.LOCAL_WRITABLE, direct.accessMode)
+            repeat(60) { i -> assertTrue(save(trusted, direct.source, "direct $i").isSuccess) }
+        } finally {
+            stop.set(true)
+            reader.join()
+        }
+        assertEquals("reads that found no file during saves", 0, missing.get())
+        assertEquals("direct 59", file.readText())
+        noTempFiles()
     }
 
     @Test
