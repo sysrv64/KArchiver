@@ -2,9 +2,12 @@ package com.kerneldroid.karchiver.data
 
 import android.content.Context
 import android.net.Uri
+import android.os.Build
 import android.os.Environment
 import android.os.ParcelFileDescriptor
 import android.system.Os
+import android.system.OsConstants
+import android.system.StructStat
 import com.kerneldroid.karchiver.data.elevation.ElevatedFS
 import com.kerneldroid.karchiver.data.elevation.NightzukuEngine
 import com.kerneldroid.karchiver.data.elevation.RootEngine
@@ -24,18 +27,22 @@ import com.kerneldroid.karchiver.text.api.TextDocumentBackend
 import com.kerneldroid.karchiver.text.api.TextDocumentSource
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.InputStream
 import java.nio.charset.Charset
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 object KArchiverTaskIdAllocator {
@@ -49,6 +56,8 @@ class KArchiverTextBackend(private val appContext: Context) : TextDocumentBacken
     private val safGrants = SafGrants(appContext)
     private val safBridge = SafBridge(appContext, safGrants)
     private val lastSaveNotice = java.util.concurrent.atomic.AtomicReference<String?>(null)
+    private val verifiedExternalDocuments = ConcurrentHashMap<String, VerifiedLocalDocument>()
+    private val verifiedExternalSaveLock = Mutex()
 
     override fun consumeLastSaveNotice(): String? = lastSaveNotice.getAndSet(null)
 
@@ -141,6 +150,14 @@ class KArchiverTextBackend(private val appContext: Context) : TextDocumentBacken
                     val uri = Uri.parse(source.uriString)
                     if (uri.authority.equals("${appContext.packageName}.provider", ignoreCase = true)) {
                         error("Internal provider URIs cannot be overwritten")
+                    }
+                    if (!source.canWrite) {
+                        val verified = verifiedExternalDocuments[source.uriString]
+                            ?: error("Document is read-only")
+                        verifiedExternalSaveLock.withLock {
+                            saveVerifiedExternalDocument(uri, source.uriString, verified, bytes)
+                        }
+                        return@runCatching TextAccessMode.LOCAL_WRITABLE
                     }
                     val out = runCatching { appContext.contentResolver.openOutputStream(uri, "wt") }.getOrNull()
                         ?: runCatching { appContext.contentResolver.openOutputStream(uri, "rwt") }.getOrNull()
@@ -475,6 +492,10 @@ class KArchiverTextBackend(private val appContext: Context) : TextDocumentBacken
         if (isOwnProvider) {
             error("Internal provider URIs are not allowed")
         }
+        if (!source.canWrite) {
+            verifiedExternalDocuments.remove(source.uriString)
+            loadVerifiedExternalDocument(uri, source)?.let { return it }
+        }
         val bytes = appContext.contentResolver.openInputStream(uri)?.use { readBounded(it, MAX_TEXT_BYTES) }
             ?: error("Cannot open URI")
         val mode = if (source.canWrite) TextAccessMode.LOCAL_WRITABLE else TextAccessMode.SAF_READ_ONLY
@@ -488,6 +509,125 @@ class KArchiverTextBackend(private val appContext: Context) : TextDocumentBacken
             lineEnding = detectLineEnding(bytes, charsetName, bomLen)
         )
     }
+
+    private fun loadVerifiedExternalDocument(
+        uri: Uri,
+        source: TextDocumentSource.UriDocument
+    ): LoadedTextDocument? = runCatching {
+        if (!hasIndependentSharedStorageWriteAccess()) return@runCatching null
+        val authority = uri.authority ?: return@runCatching null
+        val provider = appContext.packageManager.resolveContentProvider(authority, 0)
+            ?: return@runCatching null
+        if (provider.packageName == appContext.packageName) return@runCatching null
+        val pfd = appContext.contentResolver.openFileDescriptor(uri, "r") ?: return@runCatching null
+        val (verified, bytes) = ParcelFileDescriptor.AutoCloseInputStream(pfd).use { ins ->
+            val before = regularIdentity(Os.fstat(pfd.fileDescriptor)) ?: return@runCatching null
+            val path = verifiedSharedStoragePath(pfd, before) ?: return@runCatching null
+            val content = readBounded(ins, MAX_TEXT_BYTES)
+            val after = regularIdentity(Os.fstat(pfd.fileDescriptor))
+            if (after != before || content.size.toLong() != before.size || pathIdentity(path) != before) {
+                content.fill(0)
+                return@runCatching null
+            }
+            VerifiedLocalDocument(path, before, ExternalLocalDocuments.sha256(content)) to content
+        }
+        verifiedExternalDocuments[source.uriString] = verified
+        val (charsetName, bomLen) = detectCharsetAndBom(bytes)
+        LoadedTextDocument(
+            source = source.copy(displayName = File(verified.path).name),
+            bytes = bytes,
+            accessMode = TextAccessMode.LOCAL_WRITABLE,
+            charsetName = charsetName,
+            bomLength = bomLen,
+            lineEnding = detectLineEnding(bytes, charsetName, bomLen)
+        )
+    }.getOrNull()
+
+    private fun saveVerifiedExternalDocument(
+        uri: Uri,
+        uriString: String,
+        verified: VerifiedLocalDocument,
+        bytes: ByteArray
+    ) {
+        if (!hasIndependentSharedStorageWriteAccess()) {
+            error("All files access is no longer granted; use Save As to keep your edits")
+        }
+        val providerPfd = runCatching { appContext.contentResolver.openFileDescriptor(uri, "r") }.getOrNull()
+            ?: error("The source app no longer grants access to this document; use Save As to keep your edits")
+        providerPfd.use { pfd ->
+            val current = regularIdentity(Os.fstat(pfd.fileDescriptor))
+            if (current == null ||
+                !current.sameFileAs(verified.identity) ||
+                verifiedSharedStoragePath(pfd, current) != verified.path
+            ) {
+                error("The document no longer refers to the same file; use Save As to keep your edits")
+            }
+        }
+        val target = File(verified.path)
+        val (diskIdentity, diskBytes) = readLocalWithIdentity(target, maxOf(MAX_TEXT_BYTES, verified.identity.size))
+            ?: error("The file changed on disk; use Save As to keep your edits")
+        try {
+            if (diskIdentity != verified.identity ||
+                ExternalLocalDocuments.sha256(diskBytes) != verified.contentSha256
+            ) {
+                error("The file changed on disk; use Save As to keep your edits")
+            }
+        } finally {
+            diskBytes.fill(0)
+        }
+        if (!target.canWrite() || target.parentFile?.canWrite() != true) {
+            error("File is not writable")
+        }
+        writeAtomicLocal(target, bytes)
+        val expectedSha = ExternalLocalDocuments.sha256(bytes)
+        val (writtenIdentity, writtenBytes) = readLocalWithIdentity(target, maxOf(MAX_TEXT_BYTES, bytes.size.toLong()))
+            ?: error("The file changed on disk during saving; use Save As to keep your edits")
+        try {
+            if (writtenIdentity.device != verified.identity.device ||
+                ExternalLocalDocuments.sha256(writtenBytes) != expectedSha
+            ) {
+                error("The file changed on disk during saving; use Save As to keep your edits")
+            }
+        } finally {
+            writtenBytes.fill(0)
+        }
+        verifiedExternalDocuments[uriString] = verified.copy(identity = writtenIdentity, contentSha256 = expectedSha)
+    }
+
+    private fun hasIndependentSharedStorageWriteAccess(): Boolean =
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && Environment.isExternalStorageManager()
+
+    private fun verifiedSharedStoragePath(pfd: ParcelFileDescriptor, descriptor: LocalFileIdentity): String? {
+        val link = runCatching { Os.readlink("/proc/self/fd/${pfd.fd}") }.getOrNull() ?: return null
+        val primaryRoot = Environment.getExternalStorageDirectory().absolutePath
+        val path = ExternalLocalDocuments.sharedStoragePath(link, primaryRoot) ?: return null
+        val file = File(path)
+        if (canonicalOrNull(file)?.absolutePath != path) return null
+        if (isOwnPrivatePath(path) || isInsideCacheDir(file) || isAndroidSystemPath(path)) return null
+        val atPath = pathIdentity(path) ?: return null
+        if (!atPath.sameFileAs(descriptor)) return null
+        if (!file.canWrite() || file.parentFile?.canWrite() != true) return null
+        return path
+    }
+
+    private fun regularIdentity(stat: StructStat): LocalFileIdentity? =
+        if (OsConstants.S_ISREG(stat.st_mode)) ExternalLocalDocuments.identityOf(stat) else null
+
+    private fun pathIdentity(path: String): LocalFileIdentity? =
+        runCatching { regularIdentity(Os.lstat(path)) }.getOrNull()
+
+    private fun readLocalWithIdentity(file: File, maxBytes: Long): Pair<LocalFileIdentity, ByteArray>? = runCatching {
+        FileInputStream(file).use { ins ->
+            val before = regularIdentity(Os.fstat(ins.fd)) ?: return@runCatching null
+            if (pathIdentity(file.absolutePath)?.sameFileAs(before) != true) return@runCatching null
+            val content = readBounded(ins, maxBytes)
+            if (regularIdentity(Os.fstat(ins.fd)) != before || content.size.toLong() != before.size) {
+                content.fill(0)
+                return@runCatching null
+            }
+            before to content
+        }
+    }.getOrNull()
 
     private suspend fun shizukuOrElevatedReadFd(path: String): ParcelFileDescriptor? {
         val settings = settingsRepo.settings.first()
