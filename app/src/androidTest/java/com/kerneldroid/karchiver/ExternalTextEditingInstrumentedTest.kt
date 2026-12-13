@@ -529,13 +529,19 @@ class ExternalTextEditingInstrumentedTest {
         val viaMedia = load(backend, readOnlyLaunch(mediaUri))
         assertEquals(TextAccessMode.LOCAL_WRITABLE, viaProvider.accessMode)
         assertEquals(TextAccessMode.LOCAL_WRITABLE, viaMedia.accessMode)
-        assertTrue(save(backend, viaMedia.source, "saved through MediaStore").isSuccess)
+        val mediaSave = save(backend, viaMedia.source, "saved through MediaStore")
+        assertTrue(mediaSave.exceptionOrNull()?.message.orEmpty(), mediaSave.isSuccess)
         assertTrue(save(backend, viaProvider.source, "stale provider session").isFailure)
         assertEquals("saved through MediaStore", file.readText())
 
+        val written = context.contentResolver.openFileDescriptor(mediaUri, "r")!!.use { Os.fstat(it.fileDescriptor) }
+        waitFor {
+            Os.lstat(file.absolutePath).let { it.st_size == written.st_size && it.st_mtime == written.st_mtime }
+        }
         val providerAgain = load(backend, readOnlyLaunch(providerUri))
         val mediaAgain = load(backend, readOnlyLaunch(mediaUri))
-        assertTrue(save(backend, providerAgain.source, "saved through provider").isSuccess)
+        val providerSave = save(backend, providerAgain.source, "saved through provider")
+        assertTrue(providerSave.exceptionOrNull()?.message.orEmpty(), providerSave.isSuccess)
         assertTrue(save(backend, mediaAgain.source, "stale media session").isFailure)
         assertEquals("saved through provider", file.readText())
 
