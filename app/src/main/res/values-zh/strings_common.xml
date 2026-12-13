@@ -12,6 +12,7 @@
     <string name="action_remove">移除</string>
     <string name="action_clear">清除</string>
     <string name="action_retry">重试</string>
+    <string name="action_open">打开</string>
     <string name="action_open_with">打开方式</string>
     <string name="action_properties">属性</string>
     <string name="action_search">搜索</string>
