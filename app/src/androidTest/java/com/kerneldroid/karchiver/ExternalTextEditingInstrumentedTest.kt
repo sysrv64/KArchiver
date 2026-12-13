@@ -1,14 +1,18 @@
 package com.kerneldroid.karchiver
 
 import android.content.ComponentName
+import android.content.ContentUris
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.os.ParcelFileDescriptor
 import android.os.Process
+import android.provider.MediaStore
 import android.system.Os
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.hasSetTextAction
@@ -35,6 +39,11 @@ import com.kerneldroid.karchiver.text.api.TextSessionStore
 import com.kerneldroid.karchiver.text.ui.KArchiverTextActivity
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
@@ -100,6 +109,30 @@ class ExternalTextEditingInstrumentedTest {
     private fun providerUri(mode: String, file: File, displayName: String? = null): Uri =
         ExternalDocumentTestProvider.buildUri("$testPackage.externaldocs", mode, file, displayName)
             .also { openedUris += it }
+
+    private fun scanIntoMediaStore(file: File, mime: String = "text/plain"): Uri? {
+        val latch = CountDownLatch(1)
+        var scanned: Uri? = null
+        MediaScannerConnection.scanFile(context, arrayOf(file.absolutePath), arrayOf(mime)) { _, uri ->
+            scanned = uri
+            latch.countDown()
+        }
+        assertTrue(latch.await(30, TimeUnit.SECONDS))
+        val id = scanned?.let { ContentUris.parseId(it) }?.takeIf { it > 0 } ?: return null
+        return MediaStore.Files.getContentUri("external", id).also { openedUris += it }
+    }
+
+    private fun indexedDocument(file: File, mime: String = "text/plain"): Uri {
+        val uri = requireNotNull(scanIntoMediaStore(file, mime))
+        assertEquals("0", mediaColumn(uri, MediaStore.MediaColumns.IS_PENDING))
+        assertEquals(file.absolutePath, mediaColumn(uri, MediaStore.MediaColumns.DATA))
+        return uri
+    }
+
+    private fun mediaColumn(uri: Uri, column: String): String? =
+        context.contentResolver.query(uri, arrayOf(column), null, null, null)?.use { c ->
+            if (c.moveToFirst()) c.getString(0) else null
+        }
 
     private fun launcherIntent(uri: Uri, action: String, grant: String): Intent =
         Intent()
@@ -270,6 +303,97 @@ class ExternalTextEditingInstrumentedTest {
     }
 
     @Test
+    fun mediaStoreDocumentWithReadGrantIsEditedInPlace() {
+        val file = File(workDir, "indexed.txt")
+        val original = byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte()) + "first line\r\nsecond line\r\n".toByteArray()
+        file.writeBytes(original)
+        val uri = indexedDocument(file)
+        val inode = Os.lstat(file.absolutePath).st_ino
+        grantToApp(uri)
+        val backend = KArchiverTextBackend(context)
+        val doc = load(backend, readOnlyLaunch(uri, "provider label.txt"))
+        assertEquals(TextAccessMode.LOCAL_WRITABLE, doc.accessMode)
+        assertArrayEquals(original, doc.bytes)
+        assertEquals(3, doc.bomLength)
+        assertEquals(LineEnding.CRLF, doc.lineEnding)
+        assertEquals("indexed.txt", doc.source.displayName)
+
+        assertTrue(save(backend, doc.source, "short").isSuccess)
+        assertEquals("short", file.readText())
+        val longer = "a much longer replacement that grows the document well past its original length\n"
+        assertTrue(save(backend, doc.source, longer).isSuccess)
+        assertEquals(longer, file.readText())
+        assertTrue(save(backend, doc.source, "third").isSuccess)
+        assertEquals("third", file.readText())
+        assertEquals(inode, Os.lstat(file.absolutePath).st_ino)
+        noTempFiles()
+        waitFor { mediaColumn(uri, MediaStore.MediaColumns.SIZE) == "5" }
+        assertEquals(file.absolutePath, mediaColumn(uri, MediaStore.MediaColumns.DATA))
+        assertEquals("indexed.txt", mediaColumn(uri, MediaStore.MediaColumns.DISPLAY_NAME))
+
+        val reopened = load(KArchiverTextBackend(context), readOnlyLaunch(uri))
+        assertEquals(TextAccessMode.LOCAL_WRITABLE, reopened.accessMode)
+        assertEquals("third", String(reopened.bytes))
+    }
+
+    @Test
+    fun mediaStoreDocumentWithoutReadGrantStaysReadOnly() {
+        val file = File(workDir, "no-grant.txt").apply { writeText("visible through All files access") }
+        val uri = indexedDocument(file)
+        assertFalse(hasReadGrant(uri))
+        val backend = KArchiverTextBackend(context)
+        val doc = load(backend, readOnlyLaunch(uri))
+        assertEquals(TextAccessMode.SAF_READ_ONLY, doc.accessMode)
+        assertTrue(save(backend, doc.source, "overwrite").isFailure)
+        assertEquals("visible through All files access", file.readText())
+    }
+
+    @Test
+    fun ineligibleMediaStoreItemsStayReadOnly() {
+        val backend = KArchiverTextBackend(context)
+        val checked = mutableListOf<String>()
+        fun assertReadOnly(label: String, uri: Uri, file: File) {
+            val before = file.readBytes()
+            grantToApp(uri)
+            val result = runBlocking { backend.loadDocument(readOnlyLaunch(uri)) }
+            result.getOrNull()?.let { doc ->
+                assertEquals(label, TextAccessMode.SAF_READ_ONLY, doc.accessMode)
+                assertTrue(label, save(backend, doc.source, "overwrite").isFailure)
+            }
+            assertArrayEquals(label, before, file.readBytes())
+            checked += label
+        }
+
+        val image = File(workDir, "looks-like-text.png").apply { writeText("not really an image") }
+        scanIntoMediaStore(image, "image/png")?.let { uri ->
+            assertNotEquals("6", mediaColumn(uri, MediaStore.Files.FileColumns.MEDIA_TYPE))
+            assertReadOnly("image media type", uri, image)
+        }
+
+        val appMedia = requireNotNull(context.externalMediaDirs.firstOrNull()).apply { mkdirs() }
+        val managed = File(appMedia, "managed-${UUID.randomUUID()}.txt").apply { writeText("app managed") }
+        extraCleanup += managed
+        assertReadOnly("Android/media item", indexedDocument(managed), managed)
+
+        val pending = File(workDir, "pending.txt").apply { writeText("pending payload") }
+        val pendingUri = indexedDocument(pending)
+        val pendingValues = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 1) }
+        assertEquals(1, context.contentResolver.update(pendingUri, pendingValues, null, null))
+        val pendingFile = File(requireNotNull(mediaColumn(pendingUri, MediaStore.MediaColumns.DATA)))
+        assertReadOnly("pending item", pendingUri, pendingFile)
+
+        val trashed = File(workDir, "trashed.txt").apply { writeText("trashed payload") }
+        val trashedUri = indexedDocument(trashed)
+        val trashValues = ContentValues().apply { put(MediaStore.MediaColumns.IS_TRASHED, 1) }
+        if (runCatching { context.contentResolver.update(trashedUri, trashValues, null, null) }.getOrDefault(0) == 1) {
+            val trashedFile = workDir.listFiles().orEmpty().first { it.name.endsWith("trashed.txt") }
+            assertReadOnly("trashed item", trashedUri, trashedFile)
+        }
+        android.util.Log.i("ExternalTextEditing", "ineligible MediaStore cases checked: $checked")
+        assertTrue(checked.containsAll(listOf("Android/media item", "pending item")))
+    }
+
+    @Test
     fun backendRefusesSaveAfterExternalChangesAndRecoversOnReload() {
         val file = File(workDir, "conflict.txt").apply { writeText("loaded text") }
         val uri = providerUri(ExternalDocumentTestProvider.MODE_FILE, file)
@@ -298,6 +422,49 @@ class ExternalTextEditingInstrumentedTest {
     }
 
     @Test
+    fun mediaStoreSaveRefusesExternalChangesRevocationAndRemoval() {
+        val file = File(workDir, "media-conflict.txt").apply { writeText("loaded media text") }
+        val uri = indexedDocument(file)
+        grantToApp(uri)
+        val backend = KArchiverTextBackend(context)
+        val source = readOnlyLaunch(uri)
+        val doc = load(backend, source)
+        assertEquals(TextAccessMode.LOCAL_WRITABLE, doc.accessMode)
+
+        file.appendText(" plus external edit")
+        val changed = save(backend, doc.source, "mine")
+        assertTrue(changed.isFailure)
+        assertTrue(changed.exceptionOrNull()?.message.orEmpty().contains("Save As"))
+        assertEquals("loaded media text plus external edit", file.readText())
+
+        val reloaded = load(backend, source)
+        assertTrue(save(backend, reloaded.source, "after reload").isSuccess)
+        assertEquals("after reload", file.readText())
+
+        val stamp = file.lastModified()
+        file.writeText("AFTER RELOAD")
+        file.setLastModified(stamp)
+        assertTrue(save(backend, reloaded.source, "lost update").isFailure)
+        assertEquals("AFTER RELOAD", file.readText())
+
+        val beforeRevoke = load(backend, source)
+        revokeFromApp(uri)
+        val revoked = save(backend, beforeRevoke.source, "after revoke")
+        assertTrue(revoked.isFailure)
+        assertTrue(revoked.exceptionOrNull()?.message.orEmpty().contains("no longer grants"))
+        assertEquals("AFTER RELOAD", file.readText())
+        assertEquals(TextAccessMode.SAF_READ_ONLY, load(backend, source).accessMode)
+
+        grantToApp(uri)
+        val beforeRemoval = load(backend, source)
+        assertEquals(TextAccessMode.LOCAL_WRITABLE, beforeRemoval.accessMode)
+        assertTrue(file.delete())
+        waitFor { mediaColumn(uri, MediaStore.MediaColumns.DATA) == null }
+        assertTrue(save(backend, beforeRemoval.source, "stale session").isFailure)
+        assertFalse(file.exists())
+    }
+
+    @Test
     fun independentSessionsOfOneDocumentCannotOverwriteEachOther() {
         val file = File(workDir, "two-sessions.txt").apply { writeText("shared baseline") }
         val uri = providerUri(ExternalDocumentTestProvider.MODE_FILE, file)
@@ -322,15 +489,59 @@ class ExternalTextEditingInstrumentedTest {
     }
 
     @Test
-    fun directAndIndirectSessionsOfOneFileDetectEachOthersSaves() {
+    fun independentMediaStoreSessionsAndSimultaneousSavesKeepOneWinner() {
+        val file = File(workDir, "media-sessions.txt").apply { writeText("media baseline") }
+        val uri = indexedDocument(file)
+        grantToApp(uri)
+        val backend = KArchiverTextBackend(context)
+        val launch = readOnlyLaunch(uri)
+        val first = load(backend, launch)
+        val second = load(backend, launch)
+        assertTrue(save(backend, first.source, "first media edit").isSuccess)
+        assertTrue(save(backend, second.source, "second media edit").isFailure)
+        assertEquals("first media edit", file.readText())
+
+        repeat(5) { round ->
+            val a = load(backend, launch)
+            val b = load(backend, launch)
+            val texts = listOf("round $round from a", "round $round from b, longer text")
+            val results = runBlocking {
+                listOf(
+                    async(Dispatchers.IO) { backend.saveDocument(a.source, texts[0].toByteArray()) },
+                    async(Dispatchers.IO) { backend.saveDocument(b.source, texts[1].toByteArray()) }
+                ).awaitAll()
+            }
+            assertEquals("round $round", 1, results.count { it.isSuccess })
+            assertEquals(texts[results.indexOfFirst { it.isSuccess }], file.readText())
+        }
+    }
+
+    @Test
+    fun differentRoutesToOneFileDetectEachOthersSaves() {
         val file = File(workDir, "aliases.txt").apply { writeText("alias baseline") }
         val providerUri = providerUri(ExternalDocumentTestProvider.MODE_FILE, file)
         grantToApp(providerUri)
         val backend = trustedTestProviderBackend()
+
+        val mediaUri = indexedDocument(file)
+        grantToApp(mediaUri)
+        val viaProvider = load(backend, readOnlyLaunch(providerUri))
+        val viaMedia = load(backend, readOnlyLaunch(mediaUri))
+        assertEquals(TextAccessMode.LOCAL_WRITABLE, viaProvider.accessMode)
+        assertEquals(TextAccessMode.LOCAL_WRITABLE, viaMedia.accessMode)
+        assertTrue(save(backend, viaMedia.source, "saved through MediaStore").isSuccess)
+        assertTrue(save(backend, viaProvider.source, "stale provider session").isFailure)
+        assertEquals("saved through MediaStore", file.readText())
+
+        val providerAgain = load(backend, readOnlyLaunch(providerUri))
+        val mediaAgain = load(backend, readOnlyLaunch(mediaUri))
+        assertTrue(save(backend, providerAgain.source, "saved through provider").isSuccess)
+        assertTrue(save(backend, mediaAgain.source, "stale media session").isFailure)
+        assertEquals("saved through provider", file.readText())
+
         val local = TextDocumentSource.LocalFile(file.absolutePath, TextAccessMode.LOCAL_WRITABLE)
         val viaUri = load(backend, readOnlyLaunch(providerUri))
         val viaPath = load(backend, local)
-        assertEquals(TextAccessMode.LOCAL_WRITABLE, viaUri.accessMode)
         assertEquals(TextAccessMode.LOCAL_WRITABLE, viaPath.accessMode)
         assertTrue(save(backend, viaPath.source, "saved through the indirect route").isSuccess)
         assertTrue(save(backend, viaUri.source, "stale direct session").isFailure)
@@ -422,6 +633,39 @@ class ExternalTextEditingInstrumentedTest {
     }
 
     @Test
+    fun directChooserLaunchEditsIndexedDocumentAndReopensSavedBytes() {
+        val file = File(workDir, "direct.txt").apply { writeText("direct original") }
+        val uri = indexedDocument(file)
+        launchThroughChooserLikeIntent(uri, "text/plain")
+        waitForText("direct original")
+        assertEquals(1, textActivities().size)
+        assertFalse(hasText(readOnlyBanner()))
+
+        editAndSave("direct first save")
+        waitFor { file.readText() == "direct first save" }
+        editAndSave("direct second save, longer than before")
+        waitFor { file.readText() == "direct second save, longer than before" }
+        noTempFiles()
+
+        finishTextActivities()
+        TextSessionStore.remove("uri:$uri")
+        launchThroughChooserLikeIntent(uri, "text/plain")
+        waitForText("direct second save, longer than before")
+        assertFalse(hasText(readOnlyBanner()))
+    }
+
+    @Test
+    fun directChooserLaunchEditsIndexedMarkdownDocument() {
+        val file = File(workDir, "readme.md").apply { writeText("# Title\n\nBody text") }
+        val uri = indexedDocument(file, "text/markdown")
+        launchThroughChooserLikeIntent(uri, "text/markdown")
+        waitForText("Body text")
+        assertFalse(hasText(readOnlyBanner()))
+        editAndSave("# Title\n\nEdited body")
+        waitFor { file.readText() == "# Title\n\nEdited body" }
+    }
+
+    @Test
     fun directChooserLaunchFromUntrustedProviderStaysReadOnly() {
         val file = File(workDir, "untrusted-ui.txt").apply { writeText("untrusted ui payload") }
         val uri = providerUri(ExternalDocumentTestProvider.MODE_FILE, file)
@@ -439,5 +683,20 @@ class ExternalTextEditingInstrumentedTest {
         waitForText("piped payload")
         waitForText(readOnlyBanner())
         assertEquals("piped payload", file.readText())
+    }
+
+    @Test
+    fun saveConflictKeepsUnsavedEditsInEditor() {
+        val file = File(workDir, "keep-edits.txt").apply { writeText("loaded for conflict") }
+        val uri = indexedDocument(file)
+        launchThroughChooserLikeIntent(uri, "text/plain")
+        waitForText("loaded for conflict")
+        assertFalse(hasText(readOnlyBanner()))
+        file.writeText("changed by another app")
+        editAndSave("my unsaved edit")
+        val failedPrefix = context.getString(com.kerneldroid.karchiver.text.R.string.kt_save_failed, "")
+        waitForText(failedPrefix.trim())
+        assertTrue(hasText("my unsaved edit"))
+        assertEquals("changed by another app", file.readText())
     }
 }

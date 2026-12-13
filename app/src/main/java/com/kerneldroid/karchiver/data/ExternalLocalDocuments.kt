@@ -1,6 +1,7 @@
 package com.kerneldroid.karchiver.data
 
 import android.system.StructStat
+import java.io.IOException
 import java.lang.ref.WeakReference
 import java.security.MessageDigest
 
@@ -14,11 +15,32 @@ internal data class LocalFileIdentity(
         device == other.device && inode == other.inode
 }
 
+internal enum class ExternalEditRoute { LOCAL_FILE, MEDIA_STORE }
+
 internal data class ExternalEditBinding(
+    val route: ExternalEditRoute,
     val path: String,
     val identity: LocalFileIdentity,
-    val contentSha256: String
+    val contentSha256: String,
+    val mediaId: Long = -1L
 )
+
+internal data class MediaStoreRow(
+    val id: Long,
+    val volumeName: String?,
+    val relativePath: String?,
+    val displayName: String?,
+    val dataPath: String?,
+    val isPending: Boolean,
+    val isTrashed: Boolean,
+    val mediaType: Int
+)
+
+internal interface PositionalFile {
+    fun write(bytes: ByteArray, offset: Int, count: Int, position: Long): Int
+    fun truncate(length: Long)
+    fun sync()
+}
 
 internal class SessionBindings<K : Any, V : Any> {
     private class Entry<K : Any, V : Any>(val key: WeakReference<K>, var value: V)
@@ -51,6 +73,12 @@ internal class SessionBindings<K : Any, V : Any> {
 
 internal object ExternalLocalDocuments {
 
+    const val MEDIA_STORE_AUTHORITY = "media"
+    const val MEDIA_TYPE_NONE = 0
+    const val MEDIA_TYPE_DOCUMENT = 6
+
+    private val mediaStoreFileVolumes = setOf("external", "external_primary")
+
     fun identityOf(stat: StructStat): LocalFileIdentity =
         LocalFileIdentity(
             device = stat.st_dev,
@@ -68,6 +96,60 @@ internal object ExternalLocalDocuments {
         if (segments.any { it.isEmpty() || it == "." || it == ".." }) return null
         if (segments.first().equals("Android", ignoreCase = true)) return null
         return descriptorPath
+    }
+
+    fun mediaStoreFileItemId(
+        authority: String?,
+        pathSegments: List<String>,
+        query: String?,
+        fragment: String?
+    ): Long? {
+        if (authority != MEDIA_STORE_AUTHORITY || query != null || fragment != null) return null
+        if (pathSegments.size != 3) return null
+        val (volume, collection, id) = pathSegments
+        if (volume !in mediaStoreFileVolumes || collection != "file") return null
+        if (id.isEmpty() || id.length > 18 || !id.all { it in '0'..'9' }) return null
+        return id.toLong().takeIf { it > 0L }
+    }
+
+    fun mediaStoreDocumentPath(row: MediaStoreRow, itemId: Long, primaryRoot: String): String? {
+        if (row.id != itemId || row.isPending || row.isTrashed) return null
+        if (row.volumeName != "external_primary") return null
+        if (row.mediaType != MEDIA_TYPE_NONE && row.mediaType != MEDIA_TYPE_DOCUMENT) return null
+        val name = row.displayName ?: return null
+        if (name.isEmpty() || name == "." || name == ".." || name.contains('/')) return null
+        val relative = row.relativePath?.let { if (it == "/") "" else it } ?: return null
+        if (relative.isNotEmpty() && !relative.endsWith("/")) return null
+        val expected = primaryRoot.trimEnd('/') + "/" + relative + name
+        if (row.dataPath != expected) return null
+        return sharedStoragePath(expected, primaryRoot)
+    }
+
+    fun overwriteInPlace(file: PositionalFile, original: ByteArray, replacement: ByteArray) {
+        try {
+            writeFully(file, replacement)
+            file.truncate(replacement.size.toLong())
+            file.sync()
+        } catch (writeFailure: Exception) {
+            val restored = runCatching {
+                writeFully(file, original)
+                file.truncate(original.size.toLong())
+                file.sync()
+            }.isSuccess
+            if (restored) {
+                throw IOException("Saving failed and the original content was restored", writeFailure)
+            }
+            throw IOException("Saving failed and the original content could not be restored", writeFailure)
+        }
+    }
+
+    private fun writeFully(file: PositionalFile, bytes: ByteArray) {
+        var offset = 0
+        while (offset < bytes.size) {
+            val written = file.write(bytes, offset, bytes.size - offset, offset.toLong())
+            if (written <= 0) throw IOException("No progress while writing")
+            offset += written
+        }
     }
 
     fun sha256(bytes: ByteArray): String =
