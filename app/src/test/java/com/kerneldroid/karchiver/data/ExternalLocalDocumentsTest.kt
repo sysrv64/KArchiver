@@ -2,7 +2,9 @@ package com.kerneldroid.karchiver.data
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -104,4 +106,40 @@ class ExternalLocalDocumentsTest {
         assertEquals("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", a)
         assertFalse(a == ExternalLocalDocuments.sha256("abd".toByteArray()))
     }
+
+    @Test
+    fun sessionBindingsUseInstanceIdentity() {
+        val bindings = SessionBindings<Key, String>()
+        val first = Key("content://media/external/file/42")
+        val second = Key("content://media/external/file/42")
+        assertEquals(first, second)
+        assertNotSame(first, second)
+        bindings.put(first, "first baseline")
+        assertNull(bindings.get(second))
+        bindings.put(second, "second baseline")
+        bindings.put(first, "first after save")
+        assertEquals("first after save", bindings.get(first))
+        assertEquals("second baseline", bindings.get(second))
+        assertEquals(2, bindings.size())
+        assertSame("first after save", bindings.get(first))
+    }
+
+    @Test
+    fun sessionBindingsForgetCollectedSessions() {
+        val bindings = SessionBindings<Key, String>()
+        val kept = Key("kept")
+        bindings.put(kept, "kept")
+        repeat(100) { bindings.put(Key("transient-$it"), "transient") }
+        var remaining = bindings.size()
+        repeat(50) {
+            if (remaining == 1) return@repeat
+            System.gc()
+            Thread.sleep(10)
+            remaining = bindings.size()
+        }
+        assertEquals(1, remaining)
+        assertEquals("kept", bindings.get(kept))
+    }
+
+    private data class Key(val uri: String)
 }

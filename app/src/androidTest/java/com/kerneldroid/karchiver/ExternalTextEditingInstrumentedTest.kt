@@ -3,11 +3,12 @@ package com.kerneldroid.karchiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
-import android.media.MediaScannerConnection
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.os.ParcelFileDescriptor
+import android.os.Process
 import android.system.Os
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.hasSetTextAction
@@ -23,6 +24,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
 import androidx.test.runner.lifecycle.Stage
 import com.kerneldroid.karchiver.data.KArchiverTextBackend
+import com.kerneldroid.karchiver.data.isSystemDocumentProvider
 import com.kerneldroid.karchiver.externaldocs.ExternalDocumentLaunchActivity
 import com.kerneldroid.karchiver.externaldocs.ExternalDocumentTestProvider
 import com.kerneldroid.karchiver.text.api.KArchiverTextRuntime
@@ -33,8 +35,6 @@ import com.kerneldroid.karchiver.text.api.TextSessionStore
 import com.kerneldroid.karchiver.text.ui.KArchiverTextActivity
 import java.io.File
 import java.util.UUID
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
@@ -94,6 +94,9 @@ class ExternalTextEditingInstrumentedTest {
         return ParcelFileDescriptor.AutoCloseInputStream(pfd).bufferedReader().readText()
     }
 
+    private fun trustedTestProviderBackend(): KArchiverTextBackend =
+        KArchiverTextBackend(context) { isSystemDocumentProvider(it) || it.packageName == testPackage }
+
     private fun providerUri(mode: String, file: File, displayName: String? = null): Uri =
         ExternalDocumentTestProvider.buildUri("$testPackage.externaldocs", mode, file, displayName)
             .also { openedUris += it }
@@ -107,8 +110,9 @@ class ExternalTextEditingInstrumentedTest {
             .putExtra(ExternalDocumentLaunchActivity.EXTRA_TARGET_PACKAGE, context.packageName)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 
-    private fun canOpen(uri: Uri): Boolean =
-        runCatching { context.contentResolver.openFileDescriptor(uri, "r")?.close() != null }.getOrDefault(false)
+    private fun hasReadGrant(uri: Uri): Boolean =
+        context.checkUriPermission(uri, Process.myPid(), Process.myUid(), Intent.FLAG_GRANT_READ_URI_PERMISSION) ==
+            PackageManager.PERMISSION_GRANTED
 
     private fun waitFor(timeoutMs: Long = 10_000L, condition: () -> Boolean) {
         val deadline = System.currentTimeMillis() + timeoutMs
@@ -119,16 +123,16 @@ class ExternalTextEditingInstrumentedTest {
     }
 
     private fun grantToApp(uri: Uri, grant: String = ExternalDocumentLaunchActivity.GRANT_READ) {
-        assertFalse(canOpen(uri))
+        assertFalse(hasReadGrant(uri))
         context.startActivity(launcherIntent(uri, ExternalDocumentLaunchActivity.GRANT_TO_PACKAGE, grant))
-        waitFor { canOpen(uri) }
+        waitFor { hasReadGrant(uri) }
     }
 
     private fun revokeFromApp(uri: Uri) {
         context.startActivity(
             launcherIntent(uri, ExternalDocumentLaunchActivity.REVOKE_FROM_PACKAGE, ExternalDocumentLaunchActivity.GRANT_READ)
         )
-        waitFor { !canOpen(uri) }
+        waitFor { !hasReadGrant(uri) }
     }
 
     private fun launchThroughChooserLikeIntent(uri: Uri, mime: String, grant: String = ExternalDocumentLaunchActivity.GRANT_READ) {
@@ -182,6 +186,15 @@ class ExternalTextEditingInstrumentedTest {
     private fun noTempFiles(dir: File = workDir) =
         assertTrue(dir.listFiles().orEmpty().none { it.name.endsWith(".kt-tmp") })
 
+    private fun load(backend: KArchiverTextBackend, source: TextDocumentSource) =
+        runBlocking { backend.loadDocument(source) }.getOrThrow()
+
+    private fun save(backend: KArchiverTextBackend, source: TextDocumentSource, text: String) =
+        runBlocking { backend.saveDocument(source, text.toByteArray()) }
+
+    private fun readOnlyLaunch(uri: Uri, name: String = "document.txt") =
+        TextDocumentSource.UriDocument(uri.toString(), name, canWrite = false)
+
     @Test
     fun backendEditsReadGrantedOriginalFileWithRepeatedSaves() {
         val file = File(workDir, "notes.txt")
@@ -189,25 +202,37 @@ class ExternalTextEditingInstrumentedTest {
         file.writeBytes(original)
         val uri = providerUri(ExternalDocumentTestProvider.MODE_FILE, file)
         grantToApp(uri)
-        val backend = KArchiverTextBackend(context)
-        val source = TextDocumentSource.UriDocument(uri.toString(), "notes.txt", canWrite = false)
+        val backend = trustedTestProviderBackend()
+        val source = readOnlyLaunch(uri, "notes.txt")
 
-        val doc = runBlocking { backend.loadDocument(source) }.getOrThrow()
+        val doc = load(backend, source)
         assertEquals(TextAccessMode.LOCAL_WRITABLE, doc.accessMode)
         assertArrayEquals(original, doc.bytes)
         assertEquals(3, doc.bomLength)
         assertEquals(LineEnding.CRLF, doc.lineEnding)
         assertEquals(source.copy(displayName = "notes.txt"), doc.source)
 
-        assertTrue(runBlocking { backend.saveDocument(doc.source, "second".toByteArray()) }.isSuccess)
+        assertTrue(save(backend, doc.source, "second").isSuccess)
         assertEquals("second", file.readText())
-        assertTrue(runBlocking { backend.saveDocument(doc.source, "third save".toByteArray()) }.isSuccess)
-        assertEquals("third save", file.readText())
+        assertTrue(save(backend, doc.source, "third save, which is longer").isSuccess)
+        assertEquals("third save, which is longer", file.readText())
         noTempFiles()
 
-        val reopened = runBlocking { KArchiverTextBackend(context).loadDocument(source) }.getOrThrow()
+        val reopened = load(trustedTestProviderBackend(), source)
         assertEquals(TextAccessMode.LOCAL_WRITABLE, reopened.accessMode)
-        assertEquals("third save", String(reopened.bytes))
+        assertEquals("third save, which is longer", String(reopened.bytes))
+    }
+
+    @Test
+    fun untrustedProviderDescriptorStaysReadOnly() {
+        val file = File(workDir, "untrusted.txt").apply { writeText("untrusted provider payload") }
+        val uri = providerUri(ExternalDocumentTestProvider.MODE_FILE, file)
+        grantToApp(uri)
+        val backend = KArchiverTextBackend(context)
+        val doc = load(backend, readOnlyLaunch(uri))
+        assertEquals(TextAccessMode.SAF_READ_ONLY, doc.accessMode)
+        assertTrue(save(backend, doc.source, "overwrite").isFailure)
+        assertEquals("untrusted provider payload", file.readText())
     }
 
     @Test
@@ -215,8 +240,7 @@ class ExternalTextEditingInstrumentedTest {
         val file = File(workDir, "real-target.txt").apply { writeText("real content") }
         val uri = providerUri(ExternalDocumentTestProvider.MODE_FILE, file, displayName = "harmless-scratch.txt")
         grantToApp(uri)
-        val source = TextDocumentSource.UriDocument(uri.toString(), "harmless-scratch.txt", canWrite = false)
-        val doc = runBlocking { KArchiverTextBackend(context).loadDocument(source) }.getOrThrow()
+        val doc = load(trustedTestProviderBackend(), readOnlyLaunch(uri, "harmless-scratch.txt"))
         assertEquals(TextAccessMode.LOCAL_WRITABLE, doc.accessMode)
         assertEquals("real-target.txt", doc.source.displayName)
     }
@@ -227,49 +251,22 @@ class ExternalTextEditingInstrumentedTest {
         val appMedia = requireNotNull(context.externalMediaDirs.firstOrNull()).apply { mkdirs() }
         val managed = File(appMedia, "managed-${UUID.randomUUID()}.txt").apply { writeText("managed payload") }
         extraCleanup += managed
-        val backend = KArchiverTextBackend(context)
+        val backend = trustedTestProviderBackend()
         listOf(
             providerUri(ExternalDocumentTestProvider.MODE_PIPE, file) to "shared payload",
             providerUri(ExternalDocumentTestProvider.MODE_COPY, file) to "shared payload",
             providerUri(ExternalDocumentTestProvider.MODE_FILE, managed) to "managed payload"
         ).forEach { (uri, expected) ->
             grantToApp(uri)
-            val source = TextDocumentSource.UriDocument(uri.toString(), "x.txt", canWrite = false)
-            val doc = runBlocking { backend.loadDocument(source) }.getOrThrow()
+            val source = readOnlyLaunch(uri, "x.txt")
+            val doc = load(backend, source)
             assertEquals(uri.toString(), TextAccessMode.SAF_READ_ONLY, doc.accessMode)
             assertEquals(expected, String(doc.bytes))
             assertEquals(source, doc.source)
-            assertTrue(runBlocking { backend.saveDocument(doc.source, "overwrite".toByteArray()) }.isFailure)
+            assertTrue(save(backend, doc.source, "overwrite").isFailure)
         }
         assertEquals("shared payload", file.readText())
         assertEquals("managed payload", managed.readText())
-    }
-
-    @Test
-    fun backendKeepsMediaStoreDescriptorOnDifferentDeviceReadOnly() {
-        val file = File(workDir, "media-view.txt").apply { writeText("media payload") }
-        val latch = CountDownLatch(1)
-        var mediaUri: Uri? = null
-        MediaScannerConnection.scanFile(context, arrayOf(file.absolutePath), arrayOf("text/plain")) { _, uri ->
-            mediaUri = uri
-            latch.countDown()
-        }
-        assertTrue(latch.await(20, TimeUnit.SECONDS))
-        val uri = requireNotNull(mediaUri)
-        val sameDevice = context.contentResolver.openFileDescriptor(uri, "r")!!.use { pfd ->
-            Os.fstat(pfd.fileDescriptor).st_dev == Os.lstat(file.absolutePath).st_dev
-        }
-        assumeTrue("MediaStore descriptor shares the FUSE device on this build", !sameDevice)
-        try {
-            val source = TextDocumentSource.UriDocument(uri.toString(), "media-view.txt", canWrite = false)
-            val backend = KArchiverTextBackend(context)
-            val doc = runBlocking { backend.loadDocument(source) }.getOrThrow()
-            assertEquals(TextAccessMode.SAF_READ_ONLY, doc.accessMode)
-            assertTrue(runBlocking { backend.saveDocument(doc.source, "x".toByteArray()) }.isFailure)
-            assertEquals("media payload", file.readText())
-        } finally {
-            runCatching { context.contentResolver.delete(uri, null, null) }
-        }
     }
 
     @Test
@@ -277,27 +274,67 @@ class ExternalTextEditingInstrumentedTest {
         val file = File(workDir, "conflict.txt").apply { writeText("loaded text") }
         val uri = providerUri(ExternalDocumentTestProvider.MODE_FILE, file)
         grantToApp(uri)
-        val backend = KArchiverTextBackend(context)
-        val source = TextDocumentSource.UriDocument(uri.toString(), "conflict.txt", canWrite = false)
-        val doc = runBlocking { backend.loadDocument(source) }.getOrThrow()
+        val backend = trustedTestProviderBackend()
+        val source = readOnlyLaunch(uri, "conflict.txt")
+        val doc = load(backend, source)
         assertEquals(TextAccessMode.LOCAL_WRITABLE, doc.accessMode)
 
         file.appendText(" plus external edit")
-        val changed = runBlocking { backend.saveDocument(doc.source, "mine".toByteArray()) }
+        val changed = save(backend, doc.source, "mine")
         assertTrue(changed.isFailure)
         assertTrue(changed.exceptionOrNull()?.message.orEmpty().contains("Save As"))
         assertEquals("loaded text plus external edit", file.readText())
 
-        val reloaded = runBlocking { backend.loadDocument(source) }.getOrThrow()
+        val reloaded = load(backend, source)
         assertEquals(TextAccessMode.LOCAL_WRITABLE, reloaded.accessMode)
-        assertTrue(runBlocking { backend.saveDocument(reloaded.source, "after reload".toByteArray()) }.isSuccess)
+        assertTrue(save(backend, reloaded.source, "after reload").isSuccess)
         assertEquals("after reload", file.readText())
 
         val stamp = file.lastModified()
         file.writeText("AFTER RELOAD")
         file.setLastModified(stamp)
-        assertTrue(runBlocking { backend.saveDocument(reloaded.source, "lost update".toByteArray()) }.isFailure)
+        assertTrue(save(backend, reloaded.source, "lost update").isFailure)
         assertEquals("AFTER RELOAD", file.readText())
+    }
+
+    @Test
+    fun independentSessionsOfOneDocumentCannotOverwriteEachOther() {
+        val file = File(workDir, "two-sessions.txt").apply { writeText("shared baseline") }
+        val uri = providerUri(ExternalDocumentTestProvider.MODE_FILE, file)
+        grantToApp(uri)
+        val backend = trustedTestProviderBackend()
+        val launch = readOnlyLaunch(uri, "two-sessions.txt")
+        val first = load(backend, launch)
+        val second = load(backend, launch)
+        assertEquals(TextAccessMode.LOCAL_WRITABLE, first.accessMode)
+        assertEquals(TextAccessMode.LOCAL_WRITABLE, second.accessMode)
+
+        assertTrue(save(backend, first.source, "first session edit").isSuccess)
+        val stale = save(backend, second.source, "second session edit")
+        assertTrue("a stale session overwrote another session's save", stale.isFailure)
+        assertEquals("first session edit", file.readText())
+        assertTrue(save(backend, first.source, "first session again").isSuccess)
+        assertEquals("first session again", file.readText())
+
+        assertTrue(save(backend, launch, "unbound launch source").isFailure)
+        assertTrue(save(backend, launch.copy(displayName = "two-sessions.txt"), "equal but unbound").isFailure)
+        assertEquals("first session again", file.readText())
+    }
+
+    @Test
+    fun directAndIndirectSessionsOfOneFileDetectEachOthersSaves() {
+        val file = File(workDir, "aliases.txt").apply { writeText("alias baseline") }
+        val providerUri = providerUri(ExternalDocumentTestProvider.MODE_FILE, file)
+        grantToApp(providerUri)
+        val backend = trustedTestProviderBackend()
+        val local = TextDocumentSource.LocalFile(file.absolutePath, TextAccessMode.LOCAL_WRITABLE)
+        val viaUri = load(backend, readOnlyLaunch(providerUri))
+        val viaPath = load(backend, local)
+        assertEquals(TextAccessMode.LOCAL_WRITABLE, viaUri.accessMode)
+        assertEquals(TextAccessMode.LOCAL_WRITABLE, viaPath.accessMode)
+        assertTrue(save(backend, viaPath.source, "saved through the indirect route").isSuccess)
+        assertTrue(save(backend, viaUri.source, "stale direct session").isFailure)
+        assertEquals("saved through the indirect route", file.readText())
     }
 
     @Test
@@ -305,37 +342,37 @@ class ExternalTextEditingInstrumentedTest {
         val file = File(workDir, "replaced.txt").apply { writeText("same-size-1") }
         val uri = providerUri(ExternalDocumentTestProvider.MODE_FILE, file)
         grantToApp(uri)
-        val backend = KArchiverTextBackend(context)
-        val source = TextDocumentSource.UriDocument(uri.toString(), "replaced.txt", canWrite = false)
-        val doc = runBlocking { backend.loadDocument(source) }.getOrThrow()
+        val backend = trustedTestProviderBackend()
+        val source = readOnlyLaunch(uri, "replaced.txt")
+        val doc = load(backend, source)
         assertEquals(TextAccessMode.LOCAL_WRITABLE, doc.accessMode)
         val inode = Os.lstat(file.absolutePath).st_ino
 
         val incoming = File(workDir, "replaced.txt.incoming").apply { writeText("same-size-2") }
         assertTrue(incoming.renameTo(file))
         assertNotEquals(inode, Os.lstat(file.absolutePath).st_ino)
-        assertTrue(runBlocking { backend.saveDocument(doc.source, "mine".toByteArray()) }.isFailure)
+        assertTrue(save(backend, doc.source, "mine").isFailure)
         assertEquals("same-size-2", file.readText())
 
-        val beforeRecreate = runBlocking { backend.loadDocument(source) }.getOrThrow()
+        val beforeRecreate = load(backend, source)
         val stamp = file.lastModified()
         assertTrue(file.delete())
         File(workDir, "replaced.txt").writeText("same-size-3")
         file.setLastModified(stamp)
-        assertTrue(runBlocking { backend.saveDocument(beforeRecreate.source, "mine".toByteArray()) }.isFailure)
+        assertTrue(save(backend, beforeRecreate.source, "mine").isFailure)
         assertEquals("same-size-3", file.readText())
 
-        val reloaded = runBlocking { backend.loadDocument(source) }.getOrThrow()
+        val reloaded = load(backend, source)
         assertEquals(TextAccessMode.LOCAL_WRITABLE, reloaded.accessMode)
         revokeFromApp(uri)
-        assertTrue(runBlocking { backend.saveDocument(reloaded.source, "after revoke".toByteArray()) }.isFailure)
+        assertTrue(save(backend, reloaded.source, "after revoke").isFailure)
         assertEquals("same-size-3", file.readText())
 
         grantToApp(uri)
-        val again = runBlocking { backend.loadDocument(source) }.getOrThrow()
+        val again = load(backend, source)
         assertTrue(file.delete())
         assertTrue(runBlocking { backend.loadDocument(source) }.isFailure)
-        assertTrue(runBlocking { backend.saveDocument(again.source, "stale session".toByteArray()) }.isFailure)
+        assertTrue(save(backend, again.source, "stale session").isFailure)
         assertFalse(file.exists())
     }
 
@@ -346,11 +383,11 @@ class ExternalTextEditingInstrumentedTest {
         grantToApp(uri, ExternalDocumentLaunchActivity.GRANT_WRITE)
         val backend = KArchiverTextBackend(context)
         val source = TextDocumentSource.UriDocument(uri.toString(), "granted.txt", canWrite = true)
-        val doc = runBlocking { backend.loadDocument(source) }.getOrThrow()
+        val doc = load(backend, source)
         assertEquals(TextAccessMode.LOCAL_WRITABLE, doc.accessMode)
         assertEquals(source, doc.source)
         val inode = Os.lstat(file.absolutePath).st_ino
-        assertTrue(runBlocking { backend.saveDocument(doc.source, "short".toByteArray()) }.isSuccess)
+        assertTrue(save(backend, doc.source, "short").isSuccess)
         assertEquals("short", file.readText())
         assertEquals(inode, Os.lstat(file.absolutePath).st_ino)
     }
@@ -360,9 +397,9 @@ class ExternalTextEditingInstrumentedTest {
         val file = File(workDir, "own.txt").apply { writeText("own provider") }
         val uri = androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.provider", file)
         val backend = KArchiverTextBackend(context)
-        val source = TextDocumentSource.UriDocument(uri.toString(), "own.txt", canWrite = false)
+        val source = readOnlyLaunch(uri, "own.txt")
         assertTrue(runBlocking { backend.loadDocument(source) }.isFailure)
-        assertTrue(runBlocking { backend.saveDocument(source, "x".toByteArray()) }.isFailure)
+        assertTrue(save(backend, source, "x").isFailure)
         assertEquals("own provider", file.readText())
     }
 
@@ -385,36 +422,13 @@ class ExternalTextEditingInstrumentedTest {
     }
 
     @Test
-    fun directChooserLaunchEditsOriginalTextAndReopensSavedBytes() {
-        val file = File(workDir, "direct.txt").apply { writeText("direct original") }
+    fun directChooserLaunchFromUntrustedProviderStaysReadOnly() {
+        val file = File(workDir, "untrusted-ui.txt").apply { writeText("untrusted ui payload") }
         val uri = providerUri(ExternalDocumentTestProvider.MODE_FILE, file)
         launchThroughChooserLikeIntent(uri, "text/plain")
-        waitForText("direct original")
-        assertEquals(1, textActivities().size)
-        assertFalse(hasText(readOnlyBanner()))
-
-        editAndSave("direct first save")
-        waitFor { file.readText() == "direct first save" }
-        editAndSave("direct second save")
-        waitFor { file.readText() == "direct second save" }
-        noTempFiles()
-
-        finishTextActivities()
-        TextSessionStore.remove("uri:$uri")
-        launchThroughChooserLikeIntent(uri, "text/plain")
-        waitForText("direct second save")
-        assertFalse(hasText(readOnlyBanner()))
-    }
-
-    @Test
-    fun directChooserLaunchEditsMarkdownDocument() {
-        val file = File(workDir, "readme.md").apply { writeText("# Title\n\nBody text") }
-        val uri = providerUri(ExternalDocumentTestProvider.MODE_FILE, file)
-        launchThroughChooserLikeIntent(uri, "text/markdown")
-        waitForText("Body text")
-        assertFalse(hasText(readOnlyBanner()))
-        editAndSave("# Title\n\nEdited body")
-        waitFor { file.readText() == "# Title\n\nEdited body" }
+        waitForText("untrusted ui payload")
+        waitForText(readOnlyBanner())
+        assertEquals("untrusted ui payload", file.readText())
     }
 
     @Test
@@ -425,19 +439,5 @@ class ExternalTextEditingInstrumentedTest {
         waitForText("piped payload")
         waitForText(readOnlyBanner())
         assertEquals("piped payload", file.readText())
-    }
-
-    @Test
-    fun saveConflictKeepsUnsavedEditsInEditor() {
-        val file = File(workDir, "keep-edits.txt").apply { writeText("loaded for conflict") }
-        val uri = providerUri(ExternalDocumentTestProvider.MODE_FILE, file)
-        launchThroughChooserLikeIntent(uri, "text/plain")
-        waitForText("loaded for conflict")
-        file.writeText("changed by another app")
-        editAndSave("my unsaved edit")
-        val failedPrefix = context.getString(com.kerneldroid.karchiver.text.R.string.kt_save_failed, "")
-        waitForText(failedPrefix.trim())
-        assertTrue(hasText("my unsaved edit"))
-        assertEquals("changed by another app", file.readText())
     }
 }

@@ -20,6 +20,7 @@ public class ExternalDocumentTestProvider extends ContentProvider {
     public static final String MODE_FILE = "file";
     public static final String MODE_PIPE = "pipe";
     public static final String MODE_COPY = "copy";
+    public static final String MODE_OWN = "own";
 
     public static Uri buildUri(String authority, String mode, File file, String displayName) {
         Uri.Builder builder = new Uri.Builder()
@@ -31,6 +32,16 @@ public class ExternalDocumentTestProvider extends ContentProvider {
             builder.appendQueryParameter("name", displayName);
         }
         return builder.build();
+    }
+
+    public static Uri buildOwnUri(String authority, String name, String text) {
+        return new Uri.Builder()
+                .scheme("content")
+                .authority(authority)
+                .appendPath(MODE_OWN)
+                .appendQueryParameter("path", name)
+                .appendQueryParameter("text", text)
+                .build();
     }
 
     @Override
@@ -69,6 +80,15 @@ public class ExternalDocumentTestProvider extends ContentProvider {
     public ParcelFileDescriptor openFile(Uri uri, String mode) throws FileNotFoundException {
         File file = target(uri);
         String kind = uri.getPathSegments().isEmpty() ? MODE_FILE : uri.getPathSegments().get(0);
+        if (MODE_OWN.equals(kind)) {
+            File own = new File(getContext().getFilesDir(), file.getName());
+            try (OutputStream out = new FileOutputStream(own)) {
+                out.write(uri.getQueryParameter("text").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            } catch (IOException e) {
+                throw new FileNotFoundException(e.getMessage());
+            }
+            return ParcelFileDescriptor.open(own, ParcelFileDescriptor.MODE_READ_ONLY);
+        }
         if (MODE_PIPE.equals(kind)) {
             return openPipe(file);
         }
