@@ -465,9 +465,11 @@ class ExternalTextEditingInstrumentedTest {
         val beforeRemoval = load(backend, source)
         assertEquals(TextAccessMode.LOCAL_WRITABLE, beforeRemoval.accessMode)
         assertTrue(file.delete())
-        waitFor { mediaColumn(uri, MediaStore.MediaColumns.DATA) == null }
-        assertTrue(save(backend, beforeRemoval.source, "stale session").isFailure)
-        assertFalse(file.exists())
+        // Android 11 can keep the row of a file removed through its path; the save must fail
+        // either way and must not recreate the file.
+        val removedSave = save(backend, beforeRemoval.source, "stale session")
+        assertTrue(removedSave.isFailure)
+        assertFalse("a failed save recreated the removed file", file.exists())
     }
 
     @Test

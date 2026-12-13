@@ -637,7 +637,9 @@ class KArchiverTextBackend(
         bytes: ByteArray
     ): ExternalEditBinding {
         requireExternalSaveAccess(uri)
-        if (mediaStoreDocumentPath(uri, binding.mediaId) != binding.path) {
+        if (mediaStoreDocumentPath(uri, binding.mediaId) != binding.path ||
+            !isSameMediaStoreFile(uri, binding)
+        ) {
             error("The document no longer refers to the same file; use Save As to keep your edits")
         }
         val pfd = runCatching { appContext.contentResolver.openFileDescriptor(uri, "rw") }.getOrNull()
@@ -731,6 +733,19 @@ class KArchiverTextBackend(
         val primaryRoot = Environment.getExternalStorageDirectory().absolutePath
         return ExternalLocalDocuments.mediaStoreDocumentPath(row, itemId, primaryRoot)
     }
+
+    /**
+     * Every writable open mode also creates the file, and Android 11 can keep the row of a file
+     * removed through its path, so confirm with a read-only open that the bound file still exists
+     * before opening it for writing.
+     */
+    private fun isSameMediaStoreFile(uri: Uri, binding: ExternalEditBinding): Boolean =
+        runCatching {
+            appContext.contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
+                regularIdentity(Os.fstat(pfd.fileDescriptor))?.sameFileAs(binding.identity) == true &&
+                    descriptorSharedStoragePath(pfd) == binding.path
+            } == true
+        }.getOrDefault(false)
 
     private fun canOpenMediaStoreForWriting(uri: Uri, descriptor: LocalFileIdentity): Boolean =
         runCatching {
