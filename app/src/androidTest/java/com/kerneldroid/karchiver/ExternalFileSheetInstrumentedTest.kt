@@ -1,6 +1,5 @@
 package com.kerneldroid.karchiver
 
-import android.accessibilityservice.AccessibilityService
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -226,9 +225,14 @@ class ExternalFileSheetInstrumentedTest {
             !mainActivityResumed()
         }
         assertTrue(textActivities().isEmpty())
-        InstrumentationRegistry.getInstrumentation().uiAutomation
-            .performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
-        compose.waitUntil(10_000) {
+        // Some Samsung choosers ignore the accessibility Back action; send the Back key and
+        // repeat it until the chooser is gone.
+        compose.waitUntil(20_000) {
+            if (!mainActivityResumed()) {
+                InstrumentationRegistry.getInstrumentation().uiAutomation
+                    .executeShellCommand("input keyevent KEYCODE_BACK").close()
+                Thread.sleep(1_500)
+            }
             mainActivityResumed()
         }
         assertTrue(textActivities().isEmpty())
