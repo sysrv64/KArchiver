@@ -845,7 +845,9 @@ class ExternalTextEditingInstrumentedTest {
             grantToApp(form)
             val result = runBlocking { backend.loadDocument(readOnlyLaunch(form)) }
             result.getOrNull()?.let { doc ->
-                if (form.pathSegments.firstOrNull() == "external_primary") {
+                if (form.pathSegments.firstOrNull() == "external_primary" &&
+                    Build.VERSION.SDK_INT >= ExternalLocalDocuments.MIN_MEDIA_STORE_EDIT_SDK
+                ) {
                     // external_primary/file/<id> is an accepted item form.
                     assertEquals(form.toString(), TextAccessMode.LOCAL_WRITABLE, doc.accessMode)
                 } else {
@@ -868,8 +870,18 @@ class ExternalTextEditingInstrumentedTest {
         val backend = KArchiverTextBackend(context)
         assertTrue(runBlocking { backend.loadDocument(readOnlyLaunch(bigUri)) }.getOrNull()?.accessMode != TextAccessMode.LOCAL_WRITABLE)
 
-        listOf(
-            indexedDocument(File(workDir, "grows-media.txt").apply { writeText("small") }) to backend,
+        val indexedEditing = Build.VERSION.SDK_INT >= ExternalLocalDocuments.MIN_MEDIA_STORE_EDIT_SDK
+        val growing = File(workDir, "grows-media.txt").apply { writeText("small") }
+        val growingUri = indexedDocument(growing)
+        if (!indexedEditing) {
+            grantToApp(growingUri)
+            val readOnly = load(backend, readOnlyLaunch(growingUri))
+            assertEquals(TextAccessMode.SAF_READ_ONLY, readOnly.accessMode)
+            assertTrue(save(backend, readOnly.source, "mine").isFailure)
+            assertEquals("small", growing.readText())
+        }
+        listOfNotNull(
+            if (indexedEditing) growingUri to backend else null,
             providerUri(ExternalDocumentTestProvider.MODE_FILE, File(workDir, "grows-path.txt").apply { writeText("small") }) to
                 trustedTestProviderBackend()
         ).forEach { (uri, owner) ->
@@ -885,14 +897,20 @@ class ExternalTextEditingInstrumentedTest {
             assertEquals(256L * 1024 * 1024, file.length())
         }
 
-        val file = File(workDir, "cap.txt").apply { writeText("cap") }
-        val uri = indexedDocument(file)
-        grantToApp(uri)
-        val doc = load(backend, readOnlyLaunch(uri))
-        val tooLarge = save(backend, doc.source, "y".repeat(2 * 1024 * 1024 + 1))
-        assertEquals(saveError(R.string.data_text_save_too_large), tooLarge.exceptionOrNull()?.message)
-        assertEquals("cap", file.readText())
-        assertTrue(save(backend, doc.source, "still bound").isSuccess)
+        val pathCap = File(workDir, "cap-path.txt").apply { writeText("cap") }
+        listOfNotNull(
+            if (indexedEditing) indexedDocument(File(workDir, "cap.txt").apply { writeText("cap") }) to backend else null,
+            providerUri(ExternalDocumentTestProvider.MODE_FILE, pathCap) to trustedTestProviderBackend()
+        ).forEach { (uri, owner) ->
+            grantToApp(uri)
+            val file = if (uri.authority == "media") File(workDir, "cap.txt") else pathCap
+            val doc = load(owner, readOnlyLaunch(uri))
+            assertEquals(TextAccessMode.LOCAL_WRITABLE, doc.accessMode)
+            val tooLarge = save(owner, doc.source, "y".repeat(2 * 1024 * 1024 + 1))
+            assertEquals(saveError(R.string.data_text_save_too_large), tooLarge.exceptionOrNull()?.message)
+            assertEquals("cap", file.readText())
+            assertTrue(save(owner, doc.source, "still bound").isSuccess)
+        }
     }
 
     // Review I29-04: nothing opens a MediaStore document for writing except a save.
@@ -918,8 +936,14 @@ class ExternalTextEditingInstrumentedTest {
         grantToApp(uri)
         val hooks = CountingHooks()
         val backend = trustedTestProviderBackend(hooks)
-        repeat(3) { assertEquals(TextAccessMode.LOCAL_WRITABLE, load(backend, readOnlyLaunch(uri)).accessMode) }
+        val expected = if (Build.VERSION.SDK_INT >= ExternalLocalDocuments.MIN_MEDIA_STORE_EDIT_SDK) {
+            TextAccessMode.LOCAL_WRITABLE
+        } else {
+            TextAccessMode.SAF_READ_ONLY
+        }
+        repeat(3) { assertEquals(expected, load(backend, readOnlyLaunch(uri)).accessMode) }
         assertEquals(0, hooks.writableOpens.get())
+        assertEquals("open and exit", file.readText())
         assertTrue(file.delete())
         // A document deleted after it was opened and left is not created again.
         Thread.sleep(500)
