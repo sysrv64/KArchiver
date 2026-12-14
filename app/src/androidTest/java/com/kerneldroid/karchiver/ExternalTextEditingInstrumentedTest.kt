@@ -68,6 +68,10 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import android.app.ActivityManager
+import android.content.pm.ActivityInfo
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 
 @OptIn(ExperimentalTestApi::class)
 @RunWith(AndroidJUnit4::class)
@@ -1125,5 +1129,108 @@ class ExternalTextEditingInstrumentedTest {
             }.isFailure)
         }
         File(context.filesDir, "private.txt").delete()
+    }
+
+    // Review I29-01: two live editor windows of one document, including rotation and recreation.
+
+    private fun liveTextActivityInTask(taskId: Int): KArchiverTextActivity? =
+        textActivities().firstOrNull { it.taskId == taskId && !it.isFinishing && !it.isDestroyed }
+
+    /** Brings the editor window in [taskId] to the front; only the front window's composition is visible to the test. */
+    private fun bringToFront(taskId: Int) {
+        val am = context.getSystemService(ActivityManager::class.java)
+        am.appTasks.first { it.taskInfo?.taskId == taskId }.moveToFront()
+        waitFor {
+            var resumed = false
+            InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                resumed = ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED)
+                    .any { it is KArchiverTextActivity && it.taskId == taskId }
+            }
+            resumed
+        }
+        InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+    }
+
+    private fun frontEditorText(): String? =
+        compose.onAllNodes(hasSetTextAction()).fetchSemanticsNodes()
+            .singleOrNull()?.config?.getOrNull(SemanticsProperties.EditableText)?.text
+
+    private fun rotateAndRecreate(taskId: Int) {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val activity = requireNotNull(liveTextActivityInTask(taskId))
+        instrumentation.runOnMainSync { activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE }
+        instrumentation.waitForIdleSync()
+        instrumentation.runOnMainSync { activity.recreate() }
+        instrumentation.waitForIdleSync()
+        waitFor { liveTextActivityInTask(taskId).let { it != null && it !== activity } }
+        bringToFront(taskId)
+    }
+
+    @Test
+    fun twoLiveWindowsOfOneDocumentCannotSaveOverEachOther() {
+        assumeIndexedMediaStoreEditing()
+        val saveDesc = context.getString(com.kerneldroid.karchiver.text.R.string.kt_save)
+        val file = File(workDir, "two-windows.txt").apply { writeText("shared baseline") }
+        val uri = indexedDocument(file)
+        launchThroughChooserLikeIntent(uri, "text/plain")
+        waitForText("shared baseline")
+        val first = textActivities().single().taskId
+        // Window two opens while window one has unsaved edits, so it adopts window one's session.
+        compose.onNode(hasSetTextAction()).performTextReplacement("draft from window one")
+        context.startActivity(
+            launcherIntent(uri, Intent.ACTION_VIEW, ExternalDocumentLaunchActivity.GRANT_READ)
+                .putExtra(ExternalDocumentLaunchActivity.EXTRA_MIME, "text/plain")
+                .putExtra(ExternalDocumentLaunchActivity.EXTRA_TARGET_CLASS, ExternalDocumentLaunchActivity.TEXT_ALIAS)
+                .putExtra(
+                    ExternalDocumentLaunchActivity.EXTRA_LAUNCH_FLAGS,
+                    Intent.FLAG_ACTIVITY_MULTIPLE_TASK or Intent.FLAG_ACTIVITY_NEW_DOCUMENT
+                )
+        )
+        waitFor { textActivities().any { it.taskId != first && !it.isFinishing } }
+        val second = textActivities().first { it.taskId != first }.taskId
+        bringToFront(second)
+        compose.waitUntil(15_000) { frontEditorText() == "draft from window one" }
+
+        // Window two edits but does not save yet.
+        compose.onNode(hasSetTextAction()).performTextReplacement("edit from window two")
+
+        // Window one edits and saves.
+        bringToFront(first)
+        compose.waitUntil(15_000) { frontEditorText() == "draft from window one" }
+        editAndSave("edit from window one")
+        // Rotate and recreate window one while its save may still be running, then window two;
+        // each keeps its own text and save baseline.
+        rotateAndRecreate(first)
+        waitFor { file.readText() == "edit from window one" }
+        compose.waitUntil(15_000) { frontEditorText() == "edit from window one" }
+        rotateAndRecreate(second)
+        compose.waitUntil(15_000) { frontEditorText() == "edit from window two" }
+
+        compose.onNodeWithContentDescription(saveDesc).performClick()
+        val staleId = context.resources.getIdentifier("kt_save_stale_view", "string", context.packageName)
+        val staleShown = staleId != 0 && runCatching { waitForText(context.getString(staleId).take(40)) }.isSuccess
+        Thread.sleep(1_500)
+        android.util.Log.i(
+            "ExternalTextEditing",
+            "two windows: file='${file.readText()}' staleShown=$staleShown texts=" +
+                compose.onAllNodes(androidx.compose.ui.test.hasText("", substring = true), useUnmergedTree = true)
+                    .fetchSemanticsNodes().mapNotNull { it.config.getOrNull(SemanticsProperties.Text)?.joinToString() }
+        )
+        assertEquals("a window with an outdated baseline overwrote the other window's save", "edit from window one", file.readText())
+        assertEquals("the refused window lost its unsaved edits", "edit from window two", frontEditorText())
+        assertTrue("the stale-window message was not shown", staleShown)
+
+        // The window that saved still can, after its rotation and recreation.
+        bringToFront(first)
+        compose.waitUntil(15_000) { frontEditorText() == "edit from window one" }
+        editAndSave("second save from window one")
+        waitFor { file.readText() == "second save from window one" }
+        listOf(first, second).forEach { task ->
+            liveTextActivityInTask(task)?.let { a ->
+                InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                    a.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                }
+            }
+        }
     }
 }
