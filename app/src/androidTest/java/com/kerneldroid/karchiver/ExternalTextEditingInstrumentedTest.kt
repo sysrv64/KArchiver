@@ -55,6 +55,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.runBlocking
 import org.junit.After
+import org.junit.AfterClass
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -79,7 +80,6 @@ class ExternalTextEditingInstrumentedTest {
     private lateinit var workDir: File
     private val openedUris = mutableListOf<Uri>()
     private val extraCleanup = mutableListOf<File>()
-    private var previousStorageAppOp: String? = null
 
     @Before
     fun setUp() {
@@ -93,13 +93,7 @@ class ExternalTextEditingInstrumentedTest {
             "External text editing requires All files access on Android 11+",
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && Environment.isExternalStorageManager()
         )
-        previousStorageAppOp = shell("appops get --uid $testPackage MANAGE_EXTERNAL_STORAGE")
-            .substringAfter("MANAGE_EXTERNAL_STORAGE:", "")
-            .substringBefore(';')
-            .trim()
-            .takeIf { it in setOf("allow", "ignore", "deny", "default", "foreground") }
-            ?: "default"
-        shell("appops set --uid $testPackage MANAGE_EXTERNAL_STORAGE allow")
+        grantFixtureStorageAccessOnce()
         val documents = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS)
         workDir = File(documents, "karchiver-external-${UUID.randomUUID()}").apply { mkdirs() }
     }
@@ -113,12 +107,46 @@ class ExternalTextEditingInstrumentedTest {
         }
         extraCleanup.forEach { it.deleteRecursively() }
         if (::workDir.isInitialized) workDir.deleteRecursively()
-        previousStorageAppOp?.let { shell("appops set --uid $testPackage MANAGE_EXTERNAL_STORAGE $it") }
     }
 
-    private fun shell(cmd: String): String {
-        val pfd = InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand(cmd)
-        return ParcelFileDescriptor.AutoCloseInputStream(pfd).bufferedReader().readText()
+    private fun shell(cmd: String): String = Companion.shell(cmd)
+
+    /**
+     * The fixture APK needs All files access to serve shared-storage files. Changing the app-op
+     * kills its process, so it is changed once per class and restored after the class.
+     */
+    private fun grantFixtureStorageAccessOnce() {
+        if (previousStorageAppOp != null) return
+        previousStorageAppOp = shell("appops get --uid $testPackage MANAGE_EXTERNAL_STORAGE")
+            .substringAfter("MANAGE_EXTERNAL_STORAGE:", "")
+            .substringBefore(';')
+            .trim()
+            .takeIf { it in setOf("allow", "ignore", "deny", "default", "foreground") }
+            ?: "default"
+        fixturePackage = testPackage
+        if (previousStorageAppOp != "allow") {
+            shell("appops set --uid $testPackage MANAGE_EXTERNAL_STORAGE allow")
+            Thread.sleep(1_000)
+        }
+    }
+
+    companion object {
+        private var previousStorageAppOp: String? = null
+        private var fixturePackage: String? = null
+
+        private fun shell(cmd: String): String {
+            val pfd = InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand(cmd)
+            return ParcelFileDescriptor.AutoCloseInputStream(pfd).bufferedReader().readText()
+        }
+
+        @JvmStatic
+        @AfterClass
+        fun restoreFixtureStorageAccess() {
+            val previous = previousStorageAppOp ?: return
+            val pkg = fixturePackage ?: return
+            if (previous != "allow") shell("appops set --uid $pkg MANAGE_EXTERNAL_STORAGE $previous")
+            previousStorageAppOp = null
+        }
     }
 
     /** A backend that treats this test APK's provider like a supported verified-path provider. */
