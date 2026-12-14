@@ -7,6 +7,10 @@ import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.os.Environment
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.hasSetTextAction
@@ -66,6 +70,10 @@ class KArchiverTextLifecycleInstrumentedTest {
             }
             return result
         }
+
+        @Volatile var lastNotice: String? = null
+
+        override fun consumeLastSaveNotice(): String? = real.consumeLastSaveNotice().also { lastNotice = it }
 
         override suspend fun getSourceModifiedMillis(source: TextDocumentSource): Long =
             real.getSourceModifiedMillis(source).also {
@@ -268,10 +276,9 @@ class KArchiverTextLifecycleInstrumentedTest {
         assertTrue("an overlapping load installed old bytes '${frontEditorText()}'", current.isSuccess)
     }
 
-    @Test
-    fun encryptedArchiveEditSavedDuringRecreationReportsResultToCaller() {
-        val entry = File(workDir, "secret.txt").apply { writeText("archive version one") }
-        val archive = File(workDir, "synthetic.zip")
+    private fun syntheticEncryptedArchive(name: String, text: String): TextDocumentSource.ArchiveEntry {
+        val entry = File(workDir, "secret.txt").apply { writeText(text) }
+        val archive = File(workDir, name)
         val password = "synthetic-test-password".toByteArray()
         try {
             assertEquals(
@@ -282,13 +289,84 @@ class KArchiverTextLifecycleInstrumentedTest {
             password.fill(0)
         }
         entry.delete()
-        val source = TextDocumentSource.ArchiveEntry(
+        return TextDocumentSource.ArchiveEntry(
             archivePath = archive.absolutePath,
             entryPath = "secret.txt",
             editable = true,
             isEncrypted = true
-        )
+        ).also { sessionKeys += it.sessionKey }
+    }
+
+    private fun extractedEntry(archive: String, outName: String): String {
+        val out = File(workDir, outName).apply { mkdirs() }
+        val check = "synthetic-test-password".toByteArray()
+        try {
+            assertEquals(RustBridge.CODE_OK, RustBridge.extractWithPassword(9102L, archive, out.absolutePath, check))
+        } finally {
+            check.fill(0)
+        }
+        return File(out, "secret.txt").readText()
+    }
+
+    @Test
+    fun draftEditedAndRecreatedBeforeTheNextFrameIsKept() {
+        val file = File(workDir, "next-frame.txt").apply { writeText("saved text") }
+        val source = TextDocumentSource.LocalFile(file.absolutePath, TextAccessMode.LOCAL_WRITABLE)
         sessionKeys += source.sessionKey
+        ActivityScenario.launch<KArchiverTextActivity>(KArchiverTextRuntime.createLaunchIntent(context, source)).use { scenario ->
+            compose.waitUntil(15_000) { frontEditorText() == "saved text" }
+            val setText = requireNotNull(
+                compose.onNode(hasSetTextAction()).fetchSemanticsNode().config[SemanticsActions.SetText].action
+            )
+            var before: Activity? = null
+            scenario.onActivity { activity ->
+                before = activity
+                setText(AnnotatedString("draft typed just before recreation"))
+                activity.recreate()
+            }
+            waitFor { textActivities().any { it !== before && !it.isFinishing && !it.isDestroyed } }
+            val kept = runCatching { compose.waitUntil(15_000) { frontEditorText() == "draft typed just before recreation" } }
+            android.util.Log.i("KArchiverTextLifecycle", "next-frame recreation shows '${frontEditorText()}'")
+            assertTrue("recreation before the next frame lost the draft", kept.isSuccess)
+            assertEquals("saved text", file.readText())
+        }
+    }
+
+    @Test
+    fun archiveSaveAndCloseSurvivesRecreationWhileItsMessageShows() {
+        val source = syntheticEncryptedArchive("close.zip", "close version one")
+        val intent = KArchiverTextRuntime.createLaunchIntent(context, source, "synthetic-test-password".toCharArray())
+        ActivityScenario.launchActivityForResult<KArchiverTextActivity>(intent).use { scenario ->
+            compose.waitUntil(20_000) { frontEditorText() == "close version one" }
+            edit("close version two")
+            scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+            val gate = CompletableDeferred<Unit>()
+            gated.saveGate = gate
+            val dialogSave = hasText(saveDescription()) and hasClickAction()
+            compose.waitUntil(5_000) { compose.onAllNodes(dialogSave).fetchSemanticsNodes().isNotEmpty() }
+            compose.onNode(dialogSave).performClick()
+            compose.waitUntil(20_000) { gated.saveReached.isCompleted }
+
+            scenario.recreate()
+            gate.complete(Unit)
+            compose.waitUntil(30_000) { gated.saveFinished.isCompleted }
+            val message = gated.lastNotice ?: context.getString(com.kerneldroid.karchiver.text.R.string.kt_saved)
+            compose.waitUntil(10_000) { compose.onAllNodes(hasText(message, substring = true)).fetchSemanticsNodes().isNotEmpty() }
+            assertEquals("the message must still show when recreating", androidx.lifecycle.Lifecycle.State.RESUMED, scenario.state)
+            scenario.recreate()
+            val closed = runCatching { compose.waitUntil(10_000) { scenario.state == androidx.lifecycle.Lifecycle.State.DESTROYED } }
+            android.util.Log.i("KArchiverTextLifecycle", "save and close after recreation: closed=${closed.isSuccess}")
+            assertTrue("the accepted Save and close was lost", closed.isSuccess)
+            assertEquals(1, gated.saves.get())
+            assertEquals(Activity.RESULT_OK, scenario.result.resultCode)
+        }
+        assertEquals("close version two", extractedEntry(source.archivePath, "out-close"))
+    }
+
+    @Test
+    fun encryptedArchiveEditSavedDuringRecreationReportsResultToCaller() {
+        val source = syntheticEncryptedArchive("synthetic.zip", "archive version one")
+        val archive = File(source.archivePath)
         val intent = KArchiverTextRuntime.createLaunchIntent(context, source, "synthetic-test-password".toCharArray())
         ActivityScenario.launchActivityForResult<KArchiverTextActivity>(intent).use { scenario ->
             compose.waitUntil(20_000) { frontEditorText() == "archive version one" }
@@ -318,13 +396,6 @@ class KArchiverTextLifecycleInstrumentedTest {
             assertTrue("save state was not retained across recreation", busyRetained)
             assertEquals("the caller did not get the archive edit result", Activity.RESULT_OK, scenario.result.resultCode)
         }
-        val out = File(workDir, "out").apply { mkdirs() }
-        val check = "synthetic-test-password".toByteArray()
-        try {
-            assertEquals(RustBridge.CODE_OK, RustBridge.extractWithPassword(9102L, archive.absolutePath, out.absolutePath, check))
-        } finally {
-            check.fill(0)
-        }
-        assertEquals("archive version two", File(out, "secret.txt").readText())
+        assertEquals("archive version two", extractedEntry(archive.absolutePath, "out"))
     }
 }
