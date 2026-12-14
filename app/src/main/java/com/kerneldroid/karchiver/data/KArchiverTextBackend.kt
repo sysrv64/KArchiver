@@ -594,7 +594,8 @@ class KArchiverTextBackend internal constructor(
             provider.authority,
             provider.packageName,
             isSystemDocumentProvider(provider),
-            currentUserId()
+            currentUserId(),
+            Build.VERSION.SDK_INT
         )
         if (role == ExternalProviderRole.UNSUPPORTED &&
             '@' !in authority &&
@@ -820,6 +821,11 @@ class KArchiverTextBackend internal constructor(
      */
     private fun requireExternalSaveAccess(uri: Uri, binding: ExternalEditBinding) {
         if (!hasIndependentSharedStorageWriteAccess()) throw ExternalSaveException(ExternalSaveException.Outcome.NO_ACCESS)
+        if (binding.route == ExternalEditRoute.MEDIA_STORE &&
+            Build.VERSION.SDK_INT < ExternalLocalDocuments.MIN_MEDIA_STORE_EDIT_SDK
+        ) {
+            throw ExternalSaveException(ExternalSaveException.Outcome.NO_ACCESS)
+        }
         val expectedRole = when (binding.route) {
             ExternalEditRoute.MEDIA_STORE -> ExternalProviderRole.MEDIA_STORE
             ExternalEditRoute.LOCAL_FILE -> ExternalProviderRole.VERIFIED_PATH

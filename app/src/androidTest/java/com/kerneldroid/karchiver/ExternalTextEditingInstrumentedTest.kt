@@ -30,6 +30,7 @@ import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
 import androidx.test.runner.lifecycle.Stage
 import com.kerneldroid.karchiver.R
 import com.kerneldroid.karchiver.data.ExternalEditHooks
+import com.kerneldroid.karchiver.data.ExternalLocalDocuments
 import com.kerneldroid.karchiver.data.KArchiverTextBackend
 import com.kerneldroid.karchiver.externaldocs.ExternalDocumentLaunchActivity
 import com.kerneldroid.karchiver.externaldocs.ExternalDocumentTestProvider
@@ -353,6 +354,7 @@ class ExternalTextEditingInstrumentedTest {
 
     @Test
     fun mediaStoreDocumentWithReadGrantIsEditedInPlace() {
+        assumeIndexedMediaStoreEditing()
         val file = File(workDir, "indexed.txt")
         val original = byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte()) + "first line\r\nsecond line\r\n".toByteArray()
         file.writeBytes(original)
@@ -383,6 +385,24 @@ class ExternalTextEditingInstrumentedTest {
         val reopened = load(KArchiverTextBackend(context), readOnlyLaunch(uri))
         assertEquals(TextAccessMode.LOCAL_WRITABLE, reopened.accessMode)
         assertEquals("third", String(reopened.bytes))
+    }
+
+    private fun assumeIndexedMediaStoreEditing() =
+        assumeTrue(Build.VERSION.SDK_INT >= ExternalLocalDocuments.MIN_MEDIA_STORE_EDIT_SDK)
+
+    @Test
+    fun indexedMediaStoreDocumentStaysReadOnlyBeforeAndroid12() {
+        assumeTrue(Build.VERSION.SDK_INT < ExternalLocalDocuments.MIN_MEDIA_STORE_EDIT_SDK)
+        val file = File(workDir, "indexed-api30.txt").apply { writeText("indexed before Android 12") }
+        val uri = indexedDocument(file)
+        grantToApp(uri)
+        assertTrue(hasReadGrant(uri))
+        val backend = KArchiverTextBackend(context)
+        val doc = load(backend, readOnlyLaunch(uri))
+        assertEquals(TextAccessMode.SAF_READ_ONLY, doc.accessMode)
+        assertTrue(save(backend, doc.source, "overwrite").isFailure)
+        assertEquals("indexed before Android 12", file.readText())
+        noTempFiles()
     }
 
     @Test
@@ -477,6 +497,7 @@ class ExternalTextEditingInstrumentedTest {
 
     @Test
     fun mediaStoreSaveRefusesExternalChangesRevocationAndRemoval() {
+        assumeIndexedMediaStoreEditing()
         val file = File(workDir, "media-conflict.txt").apply { writeText("loaded media text") }
         val uri = indexedDocument(file)
         grantToApp(uri)
@@ -546,6 +567,7 @@ class ExternalTextEditingInstrumentedTest {
 
     @Test
     fun independentMediaStoreSessionsAndSimultaneousSavesKeepOneWinner() {
+        assumeIndexedMediaStoreEditing()
         val file = File(workDir, "media-sessions.txt").apply { writeText("media baseline") }
         val uri = indexedDocument(file)
         grantToApp(uri)
@@ -574,6 +596,7 @@ class ExternalTextEditingInstrumentedTest {
 
     @Test
     fun differentRoutesToOneFileDetectEachOthersSaves() {
+        assumeIndexedMediaStoreEditing()
         val file = File(workDir, "aliases.txt").apply { writeText("alias baseline") }
         val providerUri = providerUri(ExternalDocumentTestProvider.MODE_FILE, file)
         grantToApp(providerUri)
@@ -730,6 +753,7 @@ class ExternalTextEditingInstrumentedTest {
 
     @Test
     fun directChooserLaunchEditsIndexedDocumentAndReopensSavedBytes() {
+        assumeIndexedMediaStoreEditing()
         val file = File(workDir, "direct.txt").apply { writeText("direct original") }
         val uri = indexedDocument(file)
         launchThroughChooserLikeIntent(uri, "text/plain")
@@ -752,6 +776,7 @@ class ExternalTextEditingInstrumentedTest {
 
     @Test
     fun directChooserLaunchEditsIndexedMarkdownDocument() {
+        assumeIndexedMediaStoreEditing()
         val file = File(workDir, "readme.md").apply { writeText("# Title\n\nBody text") }
         val uri = indexedDocument(file, "text/markdown")
         launchThroughChooserLikeIntent(uri, "text/markdown")
@@ -783,6 +808,7 @@ class ExternalTextEditingInstrumentedTest {
 
     @Test
     fun saveConflictKeepsUnsavedEditsInEditor() {
+        assumeIndexedMediaStoreEditing()
         val file = File(workDir, "keep-edits.txt").apply { writeText("loaded for conflict") }
         val uri = indexedDocument(file)
         launchThroughChooserLikeIntent(uri, "text/plain")
@@ -902,6 +928,7 @@ class ExternalTextEditingInstrumentedTest {
 
     @Test
     fun mediaStoreSaveInterleavedWithDeletionEditOrReplacementWritesNothing() {
+        assumeIndexedMediaStoreEditing()
         data class Case(val label: String, val act: (File) -> Unit, val expectExists: Boolean, val expectText: String?)
         listOf(
             Case("deleted", { assertTrue(it.delete()) }, false, null),
@@ -991,6 +1018,7 @@ class ExternalTextEditingInstrumentedTest {
 
     @Test
     fun failureAfterWritingAsksForReopenAndKeepsTheBindingBlocked() {
+        assumeIndexedMediaStoreEditing()
         val file = File(workDir, "post-write.txt").apply { writeText("before") }
         val uri = indexedDocument(file)
         grantToApp(uri)

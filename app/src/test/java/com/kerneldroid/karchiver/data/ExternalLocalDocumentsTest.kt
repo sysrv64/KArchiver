@@ -378,8 +378,9 @@ class ExternalLocalDocumentsTest {
         served: String? = authority,
         pkg: String? = "com.android.providers.media.module",
         system: Boolean = true,
-        userId: Int = 0
-    ) = ExternalLocalDocuments.providerRole(authority, path.split('/').filter { it.isNotEmpty() }, served, pkg, system, userId)
+        userId: Int = 0,
+        sdkInt: Int = 34
+    ) = ExternalLocalDocuments.providerRole(authority, path.split('/').filter { it.isNotEmpty() }, served, pkg, system, userId, sdkInt)
 
     @Test
     fun mediaProviderUrisAreClassifiedBeforeTheirItemIsParsed() {
@@ -417,6 +418,25 @@ class ExternalLocalDocumentsTest {
                 pkg = "com.sec.android.app.myfiles"
             )
         )
+    }
+
+    @Test
+    fun indexedMediaStoreItemsAreEditableFromAndroid12AndReadOnlyBefore() {
+        assertEquals(ExternalProviderRole.MEDIA_STORE, role("media", "external/file/42", sdkInt = 31))
+        assertEquals(ExternalProviderRole.MEDIA_STORE, role("media", "external/file/42", sdkInt = 36))
+        listOf(29, 30).forEach { sdk ->
+            assertEquals("API $sdk", ExternalProviderRole.UNSUPPORTED, role("media", "external/file/42", sdkInt = sdk))
+            assertEquals(
+                "API $sdk keeps Samsung My Files path editing",
+                ExternalProviderRole.VERIFIED_PATH,
+                role(
+                    "com.sec.android.app.myfiles.FileProvider",
+                    "device_storage/0/Documents/a.txt",
+                    pkg = "com.sec.android.app.myfiles",
+                    sdkInt = sdk
+                )
+            )
+        }
     }
 
     @Test

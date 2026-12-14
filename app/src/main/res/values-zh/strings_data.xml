@@ -18,9 +18,9 @@
     <string name="data_trash_could_not_restore">无法恢复</string>
     <string name="data_trash_could_not_delete">无法删除</string>
     <string name="data_trash_could_not_delete_list">无法删除：%1$s</string>
-    <string name="data_text_save_changed">文件已在 KArchiver Text 之外被修改、移动或删除。未写入任何内容；请使用“另存为…”保留您的编辑。</string>
-    <string name="data_text_save_no_access">KArchiver Text 已无权写入此文档。未写入任何内容；请使用“另存为…”保留您的编辑。</string>
-    <string name="data_text_save_too_large">文本过大，保存后将无法再次打开。未写入任何内容；请使用“另存为…”保留您的编辑。</string>
+    <string name="data_text_save_changed">文件已在 KArchiver Text 之外被修改、移动或删除。您的编辑未写入该文件；请使用“另存为…”保留它们。</string>
+    <string name="data_text_save_no_access">KArchiver Text 已无权写入此文档。您的编辑未写入该文件；请使用“另存为…”保留它们。</string>
+    <string name="data_text_save_too_large">文本过大，保存后将无法再次打开。您的编辑未写入该文件；请使用“另存为…”保留它们。</string>
     <string name="data_text_save_rolled_back">写入失败，已写回之前的内容。其他应用也可能修改了该文件；请重新打开以检查。您的编辑仍保留。</string>
     <string name="data_text_save_unverified">文件可能已被修改，但无法验证结果。请重新打开文件进行检查；您的编辑仍保留。</string>
     <string name="data_text_save_reopen">上一次保存无法验证。请先重新打开文件再保存；您的编辑仍保留。</string>

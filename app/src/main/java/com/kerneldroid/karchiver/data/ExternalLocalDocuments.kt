@@ -53,13 +53,13 @@ internal data class ExternalEditBinding(
 internal class ExternalSaveException(val outcome: Outcome, cause: Throwable? = null) :
     IOException(outcome.name, cause) {
     enum class Outcome {
-        /** The document changed, moved or disappeared; nothing was written. */
+        /** The document changed, moved or disappeared; the edit was refused before its bytes were written. */
         CHANGED,
 
-        /** Access to the document or to shared storage was lost; nothing was written. */
+        /** Access to the document or to shared storage was lost; the edit was refused before its bytes were written. */
         NO_ACCESS,
 
-        /** The text exceeds what the editor can reopen; nothing was written. */
+        /** The text exceeds what the editor can reopen; the edit was refused before its bytes were written. */
         TOO_LARGE,
 
         /** Writing failed after it started; the previous contents were written back. */
@@ -146,6 +146,12 @@ internal object ExternalLocalDocuments {
     const val MEDIA_STORE_AUTHORITY = "media"
 
     /**
+     * Indexed MediaStore items are edited from a read grant only from Android 12 on; earlier they stay
+     * read-only and never fall back to the path route.
+     */
+    const val MIN_MEDIA_STORE_EDIT_SDK = 31
+
+    /**
      * Providers whose read-granted documents may be edited through their verified shared-storage
      * path: Samsung My Files hands out such URIs for files it has not indexed in MediaStore
      * (measured on One UI 4–9). Each entry is (package, authority, first path segment).
@@ -164,13 +170,14 @@ internal object ExternalLocalDocuments {
         providerAuthorities: String?,
         providerPackage: String?,
         providerIsSystem: Boolean,
-        userId: Int
+        userId: Int,
+        sdkInt: Int
     ): ExternalProviderRole {
         if (authority == null) return ExternalProviderRole.UNSUPPORTED
         val authorityHost = authority.substringAfterLast('@')
         val served = providerAuthorities?.split(';').orEmpty()
         if (authorityHost == MEDIA_STORE_AUTHORITY || MEDIA_STORE_AUTHORITY in served) {
-            return if (providerIsSystem && authority == MEDIA_STORE_AUTHORITY) {
+            return if (providerIsSystem && authority == MEDIA_STORE_AUTHORITY && sdkInt >= MIN_MEDIA_STORE_EDIT_SDK) {
                 ExternalProviderRole.MEDIA_STORE
             } else {
                 ExternalProviderRole.UNSUPPORTED
