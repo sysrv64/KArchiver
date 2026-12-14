@@ -5,6 +5,7 @@ import android.content.ContentValues;
 import android.database.Cursor;
 import android.database.MatrixCursor;
 import android.net.Uri;
+import android.os.Environment;
 import android.os.ParcelFileDescriptor;
 import android.provider.OpenableColumns;
 import java.io.File;
@@ -21,6 +22,11 @@ public class ExternalDocumentTestProvider extends ContentProvider {
     public static final String MODE_PIPE = "pipe";
     public static final String MODE_COPY = "copy";
     public static final String MODE_OWN = "own";
+    /** A copy in shared storage beside the original, as a provider exposing snapshots might return. */
+    public static final String MODE_SHARED_SNAPSHOT = "shared-snapshot";
+
+    /** Shared-storage fixtures live in directories with this prefix under Documents. */
+    public static final String FIXTURE_DIR_PREFIX = "karchiver-external-";
 
     public static Uri buildUri(String authority, String mode, File file, String displayName) {
         Uri.Builder builder = new Uri.Builder()
@@ -49,17 +55,47 @@ public class ExternalDocumentTestProvider extends ContentProvider {
         return true;
     }
 
-    private static File target(Uri uri) throws FileNotFoundException {
+    /**
+     * The fixture file named by [uri]: only inside the tests' own Documents fixture directories or
+     * the app under test's Android/media directory, never an arbitrary path.
+     */
+    private File target(Uri uri) throws FileNotFoundException {
         String path = uri.getQueryParameter("path");
         if (path == null) {
             throw new FileNotFoundException("missing path");
         }
-        return new File(path);
+        File file;
+        try {
+            file = new File(path).getCanonicalFile();
+        } catch (IOException e) {
+            throw new FileNotFoundException("bad path");
+        }
+        File storage = Environment.getExternalStorageDirectory();
+        String own = getContext().getPackageName();
+        String appUnderTest = own.endsWith(".test") ? own.substring(0, own.length() - ".test".length()) : own;
+        File documents = new File(storage, Environment.DIRECTORY_DOCUMENTS);
+        File appMedia = new File(storage, "Android/media/" + appUnderTest);
+        File fixtureDir = file.getParentFile();
+        while (fixtureDir != null && fixtureDir.getParentFile() != null && !documents.equals(fixtureDir.getParentFile())) {
+            fixtureDir = fixtureDir.getParentFile();
+        }
+        boolean inFixtureDir = fixtureDir != null && documents.equals(fixtureDir.getParentFile()) &&
+                fixtureDir.getName().startsWith(FIXTURE_DIR_PREFIX);
+        boolean inAppMedia = file.getPath().startsWith(appMedia.getPath() + "/");
+        if (!inFixtureDir && !inAppMedia) {
+            throw new FileNotFoundException("not a fixture path");
+        }
+        return file;
     }
 
     @Override
     public Cursor query(Uri uri, String[] projection, String selection, String[] selectionArgs, String sortOrder) {
         File file;
+        if (MODE_OWN.equals(uri.getPathSegments().isEmpty() ? null : uri.getPathSegments().get(0))) {
+            MatrixCursor own = new MatrixCursor(new String[] {OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE});
+            own.addRow(new Object[] {uri.getQueryParameter("path"), 0});
+            return own;
+        }
         try {
             file = target(uri);
         } catch (FileNotFoundException e) {
@@ -78,10 +114,13 @@ public class ExternalDocumentTestProvider extends ContentProvider {
 
     @Override
     public ParcelFileDescriptor openFile(Uri uri, String mode) throws FileNotFoundException {
-        File file = target(uri);
         String kind = uri.getPathSegments().isEmpty() ? MODE_FILE : uri.getPathSegments().get(0);
         if (MODE_OWN.equals(kind)) {
-            File own = new File(getContext().getFilesDir(), file.getName());
+            String name = uri.getQueryParameter("path");
+            if (name == null || name.contains("/")) {
+                throw new FileNotFoundException("bad name");
+            }
+            File own = new File(getContext().getFilesDir(), name);
             try (OutputStream out = new FileOutputStream(own)) {
                 out.write(uri.getQueryParameter("text").getBytes(java.nio.charset.StandardCharsets.UTF_8));
             } catch (IOException e) {
@@ -89,8 +128,16 @@ public class ExternalDocumentTestProvider extends ContentProvider {
             }
             return ParcelFileDescriptor.open(own, ParcelFileDescriptor.MODE_READ_ONLY);
         }
+        File file = target(uri);
         if (MODE_PIPE.equals(kind)) {
             return openPipe(file);
+        }
+        if (MODE_SHARED_SNAPSHOT.equals(kind)) {
+            File snapshot = new File(file.getParentFile(), "snapshot-" + file.getName());
+            if (!snapshot.exists()) {
+                copyFile(file, snapshot);
+            }
+            return ParcelFileDescriptor.open(snapshot, ParcelFileDescriptor.parseMode(mode));
         }
         if (MODE_COPY.equals(kind)) {
             File copy = new File(getContext().getCacheDir(), "snapshot-" + System.nanoTime() + ".txt");
