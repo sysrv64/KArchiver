@@ -689,7 +689,7 @@ class KArchiverTextBackend internal constructor(
             hooks.beforeLocalCommitChecks(staged)
             requireExternalSaveAccess(uri, binding)
             val providerPfd = runCatching { appContext.contentResolver.openFileDescriptor(uri, "r") }.getOrNull()
-                ?: throw ExternalSaveException(ExternalSaveException.Outcome.NO_ACCESS)
+                ?: throw if (pathIdentity(target.path) == null) changed() else ExternalSaveException(ExternalSaveException.Outcome.NO_ACCESS)
             providerPfd.use { pfd ->
                 val current = regularIdentity(Os.fstat(pfd.fileDescriptor))
                 if (current == null ||
