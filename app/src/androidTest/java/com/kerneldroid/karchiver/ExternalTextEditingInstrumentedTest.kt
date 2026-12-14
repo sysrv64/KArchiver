@@ -116,10 +116,6 @@ class ExternalTextEditingInstrumentedTest {
 
     private fun shell(cmd: String): String = Companion.shell(cmd)
 
-    /**
-     * The fixture APK needs All files access to serve shared-storage files. Changing the app-op
-     * kills its process, so it is changed once per class and restored after the class.
-     */
     private fun grantFixtureStorageAccessOnce() {
         if (previousStorageAppOp != null) return
         previousStorageAppOp = shell("appops get --uid $testPackage MANAGE_EXTERNAL_STORAGE")
@@ -154,7 +150,6 @@ class ExternalTextEditingInstrumentedTest {
         }
     }
 
-    /** A backend that treats this test APK's provider like a supported verified-path provider. */
     private fun trustedTestProviderBackend(hooks: ExternalEditHooks = ExternalEditHooks.NONE): KArchiverTextBackend =
         KArchiverTextBackend(context, { it.packageName == testPackage }, hooks)
 
@@ -538,8 +533,6 @@ class ExternalTextEditingInstrumentedTest {
         val beforeRemoval = load(backend, source)
         assertEquals(TextAccessMode.LOCAL_WRITABLE, beforeRemoval.accessMode)
         assertTrue(file.delete())
-        // Android 11 can keep the row of a file removed through its path; the save must fail
-        // either way and must not recreate the file.
         val removedSave = save(backend, beforeRemoval.source, "stale session")
         assertTrue(removedSave.isFailure)
         assertFalse("a failed save recreated the removed file", file.exists())
@@ -826,14 +819,12 @@ class ExternalTextEditingInstrumentedTest {
         assertEquals("changed by another app", file.readText())
     }
 
-    // Review I29-02: MediaProvider URIs are classified before they are parsed.
 
     @Test
     fun mediaProviderUrisInOtherFormsStayReadOnly() {
         val file = File(workDir, "forms.txt").apply { writeText("media forms payload") }
         val uri = indexedDocument(file)
         val id = ContentUris.parseId(uri)
-        // Logs whether this device's MediaProvider descriptor links straight to the shared path.
         context.contentResolver.openFileDescriptor(uri, "r")!!.use {
             android.util.Log.i("ExternalTextEditing", "MediaProvider descriptor link: " + Os.readlink("/proc/self/fd/${it.fd}"))
         }
@@ -852,7 +843,6 @@ class ExternalTextEditingInstrumentedTest {
                 if (form.pathSegments.firstOrNull() == "external_primary" &&
                     Build.VERSION.SDK_INT >= ExternalLocalDocuments.MIN_MEDIA_STORE_EDIT_SDK
                 ) {
-                    // external_primary/file/<id> is an accepted item form.
                     assertEquals(form.toString(), TextAccessMode.LOCAL_WRITABLE, doc.accessMode)
                 } else {
                     assertEquals(form.toString(), TextAccessMode.SAF_READ_ONLY, doc.accessMode)
@@ -863,7 +853,6 @@ class ExternalTextEditingInstrumentedTest {
         }
     }
 
-    // Review I29-03: conflict reads are bounded.
 
     @Test
     fun oversizedOrGrowingDocumentsAreNeverReadPastTheLimit() {
@@ -917,7 +906,6 @@ class ExternalTextEditingInstrumentedTest {
         }
     }
 
-    // Review I29-04: nothing opens a MediaStore document for writing except a save.
 
     private class CountingHooks(
         val beforeWriteOpen: () -> Unit = {},
@@ -949,7 +937,6 @@ class ExternalTextEditingInstrumentedTest {
         assertEquals(0, hooks.writableOpens.get())
         assertEquals("open and exit", file.readText())
         assertTrue(file.delete())
-        // A document deleted after it was opened and left is not created again.
         Thread.sleep(500)
         assertFalse(file.exists())
     }
@@ -984,16 +971,13 @@ class ExternalTextEditingInstrumentedTest {
             if (case.expectExists) {
                 assertEquals(case.label, case.expectText, file.readText())
             } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                // Android 12+ removes the row with the file, so the writable open cannot create it.
                 assertFalse("${case.label}: the save recreated the removed file", file.exists())
             } else {
-                // Android 11 can keep the row; a writable open then creates an empty file (documented residual).
                 assertTrue(case.label, !file.exists() || file.length() == 0L)
             }
         }
     }
 
-    // Review I29-05: the replacement is staged before the final checks.
 
     @Test
     fun pathSaveInterleavedWithReplacementEditDeletionOrNewParentKeepsTheirFile() {
@@ -1042,7 +1026,6 @@ class ExternalTextEditingInstrumentedTest {
         }
     }
 
-    // Review I29-06: a failure after writing says the file may have changed and blocks further saves.
 
     @Test
     fun failureAfterWritingAsksForReopenAndKeepsTheBindingBlocked() {
@@ -1067,7 +1050,6 @@ class ExternalTextEditingInstrumentedTest {
         assertEquals("after reopen", file.readText())
     }
 
-    // Review I29-07: only supported providers use the path route, and only while they stay the same.
 
     @Test
     fun pathRouteNeedsASupportedProviderThatStaysTheSame() {
@@ -1113,7 +1095,6 @@ class ExternalTextEditingInstrumentedTest {
         assertEquals(TextAccessMode.SAF_READ_ONLY, load(KArchiverTextBackend(context), readOnlyLaunch(uri)).accessMode)
     }
 
-    // Review I29-08: the fixtures only serve their own files.
 
     @Test
     fun testProviderRefusesPathsOutsideItsFixtures() {
@@ -1131,12 +1112,10 @@ class ExternalTextEditingInstrumentedTest {
         File(context.filesDir, "private.txt").delete()
     }
 
-    // Review I29-01: two live editor windows of one document, including rotation and recreation.
 
     private fun liveTextActivityInTask(taskId: Int): KArchiverTextActivity? =
         textActivities().firstOrNull { it.taskId == taskId && !it.isFinishing && !it.isDestroyed }
 
-    /** Brings the editor window in [taskId] to the front; only the front window's composition is visible to the test. */
     private fun bringToFront(taskId: Int) {
         val am = context.getSystemService(ActivityManager::class.java)
         am.appTasks.first { it.taskInfo?.taskId == taskId }.moveToFront()
@@ -1175,7 +1154,6 @@ class ExternalTextEditingInstrumentedTest {
         launchThroughChooserLikeIntent(uri, "text/plain")
         waitForText("shared baseline")
         val first = textActivities().single().taskId
-        // Window two opens while window one has unsaved edits, so it adopts window one's session.
         compose.onNode(hasSetTextAction()).performTextReplacement("draft from window one")
         context.startActivity(
             launcherIntent(uri, Intent.ACTION_VIEW, ExternalDocumentLaunchActivity.GRANT_READ)
@@ -1191,15 +1169,11 @@ class ExternalTextEditingInstrumentedTest {
         bringToFront(second)
         compose.waitUntil(15_000) { frontEditorText() == "draft from window one" }
 
-        // Window two edits but does not save yet.
         compose.onNode(hasSetTextAction()).performTextReplacement("edit from window two")
 
-        // Window one edits and saves.
         bringToFront(first)
         compose.waitUntil(15_000) { frontEditorText() == "draft from window one" }
         editAndSave("edit from window one")
-        // Rotate and recreate window one while its save may still be running, then window two;
-        // each keeps its own text and save baseline.
         rotateAndRecreate(first)
         waitFor { file.readText() == "edit from window one" }
         compose.waitUntil(15_000) { frontEditorText() == "edit from window one" }
@@ -1220,7 +1194,6 @@ class ExternalTextEditingInstrumentedTest {
         assertEquals("the refused window lost its unsaved edits", "edit from window two", frontEditorText())
         assertTrue("the stale-window message was not shown", staleShown)
 
-        // The window that saved still can, after its rotation and recreation.
         bringToFront(first)
         compose.waitUntil(15_000) { frontEditorText() == "edit from window one" }
         editAndSave("second save from window one")

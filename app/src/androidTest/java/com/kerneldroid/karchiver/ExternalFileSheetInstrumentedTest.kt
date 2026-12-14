@@ -225,8 +225,6 @@ class ExternalFileSheetInstrumentedTest {
             !mainActivityResumed()
         }
         assertTrue(textActivities().isEmpty())
-        // Some Samsung choosers ignore the accessibility Back action; send the Back key and
-        // repeat it until the chooser is gone.
         compose.waitUntil(20_000) {
             if (!mainActivityResumed()) {
                 InstrumentationRegistry.getInstrumentation().uiAutomation

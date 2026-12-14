@@ -60,7 +60,6 @@ object KArchiverTaskIdAllocator {
 
 class KArchiverTextBackend internal constructor(
     private val appContext: Context,
-    /** Instrumentation fixtures only: extra providers treated like a supported verified-path provider. */
     private val isFixturePathProvider: (ProviderInfo) -> Boolean,
     private val hooks: ExternalEditHooks
 ) : TextDocumentBackend {
@@ -556,11 +555,6 @@ class KArchiverTextBackend internal constructor(
         )
     }.getOrNull()
 
-    /**
-     * Binds a read-granted document for in-place editing. The provider is classified before the
-     * URI's item is looked at, so MediaStore URIs are edited only through the MediaStore route and
-     * only providers with a supported verified-path behaviour use the path route.
-     */
     private fun loadExternalEditBinding(uri: Uri): Pair<ExternalEditBinding, ByteArray>? {
         if (!hasIndependentSharedStorageWriteAccess()) return null
         val provider = resolveDocumentProvider(uri) ?: return null
@@ -639,10 +633,6 @@ class KArchiverTextBackend internal constructor(
         }
     }
 
-    /**
-     * Binds an indexed MediaStore document. Nothing here opens it for writing: a writable open can
-     * create the file again, so it happens only when the user saves.
-     */
     private fun loadMediaStoreBinding(uri: Uri, itemId: Long): Pair<ExternalEditBinding, ByteArray>? {
         val path = mediaStoreDocumentPath(uri, itemId) ?: return null
         if (!isPermittedExternalTarget(path)) return null
@@ -666,12 +656,6 @@ class KArchiverTextBackend internal constructor(
         }
     }
 
-    /**
-     * Replaces a verified path document. The replacement is staged and synced first; then the
-     * grant, the provider descriptor, the parent directory and the target's identity and contents
-     * are checked once more right before the rename. Another app can still change the target
-     * between that final check and the rename; no filesystem call here makes the rename conditional.
-     */
     private fun saveVerifiedLocalDocument(
         uri: Uri,
         binding: ExternalEditBinding,
@@ -729,13 +713,6 @@ class KArchiverTextBackend internal constructor(
         return binding.copy(identity = written, contentSha256 = expectedSha)
     }
 
-    /**
-     * Writes a MediaStore document in place through a provider descriptor. The descriptor is opened
-     * for writing only here, after a read-only check that the bound file is still there: every
-     * writable open mode can create the file. On Android 11 a file deleted through its path can keep
-     * its row, so a deletion between that check and the writable open can still leave a new empty
-     * file; the identity check then refuses to write into it.
-     */
     private fun saveVerifiedMediaStoreDocument(
         uri: Uri,
         binding: ExternalEditBinding,
@@ -815,10 +792,6 @@ class KArchiverTextBackend internal constructor(
             }
         )
 
-    /**
-     * Shared storage access, a live read grant, and the same provider (package and UID) in the same
-     * role as when the document was opened.
-     */
     private fun requireExternalSaveAccess(uri: Uri, binding: ExternalEditBinding) {
         if (!hasIndependentSharedStorageWriteAccess()) throw ExternalSaveException(ExternalSaveException.Outcome.NO_ACCESS)
         if (binding.route == ExternalEditRoute.MEDIA_STORE &&
@@ -865,11 +838,6 @@ class KArchiverTextBackend internal constructor(
         return ExternalLocalDocuments.mediaStoreDocumentPath(row, itemId, primaryRoot)
     }
 
-    /**
-     * Every writable open mode also creates the file, and Android 11 can keep the row of a file
-     * removed through its path, so confirm with a read-only open that the bound file still exists
-     * before opening it for writing.
-     */
     private fun isSameMediaStoreFile(uri: Uri, binding: ExternalEditBinding): Boolean =
         runCatching {
             appContext.contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
@@ -884,11 +852,6 @@ class KArchiverTextBackend internal constructor(
         return ExternalLocalDocuments.sharedStoragePath(link, primaryRoot)
     }
 
-    /**
-     * The shared-storage path of a descriptor MediaProvider opened, for the load and every save
-     * check. A link through the provider's per-user FUSE view counts only if lstat of the mapped
-     * path is the same file.
-     */
     private fun mediaStoreDescriptorPath(pfd: ParcelFileDescriptor, descriptor: LocalFileIdentity): String? {
         val link = runCatching { Os.readlink("/proc/self/fd/${pfd.fd}") }.getOrNull() ?: return null
         val primaryRoot = Environment.getExternalStorageDirectory().absolutePath
@@ -940,10 +903,6 @@ class KArchiverTextBackend internal constructor(
             Os.lstat(path).takeIf { OsConstants.S_ISDIR(it.st_mode) }?.let(ExternalLocalDocuments::identityOf)
         }.getOrNull()
 
-    /**
-     * The contents of [file] if it is still the regular file [expected] (device, inode, size and
-     * modification time compared before anything is read), reading no more than its size.
-     */
     private fun readFileExactly(file: File, expected: LocalFileIdentity): ByteArray? = runCatching {
         FileInputStream(file).use { ins ->
             if (regularIdentity(Os.fstat(ins.fd)) != expected) return@runCatching null
@@ -1044,7 +1003,6 @@ class KArchiverTextBackend internal constructor(
         }
     }
 
-    /** Writes and syncs [bytes] to a new temporary file beside [target], with [target]'s mode bits. */
     private fun stageReplacement(target: File, bytes: ByteArray): File {
         val parent = target.parentFile ?: error("Missing parent directory")
         val preservedMode = if (target.exists() && !Files.isSymbolicLink(target.toPath())) {
@@ -1069,7 +1027,6 @@ class KArchiverTextBackend internal constructor(
         return tmp
     }
 
-    /** Renames the staged [tmp] over [target] in one step where the filesystem allows it. */
     private fun commitReplacement(tmp: File, target: File): Boolean =
         runCatching {
             Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE)
@@ -1128,7 +1085,6 @@ class KArchiverTextBackend internal constructor(
 
     private companion object {
         const val MAX_TEXT_BYTES = 2L * 1024L * 1024L
-        /** Android assigns each user a block of this many UIDs (UserHandle.PER_USER_RANGE). */
         const val PER_USER_UID_RANGE = 100_000
         const val MAX_ARCHIVE_STAGE_BYTES = 512L * 1024L * 1024L
     }

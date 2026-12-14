@@ -370,7 +370,6 @@ class ExternalLocalDocumentsTest {
         assertTrue(error.cause is IOException)
     }
 
-    // Provider classification (review I29-02 and I29-07).
 
     private fun role(
         authority: String?,
@@ -396,7 +395,6 @@ class ExternalLocalDocumentsTest {
         ).forEach { path ->
             assertEquals(path, ExternalProviderRole.MEDIA_STORE, role("media", path))
         }
-        // Only the accepted item form is then editable.
         assertEquals(42L, ExternalLocalDocuments.mediaStoreFileItemId("media", listOf("external", "file", "42"), null, null))
         assertNull(ExternalLocalDocuments.mediaStoreFileItemId("media", listOf("external", "images", "42"), null, null))
         assertNull(ExternalLocalDocuments.mediaStoreFileItemId("media", listOf("external", "file", "42"), "x=1", null))
@@ -462,7 +460,6 @@ class ExternalLocalDocumentsTest {
         ).forEach { assertEquals(ExternalProviderRole.UNSUPPORTED, it) }
     }
 
-    // Bounded reads of a save baseline (review I29-03).
 
     private class GrowingSource(var data: ByteArray) {
         var reads = 0L
@@ -503,7 +500,6 @@ class ExternalLocalDocumentsTest {
         assertNull(ExternalLocalDocuments.readExactly(10, 100, shrinks::read))
     }
 
-    // The mapped-path check shared by every MediaStore load and save check (review I29-02).
 
     @Test
     fun mappedMediaProviderPathRequiresTheDescriptorsFile() {
@@ -521,7 +517,6 @@ class ExternalLocalDocumentsTest {
         assertNull("missing, or a symlink (lstat is not a regular file)", check(link) { null })
         assertNull("another user", check("/mnt/user/0/emulated/150/Documents/Rw-test2.txt") { descriptor })
         assertNull("another user's root", check(link, userId = 10) { descriptor })
-        // A direct link needs no mapping and is compared with the row by the caller.
         assertEquals(mapped, check(mapped) { error("not needed for a direct link") })
     }
 }

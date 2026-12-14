@@ -18,19 +18,14 @@ internal data class LocalFileIdentity(
 
 internal enum class ExternalEditRoute { LOCAL_FILE, MEDIA_STORE }
 
-/** How a provider's read-granted documents may be edited in place. */
 internal enum class ExternalProviderRole {
-    /** The platform MediaStore provider: only its file items, written through the provider. */
     MEDIA_STORE,
 
-    /** A supported provider whose documents are checked against their shared-storage path. */
     VERIFIED_PATH,
 
-    /** Anything else stays read-only. */
     UNSUPPORTED
 }
 
-/** The provider that served a document, kept to check that the same provider still serves it at save. */
 internal data class ExternalProviderIdentity(
     val authority: String,
     val packageName: String,
@@ -45,30 +40,22 @@ internal data class ExternalEditBinding(
     val mediaId: Long = -1L,
     val provider: ExternalProviderIdentity? = null,
     val parentIdentity: LocalFileIdentity? = null,
-    /** A save may have changed the file without being verified; the document has to be reopened. */
     val needsReopen: Boolean = false
 )
 
-/** Why a save of a read-granted document did not complete, from the editor's point of view. */
 internal class ExternalSaveException(val outcome: Outcome, cause: Throwable? = null) :
     IOException(outcome.name, cause) {
     enum class Outcome {
-        /** The document changed, moved or disappeared; the edit was refused before its bytes were written. */
         CHANGED,
 
-        /** Access to the document or to shared storage was lost; the edit was refused before its bytes were written. */
         NO_ACCESS,
 
-        /** The text exceeds what the editor can reopen; the edit was refused before its bytes were written. */
         TOO_LARGE,
 
-        /** Writing failed after it started; the previous contents were written back. */
         ROLLED_BACK,
 
-        /** The document may have changed and the result is unknown; it has to be reopened. */
         UNVERIFIED,
 
-        /** An earlier save left the document unverified; it has to be reopened first. */
         REOPEN_REQUIRED
     }
 
@@ -87,18 +74,11 @@ internal data class MediaStoreRow(
     val mediaType: Int
 )
 
-/**
- * Points inside a save of a read-granted document where instrumentation tests interleave other
- * actions or inject failures. Production uses [NONE].
- */
 internal interface ExternalEditHooks {
-    /** Right before a MediaStore document is opened for writing. */
     fun beforeProviderWriteOpen() {}
 
-    /** After new bytes were written through a provider descriptor, before it is closed and verified. */
     fun afterProviderWrite() {}
 
-    /** After the replacement of a path document was staged, before the final checks and the rename. */
     fun beforeLocalCommitChecks(staged: File) {}
 
     companion object {
@@ -145,25 +125,12 @@ internal object ExternalLocalDocuments {
 
     const val MEDIA_STORE_AUTHORITY = "media"
 
-    /**
-     * Indexed MediaStore items are edited from a read grant only from Android 12 on; earlier they stay
-     * read-only and never fall back to the path route.
-     */
     const val MIN_MEDIA_STORE_EDIT_SDK = 31
 
-    /**
-     * Providers whose read-granted documents may be edited through their verified shared-storage
-     * path: Samsung My Files hands out such URIs for files it has not indexed in MediaStore
-     * (measured on One UI 4–9). Each entry is (package, authority, first path segment).
-     */
     private val verifiedPathProviders = setOf(
         Triple("com.sec.android.app.myfiles", "com.sec.android.app.myfiles.FileProvider", "device_storage")
     )
 
-    /**
-     * Classifies the provider behind [authority] before the URI's item is parsed, so a MediaStore
-     * URI that fails the MediaStore checks can never be edited through another route.
-     */
     fun providerRole(
         authority: String?,
         pathSegments: List<String>,
@@ -191,11 +158,6 @@ internal object ExternalLocalDocuments {
         return if (supported) ExternalProviderRole.VERIFIED_PATH else ExternalProviderRole.UNSUPPORTED
     }
 
-    /**
-     * Reads exactly [expectedSize] bytes through [read] (which fills a buffer from a position and
-     * returns the count, or ≤ 0 at the end). Returns null without allocating more than
-     * [expectedSize] bytes if the size exceeds [maxBytes], or the data turns out shorter or longer.
-     */
     fun readExactly(expectedSize: Long, maxBytes: Long, read: (ByteArray, Int, Int, Long) -> Int): ByteArray? {
         if (expectedSize < 0 || expectedSize > maxBytes || expectedSize > Int.MAX_VALUE - 1) return null
         val out = ByteArray(expectedSize.toInt())
@@ -239,13 +201,6 @@ internal object ExternalLocalDocuments {
         return descriptorPath
     }
 
-    /**
-     * MediaProvider may open a shared-storage file through its per-user FUSE view, so a descriptor
-     * for `/storage/emulated/<user>/x` can read back as `/mnt/user/<user>/emulated/<user>/x`
-     * (seen on One UI 9 / Android 17). Map that view back to the primary root for the calling
-     * user only. The result is a candidate: the caller must still check that it names the
-     * descriptor's device and inode.
-     */
     fun mediaProviderDescriptorPath(descriptorPath: String, primaryRoot: String, userId: Int): String? {
         sharedStoragePath(descriptorPath, primaryRoot)?.let { return it }
         val root = primaryRoot.trimEnd('/')
@@ -255,12 +210,6 @@ internal object ExternalLocalDocuments {
         return sharedStoragePath(root + "/" + descriptorPath.removePrefix(userView), primaryRoot)
     }
 
-    /**
-     * The shared-storage path of a MediaProvider descriptor whose link reads [descriptorPath], as
-     * used by both the load and every save check. A link through the per-user FUSE view is
-     * accepted only if [regularFileAt] (an lstat that does not follow symlinks) shows that the
-     * mapped path is the [descriptor]'s file: same device and inode.
-     */
     fun verifiedMediaProviderPath(
         descriptorPath: String,
         primaryRoot: String,
