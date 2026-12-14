@@ -20,4 +20,10 @@
     <string name="data_trash_could_not_restore">Could not restore</string>
     <string name="data_trash_could_not_delete">Could not delete</string>
     <string name="data_trash_could_not_delete_list">Could not delete: %1$s</string>
+    <string name="data_text_save_changed">The file was changed, moved or deleted outside KArchiver Text. Nothing was written; use Save as… to keep your edits.</string>
+    <string name="data_text_save_no_access">KArchiver Text no longer has access to write this document. Nothing was written; use Save as… to keep your edits.</string>
+    <string name="data_text_save_too_large">The text is too large to reopen after saving. Nothing was written; use Save as… to keep your edits.</string>
+    <string name="data_text_save_rolled_back">Writing failed, and the previous contents were written back. Another app may also have changed the file; reopen it to check. Your edits are kept.</string>
+    <string name="data_text_save_unverified">The file may have been changed, but the result could not be verified. Reopen the file to check it; your edits are kept.</string>
+    <string name="data_text_save_reopen">An earlier save could not be verified. Reopen the file before saving again; your edits are kept.</string>
 </resources>

@@ -28,8 +28,9 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
 import androidx.test.runner.lifecycle.Stage
+import com.kerneldroid.karchiver.R
+import com.kerneldroid.karchiver.data.ExternalEditHooks
 import com.kerneldroid.karchiver.data.KArchiverTextBackend
-import com.kerneldroid.karchiver.data.isSystemDocumentProvider
 import com.kerneldroid.karchiver.externaldocs.ExternalDocumentLaunchActivity
 import com.kerneldroid.karchiver.externaldocs.ExternalDocumentTestProvider
 import com.kerneldroid.karchiver.text.api.KArchiverTextRuntime
@@ -42,6 +43,7 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileNotFoundException
 import java.io.IOException
+import java.io.RandomAccessFile
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -57,6 +59,7 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Before
@@ -76,6 +79,7 @@ class ExternalTextEditingInstrumentedTest {
     private lateinit var workDir: File
     private val openedUris = mutableListOf<Uri>()
     private val extraCleanup = mutableListOf<File>()
+    private var previousStorageAppOp: String? = null
 
     @Before
     fun setUp() {
@@ -89,6 +93,12 @@ class ExternalTextEditingInstrumentedTest {
             "External text editing requires All files access on Android 11+",
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && Environment.isExternalStorageManager()
         )
+        previousStorageAppOp = shell("appops get --uid $testPackage MANAGE_EXTERNAL_STORAGE")
+            .substringAfter("MANAGE_EXTERNAL_STORAGE:", "")
+            .substringBefore(';')
+            .trim()
+            .takeIf { it in setOf("allow", "ignore", "deny", "default", "foreground") }
+            ?: "default"
         shell("appops set --uid $testPackage MANAGE_EXTERNAL_STORAGE allow")
         val documents = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS)
         workDir = File(documents, "karchiver-external-${UUID.randomUUID()}").apply { mkdirs() }
@@ -103,6 +113,7 @@ class ExternalTextEditingInstrumentedTest {
         }
         extraCleanup.forEach { it.deleteRecursively() }
         if (::workDir.isInitialized) workDir.deleteRecursively()
+        previousStorageAppOp?.let { shell("appops set --uid $testPackage MANAGE_EXTERNAL_STORAGE $it") }
     }
 
     private fun shell(cmd: String): String {
@@ -110,8 +121,11 @@ class ExternalTextEditingInstrumentedTest {
         return ParcelFileDescriptor.AutoCloseInputStream(pfd).bufferedReader().readText()
     }
 
-    private fun trustedTestProviderBackend(): KArchiverTextBackend =
-        KArchiverTextBackend(context) { isSystemDocumentProvider(it) || it.packageName == testPackage }
+    /** A backend that treats this test APK's provider like a supported verified-path provider. */
+    private fun trustedTestProviderBackend(hooks: ExternalEditHooks = ExternalEditHooks.NONE): KArchiverTextBackend =
+        KArchiverTextBackend(context, { it.packageName == testPackage }, hooks)
+
+    private fun saveError(@androidx.annotation.StringRes outcome: Int): String = context.getString(outcome)
 
     private fun providerUri(mode: String, file: File, displayName: String? = null): Uri =
         ExternalDocumentTestProvider.buildUri("$testPackage.externaldocs", mode, file, displayName)
@@ -418,7 +432,7 @@ class ExternalTextEditingInstrumentedTest {
         file.appendText(" plus external edit")
         val changed = save(backend, doc.source, "mine")
         assertTrue(changed.isFailure)
-        assertTrue(changed.exceptionOrNull()?.message.orEmpty().contains("Save As"))
+        assertEquals(saveError(R.string.data_text_save_changed), changed.exceptionOrNull()?.message)
         assertEquals("loaded text plus external edit", file.readText())
 
         val reloaded = load(backend, source)
@@ -446,7 +460,7 @@ class ExternalTextEditingInstrumentedTest {
         file.appendText(" plus external edit")
         val changed = save(backend, doc.source, "mine")
         assertTrue(changed.isFailure)
-        assertTrue(changed.exceptionOrNull()?.message.orEmpty().contains("Save As"))
+        assertEquals(saveError(R.string.data_text_save_changed), changed.exceptionOrNull()?.message)
         assertEquals("loaded media text plus external edit", file.readText())
 
         val reloaded = load(backend, source)
@@ -463,7 +477,7 @@ class ExternalTextEditingInstrumentedTest {
         revokeFromApp(uri)
         val revoked = save(backend, beforeRevoke.source, "after revoke")
         assertTrue(revoked.isFailure)
-        assertTrue(revoked.exceptionOrNull()?.message.orEmpty().contains("no longer grants"))
+        assertEquals(saveError(R.string.data_text_save_no_access), revoked.exceptionOrNull()?.message)
         assertEquals("AFTER RELOAD", file.readText())
         assertEquals(TextAccessMode.SAF_READ_ONLY, load(backend, source).accessMode)
 
@@ -752,5 +766,284 @@ class ExternalTextEditingInstrumentedTest {
         waitForText(failedPrefix.trim())
         assertTrue(hasText("my unsaved edit"))
         assertEquals("changed by another app", file.readText())
+    }
+
+    // Review I29-02: MediaProvider URIs are classified before they are parsed.
+
+    @Test
+    fun mediaProviderUrisInOtherFormsStayReadOnly() {
+        val file = File(workDir, "forms.txt").apply { writeText("media forms payload") }
+        val uri = indexedDocument(file)
+        val id = ContentUris.parseId(uri)
+        // Logs whether this device's MediaProvider descriptor links straight to the shared path.
+        context.contentResolver.openFileDescriptor(uri, "r")!!.use {
+            android.util.Log.i("ExternalTextEditing", "MediaProvider descriptor link: " + Os.readlink("/proc/self/fd/${it.fd}"))
+        }
+        val backend = trustedTestProviderBackend()
+        listOf(
+            uri.buildUpon().appendQueryParameter("limit", "1").build(),
+            uri.buildUpon().fragment("x").build(),
+            MediaStore.Files.getContentUri("external_primary", id),
+            Uri.parse("content://media/external/downloads/$id")
+        ).forEach { form ->
+            if (runCatching { context.contentResolver.openFileDescriptor(form, "r")?.close() }.isFailure) return@forEach
+            openedUris += form
+            grantToApp(form)
+            val result = runBlocking { backend.loadDocument(readOnlyLaunch(form)) }
+            result.getOrNull()?.let { doc ->
+                if (form.pathSegments.firstOrNull() == "external_primary") {
+                    // external_primary/file/<id> is an accepted item form.
+                    assertEquals(form.toString(), TextAccessMode.LOCAL_WRITABLE, doc.accessMode)
+                } else {
+                    assertEquals(form.toString(), TextAccessMode.SAF_READ_ONLY, doc.accessMode)
+                    assertTrue(form.toString(), save(backend, doc.source, "overwrite").isFailure)
+                }
+            }
+            assertEquals("media forms payload", file.readText())
+        }
+    }
+
+    // Review I29-03: conflict reads are bounded.
+
+    @Test
+    fun oversizedOrGrowingDocumentsAreNeverReadPastTheLimit() {
+        val big = File(workDir, "big.txt").apply { writeText("x") }
+        RandomAccessFile(big, "rw").use { it.setLength(64L * 1024 * 1024) }
+        val bigUri = indexedDocument(big)
+        grantToApp(bigUri)
+        val backend = KArchiverTextBackend(context)
+        assertTrue(runBlocking { backend.loadDocument(readOnlyLaunch(bigUri)) }.getOrNull()?.accessMode != TextAccessMode.LOCAL_WRITABLE)
+
+        listOf(
+            indexedDocument(File(workDir, "grows-media.txt").apply { writeText("small") }) to backend,
+            providerUri(ExternalDocumentTestProvider.MODE_FILE, File(workDir, "grows-path.txt").apply { writeText("small") }) to
+                trustedTestProviderBackend()
+        ).forEach { (uri, owner) ->
+            grantToApp(uri)
+            val doc = load(owner, readOnlyLaunch(uri))
+            assertEquals(TextAccessMode.LOCAL_WRITABLE, doc.accessMode)
+            val file = File(workDir, if (uri.authority == "media") "grows-media.txt" else "grows-path.txt")
+            val stamp = file.lastModified()
+            RandomAccessFile(file, "rw").use { it.setLength(256L * 1024 * 1024) }
+            file.setLastModified(stamp)
+            val result = save(owner, doc.source, "mine")
+            assertEquals(saveError(R.string.data_text_save_changed), result.exceptionOrNull()?.message)
+            assertEquals(256L * 1024 * 1024, file.length())
+        }
+
+        val file = File(workDir, "cap.txt").apply { writeText("cap") }
+        val uri = indexedDocument(file)
+        grantToApp(uri)
+        val doc = load(backend, readOnlyLaunch(uri))
+        val tooLarge = save(backend, doc.source, "y".repeat(2 * 1024 * 1024 + 1))
+        assertEquals(saveError(R.string.data_text_save_too_large), tooLarge.exceptionOrNull()?.message)
+        assertEquals("cap", file.readText())
+        assertTrue(save(backend, doc.source, "still bound").isSuccess)
+    }
+
+    // Review I29-04: nothing opens a MediaStore document for writing except a save.
+
+    private class CountingHooks(
+        val beforeWriteOpen: () -> Unit = {},
+        val afterWrite: () -> Unit = {},
+        val beforeCommit: (File) -> Unit = {}
+    ) : ExternalEditHooks {
+        val writableOpens = AtomicInteger()
+        override fun beforeProviderWriteOpen() {
+            writableOpens.incrementAndGet()
+            beforeWriteOpen()
+        }
+        override fun afterProviderWrite() = afterWrite()
+        override fun beforeLocalCommitChecks(staged: File) = beforeCommit(staged)
+    }
+
+    @Test
+    fun openingAndLeavingAMediaStoreDocumentNeverOpensItForWriting() {
+        val file = File(workDir, "open-exit.txt").apply { writeText("open and exit") }
+        val uri = indexedDocument(file)
+        grantToApp(uri)
+        val hooks = CountingHooks()
+        val backend = trustedTestProviderBackend(hooks)
+        repeat(3) { assertEquals(TextAccessMode.LOCAL_WRITABLE, load(backend, readOnlyLaunch(uri)).accessMode) }
+        assertEquals(0, hooks.writableOpens.get())
+        assertTrue(file.delete())
+        // A document deleted after it was opened and left is not created again.
+        Thread.sleep(500)
+        assertFalse(file.exists())
+    }
+
+    @Test
+    fun mediaStoreSaveInterleavedWithDeletionEditOrReplacementWritesNothing() {
+        data class Case(val label: String, val act: (File) -> Unit, val expectExists: Boolean, val expectText: String?)
+        listOf(
+            Case("deleted", { assertTrue(it.delete()) }, false, null),
+            Case("edited", { f ->
+                val stamp = f.lastModified()
+                f.writeText("EXTERNAL")
+                f.setLastModified(stamp)
+            }, true, "EXTERNAL"),
+            Case("replaced", { f ->
+                val incoming = File(f.parentFile, f.name + ".incoming").apply { writeText("REPLACEMENT") }
+                assertTrue(incoming.renameTo(f))
+            }, true, "REPLACEMENT")
+        ).forEach { case ->
+            val file = File(workDir, "interleave-${case.label}.txt").apply { writeText("baseline") }
+            val uri = indexedDocument(file)
+            grantToApp(uri)
+            val hooks = CountingHooks(beforeWriteOpen = { case.act(file) })
+            val backend = trustedTestProviderBackend(hooks)
+            val doc = load(backend, readOnlyLaunch(uri))
+            assertEquals(case.label, TextAccessMode.LOCAL_WRITABLE, doc.accessMode)
+            val result = save(backend, doc.source, "mine")
+            assertTrue(case.label, result.isFailure)
+            assertEquals(case.label, 1, hooks.writableOpens.get())
+            android.util.Log.i("ExternalTextEditing", "interleave ${case.label}: ${result.exceptionOrNull()?.message}; exists=${file.exists()} size=${file.length()}")
+            if (case.expectExists) {
+                assertEquals(case.label, case.expectText, file.readText())
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                // Android 12+ removes the row with the file, so the writable open cannot create it.
+                assertFalse("${case.label}: the save recreated the removed file", file.exists())
+            } else {
+                // Android 11 can keep the row; a writable open then creates an empty file (documented residual).
+                assertTrue(case.label, !file.exists() || file.length() == 0L)
+            }
+        }
+    }
+
+    // Review I29-05: the replacement is staged before the final checks.
+
+    @Test
+    fun pathSaveInterleavedWithReplacementEditDeletionOrNewParentKeepsTheirFile() {
+        data class Case(val label: String, val act: (File) -> Unit, val expectText: String?)
+        listOf(
+            Case("replaced", { f ->
+                val incoming = File(f.parentFile, f.name + ".incoming").apply { writeText("REPLACEMENT") }
+                assertTrue(incoming.renameTo(f))
+            }, "REPLACEMENT"),
+            Case("edited", { f ->
+                val stamp = f.lastModified()
+                f.writeText("EXTERNAL")
+                f.setLastModified(stamp)
+            }, "EXTERNAL"),
+            Case("deleted", { assertTrue(it.delete()) }, null),
+            Case("new parent", { f ->
+                val dir = f.parentFile!!
+                assertTrue(dir.renameTo(File(dir.parentFile, dir.name + "-moved")))
+                assertTrue(dir.mkdirs())
+                File(dir, f.name).writeText("NEW PARENT")
+            }, "NEW PARENT")
+        ).forEach { case ->
+            val dir = File(workDir, "stage-${case.label.replace(' ', '-')}").apply { mkdirs() }
+            val file = File(dir, "doc.txt").apply { writeText("baseline") }
+            val uri = providerUri(ExternalDocumentTestProvider.MODE_FILE, file)
+            grantToApp(uri)
+            var stagedSeen: File? = null
+            val backend = trustedTestProviderBackend(
+                CountingHooks(beforeCommit = { staged ->
+                    stagedSeen = staged
+                    assertEquals("baseline-replacement", staged.readText())
+                    case.act(file)
+                })
+            )
+            val doc = load(backend, readOnlyLaunch(uri))
+            assertEquals(case.label, TextAccessMode.LOCAL_WRITABLE, doc.accessMode)
+            val result = save(backend, doc.source, "baseline-replacement")
+            assertEquals(case.label, saveError(R.string.data_text_save_changed), result.exceptionOrNull()?.message)
+            assertNotNull(case.label, stagedSeen)
+            if (case.expectText == null) {
+                assertFalse("${case.label}: the save recreated the removed file", file.exists())
+            } else {
+                assertEquals(case.label, case.expectText, file.readText())
+            }
+            noTempFiles(dir)
+        }
+    }
+
+    // Review I29-06: a failure after writing says the file may have changed and blocks further saves.
+
+    @Test
+    fun failureAfterWritingAsksForReopenAndKeepsTheBindingBlocked() {
+        val file = File(workDir, "post-write.txt").apply { writeText("before") }
+        val uri = indexedDocument(file)
+        grantToApp(uri)
+        var fail = true
+        val backend = trustedTestProviderBackend(
+            CountingHooks(afterWrite = { if (fail) throw IOException("injected failure after writing") })
+        )
+        val doc = load(backend, readOnlyLaunch(uri))
+        val first = save(backend, doc.source, "written but unverified")
+        assertEquals(saveError(R.string.data_text_save_unverified), first.exceptionOrNull()?.message)
+        fail = false
+        val second = save(backend, doc.source, "second attempt")
+        assertEquals(saveError(R.string.data_text_save_reopen), second.exceptionOrNull()?.message)
+        assertEquals("written but unverified", file.readText())
+        val reopened = load(backend, readOnlyLaunch(uri))
+        assertEquals("written but unverified", String(reopened.bytes))
+        assertTrue(save(backend, reopened.source, "after reopen").isSuccess)
+        assertEquals("after reopen", file.readText())
+    }
+
+    // Review I29-07: only supported providers use the path route, and only while they stay the same.
+
+    @Test
+    fun pathRouteNeedsASupportedProviderThatStaysTheSame() {
+        val file = File(workDir, "continuity.txt").apply { writeText("continuity") }
+        val uri = providerUri(ExternalDocumentTestProvider.MODE_FILE, file)
+        grantToApp(uri)
+        var supported = true
+        val backend = KArchiverTextBackend(context, { supported && it.packageName == testPackage }, ExternalEditHooks.NONE)
+        val doc = load(backend, readOnlyLaunch(uri))
+        assertEquals(TextAccessMode.LOCAL_WRITABLE, doc.accessMode)
+        supported = false
+        val result = save(backend, doc.source, "after the provider lost support")
+        assertEquals(saveError(R.string.data_text_save_no_access), result.exceptionOrNull()?.message)
+        assertEquals("continuity", file.readText())
+        assertEquals(TextAccessMode.SAF_READ_ONLY, load(backend, readOnlyLaunch(uri)).accessMode)
+    }
+
+    @Test
+    fun sharedStorageSnapshotFromAnUnsupportedProviderStaysReadOnly() {
+        val file = File(workDir, "snap.txt").apply { writeText("original") }
+        val uri = providerUri(ExternalDocumentTestProvider.MODE_SHARED_SNAPSHOT, file)
+        grantToApp(uri)
+        val backend = KArchiverTextBackend(context)
+        val doc = load(backend, readOnlyLaunch(uri, "snap.txt"))
+        assertEquals(TextAccessMode.SAF_READ_ONLY, doc.accessMode)
+        assertTrue(save(backend, doc.source, "edit").isFailure)
+        assertEquals("original", file.readText())
+        assertEquals("original", File(workDir, "snapshot-snap.txt").readText())
+    }
+
+    @Test
+    fun sameNameInAnotherDirectoryIsNeverWritten() {
+        val a = File(workDir, "a").apply { mkdirs() }.let { File(it, "same.txt").apply { writeText("in a") } }
+        val b = File(workDir, "b").apply { mkdirs() }.let { File(it, "same.txt").apply { writeText("in b") } }
+        val uri = providerUri(ExternalDocumentTestProvider.MODE_FILE, a, displayName = "same.txt")
+        grantToApp(uri)
+        val backend = trustedTestProviderBackend()
+        val doc = load(backend, readOnlyLaunch(uri, "same.txt"))
+        assertEquals(TextAccessMode.LOCAL_WRITABLE, doc.accessMode)
+        assertTrue(save(backend, doc.source, "saved to a").isSuccess)
+        assertEquals("saved to a", a.readText())
+        assertEquals("in b", b.readText())
+        assertEquals(TextAccessMode.SAF_READ_ONLY, load(KArchiverTextBackend(context), readOnlyLaunch(uri)).accessMode)
+    }
+
+    // Review I29-08: the fixtures only serve their own files.
+
+    @Test
+    fun testProviderRefusesPathsOutsideItsFixtures() {
+        val outside = listOf(
+            File(context.filesDir, "private.txt").apply { writeText("app private") },
+            File(workDir.parentFile, "not-a-fixture-${UUID.randomUUID()}.txt").apply { writeText("other") }.also { extraCleanup += it },
+            File(workDir, "../../Download/x.txt")
+        )
+        outside.forEach { f ->
+            val uri = ExternalDocumentTestProvider.buildUri("$testPackage.externaldocs", ExternalDocumentTestProvider.MODE_FILE, f, null)
+            assertTrue(f.path, runCatching {
+                InstrumentationRegistry.getInstrumentation().context.contentResolver.openFileDescriptor(uri, "r")?.close()
+            }.isFailure)
+        }
+        File(context.filesDir, "private.txt").delete()
     }
 }

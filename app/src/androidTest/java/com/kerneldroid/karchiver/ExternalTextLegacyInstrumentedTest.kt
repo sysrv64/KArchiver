@@ -7,6 +7,7 @@ import android.os.Build
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.kerneldroid.karchiver.data.ExternalEditHooks
 import com.kerneldroid.karchiver.data.KArchiverTextBackend
 import com.kerneldroid.karchiver.data.isSystemDocumentProvider
 import com.kerneldroid.karchiver.externaldocs.ExternalDocumentLaunchActivity
@@ -43,7 +44,7 @@ class ExternalTextLegacyInstrumentedTest {
             assertTrue("grant not received", System.currentTimeMillis() < deadline)
             Thread.sleep(100)
         }
-        val backend = KArchiverTextBackend(context) { isSystemDocumentProvider(it) || it.packageName == testPackage }
+        val backend = KArchiverTextBackend(context, { it.packageName == testPackage }, ExternalEditHooks.NONE)
         val doc = runBlocking {
             backend.loadDocument(TextDocumentSource.UriDocument(uri.toString(), "legacy.txt", canWrite = false))
         }.getOrThrow()

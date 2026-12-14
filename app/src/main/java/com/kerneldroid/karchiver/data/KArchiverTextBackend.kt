@@ -14,6 +14,7 @@ import android.provider.MediaStore
 import android.system.Os
 import android.system.OsConstants
 import android.system.StructStat
+import com.kerneldroid.karchiver.R
 import com.kerneldroid.karchiver.data.elevation.ElevatedFS
 import com.kerneldroid.karchiver.data.elevation.NightzukuEngine
 import com.kerneldroid.karchiver.data.elevation.RootEngine
@@ -34,6 +35,7 @@ import com.kerneldroid.karchiver.text.api.TextDocumentSource
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
+import java.io.IOException
 import java.io.FileDescriptor
 import java.io.FileOutputStream
 import java.io.InputStream
@@ -56,10 +58,14 @@ object KArchiverTaskIdAllocator {
     fun next(): Long = seq.incrementAndGet()
 }
 
-class KArchiverTextBackend(
+class KArchiverTextBackend internal constructor(
     private val appContext: Context,
-    private val isTrustedDocumentProvider: (ProviderInfo) -> Boolean = ::isSystemDocumentProvider
+    /** Instrumentation fixtures only: extra providers treated like a supported verified-path provider. */
+    private val isFixturePathProvider: (ProviderInfo) -> Boolean,
+    private val hooks: ExternalEditHooks
 ) : TextDocumentBackend {
+
+    constructor(appContext: Context) : this(appContext, { false }, ExternalEditHooks.NONE)
 
     private val settingsRepo = SettingsRepository(appContext)
     private val safGrants = SafGrants(appContext)
@@ -163,9 +169,20 @@ class KArchiverTextBackend(
                     if (!source.canWrite) {
                         externalEditSaveLock.withLock {
                             val binding = externalEditSessions.get(source) ?: error("Document is read-only")
-                            val saved = when (binding.route) {
-                                ExternalEditRoute.LOCAL_FILE -> saveVerifiedLocalDocument(uri, binding, bytes)
-                                ExternalEditRoute.MEDIA_STORE -> saveVerifiedMediaStoreDocument(uri, binding, bytes)
+                            val saved = try {
+                                if (binding.needsReopen) {
+                                    throw ExternalSaveException(ExternalSaveException.Outcome.REOPEN_REQUIRED)
+                                }
+                                if (bytes.size.toLong() > MAX_TEXT_BYTES) {
+                                    throw ExternalSaveException(ExternalSaveException.Outcome.TOO_LARGE)
+                                }
+                                when (binding.route) {
+                                    ExternalEditRoute.LOCAL_FILE -> saveVerifiedLocalDocument(uri, binding, bytes)
+                                    ExternalEditRoute.MEDIA_STORE -> saveVerifiedMediaStoreDocument(uri, binding, bytes)
+                                }
+                            } catch (e: ExternalSaveException) {
+                                if (e.invalidatesSession) externalEditSessions.put(source, binding.copy(needsReopen = true))
+                                throw IOException(externalSaveMessage(e.outcome), e)
                             }
                             externalEditSessions.put(source, saved)
                         }
@@ -525,13 +542,7 @@ class KArchiverTextBackend(
         uri: Uri,
         source: TextDocumentSource.UriDocument
     ): LoadedTextDocument? = runCatching {
-        if (!hasIndependentSharedStorageWriteAccess() || !hasTrustedReadGrant(uri)) return@runCatching null
-        val mediaId = ExternalLocalDocuments.mediaStoreFileItemId(uri.authority, uri.pathSegments, uri.query, uri.fragment)
-        val (binding, bytes) = if (mediaId != null) {
-            loadMediaStoreBinding(uri, mediaId)
-        } else {
-            loadLocalFileBinding(uri)
-        } ?: return@runCatching null
+        val (binding, bytes) = loadExternalEditBinding(uri) ?: return@runCatching null
         val bound = source.copy(displayName = File(binding.path).name)
         externalEditSessions.put(bound, binding)
         val (charsetName, bomLen) = detectCharsetAndBom(bytes)
@@ -545,28 +556,99 @@ class KArchiverTextBackend(
         )
     }.getOrNull()
 
+    /**
+     * Binds a read-granted document for in-place editing. The provider is classified before the
+     * URI's item is looked at, so MediaStore URIs are edited only through the MediaStore route and
+     * only providers with a supported verified-path behaviour use the path route.
+     */
+    private fun loadExternalEditBinding(uri: Uri): Pair<ExternalEditBinding, ByteArray>? {
+        if (!hasIndependentSharedStorageWriteAccess()) return null
+        val provider = resolveDocumentProvider(uri) ?: return null
+        if (provider.role == ExternalProviderRole.UNSUPPORTED || !hasReadGrant(uri)) return null
+        val loaded = when (provider.role) {
+            ExternalProviderRole.MEDIA_STORE -> {
+                val mediaId = ExternalLocalDocuments.mediaStoreFileItemId(
+                    uri.authority,
+                    uri.pathSegments,
+                    uri.query,
+                    uri.fragment
+                ) ?: return null
+                loadMediaStoreBinding(uri, mediaId)
+            }
+            ExternalProviderRole.VERIFIED_PATH -> loadLocalFileBinding(uri)
+            ExternalProviderRole.UNSUPPORTED -> null
+        } ?: return null
+        return loaded.first.copy(provider = provider.identity) to loaded.second
+    }
+
+    private class ResolvedDocumentProvider(val identity: ExternalProviderIdentity, val role: ExternalProviderRole)
+
+    private fun resolveDocumentProvider(uri: Uri): ResolvedDocumentProvider? {
+        val authority = uri.authority ?: return null
+        val provider = appContext.packageManager.resolveContentProvider(authority, 0) ?: return null
+        val uid = provider.applicationInfo?.uid ?: return null
+        if (provider.packageName == appContext.packageName) return null
+        var role = ExternalLocalDocuments.providerRole(
+            authority,
+            uri.pathSegments,
+            provider.authority,
+            provider.packageName,
+            isSystemDocumentProvider(provider),
+            currentUserId()
+        )
+        if (role == ExternalProviderRole.UNSUPPORTED &&
+            '@' !in authority &&
+            provider.authority?.split(';')?.contains(ExternalLocalDocuments.MEDIA_STORE_AUTHORITY) != true &&
+            isFixturePathProvider(provider)
+        ) {
+            role = ExternalProviderRole.VERIFIED_PATH
+        }
+        return ResolvedDocumentProvider(ExternalProviderIdentity(authority, provider.packageName, uid), role)
+    }
+
+    private fun hasReadGrant(uri: Uri): Boolean =
+        appContext.checkUriPermission(
+            uri,
+            Process.myPid(),
+            Process.myUid(),
+            Intent.FLAG_GRANT_READ_URI_PERMISSION
+        ) == PackageManager.PERMISSION_GRANTED
+
+    private fun currentUserId(): Int = Process.myUid() / PER_USER_UID_RANGE
+
     private fun loadLocalFileBinding(uri: Uri): Pair<ExternalEditBinding, ByteArray>? {
         val pfd = appContext.contentResolver.openFileDescriptor(uri, "r") ?: return null
         return ParcelFileDescriptor.AutoCloseInputStream(pfd).use { ins ->
             val before = regularIdentity(Os.fstat(pfd.fileDescriptor)) ?: return null
             val path = verifiedSharedStoragePath(pfd, before) ?: return null
+            val parent = directoryIdentity(File(path).parent ?: return null) ?: return null
             val content = readBounded(ins, MAX_TEXT_BYTES)
             val after = regularIdentity(Os.fstat(pfd.fileDescriptor))
             if (after != before || content.size.toLong() != before.size || pathIdentity(path) != before) {
                 content.fill(0)
                 return null
             }
-            ExternalEditBinding(ExternalEditRoute.LOCAL_FILE, path, before, ExternalLocalDocuments.sha256(content)) to content
+            ExternalEditBinding(
+                ExternalEditRoute.LOCAL_FILE,
+                path,
+                before,
+                ExternalLocalDocuments.sha256(content),
+                parentIdentity = parent
+            ) to content
         }
     }
 
+    /**
+     * Binds an indexed MediaStore document. Nothing here opens it for writing: a writable open can
+     * create the file again, so it happens only when the user saves.
+     */
     private fun loadMediaStoreBinding(uri: Uri, itemId: Long): Pair<ExternalEditBinding, ByteArray>? {
         val path = mediaStoreDocumentPath(uri, itemId) ?: return null
         if (!isPermittedExternalTarget(path)) return null
         val pfd = appContext.contentResolver.openFileDescriptor(uri, "r") ?: return null
         return ParcelFileDescriptor.AutoCloseInputStream(pfd).use { ins ->
             val before = regularIdentity(Os.fstat(pfd.fileDescriptor)) ?: return null
-            if (mediaStoreDescriptorPath(pfd, before) != path || !canOpenMediaStoreForWriting(uri, before)) return null
+            if (mediaStoreDescriptorPath(pfd, before) != path) return null
             val content = readBounded(ins, MAX_TEXT_BYTES)
             val after = regularIdentity(Os.fstat(pfd.fileDescriptor))
             if (after != before || content.size.toLong() != before.size) {
@@ -583,126 +665,169 @@ class KArchiverTextBackend(
         }
     }
 
+    /**
+     * Replaces a verified path document. The replacement is staged and synced first; then the
+     * grant, the provider descriptor, the parent directory and the target's identity and contents
+     * are checked once more right before the rename. Another app can still change the target
+     * between that final check and the rename; no filesystem call here makes the rename conditional.
+     */
     private fun saveVerifiedLocalDocument(
         uri: Uri,
         binding: ExternalEditBinding,
         bytes: ByteArray
     ): ExternalEditBinding {
-        requireExternalSaveAccess(uri)
-        val providerPfd = runCatching { appContext.contentResolver.openFileDescriptor(uri, "r") }.getOrNull()
-            ?: error("The source app no longer grants access to this document; use Save As to keep your edits")
-        providerPfd.use { pfd ->
-            val current = regularIdentity(Os.fstat(pfd.fileDescriptor))
-            if (current == null ||
-                !current.sameFileAs(binding.identity) ||
-                verifiedSharedStoragePath(pfd, current) != binding.path
-            ) {
-                error("The document no longer refers to the same file; use Save As to keep your edits")
-            }
-        }
+        requireExternalSaveAccess(uri, binding)
         val target = File(binding.path)
-        val (diskIdentity, diskBytes) = readLocalWithIdentity(target, maxOf(MAX_TEXT_BYTES, binding.identity.size))
-            ?: error("The file changed on disk; use Save As to keep your edits")
+        val parent = target.parentFile ?: throw changed()
+        if (directoryIdentity(parent.path)?.sameFileAs(binding.parentIdentity ?: throw changed()) != true) {
+            throw changed()
+        }
+        val staged = runCatching { stageReplacement(target, bytes) }
+            .getOrElse { throw ExternalSaveException(ExternalSaveException.Outcome.NO_ACCESS, it) }
+        var committed = false
         try {
-            if (diskIdentity != binding.identity ||
-                ExternalLocalDocuments.sha256(diskBytes) != binding.contentSha256
-            ) {
-                error("The file changed on disk; use Save As to keep your edits")
+            hooks.beforeLocalCommitChecks(staged)
+            requireExternalSaveAccess(uri, binding)
+            val providerPfd = runCatching { appContext.contentResolver.openFileDescriptor(uri, "r") }.getOrNull()
+                ?: throw ExternalSaveException(ExternalSaveException.Outcome.NO_ACCESS)
+            providerPfd.use { pfd ->
+                val current = regularIdentity(Os.fstat(pfd.fileDescriptor))
+                if (current == null ||
+                    !current.sameFileAs(binding.identity) ||
+                    verifiedSharedStoragePath(pfd, current) != binding.path
+                ) {
+                    throw changed()
+                }
             }
+            if (directoryIdentity(parent.path)?.sameFileAs(binding.parentIdentity) != true) throw changed()
+            if (!target.canWrite() || !parent.canWrite()) throw ExternalSaveException(ExternalSaveException.Outcome.NO_ACCESS)
+            val disk = readFileExactly(target, binding.identity) ?: throw changed()
+            try {
+                if (ExternalLocalDocuments.sha256(disk) != binding.contentSha256) throw changed()
+            } finally {
+                disk.fill(0)
+            }
+            committed = commitReplacement(staged, target)
+            if (!committed) throw ExternalSaveException(ExternalSaveException.Outcome.NO_ACCESS)
         } finally {
-            diskBytes.fill(0)
+            if (!committed) runCatching { staged.delete() }
         }
-        if (!target.canWrite() || target.parentFile?.canWrite() != true) {
-            error("File is not writable")
-        }
-        writeAtomicLocal(target, bytes)
         val expectedSha = ExternalLocalDocuments.sha256(bytes)
-        val (writtenIdentity, writtenBytes) = readLocalWithIdentity(target, maxOf(MAX_TEXT_BYTES, bytes.size.toLong()))
-            ?: error("The file changed on disk during saving; use Save As to keep your edits")
+        val written = runCatching { pathIdentity(target.path) }.getOrNull()
+        val content = written?.let { readFileExactly(target, it) }
         try {
-            if (writtenIdentity.device != binding.identity.device ||
-                ExternalLocalDocuments.sha256(writtenBytes) != expectedSha
+            if (written == null || content == null ||
+                written.device != binding.identity.device ||
+                ExternalLocalDocuments.sha256(content) != expectedSha
             ) {
-                error("The file changed on disk during saving; use Save As to keep your edits")
+                throw ExternalSaveException(ExternalSaveException.Outcome.UNVERIFIED)
             }
         } finally {
-            writtenBytes.fill(0)
+            content?.fill(0)
         }
-        return binding.copy(identity = writtenIdentity, contentSha256 = expectedSha)
+        return binding.copy(identity = written, contentSha256 = expectedSha)
     }
 
+    /**
+     * Writes a MediaStore document in place through a provider descriptor. The descriptor is opened
+     * for writing only here, after a read-only check that the bound file is still there: every
+     * writable open mode can create the file. On Android 11 a file deleted through its path can keep
+     * its row, so a deletion between that check and the writable open can still leave a new empty
+     * file; the identity check then refuses to write into it.
+     */
     private fun saveVerifiedMediaStoreDocument(
         uri: Uri,
         binding: ExternalEditBinding,
         bytes: ByteArray
     ): ExternalEditBinding {
-        requireExternalSaveAccess(uri)
+        requireExternalSaveAccess(uri, binding)
         if (mediaStoreDocumentPath(uri, binding.mediaId) != binding.path ||
             !isSameMediaStoreFile(uri, binding)
         ) {
-            error("The document no longer refers to the same file; use Save As to keep your edits")
+            throw changed()
         }
+        hooks.beforeProviderWriteOpen()
         val pfd = runCatching { appContext.contentResolver.openFileDescriptor(uri, "rw") }.getOrNull()
-            ?: error("The document cannot be opened for writing; use Save As to keep your edits")
-        var original: ByteArray? = null
+            ?: throw ExternalSaveException(ExternalSaveException.Outcome.NO_ACCESS)
+        var writeStarted = false
         try {
             val current = regularIdentity(Os.fstat(pfd.fileDescriptor))
             if (current == null ||
-                !current.sameFileAs(binding.identity) ||
+                current != binding.identity ||
                 mediaStoreDescriptorPath(pfd, current) != binding.path
             ) {
-                error("The document no longer refers to the same file; use Save As to keep your edits")
+                throw changed()
             }
-            val disk = readDescriptor(pfd.fileDescriptor, maxOf(MAX_TEXT_BYTES, current.size))
-            original = disk
-            if (current != binding.identity ||
-                disk.size.toLong() != current.size ||
-                ExternalLocalDocuments.sha256(disk) != binding.contentSha256
-            ) {
-                error("The file changed on disk; use Save As to keep your edits")
+            val disk = ExternalLocalDocuments.readExactly(current.size, MAX_TEXT_BYTES) { buf, off, len, pos ->
+                Os.pread(pfd.fileDescriptor, buf, off, len, pos)
+            } ?: throw changed()
+            try {
+                if (ExternalLocalDocuments.sha256(disk) != binding.contentSha256) throw changed()
+                writeStarted = true
+                ExternalLocalDocuments.overwriteInPlace(DescriptorFile(pfd.fileDescriptor), disk, bytes)
+            } finally {
+                disk.fill(0)
             }
-            ExternalLocalDocuments.overwriteInPlace(DescriptorFile(pfd.fileDescriptor), disk, bytes)
-        } catch (e: Throwable) {
-            original?.fill(0)
+            hooks.afterProviderWrite()
+        } catch (e: ExternalSaveException) {
             runCatching { pfd.close() }
             throw e
+        } catch (e: Exception) {
+            runCatching { pfd.close() }
+            throw ExternalSaveException(
+                if (writeStarted) ExternalSaveException.Outcome.UNVERIFIED else ExternalSaveException.Outcome.NO_ACCESS,
+                e
+            )
         }
-        original?.fill(0)
-        pfd.close()
+        runCatching { pfd.close() }
+            .onFailure { throw ExternalSaveException(ExternalSaveException.Outcome.UNVERIFIED, it) }
         val expectedSha = ExternalLocalDocuments.sha256(bytes)
-        val written = appContext.contentResolver.openFileDescriptor(uri, "r")?.use { check ->
-            val identity = regularIdentity(Os.fstat(check.fileDescriptor))
-            val content = readDescriptor(check.fileDescriptor, maxOf(MAX_TEXT_BYTES, bytes.size.toLong()))
-            try {
-                identity?.takeIf {
-                    it.sameFileAs(binding.identity) && ExternalLocalDocuments.sha256(content) == expectedSha
+        val written = runCatching {
+            appContext.contentResolver.openFileDescriptor(uri, "r")?.use { check ->
+                val identity = regularIdentity(Os.fstat(check.fileDescriptor))
+                    ?.takeIf { it.sameFileAs(binding.identity) && mediaStoreDescriptorPath(check, it) == binding.path }
+                    ?: return@use null
+                val content = ExternalLocalDocuments.readExactly(identity.size, MAX_TEXT_BYTES) { buf, off, len, pos ->
+                    Os.pread(check.fileDescriptor, buf, off, len, pos)
+                } ?: return@use null
+                try {
+                    identity.takeIf { ExternalLocalDocuments.sha256(content) == expectedSha }
+                } finally {
+                    content.fill(0)
                 }
-            } finally {
-                content.fill(0)
             }
-        } ?: error("The file changed on disk during saving; use Save As to keep your edits")
+        }.getOrNull() ?: throw ExternalSaveException(ExternalSaveException.Outcome.UNVERIFIED)
         return binding.copy(identity = written, contentSha256 = expectedSha)
     }
 
-    private fun requireExternalSaveAccess(uri: Uri) {
-        if (!hasIndependentSharedStorageWriteAccess()) {
-            error("All files access is no longer granted; use Save As to keep your edits")
-        }
-        if (!hasTrustedReadGrant(uri)) {
-            error("The source app no longer grants access to this document; use Save As to keep your edits")
-        }
-    }
+    private fun changed() = ExternalSaveException(ExternalSaveException.Outcome.CHANGED)
 
-    private fun hasTrustedReadGrant(uri: Uri): Boolean {
-        val authority = uri.authority ?: return false
-        val provider = appContext.packageManager.resolveContentProvider(authority, 0) ?: return false
-        if (provider.packageName == appContext.packageName || !isTrustedDocumentProvider(provider)) return false
-        return appContext.checkUriPermission(
-            uri,
-            Process.myPid(),
-            Process.myUid(),
-            Intent.FLAG_GRANT_READ_URI_PERMISSION
-        ) == PackageManager.PERMISSION_GRANTED
+    private fun externalSaveMessage(outcome: ExternalSaveException.Outcome): String =
+        appContext.getString(
+            when (outcome) {
+                ExternalSaveException.Outcome.CHANGED -> R.string.data_text_save_changed
+                ExternalSaveException.Outcome.NO_ACCESS -> R.string.data_text_save_no_access
+                ExternalSaveException.Outcome.TOO_LARGE -> R.string.data_text_save_too_large
+                ExternalSaveException.Outcome.ROLLED_BACK -> R.string.data_text_save_rolled_back
+                ExternalSaveException.Outcome.UNVERIFIED -> R.string.data_text_save_unverified
+                ExternalSaveException.Outcome.REOPEN_REQUIRED -> R.string.data_text_save_reopen
+            }
+        )
+
+    /**
+     * Shared storage access, a live read grant, and the same provider (package and UID) in the same
+     * role as when the document was opened.
+     */
+    private fun requireExternalSaveAccess(uri: Uri, binding: ExternalEditBinding) {
+        if (!hasIndependentSharedStorageWriteAccess()) throw ExternalSaveException(ExternalSaveException.Outcome.NO_ACCESS)
+        val expectedRole = when (binding.route) {
+            ExternalEditRoute.MEDIA_STORE -> ExternalProviderRole.MEDIA_STORE
+            ExternalEditRoute.LOCAL_FILE -> ExternalProviderRole.VERIFIED_PATH
+        }
+        val provider = resolveDocumentProvider(uri)
+        if (provider == null || provider.role != expectedRole || provider.identity != binding.provider || !hasReadGrant(uri)) {
+            throw ExternalSaveException(ExternalSaveException.Outcome.NO_ACCESS)
+        }
     }
 
     private fun mediaStoreDocumentPath(uri: Uri, itemId: Long): String? {
@@ -747,13 +872,6 @@ class KArchiverTextBackend(
             } == true
         }.getOrDefault(false)
 
-    private fun canOpenMediaStoreForWriting(uri: Uri, descriptor: LocalFileIdentity): Boolean =
-        runCatching {
-            appContext.contentResolver.openFileDescriptor(uri, "rw")?.use { pfd ->
-                regularIdentity(Os.fstat(pfd.fileDescriptor))?.sameFileAs(descriptor) == true
-            } == true
-        }.getOrDefault(false)
-
     private fun descriptorSharedStoragePath(pfd: ParcelFileDescriptor): String? {
         val link = runCatching { Os.readlink("/proc/self/fd/${pfd.fd}") }.getOrNull() ?: return null
         val primaryRoot = Environment.getExternalStorageDirectory().absolutePath
@@ -761,43 +879,26 @@ class KArchiverTextBackend(
     }
 
     /**
-     * The shared-storage path of a descriptor MediaProvider opened. When it reads back through
-     * the provider's per-user FUSE view, accept the mapped path only if it is the same file.
+     * The shared-storage path of a descriptor MediaProvider opened, for the load and every save
+     * check. A link through the provider's per-user FUSE view counts only if lstat of the mapped
+     * path is the same file.
      */
     private fun mediaStoreDescriptorPath(pfd: ParcelFileDescriptor, descriptor: LocalFileIdentity): String? {
         val link = runCatching { Os.readlink("/proc/self/fd/${pfd.fd}") }.getOrNull() ?: return null
         val primaryRoot = Environment.getExternalStorageDirectory().absolutePath
-        val path = ExternalLocalDocuments.mediaProviderDescriptorPath(
+        return ExternalLocalDocuments.verifiedMediaProviderPath(
             link,
             primaryRoot,
-            Process.myUid() / PER_USER_UID_RANGE
-        ) ?: return null
-        if (path == link) return path
-        return path.takeIf { pathIdentity(it)?.sameFileAs(descriptor) == true }
+            currentUserId(),
+            descriptor,
+            ::pathIdentity
+        )
     }
 
     private fun isPermittedExternalTarget(path: String): Boolean {
         val file = File(path)
         if (canonicalOrNull(file)?.absolutePath != path) return false
         return !isOwnPrivatePath(path) && !isInsideCacheDir(file) && !isAndroidSystemPath(path)
-    }
-
-    private fun readDescriptor(fd: FileDescriptor, maxBytes: Long): ByteArray {
-        val out = ByteArrayOutputStream()
-        val buffer = ByteArray(64 * 1024)
-        var position = 0L
-        try {
-            while (true) {
-                val read = Os.pread(fd, buffer, 0, buffer.size, position)
-                if (read <= 0) break
-                position += read
-                if (position > maxBytes) error("Text file exceeds the editor size limit")
-                out.write(buffer, 0, read)
-            }
-            return out.toByteArray()
-        } finally {
-            buffer.fill(0)
-        }
     }
 
     private class DescriptorFile(private val fd: FileDescriptor) : PositionalFile {
@@ -827,6 +928,30 @@ class KArchiverTextBackend(
 
     private fun pathIdentity(path: String): LocalFileIdentity? =
         runCatching { regularIdentity(Os.lstat(path)) }.getOrNull()
+
+    private fun directoryIdentity(path: String): LocalFileIdentity? =
+        runCatching {
+            Os.lstat(path).takeIf { OsConstants.S_ISDIR(it.st_mode) }?.let(ExternalLocalDocuments::identityOf)
+        }.getOrNull()
+
+    /**
+     * The contents of [file] if it is still the regular file [expected] (device, inode, size and
+     * modification time compared before anything is read), reading no more than its size.
+     */
+    private fun readFileExactly(file: File, expected: LocalFileIdentity): ByteArray? = runCatching {
+        FileInputStream(file).use { ins ->
+            if (regularIdentity(Os.fstat(ins.fd)) != expected) return@runCatching null
+            if (pathIdentity(file.absolutePath) != expected) return@runCatching null
+            val content = ExternalLocalDocuments.readExactly(expected.size, MAX_TEXT_BYTES) { buf, off, len, pos ->
+                Os.pread(ins.fd, buf, off, len, pos)
+            } ?: return@runCatching null
+            if (regularIdentity(Os.fstat(ins.fd)) != expected) {
+                content.fill(0)
+                return@runCatching null
+            }
+            content
+        }
+    }.getOrNull()
 
     private fun readLocalWithIdentity(file: File, maxBytes: Long): Pair<LocalFileIdentity, ByteArray>? = runCatching {
         FileInputStream(file).use { ins ->
@@ -901,13 +1026,27 @@ class KArchiverTextBackend(
     private fun writeAtomicLocal(target: File, bytes: ByteArray) {
         val parent = target.parentFile ?: error("Missing parent directory")
         if (!parent.exists()) parent.mkdirs()
+        val tmp = stageReplacement(target, bytes)
+        var committed = false
+        try {
+            committed = commitReplacement(tmp, target)
+            if (!committed) error("Failed to replace target file")
+        } finally {
+            if (!committed) {
+                runCatching { tmp.delete() }
+            }
+        }
+    }
+
+    /** Writes and syncs [bytes] to a new temporary file beside [target], with [target]'s mode bits. */
+    private fun stageReplacement(target: File, bytes: ByteArray): File {
+        val parent = target.parentFile ?: error("Missing parent directory")
         val preservedMode = if (target.exists() && !Files.isSymbolicLink(target.toPath())) {
             runCatching { Os.stat(target.absolutePath).st_mode and 0x1FF }.getOrNull()
         } else {
             null
         }
         val tmp = File(parent, ".${target.name}.${UUID.randomUUID()}.kt-tmp")
-        var committed = false
         try {
             FileOutputStream(tmp).use { out ->
                 out.write(bytes)
@@ -917,19 +1056,21 @@ class KArchiverTextBackend(
             if (preservedMode != null) {
                 runCatching { Os.chmod(tmp.absolutePath, preservedMode) }
             }
-            committed = runCatching {
-                Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE)
-                true
-            }.getOrElse {
-                tmp.renameTo(target)
-            }
-            if (!committed) error("Failed to replace target file")
-        } finally {
-            if (!committed) {
-                runCatching { tmp.delete() }
-            }
+        } catch (e: Throwable) {
+            runCatching { tmp.delete() }
+            throw e
         }
+        return tmp
     }
+
+    /** Renames the staged [tmp] over [target] in one step where the filesystem allows it. */
+    private fun commitReplacement(tmp: File, target: File): Boolean =
+        runCatching {
+            Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE)
+            true
+        }.getOrElse {
+            tmp.renameTo(target)
+        }
 
     private fun sanitizeFileName(raw: String): String {
         val trimmed = raw.trim()
