@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{self, BufReader, BufWriter, Cursor, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use zesven::codec::CodecMethod;
@@ -39,6 +39,25 @@ const AES_KDF_NO_DERIVATION_SENTINEL: u8 = 0x3F;
 const AES_SALT_BYTES: usize = 16;
 const ENCODED_HEADER_INSPECT_MAX_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_PENDING_KDF_NOTICES: usize = 64;
+
+type ArchiveEditLocks = Mutex<HashMap<PathBuf, Weak<Mutex<()>>>>;
+
+static ARCHIVE_EDIT_LOCKS: OnceLock<ArchiveEditLocks> = OnceLock::new();
+
+fn archive_edit_lock(archive: &Path) -> Result<Arc<Mutex<()>>> {
+    let key = archive.canonicalize()?;
+    let mut locks = ARCHIVE_EDIT_LOCKS
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(lock) = locks.get(&key).and_then(Weak::upgrade) {
+        return Ok(lock);
+    }
+    locks.retain(|_, lock| lock.strong_count() != 0);
+    let lock = Arc::new(Mutex::new(()));
+    locks.insert(key, Arc::downgrade(&lock));
+    Ok(lock)
+}
 
 static LAST_KDF_NOTICES: OnceLock<Mutex<HashMap<TaskId, String>>> = OnceLock::new();
 
@@ -106,9 +125,9 @@ fn map_err(e: zesven::Error) -> ArchiveError {
                 ArchiveError::limit(msg)
             }
         }
-        zesven::Error::PathTraversal { path, .. } => ArchiveError::security(format!(
-            "path traversal rejected: {path}"
-        )),
+        zesven::Error::PathTraversal { path, .. } => {
+            ArchiveError::security(format!("path traversal rejected: {path}"))
+        }
         zesven::Error::SymlinkRejected { path, .. } => {
             ArchiveError::security(format!("symlink rejected: {path}"))
         }
@@ -426,7 +445,11 @@ pub(crate) fn lzma2_thread_cap(level: i32, available: usize) -> u32 {
     available.clamp(1, max_threads) as u32
 }
 
-fn build_write_options(level: Option<i32>, password: Option<&str>, encrypt_header: bool) -> WriteOptions {
+fn build_write_options(
+    level: Option<i32>,
+    password: Option<&str>,
+    encrypt_header: bool,
+) -> WriteOptions {
     build_write_options_with_cycles(level, password, encrypt_header, AES_KDF_CYCLES_POWER)
 }
 
@@ -638,7 +661,9 @@ fn compress_impl(
         options.encrypt_header,
     );
     let out_file = BufWriter::with_capacity(IO_BUF_CAP, File::create(af.path())?);
-    let mut writer = Writer::create(out_file).map_err(map_err)?.options(write_opts);
+    let mut writer = Writer::create(out_file)
+        .map_err(map_err)?
+        .options(write_opts);
 
     for e in &entries {
         check_cancelled()?;
@@ -759,7 +784,9 @@ fn extract_entry(
 
     let declared = entry.size;
     if entry.is_encrypted && !have_password {
-        return Err(ArchiveError::password_required("archive requires a password"));
+        return Err(ArchiveError::password_required(
+            "archive requires a password",
+        ));
     }
     let out = safe_join(root, &name)?;
     let parent = out
@@ -801,7 +828,9 @@ fn extract_entry(
             Err(ArchiveError::Io(ref io_err))
                 if entry.is_encrypted && !have_password && is_likely_decrypt_io(io_err) =>
             {
-                return Err(ArchiveError::password_required("archive requires a password"));
+                return Err(ArchiveError::password_required(
+                    "archive requires a password",
+                ));
             }
             Err(e) => return Err(e),
         }
@@ -893,7 +922,14 @@ pub fn extract_from_file(
         None => (Password::new(""), false),
     };
     let reader = open_streaming_from_file(file, pw, have_password, Some(limits))?;
-    extract_with_archive(reader, archive_compressed, dest, limits, have_password, None)
+    extract_with_archive(
+        reader,
+        archive_compressed,
+        dest,
+        limits,
+        have_password,
+        None,
+    )
 }
 
 fn extract_impl(
@@ -909,7 +945,14 @@ fn extract_impl(
     };
     let reader = open_streaming(archive, pw, have_password, Some(limits))?;
     let archive_compressed = archive_compressed_size(archive);
-    extract_with_archive(reader, archive_compressed, dest, limits, have_password, filter)
+    extract_with_archive(
+        reader,
+        archive_compressed,
+        dest,
+        limits,
+        have_password,
+        filter,
+    )
 }
 
 fn extract_with_archive(
@@ -934,7 +977,9 @@ fn extract_with_archive(
     check_skipped_entries_for_extract(&archive, archive_compressed, &mut state)?;
 
     let mut dir_mtimes: Vec<(PathBuf, u64)> = Vec::new();
-    let mut iter = archive.entries().map_err(|e| map_open_err_pw(e, have_password))?;
+    let mut iter = archive
+        .entries()
+        .map_err(|e| map_open_err_pw(e, have_password))?;
     while let Some(entry_res) = iter.next() {
         check_cancelled()?;
         let item = entry_res.map_err(|e| map_open_err_pw(e, have_password))?;
@@ -945,7 +990,13 @@ fn extract_with_archive(
                 state.begin_entry(&name, Some(0))?;
             } else {
                 let mut reader = EntryReader(&mut iter);
-                match drain_entry(&mut reader, &mut state, archive_compressed, &name, entry.size) {
+                match drain_entry(
+                    &mut reader,
+                    &mut state,
+                    archive_compressed,
+                    &name,
+                    entry.size,
+                ) {
                     Ok(()) => {}
                     Err(ArchiveError::Io(ref io_err))
                         if entry.is_encrypted && have_password && is_likely_decrypt_io(io_err) =>
@@ -1043,7 +1094,9 @@ fn search_content_with_archive(
     let limits = Limits::default();
     let mut state = LimitState::new(&limits);
     let mut out: Vec<ContentMatch> = Vec::new();
-    let mut iter = archive.entries().map_err(|e| map_open_err_pw(e, have_password))?;
+    let mut iter = archive
+        .entries()
+        .map_err(|e| map_open_err_pw(e, have_password))?;
     while let Some(entry_res) = iter.next() {
         check_cancelled()?;
         if out.len() >= MAX_SEARCH_MATCHES {
@@ -1057,7 +1110,9 @@ fn search_content_with_archive(
             continue;
         }
         if entry.is_encrypted && !have_password {
-            return Err(ArchiveError::password_required("archive requires a password"));
+            return Err(ArchiveError::password_required(
+                "archive requires a password",
+            ));
         }
         let Some(mut scanner) = Scanner::new(needle, case_sensitive, max_bytes) else {
             break;
@@ -1243,7 +1298,9 @@ fn read_entry_bytes_with_archive(
     }
     let limits = Limits::default();
     let mut state = LimitState::new(&limits);
-    let mut iter = archive.entries().map_err(|e| map_open_err_pw(e, have_password))?;
+    let mut iter = archive
+        .entries()
+        .map_err(|e| map_open_err_pw(e, have_password))?;
     while let Some(entry_res) = iter.next() {
         check_cancelled()?;
         let item = entry_res.map_err(|e| map_open_err_pw(e, have_password))?;
@@ -1286,10 +1343,14 @@ fn read_entry_bytes_with_archive(
             }
             if let Err(err) = read_res {
                 return Err(match err {
-                    ArchiveError::Io(ref io_err) if have_password && is_likely_decrypt_io(io_err) => {
+                    ArchiveError::Io(ref io_err)
+                        if have_password && is_likely_decrypt_io(io_err) =>
+                    {
                         ArchiveError::wrong_password("incorrect password")
                     }
-                    ArchiveError::Io(ref io_err) if !have_password && is_likely_decrypt_io(io_err) => {
+                    ArchiveError::Io(ref io_err)
+                        if !have_password && is_likely_decrypt_io(io_err) =>
+                    {
                         ArchiveError::password_required("archive entry requires a password")
                     }
                     other => other,
@@ -1348,11 +1409,7 @@ pub fn test_with_password(archive: &Path, limits: &Limits, password: &str) -> Re
     test_impl(archive, limits, Some(password))
 }
 
-pub fn test_from_file(
-    file: File,
-    limits: &Limits,
-    password: Option<&str>,
-) -> Result<TestReport> {
+pub fn test_from_file(file: File, limits: &Limits, password: Option<&str>) -> Result<TestReport> {
     let archive_compressed = file.metadata().map(|m| m.len()).unwrap_or(0);
     let (pw, have_password) = match password.filter(|p| !p.is_empty()) {
         Some(p) => password_of(p),
@@ -1407,7 +1464,9 @@ fn test_with_archive(
         }
     }
 
-    let mut iter = archive.entries().map_err(|e| map_open_err_pw(e, have_password))?;
+    let mut iter = archive
+        .entries()
+        .map_err(|e| map_open_err_pw(e, have_password))?;
     while let Some(entry_res) = iter.next() {
         check_cancelled()?;
         let item = entry_res.map_err(|e| map_open_err_pw(e, have_password))?;
@@ -1428,7 +1487,8 @@ fn test_with_archive(
             state.begin_entry(&name, Some(0))?;
             push_test_failure(&mut failures, name.clone(), "unsafe entry name".to_string());
             let mut reader = EntryReader(&mut iter);
-            if let Err(e) = drain_entry(&mut reader, &mut state, archive_compressed, &name, declared)
+            if let Err(e) =
+                drain_entry(&mut reader, &mut state, archive_compressed, &name, declared)
                 && e.is_fatal()
             {
                 return Err(e);
@@ -1453,7 +1513,9 @@ fn test_with_archive(
         }
 
         if entry.is_encrypted && !have_password {
-            return Err(ArchiveError::password_required("archive requires a password"));
+            return Err(ArchiveError::password_required(
+                "archive requires a password",
+            ));
         }
         if archive_compressed > 0 {
             state.check_ratio(
@@ -1727,6 +1789,9 @@ fn edit_impl_full(
             "Editing split 7z archives is not supported".to_string(),
         ));
     }
+    let lock = archive_edit_lock(archive)?;
+    let _edit = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    check_cancelled()?;
     let (pw, have_password) = match password {
         Some(p) => password_of(p),
         None => (Password::new(""), false),
@@ -1754,7 +1819,9 @@ fn edit_impl_full(
         (names, dirs, enc, bytes)
     };
     if has_encrypted && !have_password {
-        return Err(ArchiveError::password_required("archive requires a password"));
+        return Err(ArchiveError::password_required(
+            "archive requires a password",
+        ));
     }
     if let EditKind::Rename { from, to } = &kind {
         validate_rename(&existing, from, to)?;
@@ -1786,9 +1853,12 @@ fn edit_impl_full(
     } else {
         (AES_KDF_CYCLES_POWER, None)
     };
-    let write_opts = build_write_options_with_cycles(None, password, encrypt_header, kdf_cycles_power);
+    let write_opts =
+        build_write_options_with_cycles(None, password, encrypt_header, kdf_cycles_power);
     let out_file = BufWriter::with_capacity(IO_BUF_CAP, File::create(af.path())?);
-    let mut writer = Writer::create(out_file).map_err(map_err)?.options(write_opts);
+    let mut writer = Writer::create(out_file)
+        .map_err(map_err)?
+        .options(write_opts);
 
     let addition_bytes = additions
         .iter()
@@ -1802,7 +1872,9 @@ fn edit_impl_full(
     progress_reset(existing_bytes.saturating_add(addition_bytes));
 
     {
-        let mut iter = reader.entries().map_err(|e| map_open_err_pw(e, have_password))?;
+        let mut iter = reader
+            .entries()
+            .map_err(|e| map_open_err_pw(e, have_password))?;
         while let Some(entry_res) = iter.next() {
             check_cancelled()?;
             let item = entry_res.map_err(|e| map_open_err_pw(e, have_password))?;
@@ -1973,8 +2045,10 @@ fn edit_impl_full(
                 crate::io_util::wipe_bytes(self.0.get_mut());
             }
         }
-        let mut limited =
-            LimitedReader::new(CancelReader::new(WipedCursor(io::Cursor::new(bytes.to_vec()))), allowance);
+        let mut limited = LimitedReader::new(
+            CancelReader::new(WipedCursor(io::Cursor::new(bytes.to_vec()))),
+            allowance,
+        );
         writer
             .add_stream(arch_path, &mut limited, meta)
             .map_err(map_err)?;
@@ -2486,7 +2560,8 @@ mod edit_tests {
         )
         .unwrap();
 
-        let opened = zesven::Archive::open_path_with_password(&dest, Password::new(PASSWORD)).unwrap();
+        let opened =
+            zesven::Archive::open_path_with_password(&dest, Password::new(PASSWORD)).unwrap();
         let enc_info = opened
             .info()
             .encryption_info
@@ -2499,7 +2574,10 @@ mod edit_tests {
             .arg(&dest)
             .output()
         {
-            assert!(output.status.success(), "7z l -slt failed on created archive");
+            assert!(
+                output.status.success(),
+                "7z l -slt failed on created archive"
+            );
             let stdout = String::from_utf8_lossy(&output.stdout);
             assert!(
                 stdout.contains("7zAES:19"),
@@ -2516,7 +2594,8 @@ mod edit_tests {
         )
         .unwrap();
 
-        let reopened = zesven::Archive::open_path_with_password(&dest, Password::new(PASSWORD)).unwrap();
+        let reopened =
+            zesven::Archive::open_path_with_password(&dest, Password::new(PASSWORD)).unwrap();
         let edited_enc = reopened
             .info()
             .encryption_info
@@ -2529,7 +2608,10 @@ mod edit_tests {
             .arg(&dest)
             .output()
         {
-            assert!(output.status.success(), "7z l -slt failed on edited archive");
+            assert!(
+                output.status.success(),
+                "7z l -slt failed on edited archive"
+            );
             let stdout = String::from_utf8_lossy(&output.stdout);
             assert!(
                 stdout.contains("7zAES:19"),
@@ -2828,7 +2910,8 @@ mod edit_tests {
                 matches!(list_pw, ArchiveError::Security(_)),
                 "{label}: expected Security on list_detailed_with_password, got {list_pw:?}"
             );
-            let list_fd = list_detailed_from_file(File::open(&archive).unwrap(), Some(pw)).unwrap_err();
+            let list_fd =
+                list_detailed_from_file(File::open(&archive).unwrap(), Some(pw)).unwrap_err();
             assert!(
                 matches!(list_fd, ArchiveError::Security(_)),
                 "{label}: expected Security on list_detailed_from_file, got {list_fd:?}"
@@ -2900,10 +2983,7 @@ mod edit_tests {
         }
         let listing = list_detailed_with_password(&weak_archive, pw).unwrap();
         assert_eq!(listing.entries.len(), 1);
-        assert_eq!(
-            take_last_kdf_notice().as_deref(),
-            Some("7z_kdf_weak:8:19")
-        );
+        assert_eq!(take_last_kdf_notice().as_deref(), Some("7z_kdf_weak:8:19"));
 
         update_entry_bytes(&weak_archive, "a.txt", b"upgraded payload", Some(pw)).unwrap();
         assert_eq!(
@@ -2913,7 +2993,12 @@ mod edit_tests {
         let weak_opened =
             zesven::Archive::open_path_with_password(&weak_archive, Password::new(pw)).unwrap();
         assert_eq!(
-            weak_opened.info().encryption_info.as_ref().unwrap().num_cycles_power,
+            weak_opened
+                .info()
+                .encryption_info
+                .as_ref()
+                .unwrap()
+                .num_cycles_power,
             19
         );
 
@@ -2939,7 +3024,12 @@ mod edit_tests {
         let strong_opened =
             zesven::Archive::open_path_with_password(&strong_archive, Password::new(pw)).unwrap();
         assert_eq!(
-            strong_opened.info().encryption_info.as_ref().unwrap().num_cycles_power,
+            strong_opened
+                .info()
+                .encryption_info
+                .as_ref()
+                .unwrap()
+                .num_cycles_power,
             21
         );
         let mut header_powers = Vec::new();
