@@ -352,6 +352,11 @@ internal fun BrowserActionFlows(
                         onExternalHandled()
                         vm.verifyArchive(file)
                     }
+                } else {
+                    SheetActionRow(AppSymbols.Description, stringResource(R.string.action_open)) {
+                        onExternalHandled()
+                        vm.openFile(context, file)
+                    }
                 }
                 SheetActionRow(AppSymbols.OpenInNew, stringResource(R.string.action_open_with)) {
                     scope.launch {

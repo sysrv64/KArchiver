@@ -12,6 +12,7 @@
     <string name="action_remove">Убрать</string>
     <string name="action_clear">Очистить</string>
     <string name="action_retry">Повторить</string>
+    <string name="action_open">Открыть</string>
     <string name="action_open_with">Открыть с помощью</string>
     <string name="action_properties">Свойства</string>
     <string name="action_search">Поиск</string>
