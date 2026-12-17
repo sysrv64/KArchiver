@@ -256,7 +256,7 @@ class KArchiverTextLifecycleInstrumentedTest {
         val first = openInNewWindow(source, emptySet())
         compose.waitUntil(15_000) { frontEditorText() == "base" }
 
-        changeExternally(file, "external update")
+        TextSessionStore.remove(source.sessionKey)
         val gate = CompletableDeferred<Unit>()
         gated.loadGate = gate
         val second = openInNewWindow(source, setOf(first))
@@ -350,7 +350,16 @@ class KArchiverTextLifecycleInstrumentedTest {
             scenario.recreate()
             gate.complete(Unit)
             waitFor(30_000) { gated.saveFinished.isCompleted }
-            val closed = runCatching { waitFor(15_000) { scenario.state == androidx.lifecycle.Lifecycle.State.DESTROYED } }
+            val closed = runCatching {
+                waitFor(15_000) {
+                    if (scenario.state == androidx.lifecycle.Lifecycle.State.DESTROYED) {
+                        true
+                    } else {
+                        runCatching { compose.waitForIdle() }
+                        scenario.state == androidx.lifecycle.Lifecycle.State.DESTROYED
+                    }
+                }
+            }
             android.util.Log.i("KArchiverTextLifecycle", "save and close after recreation: closed=${closed.isSuccess}")
             assertTrue("the accepted Save and close was lost", closed.isSuccess)
             assertEquals(1, gated.saves.get())
