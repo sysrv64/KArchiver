@@ -18,8 +18,15 @@ Android file manager and archive utility built with Jetpack Compose (Material 3 
 - **Archive formats:** Create, extract, browse, and test `ZIP` (including split `.z01`/`.zip.001`), `7Z` (via `zesven` with `7zAES:19` and optional header encryption), `RAR` (native read and write via `rars`), and `TAR` (`tar`, `tar.gz`, `tar.bz2`, `tar.xz`, `tar.zst`). Read, extract, browse, test, and edit `tar.lz4`; read, extract, browse, and test single-stream compressed files (`gz`, `bz2`, `xz`, `zst`, `lz4`). In-place add, rename, and delete for `ZIP`, `7Z`, and the full `TAR` family (including `tar.lz4`).
 - **File management:** Multi-volume storage browser (Internal, SD card, USB OTG, and legacy Chromebook `My files` at `/mnt/chromeos/MyFiles`), list and adaptive grid views, global sorting and type filter for Browser and Trash, with newest-first chronological defaults in Recents and History, multi-select with drag-select, copy/cut/paste with conflict resolution, Undo/Redo, bulk Favorites, Trash, and MediaStore scanning after extraction.
 - **Search:** Filter by name, extension, date, size, and type, plus `content:` inside text files and `archive:` inside archive entries.
+- **ZIP space estimate:** Check the destination before extracting an eligible local, single-volume ZIP. The estimate includes a reserve and does not write files, reserve space, or start extraction.
 - **Privileged access:** Optional Nightzuku, Shizuku (`IPrivilegedFS` v5), and persistent-shell Root (Magisk / KernelSU / APatch) engines for restricted paths, with automatic SAF fallback.
 - **Input and large screens:** Permanent navigation drawer and two-pane Settings on screens `>= 840 dp`, two-column file list on tablets, Android Desktop / Googlebook OS, and Chromebooks, and hardware keyboard shortcuts (`Ctrl+F`, `Ctrl+A`, `Ctrl+C/X/V`, `Ctrl+Z`, `Alt+Left`, `Esc`).
+
+## Bridge Lab 19 (development preview)
+
+An opt-in debug build can extract one member at a time from an eligible ZIP already in internal Downloads, without staging a full archive copy. The archive stays intact unless you separately confirm a cut after the output has been reopened and verified. A cut cannot be undone. Use a disposable copy and close any other app that could modify the archive or outputs.
+
+Build with `./gradlew -Pkarchiver.bridgeDownloadsLab19=true :app:assembleDebug`. This uses a separate application ID and requires Android 9+ for the preview. Ordinary builds do not include the preview. See the [development changelog](CHANGELOG.md) for scope and limitations.
 
 ## Screenshots
 
