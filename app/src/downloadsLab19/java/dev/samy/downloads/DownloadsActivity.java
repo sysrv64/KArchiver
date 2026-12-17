@@ -15,7 +15,7 @@ import static dev.samy.downloads.Bits.*;
 
 /** Only entered from the private lab landing screen. Never process inbound intents. */
 public final class DownloadsActivity extends Activity {
-    static final int RW=3, SRC=31, DIR=32;
+    static final int RW=Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_WRITE_URI_PERMISSION, SRC=31, DIR=32;
     static final String EXT="com.android.externalstorage.documents", DOWN="com.android.providers.downloads.documents";
     static final Object LOCK=new Object();
     interface Action {void run()throws Exception;}
@@ -30,7 +30,7 @@ public final class DownloadsActivity extends Activity {
         ru="ru".equals(Locale.getDefault().getLanguage());
         job=new Local();
         ScrollView scroll=new ScrollView(this);
-        LinearLayout l=new LinearLayout(this);l.setOrientation(1);l.setPadding(24,24,24,64);
+        LinearLayout l=new LinearLayout(this);l.setOrientation(LinearLayout.VERTICAL);l.setPadding(24,24,24,64);
         scroll.addView(l);setContentView(scroll);
         title=new TextView(this);title.setTextSize(18);l.addView(title);
         TextView intro=new TextView(this);intro.setText(t(

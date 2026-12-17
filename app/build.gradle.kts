@@ -112,7 +112,7 @@ android {
             "Merge any future debug manifest explicitly before enabling Bridge Lab 19"
         }
         sourceSets.getByName("debug").manifest.srcFile("src/downloadsLab19/AndroidManifest.xml")
-        sourceSets.getByName("debug").java.srcDir("src/downloadsLab19/java")
+        sourceSets.getByName("debug").java.directories.add("src/downloadsLab19/java")
     }
     packaging {
         jniLibs {
