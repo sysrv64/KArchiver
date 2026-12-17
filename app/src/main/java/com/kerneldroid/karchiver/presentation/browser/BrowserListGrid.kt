@@ -52,8 +52,11 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
@@ -76,6 +79,30 @@ import java.util.Date
 import java.util.Locale
 import kotlin.math.roundToInt
 
+/**
+ * Requires intentional finger movement in root/window coordinates past [touchSlopPx]
+ * after long-press triggers selection mode, so layout shifts beneath a stationary finger
+ * (such as collapsing breadcrumbs/top bar) do not select adjacent items.
+ */
+internal class DragSelectGate(private val touchSlopPx: Float) {
+    private var origin: Offset? = null
+    var isActive: Boolean = false
+        private set
+
+    fun recordPreTracking(rootPosition: Offset) {
+        origin = rootPosition
+    }
+
+    fun onTrackingMove(rootPosition: Offset): Boolean {
+        if (isActive) return true
+        val start = origin ?: rootPosition.also { origin = it }
+        if ((rootPosition - start).getDistance() >= touchSlopPx) {
+            isActive = true
+        }
+        return isActive
+    }
+}
+
 private fun LazyListLayoutInfo.itemIndexAtY(y: Float): Int? {
     val py = y.roundToInt()
     return visibleItemsInfo.lastOrNull { it.offset <= py }?.index
@@ -96,6 +123,7 @@ private fun LazyGridLayoutInfo.itemIndexAt(x: Float, y: Float): Int? {
 
 private fun Modifier.dragSelectList(
     listState: LazyListState,
+    layoutCoords: State<LayoutCoordinates?>,
     longPressTick: State<Int>,
     anchorIndex: State<Int>,
     baseSelection: State<Set<String>>,
@@ -105,6 +133,12 @@ private fun Modifier.dragSelectList(
     awaitEachGesture {
         val down = awaitFirstDown(requireUnconsumed = false)
         val tickAtDown = longPressTick.value
+        val gate = DragSelectGate(viewConfiguration.touchSlop)
+        fun toRoot(local: Offset): Offset {
+            val c = layoutCoords.value
+            return if (c != null && c.isAttached) c.localToRoot(local) else local
+        }
+        gate.recordPreTracking(toRoot(down.position))
         var tracking = false
         var lastLo = -1
         var lastHi = -1
@@ -116,9 +150,16 @@ private fun Modifier.dragSelectList(
                 if (tracking) event.changes.forEach { it.consume() }
                 break
             }
-            if (!tracking && longPressTick.value != tickAtDown) tracking = true
-            if (!tracking) continue
+            if (!tracking) {
+                if (longPressTick.value != tickAtDown) {
+                    tracking = true
+                } else {
+                    gate.recordPreTracking(toRoot(change.position))
+                    continue
+                }
+            }
             event.changes.forEach { it.consume() }
+            if (!gate.onTrackingMove(toRoot(change.position))) continue
             val y = change.position.y
             val edge = 56.dp.toPx()
             val scrollDelta = when {
@@ -144,6 +185,7 @@ private fun Modifier.dragSelectList(
 
 private fun Modifier.dragSelectGrid(
     gridState: LazyGridState,
+    layoutCoords: State<LayoutCoordinates?>,
     longPressTick: State<Int>,
     anchorIndex: State<Int>,
     baseSelection: State<Set<String>>,
@@ -153,6 +195,12 @@ private fun Modifier.dragSelectGrid(
     awaitEachGesture {
         val down = awaitFirstDown(requireUnconsumed = false)
         val tickAtDown = longPressTick.value
+        val gate = DragSelectGate(viewConfiguration.touchSlop)
+        fun toRoot(local: Offset): Offset {
+            val c = layoutCoords.value
+            return if (c != null && c.isAttached) c.localToRoot(local) else local
+        }
+        gate.recordPreTracking(toRoot(down.position))
         var tracking = false
         var lastLo = -1
         var lastHi = -1
@@ -164,9 +212,16 @@ private fun Modifier.dragSelectGrid(
                 if (tracking) event.changes.forEach { it.consume() }
                 break
             }
-            if (!tracking && longPressTick.value != tickAtDown) tracking = true
-            if (!tracking) continue
+            if (!tracking) {
+                if (longPressTick.value != tickAtDown) {
+                    tracking = true
+                } else {
+                    gate.recordPreTracking(toRoot(change.position))
+                    continue
+                }
+            }
             event.changes.forEach { it.consume() }
+            if (!gate.onTrackingMove(toRoot(change.position))) continue
             val x = change.position.x
             val y = change.position.y
             val edge = 56.dp.toPx()
@@ -401,6 +456,7 @@ internal fun FileList(
     val longPressTick = remember { mutableIntStateOf(0) }
     val anchorIndex = remember { mutableIntStateOf(0) }
     val baseSelection = remember { mutableStateOf<Set<String>>(emptySet()) }
+    val listCoords = remember { mutableStateOf<LayoutCoordinates?>(null) }
     val latestSelected = rememberUpdatedState(state.selected)
     val pathForIndex: (Int) -> String? = { i -> state.items.getOrNull(i - dragOffset)?.file?.absolutePath }
     val latestPathForIndex = rememberUpdatedState(pathForIndex)
@@ -422,8 +478,10 @@ internal fun FileList(
             modifier = Modifier
                 .fillMaxSize()
                 .then(containerDropModifier)
+                .onGloballyPositioned { listCoords.value = it }
                 .dragSelectGrid(
                     gridState = tabletGridState,
+                    layoutCoords = listCoords,
                     longPressTick = longPressTick,
                     anchorIndex = anchorIndex,
                     baseSelection = baseSelection,
@@ -498,8 +556,10 @@ internal fun FileList(
         modifier = Modifier
             .fillMaxSize()
             .then(containerDropModifier)
+            .onGloballyPositioned { listCoords.value = it }
             .dragSelectList(
                 listState = listState,
+                layoutCoords = listCoords,
                 longPressTick = longPressTick,
                 anchorIndex = anchorIndex,
                 baseSelection = baseSelection,
@@ -589,6 +649,7 @@ internal fun FileGrid(
     val longPressTick = remember { mutableIntStateOf(0) }
     val anchorIndex = remember { mutableIntStateOf(0) }
     val baseSelection = remember { mutableStateOf<Set<String>>(emptySet()) }
+    val gridCoords = remember { mutableStateOf<LayoutCoordinates?>(null) }
     val latestSelected = rememberUpdatedState(state.selected)
     val pathForIndex: (Int) -> String? = { i -> state.items.getOrNull(i - dragOffset)?.file?.absolutePath }
     val latestPathForIndex = rememberUpdatedState(pathForIndex)
@@ -609,8 +670,10 @@ internal fun FileGrid(
         modifier = Modifier
             .fillMaxSize()
             .then(containerDropModifier)
+            .onGloballyPositioned { gridCoords.value = it }
             .dragSelectGrid(
                 gridState = gridState,
+                layoutCoords = gridCoords,
                 longPressTick = longPressTick,
                 anchorIndex = anchorIndex,
                 baseSelection = baseSelection,
