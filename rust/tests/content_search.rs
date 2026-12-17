@@ -103,3 +103,22 @@ fn scanner_respects_byte_cap() {
     let found = scan_reader(&mut cursor, "late needle", false, 8192).unwrap();
     assert!(found.is_some());
 }
+
+#[test]
+fn zip_probe_and_results_obey_the_exact_user_prefix() {
+    let dir = tempdir().unwrap();
+    let archive = dir.path().join("limited.zip");
+    let mut zip = zip::ZipWriter::new(fs::File::create(&archive).unwrap());
+    zip.start_file("notes.txt", zip::write::SimpleFileOptions::default())
+        .unwrap();
+    zip.write_all(b"hello\0ignored").unwrap();
+    zip.finish().unwrap();
+    let result = backend::search_content(&archive, Format::Zip, "hello", false, None, 5).unwrap();
+    assert_eq!(result.len(), 1);
+    assert_eq!(result[0].snippet, "hello");
+    assert!(
+        backend::search_content(&archive, Format::Zip, "hello", false, None, 6)
+            .unwrap()
+            .is_empty()
+    );
+}

@@ -1132,7 +1132,7 @@ fn search_content_with_archive(
                 if is_cancelled() {
                     return Some(ArchiveError::Cancelled);
                 }
-                match limited.read(buf).map_err(classify_io) {
+                match scanner.read_chunk(&mut limited, buf).map_err(classify_io) {
                     Ok(0) => break,
                     Ok(n) => scanner.feed(&buf[..n]),
                     Err(e) => return Some(e),
@@ -2177,6 +2177,7 @@ fn add_impl(
     password: Option<&str>,
 ) -> Result<()> {
     let prefix = normalize_dest_dir(dest_dir)?;
+    super::source_names::check_edit_roots(sources)?;
     let mut additions = collect_sources(sources, &[archive], &Limits::default())?;
     if !prefix.is_empty() {
         for e in &mut additions {

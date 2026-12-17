@@ -276,3 +276,65 @@ fn create_split_zip_rejects_chunk_below_minimum() {
         .unwrap_err();
     assert!(matches!(err, ArchiveError::Invalid(_)));
 }
+
+#[test]
+fn split_keeps_unrelated_numbered_notes_and_ignores_them_when_reopening() {
+    let dir = tempdir().unwrap();
+    let input = dir.path().join("input");
+    fs::write(&input, pseudo_random_bytes(100 * 1024)).unwrap();
+    let dest = dir.path().join("reports.zip");
+    let year = dir.path().join("reports.zip.2026");
+    fs::write(&year, b"archive notes").unwrap();
+    let opts = CompressionOptions {
+        split_size_bytes: Some(64 * 1024),
+        ..CompressionOptions::default()
+    };
+    backend::compress(&[input], &dest, Format::Zip, &Limits::default(), &opts).unwrap();
+    assert_eq!(fs::read(&year).unwrap(), b"archive notes");
+    let names = backend::list(&dir.path().join("reports.zip.001"), Format::Zip).unwrap();
+    assert_eq!(names, ["input"]);
+}
+
+#[test]
+fn split_never_overwrites_a_selected_input_part() {
+    let dir = tempdir().unwrap();
+    let src = dir.path().join("vacation.zip.001");
+    let original = pseudo_random_bytes(100 * 1024);
+    fs::write(&src, &original).unwrap();
+    let opts = CompressionOptions {
+        split_size_bytes: Some(64 * 1024),
+        ..CompressionOptions::default()
+    };
+    let result = backend::compress(
+        std::slice::from_ref(&src), &dir.path().join("vacation.zip"),
+        Format::Zip, &Limits::default(), &opts,
+    );
+    assert!(result.is_err());
+    assert!(fs::read(&src).unwrap() == original);
+    assert!(!dir.path().join("vacation.zip.002").exists());
+}
+
+#[test]
+fn split_refuses_to_erase_an_ambiguous_third_sibling() {
+    let dir = tempdir().unwrap();
+    let src = dir.path().join("report");
+    fs::write(&src, pseudo_random_bytes(100 * 1024)).unwrap();
+    let dest = dir.path().join("batch.zip");
+    let opts = CompressionOptions {
+        split_size_bytes: Some(64 * 1024),
+        ..CompressionOptions::default()
+    };
+    let write = || backend::compress(std::slice::from_ref(&src), &dest, Format::Zip, &Limits::default(), &opts);
+    write().unwrap();
+    let first = dir.path().join("batch.zip.001");
+    let second = dir.path().join("batch.zip.002");
+    let unrelated = dir.path().join("batch.zip.003");
+    let a = fs::read(&first).unwrap();
+    let b = fs::read(&second).unwrap();
+    fs::write(&unrelated, "unrelated").unwrap();
+    fs::write(&src, pseudo_random_bytes(120 * 1024)).unwrap();
+    assert!(write().is_err());
+    assert_eq!(fs::read_to_string(unrelated).unwrap(), "unrelated");
+    assert!(fs::read(first).unwrap() == a);
+    assert!(fs::read(second).unwrap() == b);
+}

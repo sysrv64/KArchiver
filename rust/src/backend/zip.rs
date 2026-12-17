@@ -14,7 +14,7 @@ use crate::content_search::{MAX_SEARCH_MATCHES, Scanner};
 use crate::error::{ArchiveError, Result, classify_io};
 use crate::io_util::{
     AtomicFile, CancelReader, ConcatReader, IO_BUF_CAP, LimitState, LimitedReader, Limits,
-    PendingOutput, apply_dir_mtimes_bottom_up, check_cancelled, create_dir_all_checked, fast_copy,
+    OutputStamp, PendingOutput, apply_dir_mtimes_bottom_up, check_cancelled, create_dir_all_checked, fast_copy,
     log_warn, progress_add, progress_reset, reject_symlink_ancestors, safe_join, safe_link_target,
     sanitize_entry_name, set_file_mode, set_file_mtime,
 };
@@ -38,7 +38,7 @@ fn resolve_split_segments(path: &Path) -> Result<Option<Vec<PathBuf>>> {
         return resolve_classic(&dir, &base);
     }
     if let Some(base) = dotted_split_base(&name) {
-        return resolve_dotted(&dir, &base);
+        return resolve_dotted(&dir, &base, name.len() - base.len() - 1);
     }
     Ok(None)
 }
@@ -135,16 +135,26 @@ fn resolve_classic(dir: &Path, base: &str) -> Result<Option<Vec<PathBuf>>> {
     Ok(Some(out))
 }
 
-fn resolve_dotted(dir: &Path, base: &str) -> Result<Option<Vec<PathBuf>>> {
+fn resolve_dotted(dir: &Path, base: &str, width: usize) -> Result<Option<Vec<PathBuf>>> {
     let siblings = sibling_map(dir);
+    // A dated note like x.zip.2026 is not part of x.zip.001. Keep support
+    // for external sets which roll over from e.g. .999 to .1000.
+    let width = (1..width)
+        .find(|&n| {
+            siblings.contains_key(&format!("{base}.{:0n$}", 1))
+                && siblings.contains_key(&format!("{base}.{}", "9".repeat(n)))
+        })
+        .unwrap_or(width);
     let mut parts: HashMap<u32, PathBuf> = HashMap::new();
     for (lower, full) in &siblings {
         if lower.len() > base.len() && lower.starts_with(base) {
             let rest = &lower[base.len()..];
-            if rest.starts_with('.')
-                && rest.len() > 1
-                && rest[1..].bytes().all(|b| b.is_ascii_digit())
-                && let Ok(v) = rest[1..].parse::<u32>()
+            if let Some(digits) = rest.strip_prefix('.')
+                && digits.bytes().all(|b| b.is_ascii_digit())
+                && let Ok(v) = digits.parse::<u32>()
+                && (digits.len() == width
+                    || (digits.len() > width && !digits.starts_with('0')
+                        && siblings.contains_key(&format!("{base}.{}", "9".repeat(digits.len() - 1)))))
             {
                 parts.insert(v, full.clone());
             }
@@ -331,7 +341,83 @@ pub const MIN_SPLIT_SIZE_BYTES: u64 = 64 * 1024;
 /// Maximum allowed number of segments when creating a split ZIP archive.
 pub const MAX_SPLIT_PARTS: usize = 100;
 
-fn split_zip_segments(src_path: &Path, dest: &Path, chunk: u64) -> Result<bool> {
+/// Snapshot before compression, not after the time-consuming write. A second
+/// application might finish another copy of the same archive in the meantime.
+struct SplitLayout {
+    dir: PathBuf,
+    base: String,
+    previous: Vec<(PathBuf, OutputStamp)>,
+}
+
+impl SplitLayout {
+    fn capture(dest: &Path, sources: &[PathBuf]) -> Result<Self> {
+        let dir = dest
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."))
+            .to_path_buf();
+        let file_name = dest
+            .file_name()
+            .ok_or_else(|| ArchiveError::invalid("destination has no file name"))?
+            .to_string_lossy();
+        let base = if file_name.to_ascii_lowercase().ends_with(".zip") {
+            file_name.into_owned()
+        } else {
+            format!("{file_name}.zip")
+        };
+        let previous = previous_split_parts(&dir, &base, sources)?;
+        Ok(Self { dir, base, previous })
+    }
+}
+
+/// Only a contiguous, complete old set belongs to this overwrite. Never sweep
+/// every sibling with a numeric extension or delete another selected source.
+fn previous_split_parts(
+    dir: &Path,
+    base: &str,
+    sources: &[PathBuf],
+) -> Result<Vec<(PathBuf, OutputStamp)>> {
+    let mut old = Vec::new();
+    for index in 1..=MAX_SPLIT_PARTS {
+        check_cancelled()?;
+        let candidate = dir.join(format!("{base}.{index:03}"));
+        if let Some(stamp) = OutputStamp::read(&candidate)? {
+            if index != old.len() + 1 {
+                return Err(ArchiveError::invalid("ambiguous existing split volumes"));
+            }
+            old.push((candidate, stamp));
+        }
+    }
+    if old.is_empty() {
+        return Ok(old);
+    }
+    let names: Vec<_> = old.iter().map(|(path, _)| path.clone()).collect();
+    let paths: Vec<_> = names.iter().map(PathBuf::as_path).collect();
+    let existing = super::ExcludeSet::new(&paths);
+    for input in sources {
+        check_cancelled()?;
+        if existing.matches(input) {
+            return Err(ArchiveError::invalid("a split volume is also a selected input"));
+        }
+    }
+    if dir.join(format!("{base}.101")).try_exists()? {
+        return Err(ArchiveError::invalid("existing split volumes exceed the writer limit"));
+    }
+    // A ZIP parser can accept trailing bytes. A numeric sibling after the real
+    // final volume must not become collateral damage in such a case.
+    let zip = open_split(&names)?;
+    let comment = zip.comment().len();
+    let mut reader = zip.into_inner();
+    let mut end = [0; 22];
+    reader.seek(io::SeekFrom::End(-((end.len() + comment) as i64)))?;
+    reader.read_exact(&mut end)?;
+    if end[..4] != *b"PK\x05\x06" || u16::from_le_bytes([end[20], end[21]]) as usize != comment {
+        return Err(ArchiveError::invalid("ambiguous final split volume"));
+    }
+    Ok(old)
+}
+
+fn split_zip_segments(src_path: &Path, layout: &SplitLayout, chunk: u64) -> Result<bool> {
     let mut reader = BufReader::with_capacity(IO_BUF_CAP, File::open(src_path)?);
     let total_len = reader.get_ref().metadata()?.len();
     let num_parts = if total_len == 0 {
@@ -348,20 +434,8 @@ fn split_zip_segments(src_path: &Path, dest: &Path, chunk: u64) -> Result<bool> 
         return Ok(false);
     }
 
-    let dir = dest
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    let file_name = dest
-        .file_name()
-        .ok_or_else(|| ArchiveError::invalid("destination has no file name"))?
-        .to_string_lossy();
-    let base_name = if file_name.to_ascii_lowercase().ends_with(".zip") {
-        file_name.into_owned()
-    } else {
-        format!("{file_name}.zip")
-    };
-
+    let dir = &layout.dir;
+    let base_name = &layout.base;
     let mut atomic_parts: Vec<(PathBuf, AtomicFile)> = Vec::with_capacity(num_parts as usize);
     crate::io_util::with_copy_buf(|buf| -> Result<()> {
         for part_idx in 1..=num_parts {
@@ -399,86 +473,60 @@ fn split_zip_segments(src_path: &Path, dest: &Path, chunk: u64) -> Result<bool> 
         }
         Ok(())
     })?;
-    publish_split_parts(dir, atomic_parts)?;
-    // Remove stale higher-numbered tail volumes (e.g. .004, .005) left over
-    // from an earlier larger split archive at the same destination.
-    let prefix_lower = format!("{}.", base_name.to_ascii_lowercase());
-    if let Ok(entries) = std::fs::read_dir(dir) {
-        for entry in entries.flatten() {
-            let fname = entry.file_name().to_string_lossy().to_ascii_lowercase();
-            if let Some(tail) = fname.strip_prefix(&prefix_lower)
-                && !tail.is_empty()
-                && tail.bytes().all(|b| b.is_ascii_digit())
-                && let Ok(idx) = tail.parse::<u64>()
-                && idx > num_parts
-            {
-                let _ = std::fs::remove_file(entry.path());
-            }
-        }
-    }
+    publish_split_parts(layout, atomic_parts)?;
     Ok(true)
 }
 
 /// Replace a set of volumes without discarding an older set if a later rename
 /// fails. Every backup lives on the same filesystem as the destination.
-fn publish_split_parts(dir: &Path, parts: Vec<(PathBuf, AtomicFile)>) -> Result<()> {
+fn publish_split_parts(layout: &SplitLayout, parts: Vec<(PathBuf, AtomicFile)>) -> Result<()> {
     use std::fs;
 
-    // Detect predictable destination conflicts before moving any old data.
-    for (path, _) in &parts {
-        match fs::symlink_metadata(path) {
-            Ok(md) if md.is_file() => {}
-            Ok(_) => {
-                return Err(ArchiveError::invalid(format!(
-                    "split destination is not a regular file: {}",
-                    path.display()
-                )));
-            }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e.into()),
-        }
+    // Include unused slots so newly arrived tails cannot silently become
+    // part of the new archive, or get swept into an older backup.
+    for i in 0..MAX_SPLIT_PARTS {
+        let path = layout.dir.join(format!("{}.{:03}", layout.base, i + 1));
+        OutputStamp::verify(&path, layout.previous.get(i).map(|(_, stamp)| stamp))?;
     }
     check_cancelled()?;
     let backup_dir = tempfile::Builder::new()
         .prefix(".karchiver-split-backup-")
-        .tempdir_in(dir)?;
+        .tempdir_in(&layout.dir)?;
     let mut backups = Vec::new();
     let mut published = Vec::new();
     let result = (|| -> Result<()> {
         // Once publication starts, finish or roll back the entire set even if
         // the task is cancelled concurrently.
-        for (index, (path, part)) in parts.into_iter().enumerate() {
-            match fs::symlink_metadata(&path) {
-                Ok(md) if md.is_file() => {
-                    let backup = backup_dir.path().join(index.to_string());
-                    fs::rename(&path, &backup)?;
-                    backups.push((path.clone(), backup));
-                }
-                Ok(_) => {
-                    return Err(ArchiveError::invalid(format!(
-                        "split destination is not a regular file: {}",
-                        path.display()
-                    )));
-                }
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                Err(e) => return Err(e.into()),
-            }
-            part.commit()?;
-            published.push(path);
+        for (index, (path, stamp)) in layout.previous.iter().enumerate() {
+            let backup = backup_dir.path().join(index.to_string());
+            OutputStamp::verify(path, Some(stamp))?;
+            fs::rename(path, &backup)?;
+            backups.push((path.clone(), backup));
+        }
+        for (path, mut part) in parts {
+            part.acknowledge_backup();
+            let stamp = part.commit_stamped()?;
+            published.push((path, stamp));
         }
         Ok(())
     })();
     if let Err(error) = result {
         let mut rollback_errors = Vec::new();
-        for path in published.iter().rev() {
-            if let Err(e) = fs::remove_file(path)
-                && e.kind() != io::ErrorKind::NotFound
-            {
-                rollback_errors.push(format!("remove {}: {e}", path.display()));
+        for (path, stamp) in published.iter().rev() {
+            match OutputStamp::read(path) {
+                Ok(None) => {}
+                Ok(Some(now)) if &now == stamp => {
+                    if let Err(e) = fs::remove_file(path) {
+                        rollback_errors.push(format!("remove {}: {e}", path.display()));
+                    }
+                }
+                _ => rollback_errors.push(format!("changed output {}", path.display())),
             }
         }
         for (path, backup) in backups.iter().rev() {
-            if let Err(e) = fs::rename(backup, path) {
+            if let Err(e) = OutputStamp::verify(path, None) {
+                rollback_errors.push(format!("occupied {}: {e}", path.display()));
+            } else if let Err(e) = fs::rename(backup, path) {
                 rollback_errors.push(format!("restore {}: {e}", path.display()));
             }
         }
@@ -510,6 +558,9 @@ fn compress_impl(
         )));
     }
     let af = AtomicFile::new(dest)?;
+    let split = options.split_size_bytes
+        .map(|_| SplitLayout::capture(dest, sources))
+        .transpose()?;
     let entries = collect_sources(sources, &[dest, af.path()], limits)?;
     let file = File::options()
         .write(true)
@@ -566,8 +617,8 @@ fn compress_impl(
         .map_err(|e| ArchiveError::Io(e.into_error()))?;
     drop(out_file);
 
-    if let Some(chunk) = options.split_size_bytes
-        && split_zip_segments(af.path(), dest, chunk)?
+    if let (Some(chunk), Some(layout)) = (options.split_size_bytes, split)
+        && split_zip_segments(af.path(), &layout, chunk)?
     {
         // Split segments written (.zip.001..N); drop temp file without committing.
         return Ok(());
@@ -1175,7 +1226,7 @@ fn search_entries<R: Read + Seek>(
         let scan_res = crate::content_search::with_scan_buf(|buf| -> Result<()> {
             while !scanner.is_done() {
                 check_cancelled()?;
-                let n = limited.read(buf).map_err(classify_io)?;
+                let n = scanner.read_chunk(&mut limited, buf).map_err(classify_io)?;
                 if n == 0 {
                     break;
                 }
@@ -2093,6 +2144,7 @@ pub(crate) fn add_files_with_limits(
     check_cancelled()?;
     ensure_plain_no_split(archive)?;
     let pw = password.filter(|p| !p.is_empty());
+    super::source_names::check_edit_roots(sources)?;
     let additions = collect_add_sources(sources, dest_dir, archive, limits)?;
     let mut zip = open_for_edit(archive, pw)?;
     let total = zip.len();
@@ -2392,15 +2444,41 @@ mod edit_tests {
         std::fs::write(first_stage.path(), b"new first").unwrap();
         // Deliberately omit the second staged file to trigger a late rename
         // failure, after both original destinations have been backed up.
+        let third = dir.path().join("archive.zip.003");
+        std::fs::write(&third, b"old third").unwrap();
+        let layout = SplitLayout {
+            dir: dir.path().to_path_buf(),
+            base: "archive.zip".to_owned(),
+            previous: [&first, &second, &third].map(|path| {
+                (path.clone(), OutputStamp::read(path).unwrap().unwrap())
+            }).into_iter().collect(),
+        };
         let result = publish_split_parts(
-            dir.path(),
+            &layout,
             vec![(first.clone(), first_stage), (second.clone(), second_stage)],
         );
         assert!(result.is_err());
         assert_eq!(std::fs::read(&first).unwrap(), b"old first");
         assert_eq!(std::fs::read(&second).unwrap(), b"old second");
-        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
+        assert_eq!(std::fs::read(&third).unwrap(), b"old third");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 3);
     }
+
+    #[test]
+    fn split_publication_rejects_a_new_sibling_even_before_staging() {
+        let dir = tempfile::tempdir().unwrap();
+        let layout = SplitLayout::capture(&dir.path().join("archive.zip"), &[]).unwrap();
+        let first = dir.path().join("archive.zip.001");
+        let third = dir.path().join("archive.zip.003");
+        std::fs::write(&third, b"another application").unwrap();
+        let stage = AtomicFile::new(&first).unwrap();
+        std::fs::write(stage.path(), b"new first").unwrap();
+        assert!(publish_split_parts(&layout, vec![(first.clone(), stage)]).is_err());
+        assert_eq!(std::fs::read(&third).unwrap(), b"another application");
+        assert!(!first.exists());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
     use crate::backend::list_detailed;
     use crate::format::Format;
     use tempfile::tempdir;

@@ -305,7 +305,7 @@ fn search_content_with_reader(
     crate::content_search::with_scan_buf(|buf| -> Result<()> {
         while !scanner.is_done() {
             check_cancelled()?;
-            let n = reader.read(buf)?;
+            let n = scanner.read_chunk(&mut reader, buf)?;
             if n == 0 {
                 break;
             }

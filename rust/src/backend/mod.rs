@@ -3,6 +3,7 @@
 pub mod rar;
 pub mod sevenz;
 pub mod single;
+mod source_names;
 pub mod tar;
 pub mod zip;
 
@@ -236,15 +237,17 @@ pub fn collect_sources(
     let exclude_set = ExcludeSet::new(exclude);
     let mut out: Vec<SourceEntry> = Vec::new();
     let mut total: u64 = 0;
+    let mut roots = source_names::SourceNames::new(sources)?;
 
     for src in sources {
+        check_cancelled()?;
         let md = fs::symlink_metadata(src)?;
         if md.file_type().is_symlink() {
             log_warn(format!("skipping symlink source: {}", src.display()));
             continue;
         }
         if md.is_dir() {
-            let base = src.parent().unwrap_or_else(|| Path::new(""));
+            let root = roots.assign(src, true)?;
             for entry in WalkDir::new(src).follow_links(false).sort_by_file_name() {
                 check_cancelled()?;
                 let entry = entry.map_err(|e| {
@@ -262,10 +265,18 @@ pub fn collect_sources(
                     log_warn(format!("skipping symlink: {}", path.display()));
                     continue;
                 }
-                let rel = path.strip_prefix(base).map_err(|e| {
+                if !ft.is_dir() && !ft.is_file() {
+                    log_warn(format!("skipping non-file source: {}", path.display()));
+                    continue;
+                }
+                let rel = path.strip_prefix(src).map_err(|e| {
                     ArchiveError::invalid(format!("cannot relativise {}: {e}", path.display()))
                 })?;
-                let name = crate::io_util::sanitize_entry_name(&rel.to_string_lossy())?;
+                let name = if rel.as_os_str().is_empty() {
+                    root.clone()
+                } else {
+                    sanitize_entry_name(&format!("{root}/{}", rel.to_string_lossy()))?
+                };
                 let size = if ft.is_file() {
                     entry
                         .metadata()
@@ -302,11 +313,7 @@ pub fn collect_sources(
             if exclude_set.matches(src) {
                 continue;
             }
-            let name = src
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .ok_or_else(|| ArchiveError::invalid("source has no file name"))?;
-            let name = crate::io_util::sanitize_entry_name(&name)?;
+            let name = roots.assign(src, false)?;
             total = total.saturating_add(md.len());
             out.push(SourceEntry {
                 path: src.clone(),
@@ -334,6 +341,21 @@ pub fn collect_sources(
     Ok(out)
 }
 
+/// Reject a selected output, but keep excluding an old output nested inside
+/// a selected folder. Call before creating a temporary file or truncating data.
+fn check_compression_target(sources: &[PathBuf], dest: &Path) -> Result<()> {
+    if dest.try_exists()? {
+        let target = ExcludeSet::new(&[dest]);
+        for source in sources {
+            check_cancelled()?;
+            if target.matches(source) {
+                return Err(ArchiveError::invalid("archive output is also a selected input"));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Compress `sources` into `dest` using the given format.
 pub fn compress(
     sources: &[PathBuf],
@@ -342,6 +364,7 @@ pub fn compress(
     limits: &Limits,
     options: &CompressionOptions,
 ) -> Result<()> {
+    check_compression_target(sources, dest)?;
     match format {
         Format::Zip => zip::compress(sources, dest, limits, options),
         Format::SevenZ => sevenz::compress(sources, dest, limits, options),
@@ -461,6 +484,7 @@ pub fn compress_with_password(
     if password.is_empty() {
         return compress(sources, dest, format, limits, options);
     }
+    check_compression_target(sources, dest)?;
     match format {
         Format::Zip => {
             zip::compress_with_password(sources, dest, limits, password.as_bytes(), options)
@@ -494,12 +518,18 @@ pub fn extract_with_password(
 pub(crate) fn normalize_filter_names(names: &[String]) -> Result<Vec<String>> {
     let mut out = Vec::with_capacity(names.len());
     for name in names {
+        check_cancelled()?;
         if name.split(['/', '\\']).any(|segment| segment == "..") {
             return Err(ArchiveError::invalid(format!("invalid entry name: {name}")));
         }
         let clean = sanitize_entry_name(name)?;
         out.push(clean.trim_end_matches('/').to_string());
     }
+    // Selections are sets. Keep one sorted list for bounded prefix lookups,
+    // rather than formatting every selected path again for every archive entry.
+    out.sort_unstable();
+    out.dedup();
+    check_cancelled()?;
     Ok(out)
 }
 
@@ -521,12 +551,14 @@ fn normalize_entry_for_filter(entry: &str) -> String {
     s.trim_end_matches('/').to_string()
 }
 
+/// Require the sorted, deduplicated output of [normalize_filter_names].
+/// Match full path components only; selecting "album" must not include "album2".
 pub(crate) fn filter_matches(entry: &str, filters: &[String]) -> bool {
     let entry = normalize_entry_for_filter(entry);
-    filters.iter().any(|filter| {
-        let filter = filter.trim_end_matches('/');
-        !filter.is_empty() && (entry == filter || entry.starts_with(&format!("{filter}/")))
-    })
+    let selected = |name: &str| {
+        !name.is_empty() && filters.binary_search_by(|s| s.as_str().cmp(name)).is_ok()
+    };
+    selected(&entry) || entry.match_indices('/').any(|(end, _)| selected(&entry[..end]))
 }
 
 pub fn extract_filtered_with_limits(

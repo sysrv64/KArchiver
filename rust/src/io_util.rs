@@ -1050,6 +1050,7 @@ pub fn create_output_file(path: &Path) -> Result<File> {
 pub(crate) struct PendingOutput {
     temp: tempfile::TempPath,
     dest: PathBuf,
+    initial: Option<OutputStamp>,
 }
 
 impl PendingOutput {
@@ -1066,6 +1067,7 @@ impl PendingOutput {
             Self {
                 temp,
                 dest: dest.to_path_buf(),
+                initial: OutputStamp::read(dest)?,
             },
             file,
         ))
@@ -1078,6 +1080,7 @@ impl PendingOutput {
     pub(crate) fn commit(self) -> Result<()> {
         check_cancelled()?;
         validate_output_path(&self.dest)?;
+        OutputStamp::verify(&self.dest, self.initial.as_ref())?;
         self.temp.persist(&self.dest).map_err(|e| e.error)?;
         Ok(())
     }
@@ -1297,12 +1300,50 @@ impl Seek for ConcatReader {
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
+/// Best-effort check for another editor or file manager finishing first.
+/// This is not a filesystem lock: equal-length, same-time in-place changes
+/// and a writer racing the final rename cannot always be detected.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct OutputStamp {
+    len: u64,
+    modified: Option<SystemTime>,
+    #[cfg(unix)]
+    file_id: (u64, u64),
+}
+
+impl OutputStamp {
+    pub(crate) fn read(path: &Path) -> Result<Option<Self>> {
+        let md = match fs::symlink_metadata(path) {
+            Ok(md) if md.is_file() => md,
+            Ok(_) => return Err(ArchiveError::invalid("archive output is not a regular file")),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e.into()),
+        };
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+        Ok(Some(Self {
+            len: md.len(),
+            modified: md.modified().ok(),
+            #[cfg(unix)]
+            file_id: (md.dev(), md.ino()),
+        }))
+    }
+
+    pub(crate) fn verify(path: &Path, expected: Option<&Self>) -> Result<()> {
+        if Self::read(path)?.as_ref() != expected {
+            return Err(ArchiveError::invalid("archive destination changed during write"));
+        }
+        Ok(())
+    }
+}
+
 /// A temporary file next to the destination that is renamed into place on
 /// [`AtomicFile::commit`]. Dropping without committing removes the temp file.
 #[derive(Debug)]
 pub struct AtomicFile {
     tmp: PathBuf,
     dest: PathBuf,
+    initial: Option<OutputStamp>,
     committed: bool,
 }
 
@@ -1314,18 +1355,16 @@ impl AtomicFile {
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or_else(|| Path::new("."));
         fs::create_dir_all(parent)?;
-        let name = dest
-            .file_name()
-            .ok_or_else(|| ArchiveError::invalid("destination has no file name"))?
-            .to_string_lossy();
+        dest.file_name()
+            .ok_or_else(|| ArchiveError::invalid("destination has no file name"))?;
         let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or(0);
+        // The destination itself can already use every byte of NAME_MAX.
         let tmp = parent.join(format!(
-            ".{}.karchiver-tmp.{}.{}.{}",
-            name,
+            ".karchiver-tmp.{}.{}.{}",
             std::process::id(),
             nanos,
             seq
@@ -1333,6 +1372,7 @@ impl AtomicFile {
         Ok(Self {
             tmp,
             dest: dest.to_path_buf(),
+            initial: OutputStamp::read(dest)?,
             committed: false,
         })
     }
@@ -1342,14 +1382,25 @@ impl AtomicFile {
         &self.tmp
     }
 
+    /// A validated split-volume transaction just moved this destination
+    /// into its backup directory. Publishing now requires an empty slot.
+    pub(crate) fn acknowledge_backup(&mut self) {
+        self.initial = None;
+    }
+
     /// Atomically move the temp file over the destination.
-    pub fn commit(mut self) -> Result<()> {
-        if let Ok(file) = File::options().write(true).open(&self.tmp) {
-            file.sync_all()?;
-        }
+    pub fn commit(self) -> Result<()> {
+        self.commit_stamped().map(|_| ())
+    }
+
+    pub(crate) fn commit_stamped(mut self) -> Result<OutputStamp> {
+        File::options().write(true).open(&self.tmp)?.sync_all()?;
+        let stamp = OutputStamp::read(&self.tmp)?
+            .ok_or_else(|| ArchiveError::invalid("temporary archive disappeared"))?;
+        OutputStamp::verify(&self.dest, self.initial.as_ref())?;
         fs::rename(&self.tmp, &self.dest)?;
         self.committed = true;
-        Ok(())
+        Ok(stamp)
     }
 }
 
@@ -1519,6 +1570,20 @@ mod tests {
 
     fn root() -> PathBuf {
         PathBuf::from("/tmp/karchiver-dest")
+    }
+
+    #[test]
+    fn pending_output_preserves_an_edit_completed_during_extraction() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("notes.txt");
+        fs::write(&dest, "old").unwrap();
+        let (pending, mut writer) = PendingOutput::new(&dest).unwrap();
+        writer.write_all(b"extracted").unwrap();
+        drop(writer);
+        fs::write(&dest, "later edit").unwrap();
+        assert!(pending.commit().is_err());
+        assert_eq!(fs::read_to_string(&dest).unwrap(), "later edit");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
     #[test]
