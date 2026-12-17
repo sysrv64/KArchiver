@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="bridge_check_space">检查空间</string>
+    <string name="bridge_checking">正在检查 ZIP 和目标文件夹…</string>
+    <string name="bridge_choose_folder">选择其他文件夹</string>
+    <string name="bridge_back">返回</string>
+    <string name="bridge_refresh">重新检查</string>
+    <string name="bridge_unsupported">无法估算。请使用未加密的本地单卷 ZIP 和可直接访问的文件夹。部分 ZIP 格式暂不支持。</string>
+    <string name="bridge_empty_folder">请选择空文件夹或新建文件夹。不会将现有文件所占的空间计入可用空间。</string>
+    <string name="bridge_stale">估算已过期或文件已更改。请重新检查。</string>
+    <string name="bridge_required">预计需要 %1$s</string>
+    <string name="bridge_reserve">已包含 %1$s 预留空间</string>
+    <string name="bridge_available">可用空间：%1$s</string>
+    <string name="bridge_shortfall">含预留空间，预计还需 %1$s</string>
+    <string name="bridge_advisory">根据 ZIP 中记录的大小估算。不会占用预留空间，也不会更改压缩包。解压仍有可能失败。</string>
+    <string name="bridge_bytes">字节</string>
+    <string name="bridge_kib">KiB</string>
+    <string name="bridge_mib">MiB</string>
+    <string name="bridge_gib">GiB</string>
+    <string name="bridge_tib">TiB</string>
+</resources>

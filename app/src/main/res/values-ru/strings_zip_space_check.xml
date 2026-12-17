@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="bridge_check_space">Проверить место</string>
+    <string name="bridge_checking">Проверяем ZIP и папку…</string>
+    <string name="bridge_choose_folder">Выбрать другую папку</string>
+    <string name="bridge_back">Назад</string>
+    <string name="bridge_refresh">Пересчитать</string>
+    <string name="bridge_unsupported">Оценка недоступна. Нужен локальный однотомный ZIP без шифрования и папка с прямым доступом. Не все варианты ZIP поддерживаются.</string>
+    <string name="bridge_empty_folder">Выберите пустую или новую папку. Существующие файлы не считаются свободным местом.</string>
+    <string name="bridge_stale">Оценка устарела или файлы изменились. Повторите проверку.</string>
+    <string name="bridge_required">Понадобится ≈ %1$s</string>
+    <string name="bridge_reserve">Из них %1$s в запасе</string>
+    <string name="bridge_available">Доступно: %1$s</string>
+    <string name="bridge_shortfall">С учётом запаса не хватает ≈ %1$s</string>
+    <string name="bridge_advisory">Расчёт по размерам из ZIP. Место не бронируется, архив не меняется. Распаковка всё равно может не удаться.</string>
+    <string name="bridge_bytes">Б</string>
+    <string name="bridge_kib">КиБ</string>
+    <string name="bridge_mib">МиБ</string>
+    <string name="bridge_gib">ГиБ</string>
+    <string name="bridge_tib">ТиБ</string>
+</resources>

@@ -17,6 +17,9 @@ val ephemeralDebugKeystore = envValue("KARCHIVER_DEBUG_KEYSTORE")
 // The Downloads reclaim preview can be built only as a distinct debug app.
 val bridgeDownloadsLab19 = providers.gradleProperty("karchiver.bridgeDownloadsLab19")
     .map { it.toBooleanStrict() }.orElse(false)
+// This flag controls a read-only estimate, not extraction or a lab mode.
+val bridgeSpaceCheck = providers.gradleProperty("karchiver.bridgeSpaceCheck")
+    .map { it.toBooleanStrict() }.orElse(true)
 val generatedJniLibsDir = layout.buildDirectory.dir("generated/jniLibs")
 
 android {
@@ -59,6 +62,7 @@ android {
         versionCode = 20261202
         versionName = "2026.12.2-beta"
         buildConfigField("boolean", "BRIDGE_DOWNLOADS_LAB_19", "false")
+        buildConfigField("boolean", "BRIDGE_SPACE_CHECK", bridgeSpaceCheck.get().toString())
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk {
@@ -163,6 +167,8 @@ dependencies {
     implementation(libs.nightzuku.provider)
 
     testImplementation(libs.junit)
+    testImplementation("org.json:json:20240303")
+    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:${libs.versions.coroutines.get()}")
     androidTestImplementation(libs.androidx.junit)
     androidTestImplementation(libs.androidx.espresso.core)
     androidTestImplementation(platform(libs.androidx.compose.bom))

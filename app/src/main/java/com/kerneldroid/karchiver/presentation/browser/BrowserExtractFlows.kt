@@ -1,6 +1,7 @@
 package com.kerneldroid.karchiver.presentation.browser
 
 import android.content.Context
+import android.os.Build
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -35,7 +36,13 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.kerneldroid.karchiver.BuildConfig
 import com.kerneldroid.karchiver.R
+import com.kerneldroid.karchiver.data.space.LocalVolume
+import com.kerneldroid.karchiver.data.space.SpaceCheckRequest
+import com.kerneldroid.karchiver.data.space.SpaceCheckResult
+import com.kerneldroid.karchiver.data.space.inspectLocalArchive
 import com.kerneldroid.karchiver.presentation.components.AppSymbols
 import com.kerneldroid.karchiver.presentation.components.Icon
 import com.kerneldroid.karchiver.presentation.components.PasswordErrorKind
@@ -56,7 +63,9 @@ internal fun BrowserExtractFlows(
     pendingExtract: File?,
     onPendingExtractChange: (File?) -> Unit,
     snackbar: SnackbarHostState,
-    scope: CoroutineScope
+    scope: CoroutineScope,
+    spaceCheckEnabled: Boolean = BuildConfig.BRIDGE_SPACE_CHECK,
+    inspectSpace: suspend (SpaceCheckRequest) -> SpaceCheckResult = ::inspectLocalArchive
 ) {
     val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
@@ -69,6 +78,7 @@ internal fun BrowserExtractFlows(
     var showFolderPicker by remember(pendingExtract?.absolutePath) { mutableStateOf(false) }
 
     pendingExtract?.let { file ->
+        var checkingSpace by remember(file.absolutePath) { mutableStateOf(false) }
         var password by remember(file.absolutePath) { mutableStateOf("") }
         val isTempCacheCopy by produceState(
             initialValue = isInsideCacheDirFast(context, file),
@@ -85,6 +95,40 @@ internal fun BrowserExtractFlows(
         }
         val newFolder = remember(extractBaseDir.absolutePath, file.name) {
             File(extractBaseDir, safeExtractionFolderName(file.name))
+        }
+        val checkDestination = when (extractDest) {
+            ExtractDest.HERE -> extractBaseDir
+            ExtractDest.NEW_FOLDER -> newFolder
+            ExtractDest.CUSTOM -> extractCustomDir
+        }
+        val canCheck = BuildConfig.BRIDGE_SPACE_CHECK && spaceCheckEnabled && Build.VERSION.SDK_INT >= 27 &&
+            file.name.endsWith(".zip", ignoreCase = true) && password.isEmpty() && !extractDeleteAfter
+        if (canCheck && checkingSpace && checkDestination != null) {
+            // Replace this dialog, rather than offering Extract beside a possibly stale number.
+            // The picker below stays the normal picker. Returning always starts a new check.
+            if (!showFolderPicker) {
+                val roots by vm.volumes.collectAsStateWithLifecycle()
+                val grants by vm.safGrants.collectAsStateWithLifecycle()
+                val forced by vm.forcedSaf.collectAsStateWithLifecycle()
+                val state by vm.state.collectAsStateWithLifecycle()
+                val active by vm.activeTaskCount.collectAsStateWithLifecycle()
+                val request = SpaceCheckRequest(
+                    archive = file,
+                    destination = checkDestination,
+                    volumes = roots.map { LocalVolume(it.id, it.root) },
+                    providerVolumes = grants.keys + forced,
+                    excludedRoots = listOfNotNull(vm.repository.tempDir, File(context.applicationInfo.dataDir)),
+                    elevated = state.elevationMode != "off",
+                    activeWork = active > 0
+                )
+                SpaceCheckDialog(
+                    request = request,
+                    onDismiss = { checkingSpace = false },
+                    onChooseFolder = { showFolderPicker = true },
+                    inspect = inspectSpace
+                )
+            }
+            return@let
         }
         AlertDialog(
             onDismissRequest = { onPendingExtractChange(null) },
@@ -117,6 +161,11 @@ internal fun BrowserExtractFlows(
                             showFolderPicker = true
                         }
                     )
+                    if (canCheck && checkDestination != null) {
+                        TextButton(onClick = { checkingSpace = true }) {
+                            Text(stringResource(R.string.bridge_check_space))
+                        }
+                    }
                     if (!isTempCacheCopy) {
                         Spacer(Modifier.height(4.dp))
                         Row(

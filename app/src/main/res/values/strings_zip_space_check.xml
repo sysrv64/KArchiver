@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="bridge_check_space">Check space</string>
+    <string name="bridge_checking">Checking the ZIP and destination…</string>
+    <string name="bridge_choose_folder">Choose another folder</string>
+    <string name="bridge_back">Back</string>
+    <string name="bridge_refresh">Check again</string>
+    <string name="bridge_unsupported">No estimate. Use a local, single-volume ZIP without encryption and a directly accessible folder. Some ZIP layouts are not supported.</string>
+    <string name="bridge_empty_folder">Choose an empty folder or a new folder. Existing items will not be counted as free space.</string>
+    <string name="bridge_stale">The estimate expired or the files changed. Check again.</string>
+    <string name="bridge_required">Estimated need: %1$s</string>
+    <string name="bridge_reserve">Includes a %1$s reserve</string>
+    <string name="bridge_available">Available: %1$s</string>
+    <string name="bridge_shortfall">Short by about %1$s including reserve</string>
+    <string name="bridge_advisory">Based on declared sizes. No space is reserved and the ZIP is not changed. Extraction can still fail.</string>
+    <string name="bridge_bytes">B</string>
+    <string name="bridge_kib">KiB</string>
+    <string name="bridge_mib">MiB</string>
+    <string name="bridge_gib">GiB</string>
+    <string name="bridge_tib">TiB</string>
+</resources>
