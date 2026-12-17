@@ -1006,6 +1006,18 @@ fun KArchiverRoot(
                 targetOffsetX = { (it * KArchiverMotion.WIDTH_FRACTION).toInt() },
                 animationSpec = KArchiverMotion.spatialSpring
             ) + fadeOut(animationSpec = KArchiverMotion.fadeSpring)
+        },
+        predictivePopEnterTransition = {
+            slideInHorizontally(
+                initialOffsetX = { -(it * KArchiverMotion.WIDTH_FRACTION).toInt() },
+                animationSpec = KArchiverMotion.spatialSpring
+            ) + fadeIn(animationSpec = KArchiverMotion.fadeSpring)
+        },
+        predictivePopExitTransition = {
+            slideOutHorizontally(
+                targetOffsetX = { (it * KArchiverMotion.WIDTH_FRACTION).toInt() },
+                animationSpec = KArchiverMotion.spatialSpring
+            ) + fadeOut(animationSpec = KArchiverMotion.fadeSpring)
         }
     ) {
         composable(RootRoute.BROWSER) {
