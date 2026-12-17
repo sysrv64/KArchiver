@@ -10,6 +10,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.graphics.Color
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
@@ -22,6 +23,7 @@ import com.kerneldroid.karchiver.data.LocaleStore
 import com.kerneldroid.karchiver.data.SettingsRepository
 import com.kerneldroid.karchiver.data.ThemeMode
 import com.kerneldroid.karchiver.presentation.KArchiverRoot
+import com.kerneldroid.karchiver.presentation.browser.DownloadsLab19Landing
 import com.kerneldroid.karchiver.presentation.onboard.OnboardScreen
 import com.kerneldroid.karchiver.presentation.onboard.hasStoragePermission
 import com.kerneldroid.karchiver.text.api.KArchiverTextRuntime
@@ -91,6 +93,21 @@ class MainActivity : ComponentActivity() {
                 seedColor = prefs.seedColor?.let { Color(it.toULong()) },
                 microAnimations = prefs.microAnimations
             ) {
+                val offerDownloadsLab = BuildConfig.DEBUG && BuildConfig.BRIDGE_DOWNLOADS_LAB_19 &&
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+                    intent?.action == Intent.ACTION_MAIN
+                var showDownloadsLab by rememberSaveable { mutableStateOf(true) }
+                if (offerDownloadsLab && showDownloadsLab && incomingFile.value == null) {
+                    DownloadsLab19Landing(
+                        onOpen = {
+                            startActivity(Intent().setClassName(
+                                this@MainActivity, "dev.samy.downloads.DownloadsActivity"
+                            ))
+                        },
+                        onBrowser = { showDownloadsLab = false }
+                    )
+                    return@KArchiverTheme
+                }
                 var hasPerm by remember { mutableStateOf(hasStoragePermission(this)) }
                 LifecycleResumeEffect(Unit) {
                     val now = hasStoragePermission(this@MainActivity)

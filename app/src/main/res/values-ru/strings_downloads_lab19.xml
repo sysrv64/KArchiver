@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="downloads_lab19_title">Bridge Lab 19</string>
+    <string name="downloads_lab19_notice">Проверяйте ZIP из «Загрузок» на одноразовой копии. Исходник меняется только после подтверждения проверенного среза.</string>
+    <string name="downloads_lab19_open">ZIP из «Загрузок» · по одному файлу</string>
+    <string name="downloads_lab19_browser">Открыть обычный проводник</string>
+</resources>

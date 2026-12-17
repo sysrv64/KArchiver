@@ -1,0 +1,48 @@
+// SPDX-License-Identifier: GPL-3.0-only
+package dev.samy.downloads;
+import java.io.*;
+import java.nio.file.*;
+import java.nio.channels.FileChannel;
+import static dev.samy.downloads.Bits.need;
+
+public final class Host extends DownloadJob {
+    final String fault;
+    Host(String fault){super(new File("journal"));this.fault=fault;}
+    static String id(Path p,String k)throws Exception{return Files.getAttribute(p,"unix:"+k).toString();}
+    final class Local extends F {
+        final RandomAccessFile f;
+        final boolean source;
+        Local(Path p,String mode)throws Exception{
+            super(id(p,"dev")+":"+id(p,"ino"),id(p,"dev"));
+            f=new RandomAccessFile(p.toFile(),mode);source=p.equals(Paths.get("archive.zip"));
+        }
+        int size()throws Exception{return Math.toIntExact(f.length());}
+        public void read(int at,byte[] bytes,int size)throws Exception{f.seek(at);f.readFully(bytes,0,size);}
+        void write(int at,byte[] b,int off,int n)throws Exception{
+            boolean stop=fault.equals(source?"mid-patch":"mid-output");
+            f.seek(at);f.write(b,off,stop?n/2:n);
+            if(stop){sync();Runtime.getRuntime().halt(91);}
+        }
+        void sync()throws Exception{f.getFD().sync();}
+        void truncate(int n)throws Exception{
+            if(fault.equals("before-truncate"))Runtime.getRuntime().halt(91);
+            f.setLength(n);sync();
+            if(fault.equals("after-truncate"))Runtime.getRuntime().halt(91);
+        }
+        public void close()throws IOException{f.close();}
+    }
+    void syncDir()throws Exception{try(FileChannel c=FileChannel.open(directory.toPath())){c.force(true);}}
+    void trust(String u,boolean tree)throws Exception{need(u.equals(tree?"out":"archive.zip"),"Wrong test object");}
+    F open(String u,String mode)throws Exception{Path p=Paths.get(u);need(Files.isRegularFile(p),"Missing file");return new Local(p,mode);}
+    String create(String u,String name)throws Exception{return Files.createFile(Paths.get(u,name)).toString();}
+    void say(String line){System.out.println(line);}
+    public static void main(String[] args)throws Exception{
+        Host job=new Host(args.length>1?args[1]:"");
+        switch(args[0]){
+            case "select":job.select("archive.zip");job.folder("out");break;
+            case "publish":job.publish();break;
+            case "cut":job.cut();break;
+            default:throw new AssertionError();
+        }
+    }
+}

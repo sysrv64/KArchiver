@@ -14,6 +14,9 @@ fun envValue(name: String): String? =
 
 val releaseKeystore = envValue("KARCHIVER_KEYSTORE")
 val ephemeralDebugKeystore = envValue("KARCHIVER_DEBUG_KEYSTORE")
+// The Downloads reclaim preview can be built only as a distinct debug app.
+val bridgeDownloadsLab19 = providers.gradleProperty("karchiver.bridgeDownloadsLab19")
+    .map { it.toBooleanStrict() }.orElse(false)
 val generatedJniLibsDir = layout.buildDirectory.dir("generated/jniLibs")
 
 android {
@@ -55,6 +58,7 @@ android {
         targetSdk = 37
         versionCode = 20261202
         versionName = "2026.12.2-beta"
+        buildConfigField("boolean", "BRIDGE_DOWNLOADS_LAB_19", "false")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk {
@@ -73,6 +77,11 @@ android {
             signingConfigs.findByName("release")?.let { signingConfig = it }
         }
         debug {
+            if (bridgeDownloadsLab19.get()) {
+                applicationIdSuffix = ".bridgedownloadslab19"
+                versionNameSuffix = "-bridge-downloads-lab19"
+                buildConfigField("boolean", "BRIDGE_DOWNLOADS_LAB_19", "true")
+            }
             isMinifyEnabled = false
             isShrinkResources = false
             (signingConfigs.findByName("debugEphemeral") ?: signingConfigs.getByName("debug"))
@@ -93,6 +102,13 @@ android {
         compose = true
         aidl = true
         buildConfig = true
+    }
+    if (bridgeDownloadsLab19.get()) {
+        require(!file("src/debug/AndroidManifest.xml").exists()) {
+            "Merge any future debug manifest explicitly before enabling Bridge Lab 19"
+        }
+        sourceSets.getByName("debug").manifest.srcFile("src/downloadsLab19/AndroidManifest.xml")
+        sourceSets.getByName("debug").java.srcDir("src/downloadsLab19/java")
     }
     packaging {
         jniLibs {
@@ -220,6 +236,9 @@ val cargoBuildTask = tasks.register<CargoBuildTask>("cargoBuild") {
 }
 
 androidComponents {
+    beforeVariants(selector().withBuildType("release")) {
+        if (bridgeDownloadsLab19.get()) it.enable = false
+    }
     onVariants { variant ->
         variant.sources.jniLibs?.addGeneratedSourceDirectory(
             cargoBuildTask,

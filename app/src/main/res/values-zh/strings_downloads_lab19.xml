@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="downloads_lab19_title">Bridge Lab 19</string>
+    <string name="downloads_lab19_notice">请使用一次性副本测试「下载」中的 ZIP。只有确认已校验的截短操作后才会修改原件。</string>
+    <string name="downloads_lab19_open">下载目录中的 ZIP · 逐个解压</string>
+    <string name="downloads_lab19_browser">打开普通文件浏览器</string>
+</resources>
