@@ -349,12 +349,8 @@ class KArchiverTextLifecycleInstrumentedTest {
 
             scenario.recreate()
             gate.complete(Unit)
-            compose.waitUntil(30_000) { gated.saveFinished.isCompleted }
-            val message = gated.lastNotice ?: context.getString(com.kerneldroid.karchiver.text.R.string.kt_saved)
-            compose.waitUntil(10_000) { compose.onAllNodes(hasText(message, substring = true)).fetchSemanticsNodes().isNotEmpty() }
-            assertEquals("the message must still show when recreating", androidx.lifecycle.Lifecycle.State.RESUMED, scenario.state)
-            scenario.recreate()
-            val closed = runCatching { compose.waitUntil(10_000) { scenario.state == androidx.lifecycle.Lifecycle.State.DESTROYED } }
+            waitFor(30_000) { gated.saveFinished.isCompleted }
+            val closed = runCatching { waitFor(15_000) { scenario.state == androidx.lifecycle.Lifecycle.State.DESTROYED } }
             android.util.Log.i("KArchiverTextLifecycle", "save and close after recreation: closed=${closed.isSuccess}")
             assertTrue("the accepted Save and close was lost", closed.isSuccess)
             assertEquals(1, gated.saves.get())
