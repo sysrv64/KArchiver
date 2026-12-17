@@ -12,7 +12,9 @@ import android.provider.OpenableColumns
 import android.system.Os
 import java.io.File
 import java.io.InputStream
-import java.util.UUID
+import java.nio.file.Files
+import java.nio.file.StandardOpenOption
+import kotlinx.coroutines.CancellationException
 
 object IncomingUriResolver {
 
@@ -319,20 +321,32 @@ object IncomingUriResolver {
     }
 
     private fun copyToCache(context: Context, uri: Uri): File? = runCatching {
-        val rawName = queryDisplayName(context.contentResolver, uri)
-            ?: uri.lastPathSegment
-        val safeName = sanitizeIncomingFileName(rawName)
-        val dir = File(File(context.cacheDir, "incoming"), UUID.randomUUID().toString()).apply { mkdirs() }
+        val resolver = context.contentResolver
+        val safeName = sanitizeIncomingFileName(queryDisplayName(resolver, uri) ?: uri.lastPathSegment)
+        val size = querySize(resolver, uri)
+        val root = File(context.cacheDir, "incoming").apply { mkdirs() }
+        val cap = stagingBudget(root).coerceAtMost(MAX_CACHE_COPY_BYTES)
+        if (size != null && size > cap) return null
+        val dir = Files.createTempDirectory(root.toPath(), "open-").toFile()
         val out = File(dir, safeName)
-        val ok = context.contentResolver.openInputStream(uri)?.use { input ->
-            copyStreamWithLimit(input, out, MAX_CACHE_COPY_BYTES)
-        } ?: false
-        if (!ok) {
-            runCatching { deleteSingle(dir) }
-            return null
+        var ready = false
+        try {
+            ready = resolver.openInputStream(uri)?.use { input ->
+                copyStreamWithLimit(input, out, cap, size)
+            } ?: false
+            out.takeIf { ready }
+        } finally {
+            if (!ready) runCatching { deleteSingle(dir) }
         }
-        out
     }.getOrNull()
+
+    internal fun stagingBudget(dir: File): Long {
+        val available = dir.usableSpace
+        // Some storage implementations cannot report available bytes. Keep a
+        // finite ceiling in that case, and retain 16 MiB for normal app I/O.
+        return if (available <= 0L) MAX_CACHE_COPY_BYTES
+            else (available - 16L * 1024L * 1024L).coerceAtLeast(0L)
+    }
 
     internal fun sanitizeIncomingFileName(rawName: String?): String {
         val tail = rawName
@@ -348,34 +362,50 @@ object IncomingUriResolver {
         if (cleaned.isEmpty() || cleaned == "." || cleaned == "..") {
             return "incoming-${System.currentTimeMillis()}"
         }
-        return if (cleaned.length > 200) cleaned.takeLast(200) else cleaned
+        // Keep the suffix without cutting a supplementary character or
+        // exceeding the local 255-byte component limit on multilingual names.
+        var start = cleaned.length
+        var bytes = 0
+        while (start > 0) {
+            val codePoint = cleaned.codePointBefore(start)
+            val prev = start - Character.charCount(codePoint)
+            val width = when {
+                codePoint <= 0x7f -> 1
+                codePoint <= 0x7ff -> 2
+                codePoint <= 0xffff -> 3
+                else -> 4
+            }
+            if (bytes + width > 255 || cleaned.length - prev > 200) break
+            bytes += width
+            start = prev
+        }
+        return cleaned.substring(start)
     }
 
     internal fun copyStreamWithLimit(
         input: InputStream,
         out: File,
-        maxBytes: Long = MAX_CACHE_COPY_BYTES
+        maxBytes: Long = MAX_CACHE_COPY_BYTES,
+        expectedBytes: Long? = null,
+        isCancelled: () -> Boolean = { false }
     ): Boolean {
-        val buffer = ByteArray(64 * 1024)
-        var total = 0L
+        var created = false
+        var ready = false
         return try {
-            out.outputStream().use { output ->
-                while (true) {
-                    val n = input.read(buffer)
-                    if (n < 0) break
-                    total += n
-                    if (total > maxBytes) {
-                        output.close()
-                        runCatching { out.delete() }
-                        return false
-                    }
-                    output.write(buffer, 0, n)
-                }
+            checkIncomingTransferActive(isCancelled)
+            Files.newOutputStream(out.toPath(), StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE).use { stream ->
+                created = true
+                transferStream(input, stream, isCancelled, expectedBytes, maxBytes = maxBytes)
             }
+            checkIncomingTransferActive(isCancelled)
+            ready = true
             true
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Exception) {
-            runCatching { out.delete() }
             false
+        } finally {
+            if (created && !ready) runCatching { out.delete() }
         }
     }
 
