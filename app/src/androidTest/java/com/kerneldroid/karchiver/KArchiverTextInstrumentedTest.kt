@@ -20,6 +20,8 @@ import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
 import androidx.test.runner.lifecycle.Stage
 import com.kerneldroid.karchiver.data.KArchiverTextBackend
 import com.kerneldroid.karchiver.data.SettingsRepository
+import com.kerneldroid.karchiver.presentation.browser.isKArchiverText
+import com.kerneldroid.karchiver.presentation.browser.queryArchiveOpenWith
 import com.kerneldroid.karchiver.presentation.browser.queryOpenWith
 import com.kerneldroid.karchiver.text.api.KArchiverTextRuntime
 import com.kerneldroid.karchiver.text.api.OwnProviderLaunchRegistry
@@ -31,6 +33,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.util.UUID
 import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
 import java.util.zip.ZipOutputStream
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -184,6 +187,44 @@ class KArchiverTextInstrumentedTest {
             assertEquals(Lifecycle.State.RESUMED, scenario.state)
         }
         TextSessionStore.remove(source.sessionKey)
+    }
+
+    @Test
+    fun editableArchiveRoundTripKeepsSiblingAndRejectsReadOnlySave() {
+        val archive = File(workDir, "roundtrip.zip")
+        ZipOutputStream(FileOutputStream(archive)).use { zip ->
+            for ((name, text) in listOf("docs/note.txt" to "before", "sibling.dat" to "keep")) {
+                zip.putNextEntry(ZipEntry(name))
+                zip.write(text.toByteArray())
+                zip.closeEntry()
+            }
+        }
+        val backend = KArchiverTextBackend(context)
+        val source = TextDocumentSource.ArchiveEntry(
+            archive.absolutePath, "docs/note.txt", editable = true, isEncrypted = false
+        )
+        runBlocking {
+            val loaded = backend.loadDocument(source).getOrThrow()
+            assertEquals(TextAccessMode.ARCHIVE_EDITABLE, loaded.accessMode)
+            assertEquals("before", String(loaded.bytes))
+            val original = archive.readBytes()
+            assertTrue(backend.saveDocument(source.copy(editable = false), "bad".toByteArray()).isFailure)
+            assertTrue(original.contentEquals(archive.readBytes()))
+            backend.saveDocument(loaded.source, "after".toByteArray()).getOrThrow()
+        }
+        ZipFile(archive).use { zip ->
+            fun content(name: String) = zip.getInputStream(zip.getEntry(name)).reader().use { it.readText() }
+            assertEquals("after", content("docs/note.txt"))
+            assertEquals("keep", content("sibling.dat"))
+        }
+    }
+
+    @Test
+    fun archivePickerFindsTextBeforeAnyEntryIsExtracted() {
+        val name = "chooser-${UUID.randomUUID()}.md"
+        val apps = runBlocking { queryArchiveOpenWith(context, "docs/$name") }
+        assertTrue(apps.any { it.isKArchiverText(context) })
+        assertTrue(!File(context.cacheDir, "explorer-chooser/$name").exists())
     }
 
     @Test

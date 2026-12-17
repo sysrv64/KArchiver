@@ -3,8 +3,14 @@ package com.kerneldroid.karchiver.data.archive
 import android.content.Context
 import android.content.Intent
 import com.kerneldroid.karchiver.R
+import com.kerneldroid.karchiver.data.ArchiveOutputConflictException
 import com.kerneldroid.karchiver.data.CompressFormat
 import com.kerneldroid.karchiver.data.ConflictPolicy
+import com.kerneldroid.karchiver.data.RustBridge
+import com.kerneldroid.karchiver.data.SplitVolumeConflictException
+import com.kerneldroid.karchiver.data.TransferLengthException
+import com.kerneldroid.karchiver.data.TransferSourceChangedException
+import com.kerneldroid.karchiver.data.normalizeArchiveName
 import java.io.File
 
 enum class OpKind { COMPRESS, EXTRACT, COPY, MOVE }
@@ -15,163 +21,124 @@ sealed interface OpOutcome {
     data object Cancelled : OpOutcome
 }
 
-internal data class OpSpec(
+internal class OpSpec(
     val taskId: Long,
     val kind: OpKind,
     val label: String,
-    val srcPaths: List<String>?,
-    val archivePath: String?,
-    val destPath: String,
-    val formatName: String?,
+    sources: List<File>,
+    dest: File,
     val elevationMode: String,
-    val onlyNames: List<String>?,
+    val format: CompressFormat = CompressFormat.ZIP,
+    onlyNames: List<String>? = null,
     val level: Int = -1,
     val encryptHeader: Boolean = true,
     val splitSizeBytes: Long = 0L,
     val relaxLimits: Boolean = false,
-    val policyName: String? = null,
-    val existingNames: List<String>? = null
-)
+    val policy: ConflictPolicy = ConflictPolicy.REPLACE,
+    existingNames: Set<String>? = null
+) {
+    // The service runs in the UI process and is START_NOT_STICKY. Keep the same
+    // one-process lifetime as TaskManager, without putting unbounded arrays
+    // into the Android Binder transaction. Snapshot caller-owned collections.
+    val sources = sources.map { it.absoluteFile }
+    val dest = dest.absoluteFile
+    val onlyNames = onlyNames?.toList()
+    val existingNames = existingNames?.toSet()
 
-internal fun buildExtractIntent(
-    context: Context,
-    taskId: Long,
-    archive: File,
-    destDir: File,
-    elevationMode: String,
-    onlyNames: List<String>?,
-    relaxLimits: Boolean
-): Intent = Intent(context, ArchiveService::class.java).apply {
-    action = ArchiveService.ACTION_START
-    putExtra(ArchiveService.EXTRA_TASK_ID, taskId)
-    putExtra(ArchiveService.EXTRA_KIND, OpKind.EXTRACT.name)
-    putExtra(ArchiveService.EXTRA_LABEL, archive.name)
-    putExtra(ArchiveService.EXTRA_ARCHIVE, archive.absolutePath)
-    putExtra(ArchiveService.EXTRA_DEST, destDir.absolutePath)
-    putExtra(ArchiveService.EXTRA_ELEVATION, elevationMode)
-    if (onlyNames != null) putExtra(ArchiveService.EXTRA_ONLY_NAMES, onlyNames.toTypedArray())
-    if (relaxLimits) putExtra(ArchiveService.EXTRA_RELAX_LIMITS, true)
-}
+    // Lexical, never filesystem I/O on the main thread. A coarse common source
+    // scope can serialize unrelated jobs but never skips a nested path.
+    private val sourceScope = commonScope(this.sources)
+    private val writeScope = when {
+        kind != OpKind.COMPRESS -> this.dest
+        splitSizeBytes > 0L -> this.dest.parentFile ?: this.dest
+        else -> File(this.dest.parentFile, normalizeArchiveName(this.dest.name, format))
+    }.scopePath()
 
-internal fun buildCompressIntent(
-    context: Context,
-    taskId: Long,
-    sources: List<File>,
-    dest: File,
-    format: CompressFormat,
-    elevationMode: String,
-    level: Int,
-    encryptHeader: Boolean,
-    splitSizeBytes: Long
-): Intent = Intent(context, ArchiveService::class.java).apply {
-    action = ArchiveService.ACTION_START
-    putExtra(ArchiveService.EXTRA_TASK_ID, taskId)
-    putExtra(ArchiveService.EXTRA_KIND, OpKind.COMPRESS.name)
-    putExtra(ArchiveService.EXTRA_LABEL, dest.name)
-    putExtra(ArchiveService.EXTRA_SOURCES, sources.map { it.absolutePath }.toTypedArray())
-    putExtra(ArchiveService.EXTRA_DEST, dest.absolutePath)
-    putExtra(ArchiveService.EXTRA_FORMAT, format.name)
-    putExtra(ArchiveService.EXTRA_ELEVATION, elevationMode)
-    putExtra(ArchiveService.EXTRA_LEVEL, level)
-    putExtra(ArchiveService.EXTRA_ENCRYPT_HEADER, encryptHeader)
-    if (splitSizeBytes > 0L) putExtra(ArchiveService.EXTRA_SPLIT_SIZE_BYTES, splitSizeBytes)
-}
-
-internal fun buildPasteIntent(
-    context: Context,
-    taskId: Long,
-    sources: List<File>,
-    destDir: File,
-    move: Boolean,
-    policy: ConflictPolicy,
-    existingNames: Set<String>,
-    elevationMode: String,
-    label: String?
-): Intent = Intent(context, ArchiveService::class.java).apply {
-    action = ArchiveService.ACTION_START
-    putExtra(ArchiveService.EXTRA_TASK_ID, taskId)
-    putExtra(ArchiveService.EXTRA_KIND, if (move) OpKind.MOVE.name else OpKind.COPY.name)
-    putExtra(ArchiveService.EXTRA_LABEL, label ?: sources.firstOrNull()?.name ?: destDir.name)
-    putExtra(ArchiveService.EXTRA_SOURCES, sources.map { it.absolutePath }.toTypedArray())
-    putExtra(ArchiveService.EXTRA_DEST, destDir.absolutePath)
-    putExtra(ArchiveService.EXTRA_POLICY, policy.name)
-    putExtra(ArchiveService.EXTRA_EXISTING_NAMES, existingNames.toTypedArray())
-    putExtra(ArchiveService.EXTRA_ELEVATION, elevationMode)
-}
-
-internal fun parseArchiveOpSpec(intent: Intent): OpSpec? {
-    val taskId = intent.getLongExtra(ArchiveService.EXTRA_TASK_ID, 0L)
-    if (taskId <= 0L) return null
-    val kindName = intent.getStringExtra(ArchiveService.EXTRA_KIND) ?: return null
-    val kind = try {
-        OpKind.valueOf(kindName)
-    } catch (_: Exception) {
-        return null
-    }
-    val label = intent.getStringExtra(ArchiveService.EXTRA_LABEL) ?: ""
-    val elevationMode = intent.getStringExtra(ArchiveService.EXTRA_ELEVATION) ?: "off"
-    val dest = intent.getStringExtra(ArchiveService.EXTRA_DEST) ?: return null
-    return when (kind) {
-        OpKind.COMPRESS -> {
-            val src = intent.getStringArrayExtra(ArchiveService.EXTRA_SOURCES)?.toList()
-            val formatName = intent.getStringExtra(ArchiveService.EXTRA_FORMAT)
-            if (src.isNullOrEmpty() || formatName.isNullOrEmpty()) return null
-            OpSpec(
-                taskId = taskId,
-                kind = kind,
-                label = label,
-                srcPaths = src,
-                archivePath = null,
-                destPath = dest,
-                formatName = formatName,
-                elevationMode = elevationMode,
-                onlyNames = null,
-                level = intent.getIntExtra(ArchiveService.EXTRA_LEVEL, -1),
-                encryptHeader = intent.getBooleanExtra(ArchiveService.EXTRA_ENCRYPT_HEADER, true),
-                splitSizeBytes = intent.getLongExtra(ArchiveService.EXTRA_SPLIT_SIZE_BYTES, 0L)
-            )
-        }
-        OpKind.EXTRACT -> {
-            val archive = intent.getStringExtra(ArchiveService.EXTRA_ARCHIVE) ?: return null
-            val onlyNames = intent.getStringArrayExtra(ArchiveService.EXTRA_ONLY_NAMES)?.toList()
-            OpSpec(
-                taskId = taskId,
-                kind = kind,
-                label = label,
-                srcPaths = null,
-                archivePath = archive,
-                destPath = dest,
-                formatName = null,
-                elevationMode = elevationMode,
-                onlyNames = onlyNames,
-                relaxLimits = intent.getBooleanExtra(ArchiveService.EXTRA_RELAX_LIMITS, false)
-            )
-        }
-        OpKind.COPY, OpKind.MOVE -> {
-            val src = intent.getStringArrayExtra(ArchiveService.EXTRA_SOURCES)?.toList()
-            if (src.isNullOrEmpty()) return null
-            val policyName = intent.getStringExtra(ArchiveService.EXTRA_POLICY)
-            val existingNames = intent.getStringArrayExtra(ArchiveService.EXTRA_EXISTING_NAMES)?.toList()
-            OpSpec(
-                taskId = taskId,
-                kind = kind,
-                label = label,
-                srcPaths = src,
-                archivePath = null,
-                destPath = dest,
-                formatName = null,
-                elevationMode = elevationMode,
-                onlyNames = null,
-                policyName = policyName,
-                existingNames = existingNames
-            )
-        }
+    fun conflictsWith(other: OpSpec): Boolean {
+        if (overlaps(writeScope, other.writeScope) ||
+            overlaps(writeScope, other.sourceScope) ||
+            overlaps(sourceScope, other.writeScope)
+        ) return true
+        // Two readers may share inputs. Moving a source is also a write.
+        return (kind == OpKind.MOVE || other.kind == OpKind.MOVE) &&
+            overlaps(sourceScope, other.sourceScope)
     }
 }
+
+private fun File.scopePath(): String =
+    if (path.contains("/.")) normalize().path else path
+
+private fun within(path: String, root: String): Boolean =
+    root == "/" || path.equals(root, ignoreCase = true) ||
+        (path.length > root.length && path[root.length] == '/' && path.startsWith(root, ignoreCase = true))
+
+private fun overlaps(a: String, b: String): Boolean = within(a, b) || within(b, a)
+
+private fun commonScope(sources: List<File>): String {
+    var scope = sources.firstOrNull()?.scopePath() ?: "/"
+    for (file in sources) {
+        val path = file.scopePath()
+        while (!within(path, scope)) {
+            scope = scope.substringBeforeLast('/').ifEmpty { "/" }
+        }
+        if (scope == "/") break
+    }
+    return scope
+}
+
+internal fun buildServiceStartIntent(context: Context, taskId: Long): Intent =
+    Intent(context, ArchiveService::class.java).apply {
+        action = ArchiveService.ACTION_START
+        putExtra(ArchiveService.EXTRA_TASK_ID, taskId)
+    }
+
+/**
+ * A foreground launch may be denied after startForegroundService returned.
+ * Complete the one request we consumed, never a duplicate or a live sibling.
+ */
+internal inline fun acceptForegroundStart(
+    id: Long,
+    failure: String,
+    promote: () -> Unit
+): OpSpec? {
+    val spec = TaskManager.takeStart(id)
+    val ready = try {
+        promote()
+        true
+    } catch (_: RuntimeException) {
+        false
+    }
+    if (spec == null || !TaskManager.isActive(id)) return null
+    val cancelled = TaskManager.isCancelled(id)
+    if (ready && !cancelled) return spec
+    PasswordVault.wipe(id)
+    if (cancelled) TaskManager.markFinished(id, TaskStatus.CANCELLED)
+    else TaskManager.markFinished(id, TaskStatus.FAILED, failure)
+    return null
+}
+
+private val cancelledCode = Regex("""(?i)(?:^|\s)code\s*=\s*${RustBridge.CODE_CANCELLED}(?:$|[\s;,:)])""")
+private val cancelledMessage = Regex("""(?i)(?:(?:operation|task) (?:was )?)?cancell?ed[.!]?""")
+
+internal fun isArchiveCancellationMessage(raw: String): Boolean =
+    cancelledCode.containsMatchIn(raw) || cancelledMessage.matches(raw.trim())
+
+internal fun operationFailureLabel(error: Throwable): Int? = when (error) {
+    is java.nio.file.FileAlreadyExistsException -> R.string.browser_batch_rename_conflict_exists
+    is ArchiveOutputConflictException -> R.string.archive_output_is_input
+    is SplitVolumeConflictException -> R.string.archive_split_conflict
+    is TransferLengthException -> R.string.archive_copy_size_changed
+    is TransferSourceChangedException -> R.string.archive_copy_source_changed
+    else -> null
+}
+
+internal fun mapOpFailure(context: Context, error: Throwable): OpOutcome =
+    operationFailureLabel(error)?.let { OpOutcome.Failed(context.getString(it)) }
+        ?: mapOpFailure(context, error.message)
 
 internal fun mapOpFailure(context: Context, message: String?): OpOutcome {
     val raw = message ?: ""
-    if (raw.contains("ancell", ignoreCase = true) || raw.contains("code=2")) {
+    if (isArchiveCancellationMessage(raw)) {
         return OpOutcome.Cancelled
     }
     var out = raw.trim().replace('\n', ' ').replace('\r', ' ')

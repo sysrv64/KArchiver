@@ -1108,6 +1108,19 @@ internal fun joinPaths(files: List<File>, quote: Boolean): String =
         if (quote) "'" + path.replace("'", "'\\''") + "'" else path
     }
 
+internal fun ResolveInfo.isKArchiverText(context: Context): Boolean =
+    activityInfo.packageName == context.packageName &&
+        (activityInfo.name == "com.kerneldroid.karchiver.text.ui.ExternalTextOpenActivity" ||
+            activityInfo.name == "com.kerneldroid.karchiver.text.ui.KArchiverTextActivity")
+
+internal suspend fun queryArchiveOpenWith(context: Context, entryPath: String): List<ResolveInfo> {
+    // FileProvider only builds a URI here. Nothing is created, opened or shared.
+    val name = entryPath.substringAfterLast('/')
+    if (name.isBlank() || name == "." || name == "..") return emptyList()
+    val placeholder = File(context.cacheDir, "explorer-chooser/$name")
+    return queryOpenWith(context, placeholder, FormatRegistry.forExtension(placeholder.extension).mime)
+}
+
 suspend fun queryOpenWith(
     context: Context,
     file: File,

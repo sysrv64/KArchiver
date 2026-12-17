@@ -392,12 +392,12 @@ object IncomingUriResolver {
         var created = false
         var ready = false
         return try {
-            checkIncomingTransferActive(isCancelled)
+            checkTransferActive(isCancelled)
             Files.newOutputStream(out.toPath(), StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE).use { stream ->
                 created = true
                 transferStream(input, stream, isCancelled, expectedBytes, maxBytes = maxBytes)
             }
-            checkIncomingTransferActive(isCancelled)
+            checkTransferActive(isCancelled)
             ready = true
             true
         } catch (e: CancellationException) {

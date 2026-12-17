@@ -2,6 +2,7 @@ package com.kerneldroid.karchiver.presentation.browser
 
 import androidx.annotation.StringRes
 import com.kerneldroid.karchiver.R
+import com.kerneldroid.karchiver.data.archive.isArchiveCancellationMessage
 import com.kerneldroid.karchiver.data.FileSystemRepository
 import com.kerneldroid.karchiver.data.RustBridge
 import com.kerneldroid.karchiver.data.elevation.ElevatedFS
@@ -151,7 +152,7 @@ internal class ArchivePreviewCoordinator(
                 msg.contains("disabled key derivation", ignoreCase = true) -> R.string.archive_kdf_disabled_rejected
             msg.contains("wrong password", ignoreCase = true) -> R.string.browser_wrong_password
             msg.contains("password required", ignoreCase = true) -> R.string.browser_password_required
-            msg.contains("cancel", ignoreCase = true) -> R.string.browser_cancelled
+            e is CancellationException || isArchiveCancellationMessage(msg) -> R.string.browser_cancelled
             else -> R.string.browser_verification_failed
         }
     }

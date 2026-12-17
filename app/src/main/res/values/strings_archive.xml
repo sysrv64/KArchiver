@@ -54,6 +54,13 @@
     <string name="archive_notif_cancel_all">Cancel all</string>
     <string name="archive_completed">Completed successfully</string>
     <string name="archive_failed_format">Failed: %1$s</string>
+    <string name="archive_output_is_input">Choose a different archive name. This name belongs to a selected file.</string>
+    <string name="archive_split_conflict">Choose a new name or an empty folder. Existing split volumes cannot be safely replaced here.</string>
+    <string name="archive_copy_size_changed">The file size changed during transfer. Check the source and try again.</string>
+    <string name="archive_copy_source_changed">The source changed during transfer. Review your files and try again.</string>
+    <string name="archive_extracted_original_kept">Extracted. The original archive was kept because its files changed or could not be verified.</string>
+    <string name="archive_extracted_cleanup_failed">Extracted, but some original archive files could not be removed.</string>
+    <string name="archive_service_unavailable">The file service could not start. Reopen the app and try again.</string>
     <string name="archive_operation_failed">Operation failed</string>
     <string name="archive_stalled">Operation stalled (no progress for 5 minutes)</string>
     <string name="archive_speed_format">%1$s/s</string>
@@ -82,4 +89,7 @@
         <item quantity="one">~%1$d hr left</item>
         <item quantity="other">~%1$d hr left</item>
     </plurals>
+    <string name="archive_partial_extraction">Extracted available entries. Existing items were skipped and the archive was kept.</string>
+    <string name="archive_destination_uncertain">Choose an empty folder. Existing items could not be checked.</string>
+    <string name="archive_would_replace_source">An entry would overwrite the archive itself. Choose Skip, Keep both or another folder.</string>
 </resources>

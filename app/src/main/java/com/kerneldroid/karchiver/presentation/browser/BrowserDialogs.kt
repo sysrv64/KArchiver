@@ -254,7 +254,7 @@ internal data class ExtractPasswordRetry(
     val file: File,
     val dest: File,
     val isNewFolder: Boolean,
-    val deleteAfter: Boolean,
+    val deleteAfter: ArchiveDeletionPlan?,
     @androidx.annotation.StringRes val errorRes: Int,
 )
 
@@ -263,7 +263,7 @@ internal data class ExtractLimitRetry(
     val dest: File,
     val password: String,
     val isNewFolder: Boolean,
-    val deleteAfter: Boolean,
+    val deleteAfter: ArchiveDeletionPlan?,
     val reason: String,
 )
 

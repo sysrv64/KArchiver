@@ -16,6 +16,9 @@ import java.nio.file.Files
 import java.nio.file.attribute.PosixFilePermissions
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
 class FileSystemRepository {
@@ -177,44 +180,10 @@ class FileSystemRepository {
         pairs: List<Pair<File, File>>,
         elevated: ElevatedFS? = null
     ): Result<List<Pair<File, File>>> = withContext(Dispatchers.IO) {
-        if (pairs.isEmpty()) return@withContext Result.success(emptyList())
         runCatching {
-            require(pairs.all { (src, dst) -> src.parentFile != null && src.parentFile == dst.parentFile }) {
-                "twoPhaseBatchRename requires all pairs to stay within the same parent directory"
+            performRenameBatch(pairs) { file, exactName ->
+                renameExact(file, exactName, elevated).getOrThrow()
             }
-            val staged = ArrayList<Triple<File, File, String>>(pairs.size)
-            for ((src, dst) in pairs) {
-                val tmpName = ".karchiver_batch_${UUID.randomUUID()}"
-                val tmpFile = renameFile(src, tmpName, elevated).getOrElse { err ->
-                    for ((orig, prevTmp, _) in staged.asReversed()) {
-                        runCatching { renameFile(prevTmp, orig.name, elevated) }
-                    }
-                    throw err
-                }
-                staged.add(Triple(src, tmpFile, dst.name))
-            }
-            val done = ArrayList<Pair<File, File>>(staged.size)
-            for (idx in staged.indices) {
-                val (orig, tmpFile, targetName) = staged[idx]
-                val finalFile = renameFile(tmpFile, targetName, elevated).getOrElse { err ->
-                    val rollbackTemps = ArrayList<Pair<File, File>>(staged.size)
-                    for ((prevOrig, prevFinal) in done) {
-                        val rbTmp = ".karchiver_rb_${UUID.randomUUID()}"
-                        val movedBack = runCatching { renameFile(prevFinal, rbTmp, elevated).getOrNull() }.getOrNull()
-                        if (movedBack != null) rollbackTemps.add(prevOrig to movedBack)
-                    }
-                    for (rem in idx until staged.size) {
-                        val (remOrig, remTmp, _) = staged[rem]
-                        rollbackTemps.add(remOrig to remTmp)
-                    }
-                    for ((origFile, tempFile) in rollbackTemps) {
-                        runCatching { renameFile(tempFile, origFile.name, elevated) }
-                    }
-                    throw err
-                }
-                done.add(orig to finalFile)
-            }
-            done
         }
     }
 
@@ -263,22 +232,27 @@ class FileSystemRepository {
         }
     }
 
-    suspend fun renameFile(file: File, newName: String, elevated: ElevatedFS? = null): Result<File> = withContext(Dispatchers.IO) {
+    suspend fun renameFile(file: File, newName: String, elevated: ElevatedFS? = null): Result<File> =
+        renameExact(file, newName.trim(), elevated)
+
+    /** Undo and recovery use recorded names, not user-input normalization. */
+    internal suspend fun renameExact(
+        file: File, name: String, elevated: ElevatedFS? = null
+    ): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
-            val trimmed = newName.trim()
-            require(trimmed.isNotEmpty()) { "Name is empty" }
-            require(!trimmed.contains('/')) { "Name cannot contain a slash" }
+            require(name.isNotEmpty() && name != "." && name != "..") { "Invalid name" }
+            require('/' !in name && '\u0000' !in name) { "Invalid path component" }
             val parent = file.parentFile ?: error("Cannot rename root")
-            val target = File(parent, trimmed)
+            val target = File(parent, name)
             if (target.absolutePath == file.absolutePath) return@runCatching file
-            val isCaseOnly = file.name.equals(trimmed, ignoreCase = true) && file.name != trimmed
+            val isCaseOnly = file.name.equals(name, ignoreCase = true) && file.name != name
             if (existsAny(target, elevated)) {
                 val sameUnderlying = if (!isCaseOnly) {
                     false
                 } else if (existsLocalNoFollow(target)) {
                     isSameUnderlyingFile(file, target)
                 } else if (elevated != null && canUseElevatedForPath(parent.absolutePath, write = false)) {
-                    runCatching { elevated.listFiles(parent)?.none { it.name == trimmed } == true }.getOrDefault(false)
+                    runCatching { elevated.listFiles(parent)?.none { it.name == name } == true }.getOrDefault(false)
                 } else {
                     false
                 }
@@ -286,7 +260,7 @@ class FileSystemRepository {
             }
             if (isCaseOnly) {
                 val tmp = uniqueRenameTempSibling(parent)
-                if (twoPhaseRename(file, target, tmp) { from, to -> from.renameTo(to) }) {
+                if (twoPhaseRename(file, target, tmp) { from, to -> moveToVacantSibling(from, to) }) {
                     return@runCatching target
                 }
                 if (elevated != null &&
@@ -296,16 +270,16 @@ class FileSystemRepository {
                 ) {
                     return@runCatching target
                 }
-                if (trySafRename(file, trimmed)) return@runCatching target
+                if (trySafRename(file, name)) return@runCatching target
                 error("Rename failed")
             }
-            if (file.renameTo(target)) return@runCatching target
+            if (moveToVacantSibling(file, target)) return@runCatching target
             if (elevated != null &&
                 canUseElevatedForPath(file.absolutePath, write = true) &&
                 canUseElevatedForPath(target.absolutePath, write = true) &&
                 elevated.rename(file, target)
             ) return@runCatching target
-            if (trySafRename(file, trimmed)) return@runCatching target
+            if (trySafRename(file, name)) return@runCatching target
             error("Rename failed")
         }
     }
@@ -330,10 +304,21 @@ class FileSystemRepository {
         temp: File,
         mover: suspend (File, File) -> Boolean
     ): Boolean {
-        if (!mover(source, temp)) return false
-        if (mover(temp, target)) return true
-        runCatching { mover(temp, source) }
-        return false
+        val caller = currentCoroutineContext()
+        caller.ensureActive()
+        return withContext(NonCancellable) {
+            if (!mover(source, temp)) return@withContext false
+            try {
+                caller.ensureActive()
+                if (mover(temp, target)) return@withContext true
+            } catch (failure: Throwable) {
+                runCatching { check(mover(temp, source)) { "Could not restore original name" } }
+                    .exceptionOrNull()?.takeIf { it !== failure }?.let(failure::addSuppressed)
+                throw failure
+            }
+            check(mover(temp, source)) { "Could not restore original name" }
+            false
+        }
     }
 
     suspend fun setLastModified(file: File, millis: Long, elevated: ElevatedFS? = null): Result<Unit> = withContext(Dispatchers.IO) {
@@ -499,32 +484,39 @@ class FileSystemRepository {
         runCatching {
             val cache = tempDir ?: error("No cache directory")
             val staging = File(cache, "open").apply { mkdirs() }
-            val existing = staging.listFiles()
-            if (existing != null && existing.size > 40) existing.forEach { deleteSingle(it) }
-            val dest = File(staging, file.name.ifEmpty { "file" })
-            if (dest.exists() && !dest.delete()) error("Could not stage file")
-            if (file.canRead()) {
-                file.inputStream().use { input -> dest.outputStream().use { input.copyTo(it) } }
-                return@runCatching dest
-            }
-            val engine = elevated?.takeIf { canUseElevatedForPath(file.absolutePath, write = false) }
-                ?: error("Needs elevated access")
-            var copied = if (engine is com.kerneldroid.karchiver.data.elevation.RootEngine) {
-                engine.stageFileForAppRead(file, dest) && dest.exists() && dest.canRead()
-            } else {
-                engine.copyInto(file, dest) && dest.exists() && dest.canRead()
-            }
-            if (!copied) {
-                val pfd = engine.openReadFd(file.absolutePath)
-                if (pfd != null) {
-                    android.os.ParcelFileDescriptor.AutoCloseInputStream(pfd).use { input ->
-                        dest.outputStream().use { input.copyTo(it) }
+            // A receiving app may open its FileProvider URI after the next handoff.
+            // Keep the display name, but give every request a distinct backing file.
+            val cancelled = transferCancellation()
+            val request = Files.createTempDirectory(staging.toPath(), "share-").toFile()
+            val dest = File(request, file.name.ifEmpty { "file" })
+            var ready = false
+            try {
+                if (file.canRead()) {
+                    file.inputStream().use { input -> dest.outputStream().use { transferStream(input, it, cancelled) } }
+                } else {
+                    val engine = elevated?.takeIf { canUseElevatedForPath(file.absolutePath, write = false) }
+                        ?: error("Needs elevated access")
+                    var copied = if (engine is com.kerneldroid.karchiver.data.elevation.RootEngine) {
+                        engine.stageFileForAppRead(file, dest) && dest.exists() && dest.canRead()
+                    } else {
+                        engine.copyInto(file, dest) && dest.exists() && dest.canRead()
                     }
-                    copied = dest.exists()
+                    if (!copied) {
+                        val pfd = engine.openReadFd(file.absolutePath)
+                        if (pfd != null) {
+                            android.os.ParcelFileDescriptor.AutoCloseInputStream(pfd).use { input ->
+                                dest.outputStream().use { transferStream(input, it, cancelled) }
+                            }
+                            copied = dest.exists()
+                        }
+                    }
+                    if (!copied) error("Could not read file")
                 }
+                ready = true
+                dest
+            } finally {
+                if (!ready) deleteSingle(request)
             }
-            if (!copied) error("Could not read file")
-            dest
         }
     }
 
@@ -537,7 +529,7 @@ class FileSystemRepository {
         isCancelled: () -> Boolean = { false },
         onProgress: (done: Long, total: Long) -> Unit = { _, _ -> },
         taskId: Long = 0L
-    ): Result<Unit> = copyImpl(sources, destDir, policy, existingNames, elevated, isCancelled, onProgress, taskId)
+    ): Result<Unit> = copyImpl(sources, destDir, policy, existingNames, elevated, transferCancellation(isCancelled), onProgress, taskId)
 
     suspend fun cut(
         sources: List<File>,
@@ -548,7 +540,7 @@ class FileSystemRepository {
         isCancelled: () -> Boolean = { false },
         onProgress: (done: Long, total: Long) -> Unit = { _, _ -> },
         taskId: Long = 0L
-    ): Result<Unit> = cutImpl(sources, destDir, policy, existingNames, elevated, isCancelled, onProgress, taskId)
+    ): Result<Unit> = cutImpl(sources, destDir, policy, existingNames, elevated, transferCancellation(isCancelled), onProgress, taskId)
 
     suspend fun copyExact(src: File, dst: File, elevated: ElevatedFS? = null): Result<Unit> =
         copyExactImpl(src, dst, elevated)

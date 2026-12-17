@@ -28,6 +28,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
@@ -289,7 +291,7 @@ class ArchiveExplorerViewModel(
     private fun isCancellationFailure(e: Throwable): Boolean {
         if (e is CancellationException) return true
         val msg = e.message ?: return false
-        return msg.contains("code=2") || msg.contains("ancell", ignoreCase = true)
+        return com.kerneldroid.karchiver.data.archive.isArchiveCancellationMessage(msg)
     }
 
     private fun handleFailure(
@@ -591,11 +593,13 @@ class ArchiveExplorerViewModel(
         return extractPaths(selected, destDir)
     }
 
-    internal fun transferEntries(paths: List<String>): List<PreviewEntry> =
-        cachedListing?.entries.orEmpty().filter { entry ->
-            val name = normalizeArchiveEntryPath(entry.name)
-            name.isNotEmpty() && paths.any { name == it || name.startsWith("$it/") }
+    internal suspend fun transferEntries(paths: List<String>): List<PreviewEntry> {
+        val entries = cachedListing?.entries.orEmpty()
+        return withContext(Dispatchers.Default) {
+            val caller = currentCoroutineContext()
+            selectedArchiveEntries(entries, paths) { caller.ensureActive() }
         }
+    }
 
     suspend fun extractAll(destDir: File): Boolean =
         extractWithRetry(null, destDir, R.string.archive_extract_archive_failed)
@@ -769,4 +773,30 @@ internal fun normalizeArchiveEntryPath(raw: String): String {
     val components = path.split('/')
     if (".." in components) return ""
     return components.filter { it.isNotEmpty() && it != "." }.joinToString("/")
+}
+
+/** Match exact path components without scanning every selection for every row. */
+internal fun selectedArchiveEntries(
+    entries: List<PreviewEntry>,
+    paths: List<String>,
+    checkActive: () -> Unit = {}
+): List<PreviewEntry> {
+    if (paths.isEmpty()) return emptyList()
+    val selected = HashSet<String>(paths.size)
+    for (path in paths) {
+        checkActive()
+        normalizeArchiveEntryPath(path).takeIf(String::isNotEmpty)?.let(selected::add)
+    }
+    if (selected.isEmpty()) return emptyList()
+    return entries.filter { entry ->
+        checkActive()
+        val name = normalizeArchiveEntryPath(entry.name)
+        if (name in selected) return@filter true
+        var slash = name.indexOf('/')
+        while (slash >= 0) {
+            if (name.substring(0, slash) in selected) return@filter true
+            slash = name.indexOf('/', slash + 1)
+        }
+        false
+    }
 }

@@ -48,7 +48,6 @@ import com.kerneldroid.karchiver.presentation.components.Icon
 import com.kerneldroid.karchiver.presentation.components.PasswordErrorKind
 import com.kerneldroid.karchiver.presentation.components.classifyPasswordError
 import java.io.File
-import java.util.Locale
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -80,12 +79,12 @@ internal fun BrowserExtractFlows(
     pendingExtract?.let { file ->
         var checkingSpace by remember(file.absolutePath) { mutableStateOf(false) }
         var password by remember(file.absolutePath) { mutableStateOf("") }
-        val isTempCacheCopy by produceState(
-            initialValue = isInsideCacheDirFast(context, file),
-            file.absolutePath
-        ) {
-            value = withContext(Dispatchers.IO) { isInsideCacheDir(context, file) }
+        val deletionSnapshot by produceState<ArchiveDeletionPlan?>(null, file.absolutePath) {
+            value = withContext(Dispatchers.IO) {
+                if (isInsideCacheDir(context, file)) null else ArchiveDeletionPlan.capture(file)
+            }
         }
+        val deletionPlan = deletionSnapshot?.takeIf { it.selected == file }
         val extractBaseDir by produceState(
             initialValue = safeExtractBaseDirFast(context, file, currentDir),
             file.absolutePath,
@@ -166,7 +165,7 @@ internal fun BrowserExtractFlows(
                             Text(stringResource(R.string.bridge_check_space))
                         }
                     }
-                    if (!isTempCacheCopy) {
+                    if (deletionPlan != null) {
                         Spacer(Modifier.height(4.dp))
                         Row(
                             modifier = Modifier
@@ -182,6 +181,13 @@ internal fun BrowserExtractFlows(
                             Checkbox(checked = extractDeleteAfter, onCheckedChange = { extractDeleteAfter = it })
                             Spacer(Modifier.width(8.dp))
                             Text(stringResource(R.string.browser_delete_after_extraction))
+                        }
+                        if (extractDeleteAfter && deletionPlan.names.size > 1) {
+                            Text(
+                                text = deletionPlan.names.joinToString("\n"),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                     }
                     Spacer(Modifier.height(4.dp))
@@ -203,7 +209,7 @@ internal fun BrowserExtractFlows(
                             ExtractDest.CUSTOM -> extractCustomDir
                         } ?: return@Button
                         val isNewFolder = extractDest == ExtractDest.NEW_FOLDER
-                        val deleteAfter = if (isTempCacheCopy) false else extractDeleteAfter
+                        val deleteAfter = deletionPlan?.takeIf { extractDeleteAfter }
                         onPendingExtractChange(null)
                         vm.startExtractTo(context, file, dest, chosenPassword) { r, resolvedDest ->
                             val effectiveNewFolder = isNewFolder || resolvedDest.absolutePath != dest.absolutePath
@@ -226,16 +232,7 @@ internal fun BrowserExtractFlows(
                                     reason = err?.message.orEmpty()
                                 )
                             } else {
-                                if (r.isSuccess && deleteAfter) {
-                                    deleteArchiveWithSplitVolumes(context, vm, scope, file)
-                                }
-                                scope.launch {
-                                    snackbar.showSnackbar(
-                                        context.getString(
-                                            vm.archiveOpMessage(err, R.string.browser_extracted, R.string.browser_extraction_failed)
-                                        )
-                                    )
-                                }
+                                reportExtraction(context, vm, scope, snackbar, r, deleteAfter)
                             }
                         }
                     }
@@ -285,16 +282,7 @@ internal fun BrowserExtractFlows(
                         reason = err?.message.orEmpty()
                     )
                 } else {
-                    if (r.isSuccess && retry.deleteAfter) {
-                        deleteArchiveWithSplitVolumes(context, vm, scope, retry.file)
-                    }
-                    scope.launch {
-                        snackbar.showSnackbar(
-                            context.getString(
-                                vm.archiveOpMessage(err, R.string.browser_extracted, R.string.browser_extraction_failed)
-                            )
-                        )
-                    }
+                    reportExtraction(context, vm, scope, snackbar, r, retry.deleteAfter)
                 }
             }
         }
@@ -364,16 +352,7 @@ internal fun BrowserExtractFlows(
                     val req = retry
                     extractLimitRetry = null
                     vm.startExtractTo(context, req.file, req.dest, req.password, relaxLimits = true) { r, resolvedDest ->
-                        if (r.isSuccess && req.deleteAfter) {
-                            deleteArchiveWithSplitVolumes(context, vm, scope, req.file)
-                        }
-                        scope.launch {
-                            snackbar.showSnackbar(
-                                context.getString(
-                                    vm.archiveOpMessage(r.exceptionOrNull(), R.string.browser_extracted, R.string.browser_extraction_failed)
-                                )
-                            )
-                        }
+                        reportExtraction(context, vm, scope, snackbar, r, req.deleteAfter)
                     }
                 }) { Text(stringResource(R.string.browser_extract_limit_confirm)) }
             },
@@ -401,18 +380,33 @@ internal fun BrowserExtractFlows(
     }
 }
 
-internal fun deleteArchiveWithSplitVolumes(
+private fun reportExtraction(
     context: Context,
     vm: BrowserViewModel,
     scope: CoroutineScope,
-    target: File
+    snackbar: SnackbarHostState,
+    result: Result<Unit>,
+    deleteAfter: ArchiveDeletionPlan?
 ) {
     scope.launch {
-        val inCache = withContext(Dispatchers.IO) { isInsideCacheDir(context, target) }
-        if (inCache) return@launch
-        val volumes = withContext(Dispatchers.IO) { collectSplitArchiveVolumes(target) }
-        if (volumes.isNotEmpty()) {
-            vm.deleteFiles(volumes)
+        if (result.isSuccess && deleteAfter != null) {
+            val unchanged = withContext(Dispatchers.IO) { deleteAfter.unchangedFiles() }
+            if (unchanged.isEmpty()) {
+                snackbar.showSnackbar(context.getString(R.string.archive_extracted_original_kept))
+            } else {
+                vm.deleteFiles(unchanged) { deleted ->
+                    scope.launch {
+                        val message = if (deleted.isSuccess) R.string.browser_extracted
+                            else R.string.archive_extracted_cleanup_failed
+                        snackbar.showSnackbar(context.getString(message))
+                    }
+                }
+            }
+        } else {
+            val message = vm.archiveOpMessage(
+                result.exceptionOrNull(), R.string.browser_extracted, R.string.browser_extraction_failed
+            )
+            snackbar.showSnackbar(context.getString(message))
         }
     }
 }
@@ -424,73 +418,4 @@ internal fun isResourceLimitError(e: Throwable?): Boolean {
         msg.contains("exceeds limit", ignoreCase = true) ||
         msg.contains("entry limit", ignoreCase = true) ||
         msg.contains("total size", ignoreCase = true)
-}
-
-internal fun collectSplitArchiveVolumes(file: File): List<File> {
-    val parent = file.parentFile ?: return listOf(file)
-    val siblings = parent.listFiles()?.filter { it.isFile } ?: return listOf(file)
-    val name = file.name
-    val lower = name.lowercase(Locale.US)
-    val matched = LinkedHashMap<String, File>()
-
-    fun addAll(predicate: (String) -> Boolean) {
-        for (candidate in siblings) {
-            if (predicate(candidate.name.lowercase(Locale.US))) {
-                matched[candidate.absolutePath] = candidate
-            }
-        }
-    }
-
-    val zipDotIdx = lower.lastIndexOf(".zip.")
-    val sevenDotIdx = lower.lastIndexOf(".7z.")
-    val partRarMatch = Regex("^(.+)\\.part\\d+\\.rar$").matchEntire(lower)
-    val zSplitMatch = Regex("^(.+)\\.z\\d+$").matchEntire(lower)
-    val rSplitMatch = Regex("^(.+)\\.r\\d{2,}$").matchEntire(lower)
-
-    when {
-        zipDotIdx >= 0 && lower.substring(zipDotIdx + 5).let { it.isNotEmpty() && it.all(Char::isDigit) } -> {
-            val prefix = lower.substring(0, zipDotIdx + 5)
-            addAll { n -> n.startsWith(prefix) && n.substring(prefix.length).let { it.isNotEmpty() && it.all(Char::isDigit) } }
-        }
-        sevenDotIdx >= 0 && lower.substring(sevenDotIdx + 4).let { it.isNotEmpty() && it.all(Char::isDigit) } -> {
-            val prefix = lower.substring(0, sevenDotIdx + 4)
-            addAll { n -> n.startsWith(prefix) && n.substring(prefix.length).let { it.isNotEmpty() && it.all(Char::isDigit) } }
-        }
-        partRarMatch != null -> {
-            val base = Regex.escape(partRarMatch.groupValues[1])
-            val siblingRegex = Regex("^$base\\.part\\d+\\.rar$")
-            addAll { n -> siblingRegex.matches(n) }
-        }
-        zSplitMatch != null -> {
-            val base = zSplitMatch.groupValues[1]
-            val zRegex = Regex("^${Regex.escape(base)}\\.z\\d+$")
-            addAll { n -> zRegex.matches(n) || n == "$base.zip" }
-        }
-        lower.endsWith(".zip") -> {
-            val base = lower.removeSuffix(".zip")
-            val zRegex = Regex("^${Regex.escape(base)}\\.z\\d+$")
-            val hasZParts = siblings.any { zRegex.matches(it.name.lowercase(Locale.US)) }
-            if (hasZParts) {
-                addAll { n -> zRegex.matches(n) || n == lower }
-            }
-        }
-        rSplitMatch != null -> {
-            val base = rSplitMatch.groupValues[1]
-            val rRegex = Regex("^${Regex.escape(base)}\\.r\\d{2,}$")
-            addAll { n -> rRegex.matches(n) || n == "$base.rar" }
-        }
-        lower.endsWith(".rar") -> {
-            val base = lower.removeSuffix(".rar")
-            val rRegex = Regex("^${Regex.escape(base)}\\.r\\d{2,}$")
-            val hasRParts = siblings.any { rRegex.matches(it.name.lowercase(Locale.US)) }
-            if (hasRParts) {
-                addAll { n -> rRegex.matches(n) || n == lower }
-            }
-        }
-    }
-
-    if (file.absolutePath !in matched) {
-        matched[file.absolutePath] = file
-    }
-    return matched.values.toList()
 }
