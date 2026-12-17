@@ -139,6 +139,14 @@ fun BrowserScreen(
     val scope = rememberCoroutineScope()
 
     var showVolumePicker by rememberSaveable { mutableStateOf(false) }
+    val openVolumesAction: () -> Unit = {
+        val singleVolume = resolveSingleVolumeTarget(volumes)
+        if (singleVolume != null) {
+            vm.switchVolume(singleVolume)
+        } else {
+            showVolumePicker = true
+        }
+    }
     var grantTarget by remember { mutableStateOf<AppVolume?>(null) }
     val treePicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocumentTree()
@@ -451,7 +459,7 @@ fun BrowserScreen(
                                     onNavigateUp = { vm.navigateUp() },
                                     showMenuButton = showMenuButton,
                                     onOpenDrawer = onOpenDrawer,
-                                    onOpenVolumes = { showVolumePicker = true },
+                                    onOpenVolumes = openVolumesAction,
                                     showUndoRedo = showUndoRedoPill,
                                     canUndo = state.canUndo,
                                     canRedo = state.canRedo,
@@ -508,7 +516,7 @@ fun BrowserScreen(
                                         }
                                     },
                                     onNavigate = vm::navigateTo,
-                                    onOpenVolumes = { showVolumePicker = true }
+                                    onOpenVolumes = openVolumesAction
                                 )
                             }
                         }
@@ -908,3 +916,7 @@ fun BrowserScreen(
         scope = scope
     )
 }
+
+internal fun resolveSingleVolumeTarget(volumes: List<AppVolume>): AppVolume? =
+    volumes.singleOrNull()
+
