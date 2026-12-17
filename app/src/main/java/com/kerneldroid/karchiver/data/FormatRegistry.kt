@@ -2,6 +2,9 @@ package com.kerneldroid.karchiver.data
 
 import com.kerneldroid.karchiver.presentation.components.AppSymbols
 import com.kerneldroid.karchiver.presentation.components.AppSymbol
+import java.io.File
+import java.nio.ByteBuffer
+import java.nio.charset.CodingErrorAction
 import java.util.Locale
 
 
@@ -60,6 +63,133 @@ object FormatRegistry {
     fun isTextFile(name: String): Boolean {
         val ext = name.substringAfterLast('.', "").lowercase(Locale.US)
         return ext in textExtensions
+    }
+
+    /**
+     * Returns true for extensionless files (e.g. `temp`, `Makefile`, `.gitignore`) and files with
+     * unrecognized extensions, while excluding recognized binary/media/archive/document formats.
+     */
+    fun isUnrecognizedFile(name: String): Boolean {
+        val base = name.substringAfterLast('/').substringAfterLast('\\').trim()
+        if (base.isEmpty() || isArchiveFile(base) || isTextFile(base)) return false
+        val dot = base.lastIndexOf('.')
+        val ext = if (dot <= 0 || dot == base.lastIndex) "" else base.substring(dot + 1)
+        return forExtension(ext).category == FormatCategory.UNKNOWN
+    }
+
+    private const val PLAIN_TEXT_PROBE_BYTES = 8192
+    private const val MAX_PLAIN_TEXT_CANDIDATE_BYTES = 2L * 1024L * 1024L
+
+    private val binarySignatures: List<ByteArray> = listOf(
+        byteArrayOf(0x7F, 'E'.code.toByte(), 'L'.code.toByte(), 'F'.code.toByte()),
+        byteArrayOf(0x89.toByte(), 'P'.code.toByte(), 'N'.code.toByte(), 'G'.code.toByte(), 0x0D, 0x0A, 0x1A, 0x0A),
+        byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte()),
+        "GIF87a".encodeToByteArray(),
+        "GIF89a".encodeToByteArray(),
+        byteArrayOf('P'.code.toByte(), 'K'.code.toByte(), 0x03, 0x04),
+        byteArrayOf('P'.code.toByte(), 'K'.code.toByte(), 0x05, 0x06),
+        byteArrayOf('7'.code.toByte(), 'z'.code.toByte(), 0xBC.toByte(), 0xAF.toByte(), 0x27, 0x1C),
+        byteArrayOf('R'.code.toByte(), 'a'.code.toByte(), 'r'.code.toByte(), '!'.code.toByte(), 0x1A, 0x07),
+        byteArrayOf(0x1F, 0x8B.toByte()),
+        "%PDF-".encodeToByteArray(),
+        "SQLite format 3\u0000".encodeToByteArray(),
+        "OggS".encodeToByteArray(),
+        "fLaC".encodeToByteArray(),
+        byteArrayOf('d'.code.toByte(), 'e'.code.toByte(), 'x'.code.toByte(), '\n'.code.toByte()),
+        byteArrayOf(0xCA.toByte(), 0xFE.toByte(), 0xBA.toByte(), 0xBE.toByte()),
+        byteArrayOf('B'.code.toByte(), 'Z'.code.toByte(), 'h'.code.toByte()),
+        byteArrayOf(0xFD.toByte(), '7'.code.toByte(), 'z'.code.toByte(), 'X'.code.toByte(), 'Z'.code.toByte(), 0x00),
+        byteArrayOf(0x28, 0xB5.toByte(), 0x2F, 0xFD.toByte()),
+        byteArrayOf(0x04, 0x22, 0x4D, 0x18)
+    )
+
+    private fun hasPrefix(bytes: ByteArray, length: Int, prefix: ByteArray): Boolean {
+        if (length < prefix.size) return false
+        for (i in prefix.indices) {
+            if (bytes[i] != prefix[i]) return false
+        }
+        return true
+    }
+
+    /**
+     * Conservative plain-text byte classifier used to guard explicit opening of extensionless and
+     * unrecognized files. Rejects known binary signatures, NUL bytes in non-UTF-16 streams, and
+     * streams with excessive control bytes while allowing empty files, UTF-8, UTF-16 with BOM,
+     * and common single-byte text encodings.
+     */
+    fun isPlainTextContent(bytes: ByteArray, length: Int = bytes.size): Boolean {
+        val len = length.coerceIn(0, bytes.size)
+        if (len == 0) return true
+        for (sig in binarySignatures) {
+            if (hasPrefix(bytes, len, sig)) return false
+        }
+        if (len >= 12 && hasPrefix(bytes, len, "RIFF".encodeToByteArray())) {
+            val tag = String(bytes, 8, 4, Charsets.US_ASCII)
+            if (tag == "WEBP" || tag == "WAVE" || tag == "AVI ") return false
+        }
+        val sampleLen = minOf(len, PLAIN_TEXT_PROBE_BYTES)
+        if (sampleLen >= 4 &&
+            bytes[0] == 0xFF.toByte() && bytes[1] == 0xFE.toByte() &&
+            bytes[2] == 0x00.toByte() && bytes[3] == 0x00.toByte()
+        ) {
+            return false
+        }
+        if (sampleLen >= 2 &&
+            ((bytes[0] == 0xFF.toByte() && bytes[1] == 0xFE.toByte()) ||
+                (bytes[0] == 0xFE.toByte() && bytes[1] == 0xFF.toByte()))
+        ) {
+            val charset = if (bytes[0] == 0xFF.toByte()) Charsets.UTF_16LE else Charsets.UTF_16BE
+            val usable = (sampleLen - 2) and 1.inv()
+            if (usable == 0) return true
+            val decoded = runCatching {
+                charset.newDecoder()
+                    .onMalformedInput(CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(CodingErrorAction.REPORT)
+                    .decode(ByteBuffer.wrap(bytes, 2, usable))
+                    .toString()
+            }.getOrNull() ?: return false
+            var bad = 0
+            for (ch in decoded) {
+                val code = ch.code
+                if (code == 0 || (code < 0x20 && code != 0x09 && code != 0x0A && code != 0x0C && code != 0x0D && code != 0x1B) || code == 0x7F) {
+                    bad++
+                }
+            }
+            return bad == 0 || (decoded.length >= 50 && bad * 100 <= decoded.length * 2)
+        }
+        val start = if (sampleLen >= 3 &&
+            bytes[0] == 0xEF.toByte() && bytes[1] == 0xBB.toByte() && bytes[2] == 0xBF.toByte()
+        ) 3 else 0
+        val checked = sampleLen - start
+        if (checked <= 0) return true
+        var badControl = 0
+        for (i in start until sampleLen) {
+            val b = bytes[i].toInt() and 0xFF
+            if (b == 0x00) return false
+            if ((b < 0x20 && b != 0x09 && b != 0x0A && b != 0x0C && b != 0x0D && b != 0x1B) || b == 0x7F) {
+                badControl++
+            }
+        }
+        return badControl == 0 || (checked >= 50 && badControl * 100 <= checked * 2)
+    }
+
+    fun isPlainTextFileCandidate(file: File, maxBytes: Long = MAX_PLAIN_TEXT_CANDIDATE_BYTES): Boolean {
+        if (!file.isFile || !file.canRead()) return false
+        val size = file.length()
+        if (size < 0L || size > maxBytes) return false
+        if (size == 0L) return true
+        return runCatching {
+            val buf = ByteArray(minOf(size, PLAIN_TEXT_PROBE_BYTES.toLong()).toInt())
+            var total = 0
+            file.inputStream().use { input ->
+                while (total < buf.size) {
+                    val read = input.read(buf, total, buf.size - total)
+                    if (read <= 0) break
+                    total += read
+                }
+            }
+            isPlainTextContent(buf, total)
+        }.getOrDefault(false)
     }
 
     fun isArchive(ext: String): Boolean = forExtension(ext).category == FormatCategory.ARCHIVE

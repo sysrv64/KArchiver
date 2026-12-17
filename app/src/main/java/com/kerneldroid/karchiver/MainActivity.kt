@@ -154,7 +154,8 @@ class MainActivity : ComponentActivity() {
         val registered = OwnProviderLaunchRegistry.take(uri.toString())
         if (registered != null &&
             (FormatRegistry.isTextFile(registered.displayName) ||
-                registered.displayName.endsWith(".svg", ignoreCase = true))
+                registered.displayName.endsWith(".svg", ignoreCase = true) ||
+                FormatRegistry.isUnrecognizedFile(registered.displayName))
         ) {
             val launchIntent = KArchiverTextRuntime.createLaunchIntent(this, registered)
             lifecycleScope.launch {

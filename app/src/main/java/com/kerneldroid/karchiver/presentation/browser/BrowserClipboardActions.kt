@@ -609,16 +609,29 @@ internal fun BrowserViewModel.openFileImpl(context: Context, file: File) {
             }
         }
         val canRead = withContext(Dispatchers.IO) { file.canRead() }
-        if (canRead && shareFile(context, file, originalFile = file)) return@launch
+        if (canRead) {
+            val treatAsPlainText = withContext(Dispatchers.IO) {
+                FormatRegistry.isUnrecognizedFile(file.name) && FormatRegistry.isPlainTextFileCandidate(file)
+            }
+            if (shareFile(context, file, originalFile = file, treatAsPlainText = treatAsPlainText)) return@launch
+        }
         val staged = repository.stageForOpen(file, elevationEngine()).getOrNull() ?: return@launch
-        shareFile(context, staged, originalFile = file)
+        val stagedPlainText = withContext(Dispatchers.IO) {
+            FormatRegistry.isUnrecognizedFile(staged.name) && FormatRegistry.isPlainTextFileCandidate(staged)
+        }
+        shareFile(context, staged, originalFile = file, treatAsPlainText = stagedPlainText)
     }
 }
 
-private fun shareFile(context: Context, file: File, originalFile: File = file): Boolean {
+private fun shareFile(
+    context: Context,
+    file: File,
+    originalFile: File = file,
+    treatAsPlainText: Boolean = false
+): Boolean {
     val ext = file.extension.lowercase()
     val rawMime = FormatRegistry.forExtension(ext).mime
-    val mime = if (rawMime == "application/octet-stream" && FormatRegistry.isTextFile(file.name)) {
+    val mime = if (rawMime == "application/octet-stream" && (FormatRegistry.isTextFile(file.name) || treatAsPlainText)) {
         "text/plain"
     } else {
         rawMime

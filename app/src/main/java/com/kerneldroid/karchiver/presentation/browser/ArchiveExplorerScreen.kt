@@ -334,7 +334,7 @@ fun ArchiveExplorerRoute(
         }
     }
 
-    fun openStagedFile(file: File, entryPath: String? = null) {
+    fun openStagedFile(file: File, entryPath: String? = null, treatAsPlainText: Boolean = false) {
         val ext = file.extension.lowercase()
         if (FormatRegistry.isArchiveFile(file.name)) {
             scope.launch {
@@ -343,7 +343,7 @@ fun ArchiveExplorerRoute(
             return
         }
         val rawMime = FormatRegistry.forExtension(ext).mime
-        val mime = if (rawMime == "application/octet-stream" && FormatRegistry.isTextFile(file.name)) {
+        val mime = if (rawMime == "application/octet-stream" && (FormatRegistry.isTextFile(file.name) || treatAsPlainText)) {
             "text/plain"
         } else {
             rawMime
@@ -447,7 +447,10 @@ fun ArchiveExplorerRoute(
             val dir = stageSelectionToCache("open", listOf(normalizedPath)) ?: return@launch
             val staged = File(dir, normalizedPath)
             if (staged.isFile) {
-                openStagedFile(staged, normalizedPath)
+                val treatAsPlainText = withContext(Dispatchers.IO) {
+                    FormatRegistry.isUnrecognizedFile(staged.name) && FormatRegistry.isPlainTextFileCandidate(staged)
+                }
+                openStagedFile(staged, normalizedPath, treatAsPlainText = treatAsPlainText)
             } else {
                 withContext(Dispatchers.IO) { runCatching { deleteSingle(dir) } }
             }

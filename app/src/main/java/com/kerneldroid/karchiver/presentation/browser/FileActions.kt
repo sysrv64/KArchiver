@@ -1153,14 +1153,17 @@ suspend fun queryOpenWith(
                 it.activityInfo.name == textAlias ||
                 it.activityInfo.name == textActivity
         }.toMutableList()
-        if ((FormatRegistry.isTextFile(target.name) || target.extension.equals("svg", ignoreCase = true)) &&
+        val offerTextEditor = FormatRegistry.isTextFile(target.name) ||
+            target.extension.equals("svg", ignoreCase = true) ||
+            (FormatRegistry.isUnrecognizedFile(target.name) && FormatRegistry.isPlainTextFileCandidate(target))
+        if (offerTextEditor &&
             filtered.none { it.activityInfo.packageName == context.packageName }
         ) {
             val ownText = query("text/plain").firstOrNull {
                 it.activityInfo.packageName == context.packageName &&
                     (it.activityInfo.name == textAlias || it.activityInfo.name == textActivity)
             }
-            if (ownText != null) filtered.add(ownText)
+            if (ownText != null) filtered.add(0, ownText)
         }
         filtered.distinctBy { it.activityInfo.packageName + "/" + it.activityInfo.name }
     }

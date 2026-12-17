@@ -420,6 +420,10 @@ class KArchiverTextBackend internal constructor(
             archive.canWrite() &&
             !isInsideCacheDir(archive) &&
             !isAndroidSystemPath(archive.absolutePath)
+        if (FormatRegistry.isUnrecognizedFile(source.displayName) && !FormatRegistry.isPlainTextContent(bytes)) {
+            bytes.fill(0)
+            throw IOException(appContext.getString(R.string.browser_binary_not_text))
+        }
         val (charsetName, bomLen) = detectCharsetAndBom(bytes)
         return LoadedTextDocument(
             source = source.copy(editable = editable),
@@ -484,7 +488,14 @@ class KArchiverTextBackend internal constructor(
             }
         }
         val savedModified = modifiedMillisForPath(canonFile.absolutePath)
-        if (openedModified > 0L && savedModified != openedModified) throw TransferSourceChangedException(canonFile)
+        if (openedModified > 0L && savedModified != openedModified) {
+            bytes.fill(0)
+            throw TransferSourceChangedException(canonFile)
+        }
+        if (FormatRegistry.isUnrecognizedFile(canonFile.name) && !FormatRegistry.isPlainTextContent(bytes)) {
+            bytes.fill(0)
+            throw IOException(appContext.getString(R.string.browser_binary_not_text))
+        }
         val mode = when {
             inCache -> TextAccessMode.SAF_READ_ONLY
             isRootPath -> TextAccessMode.ROOT_READ_ONLY
