@@ -307,4 +307,50 @@ class SpaceCheckTest {
         assertEquals("0" to R.string.bridge_bytes, displaySpaceAmount(0, false, Locale.US))
         assertEquals(R.string.bridge_tib, displaySpaceAmount(Long.MAX_VALUE, true, Locale.US).second)
     }
+
+    @Test fun spaceCheckRequestAllowsOrdinaryStorageWhenGlobalElevationEnabled() {
+        val primary = com.kerneldroid.karchiver.data.storage.AppVolume(
+            id = "primary",
+            label = "Internal",
+            root = File("/storage/emulated/0"),
+            isRemovable = false,
+            isPrimary = true,
+            kind = com.kerneldroid.karchiver.data.storage.VolumeKind.INTERNAL
+        )
+        val ordinary = com.kerneldroid.karchiver.presentation.browser.buildSpaceCheckRequest(
+            archive = File("/storage/emulated/0/Download/KArchiver-release (1).zip"),
+            destination = File("/storage/emulated/0/Download/KArchiver-release (1)"),
+            volumes = listOf(primary),
+            forcedSaf = emptySet(),
+            excludedRoots = emptyList(),
+            elevationMode = "nightzuku",
+            activeTaskCount = 0
+        )
+        assertFalse(ordinary.elevated)
+        assertTrue(ordinary.providerVolumes.isEmpty())
+        assertTrue(ordinary.eligible())
+
+        val androidData = com.kerneldroid.karchiver.presentation.browser.buildSpaceCheckRequest(
+            archive = File("/storage/emulated/0/Android/data/com.example/files/a.zip"),
+            destination = File("/storage/emulated/0/Download/out"),
+            volumes = listOf(primary),
+            forcedSaf = emptySet(),
+            excludedRoots = emptyList(),
+            elevationMode = "nightzuku",
+            activeTaskCount = 0
+        )
+        assertTrue(androidData.elevated)
+        assertFalse(androidData.eligible())
+
+        val forced = com.kerneldroid.karchiver.presentation.browser.buildSpaceCheckRequest(
+            archive = File("/storage/emulated/0/Download/a.zip"),
+            destination = File("/storage/emulated/0/Download/a"),
+            volumes = listOf(primary),
+            forcedSaf = setOf("primary"),
+            excludedRoots = emptyList(),
+            elevationMode = "off",
+            activeTaskCount = 0
+        )
+        assertEquals(setOf("primary"), forced.providerVolumes)
+    }
 }

@@ -1,5 +1,10 @@
 package com.kerneldroid.karchiver.presentation.browser
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -28,6 +33,7 @@ import com.kerneldroid.karchiver.R
 import com.kerneldroid.karchiver.data.space.SpaceCheckRequest
 import com.kerneldroid.karchiver.data.space.SpaceCheckResult
 import com.kerneldroid.karchiver.data.space.inspectLocalArchive
+import com.kerneldroid.karchiver.ui.theme.KArchiverMotion
 import java.math.BigDecimal
 import java.math.RoundingMode
 import java.text.NumberFormat
@@ -70,33 +76,43 @@ private fun spaceAmount(bytes: Long, up: Boolean, exact: Boolean = false): Strin
 }
 
 @Composable
-internal fun SpaceCheckDialog(
+internal fun SpaceCheckContent(
     request: SpaceCheckRequest,
-    onDismiss: () -> Unit,
-    onChooseFolder: () -> Unit,
+    onPauseDismiss: () -> Unit,
     inspect: suspend (SpaceCheckRequest) -> SpaceCheckResult = ::inspectLocalArchive
 ) {
     var attempt by remember(request) { mutableIntStateOf(0) }
     // Synchronous key reset: never render the previous destination during recomposition.
     var result by remember(request, attempt) { mutableStateOf<SpaceCheckResult?>(null) }
-    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { onDismiss() }
+    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { onPauseDismiss() }
     LaunchedEffect(request, attempt) {
         observeSpaceCheck(
             inspect = { if (request.eligible()) inspect(request) else SpaceCheckResult.Unavailable() },
             publish = { result = it }
         )
     }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.bridge_check_space)) },
-        text = {
-            Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Text(request.destination.absolutePath, style = MaterialTheme.typography.bodySmall,
-                    maxLines = 2, overflow = TextOverflow.Ellipsis)
-                when (val current = result) {
+    Column(
+        modifier = Modifier
+            .verticalScroll(rememberScrollState())
+            .animateContentSize(animationSpec = KArchiverMotion.snappySize),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Text(
+            request.destination.absolutePath,
+            style = MaterialTheme.typography.bodySmall,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
+        AnimatedContent(
+            targetState = result,
+            transitionSpec = {
+                fadeIn(animationSpec = KArchiverMotion.fastFade) togetherWith
+                    fadeOut(animationSpec = KArchiverMotion.fastFade)
+            },
+            label = "spaceCheckResult"
+        ) { current ->
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                when (current) {
                     null -> {
                         Text(stringResource(R.string.bridge_checking))
                         LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -112,21 +128,47 @@ internal fun SpaceCheckDialog(
                     is SpaceCheckResult.Estimate -> {
                         val free = current.available
                         val exact = needsExactSpaceAmounts(current.required, free)
-                        Text(stringResource(R.string.bridge_required, spaceAmount(current.required, true, exact)),
-                            style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            stringResource(R.string.bridge_required, spaceAmount(current.required, true, exact)),
+                            style = MaterialTheme.typography.titleMedium
+                        )
                         Text(stringResource(R.string.bridge_reserve, spaceAmount(current.reserve, true)))
                         Text(stringResource(R.string.bridge_available, spaceAmount(free, false, exact)))
                         if (current.required > free) {
-                            Text(stringResource(R.string.bridge_shortfall, spaceAmount(current.required - free, true)),
-                                color = MaterialTheme.colorScheme.error)
+                            Text(
+                                stringResource(R.string.bridge_shortfall, spaceAmount(current.required - free, true)),
+                                color = MaterialTheme.colorScheme.error
+                            )
                         }
                         Text(stringResource(R.string.bridge_advisory), style = MaterialTheme.typography.bodySmall)
                     }
                 }
-                if (result != null) TextButton(onClick = { attempt++ }) {
-                    Text(stringResource(R.string.bridge_refresh))
+                if (current != null) {
+                    TextButton(onClick = { attempt++ }) {
+                        Text(stringResource(R.string.bridge_refresh))
+                    }
                 }
             }
+        }
+    }
+}
+
+@Composable
+internal fun SpaceCheckDialog(
+    request: SpaceCheckRequest,
+    onDismiss: () -> Unit,
+    onChooseFolder: () -> Unit,
+    inspect: suspend (SpaceCheckRequest) -> SpaceCheckResult = ::inspectLocalArchive
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.bridge_check_space)) },
+        text = {
+            SpaceCheckContent(
+                request = request,
+                onPauseDismiss = onDismiss,
+                inspect = inspect
+            )
         },
         confirmButton = {
             TextButton(onClick = onChooseFolder) { Text(stringResource(R.string.bridge_choose_folder)) }

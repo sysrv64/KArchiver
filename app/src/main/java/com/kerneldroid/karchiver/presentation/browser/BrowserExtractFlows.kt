@@ -2,8 +2,14 @@ package com.kerneldroid.karchiver.presentation.browser
 
 import android.content.Context
 import android.os.Build
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -39,14 +45,18 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.kerneldroid.karchiver.BuildConfig
 import com.kerneldroid.karchiver.R
+import com.kerneldroid.karchiver.data.elevation.isAndroidDataOrObbPath
+import com.kerneldroid.karchiver.data.elevation.isAndroidSystemPath
 import com.kerneldroid.karchiver.data.space.LocalVolume
 import com.kerneldroid.karchiver.data.space.SpaceCheckRequest
 import com.kerneldroid.karchiver.data.space.SpaceCheckResult
 import com.kerneldroid.karchiver.data.space.inspectLocalArchive
+import com.kerneldroid.karchiver.data.storage.AppVolume
 import com.kerneldroid.karchiver.presentation.components.AppSymbols
 import com.kerneldroid.karchiver.presentation.components.Icon
 import com.kerneldroid.karchiver.presentation.components.PasswordErrorKind
 import com.kerneldroid.karchiver.presentation.components.classifyPasswordError
+import com.kerneldroid.karchiver.ui.theme.KArchiverMotion
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -54,6 +64,32 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 internal enum class ExtractDest { HERE, NEW_FOLDER, CUSTOM }
+
+internal fun buildSpaceCheckRequest(
+    archive: File,
+    destination: File,
+    volumes: List<AppVolume>,
+    forcedSaf: Set<String>,
+    excludedRoots: List<File>,
+    elevationMode: String,
+    activeTaskCount: Int
+): SpaceCheckRequest {
+    val requiresElevation = elevationMode != "off" && (
+        isAndroidDataOrObbPath(archive.absolutePath) ||
+            isAndroidSystemPath(archive.absolutePath) ||
+            isAndroidDataOrObbPath(destination.absolutePath) ||
+            isAndroidSystemPath(destination.absolutePath)
+        )
+    return SpaceCheckRequest(
+        archive = archive,
+        destination = destination,
+        volumes = volumes.map { LocalVolume(it.id, it.root) },
+        providerVolumes = forcedSaf,
+        excludedRoots = excludedRoots,
+        elevated = requiresElevation,
+        activeWork = activeTaskCount > 0
+    )
+}
 
 @Composable
 internal fun BrowserExtractFlows(
@@ -102,153 +138,187 @@ internal fun BrowserExtractFlows(
         }
         val canCheck = BuildConfig.BRIDGE_SPACE_CHECK && spaceCheckEnabled && Build.VERSION.SDK_INT >= 27 &&
             file.name.endsWith(".zip", ignoreCase = true) && password.isEmpty() && !extractDeleteAfter
-        if (canCheck && checkingSpace && checkDestination != null) {
-            // Replace this dialog, rather than offering Extract beside a possibly stale number.
-            // The picker below stays the normal picker. Returning always starts a new check.
-            if (!showFolderPicker) {
-                val roots by vm.volumes.collectAsStateWithLifecycle()
-                val grants by vm.safGrants.collectAsStateWithLifecycle()
-                val forced by vm.forcedSaf.collectAsStateWithLifecycle()
-                val state by vm.state.collectAsStateWithLifecycle()
-                val active by vm.activeTaskCount.collectAsStateWithLifecycle()
-                val request = SpaceCheckRequest(
-                    archive = file,
-                    destination = checkDestination,
-                    volumes = roots.map { LocalVolume(it.id, it.root) },
-                    providerVolumes = grants.keys + forced,
-                    excludedRoots = listOfNotNull(vm.repository.tempDir, File(context.applicationInfo.dataDir)),
-                    elevated = state.elevationMode != "off",
-                    activeWork = active > 0
-                )
-                SpaceCheckDialog(
-                    request = request,
-                    onDismiss = { checkingSpace = false },
-                    onChooseFolder = { showFolderPicker = true },
-                    inspect = inspectSpace
-                )
-            }
+        val showSpaceCheck = canCheck && checkingSpace && checkDestination != null
+        if (showFolderPicker) {
             return@let
         }
+        val spaceRequest = if (showSpaceCheck) {
+            val roots by vm.volumes.collectAsStateWithLifecycle()
+            val forced by vm.forcedSaf.collectAsStateWithLifecycle()
+            val state by vm.state.collectAsStateWithLifecycle()
+            val active by vm.activeTaskCount.collectAsStateWithLifecycle()
+            buildSpaceCheckRequest(
+                archive = file,
+                destination = checkDestination,
+                volumes = roots,
+                forcedSaf = forced,
+                excludedRoots = listOfNotNull(vm.repository.tempDir, File(context.applicationInfo.dataDir)),
+                elevationMode = state.elevationMode,
+                activeTaskCount = active
+            )
+        } else {
+            null
+        }
         AlertDialog(
-            onDismissRequest = { onPendingExtractChange(null) },
-            icon = { Icon(AppSymbols.FolderOpen, null) },
-            title = { Text(file.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-            text = {
-                Column(
-                    modifier = Modifier.verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Text(stringResource(R.string.browser_destination), style = MaterialTheme.typography.labelLarge)
-                    ExtractDestRow(
-                        selected = extractDest == ExtractDest.HERE,
-                        title = stringResource(R.string.browser_extract_here),
-                        subtitle = extractBaseDir.absolutePath,
-                        onSelect = { extractDest = ExtractDest.HERE }
-                    )
-                    ExtractDestRow(
-                        selected = extractDest == ExtractDest.NEW_FOLDER,
-                        title = stringResource(R.string.browser_new_folder),
-                        subtitle = newFolder.absolutePath,
-                        onSelect = { extractDest = ExtractDest.NEW_FOLDER }
-                    )
-                    ExtractDestRow(
-                        selected = extractDest == ExtractDest.CUSTOM,
-                        title = stringResource(R.string.browser_choose_folder),
-                        subtitle = extractCustomDir?.absolutePath ?: stringResource(R.string.browser_tap_to_pick_folder),
-                        onSelect = {
-                            extractDest = ExtractDest.CUSTOM
-                            showFolderPicker = true
-                        }
-                    )
-                    if (canCheck && checkDestination != null) {
-                        TextButton(onClick = { checkingSpace = true }) {
-                            Text(stringResource(R.string.bridge_check_space))
-                        }
-                    }
-                    if (deletionPlan != null) {
-                        Spacer(Modifier.height(4.dp))
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .clickable {
-                                    haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
-                                    extractDeleteAfter = !extractDeleteAfter
-                                }
-                                .padding(vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Checkbox(checked = extractDeleteAfter, onCheckedChange = { extractDeleteAfter = it })
-                            Spacer(Modifier.width(8.dp))
-                            Text(stringResource(R.string.browser_delete_after_extraction))
-                        }
-                        if (extractDeleteAfter && deletionPlan.names.size > 1) {
-                            Text(
-                                text = deletionPlan.names.joinToString("\n"),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                    Spacer(Modifier.height(4.dp))
-                    PasswordField(
-                        value = password,
-                        onValueChange = { password = it },
-                        label = stringResource(R.string.browser_password_if_required)
-                    )
-                }
+            onDismissRequest = {
+                if (showSpaceCheck) checkingSpace = false else onPendingExtractChange(null)
             },
-            confirmButton = {
-                Button(
-                    enabled = extractDest != ExtractDest.CUSTOM || extractCustomDir != null,
-                    onClick = {
-                        val chosenPassword = password
-                        val dest = when (extractDest) {
-                            ExtractDest.HERE -> extractBaseDir
-                            ExtractDest.NEW_FOLDER -> newFolder
-                            ExtractDest.CUSTOM -> extractCustomDir
-                        } ?: return@Button
-                        val isNewFolder = extractDest == ExtractDest.NEW_FOLDER
-                        val deleteAfter = deletionPlan?.takeIf { extractDeleteAfter }
-                        onPendingExtractChange(null)
-                        vm.startExtractTo(context, file, dest, chosenPassword) { r, resolvedDest ->
-                            val effectiveNewFolder = isNewFolder || resolvedDest.absolutePath != dest.absolutePath
-                            val err = r.exceptionOrNull()
-                            val pwKind = classifyPasswordError(err)
-                            if (pwKind != PasswordErrorKind.NONE) {
-                                val errRes = if (pwKind == PasswordErrorKind.WRONG) {
-                                    R.string.browser_wrong_password
-                                } else {
-                                    R.string.browser_password_required
-                                }
-                                extractPasswordRetry = ExtractPasswordRetry(file, resolvedDest, effectiveNewFolder, deleteAfter, errRes)
-                            } else if (isResourceLimitError(err)) {
-                                extractLimitRetry = ExtractLimitRetry(
-                                    file = file,
-                                    dest = resolvedDest,
-                                    password = chosenPassword,
-                                    isNewFolder = effectiveNewFolder,
-                                    deleteAfter = deleteAfter,
-                                    reason = err?.message.orEmpty()
+            icon = { Icon(AppSymbols.FolderOpen, null) },
+            title = {
+                Text(
+                    text = if (showSpaceCheck) stringResource(R.string.bridge_check_space) else file.name,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            },
+            text = {
+                Box(modifier = Modifier.animateContentSize(animationSpec = KArchiverMotion.snappySize)) {
+                    AnimatedContent(
+                        targetState = showSpaceCheck,
+                        transitionSpec = {
+                            fadeIn(animationSpec = KArchiverMotion.fastFade) togetherWith
+                                fadeOut(animationSpec = KArchiverMotion.fastFade)
+                        },
+                        label = "extractOrSpaceCheck"
+                    ) { inSpaceCheck ->
+                        if (inSpaceCheck && spaceRequest != null) {
+                            // Keep a single AlertDialog window so switching never tears down or flashes the dialog.
+                            SpaceCheckContent(
+                                request = spaceRequest,
+                                onPauseDismiss = { checkingSpace = false },
+                                inspect = inspectSpace
+                            )
+                        } else {
+                            Column(
+                                modifier = Modifier.verticalScroll(rememberScrollState()),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(stringResource(R.string.browser_destination), style = MaterialTheme.typography.labelLarge)
+                                ExtractDestRow(
+                                    selected = extractDest == ExtractDest.HERE,
+                                    title = stringResource(R.string.browser_extract_here),
+                                    subtitle = extractBaseDir.absolutePath,
+                                    onSelect = { extractDest = ExtractDest.HERE }
                                 )
-                            } else {
-                                reportExtraction(context, vm, scope, snackbar, r, deleteAfter)
+                                ExtractDestRow(
+                                    selected = extractDest == ExtractDest.NEW_FOLDER,
+                                    title = stringResource(R.string.browser_new_folder),
+                                    subtitle = newFolder.absolutePath,
+                                    onSelect = { extractDest = ExtractDest.NEW_FOLDER }
+                                )
+                                ExtractDestRow(
+                                    selected = extractDest == ExtractDest.CUSTOM,
+                                    title = stringResource(R.string.browser_choose_folder),
+                                    subtitle = extractCustomDir?.absolutePath ?: stringResource(R.string.browser_tap_to_pick_folder),
+                                    onSelect = {
+                                        extractDest = ExtractDest.CUSTOM
+                                        showFolderPicker = true
+                                    }
+                                )
+                                if (canCheck && checkDestination != null) {
+                                    TextButton(onClick = { checkingSpace = true }) {
+                                        Text(stringResource(R.string.bridge_check_space))
+                                    }
+                                }
+                                if (deletionPlan != null) {
+                                    Spacer(Modifier.height(4.dp))
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .clickable {
+                                                haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
+                                                extractDeleteAfter = !extractDeleteAfter
+                                            }
+                                            .padding(vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Checkbox(checked = extractDeleteAfter, onCheckedChange = { extractDeleteAfter = it })
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(stringResource(R.string.browser_delete_after_extraction))
+                                    }
+                                    if (extractDeleteAfter && deletionPlan.names.size > 1) {
+                                        Text(
+                                            text = deletionPlan.names.joinToString("\n"),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                                Spacer(Modifier.height(4.dp))
+                                PasswordField(
+                                    value = password,
+                                    onValueChange = { password = it },
+                                    label = stringResource(R.string.browser_password_if_required)
+                                )
                             }
                         }
                     }
-                ) { Text(stringResource(R.string.action_extract)) }
+                }
+            },
+            confirmButton = {
+                if (showSpaceCheck) {
+                    TextButton(onClick = { showFolderPicker = true }) {
+                        Text(stringResource(R.string.bridge_choose_folder))
+                    }
+                } else {
+                    Button(
+                        enabled = extractDest != ExtractDest.CUSTOM || extractCustomDir != null,
+                        onClick = {
+                            val chosenPassword = password
+                            val dest = when (extractDest) {
+                                ExtractDest.HERE -> extractBaseDir
+                                ExtractDest.NEW_FOLDER -> newFolder
+                                ExtractDest.CUSTOM -> extractCustomDir
+                            } ?: return@Button
+                            val isNewFolder = extractDest == ExtractDest.NEW_FOLDER
+                            val deleteAfter = deletionPlan?.takeIf { extractDeleteAfter }
+                            onPendingExtractChange(null)
+                            vm.startExtractTo(context, file, dest, chosenPassword) { r, resolvedDest ->
+                                val effectiveNewFolder = isNewFolder || resolvedDest.absolutePath != dest.absolutePath
+                                val err = r.exceptionOrNull()
+                                val pwKind = classifyPasswordError(err)
+                                if (pwKind != PasswordErrorKind.NONE) {
+                                    val errRes = if (pwKind == PasswordErrorKind.WRONG) {
+                                        R.string.browser_wrong_password
+                                    } else {
+                                        R.string.browser_password_required
+                                    }
+                                    extractPasswordRetry = ExtractPasswordRetry(file, resolvedDest, effectiveNewFolder, deleteAfter, errRes)
+                                } else if (isResourceLimitError(err)) {
+                                    extractLimitRetry = ExtractLimitRetry(
+                                        file = file,
+                                        dest = resolvedDest,
+                                        password = chosenPassword,
+                                        isNewFolder = effectiveNewFolder,
+                                        deleteAfter = deleteAfter,
+                                        reason = err?.message.orEmpty()
+                                    )
+                                } else {
+                                    reportExtraction(context, vm, scope, snackbar, r, deleteAfter)
+                                }
+                            }
+                        }
+                    ) { Text(stringResource(R.string.action_extract)) }
+                }
             },
             dismissButton = {
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    TextButton(onClick = {
-                        onPendingExtractChange(null)
-                        vm.openPreview(file)
-                    }) { Text(stringResource(R.string.browser_preview)) }
-                    TextButton(onClick = {
-                        onPendingExtractChange(null)
-                        vm.verifyArchive(file)
-                    }) { Text(stringResource(R.string.browser_verify)) }
-                    TextButton(onClick = { onPendingExtractChange(null) }) { Text(stringResource(R.string.action_cancel)) }
+                if (showSpaceCheck) {
+                    TextButton(onClick = { checkingSpace = false }) {
+                        Text(stringResource(R.string.bridge_back))
+                    }
+                } else {
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        TextButton(onClick = {
+                            onPendingExtractChange(null)
+                            vm.openPreview(file)
+                        }) { Text(stringResource(R.string.browser_preview)) }
+                        TextButton(onClick = {
+                            onPendingExtractChange(null)
+                            vm.verifyArchive(file)
+                        }) { Text(stringResource(R.string.browser_verify)) }
+                        TextButton(onClick = { onPendingExtractChange(null) }) { Text(stringResource(R.string.action_cancel)) }
+                    }
                 }
             }
         )
