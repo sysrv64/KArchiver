@@ -906,6 +906,7 @@ fun ArchiveExplorerRoute(
                         onDelete = { showDeleteConfirm = true },
                         onCompress = { showCompressDialog = true },
                         onExtract = { showDestMenu(false) },
+                        onShare = { shareSelection() },
                         onOpenOverflow = { showOverflow = true },
                         overflowContent = {
                             FileOverflowMenu(
@@ -913,7 +914,7 @@ fun ArchiveExplorerRoute(
                                 onDismiss = { showOverflow = false },
                                 single = state.selected.size == 1,
                                 onProperties = { propsTarget = state.selected.singleOrNull() },
-                                onShare = { shareSelection() },
+                                onShare = null,
                                 onOpenWith = { openWithSelection() },
                                 onCopyPath = { copyPaths(context, selectedVirtualFiles(), quoteCopyPath) }
                             )
@@ -931,6 +932,9 @@ fun ArchiveExplorerRoute(
                         content = {
                             IconButton(onClick = { showDestMenu(false) }) {
                                 Icon(AppSymbols.ContentCopy, stringResource(R.string.archive_copy))
+                            }
+                            IconButton(onClick = { shareSelection() }) {
+                                Icon(AppSymbols.Share, stringResource(R.string.action_share))
                             }
                         },
                         trailingContent = {
@@ -953,7 +957,7 @@ fun ArchiveExplorerRoute(
                                         onDismiss = { showOverflow = false },
                                         single = state.selected.size == 1,
                                         onProperties = { propsTarget = state.selected.singleOrNull() },
-                                        onShare = { shareSelection() },
+                                        onShare = null,
                                         onOpenWith = { openWithSelection() },
                                         onCopyPath = { copyPaths(context, selectedVirtualFiles(), quoteCopyPath) }
                                     )

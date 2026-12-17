@@ -344,6 +344,7 @@ internal fun SelectionBottomBar(
     onDelete: () -> Unit,
     onCompress: () -> Unit,
     onExtract: () -> Unit,
+    onShare: (() -> Unit)? = null,
     onOpenOverflow: (() -> Unit)? = null,
     overflowContent: (@Composable () -> Unit)? = null
 ) {
@@ -372,6 +373,9 @@ internal fun SelectionBottomBar(
                     Icon(AppSymbols.Delete, stringResource(R.string.action_delete), tint = MaterialTheme.colorScheme.error)
                 }
                 IconButton(onClick = onCompress) { Icon(AppSymbols.Archive, stringResource(R.string.action_compress)) }
+                if (onShare != null) {
+                    IconButton(onClick = onShare) { Icon(AppSymbols.Share, stringResource(R.string.action_share)) }
+                }
             },
             trailingContent = {
                 Row(verticalAlignment = Alignment.CenterVertically) {

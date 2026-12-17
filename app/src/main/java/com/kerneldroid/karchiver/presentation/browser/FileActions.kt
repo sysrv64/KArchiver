@@ -140,7 +140,7 @@ fun FileOverflowMenu(
     onRename: (() -> Unit)? = null,
     onBatchRename: (() -> Unit)? = null,
     onProperties: () -> Unit,
-    onShare: () -> Unit,
+    onShare: (() -> Unit)? = null,
     onOpenWith: () -> Unit,
     onCopyPath: () -> Unit
 ) {
@@ -230,11 +230,13 @@ fun FileOverflowMenu(
         DropdownMenuGroup(
             shapes = MenuDefaults.groupShape(index = if (showTopGroup) 1 else 0, count = if (showTopGroup) 2 else 1)
         ) {
-            DropdownMenuItem(
-                text = { Text(stringResource(R.string.action_share)) },
-                trailingIcon = { Icon(AppSymbols.Share, null, Modifier.size(20.dp)) },
-                onClick = { onDismiss(); onShare() }
-            )
+            if (onShare != null) {
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.action_share)) },
+                    trailingIcon = { Icon(AppSymbols.Share, null, Modifier.size(20.dp)) },
+                    onClick = { onDismiss(); onShare() }
+                )
+            }
             if (single) {
                 DropdownMenuItem(
                     text = { Text(stringResource(R.string.action_open_with)) },

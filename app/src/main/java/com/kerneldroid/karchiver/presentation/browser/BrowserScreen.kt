@@ -712,6 +712,14 @@ fun BrowserScreen(
                     },
                     onCompress = { showCompressDialog = true },
                     onExtract = { pendingExtract = singleArchive?.file },
+                    onShare = {
+                        val files = selectedItems.map { it.file }
+                        scope.launch {
+                            shareFiles(context, files, vm::stageFileForExternal).onFailure {
+                                snackbar.showSnackbar(context.getString(R.string.browser_cannot_share))
+                            }
+                        }
+                    },
                     onOpenOverflow = { showOverflow = true },
                     overflowContent = {
                         val files = selectedItems.map { it.file }
@@ -753,13 +761,7 @@ fun BrowserScreen(
                             onRename = if (single != null) { { renameFile = single } } else null,
                             onBatchRename = if (files.size > 1) { { showBatchRename = true } } else null,
                             onProperties = { if (single != null) propsFile = single },
-                            onShare = {
-                                scope.launch {
-                                    shareFiles(context, files, vm::stageFileForExternal).onFailure {
-                                        snackbar.showSnackbar(context.getString(R.string.browser_cannot_share))
-                                    }
-                                }
-                            },
+                            onShare = null,
                             onOpenWith = {
                                 if (single != null) {
                                     scope.launch {
