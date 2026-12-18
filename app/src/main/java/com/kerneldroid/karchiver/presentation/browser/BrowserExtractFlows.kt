@@ -3,13 +3,17 @@ package com.kerneldroid.karchiver.presentation.browser
 import android.content.Context
 import android.os.Build
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -172,86 +176,89 @@ internal fun BrowserExtractFlows(
                 )
             },
             text = {
-                Box(modifier = Modifier.animateContentSize(animationSpec = KArchiverMotion.snappySize)) {
-                    AnimatedContent(
-                        targetState = showSpaceCheck,
-                        transitionSpec = {
-                            fadeIn(animationSpec = KArchiverMotion.fastFade) togetherWith
-                                fadeOut(animationSpec = KArchiverMotion.fastFade)
-                        },
-                        label = "extractOrSpaceCheck"
-                    ) { inSpaceCheck ->
-                        if (inSpaceCheck && spaceRequest != null) {
-                            // Keep a single AlertDialog window so switching never tears down or flashes the dialog.
-                            SpaceCheckContent(
-                                request = spaceRequest,
-                                onPauseDismiss = { checkingSpace = false },
-                                inspect = inspectSpace
-                            )
+                AnimatedContent(
+                    targetState = showSpaceCheck,
+                    transitionSpec = {
+                        if (KArchiverMotion.enabled) {
+                            (fadeIn(animationSpec = tween(130)) togetherWith fadeOut(animationSpec = tween(80)))
+                                .using(SizeTransform(clip = false) { _, _ -> tween(150, easing = FastOutSlowInEasing) })
                         } else {
-                            Column(
-                                modifier = Modifier.verticalScroll(rememberScrollState()),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Text(stringResource(R.string.browser_destination), style = MaterialTheme.typography.labelLarge)
-                                ExtractDestRow(
-                                    selected = extractDest == ExtractDest.HERE,
-                                    title = stringResource(R.string.browser_extract_here),
-                                    subtitle = extractBaseDir.absolutePath,
-                                    onSelect = { extractDest = ExtractDest.HERE }
-                                )
-                                ExtractDestRow(
-                                    selected = extractDest == ExtractDest.NEW_FOLDER,
-                                    title = stringResource(R.string.browser_new_folder),
-                                    subtitle = newFolder.absolutePath,
-                                    onSelect = { extractDest = ExtractDest.NEW_FOLDER }
-                                )
-                                ExtractDestRow(
-                                    selected = extractDest == ExtractDest.CUSTOM,
-                                    title = stringResource(R.string.browser_choose_folder),
-                                    subtitle = extractCustomDir?.absolutePath ?: stringResource(R.string.browser_tap_to_pick_folder),
-                                    onSelect = {
-                                        extractDest = ExtractDest.CUSTOM
-                                        showFolderPicker = true
-                                    }
-                                )
-                                if (canCheck && checkDestination != null) {
-                                    TextButton(onClick = { checkingSpace = true }) {
-                                        Text(stringResource(R.string.bridge_check_space))
-                                    }
+                            (EnterTransition.None togetherWith ExitTransition.None)
+                                .using(SizeTransform(clip = false) { _, _ -> snap() })
+                        }
+                    },
+                    label = "extractOrSpaceCheck"
+                ) { inSpaceCheck ->
+                    if (inSpaceCheck && spaceRequest != null) {
+                        // Keep a single AlertDialog window so switching never tears down or flashes the dialog.
+                        SpaceCheckContent(
+                            request = spaceRequest,
+                            onPauseDismiss = { checkingSpace = false },
+                            inspect = inspectSpace
+                        )
+                    } else {
+                        Column(
+                            modifier = Modifier.verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(stringResource(R.string.browser_destination), style = MaterialTheme.typography.labelLarge)
+                            ExtractDestRow(
+                                selected = extractDest == ExtractDest.HERE,
+                                title = stringResource(R.string.browser_extract_here),
+                                subtitle = extractBaseDir.absolutePath,
+                                onSelect = { extractDest = ExtractDest.HERE }
+                            )
+                            ExtractDestRow(
+                                selected = extractDest == ExtractDest.NEW_FOLDER,
+                                title = stringResource(R.string.browser_new_folder),
+                                subtitle = newFolder.absolutePath,
+                                onSelect = { extractDest = ExtractDest.NEW_FOLDER }
+                            )
+                            ExtractDestRow(
+                                selected = extractDest == ExtractDest.CUSTOM,
+                                title = stringResource(R.string.browser_choose_folder),
+                                subtitle = extractCustomDir?.absolutePath ?: stringResource(R.string.browser_tap_to_pick_folder),
+                                onSelect = {
+                                    extractDest = ExtractDest.CUSTOM
+                                    showFolderPicker = true
                                 }
-                                if (deletionPlan != null) {
-                                    Spacer(Modifier.height(4.dp))
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(12.dp))
-                                            .clickable {
-                                                haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
-                                                extractDeleteAfter = !extractDeleteAfter
-                                            }
-                                            .padding(vertical = 4.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Checkbox(checked = extractDeleteAfter, onCheckedChange = { extractDeleteAfter = it })
-                                        Spacer(Modifier.width(8.dp))
-                                        Text(stringResource(R.string.browser_delete_after_extraction))
-                                    }
-                                    if (extractDeleteAfter && deletionPlan.names.size > 1) {
-                                        Text(
-                                            text = deletionPlan.names.joinToString("\n"),
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
+                            )
+                            if (canCheck && checkDestination != null) {
+                                TextButton(onClick = { checkingSpace = true }) {
+                                    Text(stringResource(R.string.bridge_check_space))
                                 }
-                                Spacer(Modifier.height(4.dp))
-                                PasswordField(
-                                    value = password,
-                                    onValueChange = { password = it },
-                                    label = stringResource(R.string.browser_password_if_required)
-                                )
                             }
+                            if (deletionPlan != null) {
+                                Spacer(Modifier.height(4.dp))
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable {
+                                            haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
+                                            extractDeleteAfter = !extractDeleteAfter
+                                        }
+                                        .padding(vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Checkbox(checked = extractDeleteAfter, onCheckedChange = { extractDeleteAfter = it })
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(stringResource(R.string.browser_delete_after_extraction))
+                                }
+                                if (extractDeleteAfter && deletionPlan.names.size > 1) {
+                                    Text(
+                                        text = deletionPlan.names.joinToString("\n"),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.height(4.dp))
+                            PasswordField(
+                                value = password,
+                                onValueChange = { password = it },
+                                label = stringResource(R.string.browser_password_if_required)
+                            )
                         }
                     }
                 }

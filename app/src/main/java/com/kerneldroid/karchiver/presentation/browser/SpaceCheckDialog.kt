@@ -1,7 +1,12 @@
 package com.kerneldroid.karchiver.presentation.browser
 
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
@@ -92,9 +97,7 @@ internal fun SpaceCheckContent(
         )
     }
     Column(
-        modifier = Modifier
-            .verticalScroll(rememberScrollState())
-            .animateContentSize(animationSpec = KArchiverMotion.snappySize),
+        modifier = Modifier.verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Text(
@@ -106,8 +109,13 @@ internal fun SpaceCheckContent(
         AnimatedContent(
             targetState = result,
             transitionSpec = {
-                fadeIn(animationSpec = KArchiverMotion.fastFade) togetherWith
-                    fadeOut(animationSpec = KArchiverMotion.fastFade)
+                if (KArchiverMotion.enabled) {
+                    (fadeIn(animationSpec = tween(120)) togetherWith fadeOut(animationSpec = tween(80)))
+                        .using(SizeTransform(clip = false) { _, _ -> tween(140, easing = FastOutSlowInEasing) })
+                } else {
+                    (EnterTransition.None togetherWith ExitTransition.None)
+                        .using(SizeTransform(clip = false) { _, _ -> snap() })
+                }
             },
             label = "spaceCheckResult"
         ) { current ->
