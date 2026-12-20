@@ -184,7 +184,12 @@ abstract class DownloadJob {
                 byte[] now=bytes(a,boundary,patch.length);
                 int k=0;
                 while(k<now.length&&now[k]==patch[k])k++;
-                for(int i=k;i<now.length;i++)need(now[i]==oldPatch[i],"Unexpected intermediate trailer");
+                // The original and target trailer are both recorded before
+                // touching the source. An interrupted writeback can persist
+                // their slices out of order. Admit no third byte values, then
+                // recheck both reconstructed hashes before writing any suffix.
+                for(int i=k;i<now.length;i++)
+                    need(now[i]==oldPatch[i]||now[i]==patch[i],"Unexpected intermediate trailer");
                 MessageDigest prior=digest();hashInto(prior,a,0,boundary);prior.update(oldPatch);hashInto(prior,a,n,old);
                 need(hex(prior.digest()).equals(s.getProperty("sha")),"Journal does not describe the original");
                 MessageDigest next=digest();hashInto(next,a,0,boundary);next.update(patch);

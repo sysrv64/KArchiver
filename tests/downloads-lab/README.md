@@ -10,7 +10,9 @@ the opt-in Android screen. The host adapter uses real temporary files, inode
 identity, and file and directory fsync; it does not use Android's SAF.
 
 The restart suite interrupts separate JVM processes while writing output or
-replacing a ZIP trailer, before/after truncation and before the source sync.
+replacing a ZIP trailer, before/after truncation and before the source sync. It also models a later
+trailer slice becoming visible before the first one, and refusal of unrelated
+bytes in that same region.
 It checks rejection of changed data, retries after a failed fsync or journal
 save, the preservation of earlier outputs, and independently reads every
 residual ZIP. A byte-read marker on these fixtures checks redundant decoding;

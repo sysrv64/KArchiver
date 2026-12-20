@@ -73,6 +73,13 @@ with tempfile.TemporaryDirectory() as td:
             assert 'PAYLOAD_START_READS 1' in call('publish-metered')
         else:
             assert 'PAYLOAD_START_READS 2' in call('publish-metered')
+        if i==3:
+            call('cut','later-trailer-slice',91)
+            # A zeroed region is neither the saved original nor the intended
+            # replacement here. It must still stop without touching any file.
+            offset=int(next(l.split('=',1)[1] for l in state.read_text('latin-1').splitlines()
+                            if l.startswith('boundary=')))
+            check_held(archive,'cut',lambda b:b[:offset]+bytes(8)+b[offset+8:])
         if i==2:
             call('cut','before-truncate',91)
             intent=state.read_bytes()

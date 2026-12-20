@@ -23,6 +23,13 @@ public final class Host extends DownloadJob {
             f.seek(at);f.readFully(bytes,0,size);
         }
         void write(int at,byte[] b,int off,int n)throws Exception{
+            if(source&&fault.equals("later-trailer-slice")){
+                // A process interruption normally leaves a written prefix.
+                // Disk writeback need not persist the first dirty slice first.
+                int start=n/2;
+                f.seek(at+start);f.write(b,off+start,n-start);
+                sync();Runtime.getRuntime().halt(91);
+            }
             boolean stop=fault.equals(source?"mid-patch":"mid-output");
             f.seek(at);f.write(b,off,stop?n/2:n);
             if(stop){sync();Runtime.getRuntime().halt(91);}
