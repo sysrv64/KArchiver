@@ -43,7 +43,9 @@ public final class ZipIndex {
     public final int cdStart;
     public final boolean archiveZip64;
     private final byte[] originalTrailer;
-    private ZipIndex(Member[] members,int cdStart,boolean archiveZip64,byte[] originalTrailer) {
+    private final Member[] centralOrder;
+    private ZipIndex(Member[] members,Member[] centralOrder,int cdStart,boolean archiveZip64,byte[] originalTrailer) {
+        this.centralOrder=centralOrder;
         this.members=members;this.cdStart=cdStart;this.archiveZip64=archiveZip64;this.originalTrailer=originalTrailer;
     }
     private static final long SENT=0xffffffffL;
@@ -64,34 +66,34 @@ public final class ZipIndex {
     private static long[] zip64(byte[] data,int start,int n,boolean size,boolean packed,boolean offset)throws IOException {
         int len=(size?8:0)+(packed?8:0)+(offset?8:0);
         long[] result={-1,-1,-1};
-        if(n==0){require(len==0,"Missing ZIP64 field");return result;}
-        if(len==0){
-            // Allow only known timestamp and UID/GID metadata. Preserve it in the
-            // residual central directory but never apply it to output files.
-            boolean time=false,owner=false;
-            for(int j=start;j<start+n;){
-                require(start+n-j>=4,"Truncated extra");
-                int tag=u16(data,j),fieldSize=u16(data,j+2);j+=4;
-                require(fieldSize<=start+n-j,"Truncated extra body");
-                if(tag==0x5455&&!time){
-                    require((fieldSize==1||fieldSize==5||fieldSize==9||fieldSize==13)&&(data[j]&~7)==0,"Timestamp extra");
-                    time=true;
-                }else if(tag==0x7875&&!owner){
-                    require(fieldSize>=5&&fieldSize<=19&&data[j]==1,"UID/GID extra");
-                    int uid=data[j+1]&255;
-                    require(uid>=1&&uid<=8&&uid+3<fieldSize&&(data[j+2+uid]&255)==fieldSize-3-uid,"UID/GID length");
-                    owner=true;
-                }else throw new IOException("Unsupported ZIP metadata");
-                j+=fieldSize;
-            }
-            return result;
+        // ZIP64 and ordinary timestamp/owner metadata can coexist in either
+        // order. Accept each known field once; never apply owner or time to disk.
+        boolean wide=false,time=false,owner=false;
+        for(int j=start;j<start+n;){
+            require(start+n-j>=4,"Truncated extra");
+            int tag=u16(data,j),fieldSize=u16(data,j+2);j+=4;
+            require(fieldSize<=start+n-j,"Truncated extra body");
+            if(tag==1&&!wide){
+                require(len>0&&fieldSize==len,"Unexpected ZIP64 values");
+                int q=j;
+                if(size){result[0]=u64(data,q);q+=8;}
+                if(packed){result[1]=u64(data,q);q+=8;}
+                if(offset)result[2]=u64(data,q);
+                wide=true;
+            }else if(tag==0x5455&&!time){
+                require((fieldSize==1||fieldSize==5||fieldSize==9||fieldSize==13)&&(data[j]&~7)==0,"Timestamp extra");
+                time=true;
+            }else if(tag==0x7875&&!owner){
+                require(fieldSize>=5&&fieldSize<=19&&data[j]==1,"UID/GID extra");
+                int uid=data[j+1]&255;
+                require(uid>=1&&uid<=8&&uid+3<fieldSize,"UID length");
+                int gid=data[j+2+uid]&255;
+                require(gid>=1&&gid<=8&&gid==fieldSize-3-uid,"GID length");
+                owner=true;
+            }else throw new IOException("Unsupported or repeated ZIP metadata");
+            j+=fieldSize;
         }
-        require(len>0 && n==len+4 && u16(data,start)==1 && u16(data,start+2)==len,
-                "Unexpected extra field in closed ZIP profile");
-        int j=start+4;
-        if(size){result[0]=u64(data,j);j+=8;}
-        if(packed){result[1]=u64(data,j);j+=8;}
-        if(offset)result[2]=u64(data,j);
+        require(len==0||wide,"Missing ZIP64 field");
         return result;
     }
     public static ZipIndex parse(Reader r)throws Exception {
@@ -124,7 +126,7 @@ public final class ZipIndex {
         require(at+bytes==expectedEnd,"Central boundary mismatch");
         byte[] dir=get(r,at,bytes);
         Member[] members=new Member[num];
-        int needLocal=0, p=0;long allOut=0;
+        int p=0;long allOut=0;
         Set<String> seen=new HashSet<>();
         for(int i=0;i<num;i++){
             require(p<=bytes-46 && u32(dir,p)==CD,"Incomplete central record");
@@ -153,7 +155,7 @@ public final class ZipIndex {
             require(method!=0||comp==plain,"STORE length mismatch");
             allOut+=plain;require(allOut<=MAX_TOTAL,"Total decoded limit");
             int l=bounded(local,at,"Local offset bound");
-            require(l==needLocal && l<=at-30,"Require contiguous local order");
+            require(l<=at-30,"Local header outside member region");
             byte[] header=get(r,l,30);
             require(u32(header,0)==LOCAL && u16(header,4)<=63 && u16(header,6)==flags &&
                     u16(header,8)==method && u32(header,10)==u32(dir,p+12) && u16(header,26)==nl,
@@ -184,10 +186,21 @@ public final class ZipIndex {
             }
             members[i]=new Member(display,method,l,data,comp,plain,after,crc,Arrays.copyOfRange(dir,p,p+n),
                     descriptor,local64);
-            p+=n;needLocal=after;
+            p+=n;
         }
-        require(p==bytes&&needLocal==at,"No unaccounted local/central bytes");
-        return new ZipIndex(members,at,is64,get(r,at,size-at));
+        require(p==bytes,"No unaccounted central bytes");
+        // Central entries are not required to be listed in physical order.
+        // Reclaim the last physical member, but keep the author's index order
+        // in every residual ZIP. Still require a completely contiguous layout.
+        Member[] physical=members.clone();
+        Arrays.sort(physical,(a,b)->Integer.compare(a.local,b.local));
+        int expectedLocal=0;
+        for(Member m:physical){
+            require(m.local==expectedLocal,"Non-contiguous member region");
+            expectedLocal=m.end;
+        }
+        require(expectedLocal==at,"No unaccounted local bytes");
+        return new ZipIndex(physical,members,at,is64,get(r,at,size-at));
     }
     public int prefix(int n){return n==members.length?cdStart:members[n].local;}
     public byte[] trailer(int n)throws IOException {
@@ -196,7 +209,7 @@ public final class ZipIndex {
         int records=0;for(int i=0;i<n;i++)records+=members[i].central.length;
         boolean wide=archiveZip64&&n>0;int offset=prefix(n);
         ByteBuffer b=ByteBuffer.allocate(records+(wide?98:22)).order(ByteOrder.LITTLE_ENDIAN);
-        for(int i=0;i<n;i++)b.put(members[i].central);
+        for(Member m:centralOrder)if(m.local<offset)b.put(m.central);
         if(wide){
             b.putInt(EO64).putLong(44).putShort((short)45).putShort((short)45)
                     .putInt(0).putInt(0).putLong(n).putLong(n).putLong(records).putLong(offset);
