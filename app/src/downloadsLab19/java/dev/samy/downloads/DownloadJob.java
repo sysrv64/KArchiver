@@ -57,7 +57,8 @@ abstract class DownloadJob {
         need(!"CUT_INTENT".equals(expected.getProperty("phase")),"Resume pending cut first");
         Files.delete(state().toPath());syncDir();
     }
-    void select(String path)throws Exception {
+    void select(String path)throws Exception {select(path,false);}
+    void select(String path,boolean ownsGrant)throws Exception {
         need(load().isEmpty(),"Finish current session first");trust(path,false);
         Properties s=new Properties();
         try(F f=open(path,"r")){
@@ -65,15 +66,19 @@ abstract class DownloadJob {
             ZipIndex z=ZipIndex.parse(f);need(z.members.length>0,"Empty ZIP");
             for(ZipIndex.Member m:z.members)ZipIndex.decode(f,m,(b,n)->{});
             s.setProperty("src",path);s.setProperty("sourceId",f.id);
+            if(ownsGrant)s.setProperty("srcGrant","true");
             s.setProperty("sha",h);s.setProperty("token",UUID.randomUUID().toString());
             s.setProperty("version","19");put(s,"count",0);put(s,"total",z.members.length);
             reverifySource(s,f,true);s.setProperty("phase","FILE");save(s);
             say("ZIP ✓ "+z.members.length+" · "+f.size()+" B");
         }
     }
-    void folder(String path)throws Exception{
+    void folder(String path)throws Exception{folder(path,false);}
+    void folder(String path,boolean ownsGrant)throws Exception{
         Properties s=load();need("FILE".equals(s.getProperty("phase")),"Choose ZIP first");
-        trust(path,true);s.setProperty("dir",path);s.setProperty("phase","NEXT");save(s);
+        trust(path,true);s.setProperty("dir",path);
+        if(ownsGrant)s.setProperty("dirGrant","true");
+        s.setProperty("phase","NEXT");save(s);
     }
     String uri(Properties s,String key){return Objects.requireNonNull(s.getProperty(key));}
     static void hashInto(MessageDigest d,F f,int start,int end)throws Exception{

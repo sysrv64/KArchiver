@@ -45,7 +45,10 @@ with tempfile.TemporaryDirectory() as td:
     with zipfile.ZipFile(archive) as z:names=z.namelist();hashes={n:sha(z.read(n)) for n in names}
     ino=archive.stat().st_ino
     (out/names[-1]).write_bytes(b'keep')
-    verify(len(names));call('select')
+    verify(len(names));call('select-owned')
+    assert b'srcGrant=true' in state.read_bytes() and b'dirGrant=' not in state.read_bytes()
+    call('folder-owned')
+    assert b'srcGrant=true' in state.read_bytes() and b'dirGrant=true' in state.read_bytes()
     check_held(archive,'publish',flip)
     check_held(state,'publish',flip)
     call('publish','mid-output',91)

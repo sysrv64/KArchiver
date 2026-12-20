@@ -45,6 +45,8 @@ public final class Host extends DownloadJob {
         Host job=new Host(args.length>1?args[1]:"");
         switch(args[0]){
             case "select":job.select("archive.zip");job.folder("out");break;
+            case "select-owned":job.select("archive.zip",true);break;
+            case "folder-owned":job.folder("out",true);break;
             case "publish":job.publish();break;
             case "cut":job.cut();break;
             default:throw new AssertionError();
