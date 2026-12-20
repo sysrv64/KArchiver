@@ -186,8 +186,12 @@ abstract class DownloadJob {
                 need(a.size()==old&&hash(a,0,n).equals(s.getProperty("newSha"))&&
                     hash(a,n,old).equals(s.getProperty("suffixSha")),"Unexpected bytes before truncate");
                 checkOut(s,a);reverifySource(s,a,false);unchanged(s);
-                a.truncate(n);a.sync();
+                a.truncate(n);
             }else need(len==n,"Unknown archive size on recovery");
+            // A previous process may have stopped after ftruncate but before
+            // fsync. Observing the requested length is not a durability barrier.
+            // Leave CUT_INTENT intact on sync failure, for either recovery path.
+            a.sync();
             try(F g=open(su,"r")){
                 source(s,g,false);need(g.size()==n&&hash(g,0,n).equals(s.getProperty("newSha")),"Residual mismatch");
                 ZipIndex z=ZipIndex.parse(g);checkOut(s,g);unchanged(s);

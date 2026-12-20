@@ -23,10 +23,15 @@ public final class Host extends DownloadJob {
             f.seek(at);f.write(b,off,stop?n/2:n);
             if(stop){sync();Runtime.getRuntime().halt(91);}
         }
-        void sync()throws Exception{f.getFD().sync();}
+        void sync()throws Exception{
+            if(source&&fault.equals("unavailable-source-sync"))throw new IOException("Source sync unavailable");
+            f.getFD().sync();
+        }
         void truncate(int n)throws Exception{
             if(fault.equals("before-truncate"))Runtime.getRuntime().halt(91);
-            f.setLength(n);sync();
+            f.setLength(n);
+            if(fault.equals("after-truncate-before-sync"))Runtime.getRuntime().halt(91);
+            sync();
             if(fault.equals("after-truncate"))Runtime.getRuntime().halt(91);
         }
         public void close()throws IOException{f.close();}

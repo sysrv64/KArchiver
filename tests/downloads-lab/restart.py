@@ -63,7 +63,16 @@ with tempfile.TemporaryDirectory() as td:
     for i in reversed(range(len(names)-1)):
         call('publish')
         if i==2:call('cut','before-truncate',91)
-        if i==1:call('cut','after-truncate',91)
+        if i==1:
+            call('cut','after-truncate-before-sync',91)
+            # The shorter length is visible after process death; that does not
+            # prove it was fsynced. A failed retry must retain the cut intent.
+            intent=state.read_bytes()
+            assert b'phase=CUT_INTENT' in intent
+            residual=archive.read_bytes()
+            call('cut','unavailable-source-sync',1)
+            assert state.read_bytes()==intent and archive.read_bytes()==residual
+        if i==0:call('cut','after-truncate',91)
         call('cut');verify(i)
     assert archive.stat().st_size==22
     call('publish',rc=1);call('cut',rc=1)
