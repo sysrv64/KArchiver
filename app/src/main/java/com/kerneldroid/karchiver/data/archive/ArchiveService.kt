@@ -45,6 +45,7 @@ class ArchiveService : Service() {
 
     companion object {
         const val ACTION_START = "com.kerneldroid.karchiver.data.archive.ArchiveService.ACTION_START"
+        const val ACTION_ATTACH_COOPERATIVE = "com.kerneldroid.karchiver.data.archive.ArchiveService.ACTION_ATTACH_COOPERATIVE"
         const val ACTION_CANCEL = "com.kerneldroid.karchiver.data.archive.ArchiveService.ACTION_CANCEL"
         const val EXTRA_TASK_ID = "extra_task_id"
         const val CHANNEL_ID = "archive_ops"
@@ -52,6 +53,13 @@ class ArchiveService : Service() {
         const val NOTIFICATION_ID = 1
         private const val STALL_TIMEOUT_MS = 5L * 60L * 1000L
         private const val WAKELOCK_TIMEOUT_MS = 60L * 60L * 1000L
+
+        fun attachCooperativeTask(context: Context, taskId: Long) {
+            val intent = Intent(context, ArchiveService::class.java)
+                .setAction(ACTION_ATTACH_COOPERATIVE)
+                .putExtra(EXTRA_TASK_ID, taskId)
+            context.startForegroundService(intent)
+        }
 
         fun startExtractTask(
             context: Context,
@@ -138,6 +146,7 @@ class ArchiveService : Service() {
     private val stallTrackers = HashMap<Long, StallTracker>()
     private val stalledIds = HashSet<Long>()
     private val cancelledIds = HashSet<Long>()
+    private val cooperativeIds = HashSet<Long>()
     private var pollJob: Job? = null
     private var foregroundStarted = false
     private var lastStartId: Int = -1
@@ -189,6 +198,20 @@ class ArchiveService : Service() {
             ACTION_CANCEL -> {
                 val taskId = intent.getLongExtra(EXTRA_TASK_ID, 0L)
                 if (taskId > 0L) cancelTask(taskId) else cancelAll()
+                return START_NOT_STICKY
+            }
+            ACTION_ATTACH_COOPERATIVE -> {
+                val id = intent.getLongExtra(EXTRA_TASK_ID, 0L)
+                ensureForeground()
+                val shouldTrack = id > 0L && TaskManager.isActive(id) && TaskManager.isCooperative(id)
+                if (shouldTrack) {
+                    synchronized(lock) { cooperativeIds.add(id) }
+                    startPolling()
+                    acquireWakeLock()
+                    ArchiveNotifications.updateAggregateNotification(this, foregroundStarted)
+                } else {
+                    maybeStopIfIdle()
+                }
                 return START_NOT_STICKY
             }
             ACTION_START -> {
@@ -448,7 +471,21 @@ class ArchiveService : Service() {
 
     private fun pollOnce() {
         val ids = synchronized(lock) { jobs.keys.toList() }
-        if (ids.isEmpty()) return
+        val coopDone = synchronized(lock) {
+            val done = cooperativeIds.filterNot { TaskManager.isActive(it) }
+            cooperativeIds.removeAll(done.toSet())
+            done.isNotEmpty()
+        }
+        val hasCoop = synchronized(lock) { cooperativeIds.isNotEmpty() }
+        if (ids.isEmpty() && !hasCoop) {
+            if (coopDone) {
+                scope.launch(Dispatchers.Main.immediate) {
+                    ArchiveNotifications.updateAggregateNotification(this@ArchiveService, foregroundStarted)
+                    maybeStopIfIdle()
+                }
+            }
+            return
+        }
         val now = SystemClock.elapsedRealtime()
         for (id in ids) {
             val (done, total) = readTaskProgress(id)
@@ -459,9 +496,11 @@ class ArchiveService : Service() {
             checkStall(id, done, total, now)
         }
         scope.launch(Dispatchers.Main.immediate) {
-            if (synchronized(lock) { jobs.isNotEmpty() }) {
+            if (synchronized(lock) { jobs.isNotEmpty() || cooperativeIds.isNotEmpty() }) {
                 acquireWakeLock()
                 ArchiveNotifications.updateAggregateNotification(this@ArchiveService, foregroundStarted)
+            } else {
+                maybeStopIfIdle()
             }
         }
     }
@@ -492,6 +531,13 @@ class ArchiveService : Service() {
 
     private fun cancelTask(id: Long) {
         TaskManager.markCancelled(id)
+        val isCoop = synchronized(lock) { cooperativeIds.contains(id) } || TaskManager.isCooperative(id)
+        if (isCoop) {
+            // Cooperative low-space jobs stop at their own verified boundary and mark PAUSED.
+            ArchiveNotifications.updateAggregateNotification(this, foregroundStarted)
+            maybeStopIfIdle()
+            return
+        }
         var removedQueued = false
         synchronized(lock) {
             if (queue.remove(id)) {
@@ -521,11 +567,16 @@ class ArchiveService : Service() {
     private fun cancelAll() {
         val queued: List<Long>
         val running: List<Long>
+        val coop: List<Long>
         synchronized(lock) {
             queued = queue.toList()
             queue.clear()
             running = jobs.keys.toList()
             cancelledIds.addAll(running)
+            coop = cooperativeIds.toList()
+        }
+        for (id in coop) {
+            TaskManager.markCancelled(id)
         }
         for (id in queued) {
             TaskManager.markCancelled(id)
@@ -545,7 +596,7 @@ class ArchiveService : Service() {
 
     private fun maybeStopIfIdle() {
         synchronized(lock) {
-            if (queue.isNotEmpty() || jobs.isNotEmpty()) return
+            if (queue.isNotEmpty() || jobs.isNotEmpty() || cooperativeIds.isNotEmpty()) return
             pollJob?.cancel()
             pollJob = null
             releaseWakeLock()
@@ -645,9 +696,15 @@ class ArchiveService : Service() {
             runCatching { unregisterReceiver(cancelReceiver) }
         }
         val pending: Set<Long>
+        val coop: Set<Long>
         synchronized(lock) {
             pending = HashSet<Long>(queue).apply { addAll(jobs.keys) }
+            coop = HashSet(cooperativeIds)
             queue.clear()
+            cooperativeIds.clear()
+        }
+        for (id in coop) {
+            TaskManager.markCancelled(id)
         }
         for (id in pending) {
             TaskManager.markCancelled(id)

@@ -18,4 +18,9 @@ interface LowSpaceArchiveAccess : RandomAccessSource {
     fun writeFully(offset: Long, buffer: ByteArray, srcOffset: Int, count: Int)
     fun truncate(newLength: Long)
     fun sync()
+    /**
+     * Releases aligned allocated blocks in `[start, end)` without changing logical file size.
+     * Returns punched byte count (>= 0), or `-1` when hole punching is unavailable or refused.
+     */
+    fun punchHole(start: Long, end: Long, blockSize: Long = 4096L): Long = -1L
 }

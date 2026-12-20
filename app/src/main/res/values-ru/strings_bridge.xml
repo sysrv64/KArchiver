@@ -76,4 +76,11 @@
   <string name="low_space_zip_via_uid_zero">Для low-space в режиме Root нужен уже разрешённый Shizuku с UID 0 и доступная папка на том же томе.</string>
   <string name="low_space_zip_privileged_not_ready">Low-space недоступен для этого доступа или пути. Проверь выбранную папку и разрешённый Shizuku.</string>
   <string name="low_space_zip_minimize">Свернуть</string>
+  <string name="low_space_check_contents">Файлов: %1$d, папок: %2$d</string>
+  <string name="low_space_check_normal">Обычная распаковка: %1$s</string>
+  <string name="low_space_check_low">Режим экономии: %1$s</string>
+  <string name="low_space_check_saved">Экономит около %1$s свободного места</string>
+  <string name="low_space_check_fits_low_only">Поместится только в режиме экономии.</string>
+  <string name="low_space_check_fits_normal">Места достаточно для обычной распаковки.</string>
+  <string name="low_space_check_short">Не хватает %1$s даже в режиме экономии.</string>
 </resources>

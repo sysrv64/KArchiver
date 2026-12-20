@@ -1749,6 +1749,66 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceRe
     })
 }
 
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceSupportsPunchHole<
+    'local,
+>(
+    mut env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    dir_path: JString<'local>,
+) -> jboolean {
+    let outcome = catch_unwind(AssertUnwindSafe(|| {
+        env.with_env(|env| -> std::result::Result<jboolean, jni::errors::Error> {
+            let dir = match read_string(env, &dir_path) {
+                Ok(p) => p,
+                Err(_) => return Ok(false),
+            };
+            Ok(crate::lowspace::supports_punch_hole(Path::new(&dir)))
+        })
+        .resolve::<jni::errors::ThrowRuntimeExAndDefault>()
+    }));
+    outcome.unwrap_or(false)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspacePunchHoleFd<
+    'local,
+>(
+    _env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    fd: jint,
+    start: jlong,
+    end: jlong,
+    blksize: jlong,
+) -> jlong {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        use std::os::unix::io::FromRawFd;
+        if fd < 0 || start < 0 || end <= start {
+            return -1;
+        }
+        let outcome = catch_unwind(AssertUnwindSafe(|| {
+            // SAFETY: dup creates an owned descriptor so the caller's ParcelFileDescriptor stays open.
+            let duped = unsafe { libc::dup(fd) };
+            if duped < 0 {
+                return -1;
+            }
+            let file = unsafe { std::fs::File::from_raw_fd(duped) };
+            let eff_blk = if blksize > 0 { blksize as u64 } else { 4096 };
+            match crate::lowspace::punch_hole_aligned(&file, start as u64, end as u64, eff_blk) {
+                Ok(punched) => i64::try_from(punched).unwrap_or(i64::MAX),
+                Err(_) => -1,
+            }
+        }));
+        outcome.unwrap_or(-1)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    {
+        let _ = (fd, start, end, blksize);
+        -1
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

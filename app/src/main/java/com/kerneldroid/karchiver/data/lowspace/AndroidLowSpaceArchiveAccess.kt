@@ -83,6 +83,11 @@ class AndroidLowSpaceArchiveAccess(
         retryInterrupted { Os.fsync(descriptor.fileDescriptor) }
     }
 
+    override fun punchHole(start: Long, end: Long, blockSize: Long): Long {
+        if (!writable) return -1L
+        return LowSpaceRustBridge.punchHoleFd(descriptor.fd, start, end, blockSize)
+    }
+
     override fun close() = descriptor.close()
 
     private fun pinnedStat(): android.system.StructStat {

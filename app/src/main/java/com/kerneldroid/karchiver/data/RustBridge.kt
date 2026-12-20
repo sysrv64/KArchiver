@@ -69,6 +69,9 @@ object RustBridge {
         outputPath: String,
         expectedTailSha256: String,
     ): String
+    @JvmStatic external fun lowspaceSupportsPunchHole(dirPath: String): Boolean
+    /** Returns punched logical byte count (>= 0), or -1 if unsupported or failed. */
+    @JvmStatic external fun lowspacePunchHoleFd(fd: Int, start: Long, end: Long, blksize: Long): Long
     @JvmStatic external fun getTaskProgress(taskId: Long): LongArray
     @JvmStatic external fun cancelTask(taskId: Long)
 

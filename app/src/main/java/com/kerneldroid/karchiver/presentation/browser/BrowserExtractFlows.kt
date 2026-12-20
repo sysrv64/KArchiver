@@ -130,6 +130,8 @@ internal fun buildSpaceCheckRequest(
     )
 }
 
+private val defaultInspectSpace: suspend (SpaceCheckRequest) -> SpaceCheckResult = ::inspectLocalArchive
+
 @Composable
 internal fun BrowserExtractFlows(
     vm: BrowserViewModel,
@@ -141,7 +143,7 @@ internal fun BrowserExtractFlows(
     snackbar: SnackbarHostState,
     scope: CoroutineScope,
     spaceCheckEnabled: Boolean = BuildConfig.BRIDGE_SPACE_CHECK,
-    inspectSpace: suspend (SpaceCheckRequest) -> SpaceCheckResult = ::inspectLocalArchive
+    inspectSpace: suspend (SpaceCheckRequest) -> SpaceCheckResult = defaultInspectSpace
 ) {
     val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
@@ -228,9 +230,10 @@ internal fun BrowserExtractFlows(
         val needsExistingAccess = access?.route == LowSpaceRoute.NONE
         val expectsPrivilegedSource = access?.route == LowSpaceRoute.PRIVILEGED_SOURCE
         val canCheck = BuildConfig.BRIDGE_SPACE_CHECK && spaceCheckEnabled && Build.VERSION.SDK_INT >= 27 &&
-            isZip && password.isEmpty() && !extractDeleteAfter && access?.route == LowSpaceRoute.DIRECT
+            isLowSpaceArchive
         val lowSpaceAvailable = lowSpaceEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && isLowSpaceArchive
         val showLowSpaceOption = lowSpaceAvailable && access?.route?.let { it != LowSpaceRoute.NONE } == true
+        var spaceRefreshTick by remember(file.absolutePath, checkDestination?.absolutePath) { mutableStateOf(0) }
         LaunchedEffect(needsExistingAccess, expectsPrivilegedSource) {
             if (needsExistingAccess) useLowSpaceMode = false
             if (needsExistingAccess || expectsPrivilegedSource) extractDeleteAfter = false
@@ -242,12 +245,14 @@ internal fun BrowserExtractFlows(
             file.absolutePath,
             checkDestination?.absolutePath,
             isLowSpaceArchive,
+            canCheck,
             showLowSpaceOption,
             elevationMode,
-            access
+            access,
+            spaceRefreshTick
         ) {
             val dest = checkDestination
-            if (!isLowSpaceArchive || dest == null || !showLowSpaceOption) {
+            if (!isLowSpaceArchive || dest == null || (!canCheck && !showLowSpaceOption)) {
                 value = null
                 return@produceState
             }
@@ -457,6 +462,7 @@ internal fun BrowserExtractFlows(
                 initial = initial,
                 genericError = context.getString(R.string.low_space_zip_phase_failed),
                 cleanup = { chosenPassword.fill('\u0000') },
+                context = context.applicationContext,
             ) { onProgress, shouldPause ->
                 var operationIdentity: String? = null
                 val current = classifyExtractStorage(
@@ -609,7 +615,14 @@ internal fun BrowserExtractFlows(
                 ) { activeMode ->
                     when (activeMode) {
                         ExtractDialogMode.SPACE_CHECK -> {
-                            if (spaceRequest != null) {
+                            val dest = checkDestination
+                            if (inspectSpace === defaultInspectSpace && dest != null) {
+                                EngineSpaceCheckContent(
+                                    destination = dest,
+                                    plan = lowSpacePlan,
+                                    onRefresh = { spaceRefreshTick++ }
+                                )
+                            } else if (spaceRequest != null) {
                                 SpaceCheckContent(
                                     request = spaceRequest,
                                     onPauseDismiss = { mode = ExtractDialogMode.OPTIONS },
@@ -1080,6 +1093,111 @@ internal fun BrowserExtractFlows(
 }
 
 @Composable
+private fun EngineSpaceCheckContent(
+    destination: File,
+    plan: LowSpacePlan?,
+    onRefresh: () -> Unit
+) {
+    Column(
+        modifier = Modifier.verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Text(
+            text = destination.absolutePath,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
+        when {
+            plan == null -> {
+                Text(stringResource(R.string.bridge_checking))
+                LinearProgressIndicator(Modifier.fillMaxWidth())
+            }
+            !plan.eligible -> {
+                Text(
+                    text = stringResource(lowSpaceFailureRes(plan.failure)),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            else -> {
+                val badges = buildList {
+                    if (plan.usesZip64) add("ZIP64")
+                    if (plan.requiresPassword) add(stringResource(R.string.word_password))
+                }.joinToString(" · ")
+                Text(
+                    text = stringResource(R.string.low_space_check_contents, plan.fileCount, plan.dirCount) +
+                        if (badges.isNotEmpty()) " · $badges" else "",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.low_space_check_normal, formatBytes(plan.normalRequiredBytes)),
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                        Text(
+                            text = stringResource(R.string.low_space_check_low, formatBytes(plan.lowSpaceRequiredBytes)),
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        if (plan.copyFallbackRequiredBytes > plan.lowSpaceRequiredBytes) {
+                            Text(
+                                text = stringResource(
+                                    R.string.low_space_zip_copy_fallback_cost,
+                                    formatBytes(plan.copyFallbackRequiredBytes)
+                                ),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        if (plan.savedPeakBytes > 0L) {
+                            Text(
+                                text = stringResource(R.string.low_space_check_saved, formatBytes(plan.savedPeakBytes)),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.tertiary
+                            )
+                        }
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                        Text(
+                            text = stringResource(R.string.bridge_available, formatBytes(plan.availableBytes)),
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                    }
+                }
+                val (verdictText, verdictColor) = when {
+                    plan.fitsNormally -> stringResource(R.string.low_space_check_fits_normal) to MaterialTheme.colorScheme.primary
+                    plan.fitsLowSpace -> stringResource(R.string.low_space_check_fits_low_only) to MaterialTheme.colorScheme.tertiary
+                    else -> stringResource(
+                        R.string.low_space_check_short,
+                        formatBytes((plan.lowSpaceRequiredBytes - plan.availableBytes).coerceAtLeast(0L))
+                    ) to MaterialTheme.colorScheme.error
+                }
+                Text(
+                    text = verdictText,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = verdictColor
+                )
+            }
+        }
+        if (plan != null) {
+            TextButton(onClick = onRefresh) {
+                Text(stringResource(R.string.bridge_refresh))
+            }
+        }
+    }
+}
+
+@Composable
 private fun UnifiedSpaceAndLowSpaceCard(
     canCheckSpace: Boolean,
     showLowSpaceToggle: Boolean,
@@ -1126,14 +1244,14 @@ private fun UnifiedSpaceAndLowSpaceCard(
                             style = MaterialTheme.typography.labelLarge
                         )
                         val summary = when {
-                            showLowSpaceToggle && plan == null -> stringResource(R.string.low_space_zip_space_card_checking)
-                            showLowSpaceToggle && plan != null && plan.eligible -> stringResource(
+                            plan == null -> stringResource(R.string.low_space_zip_space_card_checking)
+                            plan.eligible -> stringResource(
                                 R.string.low_space_zip_space_card_summary,
                                 formatBytes(plan.normalRequiredBytes),
                                 formatBytes(plan.lowSpaceRequiredBytes),
                                 formatBytes(plan.availableBytes)
                             )
-                            else -> stringResource(R.string.low_space_zip_space_card_default)
+                            else -> stringResource(lowSpaceFailureRes(plan.failure))
                         }
                         Text(
                             text = summary,

@@ -76,4 +76,11 @@
   <string name="low_space_zip_via_uid_zero">Root low-space uses an already authorized Shizuku session running as UID 0. Choose a writable output on the same volume.</string>
   <string name="low_space_zip_privileged_not_ready">This path or storage capability is not available for low-space. Check the selected output and the already authorized broker.</string>
   <string name="low_space_zip_minimize">Minimize</string>
+  <string name="low_space_check_contents">%1$d files, %2$d folders</string>
+  <string name="low_space_check_normal">Normal extract: %1$s</string>
+  <string name="low_space_check_low">Low-space mode: %1$s</string>
+  <string name="low_space_check_saved">Saves about %1$s of free space</string>
+  <string name="low_space_check_fits_low_only">Fits only in Low-space mode.</string>
+  <string name="low_space_check_fits_normal">Enough free space for normal extraction.</string>
+  <string name="low_space_check_short">Short by %1$s even in Low-space mode.</string>
 </resources>

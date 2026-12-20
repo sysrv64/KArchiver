@@ -141,6 +141,20 @@ object LowSpaceRustBridge {
         }
     }
 
+    fun supportsPunchHole(dir: File): Boolean {
+        if (!RustBridge.isLoaded()) return false
+        return runCatching { RustBridge.lowspaceSupportsPunchHole(dir.absolutePath) }.getOrDefault(false)
+    }
+
+    /**
+     * Releases aligned allocated blocks in `[start, end)` on an open seekable RW descriptor via
+     * `fallocate(FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE)`. Returns punched bytes (>= 0), or -1.
+     */
+    fun punchHoleFd(fd: Int, start: Long, end: Long, blockSize: Long = 4096L): Long {
+        if (!RustBridge.isLoaded() || fd < 0 || start < 0L || end <= start) return -1L
+        return runCatching { RustBridge.lowspacePunchHoleFd(fd, start, end, blockSize) }.getOrDefault(-1L)
+    }
+
     private fun parseFormat(value: String): LowSpaceFormatKind = when (value) {
         "ZIP" -> LowSpaceFormatKind.ZIP
         "TAR" -> LowSpaceFormatKind.TAR

@@ -1,5 +1,7 @@
 package com.kerneldroid.karchiver.data.lowspace
 
+import android.content.Context
+import com.kerneldroid.karchiver.data.archive.ArchiveService
 import com.kerneldroid.karchiver.data.archive.TaskManager
 import com.kerneldroid.karchiver.data.archive.TaskStatus
 import kotlinx.coroutines.CancellationException
@@ -33,11 +35,13 @@ internal object LowSpaceProcessRunner {
         initial: LowSpaceProgress,
         genericError: String,
         cleanup: () -> Unit,
+        context: Context? = null,
         run: suspend (progress: (LowSpaceProgress) -> Unit, shouldPause: () -> Boolean) -> LowSpaceProcessOutcome,
     ): LowSpaceProcess {
         val id = TaskManager.createCooperativeExtract(title, destination)
         val progress = MutableStateFlow(initial)
         val outcome = CompletableDeferred<LowSpaceProcessOutcome>()
+        val appContext = context?.applicationContext
         scope.launch {
             var status = TaskStatus.FAILED
             var message: String? = genericError
@@ -45,6 +49,9 @@ internal object LowSpaceProcessRunner {
             var cancelled: CancellationException? = null
             try {
                 TaskManager.markRunning(id)
+                if (appContext != null) {
+                    runCatching { ArchiveService.attachCooperativeTask(appContext, id) }
+                }
                 val completed = run(
                     { step ->
                         progress.value = step

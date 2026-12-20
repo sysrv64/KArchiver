@@ -63,10 +63,13 @@ internal fun openPinnedLowSpaceSource(
     writable: Boolean
 ): ParcelFileDescriptor? {
     val names = lowSpaceSourceComponents(path, appUid) ?: return null
+    val cloexec = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O_MR1) {
+        OsConstants.O_CLOEXEC
+    } else 0
     val directoryFlags = OsConstants.O_RDONLY or OsConstants.O_NOFOLLOW or
-        OsConstants.O_CLOEXEC or OsConstants.O_NONBLOCK
+        cloexec or OsConstants.O_NONBLOCK
     val leafFlags = (if (writable) OsConstants.O_RDWR else OsConstants.O_RDONLY) or
-        OsConstants.O_NOFOLLOW or OsConstants.O_CLOEXEC or OsConstants.O_NONBLOCK
+        OsConstants.O_NOFOLLOW or cloexec or OsConstants.O_NONBLOCK
     return try {
         var directory = ParcelFileDescriptor.open(File("/"), ParcelFileDescriptor.MODE_READ_ONLY)
         try {

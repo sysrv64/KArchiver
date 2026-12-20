@@ -267,6 +267,8 @@ object TaskManager {
 
     fun isActive(id: Long): Boolean = synchronized(lock) { byId[id]?.isActive == true }
 
+    fun isCooperative(id: Long): Boolean = synchronized(lock) { byId[id]?.cooperativePause == true }
+
     fun beginStaging(id: Long) {
         if (id <= 0L) return
         stagingCounts.computeIfAbsent(id) { AtomicInteger(0) }.incrementAndGet()
