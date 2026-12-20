@@ -4,7 +4,7 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.SizeTransform
-import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -27,6 +27,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
@@ -43,6 +44,8 @@ import java.math.BigDecimal
 import java.math.RoundingMode
 import java.text.NumberFormat
 import java.util.Locale
+
+private val DialogEmphasizedDecelerate = CubicBezierEasing(0.05f, 0.7f, 0.1f, 1.0f)
 
 private val units = intArrayOf(R.string.bridge_bytes, R.string.bridge_kib, R.string.bridge_mib,
     R.string.bridge_gib, R.string.bridge_tib)
@@ -108,13 +111,15 @@ internal fun SpaceCheckContent(
         )
         AnimatedContent(
             targetState = result,
+            contentAlignment = Alignment.TopStart,
             transitionSpec = {
                 if (KArchiverMotion.enabled) {
-                    (fadeIn(animationSpec = tween(120)) togetherWith fadeOut(animationSpec = tween(80)))
-                        .using(SizeTransform(clip = false) { _, _ -> tween(140, easing = FastOutSlowInEasing) })
+                    (fadeIn(animationSpec = tween(180, easing = DialogEmphasizedDecelerate)) togetherWith
+                        fadeOut(animationSpec = tween(100)))
+                        .using(SizeTransform(clip = true) { _, _ -> tween(220, easing = DialogEmphasizedDecelerate) })
                 } else {
                     (EnterTransition.None togetherWith ExitTransition.None)
-                        .using(SizeTransform(clip = false) { _, _ -> snap() })
+                        .using(SizeTransform(clip = true) { _, _ -> snap() })
                 }
             },
             label = "spaceCheckResult"
