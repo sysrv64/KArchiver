@@ -2204,10 +2204,7 @@ fn extract_one_tar_member(
         out.sync_all().map_err(|_| LowSpaceFailure::IoError)?;
         Ok(())
     })();
-    if let Err(err) = res {
-        // The owned temporary is removed by RAII.
-        return Err(err);
-    }
+    res?;
     stage.persist_noclobber(&target).map_err(|e| {
         if e.error.kind() == io::ErrorKind::AlreadyExists {
             LowSpaceFailure::OverwriteConflict
@@ -2680,10 +2677,7 @@ pub fn extract_compressed_tar_punch_hole(
             out.sync_all().map_err(|_| LowSpaceFailure::IoError)?;
             Ok(())
         })();
-        if let Err(err) = copy_res {
-            // The owned temporary is removed by RAII.
-            return Err(err);
-        }
+        copy_res?;
         stage.persist_noclobber(&target).map_err(|e| {
             if e.error.kind() == io::ErrorKind::AlreadyExists {
                 LowSpaceFailure::OverwriteConflict
