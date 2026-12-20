@@ -159,13 +159,16 @@ def push_showcase_assets(assets_dir: Path) -> None:
 
 def enable_demo_status_bar() -> None:
     commands = [
+        ["shell", "settings", "put", "secure", "anr_show_background", "0"],
         ["shell", "settings", "put", "global", "sysui_demo_allowed", "1"],
         ["shell", "am", "broadcast", "-a", "com.android.systemui.demo", "-e", "command", "enter"],
         ["shell", "am", "broadcast", "-a", "com.android.systemui.demo", "-e", "command", "clock", "-e", "hhmm", "1200"],
-        ["shell", "am", "broadcast", "-a", "com.android.systemui.demo", "-e", "command", "network", "-e", "wifi", "show", "-e", "level", "4"],
+        ["shell", "am", "broadcast", "-a", "com.android.systemui.demo", "-e", "command", "network", "-e", "wifi", "show", "-e", "level", "4", "-e", "fully", "true"],
         ["shell", "am", "broadcast", "-a", "com.android.systemui.demo", "-e", "command", "network", "-e", "mobile", "show", "-e", "datatype", "none", "-e", "level", "4"],
         ["shell", "am", "broadcast", "-a", "com.android.systemui.demo", "-e", "command", "notifications", "-e", "visible", "false"],
         ["shell", "am", "broadcast", "-a", "com.android.systemui.demo", "-e", "command", "battery", "-e", "level", "100", "-e", "plugged", "false"],
+        ["shell", "am", "broadcast", "-a", "android.intent.action.CLOSE_SYSTEM_DIALOGS"],
+        ["shell", "am", "force-stop", "com.google.android.apps.nexuslauncher"],
     ]
     for cmd in commands:
         run_adb(cmd, check=False, capture=True)
@@ -186,6 +189,12 @@ def pull_screenshots(out_dir: Path) -> list[Path]:
         run_adb(["pull", f"{DEVICE_SCREENSHOT_DIR}/{name}", str(dst)])
         if not dst.is_file() or dst.stat().st_size < 1024:
             raise RuntimeError(f"Pulled screenshot {name} is missing or too small")
+        try:
+            from PIL import Image
+            with Image.open(dst) as im:
+                im.save(dst, "WEBP", lossless=True, quality=100, method=6)
+        except ImportError:
+            pass
         pulled.append(dst)
         print(f"Pulled {dst} ({dst.stat().st_size} bytes)")
     return pulled

@@ -83,6 +83,7 @@ class ShowcaseScreenshotInstrumentedTest {
             settingsRepo.setThemeMode(themeMode)
             settingsRepo.setDynamicColor(false)
             settingsRepo.setSeedColor(BRAND_LOGO_SEED_COLOR.value.toLong())
+            settingsRepo.setBetaDisclaimerAccepted(true)
             settingsRepo.setOpenLastFolder(true)
             settingsRepo.setLastPath(showcaseDir.absolutePath)
             settingsRepo.setDefaultView("list")
@@ -171,6 +172,9 @@ class ShowcaseScreenshotInstrumentedTest {
     }
 
     private fun saveScreenshot(instrumentation: android.app.Instrumentation, target: File) {
+        instrumentation.uiAutomation.executeShellCommand("am force-stop com.google.android.apps.nexuslauncher").close()
+        instrumentation.uiAutomation.executeShellCommand("am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS").close()
+        SystemClock.sleep(200L)
         val bitmap = instrumentation.uiAutomation.takeScreenshot()
         assertNotNull("UiAutomation.takeScreenshot returned null for ${target.name}", bitmap)
         val format = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
