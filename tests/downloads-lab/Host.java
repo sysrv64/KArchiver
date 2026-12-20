@@ -41,6 +41,12 @@ public final class Host extends DownloadJob {
         }
         public void close()throws IOException{f.close();}
     }
+    @Override void save(java.util.Properties next)throws Exception{
+        if(fault.equals("post-cut-journal-unavailable")&&
+            ("NEXT".equals(next.getProperty("phase"))||"DONE".equals(next.getProperty("phase"))))
+            throw new IOException("Cannot write the next checkpoint");
+        super.save(next);
+    }
     void syncDir()throws Exception{try(FileChannel c=FileChannel.open(directory.toPath())){c.force(true);}}
     void trust(String u,boolean tree)throws Exception{need(u.equals(tree?"out":"archive.zip"),"Wrong test object");}
     F open(String u,String mode)throws Exception{Path p=Paths.get(u);need(Files.isRegularFile(p),"Missing file");return new Local(p,mode);}
@@ -62,6 +68,13 @@ public final class Host extends DownloadJob {
                 System.out.println("PAYLOAD_START_READS "+job.payloadPasses);
                 break;
             case "cut":job.cut();break;
+            case "finish-boundary-fixture":
+                // Host-only stress harness. Production still requires separate
+                // user actions for publish and cut.
+                int count=Integer.parseInt(job.load().getProperty("total"));
+                for(int i=0;i<count;i++){job.publish();job.cut();}
+                need("DONE".equals(job.load().getProperty("phase")),"Not complete");
+                break;
             default:throw new AssertionError();
         }
     }

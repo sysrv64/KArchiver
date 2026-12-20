@@ -73,7 +73,13 @@ with tempfile.TemporaryDirectory() as td:
             assert 'PAYLOAD_START_READS 1' in call('publish-metered')
         else:
             assert 'PAYLOAD_START_READS 2' in call('publish-metered')
-        if i==2:call('cut','before-truncate',91)
+        if i==2:
+            call('cut','before-truncate',91)
+            intent=state.read_bytes()
+            call('cut','post-cut-journal-unavailable',1)
+            # A failure publishing NEXT leaves the old recovery record usable,
+            # even though the trimmed archive already reached stable storage.
+            assert state.read_bytes()==intent and b'phase=CUT_INTENT' in intent
         if i==1:
             call('cut','after-truncate-before-sync',91)
             # The shorter length is visible after process death; that does not

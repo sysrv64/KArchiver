@@ -8,6 +8,7 @@ import struct
 import subprocess
 import tempfile
 import zipfile
+from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
 ENGINE = HERE.parent.parent / 'app/src/downloadsLab19/java/dev/samy/downloads'
@@ -41,12 +42,19 @@ def make_zip(index_order, zip64_metadata, streamed):
     return destination.getvalue()
 
 
-def exercise(work, classes, case, index_order, zip64_metadata=False, streamed=False):
+def exercise(work, classes, case, index_order, zip64_mode, streamed):
     work.mkdir()
     out = work/'out'
     out.mkdir()
     source = work/'archive.zip'
-    original = make_zip(index_order, zip64_metadata, streamed)
+    zip64_metadata = zip64_mode != 0
+    # Ask the standard writer to use its normal ZIP64 directory machinery for
+    # small entries; no need to allocate several GiB to exercise that format.
+    limit = 1024 if zip64_mode == 2 else zipfile.ZIP64_LIMIT
+    with patch.object(zipfile, 'ZIP64_LIMIT', limit):
+        original = make_zip(index_order, zip64_metadata, streamed)
+    if zip64_mode == 2:
+        assert original[-42:-38] == b'PK\x06\x07'  # ZIP64 locator
     source.write_bytes(original)
     (work/'journal').mkdir()
     # An unrelated user's document must not be overwritten.
@@ -83,6 +91,43 @@ def exercise(work, classes, case, index_order, zip64_metadata=False, streamed=Fa
     print('PASS', case, flush=True)
 
 
+def count_boundary(base, classes, count, admitted):
+    work = base/f'ordinary-{count}-files'
+    work.mkdir()
+    out = work/'out'
+    out.mkdir()
+    (work/'journal').mkdir()
+    archive = work/'archive.zip'
+    contents = {f'chapter-{i:03}.txt': f'Chapter {i}.\n'.encode() for i in range(count)}
+    with zipfile.ZipFile(archive, 'w', zipfile.ZIP_DEFLATED) as writer:
+        for name, data in contents.items():
+            writer.writestr(name, data)
+    before = archive.read_bytes()
+    def run(action):
+        return subprocess.run(['java', '-Xmx96m', '-cp', str(classes),
+                               'dev.samy.downloads.Host', action],
+                              cwd=work, capture_output=True, text=True)
+    selection = run('select')
+    assert archive.read_bytes() == before
+    if not admitted:
+        assert selection.returncode == 1 and 'Member count bound' in selection.stderr
+        assert not list(out.iterdir()) and not list((work/'journal').iterdir())
+        print('PASS ordinary-129-files-refused-without-writes', flush=True)
+        return
+    assert selection.returncode == 0, selection.stderr
+    complete = run('finish-boundary-fixture')
+    assert complete.returncode == 0, complete.stderr
+    assert complete.stdout.count('CUT_VERIFIED') == count
+    with zipfile.ZipFile(archive) as retained:
+        assert retained.namelist() == [] and archive.stat().st_size == 22
+    outputs = list(out.iterdir())
+    assert len(outputs) == count
+    for name, data in contents.items():
+        target, = out.glob('K19-*-' + name)
+        assert target.read_bytes() == data
+    print('PASS ordinary-128-files-complete', flush=True)
+
+
 if __name__ == '__main__':
     with tempfile.TemporaryDirectory() as tmp:
         base = Path(tmp)
@@ -93,7 +138,10 @@ if __name__ == '__main__':
                        check=True)
         orders = [PHYSICAL, [PHYSICAL[1], PHYSICAL[2], PHYSICAL[0]]]
         for idx, order in enumerate(orders):
-            for wide in (False, True):
+            for wide in (0, 1, 2):
                 for streaming in (False, True):
                     case = f'order-{idx}-zip64-{int(wide)}-stream-{int(streaming)}'
                     exercise(base/case, classes, case, order, wide, streaming)
+
+        count_boundary(base, classes, 128, True)
+        count_boundary(base, classes, 129, False)
