@@ -33,4 +33,7 @@
     <string name="word_password">Password</string>
     <string name="word_permissions">Permissions</string>
     <string name="action_batch_rename">Batch rename</string>
+    <string name="beta_disclaimer_title">Beta notice</string>
+    <string name="beta_disclaimer_message">KArchiver is still under active development (including stable beta releases). Always keep a backup of sensitive or irreplaceable data before performing archive or file operations. The developer is not responsible for any data loss.</string>
+    <string name="beta_disclaimer_accept">I understand</string>
 </resources>

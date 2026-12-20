@@ -33,4 +33,7 @@
     <string name="word_password">Пароль</string>
     <string name="word_permissions">Права</string>
     <string name="action_batch_rename">Пакетное переименование</string>
+    <string name="beta_disclaimer_title">Предупреждение о бета-версии</string>
+    <string name="beta_disclaimer_message">KArchiver всё ещё находится в активной разработке (включая стабильные бета-версии). Всегда сохраняйте резервную копию важных или конфиденциальных данных перед операциями с файлами и архивами. Разработчик не несёт ответственности за возможную потерю данных.</string>
+    <string name="beta_disclaimer_accept">Понятно</string>
 </resources>

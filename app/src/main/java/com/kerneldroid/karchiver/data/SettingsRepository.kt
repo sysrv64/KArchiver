@@ -94,6 +94,7 @@ data class AppSettings(
     val systemBrowsing: Boolean = false,
     val drawerTabs: List<String> = DEFAULT_DRAWER_TABS,
     val drawerGuideCompleted: Boolean = false,
+    val betaDisclaimerAccepted: Boolean = false,
     val favoritesCollapsed: Boolean = false,
     val searchInContent: Boolean = false,
     val searchInArchives: Boolean = true,
@@ -168,6 +169,7 @@ class SettingsRepository(private val appContext: Context) {
         val HISTORY_ENABLED = booleanPreferencesKey("history_enabled")
         val DRAWER_TABS = stringPreferencesKey("drawer_tabs")
         val DRAWER_GUIDE_COMPLETED = booleanPreferencesKey("drawer_guide_completed")
+        val BETA_DISCLAIMER_ACCEPTED = booleanPreferencesKey("beta_disclaimer_accepted")
         val FAVORITES_COLLAPSED = booleanPreferencesKey("favorites_collapsed")
         val SEARCH_IN_CONTENT = booleanPreferencesKey("search_in_content")
         val SEARCH_IN_ARCHIVES = booleanPreferencesKey("search_in_archives")
@@ -326,6 +328,7 @@ class SettingsRepository(private val appContext: Context) {
             searchCaseSensitive = p[Keys.SEARCH_CASE_SENSITIVE] ?: false,
             searchMaxScanMb = p[Keys.SEARCH_MAX_SCAN_MB] ?: 5,
             drawerGuideCompleted = p[Keys.DRAWER_GUIDE_COMPLETED] ?: false,
+            betaDisclaimerAccepted = p[Keys.BETA_DISCLAIMER_ACCEPTED] ?: false,
             favoritesCollapsed = p[Keys.FAVORITES_COLLAPSED] ?: false,
             defaultCompressFormat = p[Keys.DEFAULT_COMPRESS_FORMAT] ?: CompressFormat.ZIP.name,
             zipCompressionLevel = p[Keys.ZIP_COMPRESSION_LEVEL] ?: 6,
@@ -400,6 +403,10 @@ class SettingsRepository(private val appContext: Context) {
 
     suspend fun setDrawerGuideCompleted(value: Boolean) = appContext.dataStore.edit {
         it[Keys.DRAWER_GUIDE_COMPLETED] = value
+    }
+
+    suspend fun setBetaDisclaimerAccepted(value: Boolean) = appContext.dataStore.edit {
+        it[Keys.BETA_DISCLAIMER_ACCEPTED] = value
     }
 
     suspend fun setElevationMode(value: String) =
