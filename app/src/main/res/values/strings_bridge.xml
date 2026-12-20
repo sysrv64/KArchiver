@@ -50,5 +50,4 @@
     <string name="low_space_zip_err_not_zip">Could not read ZIP structure. Use normal Extract.</string>
     <string name="low_space_zip_err_io">Storage read/write failed.</string>
     <string name="low_space_zip_open_subtitle">Available directly in the Extract dialog for ZIP archives</string>
-    <string name="low_space_zip_minimize">Minimize</string>
 </resources>
