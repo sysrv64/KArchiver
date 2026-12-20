@@ -52,6 +52,23 @@ object RustBridge {
     @JvmStatic external fun updateArchiveEntryBytes(taskId: Long, archivePath: String, entryName: String, content: ByteArray, password: ByteArray)
     @JvmStatic external fun takeLastArchiveEditNotice(): String?
     @JvmStatic external fun takeArchiveEditNoticeForTask(taskId: Long): String?
+    /** 0 moved, 1 conflict, 2 unavailable with no change, 3 I/O failure. */
+    @JvmStatic external fun lowspaceRenameNoReplace(sourcePath: String, outputPath: String): Int
+    @JvmStatic external fun lowspaceInspectJson(archivePath: String): String
+    @JvmStatic external fun lowspaceExtractJson(
+        archivePath: String,
+        destDir: String,
+        journalDir: String,
+        password: ByteArray,
+        deleteAfter: Boolean,
+        requirePunchHole: Boolean,
+    ): String
+    @JvmStatic external fun lowspaceRestoreZipJson(
+        truncatedPath: String,
+        tailPath: String,
+        outputPath: String,
+        expectedTailSha256: String,
+    ): String
     @JvmStatic external fun getTaskProgress(taskId: Long): LongArray
     @JvmStatic external fun cancelTask(taskId: Long)
 

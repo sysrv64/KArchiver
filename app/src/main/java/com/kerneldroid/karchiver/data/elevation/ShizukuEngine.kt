@@ -9,6 +9,8 @@ import android.os.DeadObjectException
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import android.os.RemoteException
+import android.system.Os
+import android.system.OsConstants
 import com.kerneldroid.karchiver.data.log.KLog
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
@@ -321,6 +323,70 @@ object ShizukuEngine : ElevatedFS {
     override suspend fun openCreateExclusiveFd(path: String): ParcelFileDescriptor? = withContext(Dispatchers.IO) {
         withServiceRetry("openCreateExclusiveFd") { service ->
             validateFd(service.openFile(path, PrivilegedFSService.OPEN_MODE_CREATE_EXCLUSIVE))
+        }
+    }
+
+    /**
+     * Uses only the already-authorized Shizuku server. A returned session stays
+     * bound to the original Binder and UID; a lost broker is never swapped in
+     * behind a caller that's holding or resuming a write transaction.
+     */
+    internal suspend fun openLowSpaceSource(
+        file: File,
+        writable: Boolean,
+        requiredActorId: String? = null
+    ): PrivilegedLowSpaceSource? {
+        var opened: PrivilegedLowSpaceSource? = null
+        try {
+            return withContext(Dispatchers.IO) {
+                val ownerUid = appContext?.applicationInfo?.uid ?: return@withContext null
+                val path = file.absolutePath
+                if (lowSpaceSourceComponents(path, ownerUid) == null ||
+                    !canUseElevatedForPath(path, write = writable)
+                ) return@withContext null
+                val uid = shizukuUid() ?: return@withContext null
+                if (uid != ROOT_UID && uid != SHELL_UID) return@withContext null
+                val actor = "shizuku:$uid"
+                if (requiredActorId != null && actor != requiredActorId) return@withContext null
+                opened = withServiceRetry("openLowSpaceSource") { service ->
+                    val descriptor = validateFd(service.openLowSpaceSource(path, uid, writable))
+                        ?: return@withServiceRetry null
+                    var taken = false
+                    try {
+                        val st = Os.fstat(descriptor.fileDescriptor)
+                        if (!OsConstants.S_ISREG(st.st_mode) || st.st_nlink != 1L) return@withServiceRetry null
+                        val binder = service.asBinder()
+                        val session = PrivilegedLowSpaceSource(
+                            archive = File(path), descriptor = descriptor, actorId = actor,
+                            device = st.st_dev, inode = st.st_ino, writable = writable
+                        ) {
+                            runCatching {
+                                if (cachedService?.asBinder() !== binder || !binder.isBinderAlive ||
+                                    !Shizuku.pingBinder() ||
+                                    Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED ||
+                                    Shizuku.getUid() != uid ||
+                                    !canUseElevatedForPath(path, write = writable)
+                                ) return@runCatching false
+                                val named = service.openLowSpaceSource(path, uid, false)
+                                    ?: return@runCatching false
+                                named.use {
+                                    val current = Os.fstat(it.fileDescriptor)
+                                    OsConstants.S_ISREG(current.st_mode) && current.st_nlink == 1L &&
+                                        current.st_dev == st.st_dev && current.st_ino == st.st_ino
+                                }
+                            }.getOrDefault(false)
+                        }
+                        taken = true
+                        session
+                    } finally {
+                        if (!taken) runCatching { descriptor.close() }
+                    }
+                }
+                opened
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            runCatching { opened?.close() }
+            throw e
         }
     }
 

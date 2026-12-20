@@ -5,13 +5,49 @@ import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.charset.StandardCharsets
+import java.security.MessageDigest
+import java.text.Normalizer
 import java.util.Locale
+import java.util.TreeMap
 import java.util.zip.CRC32
+import javax.crypto.Cipher
+import javax.crypto.Mac
+import javax.crypto.SecretKeyFactory
+import javax.crypto.spec.PBEKeySpec
+import javax.crypto.spec.SecretKeySpec
+
+enum class LowSpaceFormatKind {
+    ZIP,
+    TAR,
+    TAR_GZ,
+    TAR_BZ2,
+    TAR_XZ,
+    TAR_ZST,
+    TAR_LZ4,
+    SEVEN_Z,
+    RAR,
+    UNKNOWN
+}
+
+enum class LowSpaceStrategy {
+    /** Extract entries from highest physical offset backwards and ftruncate the archive tail. */
+    TAIL_TRUNCATE,
+
+    /** Reclaim consumed blocks from the front via fallocate(FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE). */
+    FRONT_PUNCH_HOLE,
+
+    /** Cannot reclaim in place without filesystem hole-punching or non-solid stream layout. */
+    UNSUPPORTED
+}
 
 enum class LowSpaceFailure {
     NOT_ZIP,
+    BAD_FORMAT,
     MULTI_VOLUME,
     ENCRYPTED,
+    PASSWORD_REQUIRED,
+    WRONG_PASSWORD,
+    UNSUPPORTED_ENCRYPTION,
     UNSUPPORTED_METHOD,
     NON_CONTIGUOUS,
     SYMLINK,
@@ -22,10 +58,23 @@ enum class LowSpaceFailure {
     INSUFFICIENT_SPACE,
     SOURCE_CHANGED,
     VERIFY_FAILED,
+    RATIO_LIMIT_EXCEEDED,
+    PUNCH_HOLE_UNSUPPORTED,
+    SOLID_ARCHIVE_UNSUPPORTED,
     JOURNAL_CORRUPT,
+    JOB_PENDING,
+    DIFFERENT_VOLUME,
     CANCELLED,
     IO_ERROR
 }
+
+data class LowSpaceLimits(
+    val maxEntries: Long = 250_000L,
+    val maxEntryBytes: Long = 64L * 1024L * 1024L * 1024L, // 64 GiB per file
+    val maxTotalBytes: Long = 256L * 1024L * 1024L * 1024L, // 256 GiB total
+    val maxCompressionRatio: Double = 200.0,
+    val ratioCheckMinBytes: Long = 1024L * 1024L // skip ratio check for tiny files < 1 MiB
+)
 
 class LowSpaceException(val failure: LowSpaceFailure, message: String, cause: Throwable? = null) :
     IOException(message, cause)
@@ -35,11 +84,39 @@ interface RandomAccessSource : Closeable {
     fun readFully(offset: Long, buffer: ByteArray, dstOffset: Int = 0, count: Int = buffer.size - dstOffset)
 }
 
+internal enum class ZipEncryptionKind {
+    NONE,
+    ZIP_CRYPTO,
+    WINZIP_AE1,
+    WINZIP_AE2,
+    UNSUPPORTED
+}
+
+internal data class ZipAesMetadata(
+    val version: Int, // 1 = AE-1, 2 = AE-2
+    val strength: Int, // 1 = 128-bit, 2 = 192-bit, 3 = 256-bit
+    val actualMethod: Int
+) {
+    val keyBytes: Int
+        get() = when (strength) {
+            1 -> 16
+            2 -> 24
+            3 -> 32
+            else -> throw LowSpaceException(LowSpaceFailure.UNSUPPORTED_ENCRYPTION, "Unsupported AES strength: $strength")
+        }
+
+    val saltBytes: Int get() = keyBytes / 2
+}
+
 internal class ZipEntryRecord(
     val relativePath: String,
     val isDirectory: Boolean,
     val method: Int,
+    val actualMethod: Int,
     val flags: Int,
+    val encryption: ZipEncryptionKind,
+    val aesMeta: ZipAesMetadata?,
+    val dosTime: Int,
     val crc32: Long,
     val localOffset: Long,
     val dataOffset: Long,
@@ -49,7 +126,9 @@ internal class ZipEntryRecord(
     val hasDescriptor: Boolean,
     val centralRecord: ByteArray,
     val centralIndex: Int
-)
+) {
+    val isEncrypted: Boolean get() = encryption != ZipEncryptionKind.NONE
+}
 
 internal class ParsedZip64(
     val physicalEntries: List<ZipEntryRecord>,
@@ -57,7 +136,8 @@ internal class ParsedZip64(
     val cdOffset: Long,
     val cdSize: Long,
     val archiveSize: Long,
-    val usesZip64: Boolean
+    val usesZip64: Boolean,
+    val hasEncryptedEntries: Boolean
 ) {
     fun buildTrailer(retainedPhysicalCount: Int): ByteArray {
         require(retainedPhysicalCount in 0..physicalEntries.size)
@@ -133,7 +213,8 @@ internal class ParsedZip64(
             cdOffset = boundary,
             cdSize = (newArchiveSize - boundary).coerceAtLeast(0L),
             archiveSize = newArchiveSize,
-            usesZip64 = usesZip64
+            usesZip64 = usesZip64,
+            hasEncryptedEntries = keptPhysical.any { it.isEncrypted }
         )
     }
 }
@@ -147,20 +228,265 @@ private const val SIG_DESC = 0x08074b50
 private const val SENTINEL_U32 = 0xffffffffL
 private const val MAX_COMMENT_LEN = 65535
 private const val MAX_CD_BYTES = 128L * 1024L * 1024L // 128 MiB central directory sanity bound
-private const val MAX_ENTRIES = 250_000L
 private const val FLAG_ENCRYPTED = 0x0001
 private const val FLAG_DATA_DESCRIPTOR = 0x0008
 private const val FLAG_STRONG_ENCRYPT = 0x0040
 private const val FLAG_UTF8 = 0x0800
+private const val METHOD_STORE = 0
+private const val METHOD_DEFLATE = 8
+private const val METHOD_WINZIP_AES = 99
+private const val EXTRA_ZIP64 = 0x0001
+private const val EXTRA_UNICODE_PATH = 0x7075
+private const val EXTRA_WINZIP_AES = 0x9901
 private const val UNIX_TYPE_MASK = 0b1111_0000_0000_0000
 private const val UNIX_DIR = 0x4000
 private const val UNIX_REG = 0x8000
 private const val UNIX_SYMLINK = 0xA000
+private const val UNIX_FIFO = 0x1000
+private const val UNIX_CHR = 0x2000
+private const val UNIX_BLK = 0x6000
+private const val UNIX_SOCK = 0xC000
+private const val FORBIDDEN_CHARS = "<>:\"|?*"
 private val WINDOWS_RESERVED = Regex("^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$")
+
+/**
+ * Clean-room archive format detector combining magic bytes and extension.
+ */
+internal object LowSpaceFormatDetector {
+    fun detect(name: String, source: RandomAccessSource): LowSpaceFormatKind {
+        val headLen = minOf(source.length, 512L).toInt()
+        val head = if (headLen > 0) LowSpaceZipFormat.readBytes(source, 0L, headLen) else ByteArray(0)
+        return detectFrom(name, head)
+    }
+
+    fun detectFrom(name: String, head: ByteArray): LowSpaceFormatKind {
+        val lower = name.lowercase(Locale.ROOT)
+        val byMagic = fromMagic(head)
+        val byExt = fromExtension(lower)
+        return when {
+            byMagic == LowSpaceFormatKind.ZIP || byMagic == LowSpaceFormatKind.SEVEN_Z || byMagic == LowSpaceFormatKind.RAR -> byMagic
+            byExt == LowSpaceFormatKind.TAR_GZ || byExt == LowSpaceFormatKind.TAR_BZ2 ||
+                byExt == LowSpaceFormatKind.TAR_XZ || byExt == LowSpaceFormatKind.TAR_ZST ||
+                byExt == LowSpaceFormatKind.TAR_LZ4 -> byExt
+            byMagic != LowSpaceFormatKind.UNKNOWN -> byMagic
+            else -> byExt
+        }
+    }
+
+    private fun fromMagic(h: ByteArray): LowSpaceFormatKind {
+        if (h.size >= 4) {
+            if (h[0] == 0x50.toByte() && h[1] == 0x4B.toByte() &&
+                ((h[2] == 0x03.toByte() && h[3] == 0x04.toByte()) ||
+                    (h[2] == 0x05.toByte() && h[3] == 0x06.toByte()) ||
+                    (h[2] == 0x07.toByte() && h[3] == 0x08.toByte()))
+            ) return LowSpaceFormatKind.ZIP
+        }
+        if (h.size >= 6 &&
+            h[0] == 0x37.toByte() && h[1] == 0x7A.toByte() && h[2] == 0xBC.toByte() &&
+            h[3] == 0xAF.toByte() && h[4] == 0x27.toByte() && h[5] == 0x1C.toByte()
+        ) return LowSpaceFormatKind.SEVEN_Z
+        if (h.size >= 7 &&
+            h[0] == 0x52.toByte() && h[1] == 0x61.toByte() && h[2] == 0x72.toByte() &&
+            h[3] == 0x21.toByte() && h[4] == 0x1A.toByte() && h[5] == 0x07.toByte() &&
+            (h[6] == 0x00.toByte() || (h.size >= 8 && h[6] == 0x01.toByte() && h[7] == 0x00.toByte()))
+        ) return LowSpaceFormatKind.RAR
+        if (h.size >= 2 && h[0] == 0x1F.toByte() && h[1] == 0x8B.toByte()) return LowSpaceFormatKind.TAR_GZ
+        if (h.size >= 3 && h[0] == 0x42.toByte() && h[1] == 0x5A.toByte() && h[2] == 0x68.toByte()) return LowSpaceFormatKind.TAR_BZ2
+        if (h.size >= 6 &&
+            h[0] == 0xFD.toByte() && h[1] == 0x37.toByte() && h[2] == 0x7A.toByte() &&
+            h[3] == 0x58.toByte() && h[4] == 0x5A.toByte() && h[5] == 0x00.toByte()
+        ) return LowSpaceFormatKind.TAR_XZ
+        if (h.size >= 4 &&
+            h[0] == 0x28.toByte() && h[1] == 0xB5.toByte() && h[2] == 0x2F.toByte() && h[3] == 0xFD.toByte()
+        ) return LowSpaceFormatKind.TAR_ZST
+        if (h.size >= 4 &&
+            h[0] == 0x04.toByte() && h[1] == 0x22.toByte() && h[2] == 0x4D.toByte() && h[3] == 0x18.toByte()
+        ) return LowSpaceFormatKind.TAR_LZ4
+        if (h.size >= 262 &&
+            h[257] == 'u'.code.toByte() && h[258] == 's'.code.toByte() &&
+            h[259] == 't'.code.toByte() && h[260] == 'a'.code.toByte() && h[261] == 'r'.code.toByte()
+        ) return LowSpaceFormatKind.TAR
+        return LowSpaceFormatKind.UNKNOWN
+    }
+
+    private fun fromExtension(lower: String): LowSpaceFormatKind = when {
+        lower.endsWith(".tar.gz") || lower.endsWith(".tgz") -> LowSpaceFormatKind.TAR_GZ
+        lower.endsWith(".tar.bz2") || lower.endsWith(".tbz2") || lower.endsWith(".tbz") -> LowSpaceFormatKind.TAR_BZ2
+        lower.endsWith(".tar.xz") || lower.endsWith(".txz") -> LowSpaceFormatKind.TAR_XZ
+        lower.endsWith(".tar.zst") || lower.endsWith(".tzst") -> LowSpaceFormatKind.TAR_ZST
+        lower.endsWith(".tar.lz4") || lower.endsWith(".tlz4") -> LowSpaceFormatKind.TAR_LZ4
+        lower.endsWith(".zip") || lower.endsWith(".cbz") -> LowSpaceFormatKind.ZIP
+        lower.endsWith(".tar") -> LowSpaceFormatKind.TAR
+        lower.endsWith(".7z") -> LowSpaceFormatKind.SEVEN_Z
+        lower.endsWith(".rar") || lower.endsWith(".cbr") -> LowSpaceFormatKind.RAR
+        else -> LowSpaceFormatKind.UNKNOWN
+    }
+}
+
+/**
+ * Clean-room Traditional PKWARE ZipCrypto stream cipher implementation (APPNOTE 6.1.5-6.1.6).
+ */
+internal class ZipCryptoCipher(passwordBytes: ByteArray) {
+    private var key0 = 0x12345678
+    private var key1 = 0x23456789
+    private var key2 = 0x34567890
+
+    init {
+        for (b in passwordBytes) {
+            updateKeys(b.toInt() and 0xFF)
+        }
+    }
+
+    private fun updateKeys(byteVal: Int) {
+        key0 = crc32Byte(key0, byteVal)
+        key1 = key1 + (key0 and 0xFF)
+        key1 = key1 * 134775813 + 1
+        key2 = crc32Byte(key2, (key1 ushr 24) and 0xFF)
+    }
+
+    private fun decryptByte(): Int {
+        val temp = (key2 or 2) and 0xFFFF
+        return ((temp * (temp xor 1)) ushr 8) and 0xFF
+    }
+
+    fun decryptInPlace(buffer: ByteArray, offset: Int, count: Int) {
+        for (i in offset until offset + count) {
+            val c = (buffer[i].toInt() and 0xFF) xor decryptByte()
+            updateKeys(c)
+            buffer[i] = c.toByte()
+        }
+    }
+
+    /**
+     * Verifies the 12-byte ZipCrypto header.
+     * Note: PKWARE check byte has a ~1/256 false-positive rate; callers MUST still
+     * verify decompressed byte length and full CRC-32.
+     */
+    fun verifyHeader(header12: ByteArray, entry: ZipEntryRecord): Boolean {
+        val copy = header12.copyOf()
+        decryptInPlace(copy, 0, copy.size)
+        val check = copy[11].toInt() and 0xFF
+        val expectedCrcHigh = ((entry.crc32 ushr 24) and 0xFFL).toInt()
+        if (check == expectedCrcHigh) return true
+        // When flag bit 3 (data descriptor) is set, Info-ZIP writes the high byte of DOS mod time.
+        if (entry.hasDescriptor) {
+            val expectedTimeHigh = (entry.dosTime ushr 8) and 0xFF
+            return check == expectedTimeHigh
+        }
+        return false
+    }
+
+    fun wipe() {
+        key0 = 0
+        key1 = 0
+        key2 = 0
+    }
+
+    private companion object {
+        val CRC_TABLE = IntArray(256) { i ->
+            var c = i
+            repeat(8) {
+                c = if ((c and 1) != 0) -306674912 xor (c ushr 1) else c ushr 1
+            }
+            c
+        }
+
+        fun crc32Byte(crc: Int, b: Int): Int = (crc ushr 8) xor CRC_TABLE[(crc xor b) and 0xFF]
+    }
+}
+
+/**
+ * Clean-room WinZip AE-1 / AE-2 decryption and constant-time HMAC-SHA1-80 verifier
+ * following WinZip AES Encryption Information v1.04 (extra field 0x9901).
+ */
+internal object WinZipAesCrypto {
+    private const val PBKDF2_ITERATIONS = 1000
+    const val PW_VERIFIER_BYTES = 2
+    const val AUTH_CODE_BYTES = 10
+
+    class DerivedKeys(
+        val encKey: ByteArray,
+        val macKey: ByteArray,
+        val pwVerifier: ByteArray
+    ) : Closeable {
+        override fun close() {
+            encKey.fill(0)
+            macKey.fill(0)
+            pwVerifier.fill(0)
+        }
+    }
+
+    fun deriveKeys(passwordChars: CharArray, salt: ByteArray, meta: ZipAesMetadata): DerivedKeys {
+        val keyLen = meta.keyBytes
+        val totalBits = (keyLen * 2 + PW_VERIFIER_BYTES) * 8
+        val spec = PBEKeySpec(passwordChars, salt, PBKDF2_ITERATIONS, totalBits)
+        val raw = try {
+            SecretKeyFactory.getInstance("PBKDF2WithHmacSHA1").generateSecret(spec).encoded
+        } finally {
+            spec.clearPassword()
+        }
+        return try {
+            DerivedKeys(
+                encKey = raw.copyOfRange(0, keyLen),
+                macKey = raw.copyOfRange(keyLen, keyLen * 2),
+                pwVerifier = raw.copyOfRange(keyLen * 2, keyLen * 2 + PW_VERIFIER_BYTES)
+            )
+        } finally {
+            raw.fill(0)
+        }
+    }
+
+    /** Constant-time equality check to avoid timing side channels. */
+    fun constantTimeEquals(a: ByteArray, b: ByteArray): Boolean = MessageDigest.isEqual(a, b)
+
+    fun createHmac(macKey: ByteArray): Mac = Mac.getInstance("HmacSHA1").apply {
+        init(SecretKeySpec(macKey, "HmacSHA1"))
+    }
+
+    /**
+     * WinZip AE-1/AE-2 AES-CTR keystream uses a 16-byte little-endian counter starting at 1.
+     */
+    class CtrDecryptor(encKey: ByteArray) : Closeable {
+        private val cipher = Cipher.getInstance("AES/ECB/NoPadding").apply {
+            init(Cipher.ENCRYPT_MODE, SecretKeySpec(encKey, "AES"))
+        }
+        private val counter = ByteArray(16)
+        private val keystream = ByteArray(16)
+        private var ksPos = 16
+
+        private fun nextBlock() {
+            // Increment 16-byte little-endian counter (starts at 1 for WinZip AES).
+            for (i in 0 until 16) {
+                val next = (counter[i].toInt() and 0xFF) + 1
+                counter[i] = next.toByte()
+                if (next <= 0xFF) break
+            }
+            cipher.doFinal(counter, 0, 16, keystream, 0)
+            ksPos = 0
+        }
+
+        fun decryptInPlace(buffer: ByteArray, offset: Int, count: Int) {
+            for (i in offset until offset + count) {
+                if (ksPos >= 16) nextBlock()
+                buffer[i] = ((buffer[i].toInt() and 0xFF) xor (keystream[ksPos].toInt() and 0xFF)).toByte()
+                ksPos++
+            }
+        }
+
+        override fun close() {
+            counter.fill(0)
+            keystream.fill(0)
+        }
+    }
+}
 
 internal object LowSpaceZipFormat {
 
-    fun parse(source: RandomAccessSource, verifyLocalHeaders: Boolean = true): ParsedZip64 {
+    fun parse(
+        source: RandomAccessSource,
+        verifyLocalHeaders: Boolean = true,
+        limits: LowSpaceLimits = LowSpaceLimits()
+    ): ParsedZip64 {
         val fileSize = source.length
         if (fileSize < 22L) {
             throw LowSpaceException(LowSpaceFailure.NOT_ZIP, "File is too small to be a ZIP archive")
@@ -212,8 +538,8 @@ internal object LowSpaceZipFormat {
         if (totalCount == 0L) {
             throw LowSpaceException(LowSpaceFailure.EMPTY, "ZIP archive is empty")
         }
-        if (totalCount > MAX_ENTRIES || cdSize < 0L || cdSize > MAX_CD_BYTES) {
-            throw LowSpaceException(LowSpaceFailure.NOT_ZIP, "Central directory exceeds safe bounds")
+        if (totalCount > limits.maxEntries || cdSize < 0L || cdSize > MAX_CD_BYTES) {
+            throw LowSpaceException(LowSpaceFailure.RATIO_LIMIT_EXCEEDED, "Central directory exceeds safe bounds")
         }
         if (cdOffset < 0L || cdOffset > expectedCdEnd || cdOffset + cdSize != expectedCdEnd) {
             throw LowSpaceException(LowSpaceFailure.NON_CONTIGUOUS, "Central directory boundary mismatch")
@@ -224,6 +550,8 @@ internal object LowSpaceZipFormat {
         val seenFiles = HashSet<String>()
         var p = 0
         val cdLen = cd.size
+        var totalUncompressed = 0L
+        var hasEncrypted = false
 
         for (index in 0 until totalCount.toInt()) {
             if (p > cdLen - 46 || u32(cd, p) != SIG_CD.toLong()) {
@@ -232,11 +560,9 @@ internal object LowSpaceZipFormat {
             val madeBy = cd[p + 5].toInt() and 0xFF
             val flags = u16(cd, p + 8)
             val method = u16(cd, p + 10)
-            if ((flags and (FLAG_ENCRYPTED or FLAG_STRONG_ENCRYPT)) != 0) {
-                throw LowSpaceException(LowSpaceFailure.ENCRYPTED, "Encrypted ZIP archives are not supported")
-            }
-            if (method != 0 && method != 8) {
-                throw LowSpaceException(LowSpaceFailure.UNSUPPORTED_METHOD, "Unsupported compression method: $method")
+            val dosTime = u16(cd, p + 12)
+            if ((flags and FLAG_STRONG_ENCRYPT) != 0) {
+                throw LowSpaceException(LowSpaceFailure.UNSUPPORTED_ENCRYPTION, "Strong ZIP encryption (PKWARE SES) is not supported")
             }
             val crc = u32(cd, p + 16)
             var packed = u32(cd, p + 20)
@@ -268,25 +594,80 @@ internal object LowSpaceZipFormat {
             if (raw < 0L || packed < 0L || localOff < 0L) {
                 throw LowSpaceException(LowSpaceFailure.NOT_ZIP, "Missing or invalid ZIP64 size/offset")
             }
-            if (method == 0 && packed != raw) {
+
+            val encryptedFlag = (flags and FLAG_ENCRYPTED) != 0
+            val encryption: ZipEncryptionKind
+            val actualMethod: Int
+            val aesMeta = parsedExtra.aesMeta
+            when {
+                method == METHOD_WINZIP_AES -> {
+                    if (!encryptedFlag || aesMeta == null) {
+                        throw LowSpaceException(LowSpaceFailure.UNSUPPORTED_ENCRYPTION, "Missing WinZip AES metadata (0x9901)")
+                    }
+                    encryption = when (aesMeta.version) {
+                        1 -> ZipEncryptionKind.WINZIP_AE1
+                        2 -> ZipEncryptionKind.WINZIP_AE2
+                        else -> throw LowSpaceException(LowSpaceFailure.UNSUPPORTED_ENCRYPTION, "Unsupported WinZip AE version: ${aesMeta.version}")
+                    }
+                    actualMethod = aesMeta.actualMethod
+                    hasEncrypted = true
+                }
+                encryptedFlag -> {
+                    encryption = ZipEncryptionKind.ZIP_CRYPTO
+                    actualMethod = method
+                    hasEncrypted = true
+                }
+                else -> {
+                    encryption = ZipEncryptionKind.NONE
+                    actualMethod = method
+                }
+            }
+            if (actualMethod != METHOD_STORE && actualMethod != METHOD_DEFLATE) {
+                throw LowSpaceException(LowSpaceFailure.UNSUPPORTED_METHOD, "Unsupported compression method: $actualMethod")
+            }
+            if (encryption == ZipEncryptionKind.NONE && actualMethod == METHOD_STORE && packed != raw) {
                 throw LowSpaceException(LowSpaceFailure.NOT_ZIP, "STORE entry packed and uncompressed sizes differ")
+            }
+            if (encryption == ZipEncryptionKind.ZIP_CRYPTO && packed < 12L) {
+                throw LowSpaceException(LowSpaceFailure.NOT_ZIP, "Truncated ZipCrypto header")
+            }
+            if ((encryption == ZipEncryptionKind.WINZIP_AE1 || encryption == ZipEncryptionKind.WINZIP_AE2) && aesMeta != null) {
+                val minOverhead = aesMeta.saltBytes + WinZipAesCrypto.PW_VERIFIER_BYTES + WinZipAesCrypto.AUTH_CODE_BYTES
+                if (packed < minOverhead.toLong()) {
+                    throw LowSpaceException(LowSpaceFailure.NOT_ZIP, "Truncated WinZip AES payload")
+                }
             }
 
             val rawName = parsedExtra.unicodePath ?: decodeName(nameBytes, (flags and FLAG_UTF8) != 0)
             val unixType = (extAttr ushr 16).toInt() and UNIX_TYPE_MASK
-            if (madeBy == 3 && unixType == UNIX_SYMLINK) {
-                throw LowSpaceException(LowSpaceFailure.SYMLINK, "Symbolic links inside ZIP are not supported")
+            if (madeBy == 3) {
+                when (unixType) {
+                    UNIX_SYMLINK -> throw LowSpaceException(LowSpaceFailure.SYMLINK, "Symbolic links inside ZIP are not supported")
+                    UNIX_FIFO, UNIX_CHR, UNIX_BLK, UNIX_SOCK ->
+                        throw LowSpaceException(LowSpaceFailure.UNSAFE_PATH, "Special filesystem node inside ZIP is not supported")
+                }
             }
             val isDir = rawName.endsWith('/') || rawName.endsWith('\\') ||
                 (extAttr and 0x10L) != 0L || (madeBy == 3 && unixType == UNIX_DIR)
+            if (isDir && raw != 0L) {
+                throw LowSpaceException(LowSpaceFailure.BAD_FORMAT, "ZIP directory has a data payload")
+            }
             val normalized = sanitizeRelativePath(rawName, isDir)
                 ?: throw LowSpaceException(LowSpaceFailure.UNSAFE_PATH, "Unsafe entry path: $rawName")
 
             if (!isDir && normalized.isNotEmpty()) {
-                val key = normalized.lowercase(Locale.ROOT)
+                val key = collisionKey(normalized)
                 if (!seenFiles.add(key)) {
-                    throw LowSpaceException(LowSpaceFailure.DUPLICATE_PATH, "Duplicate entry path: $normalized")
+                    throw LowSpaceException(LowSpaceFailure.DUPLICATE_PATH, "Duplicate or NFC-colliding entry path: $normalized")
                 }
+                if (raw > limits.maxEntryBytes) {
+                    throw LowSpaceException(LowSpaceFailure.RATIO_LIMIT_EXCEEDED, "Entry exceeds maximum size limit: $normalized")
+                }
+                totalUncompressed += raw
+                if (totalUncompressed < 0L || totalUncompressed > limits.maxTotalBytes) {
+                    throw LowSpaceException(LowSpaceFailure.RATIO_LIMIT_EXCEEDED, "Archive exceeds maximum uncompressed size limit")
+                }
+                checkCompressionRatio(normalized, packed, raw, limits)
             }
 
             val hasDesc = (flags and FLAG_DATA_DESCRIPTOR) != 0
@@ -312,7 +693,11 @@ internal object LowSpaceZipFormat {
                 relativePath = normalized,
                 isDirectory = isDir,
                 method = method,
+                actualMethod = actualMethod,
                 flags = flags,
+                encryption = encryption,
+                aesMeta = aesMeta,
+                dosTime = dosTime,
                 crc32 = crc,
                 localOffset = localOff,
                 dataOffset = dataOffset,
@@ -330,6 +715,7 @@ internal object LowSpaceZipFormat {
             throw LowSpaceException(LowSpaceFailure.NOT_ZIP, "Trailing bytes in central directory")
         }
 
+        requireConsistentOutputPaths(centralEntries.asSequence().map { it.relativePath to it.isDirectory })
         val physical = centralEntries.sortedBy { it.localOffset }
         if (verifyLocalHeaders) {
             var expectedLocal = 0L
@@ -356,8 +742,23 @@ internal object LowSpaceZipFormat {
             cdOffset = cdOffset,
             cdSize = cdSize,
             archiveSize = fileSize,
-            usesZip64 = usesZip64
+            usesZip64 = usesZip64,
+            hasEncryptedEntries = hasEncrypted
         )
+    }
+
+    internal fun checkCompressionRatio(name: String, packed: Long, uncompressed: Long, limits: LowSpaceLimits) {
+        if (uncompressed < limits.ratioCheckMinBytes) return
+        if (packed <= 0L) {
+            throw LowSpaceException(LowSpaceFailure.RATIO_LIMIT_EXCEEDED, "Zero packed size for large entry: $name")
+        }
+        val ratio = uncompressed.toDouble() / packed.toDouble()
+        if (ratio > limits.maxCompressionRatio) {
+            throw LowSpaceException(
+                LowSpaceFailure.RATIO_LIMIT_EXCEEDED,
+                "Compression ratio ${"%.1f".format(Locale.ROOT, ratio)}x exceeds limit for $name"
+            )
+        }
     }
 
     private fun verifyAndMeasureLocal(
@@ -466,7 +867,8 @@ internal object LowSpaceZipFormat {
         val raw: Long,
         val packed: Long,
         val local: Long,
-        val unicodePath: String?
+        val unicodePath: String?,
+        val aesMeta: ZipAesMetadata?
     )
 
     private fun parseExtra(
@@ -482,6 +884,7 @@ internal object LowSpaceZipFormat {
         var packed = -1L
         var local = -1L
         var unicodePath: String? = null
+        var aesMeta: ZipAesMetadata? = null
         var pos = start
         val end = start + len
         while (pos <= end - 4) {
@@ -489,32 +892,48 @@ internal object LowSpaceZipFormat {
             val fSize = u16(data, pos + 2)
             pos += 4
             if (fSize > end - pos) break
-            if (tag == 0x0001) {
-                var q = pos
-                if (needRaw && q + 8 <= pos + fSize) {
-                    raw = u64(data, q); q += 8
+            when (tag) {
+                EXTRA_ZIP64 -> {
+                    var q = pos
+                    if (needRaw && q + 8 <= pos + fSize) {
+                        raw = u64(data, q); q += 8
+                    }
+                    if (needPacked && q + 8 <= pos + fSize) {
+                        packed = u64(data, q); q += 8
+                    }
+                    if (needLocal && q + 8 <= pos + fSize) {
+                        local = u64(data, q)
+                    }
                 }
-                if (needPacked && q + 8 <= pos + fSize) {
-                    packed = u64(data, q); q += 8
+                EXTRA_UNICODE_PATH -> {
+                    if (fSize >= 6 && data[pos].toInt() == 1) {
+                        val expectedCrc = u32(data, pos + 1)
+                        val crc = CRC32().apply { update(nameBytes) }.value
+                        if (crc == expectedCrc) {
+                            unicodePath = String(data, pos + 5, fSize - 5, StandardCharsets.UTF_8)
+                        }
+                    }
                 }
-                if (needLocal && q + 8 <= pos + fSize) {
-                    local = u64(data, q)
-                }
-            } else if (tag == 0x7075 && fSize >= 6 && data[pos].toInt() == 1) {
-                val expectedCrc = u32(data, pos + 1)
-                val crc = CRC32().apply { update(nameBytes) }.value
-                if (crc == expectedCrc) {
-                    unicodePath = String(data, pos + 5, fSize - 5, StandardCharsets.UTF_8)
+                EXTRA_WINZIP_AES -> {
+                    if (fSize >= 7) {
+                        val vendorVersion = u16(data, pos)
+                        val vendorIdA = data[pos + 2].toInt() and 0xFF
+                        val vendorIdE = data[pos + 3].toInt() and 0xFF
+                        if (vendorIdA == 'A'.code && vendorIdE == 'E'.code) {
+                            val strength = data[pos + 4].toInt() and 0xFF
+                            val actualMethod = u16(data, pos + 5)
+                            aesMeta = ZipAesMetadata(vendorVersion, strength, actualMethod)
+                        }
+                    }
                 }
             }
             pos += fSize
         }
-        return ExtraValues(raw, packed, local, unicodePath)
+        return ExtraValues(raw, packed, local, unicodePath, aesMeta)
     }
 
     private fun decodeName(bytes: ByteArray, utf8Flag: Boolean): String {
         if (utf8Flag) return String(bytes, StandardCharsets.UTF_8)
-        // Best-effort UTF-8 decode if high bytes are valid UTF-8, otherwise ISO-8859-1.
         return try {
             StandardCharsets.UTF_8.newDecoder()
                 .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
@@ -524,6 +943,28 @@ internal object LowSpaceZipFormat {
             String(bytes, StandardCharsets.ISO_8859_1)
         }
     }
+
+    /** A file cannot also be a directory or an ancestor of another output. */
+    internal fun requireConsistentOutputPaths(paths: Sequence<Pair<String, Boolean>>) {
+        val byKey = TreeMap<String, Boolean>()
+        for ((path, isDirectory) in paths) {
+            if (path.isEmpty()) continue
+            val key = collisionKey(path)
+            val previous = byKey.putIfAbsent(key, isDirectory)
+            if (previous != null && (!previous || !isDirectory)) {
+                throw LowSpaceException(LowSpaceFailure.DUPLICATE_PATH, "Conflicting output path: $path")
+            }
+        }
+        for ((key, isDirectory) in byKey) {
+            if (!isDirectory && byKey.ceilingKey("$key/")?.startsWith("$key/") == true) {
+                throw LowSpaceException(LowSpaceFailure.DUPLICATE_PATH, "Output file is also a directory: $key")
+            }
+        }
+    }
+
+    /** Canonical case-insensitive + Unicode NFC key to catch collisions on Android FUSE / FAT32 / exFAT. */
+    internal fun collisionKey(normalizedPath: String): String =
+        Normalizer.normalize(normalizedPath, Normalizer.Form.NFC).lowercase(Locale.ROOT)
 
     internal fun sanitizeRelativePath(rawName: String, isDir: Boolean): String? {
         if (rawName.isEmpty()) return null
@@ -539,12 +980,10 @@ internal object LowSpaceZipFormat {
             if (seg.isEmpty() || seg == "." || seg == "..") return null
             if (seg.toByteArray(StandardCharsets.UTF_8).size > 255) return null
             for (ch in seg) {
-                if (ch.isISOControl() || ch == '\u0000') return null
+                if (ch.isISOControl() || ch == '\u0000' || ch in FORBIDDEN_CHARS) return null
             }
-            if (seg.endsWith(' ') || seg.endsWith('.')) {
-                // Allow dotfiles like ".gitignore", reject trailing dot/space except safe names?
-                if (seg != "." && seg.trimEnd('.', ' ').isEmpty()) return null
-            }
+            // Reject trailing dots or spaces (forbidden on Windows / FAT32 / exFAT UI layers).
+            if (seg.endsWith(' ') || seg.endsWith('.')) return null
             val stem = seg.substringBefore('.').trim().uppercase(Locale.ROOT)
             if (WINDOWS_RESERVED.matches(stem)) return null
             clean += seg

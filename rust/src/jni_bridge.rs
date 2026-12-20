@@ -9,10 +9,10 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 
+use jni::errors::ThrowRuntimeExAndDefault;
 use jni::objects::{JByteArray, JClass, JLongArray, JObjectArray, JString};
 use jni::strings::JNIString;
 use jni::sys::{jboolean, jint, jlong};
-use jni::errors::ThrowRuntimeExAndDefault;
 use jni::{Env, EnvUnowned};
 use serde::Serialize;
 
@@ -48,11 +48,7 @@ fn read_optional_string(env: &mut Env, value: &JString) -> Result<Option<String>
         return Ok(None);
     }
     let s = read_string(env, value)?;
-    if s.is_empty() {
-        Ok(None)
-    } else {
-        Ok(Some(s))
-    }
+    if s.is_empty() { Ok(None) } else { Ok(Some(s)) }
 }
 
 struct WipedBytes(Vec<u8>);
@@ -94,7 +90,10 @@ fn compression_options(level: jint) -> backend::CompressionOptions {
     compression_options_with_header(level, true)
 }
 
-fn compression_options_with_header(level: jint, encrypt_header: bool) -> backend::CompressionOptions {
+fn compression_options_with_header(
+    level: jint,
+    encrypt_header: bool,
+) -> backend::CompressionOptions {
     compression_options_full(level, encrypt_header, 0)
 }
 
@@ -332,7 +331,14 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_extractFil
             } else {
                 Limits::default()
             };
-            backend::extract_filtered_with_limits(&archive, format, &names, &dest, &limits, &password.0)
+            backend::extract_filtered_with_limits(
+                &archive,
+                format,
+                &names,
+                &dest,
+                &limits,
+                &password.0,
+            )
         }));
         finish_int(env, "extractFilteredWithLimits", outcome)
     })
@@ -710,8 +716,14 @@ fn do_search_fd(
     max_bytes: u64,
     name_hint: Option<&str>,
 ) -> Result<String> {
-    let matches =
-        backend::search_content_from_fd(fd, needle, case_sensitive, password, max_bytes, name_hint)?;
+    let matches = backend::search_content_from_fd(
+        fd,
+        needle,
+        case_sensitive,
+        password,
+        max_bytes,
+        name_hint,
+    )?;
     search_to_json(&matches)
 }
 
@@ -1167,7 +1179,6 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_setArchive
     })
 }
 
-
 /// `compressWithFullOptions(taskId: Long, srcPaths: Array<String>, destPath: String, level: Int, password: ByteArray, encryptHeader: Boolean, splitSizeBytes: Long): Int`
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_compressWithFullOptions(
@@ -1399,7 +1410,9 @@ fn finish_byte_array<'local>(
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_readArchiveEntryBytes<'local>(
+pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_readArchiveEntryBytes<
+    'local,
+>(
     env: EnvUnowned<'local>,
     _class: JClass<'local>,
     task_id: jlong,
@@ -1424,8 +1437,7 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_readArchiv
             } else {
                 max_bytes as u64
             };
-            let bytes =
-                backend::read_entry_bytes(&archive, format, &entry_name, &password.0, cap)?;
+            let bytes = backend::read_entry_bytes(&archive, format, &entry_name, &password.0, cap)?;
             Ok(WipedBytes(bytes))
         }));
         finish_byte_array(env, "readArchiveEntryBytes", outcome)
@@ -1433,7 +1445,9 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_readArchiv
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_readArchiveEntryBytesFd<'local>(
+pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_readArchiveEntryBytesFd<
+    'local,
+>(
     env: EnvUnowned<'local>,
     _class: JClass<'local>,
     task_id: jlong,
@@ -1540,6 +1554,201 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_takeArchiv
     })
 }
 
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceInspectJson<
+    'local,
+>(
+    env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    archive_path: JString<'local>,
+) -> JString<'local> {
+    with_safe_env(env, |env| {
+        let path = match read_string(env, &archive_path) {
+            Ok(p) => p,
+            Err(e) => {
+                throw(env, e.to_string());
+                return JString::default();
+            }
+        };
+        let outcome = catch_unwind(AssertUnwindSafe(|| {
+            let plan = crate::lowspace::inspect_lowspace(
+                Path::new(&path),
+                &crate::lowspace::LowSpaceLimits::default(),
+            );
+            serde_json::to_string(&plan).unwrap_or_else(|_| "{}".into())
+        }));
+        match outcome {
+            Ok(json) => env.new_string(json).unwrap_or_default(),
+            Err(_) => {
+                throw(env, "lowspaceInspectJson failed: internal panic");
+                JString::default()
+            }
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceExtractJson<
+    'local,
+>(
+    env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    archive_path: JString<'local>,
+    dest_dir: JString<'local>,
+    journal_dir: JString<'local>,
+    password: JByteArray<'local>,
+    delete_after: jboolean,
+    require_punch_hole: jboolean,
+) -> JString<'local> {
+    with_safe_env(env, |env| {
+        let archive = match read_string(env, &archive_path) {
+            Ok(p) => p,
+            Err(e) => {
+                throw(env, e.to_string());
+                return JString::default();
+            }
+        };
+        let dest = match read_string(env, &dest_dir) {
+            Ok(p) => p,
+            Err(e) => {
+                throw(env, e.to_string());
+                return JString::default();
+            }
+        };
+        let jdir = match read_optional_string(env, &journal_dir) {
+            Ok(value) => value,
+            Err(e) => {
+                throw(env, e.to_string());
+                return JString::default();
+            }
+        };
+        let pw_bytes = if password.is_null() {
+            None
+        } else {
+            match read_password(env, &password) {
+                Ok(value) => Some(value),
+                Err(e) => {
+                    throw(env, e.to_string());
+                    return JString::default();
+                }
+            }
+        };
+        let limits = crate::lowspace::LowSpaceLimits {
+            require_punch_hole,
+            ..Default::default()
+        };
+        let outcome = catch_unwind(AssertUnwindSafe(|| {
+            let res = crate::lowspace::extract_lowspace_auto(
+                Path::new(&archive),
+                Path::new(&dest),
+                jdir.as_deref().map(Path::new),
+                pw_bytes
+                    .as_ref()
+                    .map(|p| p.0.as_slice())
+                    .filter(|p| !p.is_empty()),
+                delete_after,
+                &limits,
+            );
+            match res {
+                Ok(summary) => serde_json::json!({ "ok": true, "summary": summary }).to_string(),
+                Err(fail) => {
+                    serde_json::json!({ "ok": false, "failure": fail, "message": fail.to_string() })
+                        .to_string()
+                }
+            }
+        }));
+        match outcome {
+            Ok(json) => env.new_string(json).unwrap_or_default(),
+            Err(_) => {
+                throw(env, "lowspaceExtractJson failed: internal panic");
+                JString::default()
+            }
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceRenameNoReplace<
+    'local,
+>(
+    env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    source_path: JString<'local>,
+    output_path: JString<'local>,
+) -> jint {
+    with_safe_env(env, |env| {
+        let (Ok(source), Ok(output)) = (
+            read_string(env, &source_path),
+            read_string(env, &output_path),
+        ) else {
+            return 3;
+        };
+        catch_unwind(AssertUnwindSafe(|| {
+            crate::lowspace::rename_no_replace(Path::new(&source), Path::new(&output))
+        }))
+        .unwrap_or(3)
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceRestoreZipJson<
+    'local,
+>(
+    env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    truncated_path: JString<'local>,
+    tail_path: JString<'local>,
+    output_path: JString<'local>,
+    expected_tail_sha256: JString<'local>,
+) -> JString<'local> {
+    with_safe_env(env, |env| {
+        let truncated = match read_string(env, &truncated_path) {
+            Ok(p) => p,
+            Err(e) => {
+                throw(env, e.to_string());
+                return JString::default();
+            }
+        };
+        let tail = match read_string(env, &tail_path) {
+            Ok(p) => p,
+            Err(e) => {
+                throw(env, e.to_string());
+                return JString::default();
+            }
+        };
+        let output = match read_string(env, &output_path) {
+            Ok(p) => p,
+            Err(e) => {
+                throw(env, e.to_string());
+                return JString::default();
+            }
+        };
+        let sha = read_optional_string(env, &expected_tail_sha256).unwrap_or(None);
+        let outcome = catch_unwind(AssertUnwindSafe(|| {
+            let res = crate::lowspace::restore_zip_from_tail(
+                Path::new(&truncated),
+                Path::new(&tail),
+                Path::new(&output),
+                sha.as_deref(),
+            );
+            match res {
+                Ok(summary) => serde_json::json!({ "ok": true, "summary": summary }).to_string(),
+                Err(fail) => {
+                    serde_json::json!({ "ok": false, "failure": fail, "message": fail.to_string() })
+                        .to_string()
+                }
+            }
+        }));
+        match outcome {
+            Ok(json) => env.new_string(json).unwrap_or_default(),
+            Err(_) => {
+                throw(env, "lowspaceRestoreZipJson failed: internal panic");
+                JString::default()
+            }
+        }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1561,10 +1770,7 @@ mod tests {
         assert!(msg.as_deref().unwrap_or("").contains("extract failed"));
         let (panic_code, panic_msg) = classify_int_outcome("extract", Err(Box::new("boom")));
         assert_eq!(panic_code, -1);
-        assert_eq!(
-            panic_msg.as_deref(),
-            Some("extract failed: internal panic")
-        );
+        assert_eq!(panic_msg.as_deref(), Some("extract failed: internal panic"));
     }
 
     #[test]
@@ -1613,8 +1819,14 @@ mod tests {
         crate::io_util::task_request_cancel(tid_meta);
         {
             let _guard = TaskGuard::for_id(tid_meta);
-            let err = do_set_entry_meta(&archive, "a.txt", Some(1_700_000_000_000), Some(0o644), None)
-                .unwrap_err();
+            let err = do_set_entry_meta(
+                &archive,
+                "a.txt",
+                Some(1_700_000_000_000),
+                Some(0o644),
+                None,
+            )
+            .unwrap_err();
             assert!(matches!(err, ArchiveError::Cancelled));
         }
     }

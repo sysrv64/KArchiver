@@ -645,6 +645,7 @@ dependencies = [
  "bzip2",
  "flate2",
  "jni",
+ "libc",
  "lz4_flex 0.14.2",
  "lzma-rust2 0.25.0",
  "rars",

@@ -13,4 +13,5 @@ interface IPrivilegedFS {
     int setLastModified(String path, long millis) = 8;
     List<String> listDirPaged(String path, int offset, int limit) = 9;
     int replacePath(String src, String dst) = 10;
+    ParcelFileDescriptor openLowSpaceSource(String path, int expectedUid, boolean writable) = 11;
 }

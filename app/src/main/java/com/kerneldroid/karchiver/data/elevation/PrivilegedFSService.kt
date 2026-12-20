@@ -1,5 +1,7 @@
 package com.kerneldroid.karchiver.data.elevation
 
+import android.content.Context
+import android.os.Binder
 import android.os.ParcelFileDescriptor
 import android.system.Os
 import android.system.OsConstants
@@ -16,10 +18,13 @@ import java.util.UUID
 import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 
-class PrivilegedFSService : IPrivilegedFS.Stub() {
+// Shizuku v13 supplies the app context; the no-arg path retains legacy
+// file operations but deliberately cannot authorize the low-space broker.
+class PrivilegedFSService @JvmOverloads constructor(owner: Context? = null) : IPrivilegedFS.Stub() {
+    private val ownerUid = owner?.applicationInfo?.uid
 
     companion object {
-        const val VERSION: Int = 6
+        const val VERSION: Int = 7
 
         const val OPEN_MODE_READ = 0
         const val OPEN_MODE_WRITE_TRUNCATE = 1
@@ -155,6 +160,14 @@ class PrivilegedFSService : IPrivilegedFS.Stub() {
         } catch (_: Throwable) {
             return FAILURE
         }
+    }
+
+    override fun openLowSpaceSource(path: String?, expectedUid: Int, writable: Boolean): ParcelFileDescriptor? {
+        val uid = ownerUid ?: return null
+        if (path == null || Binder.getCallingUid() != uid ||
+            (expectedUid != 2000 && expectedUid != 0) || Os.getuid() != expectedUid
+        ) return null
+        return openPinnedLowSpaceSource(path, uid, writable)
     }
 
     override fun openFile(path: String?, mode: Int): ParcelFileDescriptor? {
