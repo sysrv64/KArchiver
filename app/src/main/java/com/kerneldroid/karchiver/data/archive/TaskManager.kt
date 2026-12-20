@@ -165,12 +165,13 @@ object TaskManager {
     }
 
     fun cancelAll() {
-        val activeIds = synchronized(lock) {
+        val (activeIds, onlyCooperative) = synchronized(lock) {
             val active = byId.values.filter { it.isActive }
             cancelledIds.addAll(active.map { it.id })
-            active.filterNot { it.cooperativePause }.map { it.id }
+            val nonCooperative = active.filterNot { it.cooperativePause }.map { it.id }
+            nonCooperative to (active.isNotEmpty() && nonCooperative.isEmpty())
         }
-        if (activeIds.isEmpty()) return
+        if (onlyCooperative) return
         val hook = onCancelAll
         if (hook != null) {
             try {
