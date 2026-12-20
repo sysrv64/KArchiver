@@ -45,6 +45,7 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.EnumMap;
 import java.util.List;
 import java.util.Locale;
@@ -389,7 +390,7 @@ public final class DownloadsActivity extends Activity {
             need((flags & needed) == needed, "Picker did not grant persistent read/write access");
             // The marker precedes the Android grant. If killed while admission is still scanning
             // the ZIP, a later worker can release this exact URI after it reads the job journal.
-            grants.beforeMutation(List.of(uri.toString()));
+            grants.beforeMutation(Collections.singletonList(uri.toString()));
             try {
                 resolver.takePersistableUriPermission(uri, RW);
                 if (tree) job.folder(uri.toString(), true); else job.select(uri.toString(), true);
@@ -462,7 +463,7 @@ public final class DownloadsActivity extends Activity {
                 need(input.read() == -1, "Trailing temporary document-access data");
                 return result;
             } catch (FileNotFoundException missing) {
-                if (Files.notExists(storage.getBaseFile().toPath())) return List.of();
+                if (Files.notExists(storage.getBaseFile().toPath())) return Collections.emptyList();
                 throw missing;
             }
         }
