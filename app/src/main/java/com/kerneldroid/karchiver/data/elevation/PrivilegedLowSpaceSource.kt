@@ -63,8 +63,8 @@ internal fun openPinnedLowSpaceSource(
     writable: Boolean
 ): ParcelFileDescriptor? {
     val names = lowSpaceSourceComponents(path, appUid) ?: return null
-    val directoryFlags = OsConstants.O_RDONLY or OsConstants.O_DIRECTORY or
-        OsConstants.O_NOFOLLOW or OsConstants.O_CLOEXEC
+    val directoryFlags = OsConstants.O_RDONLY or OsConstants.O_NOFOLLOW or
+        OsConstants.O_CLOEXEC or OsConstants.O_NONBLOCK
     val leafFlags = (if (writable) OsConstants.O_RDWR else OsConstants.O_RDONLY) or
         OsConstants.O_NOFOLLOW or OsConstants.O_CLOEXEC or OsConstants.O_NONBLOCK
     return try {
@@ -73,6 +73,7 @@ internal fun openPinnedLowSpaceSource(
             for (name in names.dropLast(1)) {
                 val next = Os.open("/proc/self/fd/${directory.fd}/$name", directoryFlags, 0)
                 val child = try {
+                    if (!OsConstants.S_ISDIR(Os.fstat(next).st_mode)) return null
                     ParcelFileDescriptor.dup(next)
                 } finally {
                     Os.close(next)
