@@ -1,0 +1,56 @@
+package com.kerneldroid.karchiver.data.lowspace
+
+import com.kerneldroid.karchiver.data.archive.TaskManager
+import com.kerneldroid.karchiver.data.archive.TaskStatus
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class LowSpaceProcessRunnerTest {
+    @Test
+    fun processesPauseWaitsForTheWorkerAndNeverCallsNativeCancel() = runBlocking {
+        val staged = CompletableDeferred<Unit>()
+        val letBatchFinish = CompletableDeferred<Unit>()
+        var nativeCancel = false
+        var cleaned = false
+        val previousHook = TaskManager.onCancelTask
+        TaskManager.onCancelTask = { nativeCancel = true }
+        val entry = LowSpaceProcessRunner.start(
+            "Low-space: fixture.zip", "/output",
+            LowSpaceProgress(LowSpacePhase.SCANNING), "Extraction failed",
+            cleanup = { cleaned = true },
+        ) { progress, shouldPause ->
+            progress(LowSpaceProgress(LowSpacePhase.EXTRACTING, bytesDone = 128, bytesTotal = 256))
+            staged.complete(Unit)
+            letBatchFinish.await()
+            check(shouldPause())
+            LowSpaceProcessOutcome(LowSpaceRunResult.Paused(1, 2, 64L))
+        }
+        try {
+            withTimeout(2_000) { staged.await() }
+            val row = TaskManager.tasks.value.single { it.id == entry.id }
+            assertEquals(TaskStatus.RUNNING, row.status)
+            assertTrue(row.cooperativePause)
+            assertEquals(128L, row.done)
+            assertEquals(256L, row.total)
+
+            TaskManager.cancel(entry.id)
+            assertFalse(nativeCancel)
+            assertTrue(TaskManager.isActive(entry.id))
+            assertFalse(entry.outcome.isCompleted)
+            letBatchFinish.complete(Unit)
+            assertTrue(withTimeout(2_000) { entry.outcome.await() }.result is LowSpaceRunResult.Paused)
+            assertEquals(TaskStatus.PAUSED, TaskManager.await(entry.id).status)
+            assertTrue(cleaned)
+        } finally {
+            TaskManager.cancel(entry.id)
+            letBatchFinish.complete(Unit)
+            TaskManager.onCancelTask = previousHook
+            if (!TaskManager.isActive(entry.id)) TaskManager.remove(entry.id)
+        }
+    }
+}

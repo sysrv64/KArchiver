@@ -61,6 +61,7 @@ import com.kerneldroid.karchiver.BuildConfig
 import com.kerneldroid.karchiver.R
 import com.kerneldroid.karchiver.data.RustBridge
 import com.kerneldroid.karchiver.data.SettingsRepository
+import com.kerneldroid.karchiver.data.archive.TaskManager
 import com.kerneldroid.karchiver.data.elevation.ShizukuEngine
 import com.kerneldroid.karchiver.data.elevation.canUseElevatedForPath
 import com.kerneldroid.karchiver.data.elevation.isAndroidDataOrObbPath
@@ -74,6 +75,8 @@ import com.kerneldroid.karchiver.data.lowspace.LowSpacePendingStatus
 import com.kerneldroid.karchiver.data.lowspace.LowSpacePhase
 import com.kerneldroid.karchiver.data.lowspace.LowSpacePlan
 import com.kerneldroid.karchiver.data.lowspace.LowSpaceProgress
+import com.kerneldroid.karchiver.data.lowspace.LowSpaceProcessOutcome
+import com.kerneldroid.karchiver.data.lowspace.LowSpaceProcessRunner
 import com.kerneldroid.karchiver.data.lowspace.LowSpaceRecoveryResult
 import com.kerneldroid.karchiver.data.lowspace.LowSpaceRunResult
 import com.kerneldroid.karchiver.data.lowspace.LowSpaceZipEngine
@@ -89,9 +92,9 @@ import com.kerneldroid.karchiver.presentation.components.PasswordErrorKind
 import com.kerneldroid.karchiver.presentation.components.classifyPasswordError
 import com.kerneldroid.karchiver.ui.theme.KArchiverMotion
 import java.io.File
-import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -167,7 +170,7 @@ internal fun BrowserExtractFlows(
         var verifyPassword by remember(file.absolutePath, verify.passwordUsed) { mutableStateOf("") }
         var lowSpaceProgress by remember(file.absolutePath) { mutableStateOf<LowSpaceProgress?>(null) }
         var lowSpaceResult by remember(file.absolutePath) { mutableStateOf<LowSpaceRunResult?>(null) }
-        var lowSpaceCancelFlag by remember(file.absolutePath) { mutableStateOf<AtomicBoolean?>(null) }
+        var lowSpaceTaskId by remember(file.absolutePath) { mutableStateOf<Long?>(null) }
         var activeLowSpaceDestination by remember(file.absolutePath) { mutableStateOf<File?>(null) }
         var activeSourceIdentity by remember(file.absolutePath) { mutableStateOf<String?>(null) }
         var pendingRefresh by remember(file.absolutePath) { mutableStateOf(0) }
@@ -430,9 +433,8 @@ internal fun BrowserExtractFlows(
             )
         }
 
-        val mainHandler = remember { android.os.Handler(android.os.Looper.getMainLooper()) }
         fun launchLowSpace(dest: File, resumeOnly: Boolean = false, continuePaused: Boolean = false) {
-            if (lowSpaceCancelFlag != null || journalUpdating) return
+            if (lowSpaceTaskId != null || journalUpdating) return
             val resumeIdentity = when {
                 resumeOnly -> pendingJob?.sourceIdentity
                 continuePaused -> activeSourceIdentity
@@ -442,54 +444,70 @@ internal fun BrowserExtractFlows(
             if (!resumeOnly && !continuePaused) activeSourceIdentity = null
             val chosenPassword = password.toCharArray()
             val shouldDeleteEmpty = deleteEmptyZip
-            val flag = AtomicBoolean(false)
-            lowSpaceCancelFlag = flag
+            val chosenElevation = elevationMode
+            val currentVolumes = vm.volumes
+            val currentForcedProviders = vm.forcedSaf
+            val currentBrowserState = vm.state
+            val initial = LowSpaceProgress(
+                phase = if (resumeOnly) LowSpacePhase.RECOVERING else LowSpacePhase.SCANNING
+            )
+            val process = LowSpaceProcessRunner.start(
+                title = "${context.getString(R.string.low_space_zip_toggle_title)}: ${file.name}",
+                destination = dest.absolutePath,
+                initial = initial,
+                genericError = context.getString(R.string.low_space_zip_phase_failed),
+                cleanup = { chosenPassword.fill('\u0000') },
+            ) { onProgress, shouldPause ->
+                var operationIdentity: String? = null
+                val current = classifyExtractStorage(
+                    file, dest, currentVolumes.value, currentForcedProviders.value, currentBrowserState.value.elevationMode
+                )
+                val res = if (shouldPause()) {
+                    LowSpaceRunResult.Paused(0, 0, 0L)
+                } else if (current.elevationMode != chosenElevation) {
+                    LowSpaceRunResult.Failed(LowSpaceFailure.IO_ERROR, "Storage actor changed")
+                } else withBrowserLowSpaceEngine(
+                    current, lowSpaceJournalDir, writable = true, expectedIdentity = resumeIdentity
+                ) { engine, source, identity ->
+                    operationIdentity = identity
+                    if (resumeOnly) {
+                        engine.resumePendingJob(
+                            onProgress = onProgress,
+                            isCancelled = shouldPause,
+                            password = chosenPassword,
+                            expectedArchive = source,
+                            expectedDestination = dest
+                        )
+                    } else {
+                        engine.run(
+                            archive = source,
+                            destDir = dest,
+                            deleteEmptyZip = shouldDeleteEmpty && current.route == LowSpaceRoute.DIRECT,
+                            onProgress = onProgress,
+                            isCancelled = shouldPause,
+                            password = chosenPassword
+                        )
+                    }
+                } ?: LowSpaceRunResult.Failed(LowSpaceFailure.IO_ERROR, "Authorized storage actor is unavailable")
+                LowSpaceProcessOutcome(res, operationIdentity)
+            }
+
+            lowSpaceTaskId = process.id
             lowSpaceResult = null
-            lowSpaceProgress = LowSpaceProgress(phase = if (resumeOnly) LowSpacePhase.RECOVERING else LowSpacePhase.SCANNING)
+            lowSpaceProgress = initial
             mode = ExtractDialogMode.LOW_SPACE_RUN
             scope.launch {
-                var operationIdentity: String? = null
-                val res = withContext(Dispatchers.IO) {
-                    try {
-                        val current = classifyExtractStorage(
-                            file, dest, vm.volumes.value, vm.forcedSaf.value, vm.state.value.elevationMode
-                        )
-                        if (current.elevationMode != elevationMode) {
-                            return@withContext LowSpaceRunResult.Failed(LowSpaceFailure.IO_ERROR, "Storage actor changed")
-                        }
-                        withBrowserLowSpaceEngine(
-                            current, lowSpaceJournalDir, writable = true,
-                            expectedIdentity = resumeIdentity
-                        ) { engine, source, identity ->
-                            operationIdentity = identity
-                            if (resumeOnly) {
-                                engine.resumePendingJob(
-                                    onProgress = { p -> mainHandler.post { lowSpaceProgress = p } },
-                                    isCancelled = { flag.get() },
-                                    password = chosenPassword,
-                                    expectedArchive = source,
-                                    expectedDestination = dest
-                                )
-                            } else {
-                                engine.run(
-                                    archive = source,
-                                    destDir = dest,
-                                    deleteEmptyZip = shouldDeleteEmpty && current.route == LowSpaceRoute.DIRECT,
-                                    onProgress = { p -> mainHandler.post { lowSpaceProgress = p } },
-                                    isCancelled = { flag.get() },
-                                    password = chosenPassword
-                                )
-                            }
-                        } ?: LowSpaceRunResult.Failed(LowSpaceFailure.IO_ERROR, "Authorized storage actor is unavailable")
-                    } finally {
-                        chosenPassword.fill('\u0000')
+                val watch = launch { process.progress.collect { lowSpaceProgress = it } }
+                try {
+                    val finished = process.outcome.await()
+                    if (finished.sourceIdentity != null) activeSourceIdentity = finished.sourceIdentity
+                    lowSpaceResult = finished.result
+                    if (finished.result is LowSpaceRunResult.Completed || finished.result is LowSpaceRunResult.Paused) {
+                        vm.refresh()
                     }
-                }
-                if (operationIdentity != null) activeSourceIdentity = operationIdentity
-                lowSpaceResult = res
-                lowSpaceCancelFlag = null
-                if (res is LowSpaceRunResult.Completed || res is LowSpaceRunResult.Paused) {
-                    vm.refresh()
+                } finally {
+                    watch.cancel()
+                    lowSpaceTaskId = null
                 }
             }
         }
@@ -820,7 +838,7 @@ internal fun BrowserExtractFlows(
                     }
                     ExtractDialogMode.LOW_SPACE_RUN -> {
                         when (lowSpaceResult) {
-                            null -> TextButton(onClick = { lowSpaceCancelFlag?.set(true) }) {
+                            null -> TextButton(onClick = { lowSpaceTaskId?.let(TaskManager::cancel) }) {
                                 Text(stringResource(R.string.low_space_zip_pause))
                             }
                             is LowSpaceRunResult.Paused -> Button(onClick = {
@@ -908,7 +926,11 @@ internal fun BrowserExtractFlows(
                         }
                     }
                     ExtractDialogMode.LOW_SPACE_RUN -> {
-                        if (lowSpaceResult is LowSpaceRunResult.Paused) {
+                        if (isLowSpaceRunning) {
+                            TextButton(onClick = { onPendingExtractChange(null) }) {
+                                Text(stringResource(R.string.low_space_zip_minimize))
+                            }
+                        } else if (lowSpaceResult is LowSpaceRunResult.Paused) {
                             TextButton(onClick = { onPendingExtractChange(null) }) {
                                 Text(stringResource(R.string.action_close))
                             }

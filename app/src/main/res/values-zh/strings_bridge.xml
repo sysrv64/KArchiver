@@ -75,4 +75,5 @@
   <string name="low_space_zip_via_shizuku">使用已授权的 Shizuku 访问受保护的归档。请选择同卷上可写的目标目录。会保留空归档。</string>
   <string name="low_space_zip_via_uid_zero">Root 低空间解压使用已授权且以 UID 0 运行的 Shizuku。请选择同卷上可写的目录。</string>
   <string name="low_space_zip_privileged_not_ready">此路径或存储能力不支持低空间解压。请检查输出目录及已授权的服务。</string>
+  <string name="low_space_zip_minimize">最小化</string>
 </resources>

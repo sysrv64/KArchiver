@@ -75,4 +75,5 @@
   <string name="low_space_zip_via_shizuku">Защищённый архив через разрешённый Shizuku. Выбери доступную папку на том же томе. Пустой архив сохранится.</string>
   <string name="low_space_zip_via_uid_zero">Для low-space в режиме Root нужен уже разрешённый Shizuku с UID 0 и доступная папка на том же томе.</string>
   <string name="low_space_zip_privileged_not_ready">Low-space недоступен для этого доступа или пути. Проверь выбранную папку и разрешённый Shizuku.</string>
+  <string name="low_space_zip_minimize">Свернуть</string>
 </resources>

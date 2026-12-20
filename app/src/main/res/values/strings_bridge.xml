@@ -75,4 +75,5 @@
   <string name="low_space_zip_via_shizuku">Protected archive via authorized Shizuku. Choose a writable output on the same volume. The empty archive is kept.</string>
   <string name="low_space_zip_via_uid_zero">Root low-space uses an already authorized Shizuku session running as UID 0. Choose a writable output on the same volume.</string>
   <string name="low_space_zip_privileged_not_ready">This path or storage capability is not available for low-space. Check the selected output and the already authorized broker.</string>
+  <string name="low_space_zip_minimize">Minimize</string>
 </resources>

@@ -56,6 +56,13 @@ copy when required. The offer shows the separate copy-fallback estimate; on
 filesystems that need that path, another allocation for the current file may
 be required. It never uses a check followed by an overwrite-capable rename.
 
+Active low-space extraction is listed in **Processes**, with byte progress
+when the total is known. Tap **Minimize** to leave the extraction dialog and
+open that tab without stopping the app-process job.
+The row's Pause action requests a safe boundary and remains active until the
+worker acknowledges it. This is not an Android foreground-service guarantee;
+if Android stops the app, reopen the archive and use the recovery workflow.
+
 Pause stops at a safe boundary once publication begins. The verified outputs
 are journaled before cutting the source. Resume binds the archive and the
 recorded output directory; an interrupted job must not be directed to the
