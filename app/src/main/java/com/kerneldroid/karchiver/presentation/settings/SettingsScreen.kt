@@ -6,7 +6,6 @@ import com.kerneldroid.karchiver.presentation.components.Icon
 
 import android.net.Uri
 import androidx.annotation.StringRes
-import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -121,7 +120,6 @@ internal fun SettingsScaffold(
     showBack: Boolean = true,
     content: @Composable () -> Unit
 ) {
-    if (showBack) BackHandler { onBack() }
     RoundedTopScaffold(
         barLifted = barLifted,
         topBar = {
@@ -294,7 +292,6 @@ fun SettingsTwoPaneScreen(
     onClearBrowserSession: () -> Unit = {}
 ) {
     var selected by remember { mutableStateOf(SettingsCategory.APPEARANCE) }
-    BackHandler { onBack() }
     Row(
         modifier = Modifier
             .fillMaxSize()

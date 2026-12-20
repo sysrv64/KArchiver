@@ -139,6 +139,14 @@ fun BrowserScreen(
     val scope = rememberCoroutineScope()
 
     var showVolumePicker by rememberSaveable { mutableStateOf(false) }
+    val openVolumesAction: () -> Unit = {
+        val singleVolume = resolveSingleVolumeTarget(volumes)
+        if (singleVolume != null) {
+            vm.switchVolume(singleVolume)
+        } else {
+            showVolumePicker = true
+        }
+    }
     var grantTarget by remember { mutableStateOf<AppVolume?>(null) }
     val treePicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocumentTree()
@@ -451,7 +459,7 @@ fun BrowserScreen(
                                     onNavigateUp = { vm.navigateUp() },
                                     showMenuButton = showMenuButton,
                                     onOpenDrawer = onOpenDrawer,
-                                    onOpenVolumes = { showVolumePicker = true },
+                                    onOpenVolumes = openVolumesAction,
                                     showUndoRedo = showUndoRedoPill,
                                     canUndo = state.canUndo,
                                     canRedo = state.canRedo,
@@ -508,7 +516,7 @@ fun BrowserScreen(
                                         }
                                     },
                                     onNavigate = vm::navigateTo,
-                                    onOpenVolumes = { showVolumePicker = true }
+                                    onOpenVolumes = openVolumesAction
                                 )
                             }
                         }
@@ -704,6 +712,14 @@ fun BrowserScreen(
                     },
                     onCompress = { showCompressDialog = true },
                     onExtract = { pendingExtract = singleArchive?.file },
+                    onShare = {
+                        val files = selectedItems.map { it.file }
+                        scope.launch {
+                            shareFiles(context, files, vm::stageFileForExternal).onFailure {
+                                snackbar.showSnackbar(context.getString(R.string.browser_cannot_share))
+                            }
+                        }
+                    },
                     onOpenOverflow = { showOverflow = true },
                     overflowContent = {
                         val files = selectedItems.map { it.file }
@@ -745,13 +761,7 @@ fun BrowserScreen(
                             onRename = if (single != null) { { renameFile = single } } else null,
                             onBatchRename = if (files.size > 1) { { showBatchRename = true } } else null,
                             onProperties = { if (single != null) propsFile = single },
-                            onShare = {
-                                scope.launch {
-                                    shareFiles(context, files, vm::stageFileForExternal).onFailure {
-                                        snackbar.showSnackbar(context.getString(R.string.browser_cannot_share))
-                                    }
-                                }
-                            },
+                            onShare = null,
                             onOpenWith = {
                                 if (single != null) {
                                     scope.launch {
@@ -832,6 +842,9 @@ fun BrowserScreen(
             elevationMode = state.elevationMode,
             barLifted = barLifted,
             fallbackExtractDir = state.currentDir,
+            sortBy = state.sortBy,
+            sortAscending = state.ascending,
+            foldersFirst = state.foldersFirst,
             onDismiss = vm::closePreview,
             onExitToFolder = { vm.closePreview(); vm.navigateTo(it) },
             onUnlock = { password -> vm.openPreview(file, password) }
@@ -846,6 +859,8 @@ fun BrowserScreen(
             snackbar.showSnackbar(context.getString(err))
         }
     }
+
+    var extractVerifyInline by remember { mutableStateOf(false) }
 
     BrowserActionFlows(
         vm = vm,
@@ -879,6 +894,7 @@ fun BrowserScreen(
         activeOp = activeOp,
         dialogVisible = dialogVisible,
         verifyActive = verifyActive,
+        suppressVerifyDialog = extractVerifyInline && pendingExtract != null,
         createKind = createKind,
         onDismissCreate = { createKind = null },
         snackbar = snackbar,
@@ -900,8 +916,17 @@ fun BrowserScreen(
         vm = vm,
         currentDir = state.currentDir,
         pendingExtract = pendingExtract,
-        onPendingExtractChange = { pendingExtract = it },
+        onPendingExtractChange = {
+            pendingExtract = it
+            if (it == null) extractVerifyInline = false
+        },
+        verify = verify,
+        onInlineVerifyChange = { extractVerifyInline = it },
         snackbar = snackbar,
         scope = scope
     )
 }
+
+internal fun resolveSingleVolumeTarget(volumes: List<AppVolume>): AppVolume? =
+    volumes.singleOrNull()
+

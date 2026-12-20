@@ -1,4 +1,5 @@
 use std::io::Write;
+use std::sync::Mutex;
 
 use karchiver_rs::backend;
 use karchiver_rs::backend::CompressionOptions;
@@ -6,8 +7,11 @@ use karchiver_rs::error::ArchiveError;
 use karchiver_rs::format::Format;
 use karchiver_rs::io_util::{Limits, clear_cancel, request_cancel};
 
+static GLOBAL_CANCEL_LOCK: Mutex<()> = Mutex::new(());
+
 #[test]
 fn extract_zip_is_cancellable_mid_way() {
+    let _guard = GLOBAL_CANCEL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     clear_cancel();
     let dir = tempfile::tempdir().unwrap();
     let archive = dir.path().join("big.zip");
@@ -41,6 +45,7 @@ fn extract_zip_is_cancellable_mid_way() {
 
 #[test]
 fn preset_flag_aborts_compress() {
+    let _guard = GLOBAL_CANCEL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     clear_cancel();
     let dir = tempfile::tempdir().unwrap();
     let src = dir.path().join("src.txt");

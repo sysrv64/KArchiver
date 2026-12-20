@@ -4,15 +4,17 @@ import android.content.Context
 import androidx.annotation.StringRes
 import androidx.lifecycle.viewModelScope
 import com.kerneldroid.karchiver.R
+import com.kerneldroid.karchiver.data.archive.isArchiveCancellationMessage
 import com.kerneldroid.karchiver.data.CompressFormat
 import com.kerneldroid.karchiver.data.ConflictPolicy
-import com.kerneldroid.karchiver.data.FileItem
+import com.kerneldroid.karchiver.data.DirectoryListingResult
 import com.kerneldroid.karchiver.data.FormatRegistry
 import com.kerneldroid.karchiver.data.archive.TaskManager
 import com.kerneldroid.karchiver.data.archive.TaskStatus
 import com.kerneldroid.karchiver.data.conflictsAmong
 import com.kerneldroid.karchiver.data.nameWithoutArchiveExtension
 import com.kerneldroid.karchiver.data.normalizeArchiveName
+import com.kerneldroid.karchiver.data.uniqueArchiveOutputName
 import com.kerneldroid.karchiver.data.uniqueName
 import java.io.File
 import kotlinx.coroutines.Dispatchers
@@ -46,12 +48,14 @@ internal fun archiveOpMessageImpl(
     val msg = e?.message ?: ""
     return when {
         e == null -> successText
-        e is PartialExtraction -> successText
+        e is PartialExtraction -> R.string.archive_partial_extraction
+        e is ExtractionDestinationUnavailable -> R.string.archive_destination_uncertain
+        e is ExtractionWouldReplaceSource -> R.string.archive_would_replace_source
         e is CancellationException -> R.string.browser_cancelled
         msg.contains("wrong password", ignoreCase = true) -> R.string.browser_wrong_password
         msg.contains("password required", ignoreCase = true) -> R.string.browser_password_required
         msg.contains("another operation", ignoreCase = true) -> R.string.browser_another_operation
-        msg.contains("cancel", ignoreCase = true) -> R.string.browser_cancelled
+        isArchiveCancellationMessage(msg) -> R.string.browser_cancelled
         else -> failureText
     }
 }
@@ -105,41 +109,11 @@ internal fun BrowserViewModel.startCompressImpl(
     clearSelection()
     viewModelScope.launch {
         val taken = repository.listNames(destDir, elevationEngine())
-        val effectiveTaken = HashSet<String>(taken)
-        if (splitSizeBytes > 0L) {
-            for (entry in taken) {
-                val lastDot = entry.lastIndexOf('.')
-                if (lastDot > 0) {
-                    val suffix = entry.substring(lastDot + 1)
-                    if (suffix.isNotEmpty() && suffix.all { it.isDigit() }) {
-                        effectiveTaken.add(entry.substring(0, lastDot))
-                    }
-                }
-            }
-        }
-        val localConflicts = withContext(Dispatchers.IO) {
-            val conflicts = HashSet<String>()
-            if (File(destDir, safeName).exists()) conflicts.add(safeName)
-            if (splitSizeBytes > 0L) {
-                if (File(destDir, "$safeName.001").exists()) conflicts.add(safeName)
-                destDir.list()?.forEach { entry ->
-                    val lastDot = entry.lastIndexOf('.')
-                    if (lastDot > 0) {
-                        val suffix = entry.substring(lastDot + 1)
-                        if (suffix.isNotEmpty() && suffix.all { it.isDigit() }) {
-                            conflicts.add(entry.substring(0, lastDot))
-                        }
-                    }
-                }
-            }
-            conflicts
-        }
-        effectiveTaken.addAll(localConflicts)
-        val finalName = uniqueName(safeName, effectiveTaken)
-        val effectiveTakenLower = effectiveTaken.mapTo(HashSet(effectiveTaken.size)) { it.lowercase(java.util.Locale.ROOT) }
-        if (finalName.lowercase(java.util.Locale.ROOT) in effectiveTakenLower) {
-            onDone(Result.failure(IllegalStateException("No unused archive name")))
-            return@launch
+        val finalName = withContext(Dispatchers.IO) {
+            val existing = HashSet(taken)
+            destDir.list()?.let { existing.addAll(it) }
+            if (File(destDir, safeName).exists()) existing.add(safeName)
+            uniqueArchiveOutputName(safeName, format, existing, splitZip = splitSizeBytes > 0L)
         }
         val dest = File(destDir, finalName)
         val startRes = runCatching {
@@ -165,6 +139,14 @@ internal fun BrowserViewModel.startCompressImpl(
     }
 }
 
+private suspend fun BrowserViewModel.extractionListing(dir: File): DirectoryListingResult = withContext(Dispatchers.IO) {
+    val elevated = elevationEngine()
+    repository.listDirWithStatus(
+        dir, elevated = elevated, elevatedFirst = elevated != null && !dir.isDirectory,
+        elevationMode = _state.value.elevationMode
+    )
+}
+
 internal fun BrowserViewModel.startExtractToImpl(
     context: Context,
     file: File,
@@ -180,13 +162,17 @@ internal fun BrowserViewModel.startExtractToImpl(
     viewModelScope.launch {
         val dest = destDir
         val elevated = elevationEngine()
-        val existing = runCatching {
-            repository.listDir(
-                dest,
-                elevated = elevated,
-                elevatedFirst = elevated != null && !dest.isDirectory
-            ).mapTo(HashSet()) { it.name }
-        }.getOrDefault(emptySet())
+        val existing = try {
+            withContext(Dispatchers.IO) {
+                extractionDirectoryEntries(dest, allowNew = true, list = ::extractionListing).mapTo(HashSet()) { it.name }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            onDone(Result.failure(e), dest)
+            return@launch
+        }
+        var wouldReplaceSource = false
         val topLevel = if (existing.isEmpty()) {
             emptyList()
         } else {
@@ -199,15 +185,22 @@ internal fun BrowserViewModel.startExtractToImpl(
             val error = listing.exceptionOrNull()
             if (error != null) {
                 if (relaxLimits && isResourceLimitError(error)) {
-                    performExtract(context, file, dest, password, null, onDone, relaxLimits = true)
+                    // Relaxing resource limits is not consent to overwrite unknown files.
+                    onDone(Result.failure(ExtractionDestinationUnavailable()), dest)
                     return@launch
                 }
                 onDone(Result.failure(error), dest)
                 return@launch
             }
-            archiveTopLevelNames(listing.getOrThrow().entries.map { it.name })
+            val entries = listing.getOrThrow().entries
+            wouldReplaceSource = withContext(Dispatchers.IO) { extractionIncludesSource(file, dest, entries) }
+            withContext(Dispatchers.Default) { archiveTopLevelNames(entries.map { it.name }) }
         }
-        val conflicts = conflictsAmong(existing, topLevel)
+        val conflicts = withContext(Dispatchers.Default) { conflictsAmong(existing, topLevel) }
+        if (wouldReplaceSource && conflicts.isEmpty()) {
+            onDone(Result.failure(ExtractionWouldReplaceSource()), dest)
+            return@launch
+        }
         if (conflicts.isNotEmpty()) {
             pendingExtractDone = onDone
             pendingExtractContext = context.applicationContext as? android.app.Application
@@ -218,7 +211,8 @@ internal fun BrowserViewModel.startExtractToImpl(
                 destDir = dest,
                 existingNames = existing,
                 names = conflicts,
-                relaxLimits = relaxLimits
+                relaxLimits = relaxLimits,
+                wouldReplaceSource = wouldReplaceSource
             )
             return@launch
         }
@@ -268,70 +262,28 @@ internal fun BrowserViewModel.resolveExtractConflict(
         return
     }
     when (policy) {
-        ConflictPolicy.REPLACE -> performExtract(
-            context, request.archive, request.destDir, request.password, null, done, request.relaxLimits
-        )
+        ConflictPolicy.REPLACE -> if (request.wouldReplaceSource) {
+            done(Result.failure(ExtractionWouldReplaceSource()), request.destDir)
+        } else {
+            performExtract(context, request.archive, request.destDir, request.password, null, done, request.relaxLimits)
+        }
         ConflictPolicy.SKIP -> {
             viewModelScope.launch {
-                val elevated = elevationEngine()
-                val listing = repository.previewArchive(
-                    request.archive,
-                    request.password.ifEmpty { null },
-                    elevated,
-                    _state.value.elevationMode
-                ).getOrNull()
-                val only: List<String> = withContext(Dispatchers.Default) {
-                    if (listing != null) {
-                        val dirEntriesCache = HashMap<String, Map<String, FileItem>>()
-                        suspend fun entriesIn(dir: File): Map<String, FileItem> {
-                            return dirEntriesCache[dir.absolutePath] ?: run {
-                                val items = runCatching {
-                                    repository.listDir(
-                                        dir,
-                                        elevated = elevated,
-                                        elevatedFirst = elevated != null && !dir.isDirectory
-                                    )
-                                }.getOrDefault(emptyList())
-                                val map = HashMap<String, FileItem>(items.size)
-                                for (item in items) {
-                                    map[item.name.lowercase(java.util.Locale.ROOT)] = item
-                                }
-                                dirEntriesCache[dir.absolutePath] = map
-                                map
-                            }
-                        }
-                        val result = ArrayList<String>()
-                        for (entry in listing.entries) {
-                            if (entry.isDir) continue
-                            val norm = normalizeArchiveEntryPath(entry.name)
-                            if (norm.isEmpty()) continue
-                            val segments = norm.split('/')
-                            var currentDir = request.destDir
-                            var blocked = false
-                            for (i in segments.indices) {
-                                val segLower = segments[i].lowercase(java.util.Locale.ROOT)
-                                val existingItem = entriesIn(currentDir)[segLower]
-                                if (i == segments.lastIndex) {
-                                    if (existingItem != null) blocked = true
-                                } else {
-                                    if (existingItem == null) break
-                                    if (!existingItem.isDirectory) {
-                                        blocked = true
-                                        break
-                                    }
-                                    currentDir = existingItem.file
-                                }
-                            }
-                            if (!blocked) result.add(norm)
-                        }
-                        result
-                    } else {
-                        val existingLower = request.existingNames.mapTo(HashSet()) { it.lowercase(java.util.Locale.ROOT) }
-                        request.topLevel.filterNot { existingLower.contains(it.lowercase(java.util.Locale.ROOT)) }
+                val only = try {
+                    val listing = repository.previewArchive(
+                        request.archive, request.password.ifEmpty { null }, elevationEngine(), _state.value.elevationMode
+                    ).getOrThrow()
+                    withContext(Dispatchers.Default) {
+                        availableExtractionEntries(request.destDir, listing.entries, ::extractionListing)
                     }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    done(Result.failure(e), request.destDir)
+                    return@launch
                 }
                 if (only.isEmpty()) {
-                    done(Result.failure(Exception("Nothing to extract")), request.destDir)
+                    done(Result.failure(PartialExtraction()), request.destDir)
                     return@launch
                 }
                 performExtract(
@@ -349,13 +301,19 @@ internal fun BrowserViewModel.resolveExtractConflict(
                     request.destDir.parentFile == null
                 val extractIntoSubfolder = isVolumeRoot ||
                     !request.destDir.name.equals(archiveStem, ignoreCase = true)
-                val targetDir = if (extractIntoSubfolder) {
-                    val taken = repository.listNames(request.destDir, elevationEngine())
-                    File(request.destDir, uniqueName(archiveStem, taken))
-                } else {
-                    val parent = request.destDir.parentFile ?: request.destDir
-                    val taken = repository.listNames(parent, elevationEngine())
-                    File(parent, uniqueName(request.destDir.name, taken))
+                val parent = if (extractIntoSubfolder) request.destDir else request.destDir.parentFile ?: request.destDir
+                val name = if (extractIntoSubfolder) archiveStem else request.destDir.name
+                val targetDir = try {
+                    val taken = extractionDirectoryEntries(parent, list = ::extractionListing).mapTo(HashSet()) { it.name }
+                    val targetName = uniqueName(name, taken)
+                    // Reserve before queueing. Do not silently merge a folder created meanwhile.
+                    repository.createDirectory(parent, targetName, elevationEngine()).getOrThrow()
+                    File(parent, targetName)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    done(Result.failure(e), request.destDir)
+                    return@launch
                 }
                 performExtract(
                     context, request.archive, targetDir, request.password, null, done, request.relaxLimits

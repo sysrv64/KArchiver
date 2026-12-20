@@ -6,7 +6,12 @@ import com.kerneldroid.karchiver.data.CopyItem
 import com.kerneldroid.karchiver.data.FileItem
 import com.kerneldroid.karchiver.data.MediaScanHelper
 import com.kerneldroid.karchiver.data.SettingsRepository
+import com.kerneldroid.karchiver.data.canonicalPathSafe
 import com.kerneldroid.karchiver.data.deleteSingle
+import com.kerneldroid.karchiver.data.existsLocalNoFollow
+import com.kerneldroid.karchiver.data.isLinkFreeTree
+import com.kerneldroid.karchiver.data.transactionalCopy
+import com.kerneldroid.karchiver.data.tryAtomicMove
 import com.kerneldroid.karchiver.data.elevation.ElevatedFS
 import com.kerneldroid.karchiver.data.elevation.canUseElevatedForPath
 import com.kerneldroid.karchiver.data.log.KLog
@@ -16,11 +21,15 @@ import com.kerneldroid.karchiver.data.storage.SafGrants
 import com.kerneldroid.karchiver.data.storage.loadAppVolumes
 import com.kerneldroid.karchiver.data.uniqueName
 import java.io.File
+import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.LinkOption
-import java.nio.file.StandardCopyOption
 import java.util.UUID
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
@@ -32,12 +41,19 @@ data class TrashReport(
     val isComplete: Boolean get() = failed.isEmpty()
 }
 
+private class SourceCleanupIncomplete : IOException("Could not remove the entire original")
+private data class TrashPlacement(val entry: TrashEntry, val complete: Boolean)
+
 class TrashRepository private constructor(
     private val appContext: Context,
     private val db: TrashDatabase
 ) {
 
     private val dao = db.trashDao()
+    private val mutationLock = Mutex()
+
+    private suspend fun <T> mutate(action: suspend () -> T): T =
+        withContext(Dispatchers.IO) { mutationLock.withLock { action() } }
     private val settingsRepo = SettingsRepository(appContext)
     private val safGrants = SafGrants(appContext)
     private val safBridge = SafBridge(appContext, safGrants)
@@ -47,15 +63,22 @@ class TrashRepository private constructor(
 
     val entries: Flow<List<TrashEntry>> = dao.observeAll()
 
-    suspend fun trash(files: List<File>, elevated: ElevatedFS? = null): TrashReport = withContext(Dispatchers.IO) {
+    suspend fun trash(files: List<File>, elevated: ElevatedFS? = null): TrashReport = mutate {
         val trashed = ArrayList<TrashEntry>()
         val failed = ArrayList<String>()
         val volumes = runCatching { loadAppVolumes(appContext) }.getOrDefault(emptyList())
         val roots = volumes.map { it.root }
         val fallback = File(appContext.filesDir, "trash")
         for (file in files) {
-            val entry = runCatching { trashOne(file, roots, volumes, fallback, elevated) }.getOrNull()
-            if (entry == null) failed.add(file.name.ifEmpty { file.absolutePath }) else trashed.add(entry)
+            val placement = try {
+                trashOne(file, roots, volumes, fallback, elevated)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+            if (placement != null) trashed.add(placement.entry)
+            if (placement?.complete != true) failed.add(file.name.ifEmpty { file.absolutePath })
         }
         TrashReport(trashed, failed)
     }
@@ -103,7 +126,7 @@ class TrashRepository private constructor(
         volumes: List<AppVolume>,
         fallback: File,
         elevated: ElevatedFS?
-    ): TrashEntry {
+    ): TrashPlacement {
         val localExists = existsNoFollow(file)
         val elevatedStat = if (!localExists) {
             elevatedForWrite(elevated, file)?.stat(file.absolutePath)
@@ -121,6 +144,9 @@ class TrashRepository private constructor(
         val id = UUID.randomUUID().toString()
         val root = trashRootFor(file, volumeRoots, fallback)
         val entryDir = File(root, id)
+        if (File(canonicalPathSafe(root)).toPath().startsWith(File(canonicalPathSafe(file)).toPath())) {
+            error(appContext.getString(R.string.data_trash_could_not_move))
+        }
         if (!ensureDir(entryDir, elevated, volumes)) {
             error(appContext.getString(R.string.data_trash_could_not_create))
         }
@@ -133,15 +159,17 @@ class TrashRepository private constructor(
         }
         val name = file.name.ifEmpty { id }
         val dest = File(entryDir, name)
-        if (!relocate(file, dest, elevated, volumes)) {
-            val cleaned = existsNoFollow(entryDir) && deleteSingle(entryDir)
-            if (!cleaned) {
-                val removedElevated = elevatedForWrite(elevated, entryDir)?.deleteRecursively(listOf(entryDir)) == true
-                if (!removedElevated) {
-                    runCatching { safBridge.deleteTargets(listOf(entryDir), volumes) }
-                }
+        val complete = try {
+            if (!relocate(file, dest, elevated, volumes)) {
+                // Never recursively clean an uncertain recovery location.
+                if (entryDir.isDirectory) entryDir.delete()
+                error(appContext.getString(R.string.data_trash_could_not_move))
             }
-            error(appContext.getString(R.string.data_trash_could_not_move))
+            true
+        } catch (_: SourceCleanupIncomplete) {
+            // Register the intact copy in Trash even if some original children
+            // could not be removed. Report a partial failure to the caller.
+            false
         }
         val destVisible = existsNoFollow(dest)
         val destIsLink = destVisible && isSymlink(dest)
@@ -168,11 +196,14 @@ class TrashRepository private constructor(
             deletedAt = System.currentTimeMillis()
         )
         try {
-            dao.insert(entry)
+            // Once the payload moved, its recovery record must not be lost
+            // just because the browser screen left composition.
+            withContext(NonCancellable) { dao.insert(entry) }
         } catch (t: Throwable) {
-            runCatching {
-                relocate(dest, file, elevated, volumes)
-                removeEntryDir(entry, elevated, volumes)
+            if (complete) withContext(NonCancellable) {
+                runCatching {
+                    if (relocate(dest, file, elevated, volumes)) removeEntryDir(entry, elevated, volumes)
+                }
             }
             throw t
         }
@@ -180,7 +211,7 @@ class TrashRepository private constructor(
             appContext,
             listOfNotNull(file.absolutePath, file.parentFile?.absolutePath)
         )
-        return entry
+        return TrashPlacement(entry, complete)
     }
 
     suspend fun existsInTrash(entry: TrashEntry, elevated: ElevatedFS? = null): Boolean = withContext(Dispatchers.IO) {
@@ -191,7 +222,7 @@ class TrashRepository private constructor(
             safStatOf(stored, volumes) != null
     }
 
-    suspend fun restore(entry: TrashEntry, elevated: ElevatedFS? = null): Result<File> = withContext(Dispatchers.IO) {
+    suspend fun restore(entry: TrashEntry, elevated: ElevatedFS? = null): Result<File> = mutate {
         runCatching {
             val volumes = runCatching { loadAppVolumes(appContext) }.getOrDefault(emptyList())
             val stored = File(entry.storedPath)
@@ -217,14 +248,16 @@ class TrashRepository private constructor(
             }
             if (!relocate(stored, dest, elevated, volumes)) error(appContext.getString(R.string.data_trash_could_not_restore))
             if (existsNoFollow(stored)) error(appContext.getString(R.string.data_trash_could_not_restore))
-            removeEntryDir(entry, elevated, volumes)
-            dao.remove(entry.id)
+            withContext(NonCancellable) {
+                dao.remove(entry.id)
+                removeEntryDir(entry, elevated, volumes)
+            }
             MediaScanHelper.scanTree(appContext, dest)
             dest
         }
     }
 
-    suspend fun deletePermanently(entry: TrashEntry, elevated: ElevatedFS? = null): Result<Unit> = withContext(Dispatchers.IO) {
+    suspend fun deletePermanently(entry: TrashEntry, elevated: ElevatedFS? = null): Result<Unit> = mutate {
         runCatching {
             val volumes = runCatching { loadAppVolumes(appContext) }.getOrDefault(emptyList())
             val stored = File(entry.storedPath)
@@ -243,8 +276,10 @@ class TrashRepository private constructor(
                     }
                 }
             }
-            removeEntryDir(entry, elevated, volumes)
-            dao.remove(entry.id)
+            withContext(NonCancellable) {
+                dao.remove(entry.id)
+                removeEntryDir(entry, elevated, volumes)
+            }
         }
     }
 
@@ -276,47 +311,21 @@ class TrashRepository private constructor(
                 return false
             }
         }
-        if (src.renameTo(dst)) return true
+        if (existsNoFollow(dst)) return false
+        if (tryAtomicMove(src, dst, replaceExisting = false)) return true
         val writeElevated = elevatedForWrite(elevated, src, dst)
         if (writeElevated != null && relocateViaElevated(writeElevated, src, dst)) return true
-        val localCopied = try {
-            if (isSymlink(src)) {
-                KLog.w(TAG, "relocate refuses to follow symlink ${src.name} across filesystems")
-                false
-            } else if (!src.canRead()) {
-                false
-            } else if (src.isDirectory) {
-                val part = File(dst.parentFile, ".${dst.name}.karchiver-part")
-                deleteSingle(part)
-                val copiedPart = com.kerneldroid.karchiver.data.isLinkFreeTree(src) && copyRecursively(src, part)
-                if (!copiedPart) {
-                    deleteSingle(part)
-                    false
-                } else if (!part.renameTo(dst)) {
-                    KLog.w(TAG, "relocate failed to rename staged dir to ${dst.name}")
-                    deleteSingle(part)
-                    false
-                } else {
-                    true
-                }
-            } else {
-                transactionalCopy(src, dst)
-                true
+        if (src.canRead() && !isSymlink(src)) {
+            val copied = copyTrashRecursively(src, dst, replaceExisting = false, preserveLinks = true) {
+                KLog.w(TAG, it)
             }
-        } catch (e: Exception) {
-            KLog.w(TAG, "relocate copy failed for ${src.name}: ${e.message}")
-            false
-        }
-        if (localCopied) {
-            val removed = deleteSingle(src)
-            if (removed) return true
-            if (safBridge.deleteTargets(listOf(src), volumes)) return true
-            deleteSingle(dst)
-            runCatching {
-                val part = File(dst.parentFile, ".${dst.name}.karchiver-part")
-                deleteSingle(part)
+            if (copied) {
+                if (deleteSingle(src)) return true
+                if (isSafEnabled() && safBridge.deleteTargets(listOf(src), volumes)) return true
+                if (!src.isFile) throw SourceCleanupIncomplete()
+                deleteSingle(dst)
+                return false
             }
-            return false
         }
         return relocateViaSaf(src, dst, volumes)
     }
@@ -327,53 +336,30 @@ class TrashRepository private constructor(
         val dstHasSaf = safBridge.hasGrantFor(dstParent, volumes)
         val srcHasSaf = safBridge.hasGrantFor(src, volumes)
         if (!dstHasSaf && !srcHasSaf) return false
-        if (src.exists() && src.canRead() && dstHasSaf) {
-            return safBridge.copyInTree(listOf(CopyItem(src, dst.name)), dstParent, move = true, volumes = volumes)
-        }
-        if (!srcHasSaf) return false
+        if (existsNoFollow(src) && !isLinkFreeTree(src)) return false
         val stageDir = File(appContext.cacheDir, "saf-trash-" + UUID.randomUUID())
         return try {
             val staged = safBridge.stageInTree(src, volumes, stageDir) ?: return false
-            val placed = if (dstHasSaf) {
-                safBridge.copyInTree(listOf(CopyItem(staged, dst.name)), dstParent, move = false, volumes = volumes)
-            } else if (dstParent.canWrite()) {
-                runCatching {
-                    if (staged.isDirectory) {
-                        copyRecursively(staged, dst)
-                    } else {
-                        transactionalCopy(staged, dst)
-                        true
-                    }
-                }.getOrDefault(false)
-            } else {
-                false
+            val placed = when {
+                dstHasSaf -> safBridge.copyInTree(
+                    listOf(CopyItem(staged, dst.name, replaceExisting = false)), dstParent, move = false, volumes = volumes
+                )
+                dstParent.canWrite() -> copyTrashRecursively(staged, dst, replaceExisting = false, preserveLinks = true)
+                else -> false
             }
             if (!placed) return false
-            if (!safBridge.deleteTargets(listOf(src), volumes)) {
-                runCatching {
-                    if (dstHasSaf) safBridge.deleteTargets(listOf(dst), volumes) else deleteSingle(dst)
-                }
-                return false
-            }
+            if (existsNoFollow(src) && deleteSingle(src)) return true
+            if (!safBridge.deleteTargets(listOf(src), volumes)) throw SourceCleanupIncomplete()
             true
+        } catch (e: SourceCleanupIncomplete) {
+            throw e
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             KLog.w(TAG, "relocateViaSaf failed for ${src.name}: ${e.message}")
             false
         } finally {
             deleteSingle(stageDir)
-        }
-    }
-
-    private fun copyRecursively(src: File, dst: File): Boolean =
-        copyTrashRecursively(src, dst) { msg -> KLog.w(TAG, msg) }
-
-    private fun transactionalCopy(src: File, dst: File) {
-        val part = File(dst.parentFile, ".${dst.name}.karchiver-part")
-        try {
-            Files.copy(src.toPath(), part.toPath(), StandardCopyOption.REPLACE_EXISTING)
-            Files.move(part.toPath(), dst.toPath(), StandardCopyOption.REPLACE_EXISTING)
-        } finally {
-            runCatching { if (part.exists()) part.delete() }
         }
     }
 
@@ -416,40 +402,30 @@ class TrashRepository private constructor(
 }
 
 internal suspend fun relocateViaElevated(elevated: ElevatedFS, src: File, dst: File): Boolean {
+    if (existsLocalNoFollow(dst) || elevated.stat(dst.absolutePath) != null) return false
     if (elevated.rename(src, dst)) return true
-    if (com.kerneldroid.karchiver.data.existsLocalNoFollow(src) && !com.kerneldroid.karchiver.data.isLinkFreeTree(src)) return false
-    if (elevated.copyInto(src, dst)) {
-        if (elevated.deleteRecursively(listOf(src))) return true
-        runCatching { elevated.deleteRecursively(listOf(dst)) }
-    }
+    if (existsLocalNoFollow(src) && !isLinkFreeTree(src)) return false
+    if (!elevated.copyInto(src, dst)) return false
+    if (elevated.deleteRecursively(listOf(src))) return true
+    // A failed unlink of a still-present file is reversible. A recursive
+    // delete can fail after removing some children, so retain that full copy.
+    if (!src.isFile) throw SourceCleanupIncomplete()
+    runCatching { elevated.deleteRecursively(listOf(dst)) }
     return false
 }
 
-internal fun copyTrashRecursively(src: File, dst: File, onWarn: (String) -> Unit = {}): Boolean {
-    val isLink = runCatching { Files.isSymbolicLink(src.toPath()) }.getOrDefault(false)
-    if (isLink) {
-        onWarn("copyRecursively skipped symlink: ${src.name}")
-        return true
-    }
-    if (src.isDirectory) {
-        if (!dst.exists() && !dst.mkdirs() && !dst.isDirectory) {
-            onWarn("copyRecursively failed to create dir: ${dst.name}")
-            return false
-        }
-        val children = src.listFiles() ?: run {
-            onWarn("copyRecursively failed to list dir: ${src.name}")
-            return false
-        }
-        for (child in children) {
-            if (!copyTrashRecursively(child, File(dst, child.name), onWarn)) return false
-        }
-        return true
-    }
-    return try {
-        Files.copy(src.toPath(), dst.toPath(), StandardCopyOption.REPLACE_EXISTING)
-        true
-    } catch (e: Exception) {
-        onWarn("copyRecursively failed for ${src.name}: ${e.message}")
-        false
-    }
+internal fun copyTrashRecursively(
+    src: File,
+    dst: File,
+    replaceExisting: Boolean = true,
+    preserveLinks: Boolean = false,
+    onWarn: (String) -> Unit = {}
+): Boolean = try {
+    transactionalCopy(src, dst, preserveNestedLinks = preserveLinks, replaceExisting = replaceExisting)
+    true
+} catch (e: CancellationException) {
+    throw e
+} catch (e: Exception) {
+    onWarn("copy failed for ${src.name}: ${e.message}")
+    false
 }

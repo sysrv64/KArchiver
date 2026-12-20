@@ -51,6 +51,27 @@ object RustBridge {
     @JvmStatic external fun readArchiveEntryBytesFd(taskId: Long, fd: Int, entryName: String, password: ByteArray, maxBytes: Long, nameHint: String): ByteArray
     @JvmStatic external fun updateArchiveEntryBytes(taskId: Long, archivePath: String, entryName: String, content: ByteArray, password: ByteArray)
     @JvmStatic external fun takeLastArchiveEditNotice(): String?
+    @JvmStatic external fun takeArchiveEditNoticeForTask(taskId: Long): String?
+    /** 0 moved, 1 conflict, 2 unavailable with no change, 3 I/O failure. */
+    @JvmStatic external fun lowspaceRenameNoReplace(sourcePath: String, outputPath: String): Int
+    @JvmStatic external fun lowspaceInspectJson(archivePath: String): String
+    @JvmStatic external fun lowspaceExtractJson(
+        archivePath: String,
+        destDir: String,
+        journalDir: String,
+        password: ByteArray,
+        deleteAfter: Boolean,
+        requirePunchHole: Boolean,
+    ): String
+    @JvmStatic external fun lowspaceRestoreZipJson(
+        truncatedPath: String,
+        tailPath: String,
+        outputPath: String,
+        expectedTailSha256: String,
+    ): String
+    @JvmStatic external fun lowspaceSupportsPunchHole(dirPath: String): Boolean
+    /** Returns punched logical byte count (>= 0), or -1 if unsupported or failed. */
+    @JvmStatic external fun lowspacePunchHoleFd(fd: Int, start: Long, end: Long, blksize: Long): Long
     @JvmStatic external fun getTaskProgress(taskId: Long): LongArray
     @JvmStatic external fun cancelTask(taskId: Long)
 
@@ -62,9 +83,19 @@ object RustBridge {
             null
         }
     }
+
+    fun consumeArchiveEditNotice(taskId: Long): String? {
+        if (!isLoaded()) return null
+        return try {
+            val notice = if (taskId != 0L) takeArchiveEditNoticeForTask(taskId) else takeLastArchiveEditNotice()
+            notice?.takeIf { it.isNotBlank() }
+        } catch (_: Throwable) {
+            null
+        }
+    }
 }
 
-enum class ArchiveKdfNoticeKind { UPGRADED, PRESERVED, CAPPED }
+enum class ArchiveKdfNoticeKind { UPGRADED, PRESERVED, CAPPED, WEAK_DETECTED }
 
 data class ArchiveKdfNotice(
     val kind: ArchiveKdfNoticeKind,
@@ -91,6 +122,11 @@ internal fun parseArchiveEditSecurityNotice(raw: String?): ArchiveKdfNotice? {
             val to = parts.getOrNull(2)?.toIntOrNull() ?: return null
             ArchiveKdfNotice(ArchiveKdfNoticeKind.CAPPED, effectivePower = to, sourcePower = from)
         }
+        "7z_kdf_weak" -> {
+            val from = parts.getOrNull(1)?.toIntOrNull() ?: return null
+            val to = parts.getOrNull(2)?.toIntOrNull() ?: 19
+            ArchiveKdfNotice(ArchiveKdfNoticeKind.WEAK_DETECTED, effectivePower = to, sourcePower = from)
+        }
         else -> null
     }
 }
@@ -104,6 +140,12 @@ internal fun formatArchiveEditSecurityNotice(context: android.content.Context, r
             context.getString(com.kerneldroid.karchiver.R.string.archive_kdf_preserved, parsed.effectivePower)
         ArchiveKdfNoticeKind.CAPPED ->
             context.getString(com.kerneldroid.karchiver.R.string.archive_kdf_capped, parsed.effectivePower)
+        ArchiveKdfNoticeKind.WEAK_DETECTED ->
+            context.getString(
+                com.kerneldroid.karchiver.R.string.archive_kdf_weak_detected,
+                parsed.sourcePower ?: 0,
+                parsed.effectivePower
+            )
     }
 }
 

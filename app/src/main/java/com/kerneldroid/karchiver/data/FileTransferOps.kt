@@ -4,139 +4,184 @@ import com.kerneldroid.karchiver.data.archive.TaskManager
 import com.kerneldroid.karchiver.data.elevation.ElevatedFS
 import java.io.File
 import java.io.IOException
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.FileAlreadyExistsException
 import java.nio.file.FileVisitResult
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.Path
 import java.nio.file.SimpleFileVisitor
 import java.nio.file.StandardCopyOption
+import java.nio.file.StandardOpenOption
 import java.nio.file.attribute.BasicFileAttributes
 import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-private const val COPY_BUFFER_SIZE = 64 * 1024
+internal class TransferSourceChangedException(file: File) :
+    IOException("Source changed during transfer: ${file.name}")
+
+internal fun checkTransferActive(isCancelled: () -> Boolean) {
+    if (isCancelled()) throw CancellationException("Cancelled")
+}
 
 fun transactionalCopy(
     src: File,
     dst: File,
     isCancelled: () -> Boolean = { false },
     onBytesCopied: (Long) -> Unit = {},
-    preserveNestedLinks: Boolean = false
+    preserveNestedLinks: Boolean = false,
+    replaceExisting: Boolean = true
 ) {
-    if (isCancelled()) throw CancellationException("Cancelled")
-    val parent = dst.parentFile ?: dst.absoluteFile.parentFile
-    parent?.mkdirs()
-    val part = File(parent, ".${dst.name}.${UUID.randomUUID()}.karchiver-part")
-    val buf = ByteArray(COPY_BUFFER_SIZE)
-    try {
-        val srcIsSymlink = runCatching { Files.isSymbolicLink(src.toPath()) }.getOrDefault(false)
-        if (srcIsSymlink) {
-            val linkTarget = Files.readSymbolicLink(src.toPath())
-            Files.createSymbolicLink(part.toPath(), linkTarget)
-        } else {
-            copyTreeToPart(src, part, buf, isCancelled, onBytesCopied, preserveNestedLinks)
-        }
-        if (isCancelled()) throw CancellationException("Cancelled")
-
-        val dstPath = dst.toPath()
-        val partPath = part.toPath()
-        val dstExists = Files.exists(dstPath, LinkOption.NOFOLLOW_LINKS)
-        val dstIsDir = dstExists && !Files.isSymbolicLink(dstPath) && dst.isDirectory
-        val partIsDir = !Files.isSymbolicLink(partPath) && part.isDirectory
-
-        if (!dstExists) {
-            moveAtomicOrThrow(part, dst)
-        } else if (!dstIsDir && !partIsDir) {
-            Files.move(partPath, dstPath, StandardCopyOption.REPLACE_EXISTING)
-        } else {
-            val bak = File(parent, ".${dst.name}.${UUID.randomUUID()}.karchiver-bak")
-            moveAtomicOrThrow(dst, bak)
-            try {
-                moveAtomicOrThrow(part, dst)
-            } catch (t: Throwable) {
-                runCatching { moveAtomicOrThrow(bak, dst) }
-                throw t
-            }
-            deleteSingle(bak)
-        }
-    } finally {
-        runCatching {
-            if (Files.exists(part.toPath(), LinkOption.NOFOLLOW_LINKS)) {
-                deleteSingle(part)
-            }
+    checkTransferActive(isCancelled)
+    val parent = dst.absoluteFile.parentFile ?: error("No parent directory")
+    if (src.isDirectory && !Files.isSymbolicLink(src.toPath())) {
+        val from = File(canonicalPathSafe(src)).toPath()
+        require(!File(canonicalPathSafe(parent)).toPath().startsWith(from)) {
+            "Cannot copy a directory into itself: ${src.name}"
         }
     }
+    parent.mkdirs()
+    // Never append to the destination name: it may already occupy NAME_MAX.
+    val part = File(parent, ".${UUID.randomUUID()}.karchiver-part")
+    try {
+        copyTreeToPart(src, part, isCancelled, onBytesCopied, preserveNestedLinks)
+        checkTransferActive(isCancelled)
+        publishSibling(part, dst, replaceExisting)
+    } finally {
+        if (existsLocalNoFollow(part)) deleteSingle(part)
+    }
+}
+
+internal fun publishSibling(part: File, dst: File, replaceExisting: Boolean) {
+    val staged = part.toPath()
+    val target = dst.toPath()
+    if (!replaceExisting || !existsLocalNoFollow(dst)) {
+        // Deliberately no ATOMIC_MOVE here: providers may ignore the absence of
+        // REPLACE_EXISTING with that option. Do not clobber a late arrival.
+        Files.move(staged, target)
+        return
+    }
+    if (!Files.isDirectory(target, LinkOption.NOFOLLOW_LINKS) &&
+        !Files.isDirectory(staged, LinkOption.NOFOLLOW_LINKS)
+    ) {
+        try {
+            Files.move(staged, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            return
+        } catch (_: AtomicMoveNotSupportedException) {
+            // Preserve the old payload on stores without atomic replacement.
+        }
+    }
+    val backup = File(dst.absoluteFile.parentFile, ".${UUID.randomUUID()}.karchiver-bak")
+    Files.move(target, backup.toPath())
+    try {
+        Files.move(staged, target)
+    } catch (failure: Throwable) {
+        // If rollback is also impossible, leave the backup intact.
+        runCatching { Files.move(backup.toPath(), target) }.exceptionOrNull()?.let(failure::addSuppressed)
+        throw failure
+    }
+    deleteSingle(backup)
+}
+
+internal fun checkSourceUnchanged(path: Path, before: BasicFileAttributes) {
+    val after = Files.readAttributes(path, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+    if (before.lastModifiedTime() != after.lastModifiedTime() || before.size() != after.size() ||
+        before.fileKey() != after.fileKey()
+    ) throw TransferSourceChangedException(path.toFile())
 }
 
 private fun copyTreeToPart(
     src: File,
     target: File,
-    buf: ByteArray,
     isCancelled: () -> Boolean,
     onBytesCopied: (Long) -> Unit,
     preserveNestedLinks: Boolean
 ) {
-    if (isCancelled()) throw CancellationException("Cancelled")
-    if (runCatching { Files.isSymbolicLink(src.toPath()) }.getOrDefault(false)) {
-        if (preserveNestedLinks) Files.createSymbolicLink(target.toPath(), Files.readSymbolicLink(src.toPath()))
-        return
-    }
-    if (src.isDirectory) {
-        if (!target.mkdirs() && !target.isDirectory) {
-            error("Failed to create directory: ${target.name}")
+    val buffer = ByteArray(COPY_BUFFER_SIZE)
+    val root = src.toPath()
+    val staged = target.toPath()
+    val dirAttrs = ArrayDeque<BasicFileAttributes>()
+    // Walk iteratively and create each child exclusively. If two names alias
+    // on the receiving volume, neither may silently replace the other.
+    Files.walkFileTree(root, object : SimpleFileVisitor<Path>() {
+        private fun output(path: Path) = if (path == root) staged else staged.resolve(root.relativize(path))
+
+        override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult {
+            checkTransferActive(isCancelled)
+            Files.createDirectory(output(dir))
+            dirAttrs.addLast(attrs)
+            return FileVisitResult.CONTINUE
         }
-        val children = src.listFiles() ?: error("Failed to list directory: ${src.name}")
-        for (child in children) {
-            if (isCancelled()) throw CancellationException("Cancelled")
-            copyTreeToPart(child, File(target, child.name), buf, isCancelled, onBytesCopied, preserveNestedLinks)
+
+        override fun postVisitDirectory(dir: Path, exc: IOException?): FileVisitResult {
+            if (exc != null) throw exc
+            checkTransferActive(isCancelled)
+            val attrs = dirAttrs.removeLast()
+            checkSourceUnchanged(dir, attrs)
+            runCatching { Files.setLastModifiedTime(output(dir), attrs.lastModifiedTime()) }
+            return FileVisitResult.CONTINUE
         }
-    } else {
-        target.parentFile?.mkdirs()
-        src.inputStream().use { input ->
-            target.outputStream().use { output ->
-                while (true) {
-                    if (isCancelled()) throw CancellationException("Cancelled")
-                    val n = input.read(buf)
-                    if (n < 0) break
-                    if (n > 0) {
-                        output.write(buf, 0, n)
-                        onBytesCopied(n.toLong())
-                    }
+
+        override fun visitFile(path: Path, attrs: BasicFileAttributes): FileVisitResult {
+            checkTransferActive(isCancelled)
+            val out = output(path)
+            if (attrs.isSymbolicLink) {
+                if (path == root || preserveNestedLinks) Files.createSymbolicLink(out, Files.readSymbolicLink(path))
+                return FileVisitResult.CONTINUE
+            }
+            Files.newInputStream(path).use { input ->
+                Files.newOutputStream(out, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE).use { stream ->
+                    transferStream(
+                        input, stream, isCancelled, attrs.size().takeIf { it > 0L }, buffer, onBytesCopied = onBytesCopied
+                    )
                 }
             }
+            checkTransferActive(isCancelled)
+            checkSourceUnchanged(path, attrs)
+            // Timestamp support varies across Android volumes.
+            runCatching { Files.setLastModifiedTime(out, attrs.lastModifiedTime()) }
+            return FileVisitResult.CONTINUE
         }
-    }
-}
-
-private fun moveAtomicOrThrow(from: File, to: File) {
-    if (!from.renameTo(to)) {
-        Files.move(from.toPath(), to.toPath())
-    }
+    })
 }
 
 internal fun canonicalPathSafe(file: File): String =
     runCatching { file.canonicalPath }.getOrElse { file.absolutePath }
 
-internal fun isDescendantOrSameDir(sourceDir: File, dest: File): Boolean {
-    if (!sourceDir.isDirectory) return false
-    val srcCanon = canonicalPathSafe(sourceDir)
-    val dstCanon = canonicalPathSafe(dest)
-    return dstCanon == srcCanon || dstCanon.startsWith(srcCanon + File.separator)
-}
-
-internal fun validateCopyPlan(plan: List<CopyItem>, destDir: File): List<CopyItem> {
+internal fun validateCopyPlan(
+    plan: List<CopyItem>,
+    destDir: File,
+    move: Boolean = false
+): List<CopyItem> {
     val filtered = ArrayList<CopyItem>(plan.size)
+    val sources = HashSet<File>()
+    val destinations = HashSet<File>()
     for (item in plan) {
         val dst = File(destDir, item.destName)
-        if (canonicalPathSafe(item.source) == canonicalPathSafe(dst)) {
-            continue
+        val srcPath = File(canonicalPathSafe(item.source))
+        val dstPath = File(canonicalPathSafe(dst))
+        if (srcPath == dstPath) continue
+        require(!dstPath.toPath().startsWith(srcPath.toPath())) {
+            "Cannot copy or move a folder into itself: ${item.source.name}"
         }
-        if (isDescendantOrSameDir(item.source, dst)) {
-            throw IllegalArgumentException("Cannot copy or move a folder into itself: ${item.source.name}")
-        }
+        if (!item.replaceExisting && existsLocalNoFollow(dst)) throw FileAlreadyExistsException(dst.path)
+        if (!sources.add(srcPath) && move) error("Repeated move source: ${item.source.name}")
+        require(destinations.add(dstPath)) { "Duplicate transfer target: ${dst.name}" }
         filtered.add(item)
+    }
+    // Search selections can span several directories. Check every source
+    // ancestor before starting any write, without a quadratic pair scan.
+    for (source in sources) {
+        var path: File? = source
+        while (path != null) {
+            require(path !in destinations) { "Cannot replace a selected source or its parent: ${source.name}" }
+            require(!move || path == source || path !in sources) {
+                "Cannot move a folder together with its contents: ${source.name}"
+            }
+            path = path.parentFile
+        }
     }
     return filtered
 }
@@ -213,17 +258,27 @@ internal fun computePlanTotalBytes(plan: List<CopyItem>, isCancelled: () -> Bool
     return total
 }
 
-internal fun tryAtomicMove(src: File, dst: File): Boolean {
-    val parent = dst.parentFile ?: dst.absoluteFile.parentFile
-    parent?.mkdirs()
-    if (!dst.exists() && src.renameTo(dst)) return true
-    return runCatching {
-        val sameStore = parent != null && Files.getFileStore(src.toPath()) == Files.getFileStore(parent.toPath())
-        if (!sameStore) return false
-        if (dst.exists() && dst.isDirectory && dst.listFiles()?.isNotEmpty() == true) return false
-        Files.move(src.toPath(), dst.toPath(), StandardCopyOption.REPLACE_EXISTING)
+internal fun tryAtomicMove(src: File, dst: File, replaceExisting: Boolean = true): Boolean {
+    val parent = dst.absoluteFile.parentFile ?: return false
+    parent.mkdirs()
+    if (!replaceExisting && existsLocalNoFollow(dst)) throw FileAlreadyExistsException(dst.path)
+    return try {
+        if (replaceExisting) {
+            Files.move(src.toPath(), dst.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        } else {
+            // Do not let Files.move turn a cross-volume move into an
+            // uncancellable copy followed by deletion of the source.
+            val fromParent = src.absoluteFile.parentFile ?: return false
+            if (Files.getFileStore(fromParent.toPath()) != Files.getFileStore(parent.toPath())) return false
+            Files.move(src.toPath(), dst.toPath())
+        }
         true
-    }.getOrDefault(false)
+    } catch (e: FileAlreadyExistsException) {
+        if (!replaceExisting) throw e
+        false
+    } catch (_: Exception) {
+        false
+    }
 }
 
 internal fun nativeCopy(
@@ -240,20 +295,35 @@ internal fun nativeCopy(
             src = item.source,
             dst = dst,
             isCancelled = isCancelled,
-            onBytesCopied = onBytesCopied
+            onBytesCopied = onBytesCopied,
+            replaceExisting = item.replaceExisting
         )
     }
 }
 
-internal fun stagePfd(pfd: android.os.ParcelFileDescriptor, dir: File, name: String): File? = try {
-    dir.mkdirs()
+internal fun stagePfd(
+    pfd: android.os.ParcelFileDescriptor,
+    dir: File,
+    name: String,
+    isCancelled: () -> Boolean = { false }
+): File? {
     val out = File(dir, name)
-    java.io.FileInputStream(pfd.fileDescriptor).use { input ->
-        out.outputStream().use { output -> input.copyTo(output) }
+    var created = false
+    return try {
+        checkTransferActive(isCancelled)
+        val size = pfd.statSize.takeIf { it >= 0 }
+        android.os.ParcelFileDescriptor.AutoCloseInputStream(pfd).use { input ->
+            Files.newOutputStream(out.toPath(), StandardOpenOption.CREATE_NEW).use { output ->
+                created = true
+                transferStream(input, output, isCancelled, expectedBytes = size)
+            }
+        }
+        out
+    } catch (e: Exception) {
+        if (created) runCatching { out.delete() }
+        e.rethrowIfTransferAborted()
+        null
     }
-    out
-} catch (_: Exception) {
-    null
 }
 
 internal fun closeQuietly(pfd: android.os.ParcelFileDescriptor) {
@@ -268,7 +338,8 @@ internal suspend fun FileSystemRepository.useSafFirst(dir: File): Boolean {
     val bridge = safBridge ?: return false
     return try {
         bridge.safFirstReady(dir, safVolumes, safPreferredVolumes)
-    } catch (_: Exception) {
+    } catch (e: Exception) {
+        e.rethrowIfTransferAborted()
         false
     }
 }
@@ -278,7 +349,8 @@ internal suspend fun FileSystemRepository.safItemsFor(dir: File): List<FileItem>
     val bridge = safBridge ?: return null
     return try {
         bridge.itemsFor(dir, safVolumes)
-    } catch (_: Exception) {
+    } catch (e: Exception) {
+        e.rethrowIfTransferAborted()
         null
     }
 }
@@ -288,7 +360,8 @@ internal suspend fun FileSystemRepository.trySafDelete(files: List<File>): Boole
     val bridge = safBridge ?: return false
     return try {
         bridge.deleteTargets(files, safVolumes)
-    } catch (_: Exception) {
+    } catch (e: Exception) {
+        e.rethrowIfTransferAborted()
         false
     }
 }
@@ -298,7 +371,8 @@ internal suspend fun FileSystemRepository.trySafRename(file: File, newName: Stri
     val bridge = safBridge ?: return false
     return try {
         bridge.rename(file, newName, safVolumes)
-    } catch (_: Exception) {
+    } catch (e: Exception) {
+        e.rethrowIfTransferAborted()
         false
     }
 }
@@ -308,7 +382,8 @@ internal suspend fun FileSystemRepository.trySafMakeDir(parent: File, name: Stri
     val bridge = safBridge ?: return false
     return try {
         bridge.makeDir(parent, name, safVolumes)
-    } catch (_: Exception) {
+    } catch (e: Exception) {
+        e.rethrowIfTransferAborted()
         false
     }
 }
@@ -318,17 +393,24 @@ internal suspend fun FileSystemRepository.trySafCreateFile(parent: File, name: S
     val bridge = safBridge ?: return false
     return try {
         bridge.createFile(parent, name, safVolumes)
-    } catch (_: Exception) {
+    } catch (e: Exception) {
+        e.rethrowIfTransferAborted()
         false
     }
 }
 
-internal suspend fun FileSystemRepository.trySafCopy(plan: List<CopyItem>, destDir: File, move: Boolean): Boolean {
+internal suspend fun FileSystemRepository.trySafCopy(
+    plan: List<CopyItem>,
+    destDir: File,
+    move: Boolean,
+    isCancelled: () -> Boolean
+): Boolean {
     if (!safAutoFallback) return false
     val bridge = safBridge ?: return false
     return try {
-        bridge.copyInTree(plan, destDir, move, safVolumes)
-    } catch (_: Exception) {
+        bridge.copyInTree(plan, destDir, move, safVolumes, isCancelled)
+    } catch (e: Exception) {
+        e.rethrowIfTransferAborted()
         false
     }
 }
@@ -356,7 +438,7 @@ internal suspend fun FileSystemRepository.trySafSourceCopyOrMove(
         for (item in plan) {
             if (isCancelled()) throw CancellationException("Cancelled")
             val effective = if (bridge.needsStaging(item.source)) {
-                bridge.stageInTree(item.source, safVolumes, stageRoot) ?: return false
+                bridge.stageInTree(item.source, safVolumes, stageRoot, isCancelled) ?: return false
             } else {
                 item.source
             }
@@ -365,7 +447,8 @@ internal suspend fun FileSystemRepository.trySafSourceCopyOrMove(
                     src = effective,
                     dst = File(destDir, item.destName),
                     isCancelled = isCancelled,
-                    preserveNestedLinks = move
+                    preserveNestedLinks = move,
+                    replaceExisting = item.replaceExisting
                 )
             } finally {
                 if (effective != item.source) {
@@ -376,6 +459,7 @@ internal suspend fun FileSystemRepository.trySafSourceCopyOrMove(
         }
         if (move) {
             for (src in copiedSources) {
+                checkTransferActive(isCancelled)
                 val removed = existsLocalNoFollow(src) && deleteSingle(src)
                 if (!removed && !bridge.deleteTargets(listOf(src), safVolumes)) {
                     return false
@@ -383,9 +467,8 @@ internal suspend fun FileSystemRepository.trySafSourceCopyOrMove(
             }
         }
         true
-    } catch (e: CancellationException) {
-        throw e
-    } catch (_: Exception) {
+    } catch (e: Exception) {
+        e.rethrowIfTransferAborted()
         false
     } finally {
         runCatching { deleteSingle(stageRoot) }
@@ -408,6 +491,7 @@ internal suspend fun FileSystemRepository.tryElevatedCopyOrMove(
         if (isCancelled()) throw CancellationException("Cancelled")
         val dst = File(destDir, item.destName)
         val dstExists = dst.exists() || runCatching { elevated.stat(dst.absolutePath) }.getOrNull() != null
+        if (!item.replaceExisting && dstExists) throw FileAlreadyExistsException(dst.path)
         if (move && !dstExists && elevated.rename(item.source, dst)) {
             continue
         }
@@ -415,6 +499,7 @@ internal suspend fun FileSystemRepository.tryElevatedCopyOrMove(
         if (!elevated.copyInto(item.source, dst)) {
             return false
         }
+        checkTransferActive(isCancelled)
         if (move && !elevated.deleteRecursively(listOf(item.source))) {
             return false
         }
@@ -445,7 +530,7 @@ internal suspend fun FileSystemRepository.copyImpl(
     taskId: Long = 0L
 ): Result<Unit> = withContext(Dispatchers.IO) {
     val present = existingNames ?: listNames(destDir, elevated)
-    val rawPlan = buildCopyPlan(sources, present, policy)
+    val rawPlan = buildCopyPlan(sources, present, policy, destDir)
     val plan = try {
         validateCopyPlan(rawPlan, destDir)
     } catch (e: Exception) {
@@ -461,7 +546,7 @@ internal suspend fun FileSystemRepository.copyImpl(
     onProgress(0L, totalBytes)
     runCatching {
         if (isCancelled()) throw CancellationException("Cancelled")
-        if (useSafFirst(destDir) && withTransferStaging(taskId) { trySafCopy(plan, destDir, move = false) }) {
+        if (useSafFirst(destDir) && withTransferStaging(taskId) { trySafCopy(plan, destDir, move = false, isCancelled = isCancelled) }) {
             onProgress(totalBytes, totalBytes)
             return@runCatching
         }
@@ -470,7 +555,7 @@ internal suspend fun FileSystemRepository.copyImpl(
             onProgress(doneBytes, totalBytes)
         }
     }.recoverCatching { e ->
-        if (e is CancellationException) throw e
+        e.rethrowIfTransferAborted()
         if (withTransferStaging(taskId) {
                 tryElevatedCopyOrMove(plan, destDir, move = false, elevated = elevated, isCancelled = isCancelled)
             }
@@ -479,7 +564,7 @@ internal suspend fun FileSystemRepository.copyImpl(
             return@recoverCatching
         }
         if (!withTransferStaging(taskId) {
-                trySafCopy(plan, destDir, move = false) ||
+                trySafCopy(plan, destDir, move = false, isCancelled = isCancelled) ||
                     trySafSourceCopyOrMove(plan, destDir, move = false, isCancelled = isCancelled)
             }
         ) throw e
@@ -498,9 +583,9 @@ internal suspend fun FileSystemRepository.cutImpl(
     taskId: Long = 0L
 ): Result<Unit> = withContext(Dispatchers.IO) {
     val present = existingNames ?: listNames(destDir, elevated)
-    val rawPlan = buildCopyPlan(sources, present, policy)
+    val rawPlan = buildCopyPlan(sources, present, policy, destDir)
     val plan = try {
-        validateCopyPlan(rawPlan, destDir)
+        validateCopyPlan(rawPlan, destDir, move = true)
     } catch (e: Exception) {
         return@withContext Result.failure(e)
     }
@@ -516,7 +601,7 @@ internal suspend fun FileSystemRepository.cutImpl(
     val copiedPendingDelete = ArrayList<File>()
     runCatching {
         if (isCancelled()) throw CancellationException("Cancelled")
-        if (useSafFirst(destDir) && withTransferStaging(taskId) { trySafCopy(pending, destDir, move = true) }) {
+        if (useSafFirst(destDir) && withTransferStaging(taskId) { trySafCopy(pending, destDir, move = true, isCancelled = isCancelled) }) {
             pending.clear()
             onProgress(totalBytes, totalBytes)
             return@runCatching
@@ -526,7 +611,7 @@ internal suspend fun FileSystemRepository.cutImpl(
             if (isCancelled()) throw CancellationException("Cancelled")
             val itemBytes = computeFileBytes(item.source, isCancelled)
             val dst = File(destDir, item.destName)
-            if (!tryAtomicMove(item.source, dst)) {
+            if (!tryAtomicMove(item.source, dst, item.replaceExisting)) {
                 notMoved.add(item)
             } else {
                 doneBytes += itemBytes
@@ -550,9 +635,11 @@ internal suspend fun FileSystemRepository.cutImpl(
                         doneBytes += delta
                         onProgress(doneBytes, totalBytes)
                     },
-                    preserveNestedLinks = true
+                    preserveNestedLinks = true,
+                    replaceExisting = item.replaceExisting
                 )
                 iter.remove()
+                checkTransferActive(isCancelled)
                 if (existsLocalNoFollow(item.source) && !deleteSingle(item.source)) {
                     copiedPendingDelete.add(item.source)
                 }
@@ -567,7 +654,7 @@ internal suspend fun FileSystemRepository.cutImpl(
             }
         }
     }.recoverCatching { e ->
-        if (e is CancellationException) throw e
+        e.rethrowIfTransferAborted()
         if (copiedPendingDelete.isNotEmpty()) {
             val remainingSources = copiedPendingDelete.toList()
             val deleted = withTransferStaging(taskId) {
@@ -588,7 +675,7 @@ internal suspend fun FileSystemRepository.cutImpl(
             return@recoverCatching
         }
         if (!withTransferStaging(taskId) {
-                trySafCopy(pending, destDir, move = true) ||
+                trySafCopy(pending, destDir, move = true, isCancelled = isCancelled) ||
                     trySafSourceCopyOrMove(pending, destDir, move = true, isCancelled = isCancelled)
             }
         ) throw e
@@ -602,6 +689,7 @@ internal suspend fun FileSystemRepository.copyExactImpl(
     dst: File,
     elevated: ElevatedFS?
 ): Result<Unit> = withContext(Dispatchers.IO) {
+    val isCancelled = transferCancellation()
     val parent = dst.parentFile ?: return@withContext Result.failure(IllegalArgumentException("No parent directory"))
     val plan = try {
         validateCopyPlan(listOf(CopyItem(src, dst.name)), parent)
@@ -610,11 +698,12 @@ internal suspend fun FileSystemRepository.copyExactImpl(
     }
     if (plan.isEmpty()) return@withContext Result.success(Unit)
     runCatching {
-        if (useSafFirst(parent) && trySafCopy(plan, parent, move = false)) return@runCatching
-        nativeCopy(plan, parent)
+        if (useSafFirst(parent) && trySafCopy(plan, parent, move = false, isCancelled = isCancelled)) return@runCatching
+        nativeCopy(plan, parent, isCancelled = isCancelled)
     }.recoverCatching { e ->
-        if (tryElevatedCopyOrMove(plan, parent, move = false, elevated = elevated)) return@recoverCatching
-        if (!trySafCopy(plan, parent, move = false) && !trySafSourceCopyOrMove(plan, parent, move = false)) throw e
+        e.rethrowIfTransferAborted()
+        if (tryElevatedCopyOrMove(plan, parent, move = false, elevated = elevated, isCancelled = isCancelled)) return@recoverCatching
+        if (!trySafCopy(plan, parent, move = false, isCancelled = isCancelled) && !trySafSourceCopyOrMove(plan, parent, move = false, isCancelled = isCancelled)) throw e
     }
 }
 
@@ -623,6 +712,7 @@ internal suspend fun FileSystemRepository.moveExactImpl(
     dst: File,
     elevated: ElevatedFS?
 ): Result<Unit> = withContext(Dispatchers.IO) {
+    val isCancelled = transferCancellation()
     val parent = dst.parentFile ?: return@withContext Result.failure(IllegalArgumentException("No parent directory"))
     val plan = try {
         validateCopyPlan(listOf(CopyItem(src, dst.name)), parent)
@@ -632,18 +722,20 @@ internal suspend fun FileSystemRepository.moveExactImpl(
     if (plan.isEmpty()) return@withContext Result.success(Unit)
     var moved = false
     runCatching {
-        if (useSafFirst(parent) && trySafCopy(plan, parent, move = true)) {
+        if (useSafFirst(parent) && trySafCopy(plan, parent, move = true, isCancelled = isCancelled)) {
             moved = true
             return@runCatching
         }
         if (!tryAtomicMove(src, dst)) {
-            transactionalCopy(src, dst, preserveNestedLinks = true)
+            transactionalCopy(src, dst, isCancelled, preserveNestedLinks = true)
+            checkTransferActive(isCancelled)
             nativeDelete(listOf(src))
         }
         moved = true
     }.recoverCatching { e ->
+        e.rethrowIfTransferAborted()
         if (moved) return@recoverCatching
-        if (tryElevatedCopyOrMove(plan, parent, move = true, elevated = elevated)) return@recoverCatching
-        if (!trySafCopy(plan, parent, move = true) && !trySafSourceCopyOrMove(plan, parent, move = true)) throw e
+        if (tryElevatedCopyOrMove(plan, parent, move = true, elevated = elevated, isCancelled = isCancelled)) return@recoverCatching
+        if (!trySafCopy(plan, parent, move = true, isCancelled = isCancelled) && !trySafSourceCopyOrMove(plan, parent, move = true, isCancelled = isCancelled)) throw e
     }
 }

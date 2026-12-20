@@ -4,7 +4,6 @@ import com.kerneldroid.karchiver.data.elevation.ElevatedFS
 import com.kerneldroid.karchiver.data.elevation.elevatedUidFor
 import com.kerneldroid.karchiver.data.elevation.requireCaps
 import java.io.File
-import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -90,13 +89,9 @@ private suspend fun FileSystemRepository.previewElevated(
         }
         val out: PreviewListing = fdOut ?: run {
             val tmp = tempDir ?: error("No temp dir")
-            tmp.mkdirs()
-            val staged = File(tmp, "elevated-" + UUID.randomUUID() + "-" + archive.name)
-            if (!eng.copyInto(archive, staged)) error("Cannot read file")
-            try {
+            withArchiveInputSlot(tmp, archive.name) { staged ->
+                if (!eng.copyInto(archive, staged)) error("Cannot read file")
                 normalPreview(staged, password)
-            } finally {
-                runCatching { staged.delete() }
             }
         }
         Result.success(out)
@@ -135,13 +130,9 @@ internal suspend fun FileSystemRepository.searchArchiveContentImpl(
             }
         }
         val tmp = tempDir ?: throw e
-        tmp.mkdirs()
-        val staged = File(tmp, "elevated-search-" + UUID.randomUUID() + "-" + archive.name)
-        if (!eng.copyInto(archive, staged)) throw e
-        try {
+        withArchiveInputSlot(tmp, archive.name) { staged ->
+            if (!eng.copyInto(archive, staged)) throw e
             normalSearchArchiveContent(staged, needle, caseSensitive, maxBytes)
-        } finally {
-            runCatching { staged.delete() }
         }
     }
 }
@@ -262,13 +253,9 @@ private suspend fun FileSystemRepository.testElevated(
         }
         val out: TestReport = fdOut ?: run {
             val tmp = tempDir ?: error("No temp dir")
-            tmp.mkdirs()
-            val staged = File(tmp, "elevated-" + UUID.randomUUID() + "-" + archive.name)
-            if (!eng.copyInto(archive, staged)) error("Cannot read file")
-            try {
+            withArchiveInputSlot(tmp, archive.name) { staged ->
+                if (!eng.copyInto(archive, staged)) error("Cannot read file")
                 normalTest(staged, password, taskId)
-            } finally {
-                runCatching { staged.delete() }
             }
         }
         Result.success(out)

@@ -9,6 +9,7 @@ import android.graphics.Shader
 import android.os.Build
 import android.os.Environment
 import android.os.SystemClock
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
@@ -37,6 +38,9 @@ import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+
+// Primary blue sampled from app/src/main/res/raw/karchiver_expressive.svg (#147EF9).
+private val BRAND_LOGO_SEED_COLOR = Color(0xFF147EF9)
 
 @OptIn(ExperimentalTestApi::class)
 @RunWith(AndroidJUnit4::class)
@@ -78,6 +82,8 @@ class ShowcaseScreenshotInstrumentedTest {
             settingsRepo.resetAll(keepDrawerGuide = true)
             settingsRepo.setThemeMode(themeMode)
             settingsRepo.setDynamicColor(false)
+            settingsRepo.setSeedColor(BRAND_LOGO_SEED_COLOR.value.toLong())
+            settingsRepo.setBetaDisclaimerAccepted(true)
             settingsRepo.setOpenLastFolder(true)
             settingsRepo.setLastPath(showcaseDir.absolutePath)
             settingsRepo.setDefaultView("list")
@@ -114,7 +120,7 @@ class ShowcaseScreenshotInstrumentedTest {
             compose.waitForIdle()
             SystemClock.sleep(3_000L)
             compose.waitForIdle()
-            saveScreenshot(instrumentation, File(outDir, "01_browser.png"))
+            saveScreenshot(instrumentation, File(outDir, "01_browser.webp"))
 
             compose.onNodeWithText("wallpaper_preview.png").performTouchInput { longClick() }
             compose.waitUntil(5_000) {
@@ -128,7 +134,7 @@ class ShowcaseScreenshotInstrumentedTest {
             }
             compose.waitForIdle()
             SystemClock.sleep(800L)
-            saveScreenshot(instrumentation, File(outDir, "04_compress_dialog.png"))
+            saveScreenshot(instrumentation, File(outDir, "04_compress_dialog.webp"))
 
             compose.onNodeWithText(cancelLabel).performClick()
             compose.waitForIdle()
@@ -142,7 +148,7 @@ class ShowcaseScreenshotInstrumentedTest {
             }
             compose.waitForIdle()
             SystemClock.sleep(800L)
-            saveScreenshot(instrumentation, File(outDir, "03_drawer.png"))
+            saveScreenshot(instrumentation, File(outDir, "03_drawer.webp"))
 
             compose.onNodeWithText(settingsLabel).performClick()
             compose.waitUntil(5_000) {
@@ -150,14 +156,14 @@ class ShowcaseScreenshotInstrumentedTest {
             }
             compose.waitForIdle()
             SystemClock.sleep(800L)
-            saveScreenshot(instrumentation, File(outDir, "02_settings.png"))
+            saveScreenshot(instrumentation, File(outDir, "02_settings.webp"))
         }
 
         val expected = listOf(
-            "01_browser.png",
-            "02_settings.png",
-            "03_drawer.png",
-            "04_compress_dialog.png"
+            "01_browser.webp",
+            "02_settings.webp",
+            "03_drawer.webp",
+            "04_compress_dialog.webp"
         )
         expected.forEach { name ->
             val f = File(outDir, name)
@@ -166,10 +172,19 @@ class ShowcaseScreenshotInstrumentedTest {
     }
 
     private fun saveScreenshot(instrumentation: android.app.Instrumentation, target: File) {
+        instrumentation.uiAutomation.executeShellCommand("am force-stop com.google.android.apps.nexuslauncher").close()
+        instrumentation.uiAutomation.executeShellCommand("am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS").close()
+        SystemClock.sleep(200L)
         val bitmap = instrumentation.uiAutomation.takeScreenshot()
         assertNotNull("UiAutomation.takeScreenshot returned null for ${target.name}", bitmap)
+        val format = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            Bitmap.CompressFormat.WEBP_LOSSLESS
+        } else {
+            @Suppress("DEPRECATION")
+            Bitmap.CompressFormat.WEBP
+        }
         FileOutputStream(target).use { out ->
-            assertTrue(bitmap!!.compress(Bitmap.CompressFormat.PNG, 100, out))
+            assertTrue(bitmap!!.compress(format, 100, out))
         }
         bitmap!!.recycle()
     }
@@ -200,7 +215,7 @@ class ShowcaseScreenshotInstrumentedTest {
             val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 shader = LinearGradient(
                     0f, 0f, 512f, 512f,
-                    intArrayOf(0xFF6750A4.toInt(), 0xFF386A20.toInt(), 0xFF006874.toInt()),
+                    intArrayOf(0xFF4EA2FE.toInt(), 0xFF147EF9.toInt(), 0xFF0E3A93.toInt()),
                     null,
                     Shader.TileMode.CLAMP
                 )

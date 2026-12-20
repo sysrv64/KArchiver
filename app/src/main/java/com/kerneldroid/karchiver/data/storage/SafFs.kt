@@ -5,14 +5,24 @@ import android.content.Context
 import android.net.Uri
 import android.provider.DocumentsContract
 import android.webkit.MimeTypeMap
+import com.kerneldroid.karchiver.data.TransferLengthException
+import com.kerneldroid.karchiver.data.checkSourceUnchanged
+import com.kerneldroid.karchiver.data.checkTransferActive
+import com.kerneldroid.karchiver.data.deleteSingle
 import com.kerneldroid.karchiver.data.log.KLog
+import com.kerneldroid.karchiver.data.rethrowIfTransferAborted
+import com.kerneldroid.karchiver.data.transferCancellation
+import com.kerneldroid.karchiver.data.transferStream
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.IOException
+import java.nio.file.FileAlreadyExistsException
 import java.nio.file.Files
 import java.nio.file.LinkOption
+import java.nio.file.StandardOpenOption
+import java.nio.file.attribute.BasicFileAttributes
 import java.util.UUID
-import com.kerneldroid.karchiver.data.deleteSingle
 
 object SafFs {
 
@@ -32,6 +42,15 @@ object SafFs {
         DocumentsContract.Document.COLUMN_SIZE,
         DocumentsContract.Document.COLUMN_LAST_MODIFIED
     )
+
+    // A provider may legitimately return an incomplete cursor and ask the
+    // caller to retry. Treat it as unavailable, not as permission to overwrite.
+    private fun android.database.Cursor.requireCompleteListing() {
+        val state = extras
+        if (state.getBoolean(DocumentsContract.EXTRA_LOADING) ||
+            state.getString(DocumentsContract.EXTRA_ERROR) != null
+        ) throw IOException("Document listing unavailable")
+    }
 
     private data class ChildHit(
         val docId: String,
@@ -157,6 +176,7 @@ object SafFs {
                 val childrenUri =
                     DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, docId)
                 context.contentResolver.query(childrenUri, projection, null, null, null)?.use { c ->
+                    c.requireCompleteListing()
                     val nameIdx =
                         c.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
                     val mimeIdx =
@@ -167,10 +187,11 @@ object SafFs {
                         c.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
                     if (nameIdx < 0) return@withContext null
                     val out = ArrayList<SafEntry>()
+                    val seen = HashSet<String>()
                     while (c.moveToNext()) {
                         try {
-                            val name = c.getString(nameIdx) ?: continue
-                            if (!isSafeDocumentName(name)) return@withContext null
+                            val name = c.getString(nameIdx) ?: return@withContext null
+                            if (!isSafeDocumentName(name) || !seen.add(name)) return@withContext null
                             val mime = if (mimeIdx >= 0) {
                                 try {
                                     c.getString(mimeIdx)
@@ -201,6 +222,7 @@ object SafFs {
                             }
                             out.add(SafEntry(name, isDir, size, modified))
                         } catch (_: Exception) {
+                            return@withContext null
                         }
                     }
                     out
@@ -349,10 +371,26 @@ object SafFs {
         treeUri: Uri,
         relParent: String,
         src: File,
-        destName: String = src.name
+        destName: String = src.name,
+        replaceExisting: Boolean = true,
+        isCancelled: () -> Boolean = { false }
+    ): Boolean = copyIn(context, treeUri, relParent, src, destName, replaceExisting, isCancelled, false)
+
+    /** Extraction can merge folders. Ordinary copy retains its existing replacement policy. */
+    internal suspend fun copyIn(
+        context: Context,
+        treeUri: Uri,
+        relParent: String,
+        src: File,
+        destName: String = src.name,
+        replaceExisting: Boolean = true,
+        isCancelled: () -> Boolean = { false },
+        mergeDirectories: Boolean
     ): Boolean =
         withContext(Dispatchers.IO) {
+            val stop = transferCancellation(isCancelled)
             try {
+                checkTransferActive(stop)
                 if (!src.exists() || !isSafeDocumentName(destName)) return@withContext false
                 if (!makeDirs(context, treeUri, relParent)) return@withContext false
                 val parentUri = resolveUri(context, treeUri, relParent) ?: return@withContext false
@@ -365,15 +403,27 @@ object SafFs {
                 } catch (_: Exception) {
                     return@withContext false
                 }
-                copyInRecursive(context, treeUri, parentUri, parentDocId, src, destName)
-            } catch (_: Exception) {
+                copyInRecursive(
+                    context, treeUri, parentUri, parentDocId, src, destName,
+                    replaceExisting, stop, mergeDirectories
+                )
+            } catch (e: Exception) {
+                e.rethrowIfTransferAborted()
                 false
             }
         }
 
-    suspend fun copyOut(context: Context, treeUri: Uri, rel: String, dst: File): Boolean =
+    suspend fun copyOut(
+        context: Context,
+        treeUri: Uri,
+        rel: String,
+        dst: File,
+        isCancelled: () -> Boolean = { false }
+    ): Boolean =
         withContext(Dispatchers.IO) {
+            val stop = transferCancellation(isCancelled)
             try {
+                checkTransferActive(stop)
                 val clean = rel.trim('/')
                 if (clean.split('/').none { it.isNotEmpty() && it != "." }) return@withContext false
                 val docUri = resolveUri(context, treeUri, clean) ?: return@withContext false
@@ -382,7 +432,8 @@ object SafFs {
                 val staging = Files.createTempDirectory(parent.toPath(), ".karchiver-saf-").toFile()
                 try {
                     val payload = File(staging, "payload")
-                    if (!copyOutRecursive(context, treeUri, docUri, payload, HashSet())) return@withContext false
+                    if (!copyOutRecursive(context, treeUri, docUri, payload, HashSet(), stop)) return@withContext false
+                    checkTransferActive(stop)
                     val target = dst.toPath()
                     val backup = File(staging, "backup")
                     val hadDestination = Files.exists(target, LinkOption.NOFOLLOW_LINKS)
@@ -407,7 +458,8 @@ object SafFs {
                         deleteSingle(staging)
                     }
                 }
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                e.rethrowIfTransferAborted()
                 false
             }
         }
@@ -447,47 +499,32 @@ object SafFs {
         if (direct != null) {
             if (direct.hit != null || !ignoreCase) return direct.hit
         }
-        return try {
-            val childrenUri =
-                DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
-            context.contentResolver.query(childrenUri, projection, null, null, null)?.use { c ->
-                val idIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
-                val nameIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
-                val mimeIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
-                if (idIdx < 0 || nameIdx < 0) return null
-                var caseInsensitiveHit: ChildHit? = null
-                while (c.moveToNext()) {
-                    val display = try {
-                        c.getString(nameIdx)
-                    } catch (_: Exception) {
-                        null
-                    } ?: continue
-                    val exact = display == name
-                    if (!exact && (!ignoreCase || caseInsensitiveHit != null || !display.equals(name, ignoreCase = true))) {
-                        continue
+        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
+        val listing = context.contentResolver.query(childrenUri, projection, null, null, null)
+            ?: throw IOException("Document listing unavailable")
+        return listing.use { c ->
+            c.requireCompleteListing()
+            val idIdx = c.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+            val nameIdx = c.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+            val mimeIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
+            var hit: ChildHit? = null
+            var ambiguous = false
+            while (c.moveToNext()) {
+                val display = c.getString(nameIdx) ?: throw IOException("Missing document name")
+                val exact = display == name
+                if (!exact && (!ignoreCase || !display.equals(name, ignoreCase = true))) continue
+                val id = c.getString(idIdx) ?: throw IOException("Missing document ID")
+                val previous = hit
+                when {
+                    previous == null || (exact && previous.displayName != name) -> {
+                        hit = ChildHit(id, if (mimeIdx < 0) null else c.getString(mimeIdx), display)
+                        ambiguous = false
                     }
-                    val id = try {
-                        c.getString(idIdx)
-                    } catch (_: Exception) {
-                        null
-                    } ?: continue
-                    val mime = if (mimeIdx < 0) {
-                        null
-                    } else {
-                        try {
-                            c.getString(mimeIdx)
-                        } catch (_: Exception) {
-                            null
-                        }
-                    }
-                    val hit = ChildHit(id, mime, display)
-                    if (exact) return hit
-                    caseInsensitiveHit = hit
+                    previous.docId != id && (exact || previous.displayName != name) -> ambiguous = true
                 }
-                caseInsensitiveHit
             }
-        } catch (_: Exception) {
-            null
+            if (ambiguous) throw IOException("Ambiguous document name")
+            hit
         }
     }
 
@@ -514,26 +551,21 @@ object SafFs {
         }
     }
 
-    private fun getModified(context: Context, docUri: Uri): Long {
-        return try {
-            context.contentResolver.query(
-                docUri,
-                arrayOf(DocumentsContract.Document.COLUMN_LAST_MODIFIED),
-                null,
-                null,
-                null
-            )?.use { c ->
-                if (!c.moveToFirst()) return 0L
-                val idx = c.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
-                if (idx < 0) return 0L
-                try {
-                    c.getLong(idx)
-                } catch (_: Exception) {
-                    0L
-                }
-            } ?: 0L
-        } catch (_: Exception) {
-            0L
+    private data class DocumentInfo(val mime: String?, val size: Long?, val modified: Long?)
+
+    private fun documentInfo(context: Context, uri: Uri): DocumentInfo? {
+        return context.contentResolver.query(uri, projection, null, null, null)?.use { cursor ->
+            if (!cursor.moveToFirst()) return null
+            fun number(column: String): Long? {
+                val i = cursor.getColumnIndex(column)
+                return if (i < 0 || cursor.isNull(i)) null else cursor.getLong(i).takeIf { it >= 0L }
+            }
+            val mimeIndex = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_MIME_TYPE)
+            DocumentInfo(
+                if (mimeIndex < 0) null else cursor.getString(mimeIndex),
+                number(DocumentsContract.Document.COLUMN_SIZE),
+                number(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
+            )
         }
     }
 
@@ -543,9 +575,13 @@ object SafFs {
         parentUri: Uri,
         parentDocId: String,
         src: File,
-        destName: String = src.name
+        destName: String,
+        replaceExisting: Boolean,
+        isCancelled: () -> Boolean,
+        mergeDirectories: Boolean = false
     ): Boolean {
         return try {
+            checkTransferActive(isCancelled)
             if (!isSafeDocumentName(destName)) return false
             val isSymlink = try {
                 Files.isSymbolicLink(src.toPath())
@@ -553,14 +589,18 @@ object SafFs {
                 false
             }
             if (isSymlink) {
-                KLog.w(TAG, "copyInRecursive skipped symlink: ${src.name}")
-                return true
+                KLog.w(TAG, "Cannot copy a symbolic link to the document provider")
+                return false
             }
             val resolver = context.contentResolver
-            if (src.isDirectory) {
+            val before = Files.readAttributes(src.toPath(), BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+            val existing = lookupChild(context, treeUri, parentDocId, destName, ignoreCase = true)
+            if (existing != null && !replaceExisting && !(mergeDirectories && before.isDirectory)) {
+                throw FileAlreadyExistsException(destName)
+            }
+            val restoreName = existing?.displayName ?: destName
+            if (before.isDirectory) {
                 val kids = src.listFiles() ?: return false
-                val existing = lookupChild(context, treeUri, parentDocId, destName, ignoreCase = true)
-                val restoreName = existing?.displayName ?: destName
                 if (existing != null) {
                     val existingUri =
                         DocumentsContract.buildDocumentUriUsingTree(treeUri, existing.docId)
@@ -568,6 +608,21 @@ object SafFs {
                     if (existingMime != DocumentsContract.Document.MIME_TYPE_DIR) {
                         // A type conflict must not destroy the existing document.
                         return false
+                    }
+                    if (mergeDirectories) {
+                        // Extraction merges an existing tree. Replacing the entire
+                        // folder with a selected subset would erase unrelated files.
+                        for (kid in kids) {
+                            checkTransferActive(isCancelled)
+                            if (!copyInRecursive(
+                                    context, treeUri, existingUri, existing.docId, kid, kid.name,
+                                    replaceExisting, isCancelled, mergeDirectories = true
+                                )
+                            ) return false
+                        }
+                        checkTransferActive(isCancelled)
+                        checkSourceUnchanged(src.toPath(), before)
+                        return true
                     }
                 }
                 val token = UUID.randomUUID().toString()
@@ -595,8 +650,12 @@ object SafFs {
                 var published = false
                 try {
                     for (kid in kids) {
-                        if (!copyInRecursive(context, treeUri, tempDirUri, tempDocId, kid)) return false
+                        if (!copyInRecursive(context, treeUri, tempDirUri, tempDocId, kid, kid.name, false, isCancelled)) {
+                            return false
+                        }
                     }
+                    checkTransferActive(isCancelled)
+                    checkSourceUnchanged(src.toPath(), before)
                     if (existing != null) {
                         val existingUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, existing.docId)
                         backupUri = DocumentsContract.renameDocument(resolver, existingUri, bakName)
@@ -622,9 +681,7 @@ object SafFs {
                     }
                 }
             } else {
-                if (!Files.isRegularFile(src.toPath(), LinkOption.NOFOLLOW_LINKS)) return false
-                val existing = lookupChild(context, treeUri, parentDocId, destName, ignoreCase = true)
-                val restoreName = existing?.displayName ?: destName
+                if (!before.isRegularFile) return false
                 if (existing != null) {
                     val existingUri =
                         DocumentsContract.buildDocumentUriUsingTree(treeUri, existing.docId)
@@ -641,9 +698,14 @@ object SafFs {
                 var backupUri: Uri? = null
                 var published = false
                 try {
-                    resolver.openOutputStream(tempUri, "w")?.use { stream ->
-                        src.inputStream().use { ins -> ins.copyTo(stream) }
+                    val written = resolver.openOutputStream(tempUri, "w")?.use { stream ->
+                        src.inputStream().use { ins -> transferStream(ins, stream, isCancelled, before.size()) }
                     } ?: return false
+                    checkTransferActive(isCancelled)
+                    checkSourceUnchanged(src.toPath(), before)
+                    val reported = documentInfo(context, tempUri)?.size
+                    if (reported != null && reported != written) throw TransferLengthException(written, reported)
+                    checkTransferActive(isCancelled)
                     if (existing != null) {
                         val existingUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, existing.docId)
                         // Never delete the original when the provider cannot rename it.
@@ -671,6 +733,7 @@ object SafFs {
                 }
             }
         } catch (e: Exception) {
+            e.rethrowIfTransferAborted()
             KLog.w(TAG, "copyInRecursive failed for $destName: ${e.message}")
             false
         }
@@ -688,18 +751,27 @@ object SafFs {
         treeUri: Uri,
         docUri: Uri,
         dst: File,
-        ancestors: MutableSet<String>
+        ancestors: MutableSet<String>,
+        isCancelled: () -> Boolean
     ): Boolean {
+        checkTransferActive(isCancelled)
         val docId = runCatching { DocumentsContract.getDocumentId(docUri) }.getOrNull() ?: return false
         if (!ancestors.add(docId)) return false
         try {
             val resolver = context.contentResolver
-            val mime = getMime(context, docUri) ?: return false
-            if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
+            val info = documentInfo(context, docUri) ?: return false
+            if (info.mime == null) return false
+            if (info.mime == DocumentsContract.Document.MIME_TYPE_DIR) {
                 if (!dst.mkdir()) return false
                 val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, docId)
                 val names = HashSet<String>()
                 return resolver.query(childrenUri, projection, null, null, null)?.use { c ->
+                    // A loading cursor can contain only part of a cloud folder.
+                    // Never mark it complete or proceed to source deletion.
+                    val extras = c.extras
+                    if (extras.getBoolean(DocumentsContract.EXTRA_LOADING) ||
+                        extras.getString(DocumentsContract.EXTRA_ERROR) != null
+                    ) return false
                     val idIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
                     val nameIdx = c.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
                     if (idIdx < 0 || nameIdx < 0) return false
@@ -709,18 +781,20 @@ object SafFs {
                         val child = safeDocumentChild(dst, name) ?: return false
                         if (!names.add(name)) return false
                         val childUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, childId)
-                        if (!copyOutRecursive(context, treeUri, childUri, child, ancestors)) return false
+                        if (!copyOutRecursive(context, treeUri, childUri, child, ancestors, isCancelled)) return false
                     }
                     true
                 } ?: false
             }
             resolver.openInputStream(docUri)?.use { input ->
-                dst.outputStream().use { output -> input.copyTo(output) }
+                Files.newOutputStream(dst.toPath(), StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE).use { output ->
+                    transferStream(input, output, isCancelled, info.size)
+                }
             } ?: return false
-            val modified = getModified(context, docUri)
-            if (modified > 0L) dst.setLastModified(modified)
+            info.modified?.takeIf { it > 0L }?.let { dst.setLastModified(it) }
             return true
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            e.rethrowIfTransferAborted()
             return false
         } finally {
             ancestors.remove(docId)

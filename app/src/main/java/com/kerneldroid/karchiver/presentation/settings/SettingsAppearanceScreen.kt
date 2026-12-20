@@ -48,6 +48,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -209,9 +210,13 @@ fun SettingsAppearanceScreen(
                                 ?: stringResource(R.string.settings_palette_custom)
                         )
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                            itemsIndexed(seedColors) { index, seed ->
+                            itemsIndexed(
+                                items = seedColors,
+                                key = { _, seed -> seed.color.value.toLong() }
+                            ) { index, seed ->
                                 val argb = seed.color.value.toLong()
                                 val selected = !settings.dynamicColor && settings.seedColor == argb
+                                val seedLabel = stringResource(seed.name)
                                 val onSeedColor =
                                     if (seed.color.luminance() > 0.5f) Color(0xFF1C1B1F) else Color.White
                                 ToggleButton(
@@ -232,9 +237,12 @@ fun SettingsAppearanceScreen(
                                         checkedContentColor = onSeedColor
                                     ),
                                     modifier = Modifier
-                                        .height(40.dp)
-                                        .widthIn(min = 40.dp)
-                                        .semantics { role = Role.RadioButton }
+                                        .height(44.dp)
+                                        .widthIn(min = 44.dp)
+                                        .semantics {
+                                            role = Role.RadioButton
+                                            contentDescription = seedLabel
+                                        }
                                 ) {
                                     AnimatedContent(selected, transitionSpec = { fadeIn(KArchiverMotion.fastFade) togetherWith fadeOut(KArchiverMotion.fastFade) }) { isSelected ->
                                         if (isSelected) {

@@ -1,7 +1,7 @@
 //! RAR backend built on the `rars` crate.
 //!
 //! Listing, verification, extraction and packing are implemented. Packing
-//! targets RAR 5 with default compression and data-only passwords.
+//! targets RAR 5 with configurable compression level and optional header encryption.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
@@ -603,6 +603,11 @@ fn compress_impl(
     password: Option<&[u8]>,
     options: &CompressionOptions,
 ) -> Result<()> {
+    if options.split_size_bytes.is_some() {
+        return Err(ArchiveError::Unsupported(
+            "split volume creation is only supported for ZIP archives".to_string(),
+        ));
+    }
     let af = AtomicFile::new(dest)?;
     let entries = collect_sources(sources, &[dest, af.path()], limits)?;
     if entries.is_empty() {
@@ -610,7 +615,9 @@ fn compress_impl(
     }
     let mut builder = Builder::new(ArchiveVersion::Rar50);
     if let Some(pw) = password {
-        builder = builder.password(Some(pw.to_vec()));
+        builder = builder
+            .password(Some(pw.to_vec()))
+            .header_encryption(options.encrypt_header);
     }
     if let Some(level) = options.level_for(LevelScale::Rar) {
         builder = builder.compression_level(Some(level as u8));
@@ -636,16 +643,18 @@ fn compress_impl(
             )
             .map_err(|e| map_err(e, password.is_some()))?;
     }
-    let resources = WriterResources::default().with_temp_dir(std::env::temp_dir());
+    let resources = WriterResources::default().with_temp_dir(crate::io_util::temp_dir());
     let progress = CancelProgress::new();
     let out = File::options()
         .write(true)
         .create_new(true)
         .open(af.path())?;
     let mut buffered = BufWriter::with_capacity(IO_BUF_CAP, out);
-    builder
+    let write_res = builder
         .write_to(&mut buffered, &resources, Some(&progress))
-        .map_err(|e| map_err(e, password.is_some()))?;
+        .map_err(|e| map_err(e, password.is_some()));
+    drop(builder);
+    write_res?;
     buffered
         .into_inner()
         .map_err(|e| ArchiveError::Io(e.into_error()))?;
@@ -1604,5 +1613,63 @@ mod tests {
             std::fs::read(out_upper.path().join("data.bin")).unwrap(),
             payload
         );
+    }
+
+    #[test]
+    fn rar_compress_honors_encrypt_header_and_rejects_split_size() {
+        let dir = tempdir().unwrap();
+        let src = dir.path().join("secret.txt");
+        std::fs::write(&src, b"top secret payload").unwrap();
+
+        let split_dest = dir.path().join("split.rar");
+        let split_opts = CompressionOptions {
+            split_size_bytes: Some(1024 * 1024),
+            ..CompressionOptions::default()
+        };
+        let split_err = compress(
+            std::slice::from_ref(&src),
+            &split_dest,
+            &Limits::default(),
+            &split_opts,
+        )
+        .unwrap_err();
+        assert!(matches!(split_err, ArchiveError::Unsupported(_)));
+
+        let enc_hdr = dir.path().join("enc_hdr.rar");
+        let opts_hdr = CompressionOptions {
+            encrypt_header: true,
+            ..CompressionOptions::default()
+        };
+        compress_with_password(
+            std::slice::from_ref(&src),
+            &enc_hdr,
+            &Limits::default(),
+            b"rarpass123",
+            &opts_hdr,
+        )
+        .unwrap();
+        assert!(matches!(
+            list(&enc_hdr).unwrap_err(),
+            ArchiveError::PasswordRequired(_)
+        ));
+        let listed = list_detailed_with_password(&enc_hdr, "rarpass123").unwrap();
+        assert_eq!(listed.entries.len(), 1);
+        assert_eq!(listed.entries[0].name, "secret.txt");
+
+        let plain_hdr = dir.path().join("plain_hdr.rar");
+        let opts_plain = CompressionOptions {
+            encrypt_header: false,
+            ..CompressionOptions::default()
+        };
+        compress_with_password(
+            std::slice::from_ref(&src),
+            &plain_hdr,
+            &Limits::default(),
+            b"rarpass123",
+            &opts_plain,
+        )
+        .unwrap();
+        let unenc_names = list(&plain_hdr).unwrap();
+        assert_eq!(unenc_names, vec!["secret.txt".to_string()]);
     }
 }

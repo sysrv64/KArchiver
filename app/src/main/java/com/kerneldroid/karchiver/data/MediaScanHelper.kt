@@ -3,6 +3,8 @@ package com.kerneldroid.karchiver.data
 import android.content.Context
 import android.media.MediaScannerConnection
 import java.io.File
+import java.io.IOException
+import java.nio.file.DirectoryIteratorException
 import java.nio.file.Files
 
 object MediaScanHelper {
@@ -11,40 +13,39 @@ object MediaScanHelper {
     private const val BATCH_SIZE = 200
 
     /**
-     * Collects canonical paths for [target] and (if it is a directory) its descendants
-     * in breadth-first order so top-level folders and files are always indexed first.
-     * Symlinks are skipped to avoid cycles.
+     * Collect absolute paths in breadth-first order. Count queued directories
+     * against the same cap as results. Never load and sort a whole large folder
+     * to schedule a bounded, best-effort refresh after a completed operation.
      */
     fun collectScanPaths(target: File, maxEntries: Int = DEFAULT_MAX_ENTRIES): List<String> {
-        if (!target.exists()) return emptyList()
+        if (!target.exists() || isSymlink(target)) return emptyList()
         val limit = maxEntries.coerceAtLeast(1)
         val out = LinkedHashSet<String>()
-        if (target.isFile) {
-            out.add(target.absolutePath)
-            target.parentFile?.takeIf { it.isDirectory }?.let { out.add(it.absolutePath) }
-            return out.toList()
-        }
         val queue = ArrayDeque<File>()
         queue.addLast(target)
         while (queue.isNotEmpty() && out.size < limit) {
             val cur = queue.removeFirst()
             if (isSymlink(cur)) continue
             out.add(cur.absolutePath)
-            if (cur.isDirectory) {
-                val children = cur.listFiles() ?: continue
-                children.sortBy { it.name }
-                for (child in children) {
-                    if (out.size >= limit) break
-                    if (isSymlink(child)) continue
-                    if (child.isDirectory) {
+            if (out.size + queue.size >= limit || !cur.isDirectory) continue
+            try {
+                Files.newDirectoryStream(cur.toPath()).use { children ->
+                    for (entry in children) {
+                        val child = entry.toFile()
+                        if (isSymlink(child)) continue
                         queue.addLast(child)
-                    } else {
-                        out.add(child.absolutePath)
+                        if (out.size + queue.size >= limit) break
                     }
                 }
+            } catch (_: DirectoryIteratorException) {
+                // A removable drive may disappear while the listing is being read.
+            } catch (_: IOException) {
+                // Keep the paths that were available.
+            } catch (_: SecurityException) {
+                // The provider may no longer allow the listing.
             }
         }
-        target.parentFile?.takeIf { it.isDirectory && out.size < limit }?.let {
+        target.parentFile?.takeIf { out.size < limit && it.isDirectory && !isSymlink(it) }?.let {
             out.add(it.absolutePath)
         }
         return out.toList()

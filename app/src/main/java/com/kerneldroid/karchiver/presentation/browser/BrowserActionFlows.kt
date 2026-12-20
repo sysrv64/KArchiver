@@ -5,6 +5,16 @@ package com.kerneldroid.karchiver.presentation.browser
 import android.content.Context
 import android.content.pm.ResolveInfo
 import android.net.Uri
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -32,6 +42,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -57,6 +68,7 @@ import com.kerneldroid.karchiver.presentation.components.AppSymbols
 import com.kerneldroid.karchiver.presentation.components.CreateKind
 import com.kerneldroid.karchiver.presentation.components.CreateNameDialog
 import com.kerneldroid.karchiver.presentation.components.Icon
+import com.kerneldroid.karchiver.ui.theme.KArchiverMotion
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -89,6 +101,7 @@ internal fun BrowserActionFlows(
     activeOp: ArchiveTask?,
     dialogVisible: Boolean,
     verifyActive: Boolean,
+    suppressVerifyDialog: Boolean = false,
     createKind: CreateKind?,
     onDismissCreate: () -> Unit,
     snackbar: SnackbarHostState,
@@ -352,6 +365,11 @@ internal fun BrowserActionFlows(
                         onExternalHandled()
                         vm.verifyArchive(file)
                     }
+                } else {
+                    SheetActionRow(AppSymbols.Description, stringResource(R.string.action_open)) {
+                        onExternalHandled()
+                        vm.openFile(context, file)
+                    }
                 }
                 SheetActionRow(AppSymbols.OpenInNew, stringResource(R.string.action_open_with)) {
                     scope.launch {
@@ -386,96 +404,74 @@ internal fun BrowserActionFlows(
     }
 
     val verifyFile = verify.file
-    val verifyReport = verify.report
-    val verifyError = verify.error
-    if (verifyFile != null && !verify.isLoading && (verifyReport != null || verifyError != null)) {
+    val showStandaloneVerify = !suppressVerifyDialog && verifyFile != null &&
+        (verify.isLoading || verifyActive || verify.report != null || verify.error != null)
+    if (showStandaloneVerify && verifyFile != null) {
         var verifyPassword by remember(verifyFile.absolutePath, verify.passwordUsed) { mutableStateOf("") }
-        val needsVerifyPassword = (verifyReport?.passwordRequired == true) ||
-            verifyError == R.string.browser_password_required || verifyError == R.string.browser_wrong_password
+        val isBusy = verify.isLoading || verifyActive
+        val verifyReport = verify.report
+        val verifyError = verify.error
+        val needsVerifyPassword = !isBusy && ((verifyReport?.passwordRequired == true) ||
+            verifyError == R.string.browser_password_required || verifyError == R.string.browser_wrong_password)
         AlertDialog(
-            onDismissRequest = vm::closeVerify,
+            onDismissRequest = { if (!isBusy) vm.closeVerify() },
             icon = {
                 Icon(
-                    if (verifyReport != null && verifyReport.ok) AppSymbols.Verified else AppSymbols.ErrorOutline,
+                    when {
+                        isBusy -> AppSymbols.Verified
+                        verifyReport != null && verifyReport.ok -> AppSymbols.Verified
+                        else -> AppSymbols.ErrorOutline
+                    },
                     null
                 )
             },
-            title = { Text(verifyFile.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            title = {
+                Text(
+                    if (isBusy) stringResource(R.string.browser_working_with_archive) else verifyFile.name,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            },
             text = {
-                when {
-                    verifyError != null && !needsVerifyPassword -> Text(stringResource(verifyError))
-                    verifyReport == null && !needsVerifyPassword -> Text(stringResource(R.string.browser_verification_failed))
-                    verifyReport != null && !verifyReport.passwordRequired && verifyReport.ok ->
-                        Text(pluralStringResource(R.plurals.browser_archive_ok, verifyReport.entries, verifyReport.entries))
-                    verifyReport != null && !verifyReport.passwordRequired -> {
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(stringResource(R.string.browser_archive_damaged, verifyReport.failures.size, verifyReport.entries))
-                            verifyReport.failures.take(5).forEach { failure ->
-                                Text(
-                                    stringResource(R.string.browser_failure_line, failure.name, failure.reason),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            if (verifyReport.failures.size > 5) {
-                                Text(
-                                    pluralStringResource(
-                                        R.plurals.browser_and_more_failures,
-                                        verifyReport.failures.size - 5,
-                                        verifyReport.failures.size - 5
-                                    ),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
+                VerifyDialogBody(
+                    verify = verify,
+                    isBusy = isBusy,
+                    password = verifyPassword,
+                    onPasswordChange = { verifyPassword = it },
+                    onSubmitPassword = { entered ->
+                        verifyPassword = ""
+                        vm.verifyArchive(verifyFile, entered)
                     }
-                    else -> {
-                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Text(
-                                text = stringResource(verifyError ?: R.string.browser_password_required),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = if (verifyError == R.string.browser_wrong_password) MaterialTheme.colorScheme.error
-                                else MaterialTheme.colorScheme.onSurface
-                            )
-                            PasswordField(
-                                value = verifyPassword,
-                                onValueChange = { verifyPassword = it },
-                                label = stringResource(R.string.word_password),
-                                isError = verifyError == R.string.browser_wrong_password,
-                                onDone = {
-                                    if (verifyPassword.isNotEmpty()) {
-                                        val entered = verifyPassword
-                                        verifyPassword = ""
-                                        vm.verifyArchive(verifyFile, entered)
-                                    }
-                                }
-                            )
-                            Button(
-                                onClick = {
-                                    val entered = verifyPassword
-                                    verifyPassword = ""
-                                    vm.verifyArchive(verifyFile, entered)
-                                },
-                                enabled = verifyPassword.isNotEmpty()
-                            ) { Text(stringResource(R.string.browser_verify_with_password)) }
-                        }
+                )
+            },
+            confirmButton = {
+                when {
+                    isBusy -> TextButton(onClick = { vm.cancelArchiveOp() }) {
+                        Text(stringResource(R.string.action_cancel))
+                    }
+                    needsVerifyPassword -> Button(
+                        onClick = {
+                            val entered = verifyPassword
+                            verifyPassword = ""
+                            vm.verifyArchive(verifyFile, entered)
+                        },
+                        enabled = verifyPassword.isNotEmpty()
+                    ) { Text(stringResource(R.string.browser_verify_with_password)) }
+                    else -> TextButton(onClick = vm::closeVerify) {
+                        Text(stringResource(R.string.action_ok))
                     }
                 }
             },
-            confirmButton = {
-                TextButton(onClick = vm::closeVerify) { Text(stringResource(R.string.action_ok)) }
-            }
+            dismissButton = if (needsVerifyPassword) {
+                { TextButton(onClick = vm::closeVerify) { Text(stringResource(R.string.action_cancel)) } }
+            } else null
         )
     }
 
     ActiveTaskBannerDialog(
         vm = vm,
         activeOp = activeOp,
-        dialogVisible = dialogVisible,
-        verifyActive = verifyActive
+        dialogVisible = dialogVisible
     )
 
     createKind?.let { kind ->
@@ -520,73 +516,155 @@ internal fun BrowserActionFlows(
     }
 }
 
+private val VerifyDialogEasing = CubicBezierEasing(0.05f, 0.7f, 0.1f, 1.0f)
+
+@Composable
+internal fun VerifyDialogBody(
+    verify: VerifyUiState,
+    isBusy: Boolean,
+    password: String,
+    onPasswordChange: (String) -> Unit,
+    onSubmitPassword: (String) -> Unit
+) {
+    val verifyReport = verify.report
+    val verifyError = verify.error
+    val stage = when {
+        isBusy -> 0
+        verifyError != null && verifyError != R.string.browser_password_required && verifyError != R.string.browser_wrong_password -> 1
+        verifyReport == null && verifyError == null -> 1
+        verifyReport != null && !verifyReport.passwordRequired && verifyReport.ok -> 2
+        verifyReport != null && !verifyReport.passwordRequired -> 3
+        else -> 4
+    }
+    AnimatedContent(
+        targetState = stage,
+        contentAlignment = Alignment.TopStart,
+        transitionSpec = {
+            if (KArchiverMotion.enabled) {
+                (fadeIn(animationSpec = tween(160, easing = VerifyDialogEasing)) togetherWith
+                    fadeOut(animationSpec = tween(90)))
+                    .using(SizeTransform(clip = true) { _, _ -> tween(200, easing = VerifyDialogEasing) })
+            } else {
+                (EnterTransition.None togetherWith ExitTransition.None)
+                    .using(SizeTransform(clip = true) { _, _ -> snap() })
+            }
+        },
+        label = "verifyStage"
+    ) { s ->
+        when (s) {
+            0 -> Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                Text(stringResource(R.string.browser_verifying_archive))
+            }
+            1 -> Text(
+                stringResource(verifyError ?: R.string.browser_verification_failed)
+            )
+            2 -> Text(
+                pluralStringResource(
+                    R.plurals.browser_archive_ok,
+                    verifyReport?.entries ?: 0,
+                    verifyReport?.entries ?: 0
+                )
+            )
+            3 -> {
+                val report = verifyReport ?: return@AnimatedContent
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(stringResource(R.string.browser_archive_damaged, report.failures.size, report.entries))
+                    report.failures.take(5).forEach { failure ->
+                        Text(
+                            stringResource(R.string.browser_failure_line, failure.name, failure.reason),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    if (report.failures.size > 5) {
+                        Text(
+                            pluralStringResource(
+                                R.plurals.browser_and_more_failures,
+                                report.failures.size - 5,
+                                report.failures.size - 5
+                            ),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+            else -> Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    text = stringResource(verifyError ?: R.string.browser_password_required),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (verifyError == R.string.browser_wrong_password) MaterialTheme.colorScheme.error
+                    else MaterialTheme.colorScheme.onSurface
+                )
+                PasswordField(
+                    value = password,
+                    onValueChange = onPasswordChange,
+                    label = stringResource(R.string.word_password),
+                    isError = verifyError == R.string.browser_wrong_password,
+                    onDone = {
+                        if (password.isNotEmpty()) {
+                            onSubmitPassword(password)
+                        }
+                    }
+                )
+            }
+        }
+    }
+}
+
 @Composable
 internal fun ActiveTaskBannerDialog(
     vm: BrowserViewModel,
     activeOp: ArchiveTask?,
-    dialogVisible: Boolean,
-    verifyActive: Boolean
+    dialogVisible: Boolean
 ) {
-    if (!((activeOp != null && dialogVisible) || verifyActive)) return
+    if (activeOp == null || !dialogVisible) return
     val context = LocalContext.current
 
-    if (activeOp != null && dialogVisible) {
-        val hasTotal = activeOp.total > 0L
-        val fraction = activeOp.fraction ?: 0f
-        val percent = (fraction * 100).toInt()
-        val titleRes = when (activeOp.kind) {
-            TaskKind.COMPRESS -> R.string.browser_compressing
-            TaskKind.EXTRACT -> R.string.browser_extracting
-            TaskKind.COPY -> R.string.browser_copying
-            TaskKind.MOVE -> R.string.browser_moving
-        }
-        AlertDialog(
-            onDismissRequest = {},
-            title = { Text(stringResource(titleRes)) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text(activeOp.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    if (hasTotal) {
-                        LinearProgressIndicator(
-                            progress = { fraction },
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Text(
-                            stringResource(
-                                R.string.browser_progress_of,
-                                formatBytes(activeOp.done),
-                                formatBytes(activeOp.total),
-                                percent
-                            )
-                        )
-                    } else {
-                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                        Text(stringResource(R.string.browser_working))
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { vm.hideProgressDialog() }) { Text(stringResource(R.string.browser_hide)) }
-            },
-            dismissButton = {
-                TextButton(onClick = { vm.cancelArchiveOp(context) }) { Text(stringResource(R.string.action_cancel)) }
-            }
-        )
-    } else {
-        AlertDialog(
-            onDismissRequest = {},
-            title = { Text(stringResource(R.string.browser_working_with_archive)) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                    Text(stringResource(R.string.browser_verifying_archive))
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { vm.cancelArchiveOp() }) { Text(stringResource(R.string.action_cancel)) }
-            }
-        )
+    val hasTotal = activeOp.total > 0L
+    val fraction = activeOp.fraction ?: 0f
+    val percent = (fraction * 100).toInt()
+    val titleRes = when (activeOp.kind) {
+        TaskKind.COMPRESS -> R.string.browser_compressing
+        TaskKind.EXTRACT -> R.string.browser_extracting
+        TaskKind.COPY -> R.string.browser_copying
+        TaskKind.MOVE -> R.string.browser_moving
     }
+    AlertDialog(
+        onDismissRequest = {},
+        title = { Text(stringResource(titleRes)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(activeOp.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (hasTotal) {
+                    LinearProgressIndicator(
+                        progress = { fraction },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Text(
+                        stringResource(
+                            R.string.browser_progress_of,
+                            formatBytes(activeOp.done),
+                            formatBytes(activeOp.total),
+                            percent
+                        )
+                    )
+                } else {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    Text(stringResource(R.string.browser_working))
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { vm.hideProgressDialog() }) { Text(stringResource(R.string.browser_hide)) }
+        },
+        dismissButton = {
+            TextButton(onClick = { vm.cancelArchiveOp(context) }) { Text(stringResource(R.string.action_cancel)) }
+        }
+    )
 }
 
 internal fun showDeleteResultSnackbar(

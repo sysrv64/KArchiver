@@ -10,7 +10,6 @@ import com.kerneldroid.karchiver.presentation.components.AppSymbol
 import com.kerneldroid.karchiver.presentation.components.Icon
 
 import com.kerneldroid.karchiver.data.formatBytes
-import androidx.activity.compose.BackHandler
 import androidx.annotation.StringRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -42,6 +41,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SegmentedListItem
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -82,6 +82,7 @@ private fun activeStatusRes(status: TaskStatus): Int = when (status) {
 private fun finishedStatusRes(status: TaskStatus): Int = when (status) {
     TaskStatus.DONE -> R.string.archive_status_done
     TaskStatus.FAILED -> R.string.archive_status_failed
+    TaskStatus.PAUSED -> R.string.low_space_zip_phase_paused
     else -> R.string.archive_status_cancelled
 }
 
@@ -98,7 +99,6 @@ fun ProcessesScreen(
     barLifted: Boolean = false,
 
 ) {
-    BackHandler { onBack() }
     val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
     val tasks by TaskManager.tasks.collectAsStateWithLifecycle()
@@ -196,8 +196,14 @@ private fun ActiveTaskRow(task: ArchiveTask, context: android.content.Context, i
             }
         },
         trailingContent = {
-            IconButton(onClick = { TaskManager.cancel(task.id) }) {
-                Icon(AppSymbols.Close, stringResource(R.string.archive_cancel))
+            if (task.cooperativePause) {
+                TextButton(onClick = { TaskManager.cancel(task.id) }) {
+                    Text(stringResource(R.string.low_space_zip_pause))
+                }
+            } else {
+                IconButton(onClick = { TaskManager.cancel(task.id) }) {
+                    Icon(AppSymbols.Close, stringResource(R.string.archive_cancel))
+                }
             }
         }
     ) {

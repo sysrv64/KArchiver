@@ -60,6 +60,8 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DrawerDefaults
 import androidx.compose.material3.DrawerValue
@@ -78,6 +80,7 @@ import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberDrawerState
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -318,13 +321,22 @@ fun KArchiverRoot(
     var demoDragIndex by remember { mutableIntStateOf(-1) }
     var demoDragOffsetPx by remember { mutableFloatStateOf(0f) }
 
-    LaunchedEffect(settings?.drawerGuideCompleted) {
-        val completed = settings?.drawerGuideCompleted ?: return@LaunchedEffect
+    val showBetaDisclaimer = settings?.betaDisclaimerAccepted == false
+
+    LaunchedEffect(settings?.drawerGuideCompleted, settings?.betaDisclaimerAccepted) {
+        val current = settings ?: return@LaunchedEffect
+        val completed = current.drawerGuideCompleted
+        if (!current.betaDisclaimerAccepted) {
+            showDrawerGuidePrompt = false
+            return@LaunchedEffect
+        }
         if (lastGuideCompleted != completed) {
             lastGuideCompleted = completed
             if (!completed && !showDrawerGuideOverlay) {
                 showDrawerGuidePrompt = true
             }
+        } else if (!completed && !showDrawerGuideOverlay) {
+            showDrawerGuidePrompt = true
         }
     }
 
@@ -1006,6 +1018,18 @@ fun KArchiverRoot(
                 targetOffsetX = { (it * KArchiverMotion.WIDTH_FRACTION).toInt() },
                 animationSpec = KArchiverMotion.spatialSpring
             ) + fadeOut(animationSpec = KArchiverMotion.fadeSpring)
+        },
+        predictivePopEnterTransition = {
+            slideInHorizontally(
+                initialOffsetX = { -(it * KArchiverMotion.WIDTH_FRACTION).toInt() },
+                animationSpec = KArchiverMotion.spatialSpring
+            ) + fadeIn(animationSpec = KArchiverMotion.fadeSpring)
+        },
+        predictivePopExitTransition = {
+            slideOutHorizontally(
+                targetOffsetX = { (it * KArchiverMotion.WIDTH_FRACTION).toInt() },
+                animationSpec = KArchiverMotion.spatialSpring
+            ) + fadeOut(animationSpec = KArchiverMotion.fadeSpring)
         }
     ) {
         composable(RootRoute.BROWSER) {
@@ -1190,7 +1214,22 @@ fun KArchiverRoot(
             )
         }
     }
-    if (showDrawerGuidePrompt) {
+    if (showBetaDisclaimer) {
+        AlertDialog(
+            onDismissRequest = {},
+            properties = DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false),
+            icon = { Icon(AppSymbols.Warning, contentDescription = null) },
+            title = { Text(stringResource(R.string.beta_disclaimer_title)) },
+            text = { Text(stringResource(R.string.beta_disclaimer_message)) },
+            confirmButton = {
+                Button(onClick = {
+                    drawerScope.launch { settingsRepo.setBetaDisclaimerAccepted(true) }
+                }) {
+                    Text(stringResource(R.string.beta_disclaimer_accept))
+                }
+            }
+        )
+    } else if (showDrawerGuidePrompt) {
         DrawerGuidePromptDialog(
             onStartGuide = {
                 showDrawerGuidePrompt = false

@@ -1,6 +1,7 @@
 package com.kerneldroid.karchiver.data
 
 import com.kerneldroid.karchiver.data.archive.TaskManager
+import com.kerneldroid.karchiver.data.archive.isArchiveCancellationMessage
 import com.kerneldroid.karchiver.data.elevation.ElevatedFS
 import com.kerneldroid.karchiver.data.elevation.elevatedUidFor
 import com.kerneldroid.karchiver.data.elevation.requireCaps
@@ -12,15 +13,19 @@ import kotlinx.coroutines.withContext
 
 internal const val NATIVE_ENGINE_UNAVAILABLE = "Native archive engine (libkarchiver_rs) is unavailable"
 
+// "Operation not permitted" is a normal provider fallback, not a "ratio" failure.
+private val ratioFailure = Regex("""(?i)(?<![a-z])ratio(?![a-z])""")
+
 internal fun isNonRetryableArchiveError(e: Throwable): Boolean {
-    if (e is CancellationException) return true
+    if (e is CancellationException || e is SecurityException || e is TransferLengthException ||
+        e is TransferSourceChangedException || e is java.nio.file.FileAlreadyExistsException
+    ) return true
     val msg = e.message.orEmpty()
     return msg.contains("wrong password", ignoreCase = true) ||
         msg.contains("password required", ignoreCase = true) ||
-        msg.contains("cancel", ignoreCase = true) ||
-        msg.contains("code=${RustBridge.CODE_CANCELLED}", ignoreCase = true) ||
+        isArchiveCancellationMessage(msg) ||
         msg.contains("limit", ignoreCase = true) ||
-        msg.contains("ratio", ignoreCase = true) ||
+        ratioFailure.containsMatchIn(msg) ||
         msg.contains("bomb", ignoreCase = true) ||
         msg.contains("security", ignoreCase = true) ||
         msg.contains("unsupported", ignoreCase = true) ||
@@ -50,7 +55,17 @@ internal suspend fun FileSystemRepository.compressImpl(
     val bridge = if (safAutoFallback) safBridge else null
     val tmp = tempDir
     val stagingDirs = ArrayList<File>(2)
+    val stop = transferCancellation { taskId > 0L && TaskManager.isCancelled(taskId) }
     try {
+        val split = format == CompressFormat.ZIP && splitSizeBytes > 0L
+        validateCompressionInputs(sources, fixed, split, stop)
+        // Names were reserved against a snapshot in the chooser. A queued
+        // operation or another app may have occupied the name since then.
+        if (existsLocalNoFollow(fixed)) throw java.nio.file.FileAlreadyExistsException(fixed.path)
+        val directParent = fixed.parentFile
+        if (split && directParent?.isDirectory == true && directParent.canRead()) {
+            requireFreshSplitOutput(fixed.name, directParent.list()?.toList())
+        }
         var elevatedStageDir: File? = null
         var safStageDir: File? = null
         var sourcesStagedByElevated = false
@@ -68,11 +83,12 @@ internal suspend fun FileSystemRepository.compressImpl(
                 val staged = ArrayList<File>(sources.size)
                 var ok = true
                 TaskManager.withStaging(taskId) {
-                    for (srcFile in sources) {
+                    for ((index, srcFile) in sources.withIndex()) {
+                        checkTransferActive(stop)
                         if (srcFile.canRead()) {
                             staged.add(srcFile)
                         } else if (canUseElevatedForPath(srcFile.absolutePath, write = false)) {
-                            val dstStage = File(dir, srcFile.name)
+                            val dstStage = File(archiveInputDir(dir, index), srcFile.name)
                             if (elevated.copyInto(srcFile, dstStage) && dstStage.exists()) {
                                 staged.add(dstStage)
                             } else {
@@ -113,12 +129,13 @@ internal suspend fun FileSystemRepository.compressImpl(
                     val staged = ArrayList<File>(sources.size)
                     var stagedOk = true
                     TaskManager.withStaging(taskId) {
-                        for (src in sources) {
+                        for ((index, src) in sources.withIndex()) {
+                            checkTransferActive(stop)
                             if (!bridge.needsStaging(src)) {
                                 staged.add(src)
                                 continue
                             }
-                            val one = bridge.stageInTree(src, safVolumes, root)
+                            val one = bridge.stageInTree(src, safVolumes, archiveInputDir(root, index), stop)
                             if (one == null) {
                                 stagedOk = false
                                 break
@@ -140,7 +157,8 @@ internal suspend fun FileSystemRepository.compressImpl(
                     outFile = File(outDir, fixed.name)
                     destViaSaf = true
                 }
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                e.rethrowIfTransferAborted()
                 if (!sourcesStagedByElevated) effectiveSources = sources
                 if (!destViaElevated) outFile = fixed
                 destViaSaf = false
@@ -148,6 +166,7 @@ internal suspend fun FileSystemRepository.compressImpl(
         }
         val hasPassword = (passwordChars != null && passwordChars.isNotEmpty()) || !password.isNullOrEmpty()
         val result = runCatching {
+            checkTransferActive(stop)
             if (!RustBridge.isLoaded()) {
                 throw IllegalStateException(NATIVE_ENGINE_UNAVAILABLE)
             }
@@ -163,44 +182,56 @@ internal suspend fun FileSystemRepository.compressImpl(
                     RustBridge.compressWithPasswordOptions(taskId, srcPaths, outFile.absolutePath, level, it, encryptHeader)
                 }
             }
+            if (code == RustBridge.CODE_CANCELLED) throw CancellationException("Cancelled")
             if (code != RustBridge.CODE_OK) error("Rust compress failed code=$code")
         }
         val producedFiles: List<File> = if (result.isSuccess && (destViaElevated || destViaSaf)) {
             if (outFile.exists()) {
                 listOf(outFile)
             } else {
-                val prefix = outFile.name + "."
                 outFile.parentFile?.listFiles()
-                    ?.filter { it.isFile && it.name.startsWith(prefix) }
+                    ?.filter { it.isFile && isSplitVolumeOf(it.name, outFile.name) }
                     ?.sortedBy { it.name }
                     .orEmpty()
             }
         } else {
             emptyList()
         }
+        val stagedSplit = producedFiles.firstOrNull()?.let { isSplitVolumeOf(it.name, fixed.name) } == true
         if (result.isSuccess && destViaElevated && elevated != null) {
             val destParent = fixed.parentFile
             val pushed = if (producedFiles.isEmpty() || destParent == null) false else TaskManager.withStaging(taskId) {
-                runCatching {
-                    elevated.mkdirs(destParent)
-                    producedFiles.all { f -> elevated.copyInto(f, File(destParent, f.name)) }
-                }.getOrDefault(false)
+                checkTransferActive(stop)
+                elevated.mkdirs(destParent)
+                val listing = elevated.listFiles(destParent)?.map { it.name }
+                    ?: error("Cannot list destination folder")
+                if (stagedSplit) {
+                    requireFreshSplitOutput(fixed.name, listing)
+                } else if (listing.any { it.equals(fixed.name, ignoreCase = true) }) {
+                    throw java.nio.file.FileAlreadyExistsException(fixed.path)
+                }
+                producedFiles.all { f ->
+                    checkTransferActive(stop)
+                    elevated.copyInto(f, File(destParent, f.name))
+                }
             }
             if (pushed) Result.success(Unit) else Result.failure(Exception("Could not write file"))
         } else if (result.isSuccess && destViaSaf) {
             val destParent = fixed.parentFile
             val pushed = if (bridge == null || destParent == null || producedFiles.isEmpty()) false else TaskManager.withStaging(taskId) {
-                try {
-                    val items = producedFiles.map { f -> CopyItem(f, f.name) }
-                    bridge.copyInTree(items, destParent, false, safVolumes)
-                } catch (_: Exception) {
-                    false
+                checkTransferActive(stop)
+                if (stagedSplit) {
+                    requireFreshSplitOutput(fixed.name, bridge.itemsFor(destParent, safVolumes)?.map { it.name })
                 }
+                val items = producedFiles.map { f -> CopyItem(f, f.name, replaceExisting = false) }
+                bridge.copyInTree(items, destParent, false, safVolumes, stop)
             }
             if (pushed) Result.success(Unit) else Result.failure(Exception("Could not write file"))
         } else {
             result
         }
+    } catch (e: Exception) {
+        Result.failure(e)
     } finally {
         for (dir in stagingDirs) {
             runCatching { deleteSingle(dir) }
@@ -220,10 +251,13 @@ internal suspend fun FileSystemRepository.extractImpl(
     passwordChars: CharArray?
 ): Result<Unit> = withContext(Dispatchers.IO) {
     if (onlyNames != null && onlyNames.isEmpty()) return@withContext Result.success(Unit)
+    val stop = transferCancellation { taskId > 0L && TaskManager.isCancelled(taskId) }
     runCatching {
+        checkTransferActive(stop)
         normalExtract(archive, destDir, password, onlyNames, taskId, relaxLimits, passwordChars)
     }.recoverCatching { e ->
         if (isNonRetryableArchiveError(e)) throw e
+        checkTransferActive(stop)
         if (onlyNames == null && !relaxLimits && tryPfdExtract(archive, destDir, password, taskId, passwordChars)) return@recoverCatching
         if (trySafExtract(archive, destDir, password, onlyNames, taskId, relaxLimits, passwordChars)) return@recoverCatching
         val eng = elevated ?: throw e
@@ -278,6 +312,8 @@ private suspend fun FileSystemRepository.trySafExtract(
     if (!safAutoFallback) return false
     val bridge = safBridge ?: return false
     val tmp = tempDir ?: return false
+    val stop = transferCancellation { taskId > 0L && TaskManager.isCancelled(taskId) }
+    checkTransferActive(stop)
     val archiveReadable = runCatching { archive.canRead() }.getOrDefault(false)
     val destWritable = runCatching { destDir.canWrite() || (!destDir.exists() && destDir.parentFile?.canWrite() == true) }.getOrDefault(false)
     if (archiveReadable && destWritable) return false
@@ -290,8 +326,9 @@ private suspend fun FileSystemRepository.trySafExtract(
         if (!staging.isDirectory) return false
         try {
             val effective = TaskManager.withStaging(taskId) {
-                bridge.stageArchiveIn(archive, safVolumes, staging)
+                bridge.stageArchiveIn(archive, safVolumes, staging, stop)
             } ?: archive
+            checkTransferActive(stop)
             if (destDir.canWrite()) {
                 try {
                     normalExtract(effective, destDir, password, onlyNames, taskId, relaxLimits, passwordChars)
@@ -311,7 +348,7 @@ private suspend fun FileSystemRepository.trySafExtract(
                     return false
                 }
                 TaskManager.withStaging(taskId) {
-                    bridge.copyStagedOut(work, destDir, safVolumes)
+                    bridge.copyStagedOut(work, destDir, safVolumes, stop, replaceExisting = onlyNames == null)
                 }
             }
         } finally {
@@ -335,6 +372,7 @@ private fun normalExtract(
     relaxLimits: Boolean = false,
     passwordChars: CharArray? = null
 ) {
+    if (taskId > 0L && TaskManager.isCancelled(taskId)) throw CancellationException("Cancelled")
     destDir.mkdirs()
     if (onlyNames != null) {
         extractFilteredLocal(archive, onlyNames, destDir, password, taskId, relaxLimits, passwordChars)
@@ -392,8 +430,11 @@ private suspend fun FileSystemRepository.extractElevated(
     relaxLimits: Boolean = false,
     passwordChars: CharArray? = null
 ): Result<Unit> {
+    val stop = transferCancellation { taskId > 0L && TaskManager.isCancelled(taskId) }
     var stagedOut: File? = null
+    var stagedIn: File? = null
     try {
+        checkTransferActive(stop)
         val needElevatedRead = !archive.canRead()
         val destDirectlyWritable = destDir.canWrite() || (!destDir.exists() && destDir.parentFile?.canWrite() == true)
         if (needElevatedRead && !canUseElevatedForPath(archive.absolutePath, write = false)) {
@@ -417,6 +458,14 @@ private suspend fun FileSystemRepository.extractElevated(
         if (!needElevatedRead) {
             normalExtract(archive, effectiveDest, password, onlyNames, taskId, relaxLimits, passwordChars)
         } else {
+            val inputDir by lazy {
+                val tmp = tempDir ?: error("No temp dir")
+                tmp.mkdirs()
+                File(tmp, "input-" + UUID.randomUUID()).apply {
+                    check(mkdir()) { "Cannot create archive staging folder" }
+                    stagedIn = this
+                }
+            }
             var extractedViaFd = false
             val pfd = eng.openReadFd(archive.absolutePath)
             if (pfd != null) {
@@ -431,7 +480,7 @@ private suspend fun FileSystemRepository.extractElevated(
                         extractedViaFd = true
                     } else {
                         val staged = TaskManager.withStaging(taskId) {
-                            stagePfd(pfd, tempDir ?: error("No temp dir"), "elevated-" + UUID.randomUUID() + "-" + archive.name)
+                            stagePfd(pfd, inputDir, archive.name, stop)
                         }
                         if (staged != null) {
                             try {
@@ -449,9 +498,8 @@ private suspend fun FileSystemRepository.extractElevated(
                 }
             }
             if (!extractedViaFd) {
-                val tmp = tempDir ?: error("No temp dir")
-                tmp.mkdirs()
-                val staged = File(tmp, "elevated-" + UUID.randomUUID() + "-" + archive.name)
+                checkTransferActive(stop)
+                val staged = File(inputDir, archive.name)
                 val copiedIn = TaskManager.withStaging(taskId) { eng.copyInto(archive, staged) }
                 if (!copiedIn) error("Cannot read file")
                 try {
@@ -464,9 +512,11 @@ private suspend fun FileSystemRepository.extractElevated(
         val outDir = stagedOut
         if (outDir != null) {
             TaskManager.withStaging(taskId) {
+                checkTransferActive(stop)
+                val kids = outDir.listFiles() ?: error("Cannot list staged extraction")
                 eng.mkdirs(destDir)
-                val kids = outDir.listFiles().orEmpty()
                 for (kid in kids) {
+                    checkTransferActive(stop)
                     val target = File(destDir, kid.name)
                     if (!eng.copyInto(kid, target)) error("Could not copy extracted files to destination")
                 }
@@ -478,6 +528,7 @@ private suspend fun FileSystemRepository.extractElevated(
     } catch (e: Exception) {
         return Result.failure(e)
     } finally {
+        runCatching { stagedIn?.let { deleteSingle(it) } }
         runCatching { stagedOut?.let { deleteSingle(it) } }
     }
 }

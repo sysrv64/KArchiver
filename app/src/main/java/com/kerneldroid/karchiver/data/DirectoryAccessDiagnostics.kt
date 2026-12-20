@@ -275,7 +275,8 @@ internal fun classifyDirectoryAccessIssue(
         )
     }
 
-    if (probe.errnoName == "ENOENT" || !probe.exists) {
+    // A denied or failed stat cannot establish that a directory is absent.
+    if (probe.errnoName == "ENOENT" || (probe.errnoName == null && !probe.exists)) {
         return DirectoryAccessIssue(
             reason = DirectoryAccessReason.DIRECTORY_NOT_FOUND,
             errnoName = probe.errnoName ?: "ENOENT",

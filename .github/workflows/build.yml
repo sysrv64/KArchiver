@@ -136,7 +136,7 @@ jobs:
         uses: EmbarkStudios/cargo-deny-action@v2
         with:
           manifest-path: rust/Cargo.toml
-          command: check advisories
+          command: check
 
       - name: Rust clippy lints
         if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.skip_rust_tests == true) }}
@@ -224,12 +224,13 @@ jobs:
 
       - name: Verify APK signatures
         run: |
-          set -e
+          set -euo pipefail
           APKSIGNER=$(ls "$ANDROID_SDK_ROOT"/build-tools/37*/apksigner | head -n 1)
           for apk in app/build/outputs/apk/*/*.apk; do
             [ -f "$apk" ] || continue
             echo "== $apk"
-            "$APKSIGNER" verify --verbose --print-certs "$apk" | grep -E "Verifies|Verified using v2|Signer: certificate (DN|SHA-256 digest)" || true
+            VERIFY_OUT=$("$APKSIGNER" verify --verbose --print-certs "$apk")
+            printf '%s\n' "$VERIFY_OUT" | grep -E "Verifies|Verified using v2|Signer: certificate (DN|SHA-256 digest)" || true
           done
           if [ "$GITHUB_EVENT_NAME" != "pull_request" ] && ls app/build/outputs/apk/release/*-unsigned.apk > /dev/null 2>&1; then
             echo "::error::release APK was produced without a signature"

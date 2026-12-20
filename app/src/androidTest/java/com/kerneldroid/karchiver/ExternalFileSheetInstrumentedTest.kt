@@ -1,0 +1,271 @@
+package com.kerneldroid.karchiver
+
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextReplacement
+import androidx.lifecycle.Lifecycle
+import androidx.test.core.app.ActivityScenario
+import androidx.test.core.app.ApplicationProvider
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
+import androidx.test.runner.lifecycle.Stage
+import com.kerneldroid.karchiver.data.SettingsRepository
+import com.kerneldroid.karchiver.text.api.KArchiverTextRuntime
+import com.kerneldroid.karchiver.text.api.TextAccessMode
+import com.kerneldroid.karchiver.text.api.TextDocumentSource
+import com.kerneldroid.karchiver.text.api.TextSessionStore
+import com.kerneldroid.karchiver.text.ui.KArchiverTextActivity
+import java.io.File
+import java.io.FileOutputStream
+import java.util.UUID
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+
+@OptIn(ExperimentalTestApi::class)
+@RunWith(AndroidJUnit4::class)
+class ExternalFileSheetInstrumentedTest {
+
+    @get:Rule
+    val compose = createEmptyComposeRule()
+
+    private lateinit var context: Context
+    private lateinit var settingsRepo: SettingsRepository
+    private lateinit var workDir: File
+    private var useTextDefaultBefore = false
+
+    @Before
+    fun setUp() {
+        context = ApplicationProvider.getApplicationContext()
+        settingsRepo = SettingsRepository(context)
+        context.getSharedPreferences("karchiver_prefs", Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean("notif_perm_requested", true)
+            .commit()
+        val documents = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS)
+        workDir = File(documents, "karchiver-sheet-${UUID.randomUUID()}")
+        workDir.mkdirs()
+        runBlocking {
+            useTextDefaultBefore = settingsRepo.settings.first().useKarchiverTextDefault
+            settingsRepo.setDrawerGuideCompleted(true)
+        }
+    }
+
+    @After
+    fun tearDown() {
+        finishActivities()
+        if (::workDir.isInitialized) workDir.deleteRecursively()
+        runBlocking {
+            settingsRepo.setUseKarchiverTextDefault(useTextDefaultBefore)
+        }
+    }
+
+    private fun assumeStorageGranted() {
+        val granted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            Environment.isExternalStorageManager()
+        } else {
+            true
+        }
+        assumeTrue("MANAGE_EXTERNAL_STORAGE must be granted before UI tests", granted)
+    }
+
+    private fun incomingViewIntent(file: File, mime: String): Intent =
+        Intent(Intent.ACTION_VIEW).apply {
+            component = ComponentName(context.packageName, "com.kerneldroid.karchiver.MainActivity")
+            setDataAndType(Uri.fromFile(file), mime)
+        }
+
+    private fun activitiesIn(vararg stages: Stage): List<android.app.Activity> {
+        var found: List<android.app.Activity> = emptyList()
+        InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            val monitor = ActivityLifecycleMonitorRegistry.getInstance()
+            found = stages.flatMap { stage -> monitor.getActivitiesInStage(stage) }
+        }
+        return found
+    }
+
+    private fun textActivities(): List<KArchiverTextActivity> =
+        activitiesIn(Stage.RESUMED, Stage.PAUSED, Stage.STARTED, Stage.CREATED, Stage.STOPPED)
+            .filterIsInstance<KArchiverTextActivity>()
+
+    private fun mainActivityResumed(): Boolean =
+        activitiesIn(Stage.RESUMED).any { it is MainActivity }
+
+    private fun finishActivities() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        instrumentation.runOnMainSync {
+            val monitor = ActivityLifecycleMonitorRegistry.getInstance()
+            listOf(Stage.RESUMED, Stage.PAUSED, Stage.STARTED, Stage.CREATED, Stage.STOPPED)
+                .flatMap { stage -> monitor.getActivitiesInStage(stage) }
+                .forEach { it.finish() }
+        }
+        instrumentation.waitForIdleSync()
+    }
+
+    private fun launchWithSheet(file: File, mime: String) {
+        val openWith = context.getString(R.string.action_open_with)
+        context.startActivity(
+            incomingViewIntent(file, mime).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+        )
+        compose.waitUntil(15_000) {
+            compose.onAllNodesWithText(openWith).fetchSemanticsNodes().isNotEmpty() &&
+                compose.onAllNodesWithText(file.name).fetchSemanticsNodes().isNotEmpty()
+        }
+    }
+
+    @Test
+    fun externalTextSheetShowsOpenAboveOpenWith() {
+        assumeStorageGranted()
+        val file = File(workDir, "sheet_open.txt").apply { writeText("sheet payload") }
+        val open = context.getString(R.string.action_open)
+        val openWith = context.getString(R.string.action_open_with)
+        launchWithSheet(file, "text/plain")
+        val openNodes = compose.onAllNodesWithText(open).fetchSemanticsNodes()
+        val openWithNodes = compose.onAllNodesWithText(openWith).fetchSemanticsNodes()
+        assertEquals(1, openNodes.size)
+        assertEquals(1, openWithNodes.size)
+        assertTrue(openNodes.single().boundsInRoot.top < openWithNodes.single().boundsInRoot.top)
+        listOf(
+            R.string.action_share,
+            R.string.action_properties,
+            R.string.browser_copy_path
+        ).forEach { id ->
+            assertEquals(1, compose.onAllNodesWithText(context.getString(id)).fetchSemanticsNodes().size)
+        }
+        assertTrue(compose.onAllNodesWithText(context.getString(R.string.browser_preview)).fetchSemanticsNodes().isEmpty())
+    }
+
+    @Test
+    fun externalArchiveSheetKeepsArchiveActionsWithoutOpen() {
+        assumeStorageGranted()
+        val archive = File(workDir, "sheet_archive.zip")
+        ZipOutputStream(FileOutputStream(archive)).use { zos ->
+            zos.putNextEntry(ZipEntry("inside.txt"))
+            zos.write("zip entry".toByteArray(Charsets.UTF_8))
+            zos.closeEntry()
+        }
+        launchWithSheet(archive, "application/zip")
+        listOf(
+            R.string.browser_preview,
+            R.string.action_extract,
+            R.string.browser_verify,
+            R.string.action_open_with
+        ).forEach { id ->
+            assertEquals(1, compose.onAllNodesWithText(context.getString(id)).fetchSemanticsNodes().size)
+        }
+        assertTrue(compose.onAllNodesWithText(context.getString(R.string.action_open)).fetchSemanticsNodes().isEmpty())
+    }
+
+    @Test
+    fun openWithTextDefaultEnabledEditsOriginalFile() {
+        assumeStorageGranted()
+        runBlocking { settingsRepo.setUseKarchiverTextDefault(true) }
+        val file = File(workDir, "sheet_edit.txt").apply { writeText("original external text") }
+        val source = TextDocumentSource.LocalFile(file.absolutePath, TextAccessMode.LOCAL_WRITABLE)
+        val saveDesc = context.getString(com.kerneldroid.karchiver.text.R.string.kt_save)
+        try {
+            launchWithSheet(file, "text/plain")
+            compose.onNodeWithText(context.getString(R.string.action_open)).performClick()
+            compose.waitUntil(15_000) {
+                compose.onAllNodesWithText("original external text", substring = true)
+                    .fetchSemanticsNodes()
+                    .isNotEmpty()
+            }
+            assertEquals(1, textActivities().size)
+            assertTrue(
+                compose.onAllNodesWithText(context.getString(R.string.action_open_with))
+                    .fetchSemanticsNodes()
+                    .isEmpty()
+            )
+            compose.onNode(hasSetTextAction()).performTextReplacement("edited through Open action")
+            compose.waitUntil(5_000) {
+                compose.onAllNodesWithContentDescription(saveDesc).fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNodeWithContentDescription(saveDesc).performClick()
+            compose.waitUntil(10_000) {
+                file.readText(Charsets.UTF_8) == "edited through Open action"
+            }
+            assertEquals("edited through Open action", file.readText(Charsets.UTF_8))
+            assertTrue(workDir.listFiles().orEmpty().none { it.name.endsWith(".kt-tmp") })
+        } finally {
+            TextSessionStore.remove(source.sessionKey)
+        }
+    }
+
+    @Test
+    fun openWithTextDefaultDisabledUsesChooserNotEditor() {
+        assumeStorageGranted()
+        runBlocking { settingsRepo.setUseKarchiverTextDefault(false) }
+        val file = File(workDir, "sheet_chooser.txt").apply { writeText("chooser payload") }
+        launchWithSheet(file, "text/plain")
+        compose.onNodeWithText(context.getString(R.string.action_open)).performClick()
+        compose.waitUntil(10_000) {
+            !mainActivityResumed()
+        }
+        assertTrue(textActivities().isEmpty())
+        compose.waitUntil(20_000) {
+            if (!mainActivityResumed()) {
+                InstrumentationRegistry.getInstrumentation().uiAutomation
+                    .executeShellCommand("input keyevent KEYCODE_BACK").close()
+                Thread.sleep(1_500)
+            }
+            mainActivityResumed()
+        }
+        assertTrue(textActivities().isEmpty())
+        assertTrue(
+            compose.onAllNodesWithText(context.getString(R.string.action_open_with))
+                .fetchSemanticsNodes()
+                .isEmpty()
+        )
+        assertEquals("chooser payload", file.readText(Charsets.UTF_8))
+    }
+
+    @Test
+    fun stagedIncomingCopyOpenedLikeOpenActionStaysReadOnly() {
+        val stageDir = File(File(context.cacheDir, "incoming"), UUID.randomUUID().toString()).apply { mkdirs() }
+        val staged = File(stageDir, "staged_copy.txt").apply { writeText("staged incoming text") }
+        val source = TextDocumentSource.LocalFile(staged.absolutePath, TextAccessMode.LOCAL_WRITABLE)
+        try {
+            val intent = KArchiverTextRuntime.createLaunchIntent(context, source)
+            ActivityScenario.launch<KArchiverTextActivity>(intent).use { scenario ->
+                compose.waitUntil(10_000) {
+                    compose.onAllNodesWithText("staged incoming text", substring = true)
+                        .fetchSemanticsNodes()
+                        .isNotEmpty()
+                }
+                compose.waitUntil(5_000) {
+                    compose.onAllNodesWithText(context.getString(com.kerneldroid.karchiver.text.R.string.kt_read_only_saf))
+                        .fetchSemanticsNodes()
+                        .isNotEmpty()
+                }
+                assertEquals(Lifecycle.State.RESUMED, scenario.state)
+            }
+            assertEquals("staged incoming text", staged.readText(Charsets.UTF_8))
+        } finally {
+            TextSessionStore.remove(source.sessionKey)
+            stageDir.deleteRecursively()
+        }
+    }
+}

@@ -1,7 +1,17 @@
 <resources>
+    <style name="Animation.KArchiver.Dialog" parent="android:Animation.Dialog">
+        <item name="android:windowEnterAnimation">@anim/karchiver_dialog_enter</item>
+        <item name="android:windowExitAnimation">@anim/karchiver_dialog_exit</item>
+    </style>
+
+    <style name="Theme.KArchiver.Dialog" parent="android:Theme.Material.Light.Dialog">
+        <item name="android:windowAnimationStyle">@style/Animation.KArchiver.Dialog</item>
+    </style>
+
     <style name="Theme.KArchiver" parent="android:Theme.Material.Light.NoActionBar">
         <item name="android:windowBackground">@android:color/white</item>
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:dialogTheme">@style/Theme.KArchiver.Dialog</item>
     </style>
 </resources>

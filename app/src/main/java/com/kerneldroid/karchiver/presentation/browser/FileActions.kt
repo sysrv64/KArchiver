@@ -140,7 +140,7 @@ fun FileOverflowMenu(
     onRename: (() -> Unit)? = null,
     onBatchRename: (() -> Unit)? = null,
     onProperties: () -> Unit,
-    onShare: () -> Unit,
+    onShare: (() -> Unit)? = null,
     onOpenWith: () -> Unit,
     onCopyPath: () -> Unit
 ) {
@@ -230,11 +230,13 @@ fun FileOverflowMenu(
         DropdownMenuGroup(
             shapes = MenuDefaults.groupShape(index = if (showTopGroup) 1 else 0, count = if (showTopGroup) 2 else 1)
         ) {
-            DropdownMenuItem(
-                text = { Text(stringResource(R.string.action_share)) },
-                trailingIcon = { Icon(AppSymbols.Share, null, Modifier.size(20.dp)) },
-                onClick = { onDismiss(); onShare() }
-            )
+            if (onShare != null) {
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.action_share)) },
+                    trailingIcon = { Icon(AppSymbols.Share, null, Modifier.size(20.dp)) },
+                    onClick = { onDismiss(); onShare() }
+                )
+            }
             if (single) {
                 DropdownMenuItem(
                     text = { Text(stringResource(R.string.action_open_with)) },
@@ -727,7 +729,7 @@ fun PropertiesSheet(
                         }
                     }
                     else -> {
-                        val cs = checksums!!
+                        val cs = checksums ?: return@Column
                         val hashEntries = remember(cs) {
                             listOf(
                                 "MD5" to cs.md5,
@@ -982,7 +984,16 @@ fun OpenWithDialog(
             } else {
                 LazyColumn {
                     items(apps, key = { it.activityInfo.packageName + it.activityInfo.name }) { app ->
-                        val label = remember(app) { app.loadLabel(packageManager).toString() }
+                        val fallbackLabel = remember(app) {
+                            app.activityInfo.nonLocalizedLabel?.toString()
+                                ?: app.activityInfo.name.substringAfterLast('.')
+                        }
+                        val label by produceState(initialValue = fallbackLabel, app) {
+                            value = withContext(Dispatchers.IO) {
+                                runCatching { app.loadLabel(packageManager).toString() }
+                                    .getOrDefault(fallbackLabel)
+                            }
+                        }
                         val icon by produceState<ImageBitmap?>(initialValue = null, app) {
                             value = withContext(Dispatchers.IO) {
                                 runCatching { app.loadIcon(packageManager).toBitmap().asImageBitmap() }
@@ -1099,6 +1110,19 @@ internal fun joinPaths(files: List<File>, quote: Boolean): String =
         if (quote) "'" + path.replace("'", "'\\''") + "'" else path
     }
 
+internal fun ResolveInfo.isKArchiverText(context: Context): Boolean =
+    activityInfo.packageName == context.packageName &&
+        (activityInfo.name == "com.kerneldroid.karchiver.text.ui.ExternalTextOpenActivity" ||
+            activityInfo.name == "com.kerneldroid.karchiver.text.ui.KArchiverTextActivity")
+
+internal suspend fun queryArchiveOpenWith(context: Context, entryPath: String): List<ResolveInfo> {
+    // FileProvider only builds a URI here. Nothing is created, opened or shared.
+    val name = entryPath.substringAfterLast('/')
+    if (name.isBlank() || name == "." || name == "..") return emptyList()
+    val placeholder = File(context.cacheDir, "explorer-chooser/$name")
+    return queryOpenWith(context, placeholder, FormatRegistry.forExtension(placeholder.extension).mime)
+}
+
 suspend fun queryOpenWith(
     context: Context,
     file: File,
@@ -1129,14 +1153,17 @@ suspend fun queryOpenWith(
                 it.activityInfo.name == textAlias ||
                 it.activityInfo.name == textActivity
         }.toMutableList()
-        if ((FormatRegistry.isTextFile(target.name) || target.extension.equals("svg", ignoreCase = true)) &&
+        val offerTextEditor = FormatRegistry.isTextFile(target.name) ||
+            target.extension.equals("svg", ignoreCase = true) ||
+            (FormatRegistry.isUnrecognizedFile(target.name) && FormatRegistry.isPlainTextFileCandidate(target))
+        if (offerTextEditor &&
             filtered.none { it.activityInfo.packageName == context.packageName }
         ) {
             val ownText = query("text/plain").firstOrNull {
                 it.activityInfo.packageName == context.packageName &&
                     (it.activityInfo.name == textAlias || it.activityInfo.name == textActivity)
             }
-            if (ownText != null) filtered.add(ownText)
+            if (ownText != null) filtered.add(0, ownText)
         }
         filtered.distinctBy { it.activityInfo.packageName + "/" + it.activityInfo.name }
     }
@@ -1165,6 +1192,15 @@ fun launchOpenWith(
             context.startActivity(intent)
             return@runCatching
         }
+        if (needsInstallPermission(context, file, mime, app)) {
+            val settings = Intent(
+                android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                android.net.Uri.parse("package:${context.packageName}")
+            )
+            if (context !is android.app.Activity) settings.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(settings)
+            return@runCatching
+        }
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.provider", file)
         val intent = Intent(Intent.ACTION_VIEW)
             .setDataAndType(uri, mime)
@@ -1175,6 +1211,14 @@ fun launchOpenWith(
         }
         context.startActivity(intent)
     }
+
+private fun needsInstallPermission(context: Context, file: File, mime: String, app: ResolveInfo): Boolean {
+    val isApk = mime == "application/vnd.android.package-archive" ||
+        file.extension.equals("apk", ignoreCase = true)
+    if (!isApk || app.activityInfo.packageName == context.packageName) return false
+    val system = (app.activityInfo.applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0
+    return system && !context.packageManager.canRequestPackageInstalls()
+}
 
 @Composable
 private fun PropRow(label: String, value: String) {
@@ -1197,7 +1241,7 @@ private fun ChecksumRow(
 ) {
     Surface(
         shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        color = MaterialTheme.colorScheme.surfaceContainerHighest,
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))

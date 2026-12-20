@@ -773,7 +773,7 @@ fn search_content_with_reader(
         let scan_res = crate::content_search::with_scan_buf(|buf| -> Result<()> {
             while !scanner.is_done() {
                 check_cancelled()?;
-                let n = limited.read(buf).map_err(classify_io)?;
+                let n = scanner.read_chunk(&mut limited, buf).map_err(classify_io)?;
                 if n == 0 {
                     break;
                 }
@@ -1720,6 +1720,7 @@ pub fn add_files(
     sources: &[PathBuf],
     dest_dir: &str,
 ) -> Result<()> {
+    super::source_names::check_edit_roots(sources)?;
     let additions = collect_tar_add_sources(sources, dest_dir, archive, &Limits::default())?;
     edit_tar(archive, format, &EditOp::Add(&additions))
 }

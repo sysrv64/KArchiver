@@ -3,6 +3,8 @@ package com.kerneldroid.karchiver.presentation.browser
 import android.os.Environment
 import androidx.annotation.StringRes
 import com.kerneldroid.karchiver.R
+import kotlinx.coroutines.CancellationException
+import com.kerneldroid.karchiver.data.archive.isArchiveCancellationMessage
 import com.kerneldroid.karchiver.data.DirectoryAccessIssue
 import com.kerneldroid.karchiver.data.FileItem
 import com.kerneldroid.karchiver.data.PreviewListing
@@ -25,7 +27,8 @@ data class ArchivePreviewUiState(
     val isLoading: Boolean = false,
     val listing: PreviewListing? = null,
     @StringRes val error: Int? = null,
-    val passwordUsed: String = ""
+    val passwordUsed: String = "",
+    val securityNotice: String? = null
 )
 
 data class VerifyUiState(
@@ -56,7 +59,8 @@ sealed interface ConflictRequest {
         override val destDir: File,
         override val existingNames: Set<String>,
         override val names: List<String>,
-        val relaxLimits: Boolean = false
+        val relaxLimits: Boolean = false,
+        val wouldReplaceSource: Boolean = false
     ) : ConflictRequest
 }
 
@@ -96,9 +100,11 @@ data class BrowserUiState(
 internal fun previewArchiveError(e: Throwable): Int {
     val msg = e.message ?: ""
     return when {
+        msg.contains("0x3F", ignoreCase = true) ||
+            msg.contains("disabled key derivation", ignoreCase = true) -> R.string.archive_kdf_disabled_rejected
         msg.contains("wrong password", ignoreCase = true) -> R.string.browser_wrong_password
         msg.contains("password required", ignoreCase = true) -> R.string.browser_password_required
-        msg.contains("cancel", ignoreCase = true) -> R.string.browser_cancelled
+        e is CancellationException || isArchiveCancellationMessage(msg) -> R.string.browser_cancelled
         msg.contains("unsupported", ignoreCase = true) -> R.string.browser_preview_unsupported
         else -> R.string.browser_could_not_read_archive
     }

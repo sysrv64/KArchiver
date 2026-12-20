@@ -54,6 +54,13 @@
     <string name="archive_notif_cancel_all">Отменить все</string>
     <string name="archive_completed">Успешно завершено</string>
     <string name="archive_failed_format">Ошибка: %1$s</string>
+    <string name="archive_output_is_input">Выберите другое имя архива. Это имя совпадает с одним из выбранных файлов.</string>
+    <string name="archive_split_conflict">Укажите новое имя или пустую папку. Здесь нельзя надёжно заменить существующие тома архива.</string>
+    <string name="archive_copy_size_changed">Размер файла изменился при копировании. Проверьте исходный файл и повторите попытку.</string>
+    <string name="archive_copy_source_changed">Исходные данные изменились при копировании. Проверьте файлы и повторите попытку.</string>
+    <string name="archive_extracted_original_kept">Готово. Архив оставлен на месте: исходные файлы изменились или их не удалось проверить.</string>
+    <string name="archive_extracted_cleanup_failed">Распаковка завершена, но не все исходные файлы архива удалось удалить.</string>
+    <string name="archive_service_unavailable">Не удалось запустить службу файловых операций. Откройте приложение и попробуйте ещё раз.</string>
     <string name="archive_operation_failed">Операция не удалась</string>
     <string name="archive_stalled">Операция остановилась (нет прогресса в течение 5 минут)</string>
     <string name="archive_speed_format">%1$s/s</string>
@@ -94,4 +101,7 @@
         <item quantity="many">Осталось ~%1$d часов</item>
         <item quantity="other">Осталось ~%1$d часов</item>
     </plurals>
+    <string name="archive_partial_extraction">Доступные файлы распакованы. Существующие пропущены, архив сохранён.</string>
+    <string name="archive_destination_uncertain">Не удалось проверить содержимое папки. Выберите пустую папку.</string>
+    <string name="archive_would_replace_source">Один из файлов заменит сам архив. Выберите «Пропустить», «Оба» или другую папку.</string>
 </resources>

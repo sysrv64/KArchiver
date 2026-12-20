@@ -366,11 +366,14 @@ fun SettingsArchivesScreen(
 
     showBack: Boolean = true
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
     val scope = rememberCoroutineScope()
     val formats = CompressionLevels.supportedFormats()
     val defaultFormat = settings.defaultCompressFormatEnum()
+    val lowSpaceSupported = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P
     var showDefaultFormatPicker by remember { mutableStateOf(false) }
     var showLevelFormatPicker by remember { mutableStateOf(false) }
+    var showLowSpaceBetaAlert by remember { mutableStateOf(false) }
     var levelFormat by remember { mutableStateOf<CompressFormat?>(null) }
 
     SettingsScaffold(stringResource(R.string.settings_category_archives), onBack, barLifted, showBack = showBack) {
@@ -406,6 +409,58 @@ fun SettingsArchivesScreen(
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(horizontal = 4.dp)
+        )
+        SectionHeader(stringResource(R.string.low_space_zip_section))
+        Column(verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
+            if (lowSpaceSupported) {
+                SettingSwitch(
+                    index = 0,
+                    count = 1,
+                    title = stringResource(R.string.low_space_zip_title),
+                    subtitle = stringResource(R.string.low_space_zip_subtitle),
+                    checked = settings.lowSpaceZipEnabled,
+                    onCheckedChange = { enable ->
+                        if (enable) {
+                            showLowSpaceBetaAlert = true
+                        } else {
+                            scope.launch { repo.setLowSpaceZipEnabled(false) }
+                        }
+                    }
+                )
+            } else {
+                SegmentedListItem(
+                    onClick = {},
+                    shapes = ListItemDefaults.segmentedShapes(index = 0, count = 1),
+                    colors = ListItemDefaults.segmentedColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+                    ),
+                    supportingContent = { Text(stringResource(R.string.low_space_zip_api_note)) }
+                ) {
+                    Text(stringResource(R.string.low_space_zip_title))
+                }
+            }
+        }
+    }
+
+    if (showLowSpaceBetaAlert) {
+        AlertDialog(
+            onDismissRequest = { showLowSpaceBetaAlert = false },
+            icon = { Icon(AppSymbols.Warning, null) },
+            title = { Text(stringResource(R.string.low_space_zip_beta_title)) },
+            text = { Text(stringResource(R.string.low_space_zip_beta_message)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    showLowSpaceBetaAlert = false
+                    scope.launch { repo.setLowSpaceZipEnabled(true) }
+                }) {
+                    Text(stringResource(R.string.low_space_zip_beta_enable))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showLowSpaceBetaAlert = false }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            }
         )
     }
 
@@ -486,7 +541,7 @@ fun SettingsArchivesScreen(
                         modifier = Modifier.heightIn(max = 320.dp),
                         verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
-                        items((spec.min..spec.max).toList()) { level ->
+                        items((spec.min..spec.max).toList(), key = { it }) { level ->
                             val marker = compressionMarkerLabel(CompressionLevels.marker(format, level))
                             ChoiceRow(
                                 selected = level == current,

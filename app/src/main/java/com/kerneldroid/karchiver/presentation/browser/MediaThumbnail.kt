@@ -76,7 +76,7 @@ internal fun FileLeadingContent(
     val context = LocalContext.current
     if (apkSvgEnabled && item.isApkBundle) {
         val apkBitmap by produceState<Bitmap?>(
-            initialValue = ApkIconLoader.peek(item.file),
+            initialValue = ApkIconLoader.peek(item.file.absolutePath, item.lastModified, item.size),
             key1 = item.file.absolutePath,
             key2 = item.lastModified
         ) {

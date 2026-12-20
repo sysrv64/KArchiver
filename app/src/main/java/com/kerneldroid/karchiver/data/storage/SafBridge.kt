@@ -4,11 +4,14 @@ import android.content.Context
 import android.net.Uri
 import com.kerneldroid.karchiver.data.CopyItem
 import com.kerneldroid.karchiver.data.FileItem
+import com.kerneldroid.karchiver.data.checkTransferActive
 import com.kerneldroid.karchiver.data.deleteSingle
+import com.kerneldroid.karchiver.data.rethrowIfTransferAborted
 import com.kerneldroid.karchiver.data.existsLocalNoFollow
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.nio.file.Files
 
 class SafBridge(private val context: Context, private val grants: SafGrants) {
 
@@ -98,11 +101,10 @@ class SafBridge(private val context: Context, private val grants: SafGrants) {
     suspend fun rename(file: File, newName: String, volumes: List<AppVolume>): Boolean =
         withContext(Dispatchers.IO) {
             try {
-                val trimmed = newName.trim()
-                if (trimmed.isEmpty() || trimmed.contains('/')) return@withContext false
+                if (!SafFs.isSafeDocumentName(newName)) return@withContext false
                 val binding = bindingFor(file, volumes, forWrite = true) ?: return@withContext false
                 if (binding.third.isEmpty()) return@withContext false
-                SafFs.rename(appContext, binding.second, binding.third, trimmed)
+                SafFs.rename(appContext, binding.second, binding.third, newName)
             } catch (_: Exception) {
                 false
             }
@@ -112,15 +114,19 @@ class SafBridge(private val context: Context, private val grants: SafGrants) {
         items: List<CopyItem>,
         destDir: File,
         move: Boolean,
-        volumes: List<AppVolume>
+        volumes: List<AppVolume>,
+        isCancelled: () -> Boolean = { false }
     ): Boolean = withContext(Dispatchers.IO) {
         var stagingDir: File? = null
         try {
             val binding = bindingFor(destDir, volumes, forWrite = true) ?: return@withContext false
+            // A top-level link is an actual requested item, not a skippable child.
+            if (items.any { Files.isSymbolicLink(it.source.toPath()) }) return@withContext false
             if (move && items.any { existsLocalNoFollow(it.source) && !com.kerneldroid.karchiver.data.isLinkFreeTree(it.source) }) {
                 return@withContext false
             }
             for (item in items) {
+                checkTransferActive(isCancelled)
                 val effectiveSource = if (item.source.canRead()) {
                     item.source
                 } else {
@@ -128,13 +134,15 @@ class SafBridge(private val context: Context, private val grants: SafGrants) {
                         mkdirs()
                         stagingDir = this
                     }
-                    stageInTree(item.source, volumes, dir) ?: return@withContext false
+                    stageInTree(item.source, volumes, dir, isCancelled) ?: return@withContext false
                 }
                 try {
                     if (!effectiveSource.exists()) return@withContext false
-                    if (!SafFs.copyIn(appContext, binding.second, binding.third, effectiveSource, item.destName)) {
-                        return@withContext false
-                    }
+                    val copied = SafFs.copyIn(
+                        appContext, binding.second, binding.third, effectiveSource,
+                        item.destName, item.replaceExisting, isCancelled
+                    )
+                    if (!copied) return@withContext false
                 } finally {
                     if (effectiveSource != item.source) {
                         runCatching { deleteSingle(effectiveSource) }
@@ -143,6 +151,7 @@ class SafBridge(private val context: Context, private val grants: SafGrants) {
             }
             if (move) {
                 for (item in items) {
+                    checkTransferActive(isCancelled)
                     val src = item.source
                     val removed = existsLocalNoFollow(src) && deleteSingle(src)
                     if (!removed) {
@@ -151,54 +160,76 @@ class SafBridge(private val context: Context, private val grants: SafGrants) {
                 }
             }
             true
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            e.rethrowIfTransferAborted()
             false
         } finally {
             stagingDir?.let { runCatching { deleteSingle(it) } }
         }
     }
 
-    suspend fun stageInTree(src: File, volumes: List<AppVolume>, staging: File): File? =
+    suspend fun stageInTree(
+        src: File,
+        volumes: List<AppVolume>,
+        staging: File,
+        isCancelled: () -> Boolean = { false }
+    ): File? =
         withContext(Dispatchers.IO) {
             try {
+                checkTransferActive(isCancelled)
                 if (src.canRead()) return@withContext src
                 val binding = bindingFor(src, volumes) ?: return@withContext null
                 if (binding.third.isEmpty()) return@withContext null
                 staging.mkdirs()
                 if (!staging.isDirectory) return@withContext null
                 val dst = uniqueFile(staging, src.name.ifEmpty { "staged" })
-                if (!SafFs.copyOut(appContext, binding.second, binding.third, dst)) {
+                if (!SafFs.copyOut(appContext, binding.second, binding.third, dst, isCancelled)) {
                     try { deleteSingle(dst) } catch (_: Exception) {
                     }
                     return@withContext null
                 }
                 dst
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                e.rethrowIfTransferAborted()
                 null
             }
         }
 
-    suspend fun stageArchiveIn(archive: File, volumes: List<AppVolume>, staging: File): File? {
+    suspend fun stageArchiveIn(
+        archive: File, volumes: List<AppVolume>, staging: File, isCancelled: () -> Boolean = { false }
+    ): File? {
         return try {
-            stageInTree(archive, volumes, staging)
-        } catch (_: Exception) {
+            stageInTree(archive, volumes, staging, isCancelled)
+        } catch (e: Exception) {
+            e.rethrowIfTransferAborted()
             null
         }
     }
 
-    suspend fun copyStagedOut(stagedDir: File, destDir: File, volumes: List<AppVolume>): Boolean =
+    suspend fun copyStagedOut(
+        stagedDir: File,
+        destDir: File,
+        volumes: List<AppVolume>,
+        isCancelled: () -> Boolean = { false },
+        replaceExisting: Boolean = true
+    ): Boolean =
         withContext(Dispatchers.IO) {
             try {
+                checkTransferActive(isCancelled)
                 if (!stagedDir.isDirectory || !stagedDir.canRead()) return@withContext false
                 val binding = bindingFor(destDir, volumes, forWrite = true) ?: return@withContext false
                 val kids = stagedDir.listFiles() ?: return@withContext false
                 for (kid in kids) {
-                    if (!SafFs.copyIn(appContext, binding.second, binding.third, kid)) {
-                        return@withContext false
-                    }
+                    checkTransferActive(isCancelled)
+                    val copied = SafFs.copyIn(
+                        appContext, binding.second, binding.third, kid,
+                        replaceExisting = replaceExisting, isCancelled = isCancelled, mergeDirectories = true
+                    )
+                    if (!copied) return@withContext false
                 }
                 true
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                e.rethrowIfTransferAborted()
                 false
             }
         }

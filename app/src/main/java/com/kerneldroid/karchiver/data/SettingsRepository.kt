@@ -94,6 +94,7 @@ data class AppSettings(
     val systemBrowsing: Boolean = false,
     val drawerTabs: List<String> = DEFAULT_DRAWER_TABS,
     val drawerGuideCompleted: Boolean = false,
+    val betaDisclaimerAccepted: Boolean = false,
     val favoritesCollapsed: Boolean = false,
     val searchInContent: Boolean = false,
     val searchInArchives: Boolean = true,
@@ -109,6 +110,7 @@ data class AppSettings(
     val rarCompressionLevel: Int = 3,
     val quickIconSelect: Boolean = false,
     val useKarchiverTextDefault: Boolean = false,
+    val lowSpaceZipEnabled: Boolean = false,
     val searchHistory: List<String> = emptyList()
 ) {
     val trashEnabled: Boolean get() = drawerTabs.contains(DRAWER_TAB_TRASH)
@@ -135,6 +137,7 @@ class SettingsRepository(private val appContext: Context) {
     private object Keys {
         val OPEN_LAST_FOLDER = booleanPreferencesKey("open_last_folder")
         val USE_KARCHIVER_TEXT_DEFAULT = booleanPreferencesKey("use_karchiver_text_default")
+        val LOW_SPACE_ZIP_ENABLED = booleanPreferencesKey("low_space_zip_enabled")
         val HIDE_HIDDEN = booleanPreferencesKey("hide_hidden")
         val LAST_PATH = stringPreferencesKey("last_path")
         val RECENT_FOLDERS = stringPreferencesKey("recent_folders")
@@ -166,6 +169,7 @@ class SettingsRepository(private val appContext: Context) {
         val HISTORY_ENABLED = booleanPreferencesKey("history_enabled")
         val DRAWER_TABS = stringPreferencesKey("drawer_tabs")
         val DRAWER_GUIDE_COMPLETED = booleanPreferencesKey("drawer_guide_completed")
+        val BETA_DISCLAIMER_ACCEPTED = booleanPreferencesKey("beta_disclaimer_accepted")
         val FAVORITES_COLLAPSED = booleanPreferencesKey("favorites_collapsed")
         val SEARCH_IN_CONTENT = booleanPreferencesKey("search_in_content")
         val SEARCH_IN_ARCHIVES = booleanPreferencesKey("search_in_archives")
@@ -284,6 +288,7 @@ class SettingsRepository(private val appContext: Context) {
         AppSettings(
             openLastFolder = p[Keys.OPEN_LAST_FOLDER] ?: true,
             useKarchiverTextDefault = p[Keys.USE_KARCHIVER_TEXT_DEFAULT] ?: false,
+            lowSpaceZipEnabled = p[Keys.LOW_SPACE_ZIP_ENABLED] ?: false,
             hideHidden = p[Keys.HIDE_HIDDEN] ?: false,
             lastPath = p[Keys.LAST_PATH],
             themeMode = p[Keys.THEME_MODE]?.let { runCatching { ThemeMode.valueOf(it) }.getOrNull() }
@@ -323,6 +328,7 @@ class SettingsRepository(private val appContext: Context) {
             searchCaseSensitive = p[Keys.SEARCH_CASE_SENSITIVE] ?: false,
             searchMaxScanMb = p[Keys.SEARCH_MAX_SCAN_MB] ?: 5,
             drawerGuideCompleted = p[Keys.DRAWER_GUIDE_COMPLETED] ?: false,
+            betaDisclaimerAccepted = p[Keys.BETA_DISCLAIMER_ACCEPTED] ?: false,
             favoritesCollapsed = p[Keys.FAVORITES_COLLAPSED] ?: false,
             defaultCompressFormat = p[Keys.DEFAULT_COMPRESS_FORMAT] ?: CompressFormat.ZIP.name,
             zipCompressionLevel = p[Keys.ZIP_COMPRESSION_LEVEL] ?: 6,
@@ -342,6 +348,9 @@ class SettingsRepository(private val appContext: Context) {
 
     suspend fun setUseKarchiverTextDefault(value: Boolean) =
         appContext.dataStore.edit { it[Keys.USE_KARCHIVER_TEXT_DEFAULT] = value }
+
+    suspend fun setLowSpaceZipEnabled(value: Boolean) =
+        appContext.dataStore.edit { it[Keys.LOW_SPACE_ZIP_ENABLED] = value }
 
     suspend fun setHideHidden(value: Boolean) =
         appContext.dataStore.edit { it[Keys.HIDE_HIDDEN] = value }
@@ -394,6 +403,10 @@ class SettingsRepository(private val appContext: Context) {
 
     suspend fun setDrawerGuideCompleted(value: Boolean) = appContext.dataStore.edit {
         it[Keys.DRAWER_GUIDE_COMPLETED] = value
+    }
+
+    suspend fun setBetaDisclaimerAccepted(value: Boolean) = appContext.dataStore.edit {
+        it[Keys.BETA_DISCLAIMER_ACCEPTED] = value
     }
 
     suspend fun setElevationMode(value: String) =

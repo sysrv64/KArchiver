@@ -14,6 +14,9 @@ fun envValue(name: String): String? =
 
 val releaseKeystore = envValue("KARCHIVER_KEYSTORE")
 val ephemeralDebugKeystore = envValue("KARCHIVER_DEBUG_KEYSTORE")
+// This flag controls a read-only estimate, not extraction or beta mode.
+val bridgeSpaceCheck = providers.gradleProperty("karchiver.bridgeSpaceCheck")
+    .map { it.toBooleanStrict() }.orElse(true)
 val generatedJniLibsDir = layout.buildDirectory.dir("generated/jniLibs")
 
 android {
@@ -53,8 +56,9 @@ android {
         applicationId = "com.kerneldroid.karchiver"
         minSdk = 26
         targetSdk = 37
-        versionCode = 20261202
-        versionName = "2026.12.2-beta"
+        versionCode = 20261203
+        versionName = "2026.12.3-beta"
+        buildConfigField("boolean", "BRIDGE_SPACE_CHECK", bridgeSpaceCheck.get().toString())
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk {
@@ -147,6 +151,8 @@ dependencies {
     implementation(libs.nightzuku.provider)
 
     testImplementation(libs.junit)
+    testImplementation("org.json:json:20240303")
+    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:${libs.versions.coroutines.get()}")
     androidTestImplementation(libs.androidx.junit)
     androidTestImplementation(libs.androidx.espresso.core)
     androidTestImplementation(platform(libs.androidx.compose.bom))

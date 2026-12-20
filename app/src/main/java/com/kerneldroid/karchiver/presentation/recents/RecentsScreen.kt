@@ -8,7 +8,6 @@ package com.kerneldroid.karchiver.presentation.recents
 import com.kerneldroid.karchiver.presentation.components.AppSymbols
 import com.kerneldroid.karchiver.presentation.components.Icon
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -75,7 +74,6 @@ fun RecentsScreen(
     barLifted: Boolean = false,
 
 ) {
-    BackHandler { onBack() }
     val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()

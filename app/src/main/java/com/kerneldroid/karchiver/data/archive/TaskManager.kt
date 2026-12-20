@@ -14,7 +14,7 @@ import kotlinx.coroutines.flow.asStateFlow
 
 enum class TaskKind { EXTRACT, COMPRESS, COPY, MOVE }
 
-enum class TaskStatus { QUEUED, RUNNING, DONE, FAILED, CANCELLED }
+enum class TaskStatus { QUEUED, RUNNING, DONE, FAILED, CANCELLED, PAUSED }
 
 data class ArchiveTask(
     val id: Long,
@@ -29,6 +29,8 @@ data class ArchiveTask(
     val speedText: String? = null,
     val etaText: String? = null,
     val message: String? = null,
+    /** An app-process job that stops at its own safe boundary, not via ArchiveService. */
+    val cooperativePause: Boolean = false,
 ) {
     val isActive: Boolean get() = status == TaskStatus.QUEUED || status == TaskStatus.RUNNING
     val fraction: Float? get() = if (total > 0L) (done.toFloat() / total.toFloat()).coerceIn(0f, 1f) else null
@@ -47,6 +49,7 @@ object TaskManager {
     private val lock = Any()
     private val nextId = AtomicLong(0L)
     private val byId = LinkedHashMap<Long, ArchiveTask>()
+    private val pendingStarts = HashMap<Long, OpSpec?>()
     private val completions = ConcurrentHashMap<Long, CompletableDeferred<ArchiveTask>>()
     internal class ProgressSlot {
         val done = AtomicLong(0L)
@@ -143,7 +146,12 @@ object TaskManager {
     }
 
     fun cancel(id: Long) {
-        cancelledIds.add(id)
+        synchronized(lock) {
+            val task = byId[id]
+            if (task != null && !task.isActive) return
+            if (task != null) cancelledIds.add(id)
+            if (task?.cooperativePause == true) return
+        }
         PasswordVault.wipe(id)
         val hook = onCancelTask
         if (hook != null) {
@@ -157,8 +165,13 @@ object TaskManager {
     }
 
     fun cancelAll() {
-        val activeIds = synchronized(lock) { byId.values.filter { it.isActive }.map { it.id } }
-        cancelledIds.addAll(activeIds)
+        val (activeIds, onlyCooperative) = synchronized(lock) {
+            val active = byId.values.filter { it.isActive }
+            cancelledIds.addAll(active.map { it.id })
+            val nonCooperative = active.filterNot { it.cooperativePause }.map { it.id }
+            nonCooperative to (active.isNotEmpty() && nonCooperative.isEmpty())
+        }
+        if (onlyCooperative) return
         val hook = onCancelAll
         if (hook != null) {
             try {
@@ -167,12 +180,15 @@ object TaskManager {
             } catch (_: Throwable) {
             }
         }
-        cancelLocally()
+        for (id in activeIds) {
+            PasswordVault.wipe(id)
+            markFinished(id, TaskStatus.CANCELLED)
+        }
     }
 
     internal fun markCancelled(id: Long) {
-        if (id > 0L) {
-            cancelledIds.add(id)
+        synchronized(lock) {
+            if (byId[id]?.isActive == true) cancelledIds.add(id)
         }
     }
 
@@ -205,7 +221,13 @@ object TaskManager {
         }
     }
 
-    fun create(kind: TaskKind, title: String, subtitle: String): Long {
+    fun create(kind: TaskKind, title: String, subtitle: String): Long =
+        create(kind, title, subtitle, cooperativePause = false)
+
+    internal fun createCooperativeExtract(title: String, subtitle: String): Long =
+        create(TaskKind.EXTRACT, title, subtitle, cooperativePause = true)
+
+    private fun create(kind: TaskKind, title: String, subtitle: String, cooperativePause: Boolean): Long {
         val id = nextId.incrementAndGet()
         synchronized(lock) {
             val now = System.currentTimeMillis()
@@ -217,7 +239,8 @@ object TaskManager {
                 status = TaskStatus.QUEUED,
                 done = 0L,
                 total = 0L,
-                createdAtMillis = now
+                createdAtMillis = now,
+                cooperativePause = cooperativePause
             )
             completions[id] = CompletableDeferred()
             publishLocked()
@@ -225,7 +248,26 @@ object TaskManager {
         return id
     }
 
+    internal fun registerStart(spec: OpSpec): Boolean = synchronized(lock) {
+        val task = byId[spec.taskId] ?: return@synchronized false
+        if (task.cooperativePause || task.status != TaskStatus.QUEUED || spec.taskId in pendingStarts ||
+            spec.taskId in cancelledIds || task.kind.name != spec.kind.name || spec.sources.isEmpty()
+        ) return@synchronized false
+        pendingStarts[spec.taskId] = spec
+        true
+    }
+
+    internal fun takeStart(id: Long): OpSpec? = synchronized(lock) {
+        val spec = pendingStarts[id] ?: return@synchronized null
+        // The job can remain queued behind another writer. Do not allow a
+        // second registration for the same ID in that interval.
+        pendingStarts[id] = null
+        spec
+    }
+
     fun isActive(id: Long): Boolean = synchronized(lock) { byId[id]?.isActive == true }
+
+    fun isCooperative(id: Long): Boolean = synchronized(lock) { byId[id]?.cooperativePause == true }
 
     fun beginStaging(id: Long) {
         if (id <= 0L) return
@@ -299,33 +341,27 @@ object TaskManager {
 
     fun markFinished(id: Long, status: TaskStatus, message: String? = null) {
         if (status == TaskStatus.QUEUED || status == TaskStatus.RUNNING) return
-        if (status == TaskStatus.CANCELLED) {
-            cancelledIds.add(id)
-        }
-        val finished: ArchiveTask?
-        val evicted: List<Long>
+        val finished: ArchiveTask
+        val completion: CompletableDeferred<ArchiveTask>?
         synchronized(lock) {
-            val task = byId[id]
-            if (task != null && task.isActive) {
-                byId[id] = task.copy(
-                    status = status,
-                    message = message,
-                    finishedAtMillis = System.currentTimeMillis()
-                )
-            }
-            finished = byId[id]
-            evicted = pruneFinishedLocked()
+            val task = byId[id]?.takeIf { it.isActive } ?: return
+            finished = task.copy(
+                status = status,
+                message = message,
+                finishedAtMillis = System.currentTimeMillis()
+            )
+            byId[id] = finished
+            // Capture the waiter before StateFlow publication. A collector can
+            // immediately dismiss this row or clear the entire finished list.
+            completion = completions.remove(id)
+            pendingStarts.remove(id)
+            cancelledIds.remove(id)
+            pruneFinishedLocked()
             publishLocked()
         }
-        if (finished != null && !finished.isActive) {
-            clearStaging(id)
-            clearLiveProgress(id)
-            completions[id]?.complete(finished)
-        }
-        evicted.forEach {
-            completions.remove(it)
-            cancelledIds.remove(it)
-        }
+        clearStaging(id)
+        clearLiveProgress(id)
+        completion?.complete(finished)
     }
 
     suspend fun await(id: Long): ArchiveTask {
@@ -349,49 +385,18 @@ object TaskManager {
         return running + queued + finished
     }
 
-    private fun cancelLocally() {
-        val finished: List<ArchiveTask>
-        val evicted: List<Long>
-        synchronized(lock) {
-            val now = System.currentTimeMillis()
-            val activeIds = byId.values.filter { it.isActive }.map { it.id }
-            for (id in activeIds) {
-                cancelledIds.add(id)
-                val task = byId[id] ?: continue
-                byId[id] = task.copy(
-                    status = TaskStatus.CANCELLED,
-                    finishedAtMillis = now
-                )
-            }
-            finished = activeIds.mapNotNull { byId[it] }
-            evicted = pruneFinishedLocked()
-            publishLocked()
-        }
-        finished.forEach {
-            PasswordVault.wipe(it.id)
-            clearStaging(it.id)
-            clearLiveProgress(it.id)
-            completions[it.id]?.complete(it)
-        }
-        evicted.forEach {
-            completions.remove(it)
-            cancelledIds.remove(it)
-        }
-    }
-
-    private fun pruneFinishedLocked(): List<Long> {
+    private fun pruneFinishedLocked() {
         val finishedTasks = byId.values
             .filter { !it.isActive }
             .sortedWith(
                 compareByDescending<ArchiveTask> { it.finishedAtMillis ?: it.createdAtMillis }
                     .thenByDescending { it.id }
             )
-        if (finishedTasks.size <= MAX_FINISHED_TASKS) return emptyList()
+        if (finishedTasks.size <= MAX_FINISHED_TASKS) return
         val toEvict = finishedTasks.drop(MAX_FINISHED_TASKS).map { it.id }
         for (evictedId in toEvict) {
             byId.remove(evictedId)
         }
-        return toEvict
     }
 
     private inline fun update(id: Long, transform: (ArchiveTask) -> ArchiveTask) {
@@ -408,6 +413,6 @@ object TaskManager {
     private fun publishLocked() {
         val ordered = orderTasks(byId.values.toList())
         _tasks.value = ordered
-        _activeCount.value = ordered.count { it.isActive }
+        _activeCount.value = _tasks.value.count { it.isActive }
     }
 }

@@ -20,6 +20,7 @@ import com.kerneldroid.karchiver.data.MediaScanHelper
 import com.kerneldroid.karchiver.data.RustBridge
 import com.kerneldroid.karchiver.data.SettingsRepository
 import com.kerneldroid.karchiver.data.elevation.elevationEngineFor
+import com.kerneldroid.karchiver.data.isSplitVolumeOf
 import com.kerneldroid.karchiver.data.normalizeArchiveName
 import com.kerneldroid.karchiver.data.storage.AppVolume
 import com.kerneldroid.karchiver.data.storage.SafBridge
@@ -44,27 +45,21 @@ class ArchiveService : Service() {
 
     companion object {
         const val ACTION_START = "com.kerneldroid.karchiver.data.archive.ArchiveService.ACTION_START"
+        const val ACTION_ATTACH_COOPERATIVE = "com.kerneldroid.karchiver.data.archive.ArchiveService.ACTION_ATTACH_COOPERATIVE"
         const val ACTION_CANCEL = "com.kerneldroid.karchiver.data.archive.ArchiveService.ACTION_CANCEL"
-        const val EXTRA_KIND = "extra_kind"
-        const val EXTRA_LABEL = "extra_label"
-        const val EXTRA_SOURCES = "extra_sources"
-        const val EXTRA_ARCHIVE = "extra_archive"
-        const val EXTRA_DEST = "extra_dest"
-        const val EXTRA_FORMAT = "extra_format"
-        const val EXTRA_ELEVATION = "extra_elevation"
-        const val EXTRA_ONLY_NAMES = "extra_only_names"
         const val EXTRA_TASK_ID = "extra_task_id"
-        const val EXTRA_LEVEL = "extra_level"
-        const val EXTRA_ENCRYPT_HEADER = "extra_encrypt_header"
-        const val EXTRA_SPLIT_SIZE_BYTES = "extra_split_size_bytes"
-        const val EXTRA_RELAX_LIMITS = "extra_relax_limits"
-        const val EXTRA_POLICY = "extra_policy"
-        const val EXTRA_EXISTING_NAMES = "extra_existing_names"
         const val CHANNEL_ID = "archive_ops"
         const val DONE_CHANNEL_ID = "archive_done"
         const val NOTIFICATION_ID = 1
         private const val STALL_TIMEOUT_MS = 5L * 60L * 1000L
         private const val WAKELOCK_TIMEOUT_MS = 60L * 60L * 1000L
+
+        fun attachCooperativeTask(context: Context, taskId: Long) {
+            val intent = Intent(context, ArchiveService::class.java)
+                .setAction(ACTION_ATTACH_COOPERATIVE)
+                .putExtra(EXTRA_TASK_ID, taskId)
+            context.startForegroundService(intent)
+        }
 
         fun startExtractTask(
             context: Context,
@@ -76,9 +71,11 @@ class ArchiveService : Service() {
             onlyNames: List<String>? = null,
             relaxLimits: Boolean = false
         ) {
-            val intent = buildExtractIntent(context, taskId, archive, destDir, elevationMode, onlyNames, relaxLimits)
-            if (!password.isNullOrEmpty()) PasswordVault.put(taskId, password)
-            startServiceOrFail(context, taskId, intent, wipePassword = true)
+            val spec = OpSpec(
+                taskId, OpKind.EXTRACT, archive.name, listOf(archive), destDir, elevationMode,
+                onlyNames = onlyNames, relaxLimits = relaxLimits
+            )
+            startServiceOrFail(context, spec, password)
         }
 
         fun startCompressTask(
@@ -93,9 +90,11 @@ class ArchiveService : Service() {
             encryptHeader: Boolean = true,
             splitSizeBytes: Long = 0L
         ) {
-            val intent = buildCompressIntent(context, taskId, sources, dest, format, elevationMode, level, encryptHeader, splitSizeBytes)
-            if (!password.isNullOrEmpty()) PasswordVault.put(taskId, password)
-            startServiceOrFail(context, taskId, intent, wipePassword = true)
+            val spec = OpSpec(
+                taskId, OpKind.COMPRESS, dest.name, sources, dest, elevationMode, format,
+                level = level, encryptHeader = encryptHeader, splitSizeBytes = splitSizeBytes
+            )
+            startServiceOrFail(context, spec, password)
         }
 
         fun startPasteTask(
@@ -109,15 +108,24 @@ class ArchiveService : Service() {
             elevationMode: String,
             label: String? = null
         ) {
-            val intent = buildPasteIntent(context, taskId, sources, destDir, move, policy, existingNames, elevationMode, label)
-            startServiceOrFail(context, taskId, intent, wipePassword = false)
+            val spec = OpSpec(
+                taskId, if (move) OpKind.MOVE else OpKind.COPY,
+                label ?: sources.firstOrNull()?.name ?: destDir.name, sources, destDir, elevationMode,
+                policy = policy, existingNames = existingNames
+            )
+            startServiceOrFail(context, spec, null)
         }
 
-        private fun startServiceOrFail(context: Context, taskId: Long, intent: Intent, wipePassword: Boolean) {
+        private fun startServiceOrFail(context: Context, spec: OpSpec, password: String?) {
+            val taskId = spec.taskId
             try {
-                context.startForegroundService(intent)
+                if (!password.isNullOrEmpty()) PasswordVault.put(taskId, password)
+                check(TaskManager.registerStart(spec)) { "Task could not be queued" }
+                checkNotNull(context.startForegroundService(buildServiceStartIntent(context, taskId))) {
+                    "Archive service unavailable"
+                }
             } catch (t: Throwable) {
-                if (wipePassword) PasswordVault.wipe(taskId)
+                PasswordVault.wipe(taskId)
                 TaskManager.markFinished(taskId, TaskStatus.FAILED, t.message)
                 throw t
             }
@@ -138,11 +146,11 @@ class ArchiveService : Service() {
     private val stallTrackers = HashMap<Long, StallTracker>()
     private val stalledIds = HashSet<Long>()
     private val cancelledIds = HashSet<Long>()
+    private val cooperativeIds = HashSet<Long>()
     private var pollJob: Job? = null
     private var foregroundStarted = false
     private var lastStartId: Int = -1
     private var wakeLock: PowerManager.WakeLock? = null
-    private lateinit var sharedRepo: FileSystemRepository
     private lateinit var sharedGrants: SafGrants
     private lateinit var sharedSettings: SettingsRepository
     @Volatile private var cachedVolumes: List<AppVolume> = emptyList()
@@ -160,10 +168,6 @@ class ArchiveService : Service() {
         super.onCreate()
         sharedGrants = SafGrants(applicationContext)
         sharedSettings = SettingsRepository(applicationContext)
-        sharedRepo = FileSystemRepository().apply {
-            tempDir = cacheDir
-            safBridge = SafBridge(applicationContext, sharedGrants)
-        }
         runCatching {
             ContextCompat.registerReceiver(
                 this,
@@ -196,21 +200,26 @@ class ArchiveService : Service() {
                 if (taskId > 0L) cancelTask(taskId) else cancelAll()
                 return START_NOT_STICKY
             }
-            ACTION_START -> {
-                val spec = parseArchiveOpSpec(intent)
-                if (spec == null) {
-                    val invalidId = intent.getLongExtra(EXTRA_TASK_ID, 0L)
-                    if (invalidId > 0L) {
-                        PasswordVault.wipe(invalidId)
-                        TaskManager.markFinished(invalidId, TaskStatus.FAILED, getString(R.string.archive_operation_failed))
-                    }
-                    ensureForeground()
+            ACTION_ATTACH_COOPERATIVE -> {
+                val id = intent.getLongExtra(EXTRA_TASK_ID, 0L)
+                ensureForeground()
+                val shouldTrack = id > 0L && TaskManager.isActive(id) && TaskManager.isCooperative(id)
+                if (shouldTrack) {
+                    synchronized(lock) { cooperativeIds.add(id) }
+                    startPolling()
+                    acquireWakeLock()
+                    ArchiveNotifications.updateAggregateNotification(this, foregroundStarted)
+                } else {
                     maybeStopIfIdle()
-                    return START_NOT_STICKY
                 }
-                if (!TaskManager.isActive(spec.taskId)) {
-                    PasswordVault.wipe(spec.taskId)
+                return START_NOT_STICKY
+            }
+            ACTION_START -> {
+                val id = intent.getLongExtra(EXTRA_TASK_ID, 0L)
+                val spec = acceptForegroundStart(id, getString(R.string.archive_service_unavailable)) {
                     ensureForeground()
+                }
+                if (spec == null) {
                     maybeStopIfIdle()
                     return START_NOT_STICKY
                 }
@@ -220,7 +229,6 @@ class ArchiveService : Service() {
                         queue.addLast(spec.taskId)
                     }
                 }
-                ensureForeground()
                 startPolling()
                 acquireWakeLock()
                 pump()
@@ -248,8 +256,16 @@ class ArchiveService : Service() {
     private fun pump() {
         synchronized(lock) {
             while (jobs.size < TaskManager.MAX_PARALLEL && queue.isNotEmpty()) {
-                val id = queue.removeFirst()
-                val spec = specs[id] ?: continue
+                val id = queue.first()
+                val spec = specs[id]
+                if (spec == null) {
+                    queue.removeFirst()
+                    continue
+                }
+                // Preserve FIFO for overlapping work. Independent tasks can
+                // still use both worker slots without racing on the same tree.
+                if (jobs.keys.any { running -> specs[running]?.conflictsWith(spec) == true }) break
+                queue.removeFirst()
                 launchOpLocked(spec)
             }
         }
@@ -284,7 +300,7 @@ class ArchiveService : Service() {
             } catch (_: CancellationException) {
                 OpOutcome.Cancelled
             } catch (e: Exception) {
-                mapOpFailure(this, e.message)
+                mapOpFailure(this, e)
             }
             val (stalled, wasCancelled) = synchronized(lock) {
                 stalledIds.remove(id) to cancelledIds.remove(id)
@@ -313,7 +329,11 @@ class ArchiveService : Service() {
     }
 
     private suspend fun executeOp(spec: OpSpec): OpOutcome {
-        val repo = sharedRepo
+        // Volumes, grants and preferences are a per-operation snapshot.
+        val repo = FileSystemRepository().apply {
+            tempDir = cacheDir
+            safBridge = SafBridge(applicationContext, sharedGrants)
+        }
         runCatching {
             repo.safVolumes = freshVolumes()
             repo.safPreferredVolumes = runCatching { sharedGrants.forcedSaf.first() }.getOrDefault(emptySet())
@@ -329,14 +349,10 @@ class ArchiveService : Service() {
         val result = try {
             when (spec.kind) {
                 OpKind.COMPRESS -> {
-                    val sources = spec.srcPaths.orEmpty().map { File(it) }
-                    val dest = File(spec.destPath)
-                    val format = runCatching { CompressFormat.valueOf(spec.formatName ?: CompressFormat.ZIP.name) }
-                        .getOrDefault(CompressFormat.ZIP)
                     repo.compress(
-                        sources = sources,
-                        dest = dest,
-                        format = format,
+                        sources = spec.sources,
+                        dest = spec.dest,
+                        format = spec.format,
                         password = null,
                         taskId = spec.taskId,
                         level = spec.level,
@@ -348,8 +364,8 @@ class ArchiveService : Service() {
                 }
                 OpKind.EXTRACT -> {
                     repo.extract(
-                        File(spec.archivePath ?: ""),
-                        File(spec.destPath),
+                        spec.sources.single(),
+                        spec.dest,
                         null,
                         engine,
                         spec.elevationMode,
@@ -359,53 +375,25 @@ class ArchiveService : Service() {
                         passwordChars = passwordChars
                     )
                 }
-                OpKind.COPY -> {
-                    val sources = spec.srcPaths.orEmpty().map { File(it) }
-                    val policy = spec.policyName?.let { runCatching { ConflictPolicy.valueOf(it) }.getOrNull() }
-                        ?: ConflictPolicy.REPLACE
+                OpKind.COPY, OpKind.MOVE -> {
                     val progressSlot = TaskManager.registerLiveProgress(spec.taskId)
-                    try {
-                        repo.copy(
-                            sources = sources,
-                            destDir = File(spec.destPath),
-                            policy = policy,
-                            existingNames = spec.existingNames?.toSet(),
-                            elevated = engine,
-                            isCancelled = { TaskManager.isCancelled(spec.taskId) || !coroutineCtx.isActive },
-                            onProgress = { done, total ->
-                                progressSlot.total.set(total)
-                                progressSlot.done.set(done)
-                            },
-                            taskId = spec.taskId
-                        )
-                    } finally {
-                        val finalDone = progressSlot.done.get()
-                        val finalTotal = progressSlot.total.get()
-                        TaskManager.clearLiveProgress(spec.taskId)
-                        if (finalTotal > 0L || finalDone > 0L) {
-                            TaskManager.updateProgress(spec.taskId, finalDone, finalTotal)
-                        }
+                    val cancelled = { TaskManager.isCancelled(spec.taskId) || !coroutineCtx.isActive }
+                    val progress = { done: Long, total: Long ->
+                        progressSlot.total.set(total)
+                        progressSlot.done.set(done)
                     }
-                }
-                OpKind.MOVE -> {
-                    val sources = spec.srcPaths.orEmpty().map { File(it) }
-                    val policy = spec.policyName?.let { runCatching { ConflictPolicy.valueOf(it) }.getOrNull() }
-                        ?: ConflictPolicy.REPLACE
-                    val progressSlot = TaskManager.registerLiveProgress(spec.taskId)
                     try {
-                        repo.cut(
-                            sources = sources,
-                            destDir = File(spec.destPath),
-                            policy = policy,
-                            existingNames = spec.existingNames?.toSet(),
-                            elevated = engine,
-                            isCancelled = { TaskManager.isCancelled(spec.taskId) || !coroutineCtx.isActive },
-                            onProgress = { done, total ->
-                                progressSlot.total.set(total)
-                                progressSlot.done.set(done)
-                            },
-                            taskId = spec.taskId
-                        )
+                        if (spec.kind == OpKind.MOVE) {
+                            repo.cut(
+                                spec.sources, spec.dest, spec.policy, spec.existingNames, engine,
+                                cancelled, progress, spec.taskId
+                            )
+                        } else {
+                            repo.copy(
+                                spec.sources, spec.dest, spec.policy, spec.existingNames, engine,
+                                cancelled, progress, spec.taskId
+                            )
+                        }
                     } finally {
                         val finalDone = progressSlot.done.get()
                         val finalTotal = progressSlot.total.get()
@@ -421,30 +409,25 @@ class ArchiveService : Service() {
             PasswordVault.wipe(spec.taskId)
         }
         if (result.isSuccess) {
-            scanOutputs(spec)
+            // A failed scanner notification must not report committed data as lost.
+            try { scanOutputs(spec) } catch (_: RuntimeException) { }
             return OpOutcome.Success
         }
         val error = result.exceptionOrNull()
-        return if (error is CancellationException) OpOutcome.Cancelled else mapOpFailure(this, error?.message)
+        return if (error is CancellationException) OpOutcome.Cancelled else mapOpFailure(this, checkNotNull(error))
     }
 
     private fun scanOutputs(spec: OpSpec) {
         when (spec.kind) {
             OpKind.EXTRACT, OpKind.COPY, OpKind.MOVE -> {
-                MediaScanHelper.scanTree(applicationContext, File(spec.destPath))
+                MediaScanHelper.scanTree(applicationContext, spec.dest)
             }
             OpKind.COMPRESS -> {
-                val rawDest = File(spec.destPath)
-                val format = runCatching { CompressFormat.valueOf(spec.formatName ?: CompressFormat.ZIP.name) }
-                    .getOrDefault(CompressFormat.ZIP)
-                val normalized = File(rawDest.parentFile, normalizeArchiveName(rawDest.name, format))
-                val prefix = normalized.name + "."
+                val rawDest = spec.dest
+                val normalized = File(rawDest.parentFile, normalizeArchiveName(rawDest.name, spec.format))
                 val splitParts = if (spec.splitSizeBytes > 0L) {
                     normalized.parentFile?.listFiles()
-                        ?.filter { f ->
-                            f.isFile && f.name.startsWith(prefix) &&
-                                f.name.removePrefix(prefix).let { tail -> tail.isNotEmpty() && tail.all(Char::isDigit) }
-                        }
+                        ?.filter { f -> f.isFile && isSplitVolumeOf(f.name, normalized.name) }
                         ?.sortedBy { it.name }
                         .orEmpty()
                 } else {
@@ -469,7 +452,9 @@ class ArchiveService : Service() {
         }
         val message = (outcome as? OpOutcome.Failed)?.message
         TaskManager.markFinished(spec.taskId, status, message)
-        ArchiveNotifications.postCompletionNotification(this, spec, outcome)
+        // Notification permission or channel availability may change mid-task.
+        try { ArchiveNotifications.postCompletionNotification(this, spec, outcome) }
+        catch (_: RuntimeException) { }
     }
 
     private fun startPolling() {
@@ -486,7 +471,21 @@ class ArchiveService : Service() {
 
     private fun pollOnce() {
         val ids = synchronized(lock) { jobs.keys.toList() }
-        if (ids.isEmpty()) return
+        val coopDone = synchronized(lock) {
+            val done = cooperativeIds.filterNot { TaskManager.isActive(it) }
+            cooperativeIds.removeAll(done.toSet())
+            done.isNotEmpty()
+        }
+        val hasCoop = synchronized(lock) { cooperativeIds.isNotEmpty() }
+        if (ids.isEmpty() && !hasCoop) {
+            if (coopDone) {
+                scope.launch(Dispatchers.Main.immediate) {
+                    ArchiveNotifications.updateAggregateNotification(this@ArchiveService, foregroundStarted)
+                    maybeStopIfIdle()
+                }
+            }
+            return
+        }
         val now = SystemClock.elapsedRealtime()
         for (id in ids) {
             val (done, total) = readTaskProgress(id)
@@ -497,9 +496,11 @@ class ArchiveService : Service() {
             checkStall(id, done, total, now)
         }
         scope.launch(Dispatchers.Main.immediate) {
-            if (synchronized(lock) { jobs.isNotEmpty() }) {
+            if (synchronized(lock) { jobs.isNotEmpty() || cooperativeIds.isNotEmpty() }) {
                 acquireWakeLock()
                 ArchiveNotifications.updateAggregateNotification(this@ArchiveService, foregroundStarted)
+            } else {
+                maybeStopIfIdle()
             }
         }
     }
@@ -530,6 +531,13 @@ class ArchiveService : Service() {
 
     private fun cancelTask(id: Long) {
         TaskManager.markCancelled(id)
+        val isCoop = synchronized(lock) { cooperativeIds.contains(id) } || TaskManager.isCooperative(id)
+        if (isCoop) {
+            // Cooperative low-space jobs stop at their own verified boundary and mark PAUSED.
+            ArchiveNotifications.updateAggregateNotification(this, foregroundStarted)
+            maybeStopIfIdle()
+            return
+        }
         var removedQueued = false
         synchronized(lock) {
             if (queue.remove(id)) {
@@ -559,11 +567,16 @@ class ArchiveService : Service() {
     private fun cancelAll() {
         val queued: List<Long>
         val running: List<Long>
+        val coop: List<Long>
         synchronized(lock) {
             queued = queue.toList()
             queue.clear()
             running = jobs.keys.toList()
             cancelledIds.addAll(running)
+            coop = cooperativeIds.toList()
+        }
+        for (id in coop) {
+            TaskManager.markCancelled(id)
         }
         for (id in queued) {
             TaskManager.markCancelled(id)
@@ -583,7 +596,7 @@ class ArchiveService : Service() {
 
     private fun maybeStopIfIdle() {
         synchronized(lock) {
-            if (queue.isNotEmpty() || jobs.isNotEmpty()) return
+            if (queue.isNotEmpty() || jobs.isNotEmpty() || cooperativeIds.isNotEmpty()) return
             pollJob?.cancel()
             pollJob = null
             releaseWakeLock()
@@ -683,9 +696,15 @@ class ArchiveService : Service() {
             runCatching { unregisterReceiver(cancelReceiver) }
         }
         val pending: Set<Long>
+        val coop: Set<Long>
         synchronized(lock) {
             pending = HashSet<Long>(queue).apply { addAll(jobs.keys) }
+            coop = HashSet(cooperativeIds)
             queue.clear()
+            cooperativeIds.clear()
+        }
+        for (id in coop) {
+            TaskManager.markCancelled(id)
         }
         for (id in pending) {
             TaskManager.markCancelled(id)

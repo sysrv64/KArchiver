@@ -9,6 +9,7 @@ pub mod content_search;
 pub mod error;
 pub mod format;
 pub mod io_util;
+pub mod lowspace;
 
 mod jni_bridge;
 mod time_util;

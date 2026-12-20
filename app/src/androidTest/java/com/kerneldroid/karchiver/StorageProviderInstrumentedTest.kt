@@ -56,6 +56,17 @@ class StorageProviderInstrumentedTest {
             source.writeText("replacement")
             assertTrue(SafFs.copyIn(context, tree, "nested", source, "copy.txt"))
             assertEquals("replacement", File(root, "nested/copy.txt").readText())
+            val conflict = runCatching {
+                SafFs.copyIn(context, tree, "nested", source, "copy.txt", replaceExisting = false)
+            }
+            assertTrue(conflict.exceptionOrNull() is java.nio.file.FileAlreadyExistsException)
+            var checks = 0
+            val cancelled = runCatching {
+                SafFs.copyIn(context, tree, "nested", source, "copy.txt", isCancelled = { ++checks >= 4 })
+            }
+            assertTrue(cancelled.exceptionOrNull() is kotlinx.coroutines.CancellationException)
+            assertEquals(setOf("empty.txt", "copy.txt"), File(root, "nested").list()!!.toSet())
+            assertEquals("replacement", File(root, "nested/copy.txt").readText())
             val pfd = requireNotNull(SafFs.openReadPfd(context, tree, "nested/copy.txt"))
             assertEquals("replacement", ParcelFileDescriptor.AutoCloseInputStream(pfd).bufferedReader().use { it.readText() })
             assertTrue(SafFs.rename(context, tree, "nested/copy.txt", "renamed.txt"))

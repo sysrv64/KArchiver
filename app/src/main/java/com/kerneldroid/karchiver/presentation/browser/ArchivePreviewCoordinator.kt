@@ -2,6 +2,7 @@ package com.kerneldroid.karchiver.presentation.browser
 
 import androidx.annotation.StringRes
 import com.kerneldroid.karchiver.R
+import com.kerneldroid.karchiver.data.archive.isArchiveCancellationMessage
 import com.kerneldroid.karchiver.data.FileSystemRepository
 import com.kerneldroid.karchiver.data.RustBridge
 import com.kerneldroid.karchiver.data.elevation.ElevatedFS
@@ -44,10 +45,12 @@ internal class ArchivePreviewCoordinator(
             if (token != previewToken) return@launch
             result.fold(
                 onSuccess = { listing ->
+                    val notice = RustBridge.consumeArchiveEditNotice(0L)
                     _preview.value = ArchivePreviewUiState(
                         file = file,
                         listing = listing,
-                        passwordUsed = password
+                        passwordUsed = password,
+                        securityNotice = notice
                     )
                 },
                 onFailure = { e ->
@@ -145,9 +148,11 @@ internal class ArchivePreviewCoordinator(
     private fun verifyMessage(e: Throwable): Int {
         val msg = e.message ?: ""
         return when {
+            msg.contains("0x3F", ignoreCase = true) ||
+                msg.contains("disabled key derivation", ignoreCase = true) -> R.string.archive_kdf_disabled_rejected
             msg.contains("wrong password", ignoreCase = true) -> R.string.browser_wrong_password
             msg.contains("password required", ignoreCase = true) -> R.string.browser_password_required
-            msg.contains("cancel", ignoreCase = true) -> R.string.browser_cancelled
+            e is CancellationException || isArchiveCancellationMessage(msg) -> R.string.browser_cancelled
             else -> R.string.browser_verification_failed
         }
     }

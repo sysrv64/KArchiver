@@ -93,10 +93,29 @@ impl Scanner {
         })
     }
 
+    fn remaining_chunk(&self, capacity: usize) -> usize {
+        self.max_bytes
+            .saturating_sub(self.consumed)
+            .min(capacity as u64) as usize
+    }
+
+    /// Never ask a pull-based decoder for data beyond the requested search prefix.
+    pub(crate) fn read_chunk<R: Read + ?Sized>(
+        &self,
+        reader: &mut R,
+        buf: &mut [u8],
+    ) -> io::Result<usize> {
+        let len = self.remaining_chunk(buf.len());
+        reader.read(&mut buf[..len])
+    }
+
     pub fn feed(&mut self, data: &[u8]) {
         if self.done || data.is_empty() {
             return;
         }
+        // A push decoder (RAR) can supply a longer slice than requested. Probe
+        // only the prefix that is actually eligible for scanning.
+        let data = &data[..self.remaining_chunk(data.len())];
         if self.probe_len < BINARY_PROBE {
             let take = (BINARY_PROBE - self.probe_len).min(data.len());
             if data[..take].contains(&0) {
@@ -106,21 +125,12 @@ impl Scanner {
             }
             self.probe_len += take;
         }
-        let remaining = self.max_bytes.saturating_sub(self.consumed);
-        if remaining == 0 {
-            self.done = true;
-            return;
-        }
-        let take = (data.len() as u64).min(remaining) as usize;
-        self.consumed += take as u64;
-        self.buf.extend_from_slice(&data[..take]);
-        self.drain_lines(false);
-        if self.consumed >= self.max_bytes {
-            self.drain_lines(true);
-        }
-        if self.result.is_some() {
-            self.done = true;
-        }
+        self.consumed += data.len() as u64;
+        self.buf.extend_from_slice(data);
+        let at_end = self.consumed == self.max_bytes;
+        // Draining twice could replace the first match with a later one.
+        self.drain_lines(at_end);
+        self.done = at_end || self.result.is_some();
     }
 
     pub fn is_done(&self) -> bool {
@@ -185,31 +195,39 @@ impl Scanner {
 
     fn match_slice(&mut self, from: usize, to: usize, line_num: u64) -> bool {
         let line = &self.buf[from..to];
-        let at = if self.case_sensitive {
-            find_subslice(line, &self.needle)
-        } else if self.needle_is_ascii {
-            find_subslice_ascii_ignore_case(line, &self.needle)
+        let preview = if self.case_sensitive || self.needle_is_ascii {
+            let at = if self.case_sensitive {
+                find_subslice(line, &self.needle)
+            } else {
+                find_subslice_ascii_ignore_case(line, &self.needle)
+            };
+            at.map(|offset| snippet(line, offset))
         } else {
             let text = String::from_utf8_lossy(line);
             let lower = text.to_lowercase();
             lower.find(&self.needle_lower).map(|lower_idx| {
-                let char_idx = lower[..lower_idx].chars().count();
-                text.char_indices()
-                    .nth(char_idx)
-                    .map(|(i, _)| i)
-                    .unwrap_or_else(|| text.len().min(lower_idx))
+                // Lowercasing a scalar can emit several scalars (e.g. İ).
+                // Map the lowercased *byte* offset back into the displayed text.
+                let mut offset = 0;
+                let mut original = 0;
+                for (idx, ch) in text.char_indices() {
+                    original = idx;
+                    offset += ch.to_lowercase().map(char::len_utf8).sum::<usize>();
+                    if offset > lower_idx {
+                        break;
+                    }
+                }
+                snippet_text(&text, original)
             })
         };
-        match at {
-            Some(at) => {
-                let snippet = snippet(&self.buf[from..to], at);
-                self.result = Some(LineMatch {
-                    line: line_num,
-                    snippet,
-                });
-                true
-            }
-            None => false,
+        if let Some(snippet) = preview {
+            self.result = Some(LineMatch {
+                line: line_num,
+                snippet,
+            });
+            true
+        } else {
+            false
         }
     }
 }
@@ -248,6 +266,15 @@ pub fn find_subslice_ascii_ignore_case(hay: &[u8], needle_lower: &[u8]) -> Optio
 
 pub fn snippet(line: &[u8], at: usize) -> String {
     let text = String::from_utf8_lossy(line);
+    let offset = if matches!(text, std::borrow::Cow::Owned(_)) {
+        String::from_utf8_lossy(&line[..at.min(line.len())]).len()
+    } else {
+        at
+    };
+    snippet_text(&text, offset)
+}
+
+fn snippet_text(text: &str, at: usize) -> String {
     let len = text.len();
     let at = text.floor_char_boundary(at.min(len));
     let mut start = text.floor_char_boundary(at.saturating_sub(SNIPPET_MAX / 3));
@@ -275,7 +302,7 @@ pub fn scan_reader<R: Read>(
     };
     with_scan_buf(|buf| -> io::Result<()> {
         while !scanner.is_done() {
-            let n = reader.read(buf)?;
+            let n = scanner.read_chunk(reader, buf)?;
             if n == 0 {
                 break;
             }
@@ -330,6 +357,47 @@ mod tests {
         let mut cursor = io::Cursor::new(text.into_bytes());
         let found = scan_reader(&mut cursor, "needle", false, 64).unwrap();
         assert!(found.is_none());
+    }
+
+    #[test]
+    fn byte_cap_precedes_the_binary_probe() {
+        let mut scanner = Scanner::new("needle", true, 6).unwrap();
+        scanner.feed(b"needle\0rest");
+        assert_eq!(scanner.finish().unwrap().snippet, "needle");
+    }
+
+    #[test]
+    fn byte_cap_stops_the_reader_without_a_second_read() {
+        let mut cursor = io::Cursor::new(vec![b'm'; SCAN_BUF_CAP * 2]);
+        assert!(scan_reader(&mut cursor, "no", true, 8).unwrap().is_none());
+        assert_eq!(cursor.position(), 8);
+        let mut scanner = Scanner::new("no", true, 8).unwrap();
+        scanner.feed(b"abcdefgh");
+        assert!(scanner.is_done());
+    }
+
+    #[test]
+    fn byte_cap_keeps_the_first_match() {
+        let mut scanner = Scanner::new("a", true, 5).unwrap();
+        scanner.feed(b"a1\na2");
+        let found = scanner.finish().unwrap();
+        assert_eq!((found.line, found.snippet.as_str()), (1, "a1"));
+    }
+
+    #[test]
+    fn expanding_lowercase_preserves_the_match_in_the_snippet() {
+        let text = format!("{}зима{}", "İ".repeat(128), "x".repeat(300));
+        let matched = scan_text(&text, "ЗИМА", false).unwrap();
+        assert!(matched.snippet.contains("зима"));
+    }
+
+    #[test]
+    fn ascii_match_offsets_survive_lossy_preview() {
+        let mut data = vec![0xff; 100];
+        data.extend_from_slice(b"needle");
+        let mut cursor = io::Cursor::new(data);
+        let found = scan_reader(&mut cursor, "NEEDLE", false, DEFAULT_MAX_BYTES).unwrap();
+        assert!(found.unwrap().snippet.contains("needle"));
     }
 
     #[test]

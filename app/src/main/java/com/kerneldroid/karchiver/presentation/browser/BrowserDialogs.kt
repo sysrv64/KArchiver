@@ -254,7 +254,7 @@ internal data class ExtractPasswordRetry(
     val file: File,
     val dest: File,
     val isNewFolder: Boolean,
-    val deleteAfter: Boolean,
+    val deleteAfter: ArchiveDeletionPlan?,
     @androidx.annotation.StringRes val errorRes: Int,
 )
 
@@ -263,7 +263,7 @@ internal data class ExtractLimitRetry(
     val dest: File,
     val password: String,
     val isNewFolder: Boolean,
-    val deleteAfter: Boolean,
+    val deleteAfter: ArchiveDeletionPlan?,
     val reason: String,
 )
 
@@ -349,11 +349,24 @@ internal fun PreviewSheet(
     elevationMode: String = "off",
     barLifted: Boolean = false,
     fallbackExtractDir: File? = null,
+    sortBy: SortBy = SortBy.NAME,
+    sortAscending: Boolean = true,
+    foldersFirst: Boolean = true,
     onDismiss: () -> Unit,
     onExitToFolder: (File) -> Unit,
     onUnlock: (String) -> Unit
 ) {
     val needsPassword = preview.error == R.string.browser_password_required || preview.error == R.string.browser_wrong_password
+    if (preview.isLoading) {
+        AlertDialog(
+            onDismissRequest = onDismiss,
+            icon = { CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 3.dp) },
+            title = { Text(archive.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            confirmButton = {
+                TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_cancel)) }
+            }
+        )
+    }
     if (!needsPassword && !preview.isLoading) {
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         val sheetBandColor = if (barLifted) {
@@ -373,6 +386,11 @@ internal fun PreviewSheet(
                 viewMode = viewMode,
                 elevationMode = elevationMode,
                 fallbackExtractDir = fallbackExtractDir,
+                initialListing = preview.listing,
+                initialNotice = preview.securityNotice,
+                sortBy = sortBy,
+                sortAscending = sortAscending,
+                foldersFirst = foldersFirst,
                 onClose = onDismiss,
                 modifier = Modifier.fillMaxHeight(0.88f),
                 onExitToFolder = onExitToFolder

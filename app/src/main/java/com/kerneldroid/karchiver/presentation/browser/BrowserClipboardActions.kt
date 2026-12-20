@@ -23,6 +23,9 @@ import com.kerneldroid.karchiver.data.archive.TaskManager
 import com.kerneldroid.karchiver.data.archive.TaskStatus
 import com.kerneldroid.karchiver.data.buildCopyPlan
 import com.kerneldroid.karchiver.data.conflictsAmong
+import com.kerneldroid.karchiver.data.isStillEmptyFile
+import com.kerneldroid.karchiver.data.transferCancellation
+import com.kerneldroid.karchiver.data.verifiedCopyTargets
 import com.kerneldroid.karchiver.data.elevation.ElevatedFS
 import com.kerneldroid.karchiver.data.trash.TrashEntry
 import java.io.File
@@ -94,7 +97,7 @@ internal fun BrowserViewModel.performPaste(
         onDone(err)
         return
     }
-    val plan = buildCopyPlan(files, existingNames, policy)
+    val plan = buildCopyPlan(files, existingNames, policy, destDir)
     val startRes = runCatching {
         TaskManager.startPaste(
             context = appContext,
@@ -204,8 +207,11 @@ internal fun BrowserViewModel.deleteSelectionImpl(onDone: (Result<Unit>) -> Unit
                 )
             }
         } else {
-            val staged = if (elevated == null) undoRedo.stageForUndoDelete(appCtx, files) else null
-            if (staged != null && staged.isNotEmpty()) {
+            val stage = runCatching { if (elevated == null) undoRedo.stageForUndoDelete(appCtx, files) else null }
+            val staged = stage.getOrNull()
+            if (stage.isFailure) {
+                Result.failure(stage.exceptionOrNull()!!)
+            } else if (staged != null && staged.isNotEmpty()) {
                 recordOp(ReversibleFileOp.StageDelete(staged))
                 appCtx?.let { ctx ->
                     MediaScanHelper.scanPaths(ctx, files.flatMap { listOfNotNull(it.absolutePath, it.parentFile?.absolutePath) })
@@ -245,8 +251,11 @@ internal fun BrowserViewModel.deleteFilesImpl(files: List<File>, onDone: (Result
             if (report.isComplete) Result.success(Unit)
             else Result.failure(Exception("Could not move to Trash"))
         } else {
-            val staged = if (elevated == null) undoRedo.stageForUndoDelete(appCtx, files) else null
-            if (staged != null && staged.isNotEmpty()) {
+            val stage = runCatching { if (elevated == null) undoRedo.stageForUndoDelete(appCtx, files) else null }
+            val staged = stage.getOrNull()
+            if (stage.isFailure) {
+                Result.failure(stage.exceptionOrNull()!!)
+            } else if (staged != null && staged.isNotEmpty()) {
                 recordOp(ReversibleFileOp.StageDelete(staged))
                 Result.success(Unit)
             } else {
@@ -400,7 +409,7 @@ private suspend fun BrowserViewModel.executeMovePairs(
     var failed: Throwable? = null
     for ((src, dst) in pairs) {
         val res = if (src.parentFile == dst.parentFile) {
-            repository.renameFile(src, dst.name, elevated).map { }
+            repository.renameExact(src, dst.name, elevated).map { }
         } else if (destAlreadyExists(dst, elevated)) {
             Result.failure(java.nio.file.FileAlreadyExistsException(dst.absolutePath))
         } else {
@@ -421,7 +430,7 @@ internal fun BrowserViewModel.undoImpl(onDone: (Result<Unit>) -> Unit) {
             val r: Result<Unit> = when (op) {
                 is ReversibleFileOp.Rename -> {
                     val current = File(op.parent, op.newName)
-                    repository.renameFile(current, op.oldName, elevated).map { }
+                    repository.renameExact(current, op.oldName, elevated).map { }
                 }
                 is ReversibleFileOp.CreateFolder -> {
                     val kids: List<File>? = withContext(Dispatchers.IO) {
@@ -440,14 +449,27 @@ internal fun BrowserViewModel.undoImpl(onDone: (Result<Unit>) -> Unit) {
                         Result.failure(IllegalStateException("Folder is not empty or unreadable"))
                     }
                 }
-                is ReversibleFileOp.CreateFile -> repository.delete(listOf(op.file), elevated)
+                is ReversibleFileOp.CreateFile -> {
+                    if (withContext(Dispatchers.IO) { isStillEmptyFile(op.file) }) {
+                        repository.delete(listOf(op.file), elevated)
+                    } else {
+                        Result.failure(IllegalStateException("File has changed or is unreadable"))
+                    }
+                }
                 is ReversibleFileOp.Move -> {
                     val reversedPairs = op.pairs.asReversed().map { (origSrc, movedDst) -> movedDst to origSrc }
                     executeMovePairs(reversedPairs, elevated)
                 }
                 is ReversibleFileOp.Copy -> {
-                    val created = op.pairs.map { it.second }.filter { elevated != null || it.exists() }
-                    if (created.isEmpty()) Result.success(Unit) else repository.delete(created, elevated)
+                    val checked = withContext(Dispatchers.IO) {
+                        runCatching { verifiedCopyTargets(op.pairs, transferCancellation()) }
+                    }
+                    checked.fold(
+                        onSuccess = { created ->
+                            if (created.isEmpty()) Result.success(Unit) else repository.delete(created, elevated)
+                        },
+                        onFailure = { Result.failure(it) }
+                    )
                 }
                 is ReversibleFileOp.TrashDelete -> {
                     val trash = trashRepo
@@ -496,7 +518,7 @@ internal fun BrowserViewModel.redoImpl(onDone: (Result<Unit>) -> Unit) {
             val r: Result<Unit> = when (op) {
                 is ReversibleFileOp.Rename -> {
                     val current = File(op.parent, op.oldName)
-                    repository.renameFile(current, op.newName, elevated).map { }
+                    repository.renameExact(current, op.newName, elevated).map { }
                 }
                 is ReversibleFileOp.CreateFolder -> {
                     val parent = op.dir.parentFile ?: _state.value.currentDir
@@ -540,7 +562,7 @@ internal fun BrowserViewModel.redoImpl(onDone: (Result<Unit>) -> Unit) {
                 }
                 is ReversibleFileOp.StageDelete -> {
                     val files = op.items.map { File(it.originalPath) }.filter { elevated != null || it.exists() }
-                    val restaged = undoRedo.stageForUndoDelete(appCtx, files)
+                    val restaged = runCatching { undoRedo.stageForUndoDelete(appCtx, files) }.getOrNull()
                     if (restaged != null && restaged.isNotEmpty()) {
                         undoRedo.pushUndo(ReversibleFileOp.StageDelete(restaged))
                         syncUndoRedoState()
@@ -571,31 +593,61 @@ internal fun BrowserViewModel.openFileImpl(context: Context, file: File) {
         }
         if (FormatRegistry.isArchiveFile(file.name)) return@launch
         recordInteraction(file)
-        if (FormatRegistry.isTextFile(file.name)) {
-            val useDefault = runCatching { SettingsRepository(context.applicationContext).settings.first().useKarchiverTextDefault }.getOrDefault(false)
-            if (useDefault) {
-                val intent = KArchiverTextRuntime.createLaunchIntent(
-                    context,
-                    TextDocumentSource.LocalFile(file.absolutePath, TextAccessMode.LOCAL_WRITABLE)
-                ).apply {
-                    if (context !is android.app.Activity) {
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    }
-                }
-                context.startActivity(intent)
-                return@launch
-            }
+        val useDefaultTextEditor = runCatching {
+            SettingsRepository(context.applicationContext).settings.first().useKarchiverTextDefault
+        }.getOrDefault(false)
+        if (FormatRegistry.isTextFile(file.name) && useDefaultTextEditor) {
+            launchDefaultTextEditor(context, file)
+            return@launch
         }
         val canRead = withContext(Dispatchers.IO) { file.canRead() }
-        if (canRead && shareFile(context, file, originalFile = file)) return@launch
+        if (canRead) {
+            val treatAsPlainText = withContext(Dispatchers.IO) {
+                FormatRegistry.isUnrecognizedFile(file.name) && FormatRegistry.isPlainTextFileCandidate(file)
+            }
+            if (treatAsPlainText && useDefaultTextEditor) {
+                launchDefaultTextEditor(context, file)
+                return@launch
+            }
+            if (shareFile(context, file, originalFile = file, treatAsPlainText = treatAsPlainText)) return@launch
+        }
         val staged = repository.stageForOpen(file, elevationEngine()).getOrNull() ?: return@launch
-        shareFile(context, staged, originalFile = file)
+        val stagedPlainText = withContext(Dispatchers.IO) {
+            FormatRegistry.isUnrecognizedFile(staged.name) && FormatRegistry.isPlainTextFileCandidate(staged)
+        }
+        if (stagedPlainText && useDefaultTextEditor) {
+            launchDefaultTextEditor(context, file)
+            return@launch
+        }
+        shareFile(context, staged, originalFile = file, treatAsPlainText = stagedPlainText)
     }
 }
 
-private fun shareFile(context: Context, file: File, originalFile: File = file): Boolean {
+private fun launchDefaultTextEditor(context: Context, file: File) {
+    val intent = KArchiverTextRuntime.createLaunchIntent(
+        context,
+        TextDocumentSource.LocalFile(file.absolutePath, TextAccessMode.LOCAL_WRITABLE)
+    ).apply {
+        if (context !is android.app.Activity) {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+    }
+    context.startActivity(intent)
+}
+
+private fun shareFile(
+    context: Context,
+    file: File,
+    originalFile: File = file,
+    treatAsPlainText: Boolean = false
+): Boolean {
     val ext = file.extension.lowercase()
-    val mime = FormatRegistry.forExtension(ext).mime
+    val rawMime = FormatRegistry.forExtension(ext).mime
+    val mime = if (rawMime == "application/octet-stream" && (FormatRegistry.isTextFile(file.name) || treatAsPlainText)) {
+        "text/plain"
+    } else {
+        rawMime
+    }
     val uri = try {
         FileProvider.getUriForFile(context, "${context.packageName}.provider", file)
     } catch (_: Exception) {
@@ -609,7 +661,9 @@ private fun shareFile(context: Context, file: File, originalFile: File = file): 
     val intent = Intent(Intent.ACTION_VIEW).apply {
         setDataAndType(uri, mime)
         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (context !is android.app.Activity) {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
     }
     try {
         val chooser = Intent.createChooser(intent, file.name).apply {
@@ -621,6 +675,9 @@ private fun shareFile(context: Context, file: File, originalFile: File = file): 
         val fallback = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(uri, "*/*")
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            if (context !is android.app.Activity) {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
         }
         try {
             val chooser = Intent.createChooser(fallback, file.name).apply {
