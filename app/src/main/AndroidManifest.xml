@@ -66,13 +66,6 @@
             </intent-filter>
         </activity>
 
-        <activity
-            android:name="dev.samy.downloads.DownloadsActivity"
-            android:exported="false"
-            android:launchMode="singleTop"
-            android:label="@string/low_space_zip_title"
-            android:theme="@style/Theme.KArchiver.LowSpace" />
-
         <service
             android:name=".data.archive.ArchiveService"
             android:exported="false"

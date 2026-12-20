@@ -8,10 +8,6 @@
         <item name="android:windowAnimationStyle">@style/Animation.KArchiver.Dialog</item>
     </style>
 
-    <style name="Theme.KArchiver.LowSpace" parent="android:Theme.Material.Light.NoActionBar">
-        <item name="android:dialogTheme">@style/Theme.KArchiver.Dialog</item>
-    </style>
-
     <style name="Theme.KArchiver" parent="android:Theme.Material.Light.NoActionBar">
         <item name="android:windowBackground">@android:color/white</item>
         <item name="android:statusBarColor">@android:color/transparent</item>

@@ -411,12 +411,11 @@ fun SettingsArchivesScreen(
             modifier = Modifier.padding(horizontal = 4.dp)
         )
         SectionHeader(stringResource(R.string.low_space_zip_section))
-        val betaCount = if (lowSpaceSupported && settings.lowSpaceZipEnabled) 2 else 1
         Column(verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
             if (lowSpaceSupported) {
                 SettingSwitch(
                     index = 0,
-                    count = betaCount,
+                    count = 1,
                     title = stringResource(R.string.low_space_zip_title),
                     subtitle = stringResource(R.string.low_space_zip_subtitle),
                     checked = settings.lowSpaceZipEnabled,
@@ -438,27 +437,6 @@ fun SettingsArchivesScreen(
                     supportingContent = { Text(stringResource(R.string.low_space_zip_api_note)) }
                 ) {
                     Text(stringResource(R.string.low_space_zip_title))
-                }
-            }
-            if (lowSpaceSupported && settings.lowSpaceZipEnabled) {
-                SegmentedListItem(
-                    onClick = {
-                        context.startActivity(
-                            android.content.Intent(
-                                context,
-                                dev.samy.downloads.DownloadsActivity::class.java
-                            )
-                        )
-                    },
-                    shapes = ListItemDefaults.segmentedShapes(index = 1, count = betaCount),
-                    colors = ListItemDefaults.segmentedColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
-                    ),
-                    leadingContent = { Icon(AppSymbols.FolderOpen, null) },
-                    supportingContent = { Text(stringResource(R.string.low_space_zip_open_subtitle)) },
-                    trailingContent = { Icon(AppSymbols.ChevronRight, null) }
-                ) {
-                    Text(stringResource(R.string.low_space_zip_open))
                 }
             }
         }

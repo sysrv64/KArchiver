@@ -860,6 +860,8 @@ fun BrowserScreen(
         }
     }
 
+    var extractVerifyInline by remember { mutableStateOf(false) }
+
     BrowserActionFlows(
         vm = vm,
         state = state,
@@ -892,6 +894,7 @@ fun BrowserScreen(
         activeOp = activeOp,
         dialogVisible = dialogVisible,
         verifyActive = verifyActive,
+        suppressVerifyDialog = extractVerifyInline && pendingExtract != null,
         createKind = createKind,
         onDismissCreate = { createKind = null },
         snackbar = snackbar,
@@ -913,7 +916,12 @@ fun BrowserScreen(
         vm = vm,
         currentDir = state.currentDir,
         pendingExtract = pendingExtract,
-        onPendingExtractChange = { pendingExtract = it },
+        onPendingExtractChange = {
+            pendingExtract = it
+            if (it == null) extractVerifyInline = false
+        },
+        verify = verify,
+        onInlineVerifyChange = { extractVerifyInline = it },
         snackbar = snackbar,
         scope = scope
     )
