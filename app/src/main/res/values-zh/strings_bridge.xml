@@ -83,4 +83,10 @@
   <string name="low_space_check_fits_low_only">仅在低空间模式下空间足够。</string>
   <string name="low_space_check_fits_normal">常规解压空间充足。</string>
   <string name="low_space_check_short">即使在低空间模式下仍缺少 %1$s。</string>
+  <string name="low_space_check_label_normal">常规解压</string>
+  <string name="low_space_check_label_low">低空间模式</string>
+  <string name="low_space_check_label_copy_fallback">备用复制</string>
+  <string name="low_space_check_label_saved">预计节省</string>
+  <string name="low_space_check_label_available">可用空间</string>
+  <string name="low_space_check_copy_fallback_note">仅在无法原子替换时使用备用复制。</string>
 </resources>

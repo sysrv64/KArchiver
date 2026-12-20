@@ -49,11 +49,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -1093,6 +1095,38 @@ internal fun BrowserExtractFlows(
 }
 
 @Composable
+private fun SpaceMetricRow(
+    label: String,
+    value: String,
+    labelColor: Color = MaterialTheme.colorScheme.onSurfaceVariant,
+    valueColor: Color = MaterialTheme.colorScheme.onSurface,
+    emphasize: Boolean = false
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyMedium,
+            color = labelColor,
+            fontWeight = if (emphasize) FontWeight.Medium else FontWeight.Normal,
+            modifier = Modifier.weight(1f)
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
+            color = valueColor,
+            fontWeight = if (emphasize) FontWeight.SemiBold else FontWeight.Medium,
+            textAlign = TextAlign.End,
+            maxLines = 1,
+            softWrap = false
+        )
+    }
+}
+
+@Composable
 private fun EngineSpaceCheckContent(
     destination: File,
     plan: LowSpacePlan?,
@@ -1100,102 +1134,188 @@ private fun EngineSpaceCheckContent(
 ) {
     Column(
         modifier = Modifier.verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text(
-            text = destination.absolutePath,
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis
-        )
-        when {
-            plan == null -> {
-                Text(stringResource(R.string.bridge_checking))
-                LinearProgressIndicator(Modifier.fillMaxWidth())
-            }
-            !plan.eligible -> {
-                Text(
-                    text = stringResource(lowSpaceFailureRes(plan.failure)),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHighest,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Icon(
+                    AppSymbols.FolderOpen,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp)
                 )
-            }
-            else -> {
-                val badges = buildList {
-                    if (plan.usesZip64) add("ZIP64")
-                    if (plan.requiresPassword) add(stringResource(R.string.word_password))
-                }.joinToString(" · ")
-                Text(
-                    text = stringResource(R.string.low_space_check_contents, plan.fileCount, plan.dirCount) +
-                        if (badges.isNotEmpty()) " · $badges" else "",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    modifier = Modifier.fillMaxWidth()
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
-                    Column(
-                        modifier = Modifier.padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
+                    Text(
+                        text = destination.absolutePath,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (plan != null && plan.eligible) {
+                        val badges = buildList {
+                            if (plan.usesZip64) add("ZIP64")
+                            if (plan.requiresPassword) add(stringResource(R.string.word_password))
+                        }.joinToString(" · ")
                         Text(
-                            text = stringResource(R.string.low_space_check_normal, formatBytes(plan.normalRequiredBytes)),
-                            style = MaterialTheme.typography.bodyMedium
-                        )
-                        Text(
-                            text = stringResource(R.string.low_space_check_low, formatBytes(plan.lowSpaceRequiredBytes)),
-                            style = MaterialTheme.typography.titleSmall,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                        if (plan.copyFallbackRequiredBytes > plan.lowSpaceRequiredBytes) {
-                            Text(
-                                text = stringResource(
-                                    R.string.low_space_zip_copy_fallback_cost,
-                                    formatBytes(plan.copyFallbackRequiredBytes)
-                                ),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        if (plan.savedPeakBytes > 0L) {
-                            Text(
-                                text = stringResource(R.string.low_space_check_saved, formatBytes(plan.savedPeakBytes)),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.tertiary
-                            )
-                        }
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-                        Text(
-                            text = stringResource(R.string.bridge_available, formatBytes(plan.availableBytes)),
-                            style = MaterialTheme.typography.bodyMedium
+                            text = stringResource(R.string.low_space_check_contents, plan.fileCount, plan.dirCount) +
+                                if (badges.isNotEmpty()) " · $badges" else "",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f)
                         )
                     }
                 }
-                val (verdictText, verdictColor) = when {
-                    plan.fitsNormally -> stringResource(R.string.low_space_check_fits_normal) to MaterialTheme.colorScheme.primary
-                    plan.fitsLowSpace -> stringResource(R.string.low_space_check_fits_low_only) to MaterialTheme.colorScheme.tertiary
-                    else -> stringResource(
-                        R.string.low_space_check_short,
-                        formatBytes((plan.lowSpaceRequiredBytes - plan.availableBytes).coerceAtLeast(0L))
-                    ) to MaterialTheme.colorScheme.error
-                }
+            }
+        }
+        when {
+            plan == null -> {
                 Text(
-                    text = verdictText,
+                    stringResource(R.string.bridge_checking),
                     style = MaterialTheme.typography.bodyMedium,
-                    color = verdictColor
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                LinearProgressIndicator(Modifier.fillMaxWidth())
+            }
+            !plan.eligible -> {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = stringResource(lowSpaceFailureRes(plan.failure)),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(14.dp)
+                    )
+                }
+            }
+            else -> {
+                val hasCopyFallback = plan.copyFallbackRequiredBytes > plan.lowSpaceRequiredBytes
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        SpaceMetricRow(
+                            label = stringResource(R.string.low_space_check_label_normal),
+                            value = formatBytes(plan.normalRequiredBytes)
+                        )
+                        SpaceMetricRow(
+                            label = stringResource(R.string.low_space_check_label_low),
+                            value = formatBytes(plan.lowSpaceRequiredBytes),
+                            labelColor = MaterialTheme.colorScheme.primary,
+                            valueColor = MaterialTheme.colorScheme.primary,
+                            emphasize = true
+                        )
+                        if (hasCopyFallback) {
+                            SpaceMetricRow(
+                                label = stringResource(R.string.low_space_check_label_copy_fallback),
+                                value = formatBytes(plan.copyFallbackRequiredBytes),
+                                valueColor = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        if (plan.savedPeakBytes > 0L) {
+                            SpaceMetricRow(
+                                label = stringResource(R.string.low_space_check_label_saved),
+                                value = formatBytes(plan.savedPeakBytes),
+                                labelColor = MaterialTheme.colorScheme.tertiary,
+                                valueColor = MaterialTheme.colorScheme.tertiary
+                            )
+                        }
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                        SpaceMetricRow(
+                            label = stringResource(R.string.low_space_check_label_available),
+                            value = formatBytes(plan.availableBytes),
+                            labelColor = MaterialTheme.colorScheme.onSurface,
+                            valueColor = MaterialTheme.colorScheme.onSurface,
+                            emphasize = true
+                        )
+                    }
+                }
+                val (verdictText, bannerBg, bannerFg, verdictIcon) = when {
+                    plan.fitsNormally -> Quadruple(
+                        stringResource(R.string.low_space_check_fits_normal),
+                        MaterialTheme.colorScheme.primaryContainer,
+                        MaterialTheme.colorScheme.onPrimaryContainer,
+                        AppSymbols.CheckCircle
+                    )
+                    plan.fitsLowSpace -> Quadruple(
+                        stringResource(R.string.low_space_check_fits_low_only),
+                        MaterialTheme.colorScheme.tertiaryContainer,
+                        MaterialTheme.colorScheme.onTertiaryContainer,
+                        AppSymbols.Info
+                    )
+                    else -> Quadruple(
+                        stringResource(
+                            R.string.low_space_check_short,
+                            formatBytes((plan.lowSpaceRequiredBytes - plan.availableBytes).coerceAtLeast(0L))
+                        ),
+                        MaterialTheme.colorScheme.errorContainer,
+                        MaterialTheme.colorScheme.onErrorContainer,
+                        AppSymbols.Warning
+                    )
+                }
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = bannerBg,
+                    contentColor = bannerFg,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(verdictIcon, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Text(
+                            text = verdictText,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                }
+                if (hasCopyFallback) {
+                    Text(
+                        text = stringResource(R.string.low_space_check_copy_fallback_note),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 2.dp)
+                    )
+                }
             }
         }
         if (plan != null) {
-            TextButton(onClick = onRefresh) {
-                Text(stringResource(R.string.bridge_refresh))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End
+            ) {
+                TextButton(onClick = onRefresh) {
+                    Icon(AppSymbols.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(stringResource(R.string.bridge_refresh))
+                }
             }
         }
     }
 }
+
+private data class Quadruple<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
 
 @Composable
 private fun UnifiedSpaceAndLowSpaceCard(
@@ -1212,7 +1332,7 @@ private fun UnifiedSpaceAndLowSpaceCard(
 ) {
     Surface(
         shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        color = MaterialTheme.colorScheme.surfaceContainerHighest,
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
@@ -1251,6 +1371,7 @@ private fun UnifiedSpaceAndLowSpaceCard(
                                 formatBytes(plan.lowSpaceRequiredBytes),
                                 formatBytes(plan.availableBytes)
                             )
+                            showLowSpaceToggle -> stringResource(R.string.low_space_zip_space_card_default)
                             else -> stringResource(lowSpaceFailureRes(plan.failure))
                         }
                         Text(

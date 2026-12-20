@@ -12,12 +12,20 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -31,6 +39,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -39,6 +48,8 @@ import com.kerneldroid.karchiver.R
 import com.kerneldroid.karchiver.data.space.SpaceCheckRequest
 import com.kerneldroid.karchiver.data.space.SpaceCheckResult
 import com.kerneldroid.karchiver.data.space.inspectLocalArchive
+import com.kerneldroid.karchiver.presentation.components.AppSymbols
+import com.kerneldroid.karchiver.presentation.components.Icon
 import com.kerneldroid.karchiver.ui.theme.KArchiverMotion
 import java.math.BigDecimal
 import java.math.RoundingMode
@@ -101,14 +112,34 @@ internal fun SpaceCheckContent(
     }
     Column(
         modifier = Modifier.verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text(
-            request.destination.absolutePath,
-            style = MaterialTheme.typography.bodySmall,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis
-        )
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHighest,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Icon(
+                    AppSymbols.FolderOpen,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp)
+                )
+                Text(
+                    request.destination.absolutePath,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
         AnimatedContent(
             targetState = result,
             contentAlignment = Alignment.TopStart,
@@ -127,7 +158,11 @@ internal fun SpaceCheckContent(
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 when (current) {
                     null -> {
-                        Text(stringResource(R.string.bridge_checking))
+                        Text(
+                            stringResource(R.string.bridge_checking),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                         LinearProgressIndicator(Modifier.fillMaxWidth())
                     }
                     is SpaceCheckResult.Unavailable -> {
@@ -136,29 +171,86 @@ internal fun SpaceCheckContent(
                             SpaceCheckResult.Reason.STALE -> R.string.bridge_stale
                             SpaceCheckResult.Reason.UNSUPPORTED -> R.string.bridge_unsupported
                         }
-                        Text(stringResource(reason))
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                stringResource(reason),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(14.dp)
+                            )
+                        }
                     }
                     is SpaceCheckResult.Estimate -> {
                         val free = current.available
                         val exact = needsExactSpaceAmounts(current.required, free)
-                        Text(
-                            stringResource(R.string.bridge_required, spaceAmount(current.required, true, exact)),
-                            style = MaterialTheme.typography.titleMedium
-                        )
-                        Text(stringResource(R.string.bridge_reserve, spaceAmount(current.reserve, true)))
-                        Text(stringResource(R.string.bridge_available, spaceAmount(free, false, exact)))
-                        if (current.required > free) {
-                            Text(
-                                stringResource(R.string.bridge_shortfall, spaceAmount(current.required - free, true)),
-                                color = MaterialTheme.colorScheme.error
-                            )
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    stringResource(R.string.bridge_required, spaceAmount(current.required, true, exact)),
+                                    style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    stringResource(R.string.bridge_reserve, spaceAmount(current.reserve, true)),
+                                    style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                                Text(
+                                    stringResource(R.string.bridge_available, spaceAmount(free, false, exact)),
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
                         }
-                        Text(stringResource(R.string.bridge_advisory), style = MaterialTheme.typography.bodySmall)
+                        if (current.required > free) {
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = MaterialTheme.colorScheme.errorContainer,
+                                contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Icon(AppSymbols.Warning, null, modifier = Modifier.size(18.dp))
+                                    Text(
+                                        stringResource(R.string.bridge_shortfall, spaceAmount(current.required - free, true)),
+                                        style = MaterialTheme.typography.bodySmall
+                                    )
+                                }
+                            }
+                        }
+                        Text(
+                            stringResource(R.string.bridge_advisory),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 }
                 if (current != null) {
-                    TextButton(onClick = { attempt++ }) {
-                        Text(stringResource(R.string.bridge_refresh))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End
+                    ) {
+                        TextButton(onClick = { attempt++ }) {
+                            Icon(AppSymbols.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(stringResource(R.string.bridge_refresh))
+                        }
                     }
                 }
             }

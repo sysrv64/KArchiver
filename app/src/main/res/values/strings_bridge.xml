@@ -83,4 +83,10 @@
   <string name="low_space_check_fits_low_only">Fits only in Low-space mode.</string>
   <string name="low_space_check_fits_normal">Enough free space for normal extraction.</string>
   <string name="low_space_check_short">Short by %1$s even in Low-space mode.</string>
+  <string name="low_space_check_label_normal">Normal extract</string>
+  <string name="low_space_check_label_low">Low-space mode</string>
+  <string name="low_space_check_label_copy_fallback">Copy fallback</string>
+  <string name="low_space_check_label_saved">Estimated savings</string>
+  <string name="low_space_check_label_available">Available space</string>
+  <string name="low_space_check_copy_fallback_note">Copy fallback applies only if atomic replace is unavailable.</string>
 </resources>
