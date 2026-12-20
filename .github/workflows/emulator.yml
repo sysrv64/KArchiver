@@ -35,7 +35,7 @@ on:
           - light
           - oled
       commit_screenshots:
-        description: "Commit captured PNGs into screenshots/ on this branch"
+        description: "Commit captured WebP screenshots into screenshots/ on this branch"
         type: boolean
         default: true
   workflow_call:
@@ -267,7 +267,7 @@ jobs:
         uses: actions/upload-artifact@v6
         with:
           name: karchiver-screenshots-${{ env.EMULATOR_MODE }}-api${{ env.API_LEVEL }}-${{ env.UI_THEME }}
-          path: screenshots/*.png
+          path: screenshots/*.webp
           if-no-files-found: error
 
       - name: Upload logcat on failure
@@ -287,7 +287,7 @@ jobs:
           set -e
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add screenshots/*.png
+          git add -A screenshots/
           if git diff --cached --quiet; then
             echo "No screenshot changes to commit."
             exit 0

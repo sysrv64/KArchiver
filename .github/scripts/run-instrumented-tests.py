@@ -157,9 +157,29 @@ def push_showcase_assets(assets_dir: Path) -> None:
             )
 
 
+def enable_demo_status_bar() -> None:
+    commands = [
+        ["shell", "settings", "put", "global", "sysui_demo_allowed", "1"],
+        ["shell", "am", "broadcast", "-a", "com.android.systemui.demo", "-e", "command", "enter"],
+        ["shell", "am", "broadcast", "-a", "com.android.systemui.demo", "-e", "command", "clock", "-e", "hhmm", "1200"],
+        ["shell", "am", "broadcast", "-a", "com.android.systemui.demo", "-e", "command", "network", "-e", "wifi", "show", "-e", "level", "4"],
+        ["shell", "am", "broadcast", "-a", "com.android.systemui.demo", "-e", "command", "network", "-e", "mobile", "show", "-e", "datatype", "none", "-e", "level", "4"],
+        ["shell", "am", "broadcast", "-a", "com.android.systemui.demo", "-e", "command", "notifications", "-e", "visible", "false"],
+        ["shell", "am", "broadcast", "-a", "com.android.systemui.demo", "-e", "command", "battery", "-e", "level", "100", "-e", "plugged", "false"],
+    ]
+    for cmd in commands:
+        run_adb(cmd, check=False, capture=True)
+
+
+def disable_demo_status_bar() -> None:
+    run_adb(["shell", "am", "broadcast", "-a", "com.android.systemui.demo", "-e", "command", "exit"], check=False, capture=True)
+
+
 def pull_screenshots(out_dir: Path) -> list[Path]:
     out_dir.mkdir(parents=True, exist_ok=True)
-    expected = ["01_browser.png", "02_settings.png", "03_drawer.png", "04_compress_dialog.png"]
+    for stale_png in out_dir.glob("*.png"):
+        stale_png.unlink(missing_ok=True)
+    expected = ["01_browser.webp", "02_settings.webp", "03_drawer.webp", "04_compress_dialog.webp"]
     pulled: list[Path] = []
     for name in expected:
         dst = out_dir / name
@@ -241,10 +261,14 @@ def main() -> int:
     if args.mode in ("screenshots", "all"):
         if args.showcase_assets is not None and args.showcase_assets.is_dir():
             push_showcase_assets(args.showcase_assets)
-        ok, res = parse_and_run_instrumentation(
-            ["-e", "class", SCREENSHOT_TEST_CLASS, "-e", "theme", args.theme],
-            label="Showcase Screenshots",
-        )
+        enable_demo_status_bar()
+        try:
+            ok, res = parse_and_run_instrumentation(
+                ["-e", "class", SCREENSHOT_TEST_CLASS, "-e", "theme", args.theme],
+                label="Showcase Screenshots",
+            )
+        finally:
+            disable_demo_status_bar()
         sections.append(("Showcase Screenshots", res))
         if ok:
             pull_screenshots(args.screenshots_out)

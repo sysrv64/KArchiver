@@ -31,10 +31,10 @@ Requires Android 9+ and supports flat STORE/DEFLATE ZIPs up to 4,096 entries and
 ## Screenshots
 
 <p align="center">
-  <img src="screenshots/01_browser.png" width="23%" alt="File Browser">
-  <img src="screenshots/03_drawer.png" width="23%" alt="Navigation Drawer">
-  <img src="screenshots/04_compress_dialog.png" width="23%" alt="Compress Dialog">
-  <img src="screenshots/02_settings.png" width="23%" alt="Settings">
+  <img src="screenshots/01_browser.webp" width="23%" alt="File Browser">
+  <img src="screenshots/03_drawer.webp" width="23%" alt="Navigation Drawer">
+  <img src="screenshots/04_compress_dialog.webp" width="23%" alt="Compress Dialog">
+  <img src="screenshots/02_settings.webp" width="23%" alt="Settings">
 </p>
 
 ## Documentation
