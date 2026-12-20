@@ -18,15 +18,15 @@ Android file manager and archive utility built with Jetpack Compose (Material 3 
 - **Archive formats:** Create, extract, browse, and test `ZIP` (including split `.z01`/`.zip.001`), `7Z` (via `zesven` with `7zAES:19` and optional header encryption), `RAR` (native read and write via `rars`), and `TAR` (`tar`, `tar.gz`, `tar.bz2`, `tar.xz`, `tar.zst`). Read, extract, browse, test, and edit `tar.lz4`; read, extract, browse, and test single-stream compressed files (`gz`, `bz2`, `xz`, `zst`, `lz4`). In-place add, rename, and delete for `ZIP`, `7Z`, and the full `TAR` family (including `tar.lz4`).
 - **File management:** Multi-volume storage browser (Internal, SD card, USB OTG, and legacy Chromebook `My files` at `/mnt/chromeos/MyFiles`), list and adaptive grid views, global sorting and type filter for Browser and Trash, with newest-first chronological defaults in Recents and History, multi-select with drag-select, copy/cut/paste with conflict resolution, Undo/Redo, bulk Favorites, Trash, and MediaStore scanning after extraction.
 - **Search:** Filter by name, extension, date, size, and type, plus `content:` inside text files and `archive:` inside archive entries.
-- **ZIP space estimate:** Check the destination before extracting an eligible local, single-volume ZIP. The estimate includes a reserve and does not write files, reserve space, or start extraction.
+- **Space & low-space check:** Check required vs. available space directly inside the Extract dialog using `LowSpaceZipEngine.inspect()` for supported ZIP, ZIP64, CBZ, and uncompressed TAR archives (including folders, encrypted entries, and Shizuku sources), showing normal and low-space requirements side by side without writing files or modifying the archive.
 - **Privileged access:** Optional Nightzuku, Shizuku (`IPrivilegedFS` v5), and persistent-shell Root (Magisk / KernelSU / APatch) engines for restricted paths, with automatic SAF fallback.
 - **Input and large screens:** Permanent navigation drawer and two-pane Settings on screens `>= 840 dp`, two-column file list on tablets, Android Desktop / Googlebook OS, and Chromebooks, and hardware keyboard shortcuts (`Ctrl+F`, `Ctrl+A`, `Ctrl+C/X/V`, `Ctrl+Z`, `Alt+Left`, `Esc`).
 
-## Low-space ZIP extract (Beta)
+## Low-space extraction (Beta)
 
-Built into both debug and release builds (**disabled by default**). Enable it in **Settings → Archive settings → Beta** after accepting the beta warning to extract an eligible local ZIP one file at a time without staging a full archive copy. The archive stays intact unless you separately confirm a cut after the output has been reopened and verified. A cut cannot be undone. Use a disposable copy and close any other app that could modify the archive or outputs.
+Built into both debug and release builds (**disabled by default**). Enable it in **Settings → Archive settings → Beta** after accepting the beta warning to extract supported archives directly from the Extract dialog with verified batch tail truncation, resumable journaling, foreground `ArchiveService` execution, and cooperative pause/resume in **Processes**.
 
-Requires Android 9+ and supports flat STORE/DEFLATE ZIPs up to 4,096 entries and ~2 GiB per archive/file (16 GiB total decoded output). See the [development changelog](CHANGELOG.md) for scope and limitations.
+Requires Android 9+ and supports single-volume 64-bit ZIP/ZIP64/CBZ (including subfolders, STORE/DEFLATE, ZipCrypto, and WinZip AE-1/AE-2 AES-128/192/256) and uncompressed TAR on the same storage volume, plus pinned Shizuku UID 2000/0 source descriptors and seekable single-link SAF `content://` RW descriptors. Compressed TAR (`tar.gz`, `tar.bz2`, `tar.xz`, `tar.zst`) and solid `7z`/`RAR` continue to use normal extraction because upstream decoders do not expose serializable mid-stream state. Always keep a backup of important archives.
 
 ## Screenshots
 
@@ -42,6 +42,8 @@ Requires Android 9+ and supports flat STORE/DEFLATE ZIPs up to 4,096 entries and
 Detailed guides live in the [Wiki](https://github.com/sysrv64/KArchiver/wiki):
 
 - [Supported Formats & Compression](https://github.com/sysrv64/KArchiver/wiki/Supported-Formats)
+- [Low-Space Extraction (Beta)](https://github.com/sysrv64/KArchiver/wiki/Low-Space-ZIP-Extract)
+- [Saving & Newer Drafts (`karchiver-text`)](https://github.com/sysrv64/KArchiver/wiki/Saving-and-Newer-Drafts)
 - [Nightzuku, Shizuku & Root Access](https://github.com/sysrv64/KArchiver/wiki/Shizuku-and-Root)
 - [Storage, Tablets, Android Desktop (Googlebook OS / HSUM) & Chromebooks](https://github.com/sysrv64/KArchiver/wiki/Storage-and-Chromebooks)
 - [Keyboard Shortcuts](https://github.com/sysrv64/KArchiver/wiki/Keyboard-Shortcuts)
