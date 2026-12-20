@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 package dev.samy.downloads;
 
+import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
@@ -68,6 +69,7 @@ public final class DownloadsActivity extends Activity {
     private static final String EXT = "com.android.externalstorage.documents";
     private static final String DOWN = "com.android.providers.downloads.documents";
 
+    @SuppressLint("StaticFieldLeak") // Stores only Application context via getApplicationContext().
     private static BridgeRuntime runtime;
     private final EnumMap<Action, Button> buttons = new EnumMap<>(Action.class);
     private final Consumer<State> observer = this::render;
