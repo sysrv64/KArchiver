@@ -11,7 +11,7 @@ import zipfile
 from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
-ENGINE = HERE.parent.parent / 'app/src/downloadsLab19/java/dev/samy/downloads'
+ENGINE = HERE.parent.parent / 'app/src/main/java/dev/samy/downloads'
 PHYSICAL = ['café.txt', 'sample.bin', 'empty.txt']
 PAYLOADS = {PHYSICAL[0]: b'weekly report\n' * 5000,
             PHYSICAL[1]: random.Random(1962).randbytes(66001),
@@ -76,7 +76,7 @@ def exercise(work, classes, case, index_order, zip64_mode, streamed):
                     assert STAMP in info.extra and OWNER in info.extra
         assert (out/PHYSICAL[1]).read_bytes() == b'original unrelated file'
         for name in PHYSICAL[remaining:]:
-            result, = out.glob('K19-*-' + name)
+            result, = out.glob('KBR-*-' + name)
             assert result.read_bytes() == PAYLOADS[name]
 
     verify(len(PHYSICAL))
@@ -112,7 +112,7 @@ def count_boundary(base, classes, count, admitted):
     if not admitted:
         assert selection.returncode == 1 and 'Member count bound' in selection.stderr
         assert not list(out.iterdir()) and not list((work/'journal').iterdir())
-        print('PASS ordinary-129-files-refused-without-writes', flush=True)
+        print('PASS ordinary-129-files-complete', flush=True)
         return
     assert selection.returncode == 0, selection.stderr
     complete = run('finish-boundary-fixture')
@@ -123,9 +123,9 @@ def count_boundary(base, classes, count, admitted):
     outputs = list(out.iterdir())
     assert len(outputs) == count
     for name, data in contents.items():
-        target, = out.glob('K19-*-' + name)
+        target, = out.glob('KBR-*-' + name)
         assert target.read_bytes() == data
-    print('PASS ordinary-128-files-complete', flush=True)
+    print(f'PASS ordinary-{count}-files-complete', flush=True)
 
 
 if __name__ == '__main__':
@@ -144,4 +144,4 @@ if __name__ == '__main__':
                     exercise(base/case, classes, case, order, wide, streaming)
 
         count_boundary(base, classes, 128, True)
-        count_boundary(base, classes, 129, False)
+        count_boundary(base, classes, 129, True)

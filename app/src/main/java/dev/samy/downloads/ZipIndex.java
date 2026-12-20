@@ -19,7 +19,8 @@ import java.util.zip.Inflater;
  *  Downloaded archives are fully decoded and CRC checked before admission.
  */
 public final class ZipIndex {
-    public static final int MAX_ZIP=1<<30, MAX_MEMBER=512<<20, MAX_TOTAL=1<<30, MAX_COUNT=128, MAX_CD=32<<10;
+    public static final int MAX_ZIP=Integer.MAX_VALUE-64, MAX_MEMBER=Integer.MAX_VALUE-64, MAX_COUNT=4096, MAX_CD=4<<20;
+    public static final long MAX_TOTAL=16L<<30;
     public interface Reader extends Closeable {
         int length();
         void read(int at,byte[] target,int size)throws Exception;
@@ -51,6 +52,18 @@ public final class ZipIndex {
     private static final long SENT=0xffffffffL;
     private static final int EO=0x06054b50,LOC64=0x07064b50,EO64=0x06064b50,
             CD=0x02014b50,LOCAL=0x04034b50,DESC=0x08074b50;
+    private static boolean isSafeFlatName(String name) {
+        if (name.isEmpty() || name.endsWith(".") || name.endsWith(" ") || name.startsWith(" ")) return false;
+        if (name.equals(".") || name.equals("..") || name.indexOf('/') >= 0 || name.indexOf('\\') >= 0) return false;
+        if (name.getBytes(StandardCharsets.UTF_8).length > 255) return false;
+        for (int i = 0; i < name.length(); i++) {
+            char c = name.charAt(i);
+            if (Character.isISOControl(c) || ":*?\"<>|".indexOf(c) >= 0) return false;
+        }
+        String stem = name.indexOf('.') >= 0 ? name.substring(0, name.indexOf('.')).trim() : name;
+        String upper = stem.toUpperCase(Locale.ROOT);
+        return !upper.matches("(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])");
+    }
     static void require(boolean ok,String text)throws IOException {if(!ok)throw new IOException(text);}
     private static int u16(byte[] b,int o){return (b[o]&255)|((b[o+1]&255)<<8);}
     private static long u32(byte[] b,int o){return u16(b,o)|(long)u16(b,o+2)<<16;}
@@ -97,7 +110,7 @@ public final class ZipIndex {
         return result;
     }
     public static ZipIndex parse(Reader r)throws Exception {
-        int size=r.length();require(size>=22 && size<=MAX_ZIP,"Archive outside bounded lab");
+        int size=r.length();require(size>=22 && size<=MAX_ZIP,"Archive outside supported 2 GiB range");
         byte[] e=get(r,size-22,22);
         require(u32(e,0)==EO && u16(e,20)==0 && u16(e,4)==0 && u16(e,6)==0,
                 "Require a single ordinary uncommented end record");
@@ -134,7 +147,7 @@ public final class ZipIndex {
             require((method==0||method==8) && (flags&~(method==8?0x80e:0x808))==0 && version<=63,
                     "Encrypted, patched, or unsupported compression");
             int nl=u16(dir,p+28), xl=u16(dir,p+30), comment=u16(dir,p+32), disk=u16(dir,p+34);
-            require(nl>0&&nl<=80&&comment==0&&disk==0 && 46+nl+xl<=bytes-p,
+            require(nl>0&&nl<=255&&comment==0&&disk==0 && 46+nl+xl<=bytes-p,
                     "Unsupported central name/extra/comment/volume");
             long attr=u32(dir,p+38);
             int made=dir[p+5]&255, unixType=(int)(attr>>>16)&0170000;
@@ -142,8 +155,8 @@ public final class ZipIndex {
             byte[] name=Arrays.copyOfRange(dir,p+46,p+46+nl);
             String display=((flags&0x800)!=0?StandardCharsets.UTF_8:StandardCharsets.US_ASCII)
                     .newDecoder().decode(ByteBuffer.wrap(name)).toString();
-            require(display.matches("[\\p{L}\\p{N}][\\p{L}\\p{N} ._()-]{0,79}") && !display.endsWith(".") && !display.endsWith(" ") &&
-                    seen.add(display.toLowerCase(Locale.ROOT)),"Require distinct flat regular file names");
+            require(isSafeFlatName(display) && seen.add(display.toLowerCase(Locale.ROOT)),
+                    "Require distinct flat regular file names");
             int n=46+nl+xl;
             long crc=u32(dir,p+16), packed=u32(dir,p+20), raw=u32(dir,p+24), local=u32(dir,p+42);
             long[] extra=zip64(dir,p+46+nl,xl,raw==SENT,packed==SENT,local==SENT);
@@ -161,7 +174,7 @@ public final class ZipIndex {
                     u16(header,8)==method && u32(header,10)==u32(dir,p+12) && u16(header,26)==nl,
                     "Local and central identity disagree");
             int lx=u16(header,28);
-            require(lx<=64 && l+30+nl+lx<=at,"Local extra bound");
+            require(lx<=1024 && l+30+nl+lx<=at,"Local extra bound");
             byte[] remainingHeader=get(r,l+30,nl+lx);
             require(Arrays.equals(name,Arrays.copyOf(remainingHeader,nl)),"Local and central names differ");
             long hs=u32(header,22), hp=u32(header,18), hc=u32(header,14);

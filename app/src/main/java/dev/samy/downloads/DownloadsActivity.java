@@ -65,7 +65,7 @@ public final class DownloadsActivity extends Activity {
             | Intent.FLAG_GRANT_WRITE_URI_PERMISSION;
     private static final int SRC = 31;
     private static final int DIR = 32;
-    private static final String PICKER_STATE = "downloads19.picker";
+    private static final String PICKER_STATE = "bridge.picker";
     private static final String EXT = "com.android.externalstorage.documents";
     private static final String DOWN = "com.android.providers.downloads.documents";
 
@@ -198,7 +198,7 @@ public final class DownloadsActivity extends Activity {
                 // A malformed checkpoint must not crash the status screen.
             }
         }
-        return getString(R.string.downloads_lab19_title);
+        return getString(R.string.low_space_zip_title);
     }
 
     private void render(State view) {
@@ -447,7 +447,7 @@ public final class DownloadsActivity extends Activity {
 
         GrantFile(Local job) {
             this.job = job;
-            storage = new AtomicFile(new File(job.directory, "downloads19-grants.pending"));
+            storage = new AtomicFile(new File(job.directory, "bridge-grants.pending"));
         }
 
         @Override public List<String> read() throws Exception {
@@ -535,13 +535,15 @@ public final class DownloadsActivity extends Activity {
                     app.getPackageManager().checkSignatures("android",p.packageName)==PackageManager.SIGNATURE_MATCH,"Unsigned local provider");
             need(DocumentsContract.isTreeUri(u)==tree,"Wrong document type");
             String id=tree?DocumentsContract.getTreeDocumentId(u):DocumentsContract.getDocumentId(u);
-            if(tree)need(id.length()<256&&id.startsWith("primary:")&&!id.equals("primary:")&&!id.contains("..")&&!id.startsWith("primary:Android/")&&
+            if(tree)need(id.length()<512&&id.startsWith("primary:")&&!id.equals("primary:")&&!id.contains("..")&&!id.startsWith("primary:Android/")&&
                     u.equals(DocumentsContract.buildTreeDocumentUri(EXT,id)),"Choose a primary storage subfolder");
             else {
-                String prefix=EXT.equals(a)?"primary:Download/":"raw:/storage/emulated/0/Download/";
+                String prefix=EXT.equals(a)?"primary:":"raw:/storage/emulated/0/";
+                String rel=id.startsWith(prefix)?id.substring(prefix.length()):"";
                 need(u.equals(DocumentsContract.buildDocumentUri(a,id))&&id.startsWith(prefix)&&
-                    id.substring(prefix.length()).matches("(?i)[^/\\\\\\p{Cntrl}]{1,200}\\.zip"),
-                    "Choose Internal storage → Download → ZIP (direct local document)");
+                    !rel.isEmpty()&&rel.length()<=512&&!rel.contains("..")&&!rel.contains("\\")&&
+                    !rel.startsWith("Android/")&&rel.toLowerCase(Locale.ROOT).endsWith(".zip"),
+                    "Choose a local ZIP on internal storage (outside Android/)");
             }
         }
 

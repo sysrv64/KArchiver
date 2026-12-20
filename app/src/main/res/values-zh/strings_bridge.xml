@@ -1,7 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="downloads_lab19_title">Bridge Lab 19</string>
-    <string name="downloads_lab19_notice">请使用一次性副本测试「下载」中的 ZIP。只有确认已校验的截短操作后才会修改原件。</string>
-    <string name="downloads_lab19_open">下载目录中的 ZIP · 逐个解压</string>
-    <string name="downloads_lab19_browser">打开普通文件浏览器</string>
+    <string name="low_space_zip_title">低空间 ZIP 解压</string>
+    <string name="low_space_zip_section">测试版</string>
+    <string name="low_space_zip_subtitle">逐个解压本地 ZIP 文件，在每一步校验后缩减原归档（Android 9+，默认关闭）。</string>
+    <string name="low_space_zip_api_note">需要 Android 9 或更高版本。</string>
+    <string name="low_space_zip_beta_title">启用低空间 ZIP 解压（测试版）？</string>
+    <string name="low_space_zip_beta_message">此功能仍处于测试阶段。每个文件解压并校验后，确认缩减操作会从源 ZIP 中永久移除该文件。\n\n请务必备份重要归档，关闭可能修改归档或输出文件夹的其他应用，并在任务完成前不要清除应用数据。</string>
+    <string name="low_space_zip_beta_enable">我已了解，启用</string>
+    <string name="low_space_zip_open">打开低空间 ZIP 解压</string>
+    <string name="low_space_zip_open_subtitle">选择本地 ZIP 和输出文件夹</string>
+    <string name="low_space_zip_extract_action">低空间解压（测试版）</string>
 </resources>

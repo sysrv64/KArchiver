@@ -3,7 +3,7 @@
 from pathlib import Path
 import hashlib, tempfile, subprocess, random, zipfile
 root=Path(__file__).resolve().parent
-src=root.parent.parent/'app/src/downloadsLab19/java/dev/samy/downloads'
+src=root.parent.parent/'app/src/main/java/dev/samy/downloads'
 def sha(b):return hashlib.sha256(b).hexdigest()
 def call(action,fault='',rc=0):
     p=subprocess.run(['java','-cp',str(classes),'dev.samy.downloads.Host',action,fault],cwd=work,capture_output=True,text=True)
@@ -29,7 +29,7 @@ def verify(i):
     assert archive.stat().st_ino==ino and (out/names[-1]).read_bytes()==b'keep'
     assert len(list(out.iterdir()))==1+len(names)-i
     for name in names[i:]:
-        path,=out.glob('K19-*-'+name)
+        path,=out.glob('KBR-*-'+name)
         assert sha(path.read_bytes())==hashes[name]
         print('SHA256',name,hashes[name])
     print('STANDARD ZIP',archive.stat().st_size,'bytes, entries:',i,sha(archive.read_bytes()))
@@ -37,7 +37,7 @@ with tempfile.TemporaryDirectory() as td:
     t=Path(td);classes=t/'classes';classes.mkdir()
     subprocess.run(['javac','-d',str(classes),str(root/'Host.java'),*[str(src/(x+'.java')) for x in ('Bits','ZipIndex','DownloadJob')]],check=True)
     work=t/'run';work.mkdir();out=work/'out';out.mkdir();(work/'journal').mkdir()
-    state=work/'journal/downloads19.state'
+    state=work/'journal/bridge.state'
     archive=work/'archive.zip'
     rng=random.Random(1901)
     with zipfile.ZipFile(archive,'w') as z:
@@ -53,7 +53,7 @@ with tempfile.TemporaryDirectory() as td:
     check_held(archive,'publish',flip)
     check_held(state,'publish',flip)
     call('publish','mid-output',91)
-    last,=out.glob('K19-*')
+    last,=out.glob('KBR-*')
     check_held(last,'publish',flip)
     assert 'PAYLOAD_START_READS 2' in call('publish-metered')
     check_held(last,'cut',flip)

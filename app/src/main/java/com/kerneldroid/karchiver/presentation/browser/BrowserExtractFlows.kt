@@ -6,7 +6,7 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.SizeTransform
-import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -49,6 +49,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.kerneldroid.karchiver.BuildConfig
 import com.kerneldroid.karchiver.R
+import com.kerneldroid.karchiver.data.SettingsRepository
 import com.kerneldroid.karchiver.data.elevation.isAndroidDataOrObbPath
 import com.kerneldroid.karchiver.data.elevation.isAndroidSystemPath
 import com.kerneldroid.karchiver.data.space.LocalVolume
@@ -64,8 +65,11 @@ import com.kerneldroid.karchiver.ui.theme.KArchiverMotion
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+private val ExtractDialogEasing = CubicBezierEasing(0.05f, 0.7f, 0.1f, 1.0f)
 
 internal enum class ExtractDest { HERE, NEW_FOLDER, CUSTOM }
 
@@ -108,6 +112,9 @@ internal fun BrowserExtractFlows(
 ) {
     val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
+    val lowSpaceEnabled by remember(context) {
+        SettingsRepository(context.applicationContext).settings.map { it.lowSpaceZipEnabled }
+    }.collectAsStateWithLifecycle(initialValue = false)
 
     var extractPasswordRetry by remember { mutableStateOf<ExtractPasswordRetry?>(null) }
     var extractLimitRetry by remember { mutableStateOf<ExtractLimitRetry?>(null) }
@@ -141,6 +148,8 @@ internal fun BrowserExtractFlows(
             ExtractDest.CUSTOM -> extractCustomDir
         }
         val canCheck = BuildConfig.BRIDGE_SPACE_CHECK && spaceCheckEnabled && Build.VERSION.SDK_INT >= 27 &&
+            file.name.endsWith(".zip", ignoreCase = true) && password.isEmpty() && !extractDeleteAfter
+        val showLowSpaceAction = lowSpaceEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
             file.name.endsWith(".zip", ignoreCase = true) && password.isEmpty() && !extractDeleteAfter
         val showSpaceCheck = canCheck && checkingSpace && checkDestination != null
         if (showFolderPicker) {
@@ -178,13 +187,15 @@ internal fun BrowserExtractFlows(
             text = {
                 AnimatedContent(
                     targetState = showSpaceCheck,
+                    contentAlignment = Alignment.TopStart,
                     transitionSpec = {
                         if (KArchiverMotion.enabled) {
-                            (fadeIn(animationSpec = tween(130)) togetherWith fadeOut(animationSpec = tween(80)))
-                                .using(SizeTransform(clip = false) { _, _ -> tween(150, easing = FastOutSlowInEasing) })
+                            (fadeIn(animationSpec = tween(180, easing = ExtractDialogEasing)) togetherWith
+                                fadeOut(animationSpec = tween(100)))
+                                .using(SizeTransform(clip = true) { _, _ -> tween(220, easing = ExtractDialogEasing) })
                         } else {
                             (EnterTransition.None togetherWith ExitTransition.None)
-                                .using(SizeTransform(clip = false) { _, _ -> snap() })
+                                .using(SizeTransform(clip = true) { _, _ -> snap() })
                         }
                     },
                     label = "extractOrSpaceCheck"
@@ -226,6 +237,19 @@ internal fun BrowserExtractFlows(
                             if (canCheck && checkDestination != null) {
                                 TextButton(onClick = { checkingSpace = true }) {
                                     Text(stringResource(R.string.bridge_check_space))
+                                }
+                            }
+                            if (showLowSpaceAction) {
+                                TextButton(onClick = {
+                                    onPendingExtractChange(null)
+                                    context.startActivity(
+                                        android.content.Intent(
+                                            context,
+                                            dev.samy.downloads.DownloadsActivity::class.java
+                                        )
+                                    )
+                                }) {
+                                    Text(stringResource(R.string.low_space_zip_extract_action))
                                 }
                             }
                             if (deletionPlan != null) {

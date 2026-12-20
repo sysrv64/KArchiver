@@ -26,15 +26,37 @@ abstract class DownloadJob {
     abstract void say(String line);
     final File directory;
     DownloadJob(File directory){this.directory=directory;}
-    File state(){return new File(directory,"downloads19.state");}
+    File state(){return new File(directory,"bridge.state");}
+    private static String safeOutputName(String memberName) {
+        String prefix = "KBR-" + UUID.randomUUID() + "-";
+        String full = prefix + memberName;
+        if (full.getBytes(java.nio.charset.StandardCharsets.UTF_8).length <= 255) return full;
+        int dot = memberName.lastIndexOf('.');
+        String ext = (dot > 0 && memberName.length() - dot <= 16) ? memberName.substring(dot) : "";
+        String stem = ext.isEmpty() ? memberName : memberName.substring(0, dot);
+        int budget = 255 - prefix.getBytes(java.nio.charset.StandardCharsets.UTF_8).length
+                - ext.getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
+        StringBuilder out = new StringBuilder();
+        int used = 0;
+        for (int i = 0; i < stem.length(); ) {
+            int cp = stem.codePointAt(i);
+            String s = new String(Character.toChars(cp));
+            int n = s.getBytes(java.nio.charset.StandardCharsets.UTF_8).length;
+            if (used + n > budget) break;
+            out.append(s);
+            used += n;
+            i += Character.charCount(cp);
+        }
+        return prefix + out + ext;
+    }
     Properties load()throws Exception{
         File f=state();Properties s=new Properties();
         if(Files.notExists(f.toPath()))return s;
-        need(f.isFile()&&f.length()>65&&f.length()<=524288,"Invalid private journal");
+        need(f.isFile()&&f.length()>65&&f.length()<=2200000,"Invalid private journal");
         byte[] b=Files.readAllBytes(f.toPath());
         need(b[64]==10&&sha(Arrays.copyOfRange(b,65,b.length)).equals(new String(b,0,64,"US-ASCII")),"Private journal checksum mismatch");
         s.load(new ByteArrayInputStream(b,65,b.length-65));
-        need("19".equals(s.getProperty("version"))&&token(s.getProperty("token")),"Wrong journal version or ID");
+        need("2".equals(s.getProperty("version"))&&token(s.getProperty("token")),"Wrong journal version or ID");
         need(Arrays.asList("FILE","NEXT","OUTPUT","VERIFIED","CUT_INTENT","DONE").contains(s.getProperty("phase")),"Unknown checkpoint");
         int total=number(s,"total"),count=number(s,"count");
         need(total>0&&total<=ZipIndex.MAX_COUNT&&count>=0&&count<=total&&
@@ -45,9 +67,9 @@ abstract class DownloadJob {
     }
     void unchanged(Properties s)throws Exception{need(s.equals(load()),"Checkpoint changed");}
     void save(Properties s)throws Exception{
-        ByteArrayOutputStream b=new ByteArrayOutputStream();s.store(b,"Downloads 19");
-        byte[] v=b.toByteArray();need(v.length<520000,"Journal bound");
-        File tmp=new File(directory,"downloads19.tmp");
+        ByteArrayOutputStream b=new ByteArrayOutputStream();s.store(b,"KArchiver Bridge");
+        byte[] v=b.toByteArray();need(v.length<2097152,"Journal bound");
+        File tmp=new File(directory,"bridge.tmp");
         try(FileOutputStream o=new FileOutputStream(tmp)){o.write((sha(v)+"\n").getBytes("US-ASCII"));o.write(v);o.getFD().sync();}
         Files.move(tmp.toPath(),state().toPath(),StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING);
         syncDir();unchanged(s);
@@ -68,7 +90,7 @@ abstract class DownloadJob {
             s.setProperty("src",path);s.setProperty("sourceId",f.id);
             if(ownsGrant)s.setProperty("srcGrant","true");
             s.setProperty("sha",h);s.setProperty("token",UUID.randomUUID().toString());
-            s.setProperty("version","19");put(s,"count",0);put(s,"total",z.members.length);
+            s.setProperty("version","2");put(s,"count",0);put(s,"total",z.members.length);
             reverifySource(s,f,true);s.setProperty("phase","FILE");save(s);
             say("ZIP ✓ "+z.members.length+" · "+f.size()+" B");
         }
@@ -124,7 +146,7 @@ abstract class DownloadJob {
             byte[] replacement=z.trailer(z.members.length-1);
             need(m.local+replacement.length<a.size(),"No reduction possible for this member");
             if("NEXT".equals(phase)){
-                String name="K19-"+UUID.randomUUID()+"-"+m.name;
+                String name=safeOutputName(m.name);
                 unchanged(s);
                 String out=create(tree,name);
                 try(F f=open(out,"rw")){

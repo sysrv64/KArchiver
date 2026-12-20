@@ -1,7 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="downloads_lab19_title">Bridge Lab 19</string>
-    <string name="downloads_lab19_notice">Проверяйте ZIP из «Загрузок» на одноразовой копии. Исходник меняется только после подтверждения проверенного среза.</string>
-    <string name="downloads_lab19_open">ZIP из «Загрузок» · по одному файлу</string>
-    <string name="downloads_lab19_browser">Открыть обычный проводник</string>
+    <string name="low_space_zip_title">Распаковка при нехватке места</string>
+    <string name="low_space_zip_section">Бета</string>
+    <string name="low_space_zip_subtitle">Распаковывает локальный ZIP по одному файлу, проверяя и уменьшая архив после каждого шага (Android 9+, выключено по умолчанию).</string>
+    <string name="low_space_zip_api_note">Требуется Android 9 или новее.</string>
+    <string name="low_space_zip_beta_title">Включить распаковку при нехватке места (Бета)?</string>
+    <string name="low_space_zip_beta_message">Функция ещё находится в бета-версии. После извлечения и проверки файла подтверждённый шаг уменьшения безвозвратно удаляет этот файл из исходного ZIP.\n\nСохраняйте резервную копию важных архивов, закрывайте другие приложения, которые могут менять архив или папку результатов, и не удаляйте данные приложения до завершения задания.</string>
+    <string name="low_space_zip_beta_enable">Понятно, включить</string>
+    <string name="low_space_zip_open">Открыть распаковку при нехватке места</string>
+    <string name="low_space_zip_open_subtitle">Выбрать локальный ZIP и папку результатов</string>
+    <string name="low_space_zip_extract_action">При нехватке места (Бета)</string>
 </resources>

@@ -22,11 +22,11 @@ Android file manager and archive utility built with Jetpack Compose (Material 3 
 - **Privileged access:** Optional Nightzuku, Shizuku (`IPrivilegedFS` v5), and persistent-shell Root (Magisk / KernelSU / APatch) engines for restricted paths, with automatic SAF fallback.
 - **Input and large screens:** Permanent navigation drawer and two-pane Settings on screens `>= 840 dp`, two-column file list on tablets, Android Desktop / Googlebook OS, and Chromebooks, and hardware keyboard shortcuts (`Ctrl+F`, `Ctrl+A`, `Ctrl+C/X/V`, `Ctrl+Z`, `Alt+Left`, `Esc`).
 
-## Bridge Lab 19 (development preview)
+## Low-space ZIP extract (Beta)
 
-An opt-in debug build can extract one member at a time from an eligible ZIP already in internal Downloads, without staging a full archive copy. The archive stays intact unless you separately confirm a cut after the output has been reopened and verified. A cut cannot be undone. Use a disposable copy and close any other app that could modify the archive or outputs.
+Built into both debug and release builds (**disabled by default**). Enable it in **Settings → Archive settings → Beta** after accepting the beta warning to extract an eligible local ZIP one file at a time without staging a full archive copy. The archive stays intact unless you separately confirm a cut after the output has been reopened and verified. A cut cannot be undone. Use a disposable copy and close any other app that could modify the archive or outputs.
 
-Build with `./gradlew -Pkarchiver.bridgeDownloadsLab19=true :app:assembleDebug`. This uses a separate application ID and requires Android 9+ for the preview. Ordinary builds do not include the preview. See the [development changelog](CHANGELOG.md) for scope and limitations.
+Requires Android 9+ and supports flat STORE/DEFLATE ZIPs up to 4,096 entries and ~2 GiB per archive/file (16 GiB total decoded output). See the [development changelog](CHANGELOG.md) for scope and limitations.
 
 ## Screenshots
 
