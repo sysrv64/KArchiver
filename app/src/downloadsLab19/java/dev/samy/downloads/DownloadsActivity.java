@@ -23,6 +23,7 @@ import android.provider.DocumentsContract;
 import android.system.Os;
 import android.system.OsConstants;
 import android.system.StructStat;
+import android.util.AtomicFile;
 import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowManager;
@@ -35,9 +36,17 @@ import android.widget.TextView;
 
 import com.kerneldroid.karchiver.R;
 
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
+import java.io.File;
 import java.io.FileDescriptor;
+import java.io.FileNotFoundException;
+import java.io.FileOutputStream;
 import java.io.IOException;
+import java.nio.file.Files;
+import java.util.ArrayList;
 import java.util.EnumMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Properties;
 import java.util.concurrent.Executors;
@@ -339,14 +348,28 @@ public final class DownloadsActivity extends Activity {
     private static final class BridgeRuntime {
         final DownloadUiSession ui;
         final Local job;
+        final Context app;
+        final PendingGrantReleases grants;
+
         BridgeRuntime(Context app) {
+            this.app = app;
             Handler main = new Handler(Looper.getMainLooper());
             ui = new DownloadUiSession(Executors.newSingleThreadExecutor(command ->
-                    new Thread(command, "bridge-downloads-worker")), main::post, () -> load());
+                    new Thread(command, "bridge-downloads-worker")), main::post, this::load);
             job = new Local(app, ui::note);
+            grants = new PendingGrantReleases(new GrantFile(job), this::releaseIfPresent);
         }
 
-        private Properties load() throws Exception { return job.load(); }
+        Properties load() throws Exception {
+            Properties checkpoint = job.load();
+            try {
+                grants.reconcile(checkpoint);
+            } catch (Exception retryLater) {
+                // Grant cleanup never hides a valid job or blocks a pending archive cut.
+                ui.note(app.getString(R.string.bridge_screen_grant_cleanup));
+            }
+            return checkpoint;
+        }
 
         void acceptSelection(int request, Uri uri, int flags) throws Exception {
             boolean tree = request == DIR;
@@ -354,39 +377,43 @@ public final class DownloadsActivity extends Activity {
             need(tree ? "FILE".equals(current.getProperty("phase")) : current.isEmpty(),
                     "The job changed while Files was open");
             job.trustUri(uri, tree);
+            grants.reconcile(current);
+            ContentResolver resolver = job.cr();
             UriPermission existing = existingGrant(uri);
             if (existing != null) {
                 need(existing.isReadPermission() && existing.isWritePermission(), "Existing read-only grant");
-                if (tree) job.folder(uri.toString()); else job.select(uri.toString());
+                if (tree) job.folder(uri.toString(), false); else job.select(uri.toString(), false);
                 return;
             }
             int needed = RW | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION;
             need((flags & needed) == needed, "Picker did not grant persistent read/write access");
+            // The marker precedes the Android grant. If killed while admission is still scanning
+            // the ZIP, a later worker can release this exact URI after it reads the job journal.
+            grants.beforeMutation(List.of(uri.toString()));
             try {
-                job.cr().takePersistableUriPermission(uri, RW);
+                resolver.takePersistableUriPermission(uri, RW);
                 if (tree) job.folder(uri.toString(), true); else job.select(uri.toString(), true);
             } catch (Exception failed) {
-                try {
-                    Properties after = job.load();
-                    if (!uri.toString().equals(after.getProperty(tree ? "dir" : "src"))) {
-                        releaseIfPresent(uri.toString());
-                    }
-                } catch (Exception cleanup) {
-                    failed.addSuppressed(cleanup);
-                }
+                try { grants.reconcile(job.load()); }
+                catch (Exception cleanup) { failed.addSuppressed(cleanup); }
                 throw failed;
             }
         }
 
         void forget(Properties expected) throws Exception {
             job.unchanged(expected);
-            job.forget(expected);
-            ui.clearMessages();
+            grants.reconcile(expected);
+            List<String> owned = new ArrayList<>(2);
             for (String key : new String[]{"src", "dir"}) {
                 if (expected.containsKey(key) && "true".equals(expected.getProperty(key + "Grant"))) {
-                    releaseIfPresent(expected.getProperty(key));
+                    owned.add(expected.getProperty(key));
                 }
             }
+            grants.beforeMutation(owned);
+            job.forget(expected);
+            ui.clearMessages();
+            // The next load retries this if the process stops between forgetting and releasing.
+            grants.reconcile(job.load());
         }
 
         private UriPermission existingGrant(Uri uri) {
@@ -405,6 +432,61 @@ public final class DownloadsActivity extends Activity {
             if (grant.isReadPermission()) modes |= Intent.FLAG_GRANT_READ_URI_PERMISSION;
             if (grant.isWritePermission()) modes |= Intent.FLAG_GRANT_WRITE_URI_PERMISSION;
             if (modes != 0) job.cr().releasePersistableUriPermission(uri, modes);
+        }
+    }
+
+    /** An app-private, bounded marker; never contains archive bytes or a write command. */
+    private static final class GrantFile implements PendingGrantReleases.Store {
+        private static final int VERSION = 1;
+        private static final int MAX_URI_CHARS = 4096;
+        private final AtomicFile storage;
+        private final Local job;
+
+        GrantFile(Local job) {
+            this.job = job;
+            storage = new AtomicFile(new File(job.directory, "downloads19-grants.pending"));
+        }
+
+        @Override public List<String> read() throws Exception {
+            try (DataInputStream input = new DataInputStream(storage.openRead())) {
+                need(input.readInt() == VERSION, "Unknown temporary document-access marker");
+                int count = input.readUnsignedByte();
+                need(count <= 2, "Unexpected number of temporary document grants");
+                List<String> result = new ArrayList<>(count);
+                for (int i = 0; i < count; i++) {
+                    String uri = input.readUTF();
+                    need(!uri.isEmpty() && uri.length() <= MAX_URI_CHARS && !result.contains(uri),
+                            "Invalid temporary document grant");
+                    result.add(uri);
+                }
+                need(input.read() == -1, "Trailing temporary document-access data");
+                return result;
+            } catch (FileNotFoundException missing) {
+                if (Files.notExists(storage.getBaseFile().toPath())) return List.of();
+                throw missing;
+            }
+        }
+
+        @Override public void replace(List<String> pending) throws Exception {
+            need(pending.size() <= 2, "Unexpected number of temporary document grants");
+            FileOutputStream raw = storage.startWrite();
+            try {
+                DataOutputStream out = new DataOutputStream(raw);
+                out.writeInt(VERSION);
+                out.writeByte(pending.size());
+                for (String uri : pending) {
+                    need(!uri.isEmpty() && uri.length() <= MAX_URI_CHARS, "Temporary document URI too long");
+                    out.writeUTF(uri);
+                }
+                out.flush();
+                raw.getFD().sync();
+            } catch (Exception failed) {
+                storage.failWrite(raw);
+                throw failed;
+            }
+            storage.finishWrite(raw);
+            need(read().equals(pending), "Could not save temporary document-access marker");
+            job.syncDir();
         }
     }
 

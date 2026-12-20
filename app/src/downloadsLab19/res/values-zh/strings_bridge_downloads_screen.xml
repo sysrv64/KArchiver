@@ -31,4 +31,5 @@
     <string name="bridge_screen_forget_notice">要忘记此任务吗？现有文件和不完整的文件不会更改。已从 ZIP 中移除的条目无法恢复。</string>
     <string name="bridge_screen_cut_notice">%1$s\n%2$s → %3$s 字节\n%4$s\n\n已校验的文件将从 ZIP 中永久移除。Android 不保证独占访问。请关闭可能更改 ZIP 或输出文件的应用。如果发生中断，请返回这里并保留应用数据。</string>
     <string name="bridge_screen_resume_notice">%1$s\n%2$s → %3$s 字节\n%4$s\n\nZIP 可能已发生变化。只继续先前已确认的缩减步骤；请勿编辑 ZIP 或输出文件，并保留应用数据。</string>
+    <string name="bridge_screen_grant_cleanup">暂时无法释放临时文档访问权限。实验室将重试，不会更改文件。</string>
 </resources>

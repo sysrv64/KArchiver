@@ -31,4 +31,5 @@
     <string name="bridge_screen_forget_notice">Forget this job? Existing and partial files will stay as they are. Entries already removed from the ZIP will not be restored.</string>
     <string name="bridge_screen_cut_notice">%1$s\n%2$s → %3$s bytes\n%4$s\n\nThe verified file will be removed from the ZIP permanently. Android does not guarantee exclusive access. Close any apps that may change the ZIP or outputs. If interrupted, return here and keep app data intact.</string>
     <string name="bridge_screen_resume_notice">%1$s\n%2$s → %3$s bytes\n%4$s\n\nThe ZIP may already have been changed. Resume the previously confirmed cut only; do not edit the archive or outputs, and keep app data intact.</string>
+    <string name="bridge_screen_grant_cleanup">Temporary document access could not be released yet. The lab will retry without changing your files.</string>
 </resources>
