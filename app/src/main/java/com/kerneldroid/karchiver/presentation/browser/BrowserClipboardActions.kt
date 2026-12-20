@@ -593,25 +593,21 @@ internal fun BrowserViewModel.openFileImpl(context: Context, file: File) {
         }
         if (FormatRegistry.isArchiveFile(file.name)) return@launch
         recordInteraction(file)
-        if (FormatRegistry.isTextFile(file.name)) {
-            val useDefault = runCatching { SettingsRepository(context.applicationContext).settings.first().useKarchiverTextDefault }.getOrDefault(false)
-            if (useDefault) {
-                val intent = KArchiverTextRuntime.createLaunchIntent(
-                    context,
-                    TextDocumentSource.LocalFile(file.absolutePath, TextAccessMode.LOCAL_WRITABLE)
-                ).apply {
-                    if (context !is android.app.Activity) {
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    }
-                }
-                context.startActivity(intent)
-                return@launch
-            }
+        val useDefaultTextEditor = runCatching {
+            SettingsRepository(context.applicationContext).settings.first().useKarchiverTextDefault
+        }.getOrDefault(false)
+        if (FormatRegistry.isTextFile(file.name) && useDefaultTextEditor) {
+            launchDefaultTextEditor(context, file)
+            return@launch
         }
         val canRead = withContext(Dispatchers.IO) { file.canRead() }
         if (canRead) {
             val treatAsPlainText = withContext(Dispatchers.IO) {
                 FormatRegistry.isUnrecognizedFile(file.name) && FormatRegistry.isPlainTextFileCandidate(file)
+            }
+            if (treatAsPlainText && useDefaultTextEditor) {
+                launchDefaultTextEditor(context, file)
+                return@launch
             }
             if (shareFile(context, file, originalFile = file, treatAsPlainText = treatAsPlainText)) return@launch
         }
@@ -619,8 +615,24 @@ internal fun BrowserViewModel.openFileImpl(context: Context, file: File) {
         val stagedPlainText = withContext(Dispatchers.IO) {
             FormatRegistry.isUnrecognizedFile(staged.name) && FormatRegistry.isPlainTextFileCandidate(staged)
         }
+        if (stagedPlainText && useDefaultTextEditor) {
+            launchDefaultTextEditor(context, file)
+            return@launch
+        }
         shareFile(context, staged, originalFile = file, treatAsPlainText = stagedPlainText)
     }
+}
+
+private fun launchDefaultTextEditor(context: Context, file: File) {
+    val intent = KArchiverTextRuntime.createLaunchIntent(
+        context,
+        TextDocumentSource.LocalFile(file.absolutePath, TextAccessMode.LOCAL_WRITABLE)
+    ).apply {
+        if (context !is android.app.Activity) {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+    }
+    context.startActivity(intent)
 }
 
 private fun shareFile(

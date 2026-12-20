@@ -424,7 +424,7 @@ fun ArchiveExplorerRoute(
             }
             return
         }
-        if (FormatRegistry.isTextFile(entryName) && settings?.useKarchiverTextDefault == true) {
+        fun launchArchiveEntryInTextEditor() {
             val pwChars = vm.currentPasswordChars()
             try {
                 val intent = KArchiverTextRuntime.createLaunchIntent(
@@ -441,6 +441,10 @@ fun ArchiveExplorerRoute(
             } finally {
                 pwChars?.fill('\u0000')
             }
+        }
+        val useDefaultTextEditor = settings?.useKarchiverTextDefault == true
+        if (FormatRegistry.isTextFile(entryName) && useDefaultTextEditor) {
+            launchArchiveEntryInTextEditor()
             return
         }
         scope.launch {
@@ -450,7 +454,12 @@ fun ArchiveExplorerRoute(
                 val treatAsPlainText = withContext(Dispatchers.IO) {
                     FormatRegistry.isUnrecognizedFile(staged.name) && FormatRegistry.isPlainTextFileCandidate(staged)
                 }
-                openStagedFile(staged, normalizedPath, treatAsPlainText = treatAsPlainText)
+                if (treatAsPlainText && useDefaultTextEditor) {
+                    withContext(Dispatchers.IO) { runCatching { deleteSingle(dir) } }
+                    launchArchiveEntryInTextEditor()
+                } else {
+                    openStagedFile(staged, normalizedPath, treatAsPlainText = treatAsPlainText)
+                }
             } else {
                 withContext(Dispatchers.IO) { runCatching { deleteSingle(dir) } }
             }
