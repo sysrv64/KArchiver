@@ -113,6 +113,7 @@ android {
         }
         sourceSets.getByName("debug").manifest.srcFile("src/downloadsLab19/AndroidManifest.xml")
         sourceSets.getByName("debug").java.directories.add("src/downloadsLab19/java")
+        sourceSets.getByName("debug").res.directories.add("src/downloadsLab19/res")
     }
     packaging {
         jniLibs {

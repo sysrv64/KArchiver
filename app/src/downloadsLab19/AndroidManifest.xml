@@ -13,6 +13,7 @@
     <application android:allowBackup="false" android:label="KArchiver Bridge Lab 19"
         tools:replace="android:label,android:allowBackup">
         <activity android:name="dev.samy.downloads.DownloadsActivity"
-            android:exported="false" android:theme="@android:style/Theme.Material.Light.NoActionBar" />
+            android:exported="false" android:launchMode="singleTop"
+            android:theme="@android:style/Theme.Material.Light.NoActionBar" />
     </application>
 </manifest>

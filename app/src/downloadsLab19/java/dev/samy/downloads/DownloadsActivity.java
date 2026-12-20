@@ -1,148 +1,413 @@
 // SPDX-License-Identifier: GPL-3.0-only
 package dev.samy.downloads;
-import android.app.*;
-import android.content.*;
-import android.content.pm.*;
-import android.net.Uri;
-import android.os.*;
-import android.provider.DocumentsContract;
-import android.system.*;
-import android.view.*;
-import android.widget.*;
-import java.io.*;
-import java.util.*;
-import static dev.samy.downloads.Bits.*;
 
-/** Only entered from the private lab landing screen. Never process inbound intents. */
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.ActivityNotFoundException;
+import android.content.ContentResolver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.UriPermission;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageManager;
+import android.content.pm.ProviderInfo;
+import android.content.pm.ResolveInfo;
+import android.graphics.Insets;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.ParcelFileDescriptor;
+import android.provider.DocumentsContract;
+import android.system.Os;
+import android.system.OsConstants;
+import android.system.StructStat;
+import android.view.View;
+import android.view.WindowInsets;
+import android.view.WindowManager;
+import android.webkit.MimeTypeMap;
+import android.widget.Button;
+import android.widget.LinearLayout;
+import android.widget.ProgressBar;
+import android.widget.ScrollView;
+import android.widget.TextView;
+
+import com.kerneldroid.karchiver.R;
+
+import java.io.FileDescriptor;
+import java.io.IOException;
+import java.util.EnumMap;
+import java.util.Locale;
+import java.util.Properties;
+import java.util.concurrent.Executors;
+import java.util.function.Consumer;
+
+import static dev.samy.downloads.Bits.need;
+import static dev.samy.downloads.DownloadUiSession.Action;
+import static dev.samy.downloads.DownloadUiSession.State;
+import static dev.samy.downloads.DownloadUiSession.Work;
+
+/** Private opt-in lab. Never processes content delivered by inbound intents. */
 public final class DownloadsActivity extends Activity {
-    static final int RW=Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_WRITE_URI_PERMISSION, SRC=31, DIR=32;
-    static final String EXT="com.android.externalstorage.documents", DOWN="com.android.providers.downloads.documents";
-    static final Object LOCK=new Object();
-    interface Action {void run()throws Exception;}
-    final Button[] buttons=new Button[5];
-    TextView title,log;
-    Local job;
-    Properties shown;
-    boolean ru;
-    String t(String r,String en){return ru?r:en;}
-    public void onCreate(Bundle previous){
+    private static final int RW = Intent.FLAG_GRANT_READ_URI_PERMISSION
+            | Intent.FLAG_GRANT_WRITE_URI_PERMISSION;
+    private static final int SRC = 31;
+    private static final int DIR = 32;
+    private static final String PICKER_STATE = "downloads19.picker";
+    private static final String EXT = "com.android.externalstorage.documents";
+    private static final String DOWN = "com.android.providers.downloads.documents";
+
+    private static BridgeRuntime runtime;
+    private final EnumMap<Action, Button> buttons = new EnumMap<>(Action.class);
+    private final Consumer<State> observer = this::render;
+    private BridgeRuntime bridge;
+    private TextView title, status, progressText, log;
+    private LinearLayout progress;
+    private AlertDialog confirmation;
+    private int pendingPicker;
+
+    private static synchronized BridgeRuntime getRuntime(Context context) {
+        if (runtime == null) runtime = new BridgeRuntime(context.getApplicationContext());
+        return runtime;
+    }
+
+    @Override protected void onCreate(Bundle previous) {
         super.onCreate(previous);
-        ru="ru".equals(Locale.getDefault().getLanguage());
-        job=new Local();
-        ScrollView scroll=new ScrollView(this);
-        LinearLayout l=new LinearLayout(this);l.setOrientation(LinearLayout.VERTICAL);l.setPadding(24,24,24,64);
-        scroll.addView(l);setContentView(scroll);
-        title=new TextView(this);title.setTextSize(18);l.addView(title);
-        TextView intro=new TextView(this);intro.setText(t(
-            "Локальный ZIP до 1 ГиБ, STORE или DEFLATE, до 128 файлов без папок. Нужны место для следующего файла и запас под журнал. Для проверки используйте копию.",
-            "Local ZIP up to 1 GiB, STORE or DEFLATE, up to 128 flat files. Allow room for the next file and journal. Test with a disposable copy."));l.addView(intro);
-        make(l,0,t("Выбрать ZIP из Загрузок","Choose Downloads ZIP"),()->pick(SRC));
-        make(l,1,t("Выбрать папку результатов","Choose output folder"),()->pick(DIR));
-        make(l,2,t("Извлечь и проверить один файл","Extract and verify one file"),()->work(job::publish));
-        make(l,3,t("Уменьшить ZIP или продолжить","Shrink ZIP or resume"),()->confirm(true));
-        make(l,4,t("Закрыть задание","Close job"),()->confirm(false));
-        log=new TextView(this);log.setTextIsSelectable(true);l.addView(log);
-        work(()->{});
-    }
-    void make(LinearLayout l,int i,String label,Runnable r){
-        Button b=buttons[i]=new Button(this);b.setAllCaps(false);b.setText(label);
-        b.setOnClickListener(v->r.run());l.addView(b);
-    }
-    void render(Properties p){
-        shown=p;
-        String phase=p.getProperty("phase",""),subject=p.isEmpty()?"Downloads ZIP":DocumentsContract.getDocumentId(Uri.parse(p.getProperty("src")));
-        title.setText(subject+"\n"+phase+"  "+p.getProperty("count","0")+" / "+p.getProperty("total","–")+
-            ("DONE".equals(phase)?t(" · Готово. ZIP пуст."," · Finished. ZIP is empty."):"")+
-            ("CUT_INTENT".equals(phase)?t("\nНужно завершить срез. Не меняйте ZIP и результаты.","\nResume interrupted cut. Leave ZIP and outputs untouched."):""));
-        boolean[] active={phase.isEmpty(),phase.equals("FILE"),phase.equals("NEXT")||phase.equals("OUTPUT"),
-            phase.equals("VERIFIED")||phase.equals("CUT_INTENT"),!p.isEmpty()&&!phase.equals("CUT_INTENT")};
-        for(int i=0;i<active.length;i++){
-            buttons[i].setEnabled(active[i]);buttons[i].setVisibility(active[i]?View.VISIBLE:View.GONE);
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+            finish();
+            return;
         }
-        if(p.containsKey("name"))log.append(p.getProperty("name")+"\n");
-    }
-    void confirm(boolean shrink){
-        Properties p=shown;
-        String text=shrink?DocumentsContract.getDocumentId(Uri.parse(p.getProperty("src")))+"\n"+
-            p.getProperty("oldSize")+" → "+p.getProperty("newSize")+" B\n"+p.getProperty("name")+"\n"+
-            t("Проверенный файл будет необратимо удалён из ZIP. Android не даёт эксклюзивной блокировки. Закройте другие приложения, которые могут менять ZIP и результаты. При сбое вернитесь сюда для продолжения. Не удаляйте данные KArchiver.",
-              "The verified file will be removed from the ZIP permanently. Android does not guarantee exclusive access. Close other apps that could modify the archive or outputs. Return here after interruption. Keep app data intact."):
-            t("Удалить запись задания? Файлы останутся как есть, включая неполные. Уже удалённые из ZIP записи не восстановятся.",
-              "Forget this job? Existing and partial files will stay as they are. Removed entries will not be restored.");
-        new AlertDialog.Builder(this).setMessage(text).setNegativeButton(android.R.string.cancel,null)
-            .setPositiveButton(shrink?t("Уменьшить ZIP","Shrink ZIP"):t("Закрыть","Close job"),(d,w)->work(()->{
-                job.unchanged(p);
-                if(shrink)job.cut();
-                else{
-                    job.forget(p);
-                    for(String key:new String[]{"src","dir"})if(p.containsKey(key)&&"true".equals(p.getProperty(key+"Grant")))
-                        try{cr().releasePersistableUriPermission(Uri.parse(p.getProperty(key)),RW);}catch(SecurityException ignored){}
-                    runOnUiThread(()->log.setText(""));
-                }
-            })).show();
-    }
-    void say(String s){runOnUiThread(()->log.append(s+"\n"));}
-    void work(Action a){
-        for(Button b:buttons)b.setEnabled(false);
-        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        new Thread(()->{synchronized(LOCK){
-            try{a.run();}catch(Exception e){say(t("Остановлено. ","Stopped. ")+e);}
-            try{Properties p=job.load();runOnUiThread(()->render(p));}
-            catch(Exception e){say(t("Журнал недоступен. ","Journal unavailable. ")+e);}
-            runOnUiThread(()->getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON));
-        }},"downloads-zip").start();
-    }
-    void pick(int req){
-        Intent i=new Intent(req==SRC?Intent.ACTION_OPEN_DOCUMENT:Intent.ACTION_OPEN_DOCUMENT_TREE);
-        if(req==SRC){i.addCategory(Intent.CATEGORY_OPENABLE);i.setType("application/zip");}
-        i.addFlags(RW|Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
-        ResolveInfo a=getPackageManager().resolveActivity(i,PackageManager.MATCH_SYSTEM_ONLY);
-        if(a==null){say("No system Files picker.");return;}
-        i.setPackage(a.activityInfo.packageName);startActivityForResult(i,req);
-    }
-    @Override protected void onActivityResult(int req,int rc,Intent i){
-        super.onActivityResult(req,rc,i);
-        if(rc==RESULT_OK&&i!=null&&i.getData()!=null&&(req==SRC||req==DIR))
-            work(()->{
-                Uri u=i.getData();trust(u,req==DIR);
-                for(UriPermission grant:cr().getPersistedUriPermissions())if(u.equals(grant.getUri())){
-                    need(grant.isReadPermission()&&grant.isWritePermission(),"Existing read-only grant");
-                    if(req==SRC)job.select(u.toString());else job.folder(u.toString());
-                    return;
-                }
-                persist(u,i.getFlags());
-                try{
-                    if(req==SRC)job.select(u.toString());else job.folder(u.toString());
-                    Properties p=job.load();p.setProperty(req==SRC?"srcGrant":"dirGrant","true");job.save(p);
-                }catch(Exception failed){
-                    if(!u.toString().equals(job.load().getProperty(req==SRC?"src":"dir")))
-                        cr().releasePersistableUriPermission(u,RW);
-                    throw failed;
-                }
+        bridge = getRuntime(this);
+        if (previous != null) pendingPicker = previous.getInt(PICKER_STATE);
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        scroll.setClipToPadding(false);
+        if (Build.VERSION.SDK_INT >= 35) {
+            scroll.setOnApplyWindowInsetsListener((view, insets) -> {
+                Insets bars = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+                view.setPadding(bars.left, bars.top, bars.right, bars.bottom);
+                return insets;
             });
+        }
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setPadding(dp(24), dp(20), dp(24), dp(32));
+        scroll.addView(content);
+        setContentView(scroll);
+
+        title = new TextView(this);
+        title.setTextSize(22);
+        title.setAccessibilityHeading(true);
+        content.addView(title);
+        TextView intro = new TextView(this);
+        intro.setText(R.string.bridge_screen_intro);
+        intro.setPadding(0, dp(8), 0, dp(8));
+        content.addView(intro);
+        status = new TextView(this);
+        status.setTextSize(16);
+        status.setPadding(0, dp(8), 0, dp(8));
+        content.addView(status);
+
+        progress = new LinearLayout(this);
+        progress.setOrientation(LinearLayout.HORIZONTAL);
+        progress.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        ProgressBar spinner = new ProgressBar(this, null, android.R.attr.progressBarStyleSmall);
+        progress.addView(spinner);
+        progressText = new TextView(this);
+        progressText.setPadding(dp(8), dp(10), 0, dp(10));
+        progressText.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        progress.addView(progressText);
+        content.addView(progress);
+
+        make(content, Action.SOURCE, R.string.bridge_screen_pick_zip, () -> pick(Action.SOURCE, SRC));
+        make(content, Action.FOLDER, R.string.bridge_screen_pick_folder, () -> pick(Action.FOLDER, DIR));
+        make(content, Action.EXTRACT, R.string.bridge_screen_extract, () -> {
+            if (!can(Action.EXTRACT)) return;
+            Local job = bridge.job;
+            bridge.ui.submit(Work.EXTRACT, job::publish);
+        });
+        make(content, Action.SHRINK, R.string.bridge_screen_shrink, () -> confirm(Action.SHRINK));
+        make(content, Action.RESUME, R.string.bridge_screen_resume, () -> confirm(Action.RESUME));
+        make(content, Action.CLOSE, R.string.bridge_screen_close, () -> confirm(Action.CLOSE));
+        make(content, Action.RETRY, R.string.bridge_screen_retry, () -> {
+            if (can(Action.RETRY)) bridge.ui.refresh();
+        });
+        log = new TextView(this);
+        log.setTextIsSelectable(true);
+        log.setPadding(0, dp(8), 0, 0);
+        content.addView(log);
+        render(bridge.ui.state());
     }
-    ContentResolver cr(){return getContentResolver();}
-    void trust(Uri u,boolean tree)throws Exception{
-        String a=u.getAuthority();
-        need("content".equals(u.getScheme())&&(EXT.equals(a)||!tree&&DOWN.equals(a)),"Not a stock local storage document");
-        ProviderInfo p=getPackageManager().resolveContentProvider(a,0);
-        need(p!=null&&(p.applicationInfo.flags&ApplicationInfo.FLAG_SYSTEM)!=0&&
-                getPackageManager().checkSignatures("android",p.packageName)==PackageManager.SIGNATURE_MATCH,"Unsigned local provider");
-        need(DocumentsContract.isTreeUri(u)==tree,"Wrong document type");
-        String id=tree?DocumentsContract.getTreeDocumentId(u):DocumentsContract.getDocumentId(u);
-        if(tree)need(id.length()<256&&id.startsWith("primary:")&&!id.equals("primary:")&&!id.contains("..")&&!id.startsWith("primary:Android/")&&
-                u.equals(DocumentsContract.buildTreeDocumentUri(EXT,id)),"Choose a primary storage subfolder");
-        else {
-            String prefix=EXT.equals(a)?"primary:Download/":"raw:/storage/emulated/0/Download/";
-            need(u.equals(DocumentsContract.buildDocumentUri(a,id))&&id.startsWith(prefix)&&
-                id.substring(prefix.length()).matches("(?i)[^/\\\\\\p{Cntrl}]{1,200}\\.zip"),
-                "Choose Internal storage → Download → ZIP (direct local document)");
+
+    @Override protected void onStart() {
+        super.onStart();
+        if (bridge == null) return;
+        bridge.ui.observe(observer);
+        if (pendingPicker == 0 && !bridge.ui.state().isReadable()) bridge.ui.refresh();
+    }
+
+    @Override protected void onStop() {
+        if (bridge != null) bridge.ui.removeObserver(observer);
+        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        if (confirmation != null) confirmation.dismiss();
+        super.onStop();
+    }
+
+    @Override protected void onSaveInstanceState(Bundle out) {
+        out.putInt(PICKER_STATE, pendingPicker);
+        super.onSaveInstanceState(out);
+    }
+
+    private int dp(int value) {
+        return Math.round(value * getResources().getDisplayMetrics().density);
+    }
+
+    private void make(LinearLayout content, Action action, int label, Runnable callback) {
+        Button button = new Button(this);
+        buttons.put(action, button);
+        button.setAllCaps(false);
+        button.setText(label);
+        button.setOnClickListener(ignored -> callback.run());
+        content.addView(button);
+    }
+
+    private boolean can(Action action) {
+        return pendingPicker == 0 && confirmation == null && bridge.ui.state().allows(action);
+    }
+
+    private String archiveLabel(Properties checkpoint) {
+        String value = checkpoint.getProperty("src");
+        if (value != null) {
+            try {
+                String id = DocumentsContract.getDocumentId(Uri.parse(value));
+                return id.substring(id.lastIndexOf('/') + 1);
+            } catch (IllegalArgumentException ignored) {
+                // A malformed checkpoint must not crash the status screen.
+            }
+        }
+        return getString(R.string.downloads_lab19_title);
+    }
+
+    private void render(State view) {
+        Properties checkpoint = view.checkpoint();
+        String phase = checkpoint.getProperty("phase", "");
+        title.setText(archiveLabel(checkpoint));
+        int next;
+        if (!view.isReadable()) {
+            next = view.working == null ? R.string.bridge_screen_unreadable : R.string.bridge_screen_loading;
+        } else {
+            switch (phase) {
+                case "FILE": next = R.string.bridge_screen_phase_file; break;
+                case "NEXT": next = R.string.bridge_screen_phase_next; break;
+                case "OUTPUT": next = R.string.bridge_screen_phase_output; break;
+                case "VERIFIED": next = R.string.bridge_screen_phase_verified; break;
+                case "CUT_INTENT": next = R.string.bridge_screen_phase_cut; break;
+                case "DONE": next = R.string.bridge_screen_phase_done; break;
+                default: next = R.string.bridge_screen_phase_empty; break;
+            }
+        }
+        String details = getString(next);
+        if (checkpoint.containsKey("count")) {
+            details = getString(R.string.bridge_screen_phase_count, details,
+                    checkpoint.getProperty("count"), checkpoint.getProperty("total", "?"));
+        }
+        if (("OUTPUT".equals(phase) || "VERIFIED".equals(phase) || "CUT_INTENT".equals(phase))
+                && checkpoint.containsKey("name")) {
+            details = getString(R.string.bridge_screen_phase_output_name, details, checkpoint.getProperty("name"));
+        }
+        status.setText(details);
+
+        if (view.working == null) {
+            progress.setVisibility(View.GONE);
+            getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        } else {
+            setBusyText(view.working);
+            progress.setVisibility(View.VISIBLE);
+            getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        }
+        buttons.forEach((action, button) -> {
+            button.setVisibility(view.shows(action) ? View.VISIBLE : View.GONE);
+            button.setEnabled(pendingPicker == 0 && view.allows(action));
+        });
+
+        StringBuilder lines = new StringBuilder();
+        for (DownloadUiSession.Message line : view.messages) {
+            if (lines.length() > 0) lines.append('\n');
+            switch (line.level) {
+                case STOPPED: lines.append(getString(R.string.bridge_screen_stopped, line.text)); break;
+                case JOURNAL: lines.append(getString(R.string.bridge_screen_journal, line.text)); break;
+                default: lines.append(line.text); break;
+            }
+        }
+        String contents = lines.toString();
+        if (!contents.contentEquals(log.getText())) log.setText(contents);
+        log.setVisibility(lines.length() == 0 ? View.GONE : View.VISIBLE);
+    }
+
+    private void setBusyText(Work work) {
+        switch (work) {
+            case SOURCE: progressText.setText(R.string.bridge_screen_checking_zip); break;
+            case FOLDER: progressText.setText(R.string.bridge_screen_checking_folder); break;
+            case EXTRACT: progressText.setText(R.string.bridge_screen_extracting); break;
+            case SHRINK: progressText.setText(R.string.bridge_screen_shrinking); break;
+            case CLOSE: progressText.setText(R.string.bridge_screen_closing); break;
+            default: progressText.setText(R.string.bridge_screen_loading); break;
         }
     }
-    void persist(Uri u,int flags)throws Exception{
-        need((flags&(RW|Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION))==(RW|Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION),"Picker did not grant persistent read/write access");
-        cr().takePersistableUriPermission(u,RW);
+
+    private void confirm(Action action) {
+        if (!can(action)) return;
+        Properties expected = bridge.ui.state().checkpoint();
+        String message;
+        int positive;
+        if (action == Action.CLOSE) {
+            message = getString(R.string.bridge_screen_forget_notice);
+            positive = R.string.bridge_screen_close;
+        } else {
+            message = getString(action == Action.RESUME ? R.string.bridge_screen_resume_notice
+                    : R.string.bridge_screen_cut_notice, archiveLabel(expected),
+                    expected.getProperty("oldSize", "?"), expected.getProperty("newSize", "?"),
+                    expected.getProperty("name", "?"));
+            positive = action == Action.RESUME ? R.string.bridge_screen_resume : R.string.bridge_screen_shrink;
+        }
+        BridgeRuntime jobRuntime = bridge;
+        confirmation = new AlertDialog.Builder(this)
+                .setMessage(message)
+                .setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton(positive, (dialog, which) -> {
+                    if (action == Action.CLOSE) {
+                        jobRuntime.ui.submit(Work.CLOSE, () -> jobRuntime.forget(expected));
+                    } else {
+                        jobRuntime.ui.submit(Work.SHRINK, () -> {
+                            jobRuntime.job.unchanged(expected);
+                            jobRuntime.job.cut();
+                        });
+                    }
+                }).create();
+        confirmation.setOnDismissListener(ignored -> confirmation = null);
+        confirmation.show();
     }
+
+    private void pick(Action action, int request) {
+        if (!can(action)) return;
+        Intent picker = new Intent(request == SRC ? Intent.ACTION_OPEN_DOCUMENT : Intent.ACTION_OPEN_DOCUMENT_TREE);
+        if (request == SRC) {
+            picker.addCategory(Intent.CATEGORY_OPENABLE);
+            picker.setType("application/zip");
+            picker.putExtra(DocumentsContract.EXTRA_INITIAL_URI,
+                    DocumentsContract.buildDocumentUri(EXT, "primary:Download"));
+        } else {
+            picker.putExtra(DocumentsContract.EXTRA_INITIAL_URI,
+                    DocumentsContract.buildDocumentUri(EXT, "primary:Documents"));
+        }
+        picker.addFlags(RW | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+        ResolveInfo resolver = getPackageManager().resolveActivity(picker, PackageManager.MATCH_SYSTEM_ONLY);
+        if (resolver == null || resolver.activityInfo == null) {
+            bridge.ui.note(getString(R.string.bridge_screen_no_picker));
+            return;
+        }
+        picker.setPackage(resolver.activityInfo.packageName);
+        pendingPicker = request;
+        render(bridge.ui.state());
+        try {
+            startActivityForResult(picker, request);
+        } catch (ActivityNotFoundException | SecurityException unavailable) {
+            pendingPicker = 0;
+            render(bridge.ui.state());
+            bridge.ui.note(getString(R.string.bridge_screen_no_picker));
+        }
+    }
+
+    @Override protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        if (bridge == null || (request != SRC && request != DIR) || request != pendingPicker) return;
+        pendingPicker = 0;
+        if (result == RESULT_OK && data != null && data.getData() != null) {
+            BridgeRuntime jobRuntime = bridge;
+            Uri selected = data.getData();
+            int flags = data.getFlags();
+            if (!jobRuntime.ui.submit(request == SRC ? Work.SOURCE : Work.FOLDER,
+                    () -> jobRuntime.acceptSelection(request, selected, flags))) {
+                jobRuntime.ui.note(getString(R.string.bridge_screen_busy_pick));
+            }
+        }
+        render(bridge.ui.state());
+    }
+
+    /** This worker and resolver live in the app process, not in a particular Activity. */
+    private static final class BridgeRuntime {
+        final DownloadUiSession ui;
+        final Local job;
+        BridgeRuntime(Context app) {
+            Handler main = new Handler(Looper.getMainLooper());
+            ui = new DownloadUiSession(Executors.newSingleThreadExecutor(command ->
+                    new Thread(command, "bridge-downloads-worker")), main::post, () -> load());
+            job = new Local(app, ui::note);
+        }
+
+        private Properties load() throws Exception { return job.load(); }
+
+        void acceptSelection(int request, Uri uri, int flags) throws Exception {
+            boolean tree = request == DIR;
+            Properties current = job.load();
+            need(tree ? "FILE".equals(current.getProperty("phase")) : current.isEmpty(),
+                    "The job changed while Files was open");
+            job.trustUri(uri, tree);
+            UriPermission existing = existingGrant(uri);
+            if (existing != null) {
+                need(existing.isReadPermission() && existing.isWritePermission(), "Existing read-only grant");
+                if (tree) job.folder(uri.toString()); else job.select(uri.toString());
+                return;
+            }
+            int needed = RW | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION;
+            need((flags & needed) == needed, "Picker did not grant persistent read/write access");
+            try {
+                job.cr().takePersistableUriPermission(uri, RW);
+                if (tree) job.folder(uri.toString(), true); else job.select(uri.toString(), true);
+            } catch (Exception failed) {
+                try {
+                    Properties after = job.load();
+                    if (!uri.toString().equals(after.getProperty(tree ? "dir" : "src"))) {
+                        releaseIfPresent(uri.toString());
+                    }
+                } catch (Exception cleanup) {
+                    failed.addSuppressed(cleanup);
+                }
+                throw failed;
+            }
+        }
+
+        void forget(Properties expected) throws Exception {
+            job.unchanged(expected);
+            job.forget(expected);
+            ui.clearMessages();
+            for (String key : new String[]{"src", "dir"}) {
+                if (expected.containsKey(key) && "true".equals(expected.getProperty(key + "Grant"))) {
+                    releaseIfPresent(expected.getProperty(key));
+                }
+            }
+        }
+
+        private UriPermission existingGrant(Uri uri) {
+            for (UriPermission grant : job.cr().getPersistedUriPermissions()) {
+                if (uri.equals(grant.getUri())) return grant;
+            }
+            return null;
+        }
+
+        private void releaseIfPresent(String value) throws Exception {
+            Uri uri = Uri.parse(value);
+            UriPermission grant = existingGrant(uri);
+            if (grant == null) return;
+            job.trustUri(uri, DocumentsContract.isTreeUri(uri));
+            int modes = 0;
+            if (grant.isReadPermission()) modes |= Intent.FLAG_GRANT_READ_URI_PERMISSION;
+            if (grant.isWritePermission()) modes |= Intent.FLAG_GRANT_WRITE_URI_PERMISSION;
+            if (modes != 0) job.cr().releasePersistableUriPermission(uri, modes);
+        }
+    }
+
     static final class Document extends DownloadJob.F {
         final ParcelFileDescriptor p;final FileDescriptor fd;
         Document(ParcelFileDescriptor p,StructStat s)throws Exception{
@@ -163,22 +428,54 @@ public final class DownloadsActivity extends Activity {
         @Override public void close()throws IOException{p.close();}
     }
 
-    final class Local extends DownloadJob {
-        Local(){super(DownloadsActivity.this.getNoBackupFilesDir());}
-        void trust(String u,boolean tree)throws Exception{DownloadsActivity.this.trust(Uri.parse(u),tree);}
-        void say(String line){DownloadsActivity.this.say(line);}
+    private static final class Local extends DownloadJob {
+        private final Context app;
+        private final Consumer<String> log;
+
+        Local(Context app, Consumer<String> log) {
+            super(app.getNoBackupFilesDir());
+            this.app = app;
+            this.log = log;
+        }
+
+        ContentResolver cr() { return app.getContentResolver(); }
+        @Override void trust(String uri, boolean tree) throws Exception { trustUri(Uri.parse(uri), tree); }
+        @Override void say(String line) { log.accept(line); }
+
+        void trustUri(Uri u,boolean tree)throws Exception{
+            String a=u.getAuthority();
+            need("content".equals(u.getScheme())&&(EXT.equals(a)||!tree&&DOWN.equals(a)),"Not a stock local storage document");
+            ProviderInfo p=app.getPackageManager().resolveContentProvider(a,0);
+            need(p!=null&&(p.applicationInfo.flags&ApplicationInfo.FLAG_SYSTEM)!=0&&
+                    app.getPackageManager().checkSignatures("android",p.packageName)==PackageManager.SIGNATURE_MATCH,"Unsigned local provider");
+            need(DocumentsContract.isTreeUri(u)==tree,"Wrong document type");
+            String id=tree?DocumentsContract.getTreeDocumentId(u):DocumentsContract.getDocumentId(u);
+            if(tree)need(id.length()<256&&id.startsWith("primary:")&&!id.equals("primary:")&&!id.contains("..")&&!id.startsWith("primary:Android/")&&
+                    u.equals(DocumentsContract.buildTreeDocumentUri(EXT,id)),"Choose a primary storage subfolder");
+            else {
+                String prefix=EXT.equals(a)?"primary:Download/":"raw:/storage/emulated/0/Download/";
+                need(u.equals(DocumentsContract.buildDocumentUri(a,id))&&id.startsWith(prefix)&&
+                    id.substring(prefix.length()).matches("(?i)[^/\\\\\\p{Cntrl}]{1,200}\\.zip"),
+                    "Choose Internal storage → Download → ZIP (direct local document)");
+            }
+        }
+
         F open(String path,String mode)throws Exception{
             Uri u=Uri.parse(path);
             need(EXT.equals(u.getAuthority())||DOWN.equals(u.getAuthority()),"Unexpected provider");
             ParcelFileDescriptor p=cr().openFileDescriptor(u,mode);need(p!=null,"Document unavailable");
-            try{return new Document(p,Os.fstat(p.getFileDescriptor()));}catch(Exception e){p.close();throw e;}
+            try { return new Document(p, Os.fstat(p.getFileDescriptor())); }
+            catch (Exception failed) {
+                try { p.close(); } catch (IOException closeFailed) { failed.addSuppressed(closeFailed); }
+                throw failed;
+            }
         }
         String create(String path,String name)throws Exception{
             Uri tree=Uri.parse(path);String parent=DocumentsContract.getTreeDocumentId(tree);
             Uri folder=DocumentsContract.buildDocumentUriUsingTree(tree,parent);
             String mime=null;
             int dot=name.lastIndexOf('.');
-            if(dot>0)mime=android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(
+            if(dot>0)mime=MimeTypeMap.getSingleton().getMimeTypeFromExtension(
                 name.substring(dot+1).toLowerCase(Locale.ROOT));
             Uri raw=DocumentsContract.createDocument(cr(),folder,mime==null?"application/octet-stream":mime,name);
             need(raw!=null&&EXT.equals(raw.getAuthority()),"Fresh output creation failed");
@@ -193,4 +490,3 @@ public final class DownloadsActivity extends Activity {
         }
     }
 }
-

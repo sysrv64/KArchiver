@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="bridge_screen_intro">Use a disposable copy of a local, flat STORE or DEFLATE ZIP (up to 128 files and 1 GiB). In Files, choose Internal storage → Download, then choose a separate results folder. Allow room for the next file and journal.</string>
+    <string name="bridge_screen_pick_zip">Choose Downloads ZIP</string>
+    <string name="bridge_screen_pick_folder">Choose output folder</string>
+    <string name="bridge_screen_extract">Extract and verify one file</string>
+    <string name="bridge_screen_shrink">Shrink ZIP</string>
+    <string name="bridge_screen_resume">Resume interrupted cut</string>
+    <string name="bridge_screen_close">Close job</string>
+    <string name="bridge_screen_retry">Read journal again</string>
+    <string name="bridge_screen_loading">Reading saved progress…</string>
+    <string name="bridge_screen_unreadable">The journal could not be read. Do not change the ZIP or the output files. Try reading again.</string>
+    <string name="bridge_screen_phase_empty">No active ZIP job.</string>
+    <string name="bridge_screen_phase_file">ZIP checked. Choose an output folder.</string>
+    <string name="bridge_screen_phase_next">Ready to extract the next file.</string>
+    <string name="bridge_screen_phase_output">An output is waiting for verification. Extract again to continue.</string>
+    <string name="bridge_screen_phase_verified">Output verified. The ZIP has not been shortened yet.</string>
+    <string name="bridge_screen_phase_cut">The cut was interrupted. Leave the ZIP and results untouched, then resume the saved step.</string>
+    <string name="bridge_screen_phase_done">Finished. The source is now an empty ZIP.</string>
+    <string name="bridge_screen_phase_count">%1$s\nCompleted: %2$s / %3$s</string>
+    <string name="bridge_screen_phase_output_name">%1$s\nOutput: %2$s</string>
+    <string name="bridge_screen_checking_zip">Checking the ZIP…</string>
+    <string name="bridge_screen_checking_folder">Checking the output folder…</string>
+    <string name="bridge_screen_extracting">Extracting and verifying the output…</string>
+    <string name="bridge_screen_shrinking">Checking the saved copy and shortening the ZIP…</string>
+    <string name="bridge_screen_closing">Closing the job…</string>
+    <string name="bridge_screen_stopped">Stopped: %1$s</string>
+    <string name="bridge_screen_journal">Journal unavailable: %1$s</string>
+    <string name="bridge_screen_no_picker">Could not open the system Files picker.</string>
+    <string name="bridge_screen_busy_pick">The lab is busy. Select the document again when this step finishes.</string>
+    <string name="bridge_screen_forget_notice">Forget this job? Existing and partial files will stay as they are. Entries already removed from the ZIP will not be restored.</string>
+    <string name="bridge_screen_cut_notice">%1$s\n%2$s → %3$s bytes\n%4$s\n\nThe verified file will be removed from the ZIP permanently. Android does not guarantee exclusive access. Close any apps that may change the ZIP or outputs. If interrupted, return here and keep app data intact.</string>
+    <string name="bridge_screen_resume_notice">%1$s\n%2$s → %3$s bytes\n%4$s\n\nThe ZIP may already have been changed. Resume the previously confirmed cut only; do not edit the archive or outputs, and keep app data intact.</string>
+</resources>
