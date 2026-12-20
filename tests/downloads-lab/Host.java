@@ -7,6 +7,7 @@ import static dev.samy.downloads.Bits.need;
 
 public final class Host extends DownloadJob {
     final String fault;
+    int payloadMarker=-1, payloadPasses;
     Host(String fault){super(new File("journal"));this.fault=fault;}
     static String id(Path p,String k)throws Exception{return Files.getAttribute(p,"unix:"+k).toString();}
     final class Local extends F {
@@ -17,7 +18,10 @@ public final class Host extends DownloadJob {
             f=new RandomAccessFile(p.toFile(),mode);source=p.equals(Paths.get("archive.zip"));
         }
         int size()throws Exception{return Math.toIntExact(f.length());}
-        public void read(int at,byte[] bytes,int size)throws Exception{f.seek(at);f.readFully(bytes,0,size);}
+        public void read(int at,byte[] bytes,int size)throws Exception{
+            if(source&&at==payloadMarker)payloadPasses++;
+            f.seek(at);f.readFully(bytes,0,size);
+        }
         void write(int at,byte[] b,int off,int n)throws Exception{
             boolean stop=fault.equals(source?"mid-patch":"mid-output");
             f.seek(at);f.write(b,off,stop?n/2:n);
@@ -26,6 +30,7 @@ public final class Host extends DownloadJob {
         void sync()throws Exception{
             if(source&&fault.equals("unavailable-source-sync"))throw new IOException("Source sync unavailable");
             f.getFD().sync();
+            if(!source&&fault.equals("after-output-sync"))Runtime.getRuntime().halt(91);
         }
         void truncate(int n)throws Exception{
             if(fault.equals("before-truncate"))Runtime.getRuntime().halt(91);
@@ -48,6 +53,14 @@ public final class Host extends DownloadJob {
             case "select-owned":job.select("archive.zip",true);break;
             case "folder-owned":job.folder("out",true);break;
             case "publish":job.publish();break;
+            case "publish-metered":
+                try(F a=job.open("archive.zip","r")){
+                    ZipIndex.Member[] members=ZipIndex.parse(a).members;
+                    job.payloadMarker=members[members.length-1].data;
+                }
+                job.publish();
+                System.out.println("PAYLOAD_START_READS "+job.payloadPasses);
+                break;
             case "cut":job.cut();break;
             default:throw new AssertionError();
         }

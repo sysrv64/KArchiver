@@ -11,6 +11,7 @@ def call(action,fault='',rc=0):
     if rc==1:assert 'Exception' in p.stderr and 'AssertionError' not in p.stderr,p.stderr
     if rc==91:print('INTERRUPT',fault)
     if p.stdout: print(p.stdout.strip())
+    return p.stdout
 def check_held(f,action,mutate):
     old=f.read_bytes()
     f.write_bytes(mutate(old))
@@ -54,7 +55,8 @@ with tempfile.TemporaryDirectory() as td:
     call('publish','mid-output',91)
     last,=out.glob('K19-*')
     check_held(last,'publish',flip)
-    call('publish');check_held(last,'cut',flip)
+    assert 'PAYLOAD_START_READS 2' in call('publish-metered')
+    check_held(last,'cut',flip)
     check_held(archive,'cut',flip)
     check_held(state,'cut',flip)
     call('cut','mid-patch',91)
@@ -64,7 +66,13 @@ with tempfile.TemporaryDirectory() as td:
     call('cut');verify(len(names)-1)
     check_held(last,'publish',flip)
     for i in reversed(range(len(names)-1)):
-        call('publish')
+        if i==3:
+            call('publish','after-output-sync',91)
+            # This complete but uncheckpointed output must be verified and
+            # fsynced again, without decoding a second time just to append zero.
+            assert 'PAYLOAD_START_READS 1' in call('publish-metered')
+        else:
+            assert 'PAYLOAD_START_READS 2' in call('publish-metered')
         if i==2:call('cut','before-truncate',91)
         if i==1:
             call('cut','after-truncate-before-sync',91)
@@ -77,6 +85,7 @@ with tempfile.TemporaryDirectory() as td:
             assert state.read_bytes()==intent and archive.read_bytes()==residual
         if i==0:call('cut','after-truncate',91)
         call('cut');verify(i)
+        assert b'oldPatch=' not in state.read_bytes() and b'patch=' not in state.read_bytes()
     assert archive.stat().st_size==22
     call('publish',rc=1);call('cut',rc=1)
     print('PASS')

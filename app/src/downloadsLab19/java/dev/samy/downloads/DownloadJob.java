@@ -135,21 +135,25 @@ abstract class DownloadJob {
                 s.setProperty("phase","OUTPUT");save(s);
             }
             MessageDigest expected=digest();
-            ZipIndex.decode(a,m,(b,n)->expected.update(b,0,n));
-            String decodedSha=hex(expected.digest());
             unchanged(s);
             try(F o=open(uri(s,"out"),"rw")){
                 dest(s,o,a);int before=o.size();need(before<=m.size,"Output changed");
                 MessageDigest first=digest();int[] p={0};
-                ZipIndex.decode(a,m,(b,n)->{int k=Math.max(0,Math.min(n,before-p[0]));first.update(b,0,k);p[0]+=n;});
+                // Verify the entire member before appending anything. The same
+                // pass can also authenticate the already-published prefix.
+                ZipIndex.decode(a,m,(b,n)->{
+                    expected.update(b,0,n);
+                    int k=Math.max(0,Math.min(n,before-p[0]));
+                    first.update(b,0,k);p[0]+=n;
+                });
                 need(hex(first.digest()).equals(hash(o,0,before)),"Partial output bytes changed");
                 need(o.size()==before,"Output length changed");unchanged(s);
-                p[0]=0;ZipIndex.decode(a,m,(b,n)->{
+                p[0]=0;if(before<m.size)ZipIndex.decode(a,m,(b,n)->{
                     int k=Math.max(0,Math.min(n,before-p[0]));if(k<n)o.write(p[0]+k,b,k,n-k);p[0]+=n;
                 });
                 o.sync();
             }
-            unchanged(s);s.setProperty("outputSha",decodedSha);
+            unchanged(s);s.setProperty("outputSha",hex(expected.digest()));
             checkOut(s,a);reverifySource(s,a,true);
             int end=m.local+replacement.length;
             put(s,"boundary",m.local);put(s,"oldSize",a.size());put(s,"newSize",end);
@@ -205,6 +209,12 @@ abstract class DownloadJob {
                 s.setProperty(h+"uri",s.getProperty("out"));s.setProperty(h+"id",s.getProperty("outId"));
                 s.setProperty(h+"size",s.getProperty("memberSize"));s.setProperty(h+"sha",s.getProperty("outputSha"));
                 put(s,"count",k+1);s.setProperty("sha",s.getProperty("newSha"));
+                // Recovery bytes belong to this cut only. Do not carry two
+                // base64 trailers into every subsequent low-space checkpoint.
+                // The old CUT_INTENT remains authoritative until save is durable.
+                for(String key:new String[]{"patch","oldPatch","prefixSha","suffixSha",
+                        "newSha","oldSize","newSize","boundary","out","outId","memberSize","outputSha"})
+                    s.remove(key);
                 s.setProperty("phase",z.members.length==0?"DONE":"NEXT");save(s);
                 say("CUT_VERIFIED same object "+a.id+"; "+old+" -> "+n+"; remaining "+z.members.length+"; SHA256 "+s.getProperty("sha"));
             }
