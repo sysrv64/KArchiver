@@ -50,4 +50,5 @@
     <string name="low_space_zip_err_not_zip">无法读取 ZIP 结构，请使用常规解压。</string>
     <string name="low_space_zip_err_io">存储读写失败。</string>
     <string name="low_space_zip_open_subtitle">直接在 ZIP 解压对话框中使用</string>
+    <string name="low_space_zip_minimize">最小化</string>
 </resources>

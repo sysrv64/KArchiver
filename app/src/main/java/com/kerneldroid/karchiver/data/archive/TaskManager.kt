@@ -14,7 +14,7 @@ import kotlinx.coroutines.flow.asStateFlow
 
 enum class TaskKind { EXTRACT, COMPRESS, COPY, MOVE }
 
-enum class TaskStatus { QUEUED, RUNNING, DONE, FAILED, CANCELLED }
+enum class TaskStatus { QUEUED, RUNNING, DONE, FAILED, CANCELLED, PAUSED }
 
 data class ArchiveTask(
     val id: Long,
@@ -29,6 +29,8 @@ data class ArchiveTask(
     val speedText: String? = null,
     val etaText: String? = null,
     val message: String? = null,
+    /** An app-process job that stops at its own safe boundary, not via ArchiveService. */
+    val cooperativePause: Boolean = false,
 ) {
     val isActive: Boolean get() = status == TaskStatus.QUEUED || status == TaskStatus.RUNNING
     val fraction: Float? get() = if (total > 0L) (done.toFloat() / total.toFloat()).coerceIn(0f, 1f) else null
@@ -148,6 +150,7 @@ object TaskManager {
             val task = byId[id]
             if (task != null && !task.isActive) return
             if (task != null) cancelledIds.add(id)
+            if (task?.cooperativePause == true) return
         }
         PasswordVault.wipe(id)
         val hook = onCancelTask
@@ -162,9 +165,13 @@ object TaskManager {
     }
 
     fun cancelAll() {
-        val activeIds = synchronized(lock) {
-            byId.values.filter { it.isActive }.map { it.id }.also { cancelledIds.addAll(it) }
+        val (activeIds, onlyCooperative) = synchronized(lock) {
+            val active = byId.values.filter { it.isActive }
+            cancelledIds.addAll(active.map { it.id })
+            val nonCooperative = active.filterNot { it.cooperativePause }.map { it.id }
+            nonCooperative to (active.isNotEmpty() && nonCooperative.isEmpty())
         }
+        if (onlyCooperative) return
         val hook = onCancelAll
         if (hook != null) {
             try {
@@ -214,7 +221,13 @@ object TaskManager {
         }
     }
 
-    fun create(kind: TaskKind, title: String, subtitle: String): Long {
+    fun create(kind: TaskKind, title: String, subtitle: String): Long =
+        create(kind, title, subtitle, cooperativePause = false)
+
+    internal fun createCooperativeExtract(title: String, subtitle: String): Long =
+        create(TaskKind.EXTRACT, title, subtitle, cooperativePause = true)
+
+    private fun create(kind: TaskKind, title: String, subtitle: String, cooperativePause: Boolean): Long {
         val id = nextId.incrementAndGet()
         synchronized(lock) {
             val now = System.currentTimeMillis()
@@ -226,7 +239,8 @@ object TaskManager {
                 status = TaskStatus.QUEUED,
                 done = 0L,
                 total = 0L,
-                createdAtMillis = now
+                createdAtMillis = now,
+                cooperativePause = cooperativePause
             )
             completions[id] = CompletableDeferred()
             publishLocked()
@@ -236,7 +250,7 @@ object TaskManager {
 
     internal fun registerStart(spec: OpSpec): Boolean = synchronized(lock) {
         val task = byId[spec.taskId] ?: return@synchronized false
-        if (task.status != TaskStatus.QUEUED || spec.taskId in pendingStarts ||
+        if (task.cooperativePause || task.status != TaskStatus.QUEUED || spec.taskId in pendingStarts ||
             spec.taskId in cancelledIds || task.kind.name != spec.kind.name || spec.sources.isEmpty()
         ) return@synchronized false
         pendingStarts[spec.taskId] = spec

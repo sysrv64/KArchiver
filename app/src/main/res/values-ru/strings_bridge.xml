@@ -50,4 +50,5 @@
     <string name="low_space_zip_err_not_zip">Не удалось прочитать структуру ZIP. Используйте обычную распаковку.</string>
     <string name="low_space_zip_err_io">Ошибка чтения или записи хранилища.</string>
     <string name="low_space_zip_open_subtitle">Доступно прямо в диалоге распаковки ZIP-архивов</string>
+    <string name="low_space_zip_minimize">Свернуть</string>
 </resources>

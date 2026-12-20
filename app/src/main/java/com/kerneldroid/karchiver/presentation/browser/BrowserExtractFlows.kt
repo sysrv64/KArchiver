@@ -58,12 +58,15 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.kerneldroid.karchiver.BuildConfig
 import com.kerneldroid.karchiver.R
 import com.kerneldroid.karchiver.data.SettingsRepository
+import com.kerneldroid.karchiver.data.archive.TaskManager
 import com.kerneldroid.karchiver.data.elevation.isAndroidDataOrObbPath
 import com.kerneldroid.karchiver.data.elevation.isAndroidSystemPath
 import com.kerneldroid.karchiver.data.formatBytes
 import com.kerneldroid.karchiver.data.lowspace.LowSpaceFailure
 import com.kerneldroid.karchiver.data.lowspace.LowSpacePhase
 import com.kerneldroid.karchiver.data.lowspace.LowSpacePlan
+import com.kerneldroid.karchiver.data.lowspace.LowSpaceProcessOutcome
+import com.kerneldroid.karchiver.data.lowspace.LowSpaceProcessRunner
 import com.kerneldroid.karchiver.data.lowspace.LowSpaceProgress
 import com.kerneldroid.karchiver.data.lowspace.LowSpaceRunResult
 import com.kerneldroid.karchiver.data.lowspace.LowSpaceZipEngine
@@ -78,7 +81,6 @@ import com.kerneldroid.karchiver.presentation.components.PasswordErrorKind
 import com.kerneldroid.karchiver.presentation.components.classifyPasswordError
 import com.kerneldroid.karchiver.ui.theme.KArchiverMotion
 import java.io.File
-import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.map
@@ -153,7 +155,7 @@ internal fun BrowserExtractFlows(
         var verifyPassword by remember(file.absolutePath, verify.passwordUsed) { mutableStateOf("") }
         var lowSpaceProgress by remember(file.absolutePath) { mutableStateOf<LowSpaceProgress?>(null) }
         var lowSpaceResult by remember(file.absolutePath) { mutableStateOf<LowSpaceRunResult?>(null) }
-        var lowSpaceCancelFlag by remember(file.absolutePath) { mutableStateOf<AtomicBoolean?>(null) }
+        var lowSpaceTaskId by remember(file.absolutePath) { mutableStateOf<Long?>(null) }
         val isLowSpaceRunning = mode == ExtractDialogMode.LOW_SPACE_RUN && lowSpaceResult == null
 
         LaunchedEffect(mode) {
@@ -214,34 +216,52 @@ internal fun BrowserExtractFlows(
             } else null
         }
 
-        val mainHandler = remember { android.os.Handler(android.os.Looper.getMainLooper()) }
         fun launchLowSpace(dest: File, resumeOnly: Boolean = false) {
-            val flag = AtomicBoolean(false)
-            lowSpaceCancelFlag = flag
+            if (lowSpaceTaskId != null) return
+            val shouldDeleteEmpty = deleteEmptyZip
+            val initial = LowSpaceProgress(
+                phase = if (resumeOnly) LowSpacePhase.RECOVERING else LowSpacePhase.SCANNING
+            )
+            val process = LowSpaceProcessRunner.start(
+                title = "${context.getString(R.string.low_space_zip_toggle_title)}: ${file.name}",
+                destination = dest.absolutePath,
+                initial = initial,
+                genericError = context.getString(R.string.low_space_zip_phase_failed),
+                cleanup = {},
+            ) { onProgress, shouldPause ->
+                val res = if (shouldPause()) {
+                    LowSpaceRunResult.Paused(0, 0, 0L)
+                } else if (resumeOnly) {
+                    lowSpaceEngine.resumePendingJob(
+                        onProgress = onProgress,
+                        isCancelled = shouldPause
+                    )
+                } else {
+                    lowSpaceEngine.run(
+                        archive = file,
+                        destDir = dest,
+                        deleteEmptyZip = shouldDeleteEmpty,
+                        onProgress = onProgress,
+                        isCancelled = shouldPause
+                    )
+                }
+                LowSpaceProcessOutcome(res)
+            }
+            lowSpaceTaskId = process.id
             lowSpaceResult = null
-            lowSpaceProgress = LowSpaceProgress(phase = if (resumeOnly) LowSpacePhase.RECOVERING else LowSpacePhase.SCANNING)
+            lowSpaceProgress = initial
             mode = ExtractDialogMode.LOW_SPACE_RUN
             scope.launch {
-                val res = withContext(Dispatchers.IO) {
-                    if (resumeOnly) {
-                        lowSpaceEngine.resumePendingJob(
-                            onProgress = { p -> mainHandler.post { lowSpaceProgress = p } },
-                            isCancelled = { flag.get() }
-                        )
-                    } else {
-                        lowSpaceEngine.run(
-                            archive = file,
-                            destDir = dest,
-                            deleteEmptyZip = deleteEmptyZip,
-                            onProgress = { p -> mainHandler.post { lowSpaceProgress = p } },
-                            isCancelled = { flag.get() }
-                        )
+                val watch = launch { process.progress.collect { lowSpaceProgress = it } }
+                try {
+                    val finished = process.outcome.await()
+                    lowSpaceResult = finished.result
+                    if (finished.result is LowSpaceRunResult.Completed || finished.result is LowSpaceRunResult.Paused) {
+                        vm.refresh()
                     }
-                }
-                lowSpaceResult = res
-                lowSpaceCancelFlag = null
-                if (res is LowSpaceRunResult.Completed || res is LowSpaceRunResult.Paused) {
-                    vm.refresh()
+                } finally {
+                    watch.cancel()
+                    lowSpaceTaskId = null
                 }
             }
         }
@@ -513,7 +533,7 @@ internal fun BrowserExtractFlows(
                     }
                     ExtractDialogMode.LOW_SPACE_RUN -> {
                         when (lowSpaceResult) {
-                            null -> TextButton(onClick = { lowSpaceCancelFlag?.set(true) }) {
+                            null -> TextButton(onClick = { lowSpaceTaskId?.let(TaskManager::cancel) }) {
                                 Text(stringResource(R.string.low_space_zip_pause))
                             }
                             is LowSpaceRunResult.Paused -> Button(onClick = {
@@ -589,7 +609,11 @@ internal fun BrowserExtractFlows(
                         }
                     }
                     ExtractDialogMode.LOW_SPACE_RUN -> {
-                        if (lowSpaceResult is LowSpaceRunResult.Paused) {
+                        if (isLowSpaceRunning) {
+                            TextButton(onClick = { onPendingExtractChange(null) }) {
+                                Text(stringResource(R.string.low_space_zip_minimize))
+                            }
+                        } else if (lowSpaceResult is LowSpaceRunResult.Paused) {
                             TextButton(onClick = { onPendingExtractChange(null) }) {
                                 Text(stringResource(R.string.action_close))
                             }
