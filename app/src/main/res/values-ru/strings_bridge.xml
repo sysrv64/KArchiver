@@ -2,16 +2,16 @@
 <resources>
     <string name="low_space_zip_title">Распаковка при нехватке места</string>
     <string name="low_space_zip_section">Бета</string>
-    <string name="low_space_zip_subtitle">Распаковывает ZIP (включая подпапки и ZIP64) прямо из диалога «Распаковать», постепенно уменьшая архив по мере извлечения (выключено по умолчанию).</string>
+    <string name="low_space_zip_subtitle">Распаковывает ZIP/ZIP64/CBZ (подпапки, ZipCrypto/AES) и несжатый TAR прямо из диалога «Распаковать» с проверенным уменьшением архива, доступом Shizuku и паузой/продолжением в «Процессах» (выключено по умолчанию).</string>
     <string name="low_space_zip_api_note">Требуется Android 9 или новее.</string>
     <string name="low_space_zip_beta_title">Включить распаковку при нехватке места (Бета)?</string>
-    <string name="low_space_zip_beta_message">Функция ещё находится в бета-версии. При включении в диалоге распаковки файлы проверяются по CRC-32, а исходный ZIP безвозвратно уменьшается, освобождая место для следующих файлов.\n\nСохраняйте резервную копию важных архивов, закрывайте другие приложения, которые могут менять архив или папку результатов, и не удаляйте данные приложения до завершения.</string>
+    <string name="low_space_zip_beta_message">Функция ещё находится в бета-версии. При включении в диалоге распаковки извлечённые файлы проверяются, а исходный архив (ZIP/ZIP64/CBZ или несжатый TAR) безвозвратно уменьшается, освобождая место для следующих файлов.\n\nСохраняйте резервную копию важных архивов, закрывайте другие приложения, которые могут менять архив или папку результатов, и не удаляйте данные приложения до завершения.</string>
     <string name="low_space_zip_beta_enable">Понятно, включить</string>
     <string name="low_space_zip_toggle_title">Режим нехватки места</string>
-    <string name="low_space_zip_toggle_subtitle">Уменьшать ZIP по мере распаковки</string>
+    <string name="low_space_zip_toggle_subtitle">Уменьшать архив по мере распаковки</string>
     <string name="low_space_zip_beta_badge">Бета</string>
-    <string name="low_space_zip_delete_empty">Удалить пустой ZIP после завершения</string>
-    <string name="low_space_zip_confirm_hint">Исходный ZIP будет безвозвратно уменьшен после каждой проверенной пачки файлов. Сохраняйте копию важных архивов.</string>
+    <string name="low_space_zip_delete_empty">Удалить пустой архив после завершения</string>
+    <string name="low_space_zip_confirm_hint">Исходный архив будет безвозвратно уменьшен после каждой проверенной пачки файлов. Сохраняйте копию важных архивов.</string>
     <string name="low_space_zip_space_card_title">Место и режим экономии</string>
     <string name="low_space_zip_space_card_summary">Обычно: %1$s · Экономия: %2$s · Свободно: %3$s</string>
     <string name="low_space_zip_space_card_low_only">Нужно с экономией: ≈ %1$s · Свободно: %2$s</string>

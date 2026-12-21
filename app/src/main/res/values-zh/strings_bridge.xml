@@ -1,17 +1,17 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="low_space_zip_title">低空间 ZIP 解压</string>
+    <string name="low_space_zip_title">低空间解压</string>
     <string name="low_space_zip_section">测试版</string>
-    <string name="low_space_zip_subtitle">直接在解压对话框中逐批解压 ZIP（支持子文件夹和 ZIP64），并在校验后就地缩减归档（默认关闭）。</string>
+    <string name="low_space_zip_subtitle">直接在解压对话框中逐批解压 ZIP/ZIP64/CBZ（支持子文件夹和 ZipCrypto/AES）以及未压缩 TAR，支持校验缩减、Shizuku 源文件访问和在“进程”中暂停/继续（默认关闭）。</string>
     <string name="low_space_zip_api_note">需要 Android 9 或更高版本。</string>
-    <string name="low_space_zip_beta_title">启用低空间 ZIP 解压（测试版）？</string>
-    <string name="low_space_zip_beta_message">此功能仍处于测试阶段。在解压对话框中开启后，文件会通过 CRC-32 校验，源 ZIP 会就地永久缩减以释放空间。\n\n请务必备份重要归档，关闭可能修改归档或输出文件夹的其他应用，并在完成前不要清除应用数据。</string>
+    <string name="low_space_zip_beta_title">启用低空间解压（测试版）？</string>
+    <string name="low_space_zip_beta_message">此功能仍处于测试阶段。在解压对话框中开启后，已解压的文件会在校验通过后使源归档（ZIP/ZIP64/CBZ 或未压缩 TAR）就地永久缩减以释放空间。\n\n请务必备份重要归档，关闭可能修改归档或输出文件夹的其他应用，并在完成前不要清除应用数据。</string>
     <string name="low_space_zip_beta_enable">我已了解，启用</string>
     <string name="low_space_zip_toggle_title">低空间模式</string>
-    <string name="low_space_zip_toggle_subtitle">解压时同步缩减 ZIP（无需双倍空间）</string>
+    <string name="low_space_zip_toggle_subtitle">解压时同步缩减归档（无需双倍空间）</string>
     <string name="low_space_zip_beta_badge">测试版</string>
-    <string name="low_space_zip_delete_empty">完成后删除空 ZIP</string>
-    <string name="low_space_zip_confirm_hint">每批校验完成后源 ZIP 将被永久缩减。请务必保留重要归档备份。</string>
+    <string name="low_space_zip_delete_empty">完成后删除空归档</string>
+    <string name="low_space_zip_confirm_hint">每批校验完成后源归档将被永久缩减。请务必保留重要归档备份。</string>
     <string name="low_space_zip_space_card_title">空间与低空间模式</string>
     <string name="low_space_zip_space_card_summary">常规：%1$s · 低空间：%2$s · 可用：%3$s</string>
     <string name="low_space_zip_space_card_low_only">低空间需求：≈ %1$s · 可用：%2$s</string>
