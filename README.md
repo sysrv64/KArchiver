@@ -26,7 +26,7 @@ Android file manager and archive utility built with Jetpack Compose (Material 3 
 
 Built into both debug and release builds (**disabled by default**). Enable it in **Settings → Archive settings → Beta** after accepting the beta warning to extract supported archives directly from the Extract dialog with verified batch tail truncation, resumable journaling, foreground `ArchiveService` execution, and cooperative pause/resume in **Processes**.
 
-Requires Android 9+ and supports single-volume 64-bit ZIP/ZIP64/CBZ (including subfolders, STORE/DEFLATE, ZipCrypto, and WinZip AE-1/AE-2 AES-128/192/256) and uncompressed TAR on the same storage volume, plus pinned Shizuku UID 2000/0 source descriptors and seekable single-link SAF `content://` RW descriptors. Compressed TAR (`tar.gz`, `tar.bz2`, `tar.xz`, `tar.zst`) and solid `7z`/`RAR` continue to use normal extraction because upstream decoders do not expose serializable mid-stream state. Always keep a backup of important archives.
+Requires Android 9+ and supports single-volume 64-bit ZIP/ZIP64/CBZ (including subfolders, STORE/DEFLATE, ZipCrypto, and WinZip AE-1/AE-2 AES-128/192/256) and uncompressed TAR on the same storage volume, plus pinned Shizuku UID 2000/0 source descriptors on Android 11+ (for regular single-link archives under emulated `Android/data` or `Android/obb`). Compressed TAR (`tar.gz`, `tar.bz2`, `tar.xz`, `tar.zst`), split/multi-volume archives, solid `7z`/`RAR`, and SAF `content://` provider sources remain on normal extraction. Always keep a backup of important archives.
 
 ## Screenshots
 
