@@ -418,9 +418,8 @@ internal fun PreviewSheet(
                 onExitToFolder = { folder -> hideThen { onExitToFolder(folder) } }
             )
         }
-    }
-    val readError = preview.error
-    if (!preview.isLoading && !needsPassword && readError != null) {
+    } else if (!preview.isLoading && !needsPassword && preview.error != null) {
+        val readError = preview.error
         AlertDialog(
             onDismissRequest = onDismiss,
             icon = { Icon(AppSymbols.ErrorOutline, null) },

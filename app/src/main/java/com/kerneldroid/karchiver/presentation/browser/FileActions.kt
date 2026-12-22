@@ -514,6 +514,7 @@ fun PropertiesSheet(
         loaded = true
     }
     if (!loaded) return
+    val isDialogPresentation = com.kerneldroid.karchiver.presentation.components.rememberAdaptiveLayoutInfo().isMediumOrExpanded
     AdaptiveActionSurface(
         onDismiss = onDismiss,
         skipPartiallyExpanded = true,
@@ -525,9 +526,9 @@ fun PropertiesSheet(
                 .fillMaxWidth()
                 .then(if (!showRename) Modifier.imePadding() else Modifier)
                 .verticalScroll(rememberScrollState())
-                .navigationBarsPadding()
+                .then(if (isDialogPresentation) Modifier else Modifier.navigationBarsPadding())
                 .padding(horizontal = 20.dp)
-                .padding(bottom = 20.dp),
+                .padding(bottom = if (isDialogPresentation) 8.dp else 20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Text(stringResource(R.string.action_properties), style = MaterialTheme.typography.titleLarge)

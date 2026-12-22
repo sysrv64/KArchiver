@@ -448,7 +448,7 @@ private fun FileActionMenuHost(
                 while (true) {
                     val event = awaitPointerEvent(PointerEventPass.Initial)
                     if (event.type == PointerEventType.Press && event.buttons.isSecondaryPressed) {
-                        val pos = event.changes.firstOrNull()?.position ?: continue
+                        val pos = (event.changes.firstOrNull { it.pressed } ?: event.changes.firstOrNull())?.position ?: continue
                         click = IntOffset(
                             pos.x.roundToInt().coerceIn(0, size.width),
                             pos.y.roundToInt().coerceIn(0, size.height)

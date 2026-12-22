@@ -363,8 +363,12 @@ fun BrowserScreen(
                     }
                     true
                 }
-                !searchActive && !state.isSelectionMode && !fabMenuExpanded &&
-                    !showSortSheet && isBrowserRefreshShortcut(
+                !(searchActive || state.isSelectionMode || fabMenuExpanded || showSortSheet ||
+                    showVolumePicker || showCompressDialog || showDeleteConfirm || showBatchRename ||
+                    propsFile != null || renameFile != null || openWithFile != null ||
+                    pendingExtract != null || createKind != null || externalFile != null ||
+                    preview.file != null || verifyActive || conflict != null || dialogVisible) &&
+                    isBrowserRefreshShortcut(
                         event.nativeKeyEvent.keyCode,
                         ctrl = event.isCtrlPressed,
                         otherModifiers = event.isAltPressed || event.isMetaPressed || event.isShiftPressed

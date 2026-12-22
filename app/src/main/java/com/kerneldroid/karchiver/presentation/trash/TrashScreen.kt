@@ -300,7 +300,6 @@ private fun TrashItemRow(
     val timeLabel = relativeTime(context, entry.deletedAt, now)
     val missingLabel = stringResource(R.string.library_trash_missing)
     SegmentedListItem(
-        onClick = {},
         shapes = ListItemDefaults.segmentedShapes(index = index, count = count),
         colors = ListItemDefaults.segmentedColors(
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
