@@ -49,10 +49,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
@@ -60,6 +62,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.kerneldroid.karchiver.R
 import com.kerneldroid.karchiver.ui.theme.LocalMicroAnimationsEnabled
@@ -417,20 +420,55 @@ private fun Modifier.desktopFileDragSource(
     )
 }
 
-private fun Modifier.secondaryClickMenu(
-    key: Any,
-    enabled: Boolean,
-    onSecondaryClick: () -> Unit
-): Modifier {
-    if (!enabled) return this
-    return this.pointerInput(key) {
-        awaitPointerEventScope {
-            while (true) {
-                val event = awaitPointerEvent()
-                if (event.type == PointerEventType.Press && event.buttons.isSecondaryPressed) {
-                    event.changes.forEach { it.consume() }
-                    onSecondaryClick()
+/** The popup measures a point at the physical click, not the full file row/card. */
+@Composable
+private fun FileActionMenuHost(
+    item: FileItem,
+    actions: FileContextActions?,
+    modifier: Modifier,
+    content: @Composable BoxScope.() -> Unit
+) {
+    var expanded by remember(item.file.absolutePath) { mutableStateOf(false) }
+    var click by remember(item.file.absolutePath) { mutableStateOf<IntOffset?>(null) }
+    val input = if (actions == null) Modifier else Modifier
+        .onPreviewKeyEvent { event ->
+            val key = event.nativeKeyEvent
+            if (isFileMenuShortcut(key.keyCode, key.isShiftPressed,
+                    key.isAltPressed || key.isCtrlPressed || key.isMetaPressed)) {
+                // Open on key-up so the new popup does not also receive the invocation.
+                if (key.action == android.view.KeyEvent.ACTION_UP && !key.isCanceled) {
+                    click = null
+                    expanded = true
                 }
+                true
+            } else false
+        }
+        .pointerInput(item.file.absolutePath) {
+            awaitPointerEventScope {
+                while (true) {
+                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                    if (event.type == PointerEventType.Press && event.buttons.isSecondaryPressed) {
+                        val pos = event.changes.firstOrNull()?.position ?: continue
+                        click = IntOffset(
+                            pos.x.roundToInt().coerceIn(0, size.width),
+                            pos.y.roundToInt().coerceIn(0, size.height)
+                        )
+                        expanded = true
+                        event.changes.forEach { it.consume() }
+                    }
+                }
+            }
+        }
+    Box(modifier.then(input)) {
+        content()
+        if (actions != null) {
+            val point = click
+            // absoluteOffset is intentional: pointer coordinates aren't mirrored in RTL.
+            // A keyboard invocation instead uses the logical leading edge of the focused item.
+            val anchor = if (point == null) Modifier.align(Alignment.BottomStart)
+                else Modifier.align(AbsoluteAlignment.TopLeft).absoluteOffset { point }
+            Box(anchor.size(0.dp)) {
+                FileContextMenu(item, expanded, { expanded = false }, actions)
             }
         }
     }
@@ -878,7 +916,6 @@ internal fun FileRow(
     val interactionSource = remember { MutableInteractionSource() }
     val hovered by interactionSource.collectIsHoveredAsState()
     var dropHovered by remember { mutableStateOf(false) }
-    var contextMenuExpanded by remember { mutableStateOf(false) }
     val folderDropModifier = if (item.isDirectory && onDropUris != null) {
         val dropTarget = rememberUriDropTarget(
             targetDir = item.file,
@@ -903,7 +940,7 @@ internal fun FileRow(
     } else {
         baseContainerColor
     }
-    Box(modifier = modifier) {
+    FileActionMenuHost(item, contextActions, modifier) {
     SegmentedListItem(
         onClick = onClick,
         onLongClick = onLongClick,
@@ -913,11 +950,6 @@ internal fun FileRow(
         ),
         modifier = Modifier
             .hoverable(interactionSource)
-            .secondaryClickMenu(
-                key = item.file.absolutePath,
-                enabled = contextActions != null,
-                onSecondaryClick = { contextMenuExpanded = true }
-            )
             .desktopFileDragSource(
                 context = context,
                 item = item,
@@ -994,14 +1026,6 @@ internal fun FileRow(
                 }
             )
         }
-    if (contextActions != null) {
-        FileContextMenu(
-            item = item,
-            expanded = contextMenuExpanded,
-            onDismiss = { contextMenuExpanded = false },
-            actions = contextActions
-        )
-    }
     }
 }
 
@@ -1022,7 +1046,6 @@ private fun FileGridCard(
     val interactionSource = remember { MutableInteractionSource() }
     val hovered by interactionSource.collectIsHoveredAsState()
     var dropHovered by remember { mutableStateOf(false) }
-    var contextMenuExpanded by remember { mutableStateOf(false) }
     val folderDropModifier = if (item.isDirectory && onDropUris != null) {
         val dropTarget = rememberUriDropTarget(
             targetDir = item.file,
@@ -1048,7 +1071,7 @@ private fun FileGridCard(
         baseContainerColor
     }
     val shape = RoundedCornerShape(if (selected) 20.dp else 16.dp)
-    Box(modifier = modifier) {
+    FileActionMenuHost(item, contextActions, modifier) {
     Surface(
         color = containerColor,
         contentColor = if (selected) MaterialTheme.colorScheme.onPrimaryContainer
@@ -1060,11 +1083,6 @@ private fun FileGridCard(
             .then(if (equalShapes) Modifier.height(120.dp) else Modifier)
             .clip(shape)
             .hoverable(interactionSource)
-            .secondaryClickMenu(
-                key = item.file.absolutePath,
-                enabled = contextActions != null,
-                onSecondaryClick = { contextMenuExpanded = true }
-            )
             .desktopFileDragSource(
                 context = context,
                 item = item,
@@ -1137,14 +1155,6 @@ private fun FileGridCard(
             AppSymbols.Star, stringResource(R.string.browser_favorite),
             tint = MaterialTheme.colorScheme.tertiary,
             modifier = Modifier.align(Alignment.TopEnd).padding(8.dp).size(14.dp)
-        )
-    }
-    if (contextActions != null) {
-        FileContextMenu(
-            item = item,
-            expanded = contextMenuExpanded,
-            onDismiss = { contextMenuExpanded = false },
-            actions = contextActions
         )
     }
     }
