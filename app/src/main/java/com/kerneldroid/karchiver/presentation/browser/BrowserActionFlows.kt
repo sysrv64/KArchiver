@@ -148,35 +148,67 @@ internal fun BrowserActionFlows(
                 )
             )
         }
+        var submitting by remember(file.absolutePath) { mutableStateOf(false) }
+        var submitError by remember(file.absolutePath) { mutableStateOf<String?>(null) }
+        val visibleNames = remember(state.items) { state.items.map { it.name }.toSet() }
+        val existingNames by produceState(
+            initialValue = visibleNames,
+            state.currentDir.absolutePath,
+            state.elevationMode,
+            visibleNames
+        ) {
+            val fullNames = withContext(Dispatchers.IO) {
+                vm.repository.listNames(state.currentDir, elevationEngineFor(state.elevationMode))
+            }
+            value = if (fullNames.isNotEmpty()) fullNames + visibleNames else visibleNames
+        }
+        val trimmed = draft.text.trim()
+        val hasCollision = nameCollidesWithExisting(trimmed, existingNames, selfName = file.name)
+        val errorText = when {
+            hasCollision -> stringResource(R.string.browser_name_already_exists)
+            submitError != null -> submitError
+            else -> null
+        }
         val focusRequester = remember { FocusRequester() }
         LaunchedEffect(Unit) { focusRequester.requestFocus() }
         AlertDialog(
-            onDismissRequest = { onRenameFileChange(null) },
+            onDismissRequest = { if (!submitting) onRenameFileChange(null) },
             icon = { Icon(AppSymbols.Edit, null) },
             title = { Text(stringResource(R.string.action_rename)) },
             text = {
                 OutlinedTextField(
                     value = draft,
-                    onValueChange = { draft = it },
+                    onValueChange = {
+                        draft = it
+                        submitError = null
+                    },
                     label = { Text(stringResource(R.string.word_name)) },
+                    isError = errorText != null,
+                    supportingText = errorText?.let { err -> { Text(err) } },
+                    enabled = !submitting,
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth().focusRequester(focusRequester)
                 )
             },
             confirmButton = {
                 TextButton(
-                    enabled = draft.text.isNotBlank() && draft.text.trim() != file.name,
+                    enabled = trimmed.isNotEmpty() && trimmed != file.name && !hasCollision && !submitting,
                     onClick = {
-                        val newName = draft.text.trim()
-                        onRenameFileChange(null)
-                        vm.clearSelection()
-                        vm.renameFile(file, newName) { r ->
-                            scope.launch {
-                                snackbar.showSnackbar(
-                                    if (r.isSuccess) context.getString(R.string.browser_renamed_to, r.getOrNull()?.name ?: newName)
-                                    else context.getString(
-                                        vm.archiveOpMessage(r.exceptionOrNull(), R.string.browser_renamed, R.string.browser_could_not_rename)
+                        submitting = true
+                        submitError = null
+                        vm.renameFile(file, trimmed) { r ->
+                            submitting = false
+                            if (r.isSuccess) {
+                                onRenameFileChange(null)
+                                vm.clearSelection()
+                                scope.launch {
+                                    snackbar.showSnackbar(
+                                        context.getString(R.string.browser_renamed_to, r.getOrNull()?.name ?: trimmed)
                                     )
+                                }
+                            } else {
+                                submitError = context.getString(
+                                    vm.archiveOpMessage(r.exceptionOrNull(), R.string.browser_renamed, R.string.browser_could_not_rename)
                                 )
                             }
                         }
@@ -184,7 +216,9 @@ internal fun BrowserActionFlows(
                 ) { Text(stringResource(R.string.action_rename)) }
             },
             dismissButton = {
-                TextButton(onClick = { onRenameFileChange(null) }) { Text(stringResource(R.string.action_cancel)) }
+                TextButton(enabled = !submitting, onClick = { onRenameFileChange(null) }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
             }
         )
     }
@@ -475,38 +509,77 @@ internal fun BrowserActionFlows(
     )
 
     createKind?.let { kind ->
+        var submitting by remember(kind) { mutableStateOf(false) }
+        var submitError by remember(kind) { mutableStateOf<String?>(null) }
+        val visibleNames = remember(state.items) { state.items.map { it.name }.toSet() }
+        val existingNames by produceState(
+            initialValue = visibleNames,
+            state.currentDir.absolutePath,
+            state.elevationMode,
+            visibleNames
+        ) {
+            val fullNames = withContext(Dispatchers.IO) {
+                vm.repository.listNames(state.currentDir, elevationEngineFor(state.elevationMode))
+            }
+            value = if (fullNames.isNotEmpty()) fullNames + visibleNames else visibleNames
+        }
         CreateNameDialog(
             kind = kind,
+            existingNames = existingNames,
+            isSubmitting = submitting,
+            submitError = submitError,
+            onInputChange = { submitError = null },
             onConfirm = { name ->
-                onDismissCreate()
+                submitting = true
+                submitError = null
                 if (kind == CreateKind.FOLDER) {
                     vm.createFolder(name) { r ->
-                        scope.launch {
-                            val res = snackbar.showSnackbar(
-                                message = context.getString(
-                                    if (r.isSuccess) R.string.browser_folder_created else R.string.browser_create_folder_failed
-                                ),
-                                actionLabel = if (r.isSuccess) context.getString(R.string.action_undo) else null,
-                                duration = SnackbarDuration.Short
-                            )
-                            if (res == SnackbarResult.ActionPerformed) {
-                                vm.undo()
+                        submitting = false
+                        if (r.isSuccess) {
+                            onDismissCreate()
+                            scope.launch {
+                                val res = snackbar.showSnackbar(
+                                    message = context.getString(R.string.browser_folder_created),
+                                    actionLabel = context.getString(R.string.action_undo),
+                                    duration = SnackbarDuration.Short
+                                )
+                                if (res == SnackbarResult.ActionPerformed) {
+                                    vm.undo()
+                                }
                             }
+                        } else {
+                            submitError = context.getString(
+                                vm.archiveOpMessage(
+                                    r.exceptionOrNull(),
+                                    R.string.browser_folder_created,
+                                    R.string.browser_create_folder_failed
+                                )
+                            )
                         }
                     }
                 } else {
                     vm.createFile(name) { r ->
-                        scope.launch {
-                            val res = snackbar.showSnackbar(
-                                message = context.getString(
-                                    if (r.isSuccess) R.string.browser_file_created else R.string.browser_create_file_failed
-                                ),
-                                actionLabel = if (r.isSuccess) context.getString(R.string.action_undo) else null,
-                                duration = SnackbarDuration.Short
-                            )
-                            if (res == SnackbarResult.ActionPerformed) {
-                                vm.undo()
+                        submitting = false
+                        if (r.isSuccess) {
+                            onDismissCreate()
+                            scope.launch {
+                                val res = snackbar.showSnackbar(
+                                    message = context.getString(R.string.browser_file_created),
+                                    actionLabel = context.getString(R.string.action_undo),
+                                    duration = SnackbarDuration.Short
+                                )
+                                if (res == SnackbarResult.ActionPerformed) {
+                                    vm.undo()
+                                }
                             }
+                        } else {
+                            submitError = context.getString(
+                                vm.archiveOpMessage(
+                                    r.exceptionOrNull(),
+                                    R.string.browser_file_created,
+                                    R.string.browser_create_file_failed
+                                )
+                            )
                         }
                     }
                 }
@@ -514,6 +587,16 @@ internal fun BrowserActionFlows(
             onDismiss = onDismissCreate
         )
     }
+}
+
+internal fun nameCollidesWithExisting(
+    trimmedName: String,
+    existingNames: Set<String>,
+    selfName: String? = null
+): Boolean {
+    if (trimmedName.isEmpty()) return false
+    if (selfName != null && trimmedName.equals(selfName, ignoreCase = true)) return false
+    return trimmedName in existingNames
 }
 
 private val VerifyDialogEasing = CubicBezierEasing(0.05f, 0.7f, 0.1f, 1.0f)

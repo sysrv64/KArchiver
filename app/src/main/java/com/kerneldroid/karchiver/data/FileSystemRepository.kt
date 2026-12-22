@@ -256,7 +256,7 @@ class FileSystemRepository {
                 } else {
                     false
                 }
-                if (!sameUnderlying) error("Already exists")
+                if (!sameUnderlying) throw java.nio.file.FileAlreadyExistsException(target.absolutePath)
             }
             if (isCaseOnly) {
                 val tmp = uniqueRenameTempSibling(parent)
@@ -445,10 +445,17 @@ class FileSystemRepository {
         val target = File(parent, name)
         if (target.exists()) return@withContext Result.failure(java.nio.file.FileAlreadyExistsException(target.absolutePath))
         runCatching {
-            if (useSafFirst(parent) && trySafCreateFile(parent, name)) return@runCatching
+            if (useSafFirst(parent)) {
+                if (safItemsFor(parent)?.any { it.name == name } == true) {
+                    throw java.nio.file.FileAlreadyExistsException(target.absolutePath)
+                }
+                if (trySafCreateFile(parent, name)) return@runCatching
+            }
             if (!target.createNewFile()) error("Could not create file")
         }.recoverCatching { e ->
-            if (target.exists()) throw java.nio.file.FileAlreadyExistsException(target.absolutePath)
+            if (e is java.nio.file.FileAlreadyExistsException || target.exists()) {
+                throw java.nio.file.FileAlreadyExistsException(target.absolutePath)
+            }
             if (elevated != null && canUseElevatedForPath(target.absolutePath, write = true)) {
                 if (runCatching { elevated.stat(target.absolutePath) }.getOrNull() != null) {
                     throw java.nio.file.FileAlreadyExistsException(target.absolutePath)
@@ -461,6 +468,9 @@ class FileSystemRepository {
                 if (elevated.createEmptyFileExclusive(target)) {
                     return@recoverCatching
                 }
+            }
+            if (safItemsFor(parent)?.any { it.name == name } == true) {
+                throw java.nio.file.FileAlreadyExistsException(target.absolutePath)
             }
             if (!trySafCreateFile(parent, name)) throw e
         }

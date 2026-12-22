@@ -7,6 +7,7 @@ package com.kerneldroid.karchiver.presentation.components
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -81,6 +82,10 @@ fun CreateFabMenu(
 @Composable
 fun CreateNameDialog(
     kind: CreateKind,
+    existingNames: Set<String> = emptySet(),
+    isSubmitting: Boolean = false,
+    submitError: String? = null,
+    onInputChange: () -> Unit = {},
     onConfirm: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -89,8 +94,15 @@ fun CreateNameDialog(
     var name by rememberSaveable(kind) {
         mutableStateOf(if (kind == CreateKind.FOLDER) defaultFolderName else defaultFileName)
     }
+    val trimmed = name.trim()
+    val hasCollision = trimmed.isNotEmpty() && trimmed in existingNames
+    val errorText = when {
+        hasCollision -> stringResource(R.string.browser_name_already_exists)
+        submitError != null -> submitError
+        else -> null
+    }
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!isSubmitting) onDismiss() },
         icon = {
             Icon(
                 if (kind == CreateKind.FOLDER) AppSymbols.CreateNewFolder else AppSymbols.NoteAdd,
@@ -107,18 +119,30 @@ fun CreateNameDialog(
         text = {
             OutlinedTextField(
                 value = name,
-                onValueChange = { name = it },
+                onValueChange = {
+                    name = it
+                    onInputChange()
+                },
                 label = { Text(stringResource(R.string.word_name)) },
-                singleLine = true
+                isError = errorText != null,
+                supportingText = errorText?.let { err -> { Text(err) } },
+                enabled = !isSubmitting,
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
             )
         },
         confirmButton = {
-            Button(onClick = { onConfirm(name) }) {
+            Button(
+                enabled = trimmed.isNotEmpty() && !hasCollision && !isSubmitting,
+                onClick = { onConfirm(trimmed) }
+            ) {
                 Text(stringResource(R.string.browser_create))
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_cancel)) }
+            TextButton(enabled = !isSubmitting, onClick = onDismiss) {
+                Text(stringResource(R.string.action_cancel))
+            }
         }
     )
 }

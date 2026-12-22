@@ -237,4 +237,5 @@
     <string name="archive_kdf_weak_detected">检测到弱 7Z 加密 (7zAES:%1$d)，重新保存将升级至 7zAES:%2$d</string>
     <string name="archive_kdf_disabled_rejected">已阻止：该 7Z 归档禁用了密钥派生 (0x3F / 原始密码密钥)</string>
     <string name="browser_binary_not_text">二进制或不支持的文件无法作为文本打开</string>
+    <string name="browser_name_already_exists">已存在同名文件或文件夹</string>
 </resources>
