@@ -7,7 +7,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -22,6 +22,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SnackbarHostState
@@ -103,9 +104,6 @@ internal fun BrowserCompressFlow(
     var showCompressFolderPicker by remember { mutableStateOf(false) }
     var selectedLevel by remember(format) { mutableIntStateOf(vm.defaultCompressionLevelFor(format)) }
     var splitSizeBytes by remember { mutableLongStateOf(0L) }
-    val formatScroll = rememberScrollState()
-    val levelScroll = rememberScrollState()
-    val splitScroll = rememberScrollState()
     val finalName = normalizeArchiveName(name.ifBlank { defaultArchiveBase }, format)
     val spaceCheck by produceState<Pair<Long, Long>?>(initialValue = null, selectedItems, compressDestDir.absolutePath) {
         value = withContext(Dispatchers.IO) {
@@ -135,12 +133,13 @@ internal fun BrowserCompressFlow(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().horizontalScroll(formatScroll),
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     CompressFormat.entries.forEach { entry ->
                         FilterChip(
+                            shapes = FilterChipDefaults.shapes(),
                             selected = format == entry,
                             onClick = {
                                 format = entry
@@ -217,12 +216,13 @@ internal fun BrowserCompressFlow(
                             stringResource(R.string.browser_compress_level_label),
                             style = MaterialTheme.typography.labelMedium
                         )
-                        Row(
-                            modifier = Modifier.fillMaxWidth().horizontalScroll(levelScroll),
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             levelPresets.forEach { (lvl, labelRes) ->
                                 FilterChip(
+                                    shapes = FilterChipDefaults.shapes(),
                                     selected = selectedLevel == lvl,
                                     onClick = { selectedLevel = lvl },
                                     label = { Text(stringResource(labelRes)) }
@@ -231,6 +231,7 @@ internal fun BrowserCompressFlow(
                             if (customLevel != null) {
                                 val customLabel = stringResource(R.string.settings_palette_custom)
                                 FilterChip(
+                                    shapes = FilterChipDefaults.shapes(),
                                     selected = selectedLevel == customLevel,
                                     onClick = { selectedLevel = customLevel },
                                     label = { Text("$customLabel ($customLevel)") }
@@ -256,12 +257,13 @@ internal fun BrowserCompressFlow(
                             stringResource(R.string.browser_split_zip_label),
                             style = MaterialTheme.typography.labelMedium
                         )
-                        Row(
-                            modifier = Modifier.fillMaxWidth().horizontalScroll(splitScroll),
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             splitOptions.forEach { (bytes, labelRes) ->
                                 FilterChip(
+                                    shapes = FilterChipDefaults.shapes(),
                                     selected = splitSizeBytes == bytes,
                                     onClick = { splitSizeBytes = bytes },
                                     label = { Text(stringResource(labelRes)) }

@@ -377,7 +377,6 @@ private fun StorageSection(
     SectionHeader(stringResource(R.string.settings_section_access_mode))
     Column(verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
         SegmentedListItem(
-            onClick = {},
             shapes = ListItemDefaults.segmentedShapes(index = 0, count = 2),
             colors = ListItemDefaults.segmentedColors(
                 containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
@@ -403,7 +402,6 @@ private fun StorageSection(
         Column(verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
             grantRows.forEachIndexed { index, (volumeId, _) ->
                 SegmentedListItem(
-                    onClick = {},
                     shapes = ListItemDefaults.segmentedShapes(index = index, count = grantRows.size),
                     colors = ListItemDefaults.segmentedColors(
                         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh

@@ -67,7 +67,6 @@ fun SettingsFilesScreen(
         SectionHeader(stringResource(R.string.settings_section_sorting_view))
         Column(verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
             SegmentedListItem(
-                onClick = {},
                 shapes = ListItemDefaults.segmentedShapes(index = 0, count = 4),
                 colors = ListItemDefaults.segmentedColors(
                     containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
@@ -112,7 +111,6 @@ fun SettingsFilesScreen(
                 onCheckedChange = { scope.launch { repo.setFoldersFirst(it) } }
             )
             SegmentedListItem(
-                onClick = {},
                 shapes = ListItemDefaults.segmentedShapes(index = 2, count = 4),
                 colors = ListItemDefaults.segmentedColors(
                     containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
@@ -302,7 +300,6 @@ fun SettingsSearchScreen(
                 onCheckedChange = { scope.launch { repo.setSearchCaseSensitive(it) } }
             )
             SegmentedListItem(
-                onClick = {},
                 shapes = ListItemDefaults.segmentedShapes(index = 1, count = 2),
                 colors = ListItemDefaults.segmentedColors(
                     containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
@@ -429,7 +426,6 @@ fun SettingsArchivesScreen(
                 )
             } else {
                 SegmentedListItem(
-                    onClick = {},
                     shapes = ListItemDefaults.segmentedShapes(index = 0, count = 1),
                     colors = ListItemDefaults.segmentedColors(
                         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh

@@ -92,6 +92,7 @@
     </plurals>
     <string name="browser_menu">Menu</string>
     <string name="browser_show_progress">Show progress</string>
+    <string name="browser_refresh_folder">Refresh folder</string>
     <string name="browser_sort_and_view">Sort and view</string>
     <string name="browser_selected_count">Selected: %1$d</string>
     <string name="browser_deselect_all">Deselect all</string>

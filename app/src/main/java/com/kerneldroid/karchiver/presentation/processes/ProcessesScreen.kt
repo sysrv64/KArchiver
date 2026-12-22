@@ -179,7 +179,6 @@ private fun ActiveTaskRow(task: ArchiveTask, context: android.content.Context, i
     val statusLabel = stringResource(activeStatusRes(task.status))
     val fraction = task.fraction
     SegmentedListItem(
-        onClick = {},
         shapes = ListItemDefaults.segmentedShapes(index = index, count = count),
         colors = ListItemDefaults.segmentedColors(
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
@@ -283,7 +282,6 @@ private fun FinishedTaskRow(task: ArchiveTask, context: android.content.Context,
     val sizeSuffix = if (task.total > 0L) formatBytes(task.total) else null
     val subtitleLine = listOfNotNull(task.subtitle.takeIf { it.isNotBlank() }, sizeSuffix).joinToString(" • ")
     SegmentedListItem(
-        onClick = {},
         shapes = ListItemDefaults.segmentedShapes(index = index, count = count),
         colors = ListItemDefaults.segmentedColors(
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh

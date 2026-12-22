@@ -112,7 +112,6 @@ fun SettingsAppearanceScreen(
         SectionHeader(stringResource(R.string.settings_section_theme_color))
         Column(verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
             SegmentedListItem(
-                onClick = {},
                 shapes = ListItemDefaults.segmentedShapes(index = 0, count = 3),
                 colors = ListItemDefaults.segmentedColors(
                     containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
@@ -194,7 +193,6 @@ fun SettingsAppearanceScreen(
                 Text(stringResource(R.string.settings_dynamic_color))
             }
             SegmentedListItem(
-                onClick = {},
                 shapes = ListItemDefaults.segmentedShapes(index = 2, count = 3),
                 colors = ListItemDefaults.segmentedColors(
                     containerColor = MaterialTheme.colorScheme.surfaceContainerHigh

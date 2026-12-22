@@ -10,6 +10,8 @@ import com.kerneldroid.karchiver.presentation.components.AppSymbols
 import com.kerneldroid.karchiver.presentation.components.AppSymbol
 import com.kerneldroid.karchiver.presentation.components.Icon
 
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
@@ -29,6 +31,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import com.kerneldroid.karchiver.presentation.components.AdaptiveActionSurface
 import com.kerneldroid.karchiver.presentation.components.KArchiverPasswordField
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -41,6 +44,7 @@ import com.kerneldroid.karchiver.data.storage.VolumeKind
 import com.kerneldroid.karchiver.presentation.storage.isWithin
 import com.kerneldroid.karchiver.text.ui.FolderPickerItem
 import com.kerneldroid.karchiver.text.ui.KArchiverFolderPickerDialog
+import kotlinx.coroutines.launch
 import java.io.File
 
 @Composable
@@ -178,10 +182,11 @@ internal fun FolderPickerDialog(
 
 @Composable
 internal fun SortSheet(state: BrowserUiState, vm: BrowserViewModel, onDismiss: () -> Unit) {
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    AdaptiveActionSurface(onDismiss = onDismiss) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
@@ -367,8 +372,25 @@ internal fun PreviewSheet(
             }
         )
     }
-    if (!needsPassword && !preview.isLoading) {
-        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    if (preview.listing != null && !needsPassword && !preview.isLoading) {
+        val sheetState = rememberBottomSheetState(
+            initialValue = SheetValue.Hidden,
+            enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded)
+        )
+        val scope = rememberCoroutineScope()
+        var closeInProgress by remember(archive.absolutePath) { mutableStateOf(false) }
+        fun hideThen(action: () -> Unit) {
+            if (closeInProgress) return
+            closeInProgress = true
+            scope.launch {
+                try {
+                    sheetState.hide()
+                    if (!sheetState.isVisible) action()
+                } finally {
+                    closeInProgress = false
+                }
+            }
+        }
         val sheetBandColor = if (barLifted) {
             MaterialTheme.colorScheme.surfaceContainer
         } else {
@@ -391,11 +413,23 @@ internal fun PreviewSheet(
                 sortBy = sortBy,
                 sortAscending = sortAscending,
                 foldersFirst = foldersFirst,
-                onClose = onDismiss,
+                onClose = { hideThen(onDismiss) },
                 modifier = Modifier.fillMaxHeight(0.88f),
-                onExitToFolder = onExitToFolder
+                onExitToFolder = { folder -> hideThen { onExitToFolder(folder) } }
             )
         }
+    }
+    val readError = preview.error
+    if (!preview.isLoading && !needsPassword && readError != null) {
+        AlertDialog(
+            onDismissRequest = onDismiss,
+            icon = { Icon(AppSymbols.ErrorOutline, null) },
+            title = { Text(archive.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            text = { Text(stringResource(readError)) },
+            confirmButton = {
+                TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_close)) }
+            }
+        )
     }
     if (needsPassword) {
         var password by remember(archive.absolutePath, preview.error) { mutableStateOf("") }

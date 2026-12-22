@@ -75,6 +75,8 @@ internal fun BrowserTopBar(
     onRedo: () -> Unit = {},
     onToggleSearch: () -> Unit,
     onOpenSort: () -> Unit,
+    onRefresh: (() -> Unit)? = null,
+    refreshEnabled: Boolean = true,
     showProgress: Boolean = false,
     progressFraction: Float = 0f,
     progressDeterminate: Boolean = false,
@@ -181,6 +183,18 @@ internal fun BrowserTopBar(
                                 tint = MaterialTheme.colorScheme.onSurface.copy(alpha = if (canRedo) 1f else 0.38f)
                             )
                         }
+                    }
+                }
+            }
+            if (onRefresh != null) {
+                val label = stringResource(R.string.browser_refresh_folder)
+                TooltipBox(
+                    positionProvider = TooltipDefaults.rememberTooltipPositionProvider(TooltipAnchorPosition.Below),
+                    tooltip = { PlainTooltip { Text(label) } },
+                    state = rememberTooltipState()
+                ) {
+                    IconButton(onClick = onRefresh, enabled = refreshEnabled) {
+                        Icon(AppSymbols.Refresh, label)
                     }
                 }
             }

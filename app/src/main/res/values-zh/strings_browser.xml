@@ -85,6 +85,7 @@
     </plurals>
     <string name="browser_menu">菜单</string>
     <string name="browser_show_progress">显示进度</string>
+    <string name="browser_refresh_folder">刷新文件夹</string>
     <string name="browser_sort_and_view">排序与视图</string>
     <string name="browser_selected_count">已选择：%1$d</string>
     <string name="browser_deselect_all">取消全选</string>

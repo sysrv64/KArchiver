@@ -19,6 +19,17 @@ import android.provider.DocumentsContract
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -66,8 +77,10 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -76,13 +89,16 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import com.kerneldroid.karchiver.presentation.components.KArchiverPasswordField
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.foundation.text.input.TextFieldState
@@ -117,6 +133,8 @@ import com.kerneldroid.karchiver.text.api.KArchiverTextRuntime
 import com.kerneldroid.karchiver.text.api.OwnProviderLaunchRegistry
 import com.kerneldroid.karchiver.text.api.TextAccessMode
 import com.kerneldroid.karchiver.text.api.TextDocumentSource
+import com.kerneldroid.karchiver.ui.theme.KArchiverMotion
+import com.kerneldroid.karchiver.ui.theme.LocalMicroAnimationsEnabled
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -220,8 +238,6 @@ fun ArchiveExplorerRoute(
     var compressTaskId by remember { mutableStateOf<Long?>(null) }
     val allTasks by TaskManager.tasks.collectAsStateWithLifecycle()
     val cleanupScope = remember { CoroutineScope(SupervisorJob() + Dispatchers.IO) }
-    val listState = rememberLazyListState()
-    val gridState = rememberLazyGridState()
 
     fun deleteStaged(dir: File) {
         cleanupScope.launch { runCatching { deleteSingle(dir) } }
@@ -279,8 +295,8 @@ fun ArchiveExplorerRoute(
         }
     }
 
-    BackHandler(enabled = state.insidePath.isNotEmpty()) {
-        vm.navigateUp()
+    BackHandler(enabled = (selectionMode && !state.isLoading) || state.insidePath.isNotEmpty()) {
+        if (selectionMode && !state.isLoading) vm.clearSelection() else vm.navigateUp()
     }
 
     val rowsByPath = remember(state.rows) { state.rows.associateBy { it.path } }
@@ -302,8 +318,13 @@ fun ArchiveExplorerRoute(
             if (path.isEmpty()) archive.absolutePath else File(archive, path).absolutePath
         }.toSet()
     }
-    val browserState = remember(items, virtualSelected, viewMode) {
-        BrowserUiState(items = items, selected = virtualSelected, viewMode = viewMode)
+    val browserState = remember(items, virtualSelected, viewMode, state.insidePath, archive) {
+        BrowserUiState(
+            currentDir = if (state.insidePath.isEmpty()) archive else File(archive, state.insidePath),
+            items = items,
+            selected = virtualSelected,
+            viewMode = viewMode
+        )
     }
 
     fun entryPathOf(item: FileItem): String {
@@ -720,69 +741,86 @@ fun ArchiveExplorerRoute(
         if (rowsByPath.containsKey(rel)) vm.toggleSelect(rel)
     }
 
+    val microAnimations = LocalMicroAnimationsEnabled.current
     Column(modifier = modifier.fillMaxWidth()) {
-        if (selectionMode) {
-            SelectionTopBar(
-                count = state.selected.size,
-                allSelected = state.rows.isNotEmpty() && state.rows.all { state.selected.contains(it.path) },
-                onClose = vm::clearSelection,
-                onSelectAll = {
-                    if (state.rows.isNotEmpty() && state.rows.all { state.selected.contains(it.path) }) {
-                        vm.clearSelection()
-                    } else {
-                        for (row in state.rows) {
-                            if (!state.selected.contains(row.path)) vm.toggleSelect(row.path)
-                        }
-                    }
-                },
-                onInvertSelection = {
-                    val current = state.selected.toSet()
-                    vm.clearSelection()
-                    for (row in state.rows) {
-                        if (row.path !in current) vm.toggleSelect(row.path)
-                    }
-                },
-                windowInsets = WindowInsets(0, 0, 0, 0)
-            )
-        } else {
-            TopAppBar(
-                windowInsets = WindowInsets(0, 0, 0, 0),
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = Color.Transparent,
-                    scrolledContainerColor = Color.Transparent
-                ),
-                title = {
-                    Column {
-                        Text(
-                            text = archive.name,
-                            style = MaterialTheme.typography.titleLarge,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = pluralStringResource(R.plurals.browser_item_count, items.size, items.size),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1
-                        )
-                    }
-                },
-                navigationIcon = {
-                    IconButton(onClick = onClose) {
-                        Icon(AppSymbols.Close, stringResource(R.string.action_close))
-                    }
-                },
-                actions = {
-                    if (canEdit) {
-                        IconButton(enabled = !state.isLoading, onClick = { addPicker.launch(arrayOf("*/*")) }) {
-                            Icon(AppSymbols.Add, stringResource(R.string.archive_add_files))
-                        }
-                    }
+        AnimatedContent(
+            targetState = selectionMode,
+            transitionSpec = {
+                if (microAnimations) {
+                    val direction = if (targetState) -1 else 1
+                    (fadeIn(KArchiverMotion.fastFade) +
+                        slideInVertically(KArchiverMotion.snappySpatial) { direction * (it / 5) }) togetherWith
+                        (fadeOut(KArchiverMotion.fastFade) +
+                            slideOutVertically(KArchiverMotion.snappySpatial) { -direction * (it / 5) })
+                } else {
+                    EnterTransition.None togetherWith ExitTransition.None
                 }
-            )
+            },
+            label = "archivePreviewSelectionHeader"
+        ) { selecting ->
+            if (selecting) {
+                SelectionTopBar(
+                    count = state.selected.size,
+                    allSelected = state.rows.isNotEmpty() && state.rows.all { state.selected.contains(it.path) },
+                    onClose = vm::clearSelection,
+                    onSelectAll = {
+                        if (state.rows.isNotEmpty() && state.rows.all { state.selected.contains(it.path) }) {
+                            vm.clearSelection()
+                        } else {
+                            for (row in state.rows) {
+                                if (!state.selected.contains(row.path)) vm.toggleSelect(row.path)
+                            }
+                        }
+                    },
+                    onInvertSelection = {
+                        val current = state.selected.toSet()
+                        vm.clearSelection()
+                        for (row in state.rows) {
+                            if (row.path !in current) vm.toggleSelect(row.path)
+                        }
+                    },
+                    windowInsets = WindowInsets(0, 0, 0, 0)
+                )
+            } else {
+                TopAppBar(
+                    windowInsets = WindowInsets(0, 0, 0, 0),
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = Color.Transparent,
+                        scrolledContainerColor = Color.Transparent
+                    ),
+                    title = {
+                        Column {
+                            Text(
+                                text = archive.name,
+                                style = MaterialTheme.typography.titleLarge,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = pluralStringResource(R.plurals.browser_item_count, items.size, items.size),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1
+                            )
+                        }
+                    },
+                    navigationIcon = {
+                        IconButton(onClick = onClose) {
+                            Icon(AppSymbols.Close, stringResource(R.string.action_close))
+                        }
+                    },
+                    actions = {
+                        if (canEdit) {
+                            IconButton(enabled = !state.isLoading, onClick = { addPicker.launch(arrayOf("*/*")) }) {
+                                Icon(AppSymbols.Add, stringResource(R.string.archive_add_files))
+                            }
+                        }
+                    }
+                )
+            }
         }
         Breadcrumbs(
-            current = if (state.insidePath.isEmpty()) archive else File(archive, state.insidePath),
+            current = browserState.currentDir,
             volumes = emptyList(),
             onNavigate = { f ->
                 val abs = f.absolutePath
@@ -864,45 +902,50 @@ fun ArchiveExplorerRoute(
             }
         }
         Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
-            when {
-                state.isLoading && state.rows.isEmpty() -> {
-                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        LoadingIndicator()
-                    }
-                }
-                state.rows.isEmpty() -> {
-                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Icon(
-                                AppSymbols.FolderOpen, null,
-                                modifier = Modifier.size(56.dp),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Text(
-                                stringResource(R.string.archive_empty_folder),
-                                style = MaterialTheme.typography.titleMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+            ArchiveFolderContent(insidePath = state.insidePath) {
+                val listState = rememberLazyListState()
+                val gridState = rememberLazyGridState()
+                when {
+                    state.isLoading && state.rows.isEmpty() -> {
+                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            LoadingIndicator()
                         }
                     }
+                    state.rows.isEmpty() -> {
+                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    AppSymbols.FolderOpen, null,
+                                    modifier = Modifier.size(56.dp),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    stringResource(R.string.archive_empty_folder),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                    viewMode == ViewMode.LIST -> FileList(
+                        state = browserState,
+                        listState = listState,
+                        tabletGridState = gridState,
+                        onItemClick = handleItemClick,
+                        onItemLongClick = handleItemLongClick,
+                        enableThumbnails = false
+                    )
+                    else -> FileGrid(
+                        state = browserState,
+                        gridState = gridState,
+                        onItemClick = handleItemClick,
+                        onItemLongClick = handleItemLongClick,
+                        enableThumbnails = false
+                    )
                 }
-                viewMode == ViewMode.LIST -> FileList(
-                    state = browserState,
-                    listState = listState,
-                    onItemClick = handleItemClick,
-                    onItemLongClick = handleItemLongClick,
-                    enableThumbnails = false
-                )
-                else -> FileGrid(
-                    state = browserState,
-                    gridState = gridState,
-                    onItemClick = handleItemClick,
-                    onItemLongClick = handleItemLongClick,
-                    enableThumbnails = false
-                )
             }
             Box(
                 modifier = Modifier.align(Alignment.BottomStart)
@@ -932,51 +975,59 @@ fun ArchiveExplorerRoute(
                             )
                         }
                     )
-                } else if (selectionMode && !state.isLoading) {
-                    HorizontalFloatingToolbar(
-                        expanded = true,
-                        colors = FloatingToolbarDefaults.standardFloatingToolbarColors(
-                            toolbarContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            toolbarContentColor = MaterialTheme.colorScheme.onSurface
-                        ),
-                        expandedShadowElevation = 6.dp,
-                        collapsedShadowElevation = 6.dp,
-                        content = {
-                            IconButton(onClick = { showDestMenu(false) }) {
-                                Icon(AppSymbols.ContentCopy, stringResource(R.string.archive_copy))
-                            }
-                            IconButton(onClick = { shareSelection() }) {
-                                Icon(AppSymbols.Share, stringResource(R.string.action_share))
-                            }
-                        },
-                        trailingContent = {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                FilledTonalIconButton(
-                                    onClick = { showDestMenu(false) },
-                                    colors = IconButtonDefaults.filledTonalIconButtonColors(
-                                        containerColor = MaterialTheme.colorScheme.primaryContainer,
-                                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer
-                                    )
-                                ) {
-                                    Icon(AppSymbols.FolderOpen, stringResource(R.string.archive_extract))
+                } else {
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = selectionMode && !state.isLoading,
+                        enter = if (microAnimations) fadeIn(KArchiverMotion.fastFade) +
+                            slideInVertically(KArchiverMotion.snappySpatial) { it / 3 } else EnterTransition.None,
+                        exit = if (microAnimations) fadeOut(KArchiverMotion.fastFade) +
+                            slideOutVertically(KArchiverMotion.snappySpatial) { it / 3 } else ExitTransition.None
+                    ) {
+                        HorizontalFloatingToolbar(
+                            expanded = true,
+                            colors = FloatingToolbarDefaults.standardFloatingToolbarColors(
+                                toolbarContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                toolbarContentColor = MaterialTheme.colorScheme.onSurface
+                            ),
+                            expandedShadowElevation = 6.dp,
+                            collapsedShadowElevation = 6.dp,
+                            content = {
+                                IconButton(onClick = { showDestMenu(false) }) {
+                                    Icon(AppSymbols.ContentCopy, stringResource(R.string.archive_copy))
                                 }
-                                Box {
-                                    IconButton(onClick = { showOverflow = true }) {
-                                        Icon(AppSymbols.MoreVert, stringResource(R.string.archive_more_actions))
+                                IconButton(onClick = { shareSelection() }) {
+                                    Icon(AppSymbols.Share, stringResource(R.string.action_share))
+                                }
+                            },
+                            trailingContent = {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    FilledTonalIconButton(
+                                        onClick = { showDestMenu(false) },
+                                        colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                            containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                                        )
+                                    ) {
+                                        Icon(AppSymbols.FolderOpen, stringResource(R.string.archive_extract))
                                     }
-                                    FileOverflowMenu(
-                                        expanded = showOverflow,
-                                        onDismiss = { showOverflow = false },
-                                        single = state.selected.size == 1,
-                                        onProperties = { propsTarget = state.selected.singleOrNull() },
-                                        onShare = null,
-                                        onOpenWith = { openWithSelection() },
-                                        onCopyPath = { copyPaths(context, selectedVirtualFiles(), quoteCopyPath) }
-                                    )
+                                    Box {
+                                        IconButton(onClick = { showOverflow = true }) {
+                                            Icon(AppSymbols.MoreVert, stringResource(R.string.archive_more_actions))
+                                        }
+                                        FileOverflowMenu(
+                                            expanded = showOverflow,
+                                            onDismiss = { showOverflow = false },
+                                            single = state.selected.size == 1,
+                                            onProperties = { propsTarget = state.selected.singleOrNull() },
+                                            onShare = null,
+                                            onOpenWith = { openWithSelection() },
+                                            onCopyPath = { copyPaths(context, selectedVirtualFiles(), quoteCopyPath) }
+                                        )
+                                    }
                                 }
                             }
-                        }
-                    )
+                        )
+                    }
                 }
                 DropdownMenu(expanded = showDestMenu, onDismissRequest = { showDestMenu = false }) {
                     DropdownMenuItem(
@@ -1341,5 +1392,36 @@ private fun treeUriToPrimaryPath(uri: Uri): File? {
         File(Environment.getExternalStorageDirectory(), relative)
     } catch (_: Exception) {
         null
+    }
+}
+
+private class LastPreviewFolder(var path: String)
+
+/**
+ * Animate the incoming folder, not both trees: never retain stale file rows as
+ * clickable or accessible while the next folder is already active.
+ */
+@Composable
+private fun ArchiveFolderContent(insidePath: String, content: @Composable () -> Unit) {
+    val lastFolder = remember { LastPreviewFolder(insidePath) }
+    val travel = remember(insidePath) { archiveFolderTravel(lastFolder.path, insidePath) }
+    SideEffect { lastFolder.path = insidePath }
+    val shouldAnimate = LocalMicroAnimationsEnabled.current && travel != ArchiveFolderTravel.NONE
+    val end = if (LocalLayoutDirection.current == LayoutDirection.Ltr) 1 else -1
+    val direction = if (travel == ArchiveFolderTravel.BACK) -end else end
+    key(insidePath) {
+        val visibility = remember {
+            MutableTransitionState(initialState = !shouldAnimate).apply { targetState = true }
+        }
+        AnimatedVisibility(
+            visibleState = visibility,
+            modifier = Modifier.fillMaxSize().clipToBounds(),
+            enter = if (shouldAnimate) {
+                fadeIn(KArchiverMotion.fastFade) +
+                    slideInHorizontally(KArchiverMotion.snappySpatial) { direction * (it / 12) }
+            } else EnterTransition.None,
+            exit = ExitTransition.None,
+            label = "archivePreviewFolder"
+        ) { content() }
     }
 }

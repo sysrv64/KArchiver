@@ -66,6 +66,7 @@ import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isAltPressed
 import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
 import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
@@ -304,6 +305,13 @@ fun BrowserScreen(
         if (state.query.isNotEmpty()) vm.setQuery("")
     }
 
+    fun refreshFolder() {
+        if (!refreshing && !state.isLoading) {
+            haptics.performHapticFeedback(HapticFeedbackType.Confirm)
+            vm.refresh(pullToRefresh = true)
+        }
+    }
+
     BackHandler(enabled = fabMenuExpanded || searchActive || state.isSelectionMode || vm.canGoUp()) {
         when {
             fabMenuExpanded -> fabMenuExpanded = false
@@ -353,6 +361,15 @@ fun BrowserScreen(
                             scope.launch { snackbar.showSnackbar(context.getString(R.string.browser_undo_failed)) }
                         }
                     }
+                    true
+                }
+                !searchActive && !state.isSelectionMode && !fabMenuExpanded &&
+                    !showSortSheet && isBrowserRefreshShortcut(
+                        event.nativeKeyEvent.keyCode,
+                        ctrl = event.isCtrlPressed,
+                        otherModifiers = event.isAltPressed || event.isMetaPressed || event.isShiftPressed
+                    ) -> {
+                    if (event.nativeKeyEvent.repeatCount == 0) refreshFolder()
                     true
                 }
                 else -> false
@@ -491,6 +508,8 @@ fun BrowserScreen(
                                         }
                                     },
                                     onToggleSearch = { searchActive = true },
+                                    onRefresh = if (adaptive.isMediumOrExpanded) ::refreshFolder else null,
+                                    refreshEnabled = !refreshing && !state.isLoading,
                                     onOpenSort = { showSortSheet = true },
                                     showProgress = activeTaskCount > 0 && !dialogVisible,
                                     progressFraction = runningTask?.fraction ?: 0f,
@@ -607,10 +626,7 @@ fun BrowserScreen(
             Box(Modifier.fillMaxWidth().weight(1f)) {
                 PullToRefreshBox(
                     isRefreshing = refreshing,
-                    onRefresh = {
-                        haptics.performHapticFeedback(HapticFeedbackType.Confirm)
-                        vm.refresh(pullToRefresh = true)
-                    },
+                    onRefresh = ::refreshFolder,
                     state = pullRefreshState,
                     modifier = Modifier.fillMaxSize(),
                     indicator = {}
@@ -849,15 +865,6 @@ fun BrowserScreen(
             onExitToFolder = { vm.closePreview(); vm.navigateTo(it) },
             onUnlock = { password -> vm.openPreview(file, password) }
         )
-    }
-
-    LaunchedEffect(preview.error) {
-        val err = preview.error
-        if (preview.file != null && err != null &&
-            err != R.string.browser_password_required && err != R.string.browser_wrong_password
-        ) {
-            snackbar.showSnackbar(context.getString(err))
-        }
     }
 
     var extractVerifyInline by remember { mutableStateOf(false) }
