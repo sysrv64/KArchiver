@@ -56,12 +56,16 @@ fun ScrollTopButton(
         )
     ) {
         if (standalone) {
-            FloatingActionButton(
-                onClick = onClick,
-                containerColor = MaterialTheme.colorScheme.tertiaryContainer,
-                contentColor = MaterialTheme.colorScheme.onTertiaryContainer
-            ) {
-                Icon(AppSymbols.KeyboardArrowUp, stringResource(R.string.browser_scroll_to_top))
+            // Match FloatingActionButtonMenu's internal 16.dp horizontal/bottom inset so standalone
+            // scroll-to-top FABs align identically to the main Create FAB in BrowserScreen.
+            Box(modifier = Modifier.padding(end = 16.dp, bottom = 16.dp)) {
+                FloatingActionButton(
+                    onClick = onClick,
+                    containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onTertiaryContainer
+                ) {
+                    Icon(AppSymbols.KeyboardArrowUp, stringResource(R.string.browser_scroll_to_top))
+                }
             }
         } else {
             Box(modifier = Modifier.padding(start = 12.dp, top = 12.dp, end = 12.dp, bottom = 6.dp)) {

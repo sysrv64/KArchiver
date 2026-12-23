@@ -143,4 +143,8 @@
     <string name="library_native_fallback_message">Нативный архивный движок не загрузился, поэтому KArchiver перешёл на ограниченный встроенный резерв. Он создаёт и открывает только обычные ZIP-архивы, а архивы с паролем не поддерживаются.</string>
     <string name="library_native_fallback_ok">Понятно</string>
     <string name="library_recents_filter_archives">Все архивы</string>
+    <string name="library_recents_filter_today">Сегодня</string>
+    <string name="library_recents_filter_apks">APK</string>
+    <string name="library_recents_filter_documents">Документы</string>
+    <string name="library_recents_filter_media">Медиа</string>
 </resources>

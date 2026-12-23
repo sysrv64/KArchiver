@@ -8,6 +8,7 @@ package com.kerneldroid.karchiver.presentation.recents
 import com.kerneldroid.karchiver.presentation.components.AppSymbols
 import com.kerneldroid.karchiver.presentation.components.Icon
 
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -21,6 +22,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilterChip
@@ -60,12 +62,38 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.kerneldroid.karchiver.R
 import com.kerneldroid.karchiver.data.FileItem
 import com.kerneldroid.karchiver.data.FormatRegistry
+import com.kerneldroid.karchiver.data.TypeFilter
 import com.kerneldroid.karchiver.data.formatBytes
 import com.kerneldroid.karchiver.data.history.relativeTime
 import com.kerneldroid.karchiver.presentation.browser.BrowserViewModel
 import com.kerneldroid.karchiver.presentation.components.RoundedTopScaffold
 import com.kerneldroid.karchiver.presentation.components.ScrollTopButton
+import com.kerneldroid.karchiver.presentation.components.horizontalEdgeFade
 import kotlinx.coroutines.launch
+
+private enum class RecentsCategory { ARCHIVES, APKS, DOCUMENTS, MEDIA }
+
+private val ApkExtensions = setOf("apk", "xapk", "apkm", "apks")
+private val DocumentExtensions = setOf(
+    "pdf", "txt", "md", "doc", "docx", "xls", "xlsx", "ppt", "pptx",
+    "csv", "json", "xml", "rtf", "epub", "log", "odt", "ods"
+)
+private val MediaExtensions = setOf(
+    "jpg", "jpeg", "png", "webp", "gif", "bmp", "heic", "heif", "avif",
+    "mp4", "mkv", "mov", "webm", "avi", "m4v", "3gp",
+    "mp3", "m4a", "flac", "wav", "ogg", "opus", "aac"
+)
+private const val DAY_MILLIS = 24L * 60L * 60L * 1000L
+
+private fun hasHiddenSegment(item: FileItem): Boolean {
+    if (item.name.startsWith(".")) return true
+    var parent = item.file.parentFile
+    while (parent != null) {
+        if (parent.name.startsWith(".")) return true
+        parent = parent.parentFile
+    }
+    return false
+}
 
 @Composable
 fun RecentsScreen(
@@ -80,21 +108,41 @@ fun RecentsScreen(
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
     val showScrollTop by remember { derivedStateOf { listState.firstVisibleItemIndex > 4 } }
+    val browserState by vm.state.collectAsStateWithLifecycle()
     val rawItems by vm.recents.collectAsStateWithLifecycle()
-    var archivesOnly by rememberSaveable { mutableStateOf(false) }
-    val items = remember(rawItems, archivesOnly) {
-        val base = if (archivesOnly) {
-            rawItems.filter { !it.isDirectory && FormatRegistry.isArchiveFile(it.name) }
-        } else {
-            rawItems
-        }
-        base.sortedByDescending { it.lastModified }
+    var selectedCategory by rememberSaveable { mutableStateOf<RecentsCategory?>(null) }
+    var todayOnly by rememberSaveable { mutableStateOf(false) }
+    val filterNow = remember(rawItems, todayOnly) { System.currentTimeMillis() }
+    val items = remember(rawItems, selectedCategory, todayOnly, browserState.hideHidden, browserState.typeFilter, filterNow) {
+        val cutoff = filterNow - DAY_MILLIS
+        rawItems
+            .asSequence()
+            .filter { !browserState.hideHidden || !hasHiddenSegment(it) }
+            .filter {
+                when (browserState.typeFilter) {
+                    TypeFilter.ALL -> true
+                    TypeFilter.FOLDERS -> it.isDirectory
+                    TypeFilter.FILES -> !it.isDirectory
+                }
+            }
+            .filter { !todayOnly || it.lastModified >= cutoff }
+            .filter { item ->
+                when (selectedCategory) {
+                    null -> true
+                    RecentsCategory.ARCHIVES -> !item.isDirectory && FormatRegistry.isArchiveFile(item.name)
+                    RecentsCategory.APKS -> !item.isDirectory && item.extension.lowercase() in ApkExtensions
+                    RecentsCategory.DOCUMENTS -> !item.isDirectory && item.extension.lowercase() in DocumentExtensions
+                    RecentsCategory.MEDIA -> !item.isDirectory && item.extension.lowercase() in MediaExtensions
+                }
+            }
+            .sortedByDescending { it.lastModified }
+            .toList()
     }
     val scanning by vm.recentsScanning.collectAsStateWithLifecycle()
     val scanned by vm.recentsScanned.collectAsStateWithLifecycle()
     val capped by vm.recentsCapped.collectAsStateWithLifecycle()
 
-    LaunchedEffect(Unit) { vm.loadRecents() }
+    LaunchedEffect(browserState.hideHidden) { vm.loadRecents() }
 
     val now = remember(items) { System.currentTimeMillis() }
 
@@ -170,20 +218,67 @@ fun RecentsScreen(
                                 Modifier.fillMaxWidth()
                             }
                         ) {
+                            // Intentional single-line horizontal scroll keeps the filter strip compact
+                            // while edge fades indicate additional quick filters off-screen.
+                            val chipScroll = rememberScrollState()
                             Row(
-                                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalEdgeFade(chipScroll)
+                                    .horizontalScroll(chipScroll)
+                                    .padding(vertical = 4.dp),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 FilterChip(
                                     shapes = FilterChipDefaults.shapes(),
-                                    selected = archivesOnly,
+                                    selected = selectedCategory == RecentsCategory.ARCHIVES,
                                     onClick = {
                                         haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
-                                        archivesOnly = !archivesOnly
+                                        selectedCategory = if (selectedCategory == RecentsCategory.ARCHIVES) null else RecentsCategory.ARCHIVES
                                     },
-                                    label = { Text(stringResource(R.string.library_recents_filter_archives)) },
+                                    label = { Text(stringResource(R.string.library_recents_filter_archives), maxLines = 1) },
                                     leadingIcon = { Icon(AppSymbols.FolderZip, null, Modifier.size(18.dp)) }
+                                )
+                                FilterChip(
+                                    shapes = FilterChipDefaults.shapes(),
+                                    selected = todayOnly,
+                                    onClick = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
+                                        todayOnly = !todayOnly
+                                    },
+                                    label = { Text(stringResource(R.string.library_recents_filter_today), maxLines = 1) },
+                                    leadingIcon = { Icon(AppSymbols.Schedule, null, Modifier.size(18.dp)) }
+                                )
+                                FilterChip(
+                                    shapes = FilterChipDefaults.shapes(),
+                                    selected = selectedCategory == RecentsCategory.APKS,
+                                    onClick = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
+                                        selectedCategory = if (selectedCategory == RecentsCategory.APKS) null else RecentsCategory.APKS
+                                    },
+                                    label = { Text(stringResource(R.string.library_recents_filter_apks), maxLines = 1) },
+                                    leadingIcon = { Icon(AppSymbols.Android, null, Modifier.size(18.dp)) }
+                                )
+                                FilterChip(
+                                    shapes = FilterChipDefaults.shapes(),
+                                    selected = selectedCategory == RecentsCategory.DOCUMENTS,
+                                    onClick = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
+                                        selectedCategory = if (selectedCategory == RecentsCategory.DOCUMENTS) null else RecentsCategory.DOCUMENTS
+                                    },
+                                    label = { Text(stringResource(R.string.library_recents_filter_documents), maxLines = 1) },
+                                    leadingIcon = { Icon(AppSymbols.Description, null, Modifier.size(18.dp)) }
+                                )
+                                FilterChip(
+                                    shapes = FilterChipDefaults.shapes(),
+                                    selected = selectedCategory == RecentsCategory.MEDIA,
+                                    onClick = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
+                                        selectedCategory = if (selectedCategory == RecentsCategory.MEDIA) null else RecentsCategory.MEDIA
+                                    },
+                                    label = { Text(stringResource(R.string.library_recents_filter_media), maxLines = 1) },
+                                    leadingIcon = { Icon(AppSymbols.Image, null, Modifier.size(18.dp)) }
                                 )
                             }
                             if (scanning) {

@@ -474,7 +474,7 @@ class BrowserViewModel(
 
     fun refreshVolumes() = safVolumeController.refreshVolumes(appCtx)
     fun loadRecents(force: Boolean = false) =
-        recentsController.loadRecents(appCtx, volumes.value, ::elevationEngine, force)
+        recentsController.loadRecents(appCtx, volumes.value, ::elevationEngine, _state.value.hideHidden, force)
     fun refreshRecents() = loadRecents(force = true)
     fun currentVolumeRoot(): File = safVolumeController.currentVolumeRoot(_state.value.currentDir)
     fun switchVolume(v: AppVolume) = navigateTo(v.root)

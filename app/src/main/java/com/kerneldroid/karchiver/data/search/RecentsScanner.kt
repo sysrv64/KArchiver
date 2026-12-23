@@ -16,6 +16,7 @@ data class RecentsResult(
 suspend fun scanRecents(
     roots: List<File>,
     listDir: suspend (File) -> List<FileItem>,
+    hideHidden: Boolean = false,
     maxResults: Int = 300,
     maxScanned: Int = 20000,
     timeBudgetMillis: Long = 8000L,
@@ -49,6 +50,7 @@ suspend fun scanRecents(
         scanned++
         for (child in children) {
             if (child.name == TRASH_DIR_NAME) continue
+            if (hideHidden && child.name.startsWith(".")) continue
             if (child.isDirectory) {
                 queue.add(child.file)
                 if (child.lastModified > 0L) {

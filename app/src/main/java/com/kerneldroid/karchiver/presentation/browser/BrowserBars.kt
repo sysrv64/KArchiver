@@ -383,58 +383,71 @@ internal fun SelectionBottomBar(
             fadeOut(KArchiverMotion.fastFade) +
             scaleOut(targetScale = 0.95f, animationSpec = KArchiverMotion.snappyFloat)
     ) {
-        HorizontalFloatingToolbar(
-            expanded = true,
-            modifier = Modifier.animateContentSize(animationSpec = KArchiverMotion.snappySize),
-            colors = FloatingToolbarDefaults.standardFloatingToolbarColors(
-                toolbarContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                toolbarContentColor = MaterialTheme.colorScheme.onSurface
-            ),
-            expandedShadowElevation = 6.dp,
-            collapsedShadowElevation = 6.dp,
-            content = {
-                IconButton(onClick = onCopy) { Icon(AppSymbols.ContentCopy, stringResource(R.string.action_copy)) }
-                IconButton(onClick = onCut) { Icon(AppSymbols.ContentCut, stringResource(R.string.action_cut)) }
-                IconButton(onClick = onDelete) {
-                    Icon(AppSymbols.Delete, stringResource(R.string.action_delete), tint = MaterialTheme.colorScheme.error)
-                }
-                IconButton(onClick = onCompress) { Icon(AppSymbols.Archive, stringResource(R.string.action_compress)) }
-                if (onShare != null) {
-                    IconButton(onClick = onShare) { Icon(AppSymbols.Share, stringResource(R.string.action_share)) }
-                }
-            },
-            trailingContent = {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    AnimatedVisibility(
-                        visible = canExtract,
-                        enter = fadeIn(KArchiverMotion.fastFade) +
-                            scaleIn(initialScale = 0.84f, animationSpec = KArchiverMotion.snappyFloat) +
-                            expandHorizontally(animationSpec = KArchiverMotion.snappySize),
-                        exit = fadeOut(KArchiverMotion.fastFade) +
-                            scaleOut(targetScale = 0.84f, animationSpec = KArchiverMotion.snappyFloat) +
-                            shrinkHorizontally(animationSpec = KArchiverMotion.snappySize)
-                    ) {
-                        FilledTonalIconButton(
-                            onClick = onExtract,
-                            colors = IconButtonDefaults.filledTonalIconButtonColors(
-                                containerColor = MaterialTheme.colorScheme.primaryContainer,
-                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer
-                            )
-                        ) {
-                            Icon(AppSymbols.FolderOpen, stringResource(R.string.action_extract))
-                        }
-                    }
-                    if (onOpenOverflow != null) {
-                        Box {
-                            IconButton(onClick = onOpenOverflow) {
-                                Icon(AppSymbols.MoreVert, stringResource(R.string.browser_more_actions))
-                            }
-                            overflowContent?.invoke()
-                        }
-                    }
-                }
-            }
+        val barShape = CircleShape
+        val barContainer = MaterialTheme.colorScheme.surfaceContainerLow
+        val barBorder = androidx.compose.foundation.BorderStroke(
+            width = 1.dp,
+            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f)
         )
+        Surface(
+            shape = barShape,
+            color = barContainer,
+            shadowElevation = 10.dp,
+            border = barBorder
+        ) {
+            HorizontalFloatingToolbar(
+                expanded = true,
+                modifier = Modifier.animateContentSize(animationSpec = KArchiverMotion.snappySize),
+                colors = FloatingToolbarDefaults.standardFloatingToolbarColors(
+                    toolbarContainerColor = barContainer,
+                    toolbarContentColor = MaterialTheme.colorScheme.onSurface
+                ),
+                expandedShadowElevation = 0.dp,
+                collapsedShadowElevation = 0.dp,
+                content = {
+                    IconButton(onClick = onCopy) { Icon(AppSymbols.ContentCopy, stringResource(R.string.action_copy)) }
+                    IconButton(onClick = onCut) { Icon(AppSymbols.ContentCut, stringResource(R.string.action_cut)) }
+                    IconButton(onClick = onDelete) {
+                        Icon(AppSymbols.Delete, stringResource(R.string.action_delete), tint = MaterialTheme.colorScheme.error)
+                    }
+                    IconButton(onClick = onCompress) { Icon(AppSymbols.Archive, stringResource(R.string.action_compress)) }
+                    if (onShare != null) {
+                        IconButton(onClick = onShare) { Icon(AppSymbols.Share, stringResource(R.string.action_share)) }
+                    }
+                },
+                trailingContent = {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        AnimatedVisibility(
+                            visible = canExtract,
+                            enter = fadeIn(KArchiverMotion.fastFade) +
+                                scaleIn(initialScale = 0.84f, animationSpec = KArchiverMotion.snappyFloat) +
+                                expandHorizontally(animationSpec = KArchiverMotion.snappySize),
+                            exit = fadeOut(KArchiverMotion.fastFade) +
+                                scaleOut(targetScale = 0.84f, animationSpec = KArchiverMotion.snappyFloat) +
+                                shrinkHorizontally(animationSpec = KArchiverMotion.snappySize)
+                        ) {
+                            FilledTonalIconButton(
+                                onClick = onExtract,
+                                colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                            ) {
+                                Icon(AppSymbols.FolderOpen, stringResource(R.string.action_extract))
+                            }
+                        }
+                        if (onOpenOverflow != null) {
+                            Box {
+                                IconButton(onClick = onOpenOverflow) {
+                                    Icon(AppSymbols.MoreVert, stringResource(R.string.browser_more_actions))
+                                }
+                                overflowContent?.invoke()
+                            }
+                        }
+                    }
+                }
+            )
+        }
     }
 }
 
@@ -458,9 +471,12 @@ internal fun ClipboardFloatingBar(
     ) {
         Surface(
             shape = RoundedCornerShape(20.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            tonalElevation = 4.dp,
-            shadowElevation = 6.dp
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            shadowElevation = 10.dp,
+            border = androidx.compose.foundation.BorderStroke(
+                width = 1.dp,
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f)
+            )
         ) {
             Row(
                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),

@@ -1006,51 +1006,62 @@ fun ArchiveExplorerRoute(
                         exit = if (microAnimations) fadeOut(KArchiverMotion.fastFade) +
                             slideOutVertically(KArchiverMotion.snappySpatial) { (it * 0.35f).toInt() } else ExitTransition.None
                     ) {
-                        HorizontalFloatingToolbar(
-                            expanded = true,
-                            colors = FloatingToolbarDefaults.standardFloatingToolbarColors(
-                                toolbarContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                toolbarContentColor = MaterialTheme.colorScheme.onSurface
-                            ),
-                            expandedShadowElevation = 6.dp,
-                            collapsedShadowElevation = 6.dp,
-                            content = {
-                                if (canShareSelection) {
-                                    IconButton(onClick = { shareSelection() }) {
-                                        Icon(AppSymbols.Share, stringResource(R.string.action_share))
+                        val barContainer = MaterialTheme.colorScheme.surfaceContainerLow
+                        Surface(
+                            shape = androidx.compose.foundation.shape.CircleShape,
+                            color = barContainer,
+                            shadowElevation = 10.dp,
+                            border = androidx.compose.foundation.BorderStroke(
+                                width = 1.dp,
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f)
+                            )
+                        ) {
+                            HorizontalFloatingToolbar(
+                                expanded = true,
+                                colors = FloatingToolbarDefaults.standardFloatingToolbarColors(
+                                    toolbarContainerColor = barContainer,
+                                    toolbarContentColor = MaterialTheme.colorScheme.onSurface
+                                ),
+                                expandedShadowElevation = 0.dp,
+                                collapsedShadowElevation = 0.dp,
+                                content = {
+                                    if (canShareSelection) {
+                                        IconButton(onClick = { shareSelection() }) {
+                                            Icon(AppSymbols.Share, stringResource(R.string.action_share))
+                                        }
                                     }
-                                }
-                            },
-                            trailingContent = {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    FilledTonalIconButton(
-                                        onClick = { showDestMenu(false) },
-                                        colors = IconButtonDefaults.filledTonalIconButtonColors(
-                                            containerColor = MaterialTheme.colorScheme.primaryContainer,
-                                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer
-                                        )
-                                    ) {
-                                        Icon(AppSymbols.FolderOpen, stringResource(R.string.archive_extract))
-                                    }
-                                    if (state.selected.size == 1) {
-                                        Box {
-                                            IconButton(onClick = { showOverflow = true }) {
-                                                Icon(AppSymbols.MoreVert, stringResource(R.string.archive_more_actions))
-                                            }
-                                            FileOverflowMenu(
-                                                expanded = showOverflow,
-                                                onDismiss = { showOverflow = false },
-                                                single = true,
-                                                onProperties = { propsTarget = state.selected.singleOrNull() },
-                                                onShare = null,
-                                                onOpenWith = { openWithSelection() },
-                                                onCopyPath = null
+                                },
+                                trailingContent = {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        FilledTonalIconButton(
+                                            onClick = { showDestMenu(false) },
+                                            colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer
                                             )
+                                        ) {
+                                            Icon(AppSymbols.FolderOpen, stringResource(R.string.archive_extract))
+                                        }
+                                        if (state.selected.size == 1) {
+                                            Box {
+                                                IconButton(onClick = { showOverflow = true }) {
+                                                    Icon(AppSymbols.MoreVert, stringResource(R.string.archive_more_actions))
+                                                }
+                                                FileOverflowMenu(
+                                                    expanded = showOverflow,
+                                                    onDismiss = { showOverflow = false },
+                                                    single = true,
+                                                    onProperties = { propsTarget = state.selected.singleOrNull() },
+                                                    onShare = null,
+                                                    onOpenWith = { openWithSelection() },
+                                                    onCopyPath = null
+                                                )
+                                            }
                                         }
                                     }
                                 }
-                            }
-                        )
+                            )
+                        }
                     }
                 }
                 DropdownMenu(expanded = showDestMenu, onDismissRequest = { showDestMenu = false }) {

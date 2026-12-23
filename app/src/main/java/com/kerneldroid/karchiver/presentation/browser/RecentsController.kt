@@ -36,15 +36,18 @@ internal class RecentsController(
 
     private var recentsJob: Job? = null
     private var recentsLoaded = false
+    private var lastHideHidden: Boolean? = null
 
     fun loadRecents(
         appContext: Context?,
         volumes: List<AppVolume>,
         elevationEngine: () -> ElevatedFS?,
+        hideHidden: Boolean = false,
         force: Boolean = false
     ) {
-        if (recentsLoaded && !force && _recents.value.isNotEmpty()) return
+        if (recentsLoaded && !force && lastHideHidden == hideHidden && _recents.value.isNotEmpty()) return
         val ctx = appContext ?: return
+        lastHideHidden = hideHidden
         recentsJob?.cancel()
         recentsJob = scope.launch {
             val roots = volumes
@@ -67,6 +70,7 @@ internal class RecentsController(
                                 elevated = elevationEngine()
                             )
                         },
+                        hideHidden = hideHidden,
                         onProgress = { _recentsScanned.value = it },
                         onBatch = { items -> _recents.value = items }
                     )
