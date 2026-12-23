@@ -12,6 +12,7 @@ import com.kerneldroid.karchiver.presentation.components.SymbolIcon
 
 import android.os.Environment
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.togetherWith
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.AnimatedContent
@@ -375,15 +376,16 @@ internal fun SelectionBottomBar(
     AnimatedVisibility(
         visible = visible,
         modifier = modifier,
-        enter = slideInVertically(animationSpec = KArchiverMotion.snappySpatial) { (it * 0.75f).toInt() } +
+        enter = slideInVertically(animationSpec = KArchiverMotion.snappySpatial) { (it * 0.45f).toInt() } +
             fadeIn(KArchiverMotion.fastFade) +
-            scaleIn(initialScale = 0.94f, animationSpec = KArchiverMotion.snappyFloat),
-        exit = slideOutVertically(animationSpec = KArchiverMotion.snappySpatial) { (it * 0.75f).toInt() } +
+            scaleIn(initialScale = 0.95f, animationSpec = KArchiverMotion.snappyFloat),
+        exit = slideOutVertically(animationSpec = KArchiverMotion.snappySpatial) { (it * 0.40f).toInt() } +
             fadeOut(KArchiverMotion.fastFade) +
-            scaleOut(targetScale = 0.94f, animationSpec = KArchiverMotion.snappyFloat)
+            scaleOut(targetScale = 0.95f, animationSpec = KArchiverMotion.snappyFloat)
     ) {
         HorizontalFloatingToolbar(
             expanded = true,
+            modifier = Modifier.animateContentSize(animationSpec = KArchiverMotion.snappySize),
             colors = FloatingToolbarDefaults.standardFloatingToolbarColors(
                 toolbarContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                 toolbarContentColor = MaterialTheme.colorScheme.onSurface
@@ -406,11 +408,11 @@ internal fun SelectionBottomBar(
                     AnimatedVisibility(
                         visible = canExtract,
                         enter = fadeIn(KArchiverMotion.fastFade) +
-                            scaleIn(initialScale = 0.8f, animationSpec = KArchiverMotion.snappyFloat) +
-                            expandHorizontally(animationSpec = if (LocalMicroAnimationsEnabled.current) androidx.compose.animation.core.spring(stiffness = androidx.compose.animation.core.Spring.StiffnessMedium, dampingRatio = androidx.compose.animation.core.Spring.DampingRatioNoBouncy) else snap()),
+                            scaleIn(initialScale = 0.84f, animationSpec = KArchiverMotion.snappyFloat) +
+                            expandHorizontally(animationSpec = KArchiverMotion.snappySize),
                         exit = fadeOut(KArchiverMotion.fastFade) +
-                            scaleOut(targetScale = 0.8f, animationSpec = KArchiverMotion.snappyFloat) +
-                            shrinkHorizontally(animationSpec = if (LocalMicroAnimationsEnabled.current) androidx.compose.animation.core.spring(stiffness = androidx.compose.animation.core.Spring.StiffnessMedium, dampingRatio = androidx.compose.animation.core.Spring.DampingRatioNoBouncy) else snap())
+                            scaleOut(targetScale = 0.84f, animationSpec = KArchiverMotion.snappyFloat) +
+                            shrinkHorizontally(animationSpec = KArchiverMotion.snappySize)
                     ) {
                         FilledTonalIconButton(
                             onClick = onExtract,
@@ -447,10 +449,10 @@ internal fun ClipboardFloatingBar(
     AnimatedVisibility(
         visible = visible,
         modifier = modifier,
-        enter = slideInVertically(animationSpec = KArchiverMotion.snappySpatial) { (it * 0.75f).toInt() } +
+        enter = slideInVertically(animationSpec = KArchiverMotion.snappySpatial) { (it * 0.40f).toInt() } +
             fadeIn(KArchiverMotion.fastFade) +
             scaleIn(initialScale = 0.94f, animationSpec = KArchiverMotion.snappyFloat),
-        exit = slideOutVertically(animationSpec = KArchiverMotion.snappySpatial) { (it * 0.75f).toInt() } +
+        exit = slideOutVertically(animationSpec = KArchiverMotion.snappySpatial) { (it * 0.35f).toInt() } +
             fadeOut(KArchiverMotion.fastFade) +
             scaleOut(targetScale = 0.94f, animationSpec = KArchiverMotion.snappyFloat)
     ) {

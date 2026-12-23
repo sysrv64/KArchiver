@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.runtime.Composable
@@ -28,7 +29,8 @@ import com.kerneldroid.karchiver.R
 fun ScrollTopButton(
     visible: Boolean,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    standalone: Boolean = false
 ) {
     val motionScheme = MaterialTheme.motionScheme
     AnimatedVisibility(
@@ -53,13 +55,23 @@ fun ScrollTopButton(
             animationSpec = motionScheme.fastEffectsSpec()
         )
     ) {
-        Box(modifier = Modifier.padding(start = 12.dp, top = 12.dp, end = 12.dp, bottom = 6.dp)) {
-            SmallFloatingActionButton(
+        if (standalone) {
+            FloatingActionButton(
                 onClick = onClick,
                 containerColor = MaterialTheme.colorScheme.tertiaryContainer,
                 contentColor = MaterialTheme.colorScheme.onTertiaryContainer
             ) {
                 Icon(AppSymbols.KeyboardArrowUp, stringResource(R.string.browser_scroll_to_top))
+            }
+        } else {
+            Box(modifier = Modifier.padding(start = 12.dp, top = 12.dp, end = 12.dp, bottom = 6.dp)) {
+                SmallFloatingActionButton(
+                    onClick = onClick,
+                    containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onTertiaryContainer
+                ) {
+                    Icon(AppSymbols.KeyboardArrowUp, stringResource(R.string.browser_scroll_to_top))
+                }
             }
         }
     }

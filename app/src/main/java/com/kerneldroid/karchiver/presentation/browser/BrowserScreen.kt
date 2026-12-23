@@ -717,9 +717,9 @@ fun BrowserScreen(
                 }
                 SelectionBottomBar(
                     modifier = Modifier
-                        .align(Alignment.BottomStart)
+                        .align(Alignment.BottomCenter)
                         .navigationBarsPadding()
-                        .padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
+                        .padding(horizontal = 16.dp, vertical = 16.dp),
                     visible = state.isSelectionMode,
                     canExtract = singleArchive != null,
                     onCopy = {
@@ -739,18 +739,12 @@ fun BrowserScreen(
                     },
                     onCompress = { showCompressDialog = true },
                     onExtract = { pendingExtract = singleArchive?.file },
-                    onShare = {
-                        val files = selectedItems.map { it.file }
-                        scope.launch {
-                            shareFiles(context, files, vm::stageFileForExternal).onFailure {
-                                snackbar.showSnackbar(context.getString(R.string.browser_cannot_share))
-                            }
-                        }
-                    },
+                    onShare = null,
                     onOpenOverflow = { showOverflow = true },
                     overflowContent = {
                         val files = selectedItems.map { it.file }
                         val single = files.singleOrNull()
+                        val canShareSelection = files.isNotEmpty() && files.none { it.isDirectory }
                         val selectedPaths = files.map { it.absolutePath }
                         val favCount = selectedPaths.count { it in state.favorites }
                         val favState = when {
@@ -788,7 +782,15 @@ fun BrowserScreen(
                             onRename = if (single != null) { { renameFile = single } } else null,
                             onBatchRename = if (files.size > 1) { { showBatchRename = true } } else null,
                             onProperties = { if (single != null) propsFile = single },
-                            onShare = null,
+                            onShare = if (canShareSelection) {
+                                {
+                                    scope.launch {
+                                        shareFiles(context, files, vm::stageFileForExternal).onFailure {
+                                            snackbar.showSnackbar(context.getString(R.string.browser_cannot_share))
+                                        }
+                                    }
+                                }
+                            } else null,
                             onOpenWith = {
                                 if (single != null) {
                                     scope.launch {

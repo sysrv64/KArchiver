@@ -967,10 +967,13 @@ fun ArchiveExplorerRoute(
                     )
                 }
             }
+            val canShareSelection = state.selected.isNotEmpty() && state.selected.none { path ->
+                rowsByPath[normalizeArchiveEntryPath(path)]?.isDir == true || rowsByPath[path]?.isDir == true
+            }
             Box(
-                modifier = Modifier.align(Alignment.BottomStart)
+                modifier = Modifier.align(Alignment.BottomCenter)
                     .navigationBarsPadding()
-                    .padding(start = 16.dp, end = 16.dp, bottom = 16.dp)
+                    .padding(horizontal = 16.dp, vertical = 16.dp)
             ) {
                 if (canEdit) {
                     SelectionBottomBar(
@@ -981,7 +984,7 @@ fun ArchiveExplorerRoute(
                         onDelete = { showDeleteConfirm = true },
                         onCompress = { showCompressDialog = true },
                         onExtract = { showDestMenu(false) },
-                        onShare = { shareSelection() },
+                        onShare = null,
                         onOpenOverflow = { showOverflow = true },
                         overflowContent = {
                             FileOverflowMenu(
@@ -989,7 +992,7 @@ fun ArchiveExplorerRoute(
                                 onDismiss = { showOverflow = false },
                                 single = state.selected.size == 1,
                                 onProperties = { propsTarget = state.selected.singleOrNull() },
-                                onShare = null,
+                                onShare = if (canShareSelection) { { shareSelection() } } else null,
                                 onOpenWith = { openWithSelection() },
                                 onCopyPath = null
                             )
@@ -999,9 +1002,9 @@ fun ArchiveExplorerRoute(
                     androidx.compose.animation.AnimatedVisibility(
                         visible = selectionMode && !state.isLoading,
                         enter = if (microAnimations) fadeIn(KArchiverMotion.fastFade) +
-                            slideInVertically(KArchiverMotion.snappySpatial) { it / 3 } else EnterTransition.None,
+                            slideInVertically(KArchiverMotion.snappySpatial) { (it * 0.4f).toInt() } else EnterTransition.None,
                         exit = if (microAnimations) fadeOut(KArchiverMotion.fastFade) +
-                            slideOutVertically(KArchiverMotion.snappySpatial) { it / 3 } else ExitTransition.None
+                            slideOutVertically(KArchiverMotion.snappySpatial) { (it * 0.35f).toInt() } else ExitTransition.None
                     ) {
                         HorizontalFloatingToolbar(
                             expanded = true,
@@ -1012,8 +1015,10 @@ fun ArchiveExplorerRoute(
                             expandedShadowElevation = 6.dp,
                             collapsedShadowElevation = 6.dp,
                             content = {
-                                IconButton(onClick = { shareSelection() }) {
-                                    Icon(AppSymbols.Share, stringResource(R.string.action_share))
+                                if (canShareSelection) {
+                                    IconButton(onClick = { shareSelection() }) {
+                                        Icon(AppSymbols.Share, stringResource(R.string.action_share))
+                                    }
                                 }
                             },
                             trailingContent = {

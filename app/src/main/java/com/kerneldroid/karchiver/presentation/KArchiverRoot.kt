@@ -749,8 +749,8 @@ fun KArchiverRoot(
                                     enter = if (microAnimations) {
                                         expandVertically(
                                             animationSpec = spring(
-                                                dampingRatio = Spring.DampingRatioNoBouncy,
-                                                stiffness = Spring.StiffnessMedium
+                                                dampingRatio = 0.88f,
+                                                stiffness = 520f
                                             )
                                         ) + fadeIn(tween(140))
                                     } else {
@@ -759,8 +759,8 @@ fun KArchiverRoot(
                                     exit = if (microAnimations) {
                                         shrinkVertically(
                                             animationSpec = spring(
-                                                dampingRatio = Spring.DampingRatioNoBouncy,
-                                                stiffness = Spring.StiffnessMedium
+                                                dampingRatio = 0.88f,
+                                                stiffness = 520f
                                             )
                                         ) + fadeOut(tween(110))
                                     } else {

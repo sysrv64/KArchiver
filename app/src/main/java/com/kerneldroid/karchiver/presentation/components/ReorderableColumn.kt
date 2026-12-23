@@ -107,24 +107,24 @@ fun <T> ReorderableColumn(
             val animatedShift by animateFloatAsState(
                 targetValue = shift,
                 animationSpec = if (microAnimations) spring(
-                    dampingRatio = Spring.DampingRatioNoBouncy,
-                    stiffness = Spring.StiffnessMedium
+                    dampingRatio = 0.86f,
+                    stiffness = 520f
                 ) else snap(),
                 label = "reorderShift"
             )
             val scale by animateFloatAsState(
                 targetValue = if (isDragging) 1.025f else 1f,
                 animationSpec = if (microAnimations) spring(
-                    dampingRatio = Spring.DampingRatioNoBouncy,
-                    stiffness = Spring.StiffnessMedium
+                    dampingRatio = 0.82f,
+                    stiffness = 700f
                 ) else snap(),
                 label = "reorderScale"
             )
             val elevation by animateDpAsState(
                 targetValue = if (isDragging) 6.dp else 0.dp,
                 animationSpec = if (microAnimations) spring(
-                    dampingRatio = Spring.DampingRatioNoBouncy,
-                    stiffness = Spring.StiffnessMedium
+                    dampingRatio = 0.88f,
+                    stiffness = 600f
                 ) else snap(),
                 label = "reorderElevation"
             )
@@ -228,8 +228,8 @@ fun <T> ReorderableColumn(
                                         settleOffset.animateTo(
                                             targetValue = target,
                                             animationSpec = if (microAnimations) spring(
-                                                dampingRatio = Spring.DampingRatioNoBouncy,
-                                                stiffness = Spring.StiffnessMedium
+                                                dampingRatio = 0.86f,
+                                                stiffness = 520f
                                             ) else snap()
                                         )
                                         currentOnMove(from, to)

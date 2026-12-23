@@ -157,6 +157,7 @@ fun HistoryScreen(
             if (!searchActive) {
                 ScrollTopButton(
                     visible = showScrollTop,
+                    standalone = true,
                     modifier = Modifier.navigationBarsPadding(),
                     onClick = { scope.launch { listState.animateScrollToItem(0) } }
                 )
@@ -211,7 +212,7 @@ fun HistoryScreen(
                 ) {
                     rows.forEach { row ->
                         when (row) {
-                            is HistoryRow.Header -> stickyHeader(key = "header-${row.section}") {
+                            is HistoryRow.Header -> item(key = "header-${row.section}") {
                                 SectionLabel(sectionLabel(row.section), row.count)
                             }
                             is HistoryRow.Entry -> item(key = row.entry.path) {
@@ -274,26 +275,24 @@ fun HistoryScreen(
 
 @Composable
 private fun SectionLabel(title: String, count: Int) {
-    Surface(color = MaterialTheme.colorScheme.surface) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = 12.dp, bottom = 6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.primary,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.weight(1f)
-            )
-            Text(
-                text = count.toString(),
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 12.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleSmall,
+            color = MaterialTheme.colorScheme.primary,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.weight(1f)
+        )
+        Text(
+            text = count.toString(),
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
     }
 }
 

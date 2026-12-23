@@ -138,6 +138,7 @@ fun TrashScreen(
             if (!searchActive) {
                 ScrollTopButton(
                     visible = showScrollTop,
+                    standalone = true,
                     modifier = Modifier.navigationBarsPadding(),
                     onClick = { scope.launch { listState.animateScrollToItem(0) } }
                 )

@@ -11,12 +11,14 @@ import android.content.Intent
 import android.os.Environment
 import android.content.pm.ResolveInfo
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
+import com.kerneldroid.karchiver.ui.theme.KArchiverMotion
 import com.kerneldroid.karchiver.ui.theme.LocalMicroAnimationsEnabled
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
@@ -42,6 +44,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DisplayMode
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
@@ -575,6 +578,8 @@ fun PropertiesSheet(
     var copiedLabel by remember(target) { mutableStateOf<String?>(null) }
     val checksumScope = rememberCoroutineScope()
     val sheetSnackbarHostState = remember(target) { SnackbarHostState() }
+    val sheetFocusManager = LocalFocusManager.current
+    val sheetKeyboard = LocalSoftwareKeyboardController.current
     val context = LocalContext.current
     LaunchedEffect(target, reloadTick) {
         props = withContext(Dispatchers.IO) { runCatching { target.load() }.getOrNull() }
@@ -629,10 +634,15 @@ fun PropertiesSheet(
                 stringResource(R.string.word_size),
                 p.sizeBytes?.let { formatBytes(it) } ?: stringResource(R.string.browser_unknown)
             )
+            val openDatePicker = {
+                sheetFocusManager.clearFocus()
+                sheetKeyboard?.hide()
+                showDatePicker = true
+            }
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.then(
-                    if (canSetDate) Modifier.clickable { showDatePicker = true } else Modifier
+                    if (canSetDate) Modifier.clickable(onClick = openDatePicker) else Modifier
                 )
             ) {
                 Column(Modifier.weight(1f)) {
@@ -644,7 +654,7 @@ fun PropertiesSheet(
                     )
                 }
                 if (canSetDate) {
-                    IconButton(onClick = { showDatePicker = true }) {
+                    IconButton(onClick = openDatePicker) {
                         Icon(
                             AppSymbols.CalendarMonth,
                             stringResource(R.string.browser_modified),
@@ -854,12 +864,15 @@ fun PropertiesSheet(
                         }
                         HorizontalPager(
                             state = pagerState,
-                            beyondViewportPageCount = hashEntries.lastIndex,
+                            beyondViewportPageCount = 0,
                             pageSpacing = 8.dp,
                             verticalAlignment = Alignment.Top,
                             flingBehavior = PagerDefaults.flingBehavior(pagerState, snapAnimationSpec = pageAnimation),
                             overscrollEffect = null,
-                            modifier = Modifier.fillMaxWidth().clipToBounds()
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clipToBounds()
+                                .animateContentSize(animationSpec = KArchiverMotion.snappySize)
                         ) { page ->
                             val (label, hash) = hashEntries[page]
                             ChecksumRow(
@@ -1012,6 +1025,14 @@ fun PropertiesSheet(
         val dateState = rememberDatePickerState(
             initialSelectedDateMillis = localDate.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
         )
+        val dialogFocusManager = LocalFocusManager.current
+        val dialogKeyboard = LocalSoftwareKeyboardController.current
+        LaunchedEffect(dateState.displayMode) {
+            if (dateState.displayMode == DisplayMode.Picker) {
+                dialogFocusManager.clearFocus(force = true)
+                dialogKeyboard?.hide()
+            }
+        }
         DatePickerDialog(
             onDismissRequest = { showDatePicker = false },
             confirmButton = {
@@ -1025,7 +1046,10 @@ fun PropertiesSheet(
             },
             dismissButton = { TextButton(onClick = { showDatePicker = false }) { Text(stringResource(R.string.action_cancel)) } }
         ) {
-            DatePicker(state = dateState)
+            DatePicker(
+                state = dateState,
+                modifier = Modifier.verticalScroll(rememberScrollState())
+            )
         }
     }
     val dateMillis = selectedDate
@@ -1374,7 +1398,6 @@ private fun ChecksumRow(
                     hash,
                     style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    minLines = 2,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
