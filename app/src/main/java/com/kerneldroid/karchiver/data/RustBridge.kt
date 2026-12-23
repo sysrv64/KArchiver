@@ -13,6 +13,11 @@ object RustBridge {
     var loadError: Throwable? = null
         private set
 
+    // Logging must never turn a load failure into a different crash (android.util.Log is unavailable in JVM unit tests).
+    private fun logLoadFailure(msg: String, e: Throwable) {
+        try { KLog.e("RustBridge", msg, e) } catch (_: RuntimeException) { }
+    }
+
     fun isLoaded(): Boolean {
         loaded?.let { return it }
         val result = try {
@@ -21,11 +26,11 @@ object RustBridge {
             true
         } catch (e: UnsatisfiedLinkError) {
             loadError = e
-            KLog.e("RustBridge", "Failed to load native library karchiver_rs", e)
+            logLoadFailure("Failed to load native library karchiver_rs", e)
             false
         } catch (e: SecurityException) {
             loadError = e
-            KLog.e("RustBridge", "Security error loading native library karchiver_rs", e)
+            logLoadFailure("Security error loading native library karchiver_rs", e)
             false
         }
         loaded = result
