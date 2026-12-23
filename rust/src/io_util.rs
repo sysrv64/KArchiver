@@ -1249,7 +1249,11 @@ impl ConcatReader {
             let file = File::open(&self.paths[idx])?;
             self.current = Some((idx, file));
         }
-        Ok(&mut self.current.as_mut().expect("current segment opened").1)
+        let current = self
+            .current
+            .as_mut()
+            .ok_or_else(|| io::Error::other("current segment not opened"))?;
+        Ok(&mut current.1)
     }
 }
 

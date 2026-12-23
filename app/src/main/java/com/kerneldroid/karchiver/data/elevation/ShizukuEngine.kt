@@ -395,7 +395,8 @@ object ShizukuEngine : ElevatedFS {
         if (pfd.fd <= 0) {
             try {
                 pfd.close()
-            } catch (_: Throwable) {
+            } catch (e: Exception) {
+                com.kerneldroid.karchiver.data.log.KLog.w("ShizukuEngine", "Failed to close invalid ParcelFileDescriptor", e)
             }
             return null
         }

@@ -1,5 +1,7 @@
 package com.kerneldroid.karchiver.data
 
+import com.kerneldroid.karchiver.data.log.KLog
+
 object RustBridge {
     const val CODE_OK: Int = 0
     const val CODE_CANCELLED: Int = 2
@@ -7,9 +9,25 @@ object RustBridge {
     @Volatile
     private var loaded: Boolean? = null
 
+    @Volatile
+    var loadError: Throwable? = null
+        private set
+
     fun isLoaded(): Boolean {
         loaded?.let { return it }
-        val result = try { System.loadLibrary("karchiver_rs"); true } catch (_: Throwable) { false }
+        val result = try {
+            System.loadLibrary("karchiver_rs")
+            loadError = null
+            true
+        } catch (e: UnsatisfiedLinkError) {
+            loadError = e
+            KLog.e("RustBridge", "Failed to load native library karchiver_rs", e)
+            false
+        } catch (e: SecurityException) {
+            loadError = e
+            KLog.e("RustBridge", "Security error loading native library karchiver_rs", e)
+            false
+        }
         loaded = result
         return result
     }

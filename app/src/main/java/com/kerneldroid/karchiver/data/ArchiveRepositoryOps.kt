@@ -333,6 +333,8 @@ private suspend fun FileSystemRepository.trySafExtract(
                 try {
                     normalExtract(effective, destDir, password, onlyNames, taskId, relaxLimits, passwordChars)
                     true
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     if (isNonRetryableArchiveError(e)) throw e
                     false
@@ -343,6 +345,8 @@ private suspend fun FileSystemRepository.trySafExtract(
                 if (!work.isDirectory) return false
                 try {
                     normalExtract(effective, work, password, onlyNames, taskId, relaxLimits, passwordChars)
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     if (isNonRetryableArchiveError(e)) throw e
                     return false
@@ -354,9 +358,12 @@ private suspend fun FileSystemRepository.trySafExtract(
         } finally {
             try {
                 deleteSingle(staging)
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                com.kerneldroid.karchiver.data.log.KLog.w("ArchiveOps", "Failed to delete staging dir ${staging.absolutePath}", e)
             }
         }
+    } catch (e: CancellationException) {
+        throw e
     } catch (e: Exception) {
         if (isNonRetryableArchiveError(e)) throw e
         false

@@ -67,6 +67,7 @@ import com.kerneldroid.karchiver.data.TypeFilter
 import com.kerneldroid.karchiver.data.formatBytes
 import com.kerneldroid.karchiver.data.history.relativeTime
 import com.kerneldroid.karchiver.presentation.browser.BrowserViewModel
+import com.kerneldroid.karchiver.presentation.browser.rememberEntrySymbol
 import com.kerneldroid.karchiver.presentation.components.RoundedTopScaffold
 import com.kerneldroid.karchiver.presentation.components.ScrollTopButton
 import com.kerneldroid.karchiver.presentation.components.horizontalEdgeFade
@@ -340,8 +341,7 @@ private fun RecentsRow(
         ),
         leadingContent = {
             Icon(
-                if (item.isDirectory) AppSymbols.Folder
-                else AppSymbols.InsertDriveFile,
+                rememberEntrySymbol(item.name, item.isDirectory),
                 null
             )
         },

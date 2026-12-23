@@ -71,6 +71,7 @@ import com.kerneldroid.karchiver.data.FileCategoryFilters
 import com.kerneldroid.karchiver.data.formatBytes
 import com.kerneldroid.karchiver.data.history.relativeTime
 import com.kerneldroid.karchiver.data.trash.TrashEntry
+import com.kerneldroid.karchiver.presentation.browser.rememberEntrySymbol
 import com.kerneldroid.karchiver.presentation.components.SearchableTopBar
 import com.kerneldroid.karchiver.presentation.components.RoundedTopScaffold
 import com.kerneldroid.karchiver.presentation.components.ScrollTopButton
@@ -398,8 +399,7 @@ private fun TrashItemRow(
         ),
         leadingContent = {
             Icon(
-                if (entry.isDirectory) AppSymbols.Folder
-                else AppSymbols.InsertDriveFile,
+                rememberEntrySymbol(entry.name, entry.isDirectory),
                 null
             )
         },

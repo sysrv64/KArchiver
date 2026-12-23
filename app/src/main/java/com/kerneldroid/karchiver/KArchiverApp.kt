@@ -33,7 +33,7 @@ import kotlinx.coroutines.launch
 
 class KArchiverApp : Application(), SingletonImageLoader.Factory {
 
-    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    internal val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     override fun onCreate() {
         super.onCreate()
@@ -60,11 +60,13 @@ class KArchiverApp : Application(), SingletonImageLoader.Factory {
             }
             .stateIn(appScope, SharingStarted.Eagerly, TextAppearanceState())
         runCatching { android.system.Os.setenv("TMPDIR", cacheDir.absolutePath, true) }
-        try {
-            System.loadLibrary("karchiver_rs")
-        } catch (_: UnsatisfiedLinkError) {
+            .onFailure { KLog.w("KArchiverApp", "Failed to set TMPDIR", it) }
+        if (RustBridge.isLoaded()) {
+            runCatching { RustBridge.setLogFile(LogReport.rustLogFile(this).absolutePath) }
+                .onFailure { KLog.e("KArchiverApp", "Failed to configure Rust log file", it) }
+        } else {
+            KLog.e("KArchiverApp", "Native engine unavailable at startup; running in limited fallback mode", RustBridge.loadError)
         }
-        runCatching { RustBridge.setLogFile(LogReport.rustLogFile(this).absolutePath) }
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
             KLog.e("Crash", "Uncaught exception in ${thread.name}", throwable)

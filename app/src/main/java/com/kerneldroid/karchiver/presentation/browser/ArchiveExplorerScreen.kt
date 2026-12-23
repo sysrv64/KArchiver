@@ -239,10 +239,16 @@ fun ArchiveExplorerRoute(
     var compressRunning by remember { mutableStateOf(false) }
     var compressTaskId by remember { mutableStateOf<Long?>(null) }
     val allTasks by TaskManager.tasks.collectAsStateWithLifecycle()
-    val cleanupScope = remember { CoroutineScope(SupervisorJob() + Dispatchers.IO) }
+    val appCleanupScope = remember(context) {
+        (context.applicationContext as? com.kerneldroid.karchiver.KArchiverApp)?.appScope
+    }
 
     fun deleteStaged(dir: File) {
-        cleanupScope.launch { runCatching { deleteSingle(dir) } }
+        (appCleanupScope ?: scope).launch(Dispatchers.IO) {
+            runCatching { deleteSingle(dir) }.onFailure { e ->
+                com.kerneldroid.karchiver.data.log.KLog.w("ArchiveExplorer", "Failed to delete staged dir ${dir.absolutePath}", e)
+            }
+        }
     }
 
     LaunchedEffect(Unit) {
@@ -286,9 +292,11 @@ fun ArchiveExplorerRoute(
                 if (activeCompressId != null &&
                     TaskManager.tasks.value.firstOrNull { it.id == activeCompressId }?.isActive == true
                 ) {
-                    cleanupScope.launch {
+                    (appCleanupScope ?: scope).launch(Dispatchers.IO) {
                         runCatching { TaskManager.await(activeCompressId) }
-                        runCatching { deleteSingle(activeCompressDir) }
+                        runCatching { deleteSingle(activeCompressDir) }.onFailure { e ->
+                            com.kerneldroid.karchiver.data.log.KLog.w("ArchiveExplorer", "Failed to delete staged dir ${activeCompressDir.absolutePath}", e)
+                        }
                     }
                 } else {
                     deleteStaged(activeCompressDir)
@@ -432,7 +440,11 @@ fun ArchiveExplorerRoute(
                 } else {
                     context.startActivity(chooser)
                 }
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                com.kerneldroid.karchiver.data.log.KLog.w("ArchiveExplorer", "Failed to launch external app chooser for ${file.name}", e)
+                scope.launch {
+                    snackbar.showSnackbar(context.getString(R.string.browser_cannot_open_with))
+                }
             }
         }
     }
@@ -1238,9 +1250,11 @@ fun ArchiveExplorerRoute(
                                 val prevId = compressTaskId
                                 if (prevDir != null) {
                                     if (prevId != null && TaskManager.tasks.value.firstOrNull { it.id == prevId }?.isActive == true) {
-                                        cleanupScope.launch {
+                                        (appCleanupScope ?: scope).launch(Dispatchers.IO) {
                                             runCatching { TaskManager.await(prevId) }
-                                            runCatching { deleteSingle(prevDir) }
+                                            runCatching { deleteSingle(prevDir) }.onFailure { e ->
+                                                com.kerneldroid.karchiver.data.log.KLog.w("ArchiveExplorer", "Failed to delete staged dir ${prevDir.absolutePath}", e)
+                                            }
                                         }
                                     } else {
                                         deleteStaged(prevDir)

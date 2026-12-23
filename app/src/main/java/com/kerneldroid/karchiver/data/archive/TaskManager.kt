@@ -157,9 +157,10 @@ object TaskManager {
         if (hook != null) {
             try {
                 hook(id)
-                return
-            } catch (_: Throwable) {
+            } catch (e: Exception) {
+                com.kerneldroid.karchiver.data.log.KLog.e("TaskManager", "Cancel hook failed for task $id", e)
             }
+            return
         }
         markFinished(id, TaskStatus.CANCELLED)
     }
@@ -176,9 +177,10 @@ object TaskManager {
         if (hook != null) {
             try {
                 hook()
-                return
-            } catch (_: Throwable) {
+            } catch (e: Exception) {
+                com.kerneldroid.karchiver.data.log.KLog.e("TaskManager", "Cancel-all hook failed", e)
             }
+            return
         }
         for (id in activeIds) {
             PasswordVault.wipe(id)

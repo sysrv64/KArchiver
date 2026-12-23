@@ -37,6 +37,7 @@ class PrivilegedFSService @JvmOverloads constructor(owner: Context? = null) : IP
         private const val PERMISSION_MASK = 0xFFF
         private const val CREATE_FILE_MODE = 0x1A4 // 0644
         private const val MAX_CACHED_SNAPSHOTS = 8
+        private const val TAG = "PrivilegedFS"
         private const val SNAPSHOT_TTL_MS = 10_000L
     }
 
@@ -55,7 +56,8 @@ class PrivilegedFSService @JvmOverloads constructor(owner: Context? = null) : IP
     override fun destroy() {
         try {
             System.exit(0)
-        } catch (_: Throwable) {
+        } catch (e: Exception) {
+            android.util.Log.w(TAG, "destroy() System.exit failed", e)
         }
     }
 
@@ -78,7 +80,8 @@ class PrivilegedFSService @JvmOverloads constructor(owner: Context? = null) : IP
                 out.add(entries[i])
             }
             return out
-        } catch (_: Throwable) {
+        } catch (e: Exception) {
+            android.util.Log.w(TAG, "listDirPaged failed for $path", e)
             return null
         }
     }
@@ -192,7 +195,8 @@ class PrivilegedFSService @JvmOverloads constructor(owner: Context? = null) : IP
                     if (pfd.fd <= 0) {
                         try {
                             pfd.close()
-                        } catch (_: Throwable) {
+                        } catch (e: Exception) {
+                            android.util.Log.w(TAG, "Failed to close invalid duplicated PFD", e)
                         }
                         return null
                     }
@@ -201,7 +205,8 @@ class PrivilegedFSService @JvmOverloads constructor(owner: Context? = null) : IP
                 } finally {
                     try {
                         Os.close(rawFd)
-                    } catch (_: Throwable) {
+                    } catch (e: Exception) {
+                        android.util.Log.w(TAG, "Failed to close raw fd for $path", e)
                     }
                 }
             }
@@ -216,7 +221,8 @@ class PrivilegedFSService @JvmOverloads constructor(owner: Context? = null) : IP
             if (pfd.fd <= 0) {
                 try {
                     pfd.close()
-                } catch (_: Throwable) {
+                } catch (e: Exception) {
+                    android.util.Log.w(TAG, "Failed to close invalid opened PFD for $path", e)
                 }
                 return null
             }
@@ -224,7 +230,8 @@ class PrivilegedFSService @JvmOverloads constructor(owner: Context? = null) : IP
                 invalidateSnapshotsFor(path)
             }
             return pfd
-        } catch (_: Throwable) {
+        } catch (e: Exception) {
+            android.util.Log.w(TAG, "openFile failed for $path", e)
             return null
         }
     }
@@ -249,16 +256,27 @@ class PrivilegedFSService @JvmOverloads constructor(owner: Context? = null) : IP
                 invalidateSnapshotsFor(src)
                 invalidateSnapshotsFor(dst)
                 return SUCCESS
-            } catch (_: Throwable) {
+            } catch (e: Exception) {
+                android.util.Log.w(TAG, "Os.rename failed for $src -> $dst; falling back to copy", e)
             }
             if (isSameOrDescendant(srcFile, dstFile)) return FAILURE
-            if (copyRecursively(srcFile, dstFile) && removeRecursively(srcFile)) {
+            if (!copyRecursively(srcFile, dstFile)) {
+                // Copy failed before completing; remove any partial destination created by us.
+                runCatching { removeRecursively(dstFile) }
+                return FAILURE
+            }
+            if (!removeRecursively(srcFile)) {
+                // Do not delete dstFile when source removal failed mid-way: dstFile is the intact copy.
+                android.util.Log.w(TAG, "Cross-FS move copied $src -> $dst but failed to remove source completely")
                 invalidateSnapshotsFor(src)
                 invalidateSnapshotsFor(dst)
-                return SUCCESS
+                return FAILURE
             }
-            return FAILURE
-        } catch (_: Throwable) {
+            invalidateSnapshotsFor(src)
+            invalidateSnapshotsFor(dst)
+            return SUCCESS
+        } catch (e: Exception) {
+            android.util.Log.w(TAG, "renamePath failed for $src -> $dst", e)
             return FAILURE
         }
     }
@@ -269,11 +287,14 @@ class PrivilegedFSService @JvmOverloads constructor(owner: Context? = null) : IP
             val srcFile = File(src)
             val dstFile = File(dst)
             if (!srcFile.isAbsolute || !dstFile.isAbsolute) return FAILURE
-            val srcStat = try { Os.lstat(src) } catch (_: Throwable) { return FAILURE }
+            val srcStat = try { Os.lstat(src) } catch (e: Exception) {
+                android.util.Log.w(TAG, "lstat failed for source $src", e)
+                return FAILURE
+            }
             if (!OsConstants.S_ISREG(srcStat.st_mode)) {
                 return FAILURE
             }
-            val dstStat = try { Os.lstat(dst) } catch (_: Throwable) { null }
+            val dstStat = try { Os.lstat(dst) } catch (_: Exception) { null }
             if (dstStat != null && !OsConstants.S_ISREG(dstStat.st_mode)) {
                 return FAILURE
             }
@@ -284,7 +305,8 @@ class PrivilegedFSService @JvmOverloads constructor(owner: Context? = null) : IP
             invalidateSnapshotsFor(src)
             invalidateSnapshotsFor(dst)
             return SUCCESS
-        } catch (_: Throwable) {
+        } catch (e: Exception) {
+            android.util.Log.w(TAG, "replacePath failed for $src -> $dst", e)
             return FAILURE
         }
     }
@@ -298,7 +320,8 @@ class PrivilegedFSService @JvmOverloads constructor(owner: Context? = null) : IP
             val ok = copyPathTransactional(srcFile, dstFile)
             if (ok) invalidateSnapshotsFor(dst)
             return if (ok) SUCCESS else FAILURE
-        } catch (_: Throwable) {
+        } catch (e: Exception) {
+            android.util.Log.w(TAG, "copyPath failed for $src -> $dst", e)
             return FAILURE
         }
     }
@@ -319,7 +342,8 @@ class PrivilegedFSService @JvmOverloads constructor(owner: Context? = null) : IP
                 }
             }
             return FAILURE
-        } catch (_: Throwable) {
+        } catch (e: Exception) {
+            android.util.Log.w(TAG, "setLastModified failed for $path", e)
             return FAILURE
         }
     }
@@ -328,11 +352,13 @@ class PrivilegedFSService @JvmOverloads constructor(owner: Context? = null) : IP
         try {
             Files.setLastModifiedTime(file.toPath(), FileTime.fromMillis(millis))
             if (mtimeMatches(file, millis)) return true
-        } catch (_: Throwable) {
+        } catch (e: Exception) {
+            android.util.Log.w(TAG, "Files.setLastModifiedTime failed for ${file.absolutePath}", e)
         }
         try {
             if (file.setLastModified(millis) && mtimeMatches(file, millis)) return true
-        } catch (_: Throwable) {
+        } catch (e: Exception) {
+            android.util.Log.w(TAG, "File.setLastModified failed for ${file.absolutePath}", e)
         }
         return false
     }
@@ -363,12 +389,14 @@ class PrivilegedFSService @JvmOverloads constructor(owner: Context? = null) : IP
                 return FAILURE
             }
             proc.exitValue()
-        } catch (_: Throwable) {
+        } catch (e: Exception) {
+            android.util.Log.w(TAG, "Command failed: ${cmd.firstOrNull()}", e)
             FAILURE
         } finally {
             try {
                 proc?.destroy()
-            } catch (_: Throwable) {
+            } catch (e: Exception) {
+                android.util.Log.w(TAG, "Failed to destroy subprocess", e)
             }
         }
     }

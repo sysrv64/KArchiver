@@ -566,15 +566,15 @@ fun BrowserScreen(
             if (chipMode == 1) {
                 when {
                     state.viewMode == ViewMode.LIST && adaptive.isExpanded ->
-                        if (tabletGridState.firstVisibleItemIndex <= 1) tabletGridState.scrollToItem(0)
+                        tabletGridState.scrollToItem(0)
                     state.viewMode == ViewMode.LIST ->
-                        if (listState.firstVisibleItemIndex <= 1) listState.scrollToItem(0)
+                        listState.scrollToItem(0)
                     else ->
-                        if (gridState.firstVisibleItemIndex <= 1) gridState.scrollToItem(0)
+                        gridState.scrollToItem(0)
                 }
             }
         }
-        Column(Modifier.fillMaxSize().padding(padding)) {
+        val browserChipsHeader: @Composable () -> Unit = {
             AnimatedContent(
                 targetState = chipMode,
                 transitionSpec = {
@@ -596,7 +596,7 @@ fun BrowserScreen(
                                 .fillMaxWidth()
                                 .horizontalEdgeFade(chipScroll)
                                 .horizontalScroll(chipScroll)
-                                .padding(horizontal = 16.dp, vertical = 4.dp),
+                                .padding(vertical = 2.dp),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -660,7 +660,7 @@ fun BrowserScreen(
                                 .fillMaxWidth()
                                 .horizontalEdgeFade(chipScroll)
                                 .horizontalScroll(chipScroll)
-                                .padding(horizontal = 16.dp, vertical = 4.dp),
+                                .padding(vertical = 2.dp),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -686,6 +686,8 @@ fun BrowserScreen(
                     else -> Box(Modifier.fillMaxWidth())
                 }
             }
+        }
+        Column(Modifier.fillMaxSize().padding(padding)) {
             var showLoadingUi by remember { mutableStateOf(false) }
             LaunchedEffect(state.isLoading) {
                 if (state.isLoading) {
@@ -734,7 +736,14 @@ fun BrowserScreen(
                             showLoadingUi && state.items.isEmpty() -> CenterLoading()
                             state.items.isEmpty() && upAction == null && accessIssue != null ->
                                 AccessBlockedState(issue = accessIssue)
-                            state.items.isEmpty() && upAction == null -> EmptyState(query = state.query)
+                            state.items.isEmpty() && upAction == null -> Column(Modifier.fillMaxSize()) {
+                                Box(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)) {
+                                    browserChipsHeader()
+                                }
+                                Box(Modifier.fillMaxWidth().weight(1f)) {
+                                    EmptyState(query = state.query)
+                                }
+                            }
                             state.viewMode == ViewMode.LIST -> FileList(
                                 state = state,
                                 listState = listState,
@@ -744,7 +753,7 @@ fun BrowserScreen(
                                 equalShapes = equalShapes,
                                 onSelectionChange = vm::setSelection,
                                 tabletGridState = tabletGridState,
-                                headerContent = null,
+                                headerContent = browserChipsHeader,
                                 contextActions = itemContextActions,
                                 onDropUris = handleDropUris
                             )
@@ -756,7 +765,7 @@ fun BrowserScreen(
                                 onNavigateUp = upAction,
                                 equalShapes = equalShapes,
                                 onSelectionChange = vm::setSelection,
-                                headerContent = null,
+                                headerContent = browserChipsHeader,
                                 contextActions = itemContextActions,
                                 onDropUris = handleDropUris
                             )

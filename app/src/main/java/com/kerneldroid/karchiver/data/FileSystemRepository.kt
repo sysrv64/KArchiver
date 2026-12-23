@@ -149,13 +149,13 @@ class FileSystemRepository {
     private suspend fun existsAny(file: File, elevated: ElevatedFS?): Boolean {
         if (existsLocalNoFollow(file)) return true
         if (elevated != null && canUseElevatedForPath(file.absolutePath, write = false)) {
-            if (runCatching { elevated.stat(file.absolutePath) }.getOrNull() != null) return true
+            if (runCatchingCancellable { elevated.stat(file.absolutePath) }.getOrNull() != null) return true
         }
         return false
     }
 
     suspend fun delete(files: List<File>, elevated: ElevatedFS? = null): Result<Unit> = withContext(Dispatchers.IO) {
-        runCatching {
+        runCatchingCancellable {
             for (file in files) {
                 if (Files.isSymbolicLink(file.toPath())) {
                     if (!deleteSingle(file)) error("Delete failed: ${file.name}")
@@ -182,7 +182,7 @@ class FileSystemRepository {
         pairs: List<Pair<File, File>>,
         elevated: ElevatedFS? = null
     ): Result<List<Pair<File, File>>> = withContext(Dispatchers.IO) {
-        runCatching {
+        runCatchingCancellable {
             performRenameBatch(pairs) { file, exactName ->
                 renameExact(file, exactName, elevated).getOrThrow()
             }
@@ -192,12 +192,12 @@ class FileSystemRepository {
     suspend fun createDirectory(parent: File, name: String, elevated: ElevatedFS? = null): Result<Unit> = withContext(Dispatchers.IO) {
         val dir = File(parent, name)
         if (dir.exists()) return@withContext Result.failure(java.nio.file.FileAlreadyExistsException(dir.absolutePath))
-        runCatching {
+        runCatchingCancellable {
             if (useSafFirst(parent)) {
                 if (safItemsFor(parent)?.any { it.name == name } == true) {
                     throw java.nio.file.FileAlreadyExistsException(dir.absolutePath)
                 }
-                if (trySafMakeDir(parent, name)) return@runCatching
+                if (trySafMakeDir(parent, name)) return@runCatchingCancellable
             }
             if (!dir.mkdirs()) error("Could not create directory")
         }.recoverCatching { e ->
@@ -205,7 +205,7 @@ class FileSystemRepository {
                 throw java.nio.file.FileAlreadyExistsException(dir.absolutePath)
             }
             if (elevated != null && canUseElevatedForPath(dir.absolutePath, write = true)) {
-                if (runCatching { elevated.stat(dir.absolutePath) }.getOrNull() != null) {
+                if (runCatchingCancellable { elevated.stat(dir.absolutePath) }.getOrNull() != null) {
                     throw java.nio.file.FileAlreadyExistsException(dir.absolutePath)
                 }
                 if (elevated.mkdirs(dir)) return@recoverCatching
@@ -218,7 +218,7 @@ class FileSystemRepository {
     }
 
     suspend fun chmod(path: File, mode: Int, elevated: ElevatedFS? = null): Result<Unit> = withContext(Dispatchers.IO) {
-        runCatching {
+        runCatchingCancellable {
             require(mode in 0..0x1FF) { "Invalid permission mode" }
             check(!hasEmulatedPermissions(path)) { "Android manages these permissions" }
             val changed = elevated != null && canUseElevatedForPath(path.absolutePath, write = true) &&
@@ -226,7 +226,7 @@ class FileSystemRepository {
             val nioPath = path.toPath()
             val requested = PosixFilePermissions.fromString(octalToSymbolicString(mode))
             if (!changed) Files.setPosixFilePermissions(nioPath, requested)
-            val actual = runCatching { Files.getPosixFilePermissions(nioPath) }.getOrElse {
+            val actual = runCatchingCancellable { Files.getPosixFilePermissions(nioPath) }.getOrElse {
                 if (!changed) throw it
                 null
             }
@@ -243,12 +243,12 @@ class FileSystemRepository {
     internal suspend fun renameExact(
         file: File, name: String, elevated: ElevatedFS? = null
     ): Result<File> = withContext(Dispatchers.IO) {
-        runCatching {
+        runCatchingCancellable {
             require(name.isNotEmpty() && name != "." && name != "..") { "Invalid name" }
             require('/' !in name && '\u0000' !in name) { "Invalid path component" }
             val parent = file.parentFile ?: error("Cannot rename root")
             val target = File(parent, name)
-            if (target.absolutePath == file.absolutePath) return@runCatching file
+            if (target.absolutePath == file.absolutePath) return@runCatchingCancellable file
             val isCaseOnly = file.name.equals(name, ignoreCase = true) && file.name != name
             if (existsAny(target, elevated)) {
                 val sameUnderlying = if (!isCaseOnly) {
@@ -256,7 +256,7 @@ class FileSystemRepository {
                 } else if (existsLocalNoFollow(target)) {
                     isSameUnderlyingFile(file, target)
                 } else if (elevated != null && canUseElevatedForPath(parent.absolutePath, write = false)) {
-                    runCatching { elevated.listFiles(parent)?.none { it.name == name } == true }.getOrDefault(false)
+                    runCatchingCancellable { elevated.listFiles(parent)?.none { it.name == name } == true }.getOrDefault(false)
                 } else {
                     false
                 }
@@ -266,7 +266,7 @@ class FileSystemRepository {
                 val tmp = uniqueRenameTempSibling(parent)
                 if (twoPhaseRename(file, target, tmp) { from, to -> moveToVacantSibling(from, to) }) {
                     if (!existsAny(target, elevated)) throw MutationNotAppliedException("The file name did not change after the operation")
-                    return@runCatching target
+                    return@runCatchingCancellable target
                 }
                 if (elevated != null &&
                     canUseElevatedForPath(file.absolutePath, write = true) &&
@@ -274,16 +274,16 @@ class FileSystemRepository {
                     twoPhaseRename(file, target, tmp) { from, to -> elevated.rename(from, to) }
                 ) {
                     if (!existsAny(target, elevated)) throw MutationNotAppliedException("The file name did not change after the operation")
-                    return@runCatching target
+                    return@runCatchingCancellable target
                 }
                 if (trySafRename(file, name)) {
-                    return@runCatching target
+                    return@runCatchingCancellable target
                 }
                 error("Rename failed")
             }
             if (moveToVacantSibling(file, target)) {
                 if (!existsAny(target, elevated)) throw MutationNotAppliedException("The file name did not change after the operation")
-                return@runCatching target
+                return@runCatchingCancellable target
             }
             if (elevated != null &&
                 canUseElevatedForPath(file.absolutePath, write = true) &&
@@ -291,16 +291,16 @@ class FileSystemRepository {
                 elevated.rename(file, target)
             ) {
                 if (!existsAny(target, elevated)) throw MutationNotAppliedException("The file name did not change after the operation")
-                return@runCatching target
+                return@runCatchingCancellable target
             }
-            if (trySafRename(file, name)) return@runCatching target
+            if (trySafRename(file, name)) return@runCatchingCancellable target
             error("Rename failed")
         }
     }
 
     private fun isSameUnderlyingFile(a: File, b: File): Boolean {
-        return runCatching { Files.isSameFile(a.toPath(), b.toPath()) }.getOrElse {
-            runCatching { a.canonicalFile == b.canonicalFile }.getOrDefault(false)
+        return runCatchingCancellable { Files.isSameFile(a.toPath(), b.toPath()) }.getOrElse {
+            runCatchingCancellable { a.canonicalFile == b.canonicalFile }.getOrDefault(false)
         }
     }
 
@@ -326,7 +326,7 @@ class FileSystemRepository {
                 caller.ensureActive()
                 if (mover(temp, target)) return@withContext true
             } catch (failure: Throwable) {
-                runCatching { check(mover(temp, source)) { "Could not restore original name" } }
+                runCatchingCancellable { check(mover(temp, source)) { "Could not restore original name" } }
                     .exceptionOrNull()?.takeIf { it !== failure }?.let(failure::addSuppressed)
                 throw failure
             }
@@ -336,27 +336,27 @@ class FileSystemRepository {
     }
 
     suspend fun setLastModified(file: File, millis: Long, elevated: ElevatedFS? = null): Result<Unit> = withContext(Dispatchers.IO) {
-        runCatching {
+        runCatchingCancellable {
             require(millis >= 0L) { "Invalid timestamp" }
             val path = file.absolutePath
             val needsElevated = (isAndroidDataOrObbPath(path) && !isOwnAppExternalDataPath(path)) || isAndroidSystemPath(path)
             var acceptedButUnverified = false
             if (!needsElevated) {
-                val nioAttempt = runCatching {
+                val nioAttempt = runCatchingCancellable {
                     Files.setLastModifiedTime(file.toPath(), java.nio.file.attribute.FileTime.fromMillis(millis))
                     mtimeMatches(file, millis)
                 }
-                if (nioAttempt.getOrDefault(false)) return@runCatching
+                if (nioAttempt.getOrDefault(false)) return@runCatchingCancellable
                 if (nioAttempt.isSuccess) acceptedButUnverified = true
                 if (file.setLastModified(millis)) {
-                    if (mtimeMatches(file, millis)) return@runCatching
+                    if (mtimeMatches(file, millis)) return@runCatchingCancellable
                     acceptedButUnverified = true
                 }
             }
             if (elevated != null && canUseElevatedForPath(path, write = true) && elevated.setLastModified(file, millis)) {
-                val elevatedActual = runCatching { elevated.stat(path)?.modified }.getOrNull()
+                val elevatedActual = runCatchingCancellable { elevated.stat(path)?.modified }.getOrNull()
                 if (elevatedActual == null || kotlin.math.abs(elevatedActual - millis) <= 2_000L) {
-                    return@runCatching
+                    return@runCatchingCancellable
                 }
                 throw MutationNotAppliedException("The storage accepted the request, but the value did not change")
             }
@@ -368,13 +368,13 @@ class FileSystemRepository {
     }
 
     private fun mtimeMatches(file: File, expectedMillis: Long): Boolean {
-        val actual = runCatching { Files.getLastModifiedTime(file.toPath()).toMillis() }.getOrNull()
+        val actual = runCatchingCancellable { Files.getLastModifiedTime(file.toPath()).toMillis() }.getOrNull()
             ?: return false
         return kotlin.math.abs(actual - expectedMillis) <= 2_000L
     }
 
     private fun hasEmulatedPermissions(file: File): Boolean {
-        val path = runCatching { file.canonicalPath }.getOrDefault(file.absolutePath)
+        val path = runCatchingCancellable { file.canonicalPath }.getOrDefault(file.absolutePath)
         return path == "/sdcard" || path.startsWith("/sdcard/") ||
             path == "/storage/emulated" || path.startsWith("/storage/emulated/") ||
             (path.startsWith("/storage/") && path != "/storage" && !path.startsWith("/storage/self")) ||
@@ -391,7 +391,7 @@ class FileSystemRepository {
         var modified = file.lastModified()
         var symbolic: String? = null
         var octal: Int? = null
-        runCatching {
+        runCatchingCancellable {
             val attrs = Files.readAttributes(file.toPath(), java.nio.file.attribute.PosixFileAttributes::class.java)
             symbolic = PosixFilePermissions.toString(attrs.permissions())
             octal = posixToOctal(attrs.permissions())
@@ -399,7 +399,7 @@ class FileSystemRepository {
         val allowElevatedRead = elevated && canUseElevatedForPath(file.absolutePath, write = false)
         if (allowElevatedRead && (octal == null || (!file.exists() && modified == 0L))) {
             val engine: ElevatedFS = elevatedFs ?: preferredActiveEngine()
-            val entry = runCatching { engine.stat(file.absolutePath) }.getOrNull()
+            val entry = runCatchingCancellable { engine.stat(file.absolutePath) }.getOrNull()
             if (entry != null) {
                 isDir = entry.isDirectory
                 if (!isDir && sizeBytes == null) sizeBytes = entry.size
@@ -412,7 +412,7 @@ class FileSystemRepository {
             }
         }
         val canWriteElevated = elevated && canUseElevatedForPath(file.absolutePath, write = true)
-        val ownsFile = runCatching { Os.stat(file.absolutePath).st_uid == Os.getuid() }.getOrDefault(false)
+        val ownsFile = runCatchingCancellable { Os.stat(file.absolutePath).st_uid == Os.getuid() }.getOrDefault(false)
         val managedPermissions = hasEmulatedPermissions(file)
         FileProperties(
             name = file.name.ifEmpty { file.absolutePath },
@@ -440,7 +440,7 @@ class FileSystemRepository {
             val kids = dir.listFiles() ?: return null
             for (kid in kids) {
                 if (++count > maxEntries) return null
-                val isSymlink = runCatching { Files.isSymbolicLink(kid.toPath()) }.getOrDefault(false)
+                val isSymlink = runCatchingCancellable { Files.isSymbolicLink(kid.toPath()) }.getOrDefault(false)
                 if (isSymlink) continue
                 if (kid.isDirectory) stack.add(kid) else total += kid.length()
             }
@@ -470,12 +470,12 @@ class FileSystemRepository {
     suspend fun createFile(parent: File, name: String, elevated: ElevatedFS? = null): Result<Unit> = withContext(Dispatchers.IO) {
         val target = File(parent, name)
         if (target.exists()) return@withContext Result.failure(java.nio.file.FileAlreadyExistsException(target.absolutePath))
-        runCatching {
+        runCatchingCancellable {
             if (useSafFirst(parent)) {
                 if (safItemsFor(parent)?.any { it.name == name } == true) {
                     throw java.nio.file.FileAlreadyExistsException(target.absolutePath)
                 }
-                if (trySafCreateFile(parent, name)) return@runCatching
+                if (trySafCreateFile(parent, name)) return@runCatchingCancellable
             }
             if (!target.createNewFile()) error("Could not create file")
         }.recoverCatching { e ->
@@ -483,7 +483,7 @@ class FileSystemRepository {
                 throw java.nio.file.FileAlreadyExistsException(target.absolutePath)
             }
             if (elevated != null && canUseElevatedForPath(target.absolutePath, write = true)) {
-                if (runCatching { elevated.stat(target.absolutePath) }.getOrNull() != null) {
+                if (runCatchingCancellable { elevated.stat(target.absolutePath) }.getOrNull() != null) {
                     throw java.nio.file.FileAlreadyExistsException(target.absolutePath)
                 }
                 val pfd = elevated.openCreateExclusiveFd(target.absolutePath)
@@ -504,7 +504,7 @@ class FileSystemRepository {
 
     suspend fun listNames(dir: File, elevated: ElevatedFS? = null): Set<String> = withContext(Dispatchers.IO) {
         if (!dir.isDirectory && elevated == null) return@withContext emptySet()
-        runCatching {
+        runCatchingCancellable {
             listDir(
                 dir,
                 SortBy.NAME,
@@ -517,7 +517,7 @@ class FileSystemRepository {
     }
 
     suspend fun stageForOpen(file: File, elevated: ElevatedFS? = null): Result<File> = withContext(Dispatchers.IO) {
-        runCatching {
+        runCatchingCancellable {
             val cache = tempDir ?: error("No cache directory")
             val staging = File(cache, "open").apply { mkdirs() }
             // A receiving app may open its FileProvider URI after the next handoff.

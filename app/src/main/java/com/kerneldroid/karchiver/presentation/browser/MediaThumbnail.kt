@@ -23,6 +23,7 @@ import coil3.request.ImageRequest
 import coil3.video.videoFramePercent
 import com.kerneldroid.karchiver.data.FileItem
 import com.kerneldroid.karchiver.data.FormatCategory
+import com.kerneldroid.karchiver.data.FormatRegistry
 import com.kerneldroid.karchiver.presentation.components.AppSymbol
 import com.kerneldroid.karchiver.presentation.components.AppSymbols
 import com.kerneldroid.karchiver.presentation.components.Icon
@@ -42,6 +43,19 @@ internal fun thematicFolderSymbol(folderName: String): AppSymbol? =
         ".trash-storage", "trash" -> AppSymbols.Delete
         else -> null
     }
+
+/** Resolves folder category icons (when thematic icons are enabled) and file format icons consistently across screens. */
+@Composable
+fun rememberEntrySymbol(name: String, isDirectory: Boolean): AppSymbol {
+    val thematicEnabled = LocalThematicIcons.current
+    return remember(name, isDirectory, thematicEnabled) {
+        if (isDirectory) {
+            if (thematicEnabled) thematicFolderSymbol(name) ?: AppSymbols.Folder else AppSymbols.Folder
+        } else {
+            FormatRegistry.forExtension(name.substringAfterLast('.', "")).icon
+        }
+    }
+}
 
 internal val FileItem.isApkBundle: Boolean
     get() = !isDirectory && extension.lowercase() in setOf("apk", "apks", "apkm", "xapk")

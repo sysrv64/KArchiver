@@ -106,7 +106,7 @@ android {
     ndkVersion = "28.2.13676358"
     lint {
         abortOnError = true
-        checkReleaseBuilds = false
+        checkReleaseBuilds = true
         disable += setOf(
             "LocalContextGetResourceValueCall",
             "NonObservableLocale",
