@@ -9,16 +9,20 @@ import com.kerneldroid.karchiver.presentation.components.AppSymbols
 import com.kerneldroid.karchiver.presentation.components.Icon
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.foundation.layout.Box
@@ -30,6 +34,8 @@ import androidx.compose.material3.DropdownMenuPopup
 import androidx.compose.material3.MenuDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
@@ -46,6 +52,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -60,13 +67,17 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.kerneldroid.karchiver.R
+import com.kerneldroid.karchiver.data.FileCategoryFilters
 import com.kerneldroid.karchiver.data.formatBytes
 import com.kerneldroid.karchiver.data.history.relativeTime
 import com.kerneldroid.karchiver.data.trash.TrashEntry
 import com.kerneldroid.karchiver.presentation.components.SearchableTopBar
 import com.kerneldroid.karchiver.presentation.components.RoundedTopScaffold
 import com.kerneldroid.karchiver.presentation.components.ScrollTopButton
+import com.kerneldroid.karchiver.presentation.components.horizontalEdgeFade
 import kotlinx.coroutines.launch
+
+private enum class TrashChipFilter { LARGE, ARCHIVES, MISSING }
 
 @Composable
 fun TrashScreen(
@@ -91,9 +102,24 @@ fun TrashScreen(
     val showScrollTop by remember { derivedStateOf { listState.firstVisibleItemIndex > 3 } }
     var confirmEmpty by remember { mutableStateOf(false) }
     var pendingDelete by remember { mutableStateOf<TrashEntry?>(null) }
+    var selectedChip by rememberSaveable { mutableStateOf<TrashChipFilter?>(null) }
+    var todayOnly by rememberSaveable { mutableStateOf(false) }
 
-    val now = remember(entries) { System.currentTimeMillis() }
-    val totalSize = remember(entries) { entries.sumOf { it.size } }
+    val now = remember(entries, todayOnly) { System.currentTimeMillis() }
+    val filteredEntries = remember(entries, missing, selectedChip, todayOnly, now) {
+        val cutoff = now - FileCategoryFilters.DAY_MILLIS
+        entries.filter { entry ->
+            val matchesToday = !todayOnly || entry.deletedAt >= cutoff
+            val matchesCategory = when (selectedChip) {
+                null -> true
+                TrashChipFilter.LARGE -> FileCategoryFilters.isLarge(entry.size, entry.isDirectory)
+                TrashChipFilter.ARCHIVES -> FileCategoryFilters.isArchive(entry.name, entry.isDirectory)
+                TrashChipFilter.MISSING -> missing.contains(entry.id)
+            }
+            matchesToday && matchesCategory
+        }
+    }
+    val totalSize = remember(filteredEntries) { filteredEntries.sumOf { it.size } }
 
     BackHandler(enabled = searchActive) {
         searchActive = false
@@ -184,36 +210,101 @@ fun TrashScreen(
         }
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
-            if (entries.isEmpty()) {
-                TrashEmptyState(hasAny = hasAny)
+            if (!hasAny) {
+                TrashEmptyState(hasAny = false)
             } else {
-                val summaryText = buildString {
-                    append(resources.getQuantityString(R.plurals.library_trash_count, entries.size, entries.size))
-                    if (totalSize > 0) append(" • ").append(formatBytes(totalSize))
-                }
-                Text(
-                    text = summaryText,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 4.dp)
-                )
                 LazyColumn(
                     state = listState,
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)
                 ) {
-                    itemsIndexed(entries, key = { _, entry -> entry.id }) { index, entry ->
-                        TrashItemRow(
-                            entry = entry,
-                            index = index,
-                            count = entries.size,
-                            now = now,
-                            missing = missing.contains(entry.id),
-                            enabled = !busy,
-                            onRestore = { restore(entry) },
-                            onDelete = { pendingDelete = entry }
-                        )
+                    item(key = "trash-chips") {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            // Intentional single-line horizontal scroll keeps the filter strip compact
+                            // while edge fades signal additional Trash quick filters off-screen.
+                            val chipScroll = rememberScrollState()
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalEdgeFade(chipScroll)
+                                    .horizontalScroll(chipScroll)
+                                    .padding(vertical = 4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                FilterChip(
+                                    shapes = FilterChipDefaults.shapes(),
+                                    selected = selectedChip == TrashChipFilter.LARGE,
+                                    onClick = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
+                                        selectedChip = if (selectedChip == TrashChipFilter.LARGE) null else TrashChipFilter.LARGE
+                                    },
+                                    label = { Text(stringResource(R.string.library_filter_large), maxLines = 1) },
+                                    leadingIcon = { Icon(AppSymbols.Storage, null, Modifier.size(18.dp)) }
+                                )
+                                FilterChip(
+                                    shapes = FilterChipDefaults.shapes(),
+                                    selected = selectedChip == TrashChipFilter.ARCHIVES,
+                                    onClick = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
+                                        selectedChip = if (selectedChip == TrashChipFilter.ARCHIVES) null else TrashChipFilter.ARCHIVES
+                                    },
+                                    label = { Text(stringResource(R.string.library_filter_archives), maxLines = 1) },
+                                    leadingIcon = { Icon(AppSymbols.FolderZip, null, Modifier.size(18.dp)) }
+                                )
+                                FilterChip(
+                                    shapes = FilterChipDefaults.shapes(),
+                                    selected = todayOnly,
+                                    onClick = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
+                                        todayOnly = !todayOnly
+                                    },
+                                    label = { Text(stringResource(R.string.library_recents_filter_today), maxLines = 1) },
+                                    leadingIcon = { Icon(AppSymbols.Schedule, null, Modifier.size(18.dp)) }
+                                )
+                                FilterChip(
+                                    shapes = FilterChipDefaults.shapes(),
+                                    selected = selectedChip == TrashChipFilter.MISSING,
+                                    onClick = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
+                                        selectedChip = if (selectedChip == TrashChipFilter.MISSING) null else TrashChipFilter.MISSING
+                                    },
+                                    label = { Text(stringResource(R.string.library_trash_filter_missing), maxLines = 1) },
+                                    leadingIcon = { Icon(AppSymbols.ErrorOutline, null, Modifier.size(18.dp)) }
+                                )
+                            }
+                            if (filteredEntries.isNotEmpty()) {
+                                val summaryText = buildString {
+                                    append(resources.getQuantityString(R.plurals.library_trash_count, filteredEntries.size, filteredEntries.size))
+                                    if (totalSize > 0) append(" • ").append(formatBytes(totalSize))
+                                }
+                                Text(
+                                    text = summaryText,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
+                    }
+                    if (filteredEntries.isEmpty()) {
+                        item(key = "trash-empty-filtered") {
+                            TrashEmptyState(hasAny = true, modifier = Modifier.fillParentMaxHeight(0.75f))
+                        }
+                    } else {
+                        itemsIndexed(filteredEntries, key = { _, entry -> entry.id }) { index, entry ->
+                            TrashItemRow(
+                                entry = entry,
+                                index = index,
+                                count = filteredEntries.size,
+                                now = now,
+                                missing = missing.contains(entry.id),
+                                enabled = !busy,
+                                onRestore = { restore(entry) },
+                                onDelete = { pendingDelete = entry }
+                            )
+                        }
                     }
                     item {
                         Spacer(Modifier.navigationBarsPadding())
@@ -386,9 +477,9 @@ private fun TrashItemRow(
 }
 
 @Composable
-private fun TrashEmptyState(hasAny: Boolean) {
+private fun TrashEmptyState(hasAny: Boolean, modifier: Modifier = Modifier) {
     Column(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxSize()
             .padding(horizontal = 32.dp),
         verticalArrangement = Arrangement.Center,

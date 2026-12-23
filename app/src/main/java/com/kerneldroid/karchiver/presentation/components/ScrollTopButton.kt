@@ -56,9 +56,9 @@ fun ScrollTopButton(
         )
     ) {
         if (standalone) {
-            // Match FloatingActionButtonMenu's internal 16.dp horizontal/bottom inset so standalone
-            // scroll-to-top FABs align identically to the main Create FAB in BrowserScreen.
-            Box(modifier = Modifier.padding(end = 16.dp, bottom = 16.dp)) {
+            // Keep 16.dp padding on all sides inside AnimatedVisibility so the offscreen alpha layer
+            // during fade/scale never clips the FAB shadow halo, while end/bottom match CreateFabMenu.
+            Box(modifier = Modifier.padding(16.dp)) {
                 FloatingActionButton(
                     onClick = onClick,
                     containerColor = MaterialTheme.colorScheme.tertiaryContainer,
@@ -68,7 +68,8 @@ fun ScrollTopButton(
                 }
             }
         } else {
-            Box(modifier = Modifier.padding(start = 12.dp, top = 12.dp, end = 12.dp, bottom = 6.dp)) {
+            // All-side shadow-bleed buffer prevents left/top/bottom clipping during fade/scale.
+            Box(modifier = Modifier.padding(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 12.dp)) {
                 SmallFloatingActionButton(
                     onClick = onClick,
                     containerColor = MaterialTheme.colorScheme.tertiaryContainer,

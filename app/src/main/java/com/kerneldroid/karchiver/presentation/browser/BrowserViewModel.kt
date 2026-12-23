@@ -16,7 +16,9 @@ import com.kerneldroid.karchiver.data.BatchRenameItem
 import com.kerneldroid.karchiver.data.CompressFormat
 import com.kerneldroid.karchiver.data.CompressionLevels
 import com.kerneldroid.karchiver.data.ConflictPolicy
+import com.kerneldroid.karchiver.data.BrowserQuickFilter
 import com.kerneldroid.karchiver.data.FileItem
+import com.kerneldroid.karchiver.data.matchesQuickFilter
 import com.kerneldroid.karchiver.data.FileSystemRepository
 import com.kerneldroid.karchiver.data.SettingsRepository
 import com.kerneldroid.karchiver.data.SortBy
@@ -619,7 +621,9 @@ class BrowserViewModel(
                         }
                     }
                     if (token != loadToken) return@launch
-                    val filteredDeep = result.items.filter { matchesTypeFilter(it, s.typeFilter) }
+                    val filteredDeep = result.items.filter {
+                        matchesTypeFilter(it, s.typeFilter) && it.matchesQuickFilter(s.quickFilter)
+                    }
                     _state.update {
                         val selected = selectionFor(it, filteredDeep)
                         it.copy(
@@ -650,10 +654,11 @@ class BrowserViewModel(
                         .asSequence()
                         .filter { !s.hideHidden || !it.name.startsWith(".") }
                         .filter { matchesTypeFilter(it, s.typeFilter) }
+                        .filter { it.matchesQuickFilter(s.quickFilter) }
                         .filter { search.isEmpty || it.matchesSearch(search) }
                         .toList()
                     if (token != loadToken) return@launch
-                    if (search.isEmpty) {
+                    if (search.isEmpty && s.quickFilter == null) {
                         cachedDirPath = s.currentDir.absolutePath
                         cachedDirItems = items
                     }
@@ -847,6 +852,12 @@ class BrowserViewModel(
         if (_state.value.typeFilter == filter) return
         _state.value = _state.value.copy(typeFilter = filter)
         settingsRepo?.let { repo -> viewModelScope.launch { repo.setDefaultTypeFilter(filter) } }
+        refresh()
+    }
+
+    fun setQuickFilter(filter: BrowserQuickFilter?) {
+        if (_state.value.quickFilter == filter) return
+        _state.value = _state.value.copy(quickFilter = filter)
         refresh()
     }
 

@@ -76,6 +76,7 @@ data class BrowserUiState(
     val selected: Set<String> = emptySet(),
     val sortBy: SortBy = SortBy.NAME,
     val typeFilter: TypeFilter = TypeFilter.ALL,
+    val quickFilter: com.kerneldroid.karchiver.data.BrowserQuickFilter? = null,
     val canUndo: Boolean = false,
     val canRedo: Boolean = false,
     val opRevision: Long = 0L,

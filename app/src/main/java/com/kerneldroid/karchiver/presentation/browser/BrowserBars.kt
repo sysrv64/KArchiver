@@ -389,64 +389,68 @@ internal fun SelectionBottomBar(
             width = 1.dp,
             color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f)
         )
-        Surface(
-            shape = barShape,
-            color = barContainer,
-            shadowElevation = 10.dp,
-            border = barBorder
-        ) {
-            HorizontalFloatingToolbar(
-                expanded = true,
-                modifier = Modifier.animateContentSize(animationSpec = KArchiverMotion.snappySize),
-                colors = FloatingToolbarDefaults.standardFloatingToolbarColors(
-                    toolbarContainerColor = barContainer,
-                    toolbarContentColor = MaterialTheme.colorScheme.onSurface
-                ),
-                expandedShadowElevation = 0.dp,
-                collapsedShadowElevation = 0.dp,
-                content = {
-                    IconButton(onClick = onCopy) { Icon(AppSymbols.ContentCopy, stringResource(R.string.action_copy)) }
-                    IconButton(onClick = onCut) { Icon(AppSymbols.ContentCut, stringResource(R.string.action_cut)) }
-                    IconButton(onClick = onDelete) {
-                        Icon(AppSymbols.Delete, stringResource(R.string.action_delete), tint = MaterialTheme.colorScheme.error)
-                    }
-                    IconButton(onClick = onCompress) { Icon(AppSymbols.Archive, stringResource(R.string.action_compress)) }
-                    if (onShare != null) {
-                        IconButton(onClick = onShare) { Icon(AppSymbols.Share, stringResource(R.string.action_share)) }
-                    }
-                },
-                trailingContent = {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        AnimatedVisibility(
-                            visible = canExtract,
-                            enter = fadeIn(KArchiverMotion.fastFade) +
-                                scaleIn(initialScale = 0.84f, animationSpec = KArchiverMotion.snappyFloat) +
-                                expandHorizontally(animationSpec = KArchiverMotion.snappySize),
-                            exit = fadeOut(KArchiverMotion.fastFade) +
-                                scaleOut(targetScale = 0.84f, animationSpec = KArchiverMotion.snappyFloat) +
-                                shrinkHorizontally(animationSpec = KArchiverMotion.snappySize)
-                        ) {
-                            FilledTonalIconButton(
-                                onClick = onExtract,
-                                colors = IconButtonDefaults.filledTonalIconButtonColors(
-                                    containerColor = MaterialTheme.colorScheme.primaryContainer,
-                                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer
-                                )
+        // Keep generous transparent padding inside AnimatedVisibility so its offscreen alpha layer
+        // during fade/scale/slide never clips the outer pill shadow halo.
+        Box(modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 16.dp)) {
+            Surface(
+                shape = barShape,
+                color = barContainer,
+                shadowElevation = 10.dp,
+                border = barBorder
+            ) {
+                HorizontalFloatingToolbar(
+                    expanded = true,
+                    modifier = Modifier.animateContentSize(animationSpec = KArchiverMotion.snappySize),
+                    colors = FloatingToolbarDefaults.standardFloatingToolbarColors(
+                        toolbarContainerColor = barContainer,
+                        toolbarContentColor = MaterialTheme.colorScheme.onSurface
+                    ),
+                    expandedShadowElevation = 0.dp,
+                    collapsedShadowElevation = 0.dp,
+                    content = {
+                        IconButton(onClick = onCopy) { Icon(AppSymbols.ContentCopy, stringResource(R.string.action_copy)) }
+                        IconButton(onClick = onCut) { Icon(AppSymbols.ContentCut, stringResource(R.string.action_cut)) }
+                        IconButton(onClick = onDelete) {
+                            Icon(AppSymbols.Delete, stringResource(R.string.action_delete), tint = MaterialTheme.colorScheme.error)
+                        }
+                        IconButton(onClick = onCompress) { Icon(AppSymbols.Archive, stringResource(R.string.action_compress)) }
+                        if (onShare != null) {
+                            IconButton(onClick = onShare) { Icon(AppSymbols.Share, stringResource(R.string.action_share)) }
+                        }
+                    },
+                    trailingContent = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            AnimatedVisibility(
+                                visible = canExtract,
+                                enter = fadeIn(KArchiverMotion.fastFade) +
+                                    scaleIn(initialScale = 0.84f, animationSpec = KArchiverMotion.snappyFloat) +
+                                    expandHorizontally(animationSpec = KArchiverMotion.snappySize),
+                                exit = fadeOut(KArchiverMotion.fastFade) +
+                                    scaleOut(targetScale = 0.84f, animationSpec = KArchiverMotion.snappyFloat) +
+                                    shrinkHorizontally(animationSpec = KArchiverMotion.snappySize)
                             ) {
-                                Icon(AppSymbols.FolderOpen, stringResource(R.string.action_extract))
-                            }
-                        }
-                        if (onOpenOverflow != null) {
-                            Box {
-                                IconButton(onClick = onOpenOverflow) {
-                                    Icon(AppSymbols.MoreVert, stringResource(R.string.browser_more_actions))
+                                FilledTonalIconButton(
+                                    onClick = onExtract,
+                                    colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                                    )
+                                ) {
+                                    Icon(AppSymbols.FolderOpen, stringResource(R.string.action_extract))
                                 }
-                                overflowContent?.invoke()
+                            }
+                            if (onOpenOverflow != null) {
+                                Box {
+                                    IconButton(onClick = onOpenOverflow) {
+                                        Icon(AppSymbols.MoreVert, stringResource(R.string.browser_more_actions))
+                                    }
+                                    overflowContent?.invoke()
+                                }
                             }
                         }
                     }
-                }
-            )
+                )
+            }
         }
     }
 }
@@ -469,15 +473,17 @@ internal fun ClipboardFloatingBar(
             fadeOut(KArchiverMotion.fastFade) +
             scaleOut(targetScale = 0.94f, animationSpec = KArchiverMotion.snappyFloat)
     ) {
-        Surface(
-            shape = RoundedCornerShape(20.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
-            shadowElevation = 10.dp,
-            border = androidx.compose.foundation.BorderStroke(
-                width = 1.dp,
-                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f)
-            )
-        ) {
+        // Inner shadow-bleed padding prevents offscreen alpha layer clipping during fade/scale.
+        Box(modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 16.dp)) {
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                shadowElevation = 10.dp,
+                border = androidx.compose.foundation.BorderStroke(
+                    width = 1.dp,
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f)
+                )
+            ) {
             Row(
                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -494,6 +500,7 @@ internal fun ClipboardFloatingBar(
                 IconButton(onClick = onCancel, modifier = Modifier.size(36.dp)) {
                     Icon(AppSymbols.Close, stringResource(R.string.action_cancel), Modifier.size(18.dp))
                 }
+            }
             }
         }
     }

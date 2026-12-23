@@ -147,4 +147,8 @@
     <string name="library_recents_filter_apks">APK</string>
     <string name="library_recents_filter_documents">Документы</string>
     <string name="library_recents_filter_media">Медиа</string>
+    <string name="library_filter_archives">Архивы</string>
+    <string name="library_filter_large">Крупные</string>
+    <string name="library_trash_filter_missing">Потерянные</string>
+    <string name="library_history_filter_frequent">Частые</string>
 </resources>

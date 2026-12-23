@@ -135,4 +135,8 @@
     <string name="library_recents_filter_apks">APKs</string>
     <string name="library_recents_filter_documents">Documents</string>
     <string name="library_recents_filter_media">Media</string>
+    <string name="library_filter_archives">Archives</string>
+    <string name="library_filter_large">Large</string>
+    <string name="library_trash_filter_missing">Missing</string>
+    <string name="library_history_filter_frequent">Frequent</string>
 </resources>

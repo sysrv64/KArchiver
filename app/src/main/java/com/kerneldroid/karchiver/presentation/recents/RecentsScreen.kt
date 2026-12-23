@@ -60,6 +60,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.kerneldroid.karchiver.R
+import com.kerneldroid.karchiver.data.FileCategoryFilters
 import com.kerneldroid.karchiver.data.FileItem
 import com.kerneldroid.karchiver.data.FormatRegistry
 import com.kerneldroid.karchiver.data.TypeFilter
@@ -72,18 +73,6 @@ import com.kerneldroid.karchiver.presentation.components.horizontalEdgeFade
 import kotlinx.coroutines.launch
 
 private enum class RecentsCategory { ARCHIVES, APKS, DOCUMENTS, MEDIA }
-
-private val ApkExtensions = setOf("apk", "xapk", "apkm", "apks")
-private val DocumentExtensions = setOf(
-    "pdf", "txt", "md", "doc", "docx", "xls", "xlsx", "ppt", "pptx",
-    "csv", "json", "xml", "rtf", "epub", "log", "odt", "ods"
-)
-private val MediaExtensions = setOf(
-    "jpg", "jpeg", "png", "webp", "gif", "bmp", "heic", "heif", "avif",
-    "mp4", "mkv", "mov", "webm", "avi", "m4v", "3gp",
-    "mp3", "m4a", "flac", "wav", "ogg", "opus", "aac"
-)
-private const val DAY_MILLIS = 24L * 60L * 60L * 1000L
 
 private fun hasHiddenSegment(item: FileItem): Boolean {
     if (item.name.startsWith(".")) return true
@@ -114,7 +103,7 @@ fun RecentsScreen(
     var todayOnly by rememberSaveable { mutableStateOf(false) }
     val filterNow = remember(rawItems, todayOnly) { System.currentTimeMillis() }
     val items = remember(rawItems, selectedCategory, todayOnly, browserState.hideHidden, browserState.typeFilter, filterNow) {
-        val cutoff = filterNow - DAY_MILLIS
+        val cutoff = filterNow - FileCategoryFilters.DAY_MILLIS
         rawItems
             .asSequence()
             .filter { !browserState.hideHidden || !hasHiddenSegment(it) }
@@ -129,10 +118,10 @@ fun RecentsScreen(
             .filter { item ->
                 when (selectedCategory) {
                     null -> true
-                    RecentsCategory.ARCHIVES -> !item.isDirectory && FormatRegistry.isArchiveFile(item.name)
-                    RecentsCategory.APKS -> !item.isDirectory && item.extension.lowercase() in ApkExtensions
-                    RecentsCategory.DOCUMENTS -> !item.isDirectory && item.extension.lowercase() in DocumentExtensions
-                    RecentsCategory.MEDIA -> !item.isDirectory && item.extension.lowercase() in MediaExtensions
+                    RecentsCategory.ARCHIVES -> FileCategoryFilters.isArchive(item.name, item.isDirectory)
+                    RecentsCategory.APKS -> FileCategoryFilters.isApk(item.extension, item.isDirectory)
+                    RecentsCategory.DOCUMENTS -> FileCategoryFilters.isDocument(item.extension, item.isDirectory)
+                    RecentsCategory.MEDIA -> FileCategoryFilters.isMedia(item.extension, item.isDirectory)
                 }
             }
             .sortedByDescending { it.lastModified }

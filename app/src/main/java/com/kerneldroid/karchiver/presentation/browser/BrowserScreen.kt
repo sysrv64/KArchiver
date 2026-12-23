@@ -13,6 +13,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -39,12 +40,15 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.LinearWavyProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.SuggestionChip
+import com.kerneldroid.karchiver.data.BrowserQuickFilter
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
@@ -395,13 +399,14 @@ fun BrowserScreen(
                     slideOutVertically(KArchiverMotion.snappySpatial) { it / 3 }
             ) {
                 Column(
-                    modifier = Modifier.navigationBarsPadding(),
+                    modifier = Modifier
+                        .navigationBarsPadding()
+                        .padding(start = 16.dp, top = 16.dp),
                     horizontalAlignment = Alignment.End,
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                    verticalArrangement = Arrangement.spacedBy(0.dp)
                 ) {
                     ScrollTopButton(
                         visible = showScrollTop && !fabMenuExpanded && fabMenuHeight <= fabMenuCollapsedHeight,
-                        modifier = Modifier.padding(end = (FabMenuEdgeInset - 12.dp).coerceAtLeast(0.dp)),
                         onClick = {
                             scope.launch {
                                 when {
@@ -552,9 +557,13 @@ fun BrowserScreen(
             }
         }
     ) { padding ->
-        val showSearchChips = searchActive && state.query.isBlank() && searchHistory.isNotEmpty()
-        LaunchedEffect(showSearchChips) {
-            if (showSearchChips) {
+        val chipMode = when {
+            !searchActive -> 0 // Universal quick-filter chips
+            state.query.isBlank() && searchHistory.isNotEmpty() -> 1 // Search history chips
+            else -> 2 // Collapsed during active search query
+        }
+        LaunchedEffect(chipMode) {
+            if (chipMode == 1) {
                 when {
                     state.viewMode == ViewMode.LIST && adaptive.isExpanded ->
                         if (tabletGridState.firstVisibleItemIndex <= 1) tabletGridState.scrollToItem(0)
@@ -565,42 +574,118 @@ fun BrowserScreen(
                 }
             }
         }
-        val searchChipsHeader: (@Composable () -> Unit)? = if (showSearchChips) {
-            {
-                val chipScroll = rememberScrollState()
-                // Intentional design: single-line scrollable chip row with edge fade.
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalEdgeFade(chipScroll)
-                        .horizontalScroll(chipScroll)
-                        .padding(horizontal = 4.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    searchHistory.forEach { recentQuery ->
-                        SuggestionChip(
-                            onClick = {
-                                vm.setQuery(recentQuery)
-                                vm.recordSearchHistory(recentQuery)
-                            },
-                            label = {
-                                Text(recentQuery, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            },
-                            icon = { Icon(AppSymbols.History, null, Modifier.size(16.dp)) }
-                        )
+        Column(Modifier.fillMaxSize().padding(padding)) {
+            AnimatedContent(
+                targetState = chipMode,
+                transitionSpec = {
+                    (fadeIn(KArchiverMotion.fastFade) +
+                        slideInVertically(KArchiverMotion.snappySpatial) { if (targetState > initialState) it / 4 else -it / 4 }) togetherWith
+                        (fadeOut(KArchiverMotion.fastFade) +
+                            slideOutVertically(KArchiverMotion.snappySpatial) { if (targetState > initialState) -it / 4 else it / 4 }) using
+                        SizeTransform(clip = false) { _, _ -> KArchiverMotion.snappySize }
+                },
+                label = "browserChipStrip"
+            ) { mode ->
+                when (mode) {
+                    0 -> {
+                        val chipScroll = rememberScrollState()
+                        // Intentional single-line horizontal scroll keeps universal Browser quick
+                        // filters compact while edge fades indicate additional chips off-screen.
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalEdgeFade(chipScroll)
+                                .horizontalScroll(chipScroll)
+                                .padding(horizontal = 16.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            FilterChip(
+                                shapes = FilterChipDefaults.shapes(),
+                                selected = state.quickFilter == BrowserQuickFilter.ARCHIVES,
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
+                                    vm.setQuickFilter(if (state.quickFilter == BrowserQuickFilter.ARCHIVES) null else BrowserQuickFilter.ARCHIVES)
+                                },
+                                label = { Text(stringResource(R.string.library_filter_archives), maxLines = 1) },
+                                leadingIcon = { Icon(AppSymbols.FolderZip, null, Modifier.size(18.dp)) }
+                            )
+                            FilterChip(
+                                shapes = FilterChipDefaults.shapes(),
+                                selected = state.quickFilter == BrowserQuickFilter.MEDIA,
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
+                                    vm.setQuickFilter(if (state.quickFilter == BrowserQuickFilter.MEDIA) null else BrowserQuickFilter.MEDIA)
+                                },
+                                label = { Text(stringResource(R.string.library_recents_filter_media), maxLines = 1) },
+                                leadingIcon = { Icon(AppSymbols.Image, null, Modifier.size(18.dp)) }
+                            )
+                            FilterChip(
+                                shapes = FilterChipDefaults.shapes(),
+                                selected = state.quickFilter == BrowserQuickFilter.DOCUMENTS,
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
+                                    vm.setQuickFilter(if (state.quickFilter == BrowserQuickFilter.DOCUMENTS) null else BrowserQuickFilter.DOCUMENTS)
+                                },
+                                label = { Text(stringResource(R.string.library_recents_filter_documents), maxLines = 1) },
+                                leadingIcon = { Icon(AppSymbols.Description, null, Modifier.size(18.dp)) }
+                            )
+                            FilterChip(
+                                shapes = FilterChipDefaults.shapes(),
+                                selected = state.quickFilter == BrowserQuickFilter.APKS,
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
+                                    vm.setQuickFilter(if (state.quickFilter == BrowserQuickFilter.APKS) null else BrowserQuickFilter.APKS)
+                                },
+                                label = { Text(stringResource(R.string.library_recents_filter_apks), maxLines = 1) },
+                                leadingIcon = { Icon(AppSymbols.Android, null, Modifier.size(18.dp)) }
+                            )
+                            FilterChip(
+                                shapes = FilterChipDefaults.shapes(),
+                                selected = state.quickFilter == BrowserQuickFilter.LARGE,
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
+                                    vm.setQuickFilter(if (state.quickFilter == BrowserQuickFilter.LARGE) null else BrowserQuickFilter.LARGE)
+                                },
+                                label = { Text(stringResource(R.string.library_filter_large), maxLines = 1) },
+                                leadingIcon = { Icon(AppSymbols.Storage, null, Modifier.size(18.dp)) }
+                            )
+                        }
                     }
-                    AssistChip(
-                        onClick = { vm.clearSearchHistory() },
-                        label = { Text(stringResource(R.string.browser_search_history_clear)) },
-                        leadingIcon = { Icon(AppSymbols.Close, null, Modifier.size(16.dp)) }
-                    )
+                    1 -> {
+                        val chipScroll = rememberScrollState()
+                        // Intentional design: single-line scrollable chip row with edge fade.
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalEdgeFade(chipScroll)
+                                .horizontalScroll(chipScroll)
+                                .padding(horizontal = 16.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            searchHistory.forEach { recentQuery ->
+                                SuggestionChip(
+                                    onClick = {
+                                        vm.setQuery(recentQuery)
+                                        vm.recordSearchHistory(recentQuery)
+                                    },
+                                    label = {
+                                        Text(recentQuery, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    },
+                                    icon = { Icon(AppSymbols.History, null, Modifier.size(16.dp)) }
+                                )
+                            }
+                            AssistChip(
+                                onClick = { vm.clearSearchHistory() },
+                                label = { Text(stringResource(R.string.browser_search_history_clear)) },
+                                leadingIcon = { Icon(AppSymbols.Close, null, Modifier.size(16.dp)) }
+                            )
+                        }
+                    }
+                    else -> Box(Modifier.fillMaxWidth())
                 }
             }
-        } else {
-            null
-        }
-        Column(Modifier.fillMaxSize().padding(padding)) {
             var showLoadingUi by remember { mutableStateOf(false) }
             LaunchedEffect(state.isLoading) {
                 if (state.isLoading) {
@@ -659,7 +744,7 @@ fun BrowserScreen(
                                 equalShapes = equalShapes,
                                 onSelectionChange = vm::setSelection,
                                 tabletGridState = tabletGridState,
-                                headerContent = searchChipsHeader,
+                                headerContent = null,
                                 contextActions = itemContextActions,
                                 onDropUris = handleDropUris
                             )
@@ -671,7 +756,7 @@ fun BrowserScreen(
                                 onNavigateUp = upAction,
                                 equalShapes = equalShapes,
                                 onSelectionChange = vm::setSelection,
-                                headerContent = searchChipsHeader,
+                                headerContent = null,
                                 contextActions = itemContextActions,
                                 onDropUris = handleDropUris
                             )
@@ -718,8 +803,7 @@ fun BrowserScreen(
                 SelectionBottomBar(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
-                        .navigationBarsPadding()
-                        .padding(horizontal = 16.dp, vertical = 16.dp),
+                        .navigationBarsPadding(),
                     visible = state.isSelectionMode,
                     canExtract = singleArchive != null,
                     onCopy = {
@@ -828,8 +912,7 @@ fun BrowserScreen(
                 ClipboardFloatingBar(
                     modifier = Modifier
                         .align(Alignment.BottomStart)
-                        .navigationBarsPadding()
-                        .padding(start = 16.dp, bottom = 16.dp),
+                        .navigationBarsPadding(),
                     visible = !state.isSelectionMode && vm.clipboard != null,
                     count = vm.clipboard?.first?.size ?: 0,
                     onPaste = {

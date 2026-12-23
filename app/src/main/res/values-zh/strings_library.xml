@@ -129,4 +129,8 @@
     <string name="library_recents_filter_apks">APK</string>
     <string name="library_recents_filter_documents">文档</string>
     <string name="library_recents_filter_media">媒体</string>
+    <string name="library_filter_archives">压缩包</string>
+    <string name="library_filter_large">大文件</string>
+    <string name="library_trash_filter_missing">已缺失</string>
+    <string name="library_history_filter_frequent">常用</string>
 </resources>

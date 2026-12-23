@@ -11,6 +11,7 @@ import com.kerneldroid.karchiver.presentation.components.Icon
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,6 +24,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -33,6 +35,8 @@ import androidx.compose.material3.MenuDefaults
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
@@ -51,6 +55,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -67,17 +72,22 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.kerneldroid.karchiver.R
+import com.kerneldroid.karchiver.data.FileCategoryFilters
 import com.kerneldroid.karchiver.presentation.LocalQuoteCopyPath
 import com.kerneldroid.karchiver.data.history.HistoryEntry
 import com.kerneldroid.karchiver.data.history.HistorySection
 import com.kerneldroid.karchiver.data.history.groupHistory
 import com.kerneldroid.karchiver.data.history.relativeTime
+import com.kerneldroid.karchiver.data.history.sectionFor
 import com.kerneldroid.karchiver.presentation.browser.copyPath
 import com.kerneldroid.karchiver.presentation.components.SearchableTopBar
 import com.kerneldroid.karchiver.presentation.components.RoundedTopScaffold
 import com.kerneldroid.karchiver.presentation.components.ScrollTopButton
+import com.kerneldroid.karchiver.presentation.components.horizontalEdgeFade
 import java.io.File
 import kotlinx.coroutines.launch
+
+private enum class HistoryChipFilter { ARCHIVES, FREQUENT, DOCUMENTS }
 
 private sealed interface HistoryRow {
     data class Header(val section: HistorySection, val count: Int) : HistoryRow
@@ -126,14 +136,28 @@ fun HistoryScreen(
     var searchActive by remember { mutableStateOf(false) }
     var confirmClear by remember { mutableStateOf(false) }
     var openMenu by remember { mutableStateOf<String?>(null) }
+    var selectedChip by rememberSaveable { mutableStateOf<HistoryChipFilter?>(null) }
+    var todayOnly by rememberSaveable { mutableStateOf(false) }
 
     BackHandler(enabled = searchActive) {
         searchActive = false
         vm.setQuery("")
     }
 
-    val now = remember(entries) { System.currentTimeMillis() }
-    val rows = remember(entries, now) { buildRows(groupHistory(entries, now)) }
+    val now = remember(entries, todayOnly) { System.currentTimeMillis() }
+    val filteredEntries = remember(entries, selectedChip, todayOnly, now) {
+        entries.filter { entry ->
+            val matchesToday = !todayOnly || sectionFor(entry.lastVisitedAt, now) == HistorySection.TODAY
+            val matchesCategory = when (selectedChip) {
+                null -> true
+                HistoryChipFilter.ARCHIVES -> FileCategoryFilters.isArchive(entry.name, entry.isDirectory)
+                HistoryChipFilter.FREQUENT -> entry.visitCount > 1
+                HistoryChipFilter.DOCUMENTS -> FileCategoryFilters.isDocument(entry.extension, entry.isDirectory)
+            }
+            matchesToday && matchesCategory
+        }
+    }
+    val rows = remember(filteredEntries, now) { buildRows(groupHistory(filteredEntries, now)) }
 
     fun open(entry: HistoryEntry) {
         haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
@@ -200,9 +224,8 @@ fun HistoryScreen(
         }
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
-
-            if (rows.isEmpty()) {
-                HistoryEmptyState(hasAny = hasAny)
+            if (!hasAny) {
+                HistoryEmptyState(hasAny = false)
             } else {
                 LazyColumn(
                     state = listState,
@@ -210,12 +233,72 @@ fun HistoryScreen(
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)
                 ) {
-                    rows.forEach { row ->
-                        when (row) {
-                            is HistoryRow.Header -> item(key = "header-${row.section}") {
-                                SectionLabel(sectionLabel(row.section), row.count)
-                            }
-                            is HistoryRow.Entry -> item(key = row.entry.path) {
+                    item(key = "history-chips") {
+                        // Intentional single-line horizontal scroll keeps the filter strip compact
+                        // while edge fades signal additional History quick filters off-screen.
+                        val chipScroll = rememberScrollState()
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalEdgeFade(chipScroll)
+                                .horizontalScroll(chipScroll)
+                                .padding(vertical = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            FilterChip(
+                                shapes = FilterChipDefaults.shapes(),
+                                selected = selectedChip == HistoryChipFilter.ARCHIVES,
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
+                                    selectedChip = if (selectedChip == HistoryChipFilter.ARCHIVES) null else HistoryChipFilter.ARCHIVES
+                                },
+                                label = { Text(stringResource(R.string.library_filter_archives), maxLines = 1) },
+                                leadingIcon = { Icon(AppSymbols.FolderZip, null, Modifier.size(18.dp)) }
+                            )
+                            FilterChip(
+                                shapes = FilterChipDefaults.shapes(),
+                                selected = selectedChip == HistoryChipFilter.FREQUENT,
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
+                                    selectedChip = if (selectedChip == HistoryChipFilter.FREQUENT) null else HistoryChipFilter.FREQUENT
+                                },
+                                label = { Text(stringResource(R.string.library_history_filter_frequent), maxLines = 1) },
+                                leadingIcon = { Icon(AppSymbols.Star, null, Modifier.size(18.dp)) }
+                            )
+                            FilterChip(
+                                shapes = FilterChipDefaults.shapes(),
+                                selected = todayOnly,
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
+                                    todayOnly = !todayOnly
+                                },
+                                label = { Text(stringResource(R.string.library_recents_filter_today), maxLines = 1) },
+                                leadingIcon = { Icon(AppSymbols.Schedule, null, Modifier.size(18.dp)) }
+                            )
+                            FilterChip(
+                                shapes = FilterChipDefaults.shapes(),
+                                selected = selectedChip == HistoryChipFilter.DOCUMENTS,
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
+                                    selectedChip = if (selectedChip == HistoryChipFilter.DOCUMENTS) null else HistoryChipFilter.DOCUMENTS
+                                },
+                                label = { Text(stringResource(R.string.library_recents_filter_documents), maxLines = 1) },
+                                leadingIcon = { Icon(AppSymbols.Description, null, Modifier.size(18.dp)) }
+                            )
+                        }
+                    }
+                    if (rows.isEmpty()) {
+                        item(key = "history-empty-filtered") {
+                            HistoryEmptyState(hasAny = true, modifier = Modifier.fillParentMaxHeight(0.75f))
+                        }
+                    } else {
+                        rows.forEach { row ->
+                            when (row) {
+                                is HistoryRow.Header -> item(key = "header-${row.section}") {
+                                    SectionLabel(sectionLabel(row.section), row.count)
+                                }
+                                is HistoryRow.Entry -> item(key = row.entry.path) {
                                 HistoryItemRow(
                                     entry = row.entry,
                                     index = row.index,
@@ -235,6 +318,7 @@ fun HistoryScreen(
                                 )
                             }
                         }
+                    }
                     }
                     item {
                         Spacer(Modifier.navigationBarsPadding())
@@ -395,9 +479,9 @@ private fun HistoryItemRow(
 }
 
 @Composable
-private fun HistoryEmptyState(hasAny: Boolean) {
+private fun HistoryEmptyState(hasAny: Boolean, modifier: Modifier = Modifier) {
     Column(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxSize()
             .padding(horizontal = 32.dp),
         verticalArrangement = Arrangement.Center,

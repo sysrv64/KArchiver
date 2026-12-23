@@ -973,7 +973,6 @@ fun ArchiveExplorerRoute(
             Box(
                 modifier = Modifier.align(Alignment.BottomCenter)
                     .navigationBarsPadding()
-                    .padding(horizontal = 16.dp, vertical = 16.dp)
             ) {
                 if (canEdit) {
                     SelectionBottomBar(
@@ -1007,60 +1006,62 @@ fun ArchiveExplorerRoute(
                             slideOutVertically(KArchiverMotion.snappySpatial) { (it * 0.35f).toInt() } else ExitTransition.None
                     ) {
                         val barContainer = MaterialTheme.colorScheme.surfaceContainerLow
-                        Surface(
-                            shape = androidx.compose.foundation.shape.CircleShape,
-                            color = barContainer,
-                            shadowElevation = 10.dp,
-                            border = androidx.compose.foundation.BorderStroke(
-                                width = 1.dp,
-                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f)
-                            )
-                        ) {
-                            HorizontalFloatingToolbar(
-                                expanded = true,
-                                colors = FloatingToolbarDefaults.standardFloatingToolbarColors(
-                                    toolbarContainerColor = barContainer,
-                                    toolbarContentColor = MaterialTheme.colorScheme.onSurface
-                                ),
-                                expandedShadowElevation = 0.dp,
-                                collapsedShadowElevation = 0.dp,
-                                content = {
-                                    if (canShareSelection) {
-                                        IconButton(onClick = { shareSelection() }) {
-                                            Icon(AppSymbols.Share, stringResource(R.string.action_share))
+                        Box(modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 16.dp)) {
+                            Surface(
+                                shape = androidx.compose.foundation.shape.CircleShape,
+                                color = barContainer,
+                                shadowElevation = 10.dp,
+                                border = androidx.compose.foundation.BorderStroke(
+                                    width = 1.dp,
+                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f)
+                                )
+                            ) {
+                                HorizontalFloatingToolbar(
+                                    expanded = true,
+                                    colors = FloatingToolbarDefaults.standardFloatingToolbarColors(
+                                        toolbarContainerColor = barContainer,
+                                        toolbarContentColor = MaterialTheme.colorScheme.onSurface
+                                    ),
+                                    expandedShadowElevation = 0.dp,
+                                    collapsedShadowElevation = 0.dp,
+                                    content = {
+                                        if (canShareSelection) {
+                                            IconButton(onClick = { shareSelection() }) {
+                                                Icon(AppSymbols.Share, stringResource(R.string.action_share))
+                                            }
                                         }
-                                    }
-                                },
-                                trailingContent = {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        FilledTonalIconButton(
-                                            onClick = { showDestMenu(false) },
-                                            colors = IconButtonDefaults.filledTonalIconButtonColors(
-                                                containerColor = MaterialTheme.colorScheme.primaryContainer,
-                                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer
-                                            )
-                                        ) {
-                                            Icon(AppSymbols.FolderOpen, stringResource(R.string.archive_extract))
-                                        }
-                                        if (state.selected.size == 1) {
-                                            Box {
-                                                IconButton(onClick = { showOverflow = true }) {
-                                                    Icon(AppSymbols.MoreVert, stringResource(R.string.archive_more_actions))
-                                                }
-                                                FileOverflowMenu(
-                                                    expanded = showOverflow,
-                                                    onDismiss = { showOverflow = false },
-                                                    single = true,
-                                                    onProperties = { propsTarget = state.selected.singleOrNull() },
-                                                    onShare = null,
-                                                    onOpenWith = { openWithSelection() },
-                                                    onCopyPath = null
+                                    },
+                                    trailingContent = {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            FilledTonalIconButton(
+                                                onClick = { showDestMenu(false) },
+                                                colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer
                                                 )
+                                            ) {
+                                                Icon(AppSymbols.FolderOpen, stringResource(R.string.archive_extract))
+                                            }
+                                            if (state.selected.size == 1) {
+                                                Box {
+                                                    IconButton(onClick = { showOverflow = true }) {
+                                                        Icon(AppSymbols.MoreVert, stringResource(R.string.archive_more_actions))
+                                                    }
+                                                    FileOverflowMenu(
+                                                        expanded = showOverflow,
+                                                        onDismiss = { showOverflow = false },
+                                                        single = true,
+                                                        onProperties = { propsTarget = state.selected.singleOrNull() },
+                                                        onShare = null,
+                                                        onOpenWith = { openWithSelection() },
+                                                        onCopyPath = null
+                                                    )
+                                                }
                                             }
                                         }
                                     }
-                                }
-                            )
+                                )
+                            }
                         }
                     }
                 }
