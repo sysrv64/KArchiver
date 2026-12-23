@@ -231,13 +231,16 @@ internal fun BrowserExtractFlows(
         val access = storageAccess?.takeIf {
             it.archive == file && it.destination == checkDestination && it.elevationMode == elevationMode
         }
-        val needsExistingAccess = access?.route == LowSpaceRoute.NONE
-        val expectsPrivilegedSource = access?.route == LowSpaceRoute.PRIVILEGED_SOURCE
+        // Keep the previous classification on screen while a new destination is classified so the
+        // dialog layout does not collapse and re-expand (visible stall) when switching destinations.
+        val displayAccess = access ?: storageAccess?.takeIf { it.archive == file && it.elevationMode == elevationMode }
+        val needsExistingAccess = displayAccess?.route == LowSpaceRoute.NONE
+        val expectsPrivilegedSource = displayAccess?.route == LowSpaceRoute.PRIVILEGED_SOURCE
         val canCheck = BuildConfig.BRIDGE_SPACE_CHECK && spaceCheckEnabled && Build.VERSION.SDK_INT >= 27 &&
             isLowSpaceArchive
         val lowSpaceAvailable = lowSpaceEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && isLowSpaceArchive
         val showLowSpaceOption = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
-            isLowSpaceArchive && access?.route?.let { it != LowSpaceRoute.NONE } == true
+            isLowSpaceArchive && displayAccess?.route?.let { it != LowSpaceRoute.NONE } == true
         var spaceRefreshTick by remember(file.absolutePath, checkDestination?.absolutePath) { mutableStateOf(0) }
         LaunchedEffect(needsExistingAccess, expectsPrivilegedSource) {
             if (needsExistingAccess) useLowSpaceMode = false
@@ -277,6 +280,7 @@ internal fun BrowserExtractFlows(
 
         // produceState retains its previous value until the next scan finishes.
         val lowSpacePlan = inspectedLowSpacePlan?.takeIf { it.access == access }?.plan
+        val displayLowSpacePlan = lowSpacePlan ?: inspectedLowSpacePlan?.plan
         val recovery by produceState<ExtractRecovery?>(null, file, lowSpaceAvailable, lowSpaceResult, pendingRefresh) {
             value = if (!lowSpaceAvailable) null else withContext(Dispatchers.IO) {
                 val status = lowSpaceEngine.pendingJobStatus()
@@ -624,7 +628,7 @@ internal fun BrowserExtractFlows(
                             if (inspectSpace === defaultInspectSpace && dest != null) {
                                 EngineSpaceCheckContent(
                                     destination = dest,
-                                    plan = lowSpacePlan,
+                                    plan = displayLowSpacePlan,
                                     onRefresh = { spaceRefreshTick++ }
                                 )
                             } else if (spaceRequest != null) {
@@ -693,7 +697,7 @@ internal fun BrowserExtractFlows(
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
-                                    if (lowSpacePlan?.eligible == false) {
+                                    if (displayLowSpacePlan?.eligible == false) {
                                         Text(
                                             stringResource(R.string.low_space_zip_privileged_not_ready),
                                             style = MaterialTheme.typography.bodySmall,
@@ -718,7 +722,7 @@ internal fun BrowserExtractFlows(
                                     UnifiedSpaceAndLowSpaceCard(
                                         canCheckSpace = canCheck && checkDestination != null,
                                         showLowSpaceToggle = showLowSpaceOption,
-                                        plan = lowSpacePlan,
+                                        plan = displayLowSpacePlan,
                                         lowSpaceEnabled = useLowSpaceMode,
                                         onToggleLowSpace = { checked ->
                                             haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
@@ -770,7 +774,7 @@ internal fun BrowserExtractFlows(
                                     }
                                 }
 
-                                if (useLowSpaceMode && showLowSpaceOption && lowSpacePlan?.eligible == true) {
+                                if (useLowSpaceMode && showLowSpaceOption && displayLowSpacePlan?.eligible == true) {
                                     if (!expectsPrivilegedSource) Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
