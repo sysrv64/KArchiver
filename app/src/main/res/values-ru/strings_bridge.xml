@@ -89,4 +89,9 @@
   <string name="low_space_check_label_saved">Экономия места</string>
   <string name="low_space_check_label_available">Свободно</string>
   <string name="low_space_check_copy_fallback_note">Резервное копирование используется, только если атомарная замена недоступна.</string>
+  <string name="low_space_zip_mode_standard">Обычный</string>
+  <string name="low_space_zip_mode_low_space">Экономия</string>
+  <string name="low_space_zip_space_compact">Нужно %1$s · Свободно %2$s</string>
+  <string name="low_space_zip_space_fits_low_compact">Влезет с экономией · Свободно %1$s</string>
+  <string name="low_space_zip_space_short_compact">Не хватает %1$s · Свободно %2$s</string>
 </resources>

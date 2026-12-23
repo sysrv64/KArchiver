@@ -149,8 +149,9 @@ internal fun BrowserExtractFlows(
 ) {
     val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
-    val lowSpaceEnabled by remember(context) {
-        SettingsRepository(context.applicationContext).settings.map { it.lowSpaceZipEnabled }
+    val settingsRepo = remember(context) { SettingsRepository(context.applicationContext) }
+    val lowSpaceEnabled by remember(settingsRepo) {
+        settingsRepo.settings.map { it.lowSpaceZipEnabled }
     }.collectAsStateWithLifecycle(initialValue = false)
     val lowSpaceJournalDir = context.applicationContext.noBackupFilesDir
     val lowSpaceEngine = remember(lowSpaceJournalDir) { createBrowserLowSpaceEngine(lowSpaceJournalDir) }
@@ -165,6 +166,7 @@ internal fun BrowserExtractFlows(
     var extractCustomDir by remember(pendingExtract?.absolutePath) { mutableStateOf<File?>(null) }
     var extractDeleteAfter by remember(pendingExtract?.absolutePath) { mutableStateOf(false) }
     var useLowSpaceMode by remember(pendingExtract?.absolutePath) { mutableStateOf(false) }
+    var showLowSpaceBetaAlert by remember(pendingExtract?.absolutePath) { mutableStateOf(false) }
     var deleteEmptyZip by remember(pendingExtract?.absolutePath) { mutableStateOf(false) }
     var showFolderPicker by remember(pendingExtract?.absolutePath) { mutableStateOf(false) }
 
@@ -234,7 +236,8 @@ internal fun BrowserExtractFlows(
         val canCheck = BuildConfig.BRIDGE_SPACE_CHECK && spaceCheckEnabled && Build.VERSION.SDK_INT >= 27 &&
             isLowSpaceArchive
         val lowSpaceAvailable = lowSpaceEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && isLowSpaceArchive
-        val showLowSpaceOption = lowSpaceAvailable && access?.route?.let { it != LowSpaceRoute.NONE } == true
+        val showLowSpaceOption = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+            isLowSpaceArchive && access?.route?.let { it != LowSpaceRoute.NONE } == true
         var spaceRefreshTick by remember(file.absolutePath, checkDestination?.absolutePath) { mutableStateOf(0) }
         LaunchedEffect(needsExistingAccess, expectsPrivilegedSource) {
             if (needsExistingAccess) useLowSpaceMode = false
@@ -719,8 +722,12 @@ internal fun BrowserExtractFlows(
                                         lowSpaceEnabled = useLowSpaceMode,
                                         onToggleLowSpace = { checked ->
                                             haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
-                                            useLowSpaceMode = checked
-                                            if (checked) extractDeleteAfter = false
+                                            if (checked && !lowSpaceEnabled) {
+                                                showLowSpaceBetaAlert = true
+                                            } else {
+                                                useLowSpaceMode = checked
+                                                if (checked) extractDeleteAfter = false
+                                            }
                                         },
                                         onOpenSpaceCheck = { mode = ExtractDialogMode.SPACE_CHECK },
                                         hasPendingJob = pendingForThis && !journalUpdating,
@@ -967,6 +974,30 @@ internal fun BrowserExtractFlows(
                             }
                         }
                     }
+                }
+            }
+        )
+    }
+
+    if (showLowSpaceBetaAlert) {
+        AlertDialog(
+            onDismissRequest = { showLowSpaceBetaAlert = false },
+            icon = { Icon(AppSymbols.Warning, null) },
+            title = { Text(stringResource(R.string.low_space_zip_beta_title)) },
+            text = { Text(stringResource(R.string.low_space_zip_beta_message)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    showLowSpaceBetaAlert = false
+                    useLowSpaceMode = true
+                    extractDeleteAfter = false
+                    scope.launch { settingsRepo.setLowSpaceZipEnabled(true) }
+                }) {
+                    Text(stringResource(R.string.low_space_zip_beta_enable))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showLowSpaceBetaAlert = false }) {
+                    Text(stringResource(R.string.action_cancel))
                 }
             }
         )

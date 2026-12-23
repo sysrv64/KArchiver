@@ -89,4 +89,9 @@
   <string name="low_space_check_label_saved">预计节省</string>
   <string name="low_space_check_label_available">可用空间</string>
   <string name="low_space_check_copy_fallback_note">仅在无法原子替换时使用备用复制。</string>
+  <string name="low_space_zip_mode_standard">常规</string>
+  <string name="low_space_zip_mode_low_space">低空间</string>
+  <string name="low_space_zip_space_compact">需要 %1$s · 可用 %2$s</string>
+  <string name="low_space_zip_space_fits_low_compact">仅低空间可容纳 · 可用 %1$s</string>
+  <string name="low_space_zip_space_short_compact">缺少 %1$s · 可用 %2$s</string>
 </resources>
