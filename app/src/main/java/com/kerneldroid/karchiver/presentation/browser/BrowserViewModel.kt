@@ -78,7 +78,13 @@ class BrowserViewModel(
     private val _folderSize = MutableStateFlow(FolderSizeState())
     val folderSize: StateFlow<FolderSizeState> = _folderSize
 
+    data class SelectedSizeState(val bytes: Long = 0L, val isCalculating: Boolean = false)
+
+    private val _selectedSize = MutableStateFlow(SelectedSizeState())
+    val selectedSize: StateFlow<SelectedSizeState> = _selectedSize
+
     private var folderSizeJob: Job? = null
+    private var selectedSizeJob: Job? = null
     private var folderSizeRefreshNonce: Long = 0L
     private val folderSizeCache = LinkedHashMap<Pair<String, Long>, Long>(16, 0.75f, true)
 
@@ -332,11 +338,67 @@ class BrowserViewModel(
         }
     }
 
+    fun updateSelectedSize(items: List<FileItem>) {
+        selectedSizeJob?.cancel()
+        selectedSizeJob = null
+        if (items.isEmpty()) {
+            _selectedSize.value = SelectedSizeState()
+            return
+        }
+        val filesTotal = items.filter { !it.isDirectory }.sumOf { it.size.coerceAtLeast(0L) }
+        val dirs = items.filter { it.isDirectory }.map { it.file }
+        if (dirs.isEmpty()) {
+            _selectedSize.value = SelectedSizeState(bytes = filesTotal, isCalculating = false)
+            return
+        }
+        val nonce: Long
+        var knownTotal = filesTotal
+        val missingDirs = ArrayList<File>(dirs.size)
+        synchronized(folderSizeCache) {
+            nonce = folderSizeRefreshNonce
+            for (dir in dirs) {
+                val cached = folderSizeCache[dir.absolutePath to nonce]
+                if (cached != null) knownTotal += cached else missingDirs.add(dir)
+            }
+        }
+        if (missingDirs.isEmpty()) {
+            _selectedSize.value = SelectedSizeState(bytes = knownTotal, isCalculating = false)
+            return
+        }
+        _selectedSize.value = SelectedSizeState(bytes = knownTotal, isCalculating = true)
+        selectedSizeJob = viewModelScope.launch(Dispatchers.IO) {
+            var running = knownTotal
+            for (dir in missingDirs) {
+                coroutineContext.ensureActive()
+                val dirBytes = calculateRecursiveFolderSize(dir)
+                if (dirBytes != null) {
+                    running += dirBytes
+                    synchronized(folderSizeCache) {
+                        if (nonce == folderSizeRefreshNonce) {
+                            folderSizeCache[dir.absolutePath to nonce] = dirBytes
+                            if (folderSizeCache.size > 32) {
+                                folderSizeCache.entries.firstOrNull()?.key?.let { folderSizeCache.remove(it) }
+                            }
+                        }
+                    }
+                    if (nonce == folderSizeRefreshNonce) {
+                        _selectedSize.value = SelectedSizeState(bytes = running, isCalculating = true)
+                    }
+                }
+            }
+            if (nonce == folderSizeRefreshNonce) {
+                _selectedSize.value = SelectedSizeState(bytes = running, isCalculating = false)
+            }
+        }
+    }
+
     internal fun invalidateFolderSize(recompute: Boolean = false) {
         folderSizeRefreshNonce++
         synchronized(folderSizeCache) { folderSizeCache.clear() }
         folderSizeJob?.cancel()
         folderSizeJob = null
+        selectedSizeJob?.cancel()
+        selectedSizeJob = null
         val dir = _state.value.currentDir
         if (recompute) {
             ensureFolderSize(dir, forceRecompute = false)

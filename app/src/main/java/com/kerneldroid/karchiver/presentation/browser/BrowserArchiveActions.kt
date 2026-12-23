@@ -52,6 +52,7 @@ internal fun archiveOpMessageImpl(
         e is ExtractionDestinationUnavailable -> R.string.archive_destination_uncertain
         e is ExtractionWouldReplaceSource -> R.string.archive_would_replace_source
         e is java.nio.file.FileAlreadyExistsException -> R.string.browser_name_already_exists
+        e is com.kerneldroid.karchiver.data.MutationNotAppliedException -> R.string.browser_change_not_verified
         e is CancellationException -> R.string.browser_cancelled
         msg.contains("wrong password", ignoreCase = true) -> R.string.browser_wrong_password
         msg.contains("password required", ignoreCase = true) -> R.string.browser_password_required

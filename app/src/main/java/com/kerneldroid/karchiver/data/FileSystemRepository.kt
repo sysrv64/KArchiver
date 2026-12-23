@@ -21,6 +21,8 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
+class MutationNotAppliedException(message: String) : java.io.IOException(message)
+
 class FileSystemRepository {
 
     @Volatile var tempDir: File? = null
@@ -228,7 +230,9 @@ class FileSystemRepository {
                 if (!changed) throw it
                 null
             }
-            check(actual == null || actual == requested) { "Permission mode did not change" }
+            if (actual != null && actual != requested) {
+                throw MutationNotAppliedException("Permission mode did not change")
+            }
         }
     }
 
@@ -261,6 +265,7 @@ class FileSystemRepository {
             if (isCaseOnly) {
                 val tmp = uniqueRenameTempSibling(parent)
                 if (twoPhaseRename(file, target, tmp) { from, to -> moveToVacantSibling(from, to) }) {
+                    if (!existsAny(target, elevated)) throw MutationNotAppliedException("The file name did not change after the operation")
                     return@runCatching target
                 }
                 if (elevated != null &&
@@ -268,17 +273,26 @@ class FileSystemRepository {
                     canUseElevatedForPath(target.absolutePath, write = true) &&
                     twoPhaseRename(file, target, tmp) { from, to -> elevated.rename(from, to) }
                 ) {
+                    if (!existsAny(target, elevated)) throw MutationNotAppliedException("The file name did not change after the operation")
                     return@runCatching target
                 }
-                if (trySafRename(file, name)) return@runCatching target
+                if (trySafRename(file, name)) {
+                    return@runCatching target
+                }
                 error("Rename failed")
             }
-            if (moveToVacantSibling(file, target)) return@runCatching target
+            if (moveToVacantSibling(file, target)) {
+                if (!existsAny(target, elevated)) throw MutationNotAppliedException("The file name did not change after the operation")
+                return@runCatching target
+            }
             if (elevated != null &&
                 canUseElevatedForPath(file.absolutePath, write = true) &&
                 canUseElevatedForPath(target.absolutePath, write = true) &&
                 elevated.rename(file, target)
-            ) return@runCatching target
+            ) {
+                if (!existsAny(target, elevated)) throw MutationNotAppliedException("The file name did not change after the operation")
+                return@runCatching target
+            }
             if (trySafRename(file, name)) return@runCatching target
             error("Rename failed")
         }
@@ -326,16 +340,28 @@ class FileSystemRepository {
             require(millis >= 0L) { "Invalid timestamp" }
             val path = file.absolutePath
             val needsElevated = (isAndroidDataOrObbPath(path) && !isOwnAppExternalDataPath(path)) || isAndroidSystemPath(path)
+            var acceptedButUnverified = false
             if (!needsElevated) {
-                val nioOk = runCatching {
+                val nioAttempt = runCatching {
                     Files.setLastModifiedTime(file.toPath(), java.nio.file.attribute.FileTime.fromMillis(millis))
                     mtimeMatches(file, millis)
-                }.getOrDefault(false)
-                if (nioOk) return@runCatching
-                if (file.setLastModified(millis) && mtimeMatches(file, millis)) return@runCatching
+                }
+                if (nioAttempt.getOrDefault(false)) return@runCatching
+                if (nioAttempt.isSuccess) acceptedButUnverified = true
+                if (file.setLastModified(millis)) {
+                    if (mtimeMatches(file, millis)) return@runCatching
+                    acceptedButUnverified = true
+                }
             }
             if (elevated != null && canUseElevatedForPath(path, write = true) && elevated.setLastModified(file, millis)) {
-                return@runCatching
+                val elevatedActual = runCatching { elevated.stat(path)?.modified }.getOrNull()
+                if (elevatedActual == null || kotlin.math.abs(elevatedActual - millis) <= 2_000L) {
+                    return@runCatching
+                }
+                throw MutationNotAppliedException("The storage accepted the request, but the value did not change")
+            }
+            if (acceptedButUnverified) {
+                throw MutationNotAppliedException("The storage accepted the request, but the value did not change")
             }
             error("Cannot change date here")
         }

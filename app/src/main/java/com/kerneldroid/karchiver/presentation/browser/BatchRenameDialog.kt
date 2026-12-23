@@ -29,6 +29,7 @@ import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -61,6 +62,7 @@ import com.kerneldroid.karchiver.data.BatchRenamer
 import com.kerneldroid.karchiver.data.FileItem
 import com.kerneldroid.karchiver.presentation.components.AppSymbols
 import com.kerneldroid.karchiver.presentation.components.Icon
+import com.kerneldroid.karchiver.presentation.components.horizontalEdgeFade
 import com.kerneldroid.karchiver.ui.theme.KArchiverMotion
 
 private enum class BatchRenameTab { PATTERN, REPLACE, FORMAT }
@@ -225,10 +227,13 @@ internal fun BatchRenameDialog(
                                     shape = RoundedCornerShape(14.dp),
                                     modifier = Modifier.fillMaxWidth()
                                 )
+                                val tokenScroll = rememberScrollState()
+                                // Intentional design: single-line scrollable chip row with edge fade.
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .horizontalScroll(rememberScrollState()),
+                                        .horizontalEdgeFade(tokenScroll)
+                                        .horizontalScroll(tokenScroll),
                                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
                                     listOf("{name}", "{n:02}", "{date}").forEach { token ->
@@ -284,11 +289,13 @@ internal fun BatchRenameDialog(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     FilterChip(
+                                        shapes = FilterChipDefaults.shapes(),
                                         selected = useRegex,
                                         onClick = { useRegex = !useRegex },
                                         label = { Text(stringResource(R.string.browser_batch_rename_regex)) }
                                     )
                                     FilterChip(
+                                        shapes = FilterChipDefaults.shapes(),
                                         selected = caseSensitive,
                                         onClick = { caseSensitive = !caseSensitive },
                                         label = { Text(stringResource(R.string.browser_batch_rename_case_sensitive)) }

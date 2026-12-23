@@ -7,7 +7,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -59,6 +59,7 @@ import com.kerneldroid.karchiver.data.normalizeArchiveName
 import com.kerneldroid.karchiver.data.suggestedArchiveName
 import com.kerneldroid.karchiver.presentation.components.AppSymbols
 import com.kerneldroid.karchiver.presentation.components.Icon
+import com.kerneldroid.karchiver.presentation.components.horizontalEdgeFade
 import com.kerneldroid.karchiver.ui.theme.KArchiverMotion
 import java.io.File
 import java.nio.file.Files
@@ -104,6 +105,9 @@ internal fun BrowserCompressFlow(
     var showCompressFolderPicker by remember { mutableStateOf(false) }
     var selectedLevel by remember(format) { mutableIntStateOf(vm.defaultCompressionLevelFor(format)) }
     var splitSizeBytes by remember { mutableLongStateOf(0L) }
+    val formatScroll = rememberScrollState()
+    val levelScroll = rememberScrollState()
+    val splitScroll = rememberScrollState()
     val finalName = normalizeArchiveName(name.ifBlank { defaultArchiveBase }, format)
     val spaceCheck by produceState<Pair<Long, Long>?>(initialValue = null, selectedItems, compressDestDir.absolutePath) {
         value = withContext(Dispatchers.IO) {
@@ -133,8 +137,13 @@ internal fun BrowserCompressFlow(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
+                // Intentional design: keep option chips in a single horizontally scrollable row
+                // with edge fade so the dialog stays vertically compact. Do not wrap with FlowRow.
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalEdgeFade(formatScroll)
+                        .horizontalScroll(formatScroll),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     CompressFormat.entries.forEach { entry ->
@@ -216,8 +225,12 @@ internal fun BrowserCompressFlow(
                             stringResource(R.string.browser_compress_level_label),
                             style = MaterialTheme.typography.labelMedium
                         )
-                        FlowRow(
-                            modifier = Modifier.fillMaxWidth(),
+                        // Intentional design: single-line scrollable chip row with edge fade.
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalEdgeFade(levelScroll)
+                                .horizontalScroll(levelScroll),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             levelPresets.forEach { (lvl, labelRes) ->
@@ -257,8 +270,12 @@ internal fun BrowserCompressFlow(
                             stringResource(R.string.browser_split_zip_label),
                             style = MaterialTheme.typography.labelMedium
                         )
-                        FlowRow(
-                            modifier = Modifier.fillMaxWidth(),
+                        // Intentional design: single-line scrollable chip row with edge fade.
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalEdgeFade(splitScroll)
+                                .horizontalScroll(splitScroll),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             splitOptions.forEach { (bytes, labelRes) ->

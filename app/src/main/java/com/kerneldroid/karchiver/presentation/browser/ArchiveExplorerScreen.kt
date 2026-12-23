@@ -57,6 +57,7 @@ import androidx.compose.material3.FloatingToolbarDefaults
 import androidx.compose.material3.HorizontalFloatingToolbar
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.LinearWavyProgressIndicator
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
@@ -97,6 +98,7 @@ import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import com.kerneldroid.karchiver.presentation.components.KArchiverPasswordField
+import com.kerneldroid.karchiver.presentation.components.horizontalEdgeFade
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -759,9 +761,13 @@ fun ArchiveExplorerRoute(
             label = "archivePreviewSelectionHeader"
         ) { selecting ->
             if (selecting) {
+                val selectedArchiveBytes = remember(state.selected, state.rows, state.isLoading) {
+                    vm.selectedTotalBytes()
+                }
                 SelectionTopBar(
                     count = state.selected.size,
                     allSelected = state.rows.isNotEmpty() && state.rows.all { state.selected.contains(it.path) },
+                    selectedSizeBytes = selectedArchiveBytes,
                     onClose = vm::clearSelection,
                     onSelectAll = {
                         if (state.rows.isNotEmpty() && state.rows.all { state.selected.contains(it.path) }) {
@@ -936,6 +942,13 @@ fun ArchiveExplorerRoute(
                         tabletGridState = gridState,
                         onItemClick = handleItemClick,
                         onItemLongClick = handleItemLongClick,
+                        onSelectionChange = { virtualPaths ->
+                            val base = archive.absolutePath
+                            val rels = virtualPaths.mapNotNullTo(LinkedHashSet()) { abs ->
+                                if (abs == base) "" else abs.removePrefix("$base/").takeIf { it != abs }
+                            }
+                            vm.setSelection(rels)
+                        },
                         enableThumbnails = false
                     )
                     else -> FileGrid(
@@ -943,6 +956,13 @@ fun ArchiveExplorerRoute(
                         gridState = gridState,
                         onItemClick = handleItemClick,
                         onItemLongClick = handleItemLongClick,
+                        onSelectionChange = { virtualPaths ->
+                            val base = archive.absolutePath
+                            val rels = virtualPaths.mapNotNullTo(LinkedHashSet()) { abs ->
+                                if (abs == base) "" else abs.removePrefix("$base/").takeIf { it != abs }
+                            }
+                            vm.setSelection(rels)
+                        },
                         enableThumbnails = false
                     )
                 }
@@ -971,7 +991,7 @@ fun ArchiveExplorerRoute(
                                 onProperties = { propsTarget = state.selected.singleOrNull() },
                                 onShare = null,
                                 onOpenWith = { openWithSelection() },
-                                onCopyPath = { copyPaths(context, selectedVirtualFiles(), quoteCopyPath) }
+                                onCopyPath = null
                             )
                         }
                     )
@@ -992,9 +1012,6 @@ fun ArchiveExplorerRoute(
                             expandedShadowElevation = 6.dp,
                             collapsedShadowElevation = 6.dp,
                             content = {
-                                IconButton(onClick = { showDestMenu(false) }) {
-                                    Icon(AppSymbols.ContentCopy, stringResource(R.string.archive_copy))
-                                }
                                 IconButton(onClick = { shareSelection() }) {
                                     Icon(AppSymbols.Share, stringResource(R.string.action_share))
                                 }
@@ -1010,19 +1027,21 @@ fun ArchiveExplorerRoute(
                                     ) {
                                         Icon(AppSymbols.FolderOpen, stringResource(R.string.archive_extract))
                                     }
-                                    Box {
-                                        IconButton(onClick = { showOverflow = true }) {
-                                            Icon(AppSymbols.MoreVert, stringResource(R.string.archive_more_actions))
+                                    if (state.selected.size == 1) {
+                                        Box {
+                                            IconButton(onClick = { showOverflow = true }) {
+                                                Icon(AppSymbols.MoreVert, stringResource(R.string.archive_more_actions))
+                                            }
+                                            FileOverflowMenu(
+                                                expanded = showOverflow,
+                                                onDismiss = { showOverflow = false },
+                                                single = true,
+                                                onProperties = { propsTarget = state.selected.singleOrNull() },
+                                                onShare = null,
+                                                onOpenWith = { openWithSelection() },
+                                                onCopyPath = null
+                                            )
                                         }
-                                        FileOverflowMenu(
-                                            expanded = showOverflow,
-                                            onDismiss = { showOverflow = false },
-                                            single = state.selected.size == 1,
-                                            onProperties = { propsTarget = state.selected.singleOrNull() },
-                                            onShare = null,
-                                            onOpenWith = { openWithSelection() },
-                                            onCopyPath = { copyPaths(context, selectedVirtualFiles(), quoteCopyPath) }
-                                        )
                                     }
                                 }
                             }
@@ -1111,12 +1130,18 @@ fun ArchiveExplorerRoute(
                     modifier = Modifier.verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
+                    // Intentional design: keep option chips in a single horizontally scrollable row
+                    // with edge fade so the dialog stays vertically compact. Do not wrap with FlowRow.
                     Row(
-                        modifier = Modifier.fillMaxWidth().horizontalScroll(formatScroll),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalEdgeFade(formatScroll)
+                            .horizontalScroll(formatScroll),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         CompressFormat.entries.forEach { entry ->
                             FilterChip(
+                                shapes = FilterChipDefaults.shapes(),
                                 selected = format == entry,
                                 onClick = {
                                     format = entry

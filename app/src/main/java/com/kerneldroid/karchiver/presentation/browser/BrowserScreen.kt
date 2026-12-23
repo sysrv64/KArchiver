@@ -93,6 +93,7 @@ import com.kerneldroid.karchiver.presentation.components.DismissibleSnackbarHost
 import com.kerneldroid.karchiver.presentation.components.Icon
 import com.kerneldroid.karchiver.presentation.components.RoundedTopScaffold
 import com.kerneldroid.karchiver.presentation.components.ScrollTopButton
+import com.kerneldroid.karchiver.presentation.components.horizontalEdgeFade
 import com.kerneldroid.karchiver.presentation.components.SearchableTopBar
 import com.kerneldroid.karchiver.presentation.components.rememberAdaptiveLayoutInfo
 import com.kerneldroid.karchiver.ui.theme.KArchiverMotion
@@ -214,9 +215,11 @@ fun BrowserScreen(
     val selectedItems = remember(state.items, state.selected) {
         state.items.filter { state.selected.contains(it.file.absolutePath) }
     }
-    val selectedSizeBytes = remember(selectedItems) {
-        selectedItems.filter { !it.isDirectory }.sumOf { it.size }
+    val selectedSize by vm.selectedSize.collectAsStateWithLifecycle()
+    LaunchedEffect(selectedItems, state.opRevision) {
+        vm.updateSelectedSize(selectedItems)
     }
+    val selectedSizeBytes = selectedSize.bytes
     val singleArchive = selectedItems.singleOrNull()?.takeIf { FormatRegistry.isArchiveFile(it.name) }
 
     fun openItem(item: FileItem) {
@@ -461,6 +464,7 @@ fun BrowserScreen(
                             onClose = vm::clearSelection,
                             onSelectAll = vm::selectAll,
                             selectedSizeBytes = selectedSizeBytes,
+                            selectedSizeCalculating = selectedSize.isCalculating,
                             onInvertSelection = vm::invertSelection
                         )
                     } else {
@@ -563,10 +567,13 @@ fun BrowserScreen(
         }
         val searchChipsHeader: (@Composable () -> Unit)? = if (showSearchChips) {
             {
+                val chipScroll = rememberScrollState()
+                // Intentional design: single-line scrollable chip row with edge fade.
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
+                        .horizontalEdgeFade(chipScroll)
+                        .horizontalScroll(chipScroll)
                         .padding(horizontal = 4.dp, vertical = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically

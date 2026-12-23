@@ -140,7 +140,7 @@ fun FileOverflowMenu(
     onProperties: () -> Unit,
     onShare: (() -> Unit)? = null,
     onOpenWith: () -> Unit,
-    onCopyPath: () -> Unit
+    onCopyPath: (() -> Unit)? = null
 ) {
     var showFavSubmenu by remember { mutableStateOf(false) }
     LaunchedEffect(expanded) {
@@ -223,30 +223,38 @@ fun FileOverflowMenu(
                     }
                 }
             }
-            Spacer(Modifier.height(3.dp))
         }
-        DropdownMenuGroup(
-            shapes = MenuDefaults.groupShape(index = if (showTopGroup) 1 else 0, count = if (showTopGroup) 2 else 1)
-        ) {
-            if (onShare != null) {
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.action_share)) },
-                    trailingIcon = { Icon(AppSymbols.Share, null, Modifier.size(20.dp)) },
-                    onClick = { onDismiss(); onShare() }
+        val showBottomGroup = onShare != null || single || onCopyPath != null
+        if (showBottomGroup) {
+            if (showTopGroup) Spacer(Modifier.height(3.dp))
+            DropdownMenuGroup(
+                shapes = MenuDefaults.groupShape(
+                    index = if (showTopGroup) 1 else 0,
+                    count = if (showTopGroup) 2 else 1
                 )
+            ) {
+                if (onShare != null) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.action_share)) },
+                        trailingIcon = { Icon(AppSymbols.Share, null, Modifier.size(20.dp)) },
+                        onClick = { onDismiss(); onShare() }
+                    )
+                }
+                if (single) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.action_open_with)) },
+                        trailingIcon = { Icon(AppSymbols.OpenInNew, null, Modifier.size(20.dp)) },
+                        onClick = { onDismiss(); onOpenWith() }
+                    )
+                }
+                if (onCopyPath != null) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.browser_copy_path)) },
+                        trailingIcon = { Icon(AppSymbols.ContentCopy, null, Modifier.size(20.dp)) },
+                        onClick = { onDismiss(); onCopyPath() }
+                    )
+                }
             }
-            if (single) {
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.action_open_with)) },
-                    trailingIcon = { Icon(AppSymbols.OpenInNew, null, Modifier.size(20.dp)) },
-                    onClick = { onDismiss(); onOpenWith() }
-                )
-            }
-            DropdownMenuItem(
-                text = { Text(stringResource(R.string.browser_copy_path)) },
-                trailingIcon = { Icon(AppSymbols.ContentCopy, null, Modifier.size(20.dp)) },
-                onClick = { onDismiss(); onCopyPath() }
-            )
         }
     }
     if (hasFavActions && favoriteState == FavoriteSelectionState.MIXED) {
@@ -442,24 +450,83 @@ class ArchiveEntryPropertiesTarget(
     override fun rename(newName: String, onDone: (Result<Unit>) -> Unit) {
         scope.launch {
             val ok = vm.renameEntry(path, newName)
-            onDone(if (ok) Result.success(Unit) else Result.failure(Exception("Could not rename")))
+            val detail = vm.consumeLastErrorDetail()
+            onDone(
+                if (ok) Result.success(Unit)
+                else Result.failure(
+                    if (detail == "The file name did not change after the operation") {
+                        com.kerneldroid.karchiver.data.MutationNotAppliedException(detail)
+                    } else {
+                        Exception(detail ?: "Could not rename")
+                    }
+                )
+            )
         }
     }
 
     override fun setModified(millis: Long, onDone: (Result<Unit>) -> Unit) {
         scope.launch {
             val ok = vm.setEntryModified(path, millis)
+            val detail = vm.consumeLastErrorDetail()
             if (ok) currentModified = millis
-            onDone(if (ok) Result.success(Unit) else Result.failure(Exception("Could not change date")))
+            onDone(
+                if (ok) Result.success(Unit)
+                else Result.failure(
+                    if (detail == "The storage accepted the request, but the value did not change") {
+                        com.kerneldroid.karchiver.data.MutationNotAppliedException(detail)
+                    } else {
+                        Exception(detail ?: "Could not change date")
+                    }
+                )
+            )
         }
     }
 
     override fun chmod(mode: Int, onDone: (Result<Unit>) -> Unit) {
         scope.launch {
             val ok = vm.setEntryMode(path, mode)
+            val detail = vm.consumeLastErrorDetail()
             if (ok) currentMode = mode
-            onDone(if (ok) Result.success(Unit) else Result.failure(Exception("Could not set permissions")))
+            onDone(
+                if (ok) Result.success(Unit)
+                else Result.failure(
+                    if (detail == "The storage accepted the request, but the value did not change") {
+                        com.kerneldroid.karchiver.data.MutationNotAppliedException(detail)
+                    } else {
+                        Exception(detail ?: "Could not set permissions")
+                    }
+                )
+            )
         }
+    }
+}
+
+internal fun formatMutationFailure(
+    context: Context,
+    @androidx.annotation.StringRes fallbackRes: Int,
+    error: Throwable?,
+    isRename: Boolean = false
+): String {
+    if (error is java.nio.file.FileAlreadyExistsException) {
+        return context.getString(R.string.browser_name_already_exists)
+    }
+    if (error is com.kerneldroid.karchiver.data.MutationNotAppliedException) {
+        return context.getString(
+            if (isRename) R.string.browser_rename_not_verified else R.string.browser_change_not_verified
+        )
+    }
+    val detail = error?.message?.trim().orEmpty()
+    val generic = setOf(
+        "Could not rename",
+        "Could not change date",
+        "Could not set permissions",
+        "Cannot change date here",
+        "Rename failed"
+    )
+    return if (detail.isNotEmpty() && detail !in generic) {
+        context.getString(R.string.browser_change_not_applied, detail)
+    } else {
+        context.getString(fallbackRes)
     }
 }
 
@@ -647,10 +714,14 @@ fun PropertiesSheet(
                                             reloadTick++
                                         }
                                         checksumScope.launch {
-                                            sheetSnackbarHostState.showSnackbar(context.getString(
-                                                if (result.isSuccess) R.string.browser_permissions_updated
-                                                else R.string.browser_could_not_set_permissions
-                                            ))
+                                            sheetSnackbarHostState.showSnackbar(
+                                                if (result.isSuccess) context.getString(R.string.browser_permissions_updated)
+                                                else formatMutationFailure(
+                                                    context,
+                                                    R.string.browser_could_not_set_permissions,
+                                                    result.exceptionOrNull()
+                                                )
+                                            )
                                         }
                                     }
                                 }
@@ -876,32 +947,63 @@ fun PropertiesSheet(
                 )
             )
         }
+        var submitting by remember(props?.path) { mutableStateOf(false) }
+        var submitError by remember(props?.path) { mutableStateOf<String?>(null) }
         val focusRequester = remember { FocusRequester() }
         LaunchedEffect(Unit) { focusRequester.requestFocus() }
         AlertDialog(
-            onDismissRequest = { showRename = false },
+            onDismissRequest = { if (!submitting) showRename = false },
             icon = { Icon(AppSymbols.Edit, null) },
             title = { Text(stringResource(R.string.action_rename)) },
             text = {
                 OutlinedTextField(
                     value = draft,
-                    onValueChange = { draft = it },
+                    onValueChange = {
+                        draft = it
+                        submitError = null
+                    },
                     label = { Text(stringResource(R.string.word_name)) },
+                    isError = submitError != null,
+                    supportingText = submitError?.let { err -> { Text(err) } },
+                    enabled = !submitting,
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth().focusRequester(focusRequester)
                 )
             },
             confirmButton = {
                 TextButton(
-                    enabled = draft.text.isNotBlank() && draft.text.trim() != props?.name,
+                    enabled = draft.text.isNotBlank() && draft.text.trim() != props?.name && !submitting,
                     onClick = {
                         val name = draft.text.trim()
-                        showRename = false
-                        target.rename(name) { reloadTick++ }
+                        submitting = true
+                        submitError = null
+                        target.rename(name) { result ->
+                            submitting = false
+                            if (result.isSuccess) {
+                                showRename = false
+                                reloadTick++
+                                checksumScope.launch {
+                                    sheetSnackbarHostState.showSnackbar(
+                                        context.getString(R.string.browser_renamed_to, name)
+                                    )
+                                }
+                            } else {
+                                submitError = formatMutationFailure(
+                                    context,
+                                    R.string.browser_could_not_rename,
+                                    result.exceptionOrNull(),
+                                    isRename = true
+                                )
+                            }
+                        }
                     }
                 ) { Text(stringResource(R.string.action_rename)) }
             },
-            dismissButton = { TextButton(onClick = { showRename = false }) { Text(stringResource(R.string.action_cancel)) } }
+            dismissButton = {
+                TextButton(enabled = !submitting, onClick = { showRename = false }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            }
         )
     }
     val currentModified = props?.modified
@@ -951,10 +1053,14 @@ fun PropertiesSheet(
                         savingMetadata = false
                         if (result.isSuccess) reloadTick++
                         checksumScope.launch {
-                            sheetSnackbarHostState.showSnackbar(context.getString(
-                                if (result.isSuccess) R.string.browser_date_updated
-                                else R.string.browser_could_not_change_date
-                            ))
+                            sheetSnackbarHostState.showSnackbar(
+                                if (result.isSuccess) context.getString(R.string.browser_date_updated)
+                                else formatMutationFailure(
+                                    context,
+                                    R.string.browser_could_not_change_date,
+                                    result.exceptionOrNull()
+                                )
+                            )
                         }
                     }
                 }) { Text(stringResource(R.string.browser_apply)) }

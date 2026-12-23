@@ -248,6 +248,54 @@ class ArchiveExplorerViewModel(
         _state.value = _state.value.copy(selected = updated)
     }
 
+    fun setSelection(paths: Set<String>) {
+        if (_state.value.isLoading || pendingExtractPassword != null) return
+        val valid = _state.value.rows.mapTo(HashSet()) { it.path }
+        val filtered = paths.filterTo(LinkedHashSet()) { it in valid }
+        if (filtered != _state.value.selected) {
+            _state.value = _state.value.copy(selected = filtered)
+        }
+    }
+
+    fun selectedTotalBytes(): Long {
+        val selected = _state.value.selected
+        if (selected.isEmpty()) return 0L
+        val entries = cachedListing?.entries.orEmpty()
+        if (entries.isEmpty()) {
+            return _state.value.rows.filter { it.path in selected && !it.isDir }.sumOf { it.size.coerceAtLeast(0L) }
+        }
+        val fileTargets = HashSet<String>()
+        val dirPrefixes = ArrayList<String>()
+        for (sel in selected) {
+            val norm = normalizeArchiveEntryPath(sel)
+            if (norm.isEmpty()) continue
+            val row = _state.value.rows.firstOrNull { it.path == sel }
+            if (row?.isDir == true || sel.endsWith('/')) {
+                dirPrefixes.add("$norm/")
+            } else {
+                fileTargets.add(norm)
+            }
+        }
+        var total = 0L
+        for (entry in entries) {
+            if (entry.isDir) continue
+            val norm = normalizeArchiveEntryPath(entry.name)
+            if (norm in fileTargets || dirPrefixes.any { norm.startsWith(it) }) {
+                total += entry.size.coerceAtLeast(0L)
+            }
+        }
+        return total
+    }
+
+    @Volatile
+    private var lastErrorDetail: String? = null
+
+    fun consumeLastErrorDetail(): String? {
+        val out = lastErrorDetail
+        lastErrorDetail = null
+        return out
+    }
+
     fun clearSelection() {
         if (_state.value.isLoading || pendingExtractPassword != null) return
         if (_state.value.selected.isEmpty()) return
@@ -443,8 +491,28 @@ class ArchiveExplorerViewModel(
         return renamePath(from, target)
     }
 
+    private fun verifyRenamedEntry(target: String): Boolean {
+        val normTarget = normalizeArchiveEntryPath(target)
+        val entries = cachedListing?.entries ?: return true
+        return entries.any { normalizeArchiveEntryPath(it.name) == normTarget }
+    }
+
+    private fun verifyEntryModified(path: String, expectedMillis: Long): Boolean {
+        val normPath = normalizeArchiveEntryPath(path)
+        val entry = cachedListing?.entries?.firstOrNull { normalizeArchiveEntryPath(it.name) == normPath } ?: return true
+        return kotlin.math.abs(entry.modified - expectedMillis) <= 2_000L
+    }
+
+    private fun verifyEntryMode(path: String, expectedMode: Int): Boolean {
+        val normPath = normalizeArchiveEntryPath(path)
+        val entry = cachedListing?.entries?.firstOrNull { normalizeArchiveEntryPath(it.name) == normPath } ?: return true
+        if (entry.mode <= 0) return true
+        return (entry.mode and 0x1FF) == (expectedMode and 0x1FF)
+    }
+
     private suspend fun renamePath(from: String, target: String): Boolean {
         if (operationUnavailable()) return false
+        lastErrorDetail = null
         _state.value = _state.value.copy(isLoading = true, error = null)
         return try {
             var opTaskId = 0L
@@ -456,9 +524,15 @@ class ArchiveExplorerViewModel(
                 onSuccess = {
                     recordLastEditNotice(opTaskId)
                     doLoad()
-                    true
+                    if (!verifyRenamedEntry(target)) {
+                        lastErrorDetail = "The file name did not change after the operation"
+                        false
+                    } else {
+                        true
+                    }
                 },
                 onFailure = { e ->
+                    lastErrorDetail = e.message
                     handleFailure(e, R.string.archive_update_failed) {
                         renamePath(from, target)
                     }
@@ -473,6 +547,7 @@ class ArchiveExplorerViewModel(
 
     suspend fun setEntryModified(path: String, millis: Long): Boolean {
         if (operationUnavailable()) return false
+        lastErrorDetail = null
         if (path.isEmpty() || millis <= 0L) {
             _state.value = _state.value.copy(error = R.string.archive_invalid_date)
             return false
@@ -488,9 +563,15 @@ class ArchiveExplorerViewModel(
                 onSuccess = {
                     recordLastEditNotice(opTaskId)
                     doLoad()
-                    true
+                    if (!verifyEntryModified(path, millis)) {
+                        lastErrorDetail = "The storage accepted the request, but the value did not change"
+                        false
+                    } else {
+                        true
+                    }
                 },
                 onFailure = { e ->
+                    lastErrorDetail = e.message
                     handleFailure(e, R.string.archive_update_failed) {
                         setEntryModified(path, millis)
                     }
@@ -505,6 +586,7 @@ class ArchiveExplorerViewModel(
 
     suspend fun setEntryMode(path: String, mode: Int): Boolean {
         if (operationUnavailable()) return false
+        lastErrorDetail = null
         if (path.isEmpty() || mode < 0) {
             _state.value = _state.value.copy(error = R.string.archive_invalid_permissions)
             return false
@@ -520,9 +602,15 @@ class ArchiveExplorerViewModel(
                 onSuccess = {
                     recordLastEditNotice(opTaskId)
                     doLoad()
-                    true
+                    if (!verifyEntryMode(path, mode)) {
+                        lastErrorDetail = "The storage accepted the request, but the value did not change"
+                        false
+                    } else {
+                        true
+                    }
                 },
                 onFailure = { e ->
+                    lastErrorDetail = e.message
                     handleFailure(e, R.string.archive_update_failed) {
                         setEntryMode(path, mode)
                     }

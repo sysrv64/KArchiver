@@ -24,6 +24,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.IconButton
 import androidx.compose.foundation.layout.Box
 import androidx.compose.material3.LinearWavyProgressIndicator
@@ -174,6 +175,7 @@ fun RecentsScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 FilterChip(
+                                    shapes = FilterChipDefaults.shapes(),
                                     selected = archivesOnly,
                                     onClick = {
                                         haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)

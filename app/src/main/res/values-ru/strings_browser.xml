@@ -269,4 +269,8 @@
     <string name="archive_kdf_disabled_rejected">Заблокировано: в архиве 7Z отключён KDF (0x3F / сырой ключ)</string>
     <string name="browser_binary_not_text">Бинарный или неподдерживаемый файл нельзя открыть как текст</string>
     <string name="browser_name_already_exists">Файл или папка с таким именем уже существует</string>
+    <string name="browser_change_not_applied">Изменение не применилось: %1$s</string>
+    <string name="browser_change_not_verified">Хранилище приняло запрос, но значение не изменилось</string>
+    <string name="browser_rename_not_verified">Имя файла не изменилось после операции</string>
+    <string name="browser_selected_size_calculating">%1$s · расчёт…</string>
 </resources>
