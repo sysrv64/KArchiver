@@ -1,5 +1,6 @@
 package com.kerneldroid.karchiver.presentation.browser
 
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -13,6 +14,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -22,11 +24,19 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.painter.ColorPainter
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
+import coil3.request.maxBitmapSize
+import coil3.size.Size as CoilSize
 import coil3.video.videoFramePercent
+import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.attribute.BasicFileAttributes
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import com.kerneldroid.karchiver.data.FileItem
 import com.kerneldroid.karchiver.data.FormatCategory
 import androidx.compose.foundation.Canvas
@@ -135,8 +145,34 @@ internal fun LibraryPreview(item: FileItem, available: Boolean = true) {
             .background(MaterialTheme.colorScheme.surfaceContainerHighest),
         contentAlignment = Alignment.Center
     ) {
-        androidx.compose.runtime.key(item.file, item.size, item.lastModified) {
-            FileLeadingContent(item, MaterialTheme.colorScheme.onSurfaceVariant, Modifier, available)
+        val glimpse = LocalApkSvgPreviews.current
+        val svg = item.extension.equals("svg", ignoreCase = true)
+        val canPreview = available && (
+            item.canShowThumbnail && (!svg || glimpse) || item.isApkBundle && glimpse
+        )
+        // History and Trash carry event timestamps rather than actual file
+        // mtimes. Resolve the real file metadata off Main before using a
+        // shared thumbnail cache; Recents uses the same preview path.
+        key(item.file, item.size, item.lastModified, canPreview) {
+            val source by produceState<FileItem?>(initialValue = null) {
+                if (canPreview) value = withContext(Dispatchers.IO) {
+                    try {
+                        val attrs = Files.readAttributes(item.file.toPath(), BasicFileAttributes::class.java)
+                        if (attrs.isRegularFile) item.copy(
+                            size = attrs.size(),
+                            lastModified = attrs.lastModifiedTime().toMillis()
+                        ) else null
+                    } catch (_: IOException) {
+                        null
+                    } catch (_: SecurityException) {
+                        null
+                    }
+                }
+            }
+            FileLeadingContent(
+                source ?: item, MaterialTheme.colorScheme.onSurfaceVariant, Modifier,
+                canPreview && source != null
+            )
         }
     }
 }
@@ -165,20 +201,18 @@ internal fun FileLeadingContent(
     val fallback: @Composable () -> Unit = { Icon(item.format.icon, null, iconModifier, tint = tint) }
     if (!enableThumbnails) return fallback()
     val context = LocalContext.current
+    val path = item.file.absolutePath
     if (apkSvgEnabled && item.isApkBundle) {
-        val apkBitmap by produceState<Bitmap?>(
-            initialValue = ApkIconLoader.peek(item.file.absolutePath, item.lastModified, item.size),
-            key1 = item.file.absolutePath,
-            key2 = item.lastModified
-        ) {
-            if (value == null) {
+        // produceState retains its value across producer-key changes. Key the
+        // whole subtree so an old file's bitmap cannot survive a new identity.
+        val configuration = Configuration(LocalConfiguration.current)
+        key(path, item.lastModified, item.size, configuration, context) {
+            val apkBitmap by produceState<Bitmap?>(initialValue = null) {
                 value = ApkIconLoader.load(context, item.file)
             }
-        }
-        if (apkBitmap == null) fallback()
-        apkBitmap?.let { bmp ->
-            Image(
-                bitmap = bmp.asImageBitmap(),
+            val bitmap = apkBitmap
+            if (bitmap == null) fallback() else Image(
+                bitmap = bitmap.asImageBitmap(),
                 contentDescription = null,
                 contentScale = ContentScale.Fit,
                 modifier = Modifier
@@ -190,23 +224,38 @@ internal fun FileLeadingContent(
         return
     }
     val isSvg = item.extension.equals("svg", ignoreCase = true)
-    if (item.canShowThumbnail && (!isSvg || apkSvgEnabled)) {
-        var loaded by remember(item.file, item.lastModified, item.size) { androidx.compose.runtime.mutableStateOf(false) }
-        if (!loaded) fallback()
-        val request = remember(item.file, item.format.category, item.lastModified, item.size) {
-            val builder = ImageRequest.Builder(context).data(item.file)
-            if (item.format.category == FormatCategory.VIDEO) builder.videoFramePercent(0.5)
-            builder.build()
+    if (item.canShowThumbnail && (!isSvg || apkSvgEnabled) &&
+        (!isSvg || item.size in 1..SvgPreviewSafety.MAX_BYTES.toLong())) {
+        // Replace both request and success-state atomically when metadata changes.
+        // Explicit cache identity includes size as well as mtime, unlike the
+        // default file key. No loading callback belongs to a new row.
+        key(path, item.lastModified, item.size, item.format.category, isSvg, context) {
+            var loaded by remember { androidx.compose.runtime.mutableStateOf(false) }
+            if (!loaded) fallback()
+            val request = remember {
+                ImageRequest.Builder(context)
+                    .data(item.file)
+                    .memoryCacheKey(thumbnailMemoryKey(path, item.lastModified, item.size, isSvg))
+                    .maxBitmapSize(CoilSize(THUMBNAIL_PX, THUMBNAIL_PX))
+                    .apply {
+                        if (isSvg) decoderFactory(glimpseSvgDecoder)
+                        if (item.format.category == FormatCategory.VIDEO) videoFramePercent(0.5)
+                    }
+                    .build()
+            }
+            AsyncImage(
+                model = request,
+                onLoading = { loaded = false },
+                onSuccess = { loaded = true },
+                onError = { loaded = false },
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                error = ColorPainter(Color.Transparent),
+                fallback = ColorPainter(Color.Transparent),
+                modifier = Modifier.fillMaxSize()
+            )
         }
-        AsyncImage(
-            model = request,
-            onSuccess = { loaded = true },
-            onError = { loaded = false },
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            error = ColorPainter(Color.Transparent),
-            fallback = ColorPainter(Color.Transparent),
-            modifier = Modifier.fillMaxSize()
-        )
     } else fallback()
 }
+
+private const val THUMBNAIL_PX = 192

@@ -4,7 +4,7 @@ import android.app.Application
 import coil3.ImageLoader
 import coil3.PlatformContext
 import coil3.SingletonImageLoader
-import coil3.svg.SvgDecoder
+import coil3.serviceLoaderEnabled
 import coil3.video.VideoFrameDecoder
 import com.kerneldroid.karchiver.data.KArchiverTextBackend
 import com.kerneldroid.karchiver.data.LocaleStore
@@ -92,7 +92,12 @@ class KArchiverApp : Application(), SingletonImageLoader.Factory {
             UndoStaging.cleanupPreviousSessions(cacheDir)
         }
         runCatching {
-            deleteSingle(File(cacheDir, "apk_icon_tmp"))
+            // This cleanup can race the first thumbnail request during startup.
+            // Leave live staging files alone and expire abandoned files instead.
+            val stale = now - APK_ICON_STALE_MS
+            File(cacheDir, "apk_icon_tmp").listFiles()?.forEach { child ->
+                if (child.lastModified() in 1L until stale) deleteSingle(child)
+            }
         }
         runCatching {
             val incomingDir = File(cacheDir, "incoming")
@@ -125,13 +130,16 @@ class KArchiverApp : Application(), SingletonImageLoader.Factory {
 
     override fun newImageLoader(context: PlatformContext): ImageLoader =
         ImageLoader.Builder(context)
+            // Coil also discovers SVG decoders via ServiceLoader. Disable that
+            // registration; only a checked Glimpse SVG request gets a decoder.
+            .serviceLoaderEnabled(false)
             .components {
-                add(SvgDecoder.Factory())
                 add(VideoFrameDecoder.Factory())
             }
             .build()
 
     companion object {
+        private const val APK_ICON_STALE_MS = 24L * 60L * 60L * 1000L
         private const val INCOMING_STALE_MS = 15L * 60L * 1000L
         private const val STAGING_STALE_MS = 60L * 60L * 1000L
         private val STALE_CACHE_PREFIXES = listOf(
