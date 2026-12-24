@@ -273,4 +273,5 @@
     <string name="browser_change_not_verified">Хранилище приняло запрос, но значение не изменилось</string>
     <string name="browser_rename_not_verified">Имя файла не изменилось после операции</string>
     <string name="browser_selected_size_calculating">%1$s · расчёт…</string>
+    <string name="browser_open_elevation">Открыть настройки повышения прав</string>
 </resources>

@@ -34,7 +34,8 @@ data class DirectoryAccessIssue(
     val reason: DirectoryAccessReason,
     val errnoName: String? = null,
     val detail: String? = null,
-    val backendName: String? = null
+    val backendName: String? = null,
+    val highlightKey: String? = null
 )
 
 data class DirectoryListingResult(
@@ -198,27 +199,27 @@ internal fun classifyDirectoryAccessIssue(
         )
     }
 
-    if (isAndroidDataOrObbPath(path)) {
-        return when {
-            elevationMode == "off" -> DirectoryAccessIssue(
-                reason = DirectoryAccessReason.ANDROID_DATA_SCOPED_STORAGE,
-                errnoName = probe.errnoName ?: "EACCES",
-                detail = detail,
-                backendName = null
-            )
-            !scopes.androidData -> DirectoryAccessIssue(
-                reason = DirectoryAccessReason.ELEVATED_SCOPE_DISABLED,
-                errnoName = probe.errnoName,
-                detail = detail,
-                backendName = backend
-            )
-            else -> DirectoryAccessIssue(
-                reason = DirectoryAccessReason.ELEVATED_BACKEND_UNAVAILABLE,
-                errnoName = probe.errnoName,
-                detail = detail,
-                backendName = backend
-            )
-        }
+    val androidData = isAndroidDataOrObbPath(path) && !isOwnAppExternalDataPath(path)
+    val system = isAndroidSystemPath(path)
+    // Android may hide protected paths from unprivileged stat. Keep the raw
+    // errno for diagnostics, but identify the disabled policy in the badge.
+    val disabledScope = when {
+        elevationMode == "off" || elevatedAttempted -> null
+        androidData && !scopes.androidData -> "androidData"
+        system && !scopes.systemPaths -> "systemPaths"
+        else -> null
+    }
+    if (disabledScope != null) {
+        return DirectoryAccessIssue(
+            reason = DirectoryAccessReason.ELEVATED_SCOPE_DISABLED,
+            errnoName = probe.errnoName,
+            detail = "SCOPE_DISABLED",
+            backendName = backend,
+            highlightKey = disabledScope
+        )
+    }
+    if (probe.errnoName == "ENOENT") {
+        return DirectoryAccessIssue(DirectoryAccessReason.DIRECTORY_NOT_FOUND, probe.errnoName, detail)
     }
 
     if ((elevationMode == "shizuku" || elevationMode == "nightzuku") &&
@@ -233,37 +234,13 @@ internal fun classifyDirectoryAccessIssue(
         )
     }
 
-    if (isAndroidSystemPath(path)) {
-        return when {
-            probe.errnoName == "ENOENT" && !probe.exists && !elevatedAttempted && elevationMode == "off" -> {
-                // On Android, unprivileged stat() on /data/data/<pkg> may fail with EACCES,
-                // while genuinely nonexistent paths return ENOENT.
-                DirectoryAccessIssue(
-                    reason = DirectoryAccessReason.DIRECTORY_NOT_FOUND,
-                    errnoName = probe.errnoName,
-                    detail = detail,
-                    backendName = null
-                )
-            }
-            elevationMode == "off" -> DirectoryAccessIssue(
-                reason = DirectoryAccessReason.ELEVATED_REQUIRED_SYSTEM,
-                errnoName = probe.errnoName ?: "EACCES",
-                detail = detail,
-                backendName = null
-            )
-            !scopes.systemPaths -> DirectoryAccessIssue(
-                reason = DirectoryAccessReason.ELEVATED_SCOPE_DISABLED,
-                errnoName = probe.errnoName,
-                detail = detail,
-                backendName = backend
-            )
-            else -> DirectoryAccessIssue(
-                reason = DirectoryAccessReason.ELEVATED_BACKEND_UNAVAILABLE,
-                errnoName = probe.errnoName,
-                detail = detail,
-                backendName = backend
-            )
+    if (androidData || system) {
+        val reason = when {
+            elevationMode != "off" -> DirectoryAccessReason.ELEVATED_BACKEND_UNAVAILABLE
+            androidData -> DirectoryAccessReason.ANDROID_DATA_SCOPED_STORAGE
+            else -> DirectoryAccessReason.ELEVATED_REQUIRED_SYSTEM
         }
+        return DirectoryAccessIssue(reason, probe.errnoName, detail, backend, highlightKey = "backend")
     }
 
     if (isExternalStoragePath(path) && !hasAllFilesPermission) {
@@ -272,16 +249,6 @@ internal fun classifyDirectoryAccessIssue(
             errnoName = probe.errnoName ?: "EACCES",
             detail = detail,
             backendName = null
-        )
-    }
-
-    // A denied or failed stat cannot establish that a directory is absent.
-    if (probe.errnoName == "ENOENT" || (probe.errnoName == null && !probe.exists)) {
-        return DirectoryAccessIssue(
-            reason = DirectoryAccessReason.DIRECTORY_NOT_FOUND,
-            errnoName = probe.errnoName ?: "ENOENT",
-            detail = detail,
-            backendName = backend
         )
     }
 

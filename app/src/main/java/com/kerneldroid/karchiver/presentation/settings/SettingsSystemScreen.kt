@@ -31,6 +31,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -82,15 +85,37 @@ fun SettingsStorageScreen(
     }
 }
 
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
+private fun elevationHighlight(active: Boolean): Modifier {
+    if (!active) return Modifier
+    val requester = remember { BringIntoViewRequester() }
+    val alpha = remember { androidx.compose.animation.core.Animatable(0f) }
+    val color = MaterialTheme.colorScheme.primary
+    LaunchedEffect(requester) {
+        androidx.compose.runtime.withFrameNanos { }
+        requester.bringIntoView()
+        repeat(2) {
+            alpha.animateTo(0.22f, androidx.compose.animation.core.tween(180))
+            alpha.animateTo(0f, androidx.compose.animation.core.tween(500))
+        }
+    }
+    return Modifier.bringIntoViewRequester(requester).drawWithContent {
+        drawContent()
+        drawRoundRect(color.copy(alpha = alpha.value), cornerRadius = androidx.compose.ui.geometry.CornerRadius(12.dp.toPx()))
+    }
+}
+
+@Composable
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 fun SettingsElevationScreen(
     settings: AppSettings,
     repo: SettingsRepository,
     onBack: () -> Unit,
     barLifted: Boolean = false,
 
-    showBack: Boolean = true
+    showBack: Boolean = true,
+    highlightKey: String? = null
 ) {
     val scope = rememberCoroutineScope()
     val activity = LocalContext.current.findActivity()
@@ -135,6 +160,7 @@ fun SettingsElevationScreen(
                 (settings.elevationMode == "shizuku" && shizukuStatus == ShizukuStatus.PermissionRequired)
         Column(verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
             SegmentedListItem(
+                modifier = elevationHighlight(highlightKey == "backend"),
                 onClick = { showElevationDialog = true },
                 shapes = ListItemDefaults.segmentedShapes(index = 0, count = 1),
                 colors = ListItemDefaults.segmentedColors(
@@ -182,6 +208,7 @@ fun SettingsElevationScreen(
                 SettingSwitch(
                     index = 0,
                     count = 3,
+                    modifier = elevationHighlight(highlightKey == "androidData"),
                     title = stringResource(R.string.settings_scope_android_data),
                     subtitle = stringResource(R.string.settings_scope_android_data_subtitle),
                     checked = settings.elevatedAndroidData,
@@ -190,6 +217,7 @@ fun SettingsElevationScreen(
                 SettingSwitch(
                     index = 1,
                     count = 3,
+                    modifier = elevationHighlight(highlightKey == "systemPaths"),
                     title = stringResource(R.string.settings_scope_system_paths),
                     subtitle = stringResource(R.string.settings_scope_system_paths_subtitle),
                     checked = settings.elevatedSystemPaths,

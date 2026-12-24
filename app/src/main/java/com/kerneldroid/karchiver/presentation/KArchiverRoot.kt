@@ -132,6 +132,7 @@ import com.kerneldroid.karchiver.data.loadVolumeStats
 import com.kerneldroid.karchiver.data.storage.AppVolume
 import com.kerneldroid.karchiver.data.storage.VolumeKind
 import com.kerneldroid.karchiver.presentation.browser.BrowserScreen
+import com.kerneldroid.karchiver.presentation.browser.LocalOpenElevation
 import com.kerneldroid.karchiver.presentation.browser.LocalApkSvgPreviews
 import com.kerneldroid.karchiver.presentation.browser.LocalQuickIconSelect
 import com.kerneldroid.karchiver.presentation.browser.LocalThematicIcons
@@ -981,6 +982,11 @@ fun KArchiverRoot(
         val currentBarLifted = settings?.barLifted ?: true
         val activeRoute = backStack?.destination?.route
     CompositionLocalProvider(
+        LocalOpenElevation provides { key: String ->
+            navController.navigate("${SettingsCategory.ELEVATION.route}?highlightKey=$key") {
+                launchSingleTop = true
+            }
+        },
         LocalQuoteCopyPath provides (settings?.copyPathQuotes == true),
         LocalThematicIcons provides (settings?.thematicIcons != false),
         LocalApkSvgPreviews provides (settings?.apkSvgPreviews != false),
@@ -1196,8 +1202,16 @@ fun KArchiverRoot(
 
             )
         }
-        composable(SettingsCategory.ELEVATION.route) {
+        composable(
+            "${SettingsCategory.ELEVATION.route}?highlightKey={highlightKey}",
+            arguments = listOf(androidx.navigation.navArgument("highlightKey") {
+                type = androidx.navigation.NavType.StringType
+                nullable = true
+                defaultValue = null
+            })
+        ) { entry ->
             SettingsElevationScreen(
+                highlightKey = entry.arguments?.getString("highlightKey"),
                 settings = settings ?: AppSettings(),
                 repo = settingsRepo,
                 onBack = { navController.popBackStack() },

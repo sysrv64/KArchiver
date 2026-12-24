@@ -253,4 +253,5 @@
     <string name="browser_change_not_verified">The storage accepted the request, but the value did not change</string>
     <string name="browser_rename_not_verified">The file name did not change after the operation</string>
     <string name="browser_selected_size_calculating">%1$s · calculating…</string>
+    <string name="browser_open_elevation">Open Elevation</string>
 </resources>

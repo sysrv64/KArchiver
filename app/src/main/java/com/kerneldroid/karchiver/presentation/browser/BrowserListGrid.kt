@@ -1221,6 +1221,17 @@ private fun accessIssueReasonText(issue: DirectoryAccessIssue): String {
     }
 }
 
+internal val LocalOpenElevation = androidx.compose.runtime.staticCompositionLocalOf<(String) -> Unit> { {} }
+
+@Composable
+private fun ElevationAction(issue: DirectoryAccessIssue) {
+    val key = issue.highlightKey ?: return
+    val open = LocalOpenElevation.current
+    androidx.compose.material3.Button(onClick = { open(key) }) {
+        Text(stringResource(R.string.browser_open_elevation))
+    }
+}
+
 @Composable
 internal fun AccessIssueBanner(
     issue: DirectoryAccessIssue,
@@ -1276,6 +1287,7 @@ internal fun AccessIssueBanner(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                ElevationAction(issue)
             }
         }
     }
@@ -1347,6 +1359,7 @@ internal fun AccessBlockedState(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center
                 )
+                ElevationAction(issue)
                 val detail = issue.detail?.takeIf { it.isNotBlank() }
                 if (detail != null) {
                     Surface(
