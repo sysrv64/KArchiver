@@ -134,6 +134,7 @@ sealed interface LowSpaceRunResult {
  *
  * Supported in-place tail-truncating formats:
  * - ZIP / ZIP64 (STORE & DEFLATE, unencrypted, ZipCrypto, and WinZip AE-1/AE-2 AES-128/192/256)
+ * - Single-volume RAR 4 with checksummed stored members
  * - Uncompressed POSIX/GNU TAR (grouping GNU 'L'/'K' and POSIX 'x' prefix headers with their member)
  *
  * Compressed sequential and solid formats (TAR.GZ/BZ2/XZ/ZST/LZ4, 7z, RAR) are explicitly detected
@@ -743,6 +744,12 @@ class LowSpaceZipEngine(
         if (parsed.hasEncryptedEntries && (passwordChars == null || passwordChars.isEmpty())) {
             throw LowSpaceException(LowSpaceFailure.PASSWORD_REQUIRED, "Password required for encrypted ZIP")
         }
+        val preflight = OutputPreflight(destCanonical, archiveCanonical, isCancelled)
+        for (entry in parsed.physicalEntries) {
+            preflight.check(entry.relativePath, entry.isDirectory, entry.uncompressedSize) {
+                decodeZipEntry(src, entry, passwordChars, passwordBytes, isCancelled, sink = null)
+            }
+        }
         val initialCount = parsed.physicalEntries.size
         val totalFiles = if (initialFilesTotal >= 0) initialFilesTotal else parsed.physicalEntries.count { !it.isDirectory }
         val totalUncompressed = parsed.physicalEntries.sumOf { if (it.isDirectory) 0L else it.uncompressedSize }
@@ -1013,6 +1020,12 @@ class LowSpaceZipEngine(
         var reclaimed = initialReclaimed
         val sourceId = src.identity()
         val parsed = storedLayout(src, kind)
+        val preflight = OutputPreflight(destCanonical, archiveCanonical, isCancelled)
+        for (entry in parsed.entries) {
+            preflight.check(entry.relativePath, entry.isDirectory, entry.size) {
+                hashSourceRange(src, entry.dataOffset, entry.dataOffset + entry.size, entry.crc32)
+            }
+        }
         val totalFiles = if (initialFilesTotal >= 0) initialFilesTotal else parsed.entries.count { !it.isDirectory }
         val totalUncompressed = parsed.entries.sumOf { if (it.isDirectory) 0L else it.size }
         var retained = parsed.entries.size
@@ -1807,6 +1820,49 @@ class LowSpaceZipEngine(
         for (output in pendingMoves) {
             runCatching { output.file.delete() }
         }
+    }
+
+    // A conflict near the start of an archive would otherwise surface only after
+    // earlier cuts. Recheck at publication as the destination can change mid-job.
+    private inner class OutputPreflight(
+        private val root: File,
+        private val archive: File,
+        private val isCancelled: () -> Boolean
+    ) {
+        private val files = HashSet<String>()
+        private val directories = HashSet<String>()
+        private val empty = Files.newDirectoryStream(root.toPath()).use { !it.iterator().hasNext() }
+
+        fun check(path: String, directory: Boolean, size: Long, sourceDigest: () -> String) {
+            checkCancellation(isCancelled)
+            if (path.isEmpty()) return
+            val key = LowSpaceZipFormat.collisionKey(path)
+            if (directory) {
+                if (key in files) conflict(path)
+                directories.add(key)
+            } else if (key in directories || !files.add(key)) conflict(path)
+            var parent = key.substringBeforeLast('/', "")
+            while (parent.isNotEmpty() && directories.add(parent)) {
+                if (parent in files) conflict(path)
+                parent = parent.substringBeforeLast('/', "")
+            }
+            if (empty) return
+            val target = resolveSafeChild(root, path)
+            if (!target.exists()) {
+                val ancestor = generateSequence(target.parentFile) { it.parentFile }.firstOrNull { it.exists() }
+                if (ancestor?.isDirectory != true) conflict(path)
+                return
+            }
+            if (directory) {
+                if (!target.isDirectory) conflict(path)
+            } else if (!target.isFile || target.length() != size || outputAliasesArchive(target, archive) ||
+                sourceDigest() != hashFile(target)
+            ) conflict(path)
+        }
+
+        private fun conflict(path: String): Nothing = throw LowSpaceException(
+            LowSpaceFailure.OVERWRITE_CONFLICT, "Conflicting destination: $path"
+        )
     }
 
     private fun resolveSafeChild(destRoot: File, relativePath: String): File {

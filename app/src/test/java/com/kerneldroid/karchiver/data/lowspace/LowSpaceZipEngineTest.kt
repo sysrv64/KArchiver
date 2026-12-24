@@ -874,6 +874,36 @@ class LowSpaceZipEngineTest {
     }
 
     @Test
+    fun detectsConflictingFirstMemberBeforeShrinkingAnyLaterBatch() {
+        val entries = linkedMapOf<String, ByteArray?>("first.txt" to "first".toByteArray())
+        repeat(75) { entries["other-$it"] = byteArrayOf(1) }
+        val zip = tmp.newFile("conflict.zip")
+        val tar = tmp.newFile("conflict.tar")
+        writeNestedZip(zip, entries)
+        writeTar(tar, entries.map { it.key to checkNotNull(it.value) })
+        for (archive in listOf(zip, tar)) {
+            val before = archive.readBytes()
+            val dest = tmp.newFolder()
+            File(dest, "first.txt").writeText("wrong")
+            val result = makeEngine().run(archive, dest) as LowSpaceRunResult.Failed
+            assertEquals(LowSpaceFailure.OVERWRITE_CONFLICT, result.failure)
+            assertArrayEquals(before, archive.readBytes())
+            assertEquals(listOf("first.txt"), dest.list()!!.toList())
+        }
+    }
+
+    @Test
+    fun rejectsMemberThatWouldReplaceItsParentDirectory() {
+        val source = tmp.newFile("parent.zip")
+        writeNestedZip(source, linkedMapOf("a/b" to byteArrayOf(1), "a" to byteArrayOf(2)))
+        val dest = tmp.newFolder()
+        val before = source.readBytes()
+        assertTrue(makeEngine().run(source, dest) is LowSpaceRunResult.Failed)
+        assertArrayEquals(before, source.readBytes())
+        assertTrue(dest.listFiles()!!.isEmpty())
+    }
+
+    @Test
     fun rejectsEmptyZipCleanly() {
         val empty = tmp.newFile("empty.zip")
         ZipOutputStream(FileOutputStream(empty)).use { /* empty */ }
