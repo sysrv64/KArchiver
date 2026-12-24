@@ -267,7 +267,7 @@ fun SettingsAppearanceScreen(
         Column(verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
             SettingSwitch(
                 index = 0,
-                count = 3,
+                count = 5,
                 title = stringResource(R.string.settings_elevated_top_bar),
                 subtitle = stringResource(R.string.settings_elevated_top_bar_subtitle),
                 checked = settings.barLifted,
@@ -275,18 +275,34 @@ fun SettingsAppearanceScreen(
             )
             SettingSwitch(
                 index = 1,
-                count = 3,
+                count = 5,
                 title = stringResource(R.string.settings_micro_animations),
                 subtitle = stringResource(R.string.settings_micro_animations_subtitle),
                 checked = settings.microAnimations,
                 onCheckedChange = { scope.launch { repo.setMicroAnimations(it) } }
+            )
+            SettingSwitch(
+                index = 2,
+                count = 5,
+                title = stringResource(R.string.settings_translucent_fab),
+                subtitle = stringResource(R.string.settings_translucent_fab_subtitle),
+                checked = settings.translucentFab,
+                onCheckedChange = { scope.launch { repo.setTranslucentFab(it) } }
+            )
+            SettingSwitch(
+                index = 3,
+                count = 5,
+                title = stringResource(R.string.settings_dim_fab_menu),
+                subtitle = stringResource(R.string.settings_dim_fab_menu_subtitle),
+                checked = settings.dimFabMenu,
+                onCheckedChange = { scope.launch { repo.setDimFabMenu(it) } }
             )
             SegmentedListItem(
                 onClick = {
                     haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
                     showResetDrawerConfirm = true
                 },
-                shapes = ListItemDefaults.segmentedShapes(index = 2, count = 3),
+                shapes = ListItemDefaults.segmentedShapes(index = 4, count = 5),
                 colors = ListItemDefaults.segmentedColors(
                     containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
                 ),

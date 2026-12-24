@@ -83,6 +83,15 @@ class DrawerTabsTest {
     }
 
     @Test
+    fun createButtonAndMenuDimmingHaveIndependentDefaults() {
+        val defaults = AppSettings()
+        assertFalse(defaults.translucentFab)
+        assertTrue(defaults.dimFabMenu)
+        assertTrue(defaults.copy(translucentFab = true).dimFabMenu)
+        assertFalse(defaults.copy(dimFabMenu = false).translucentFab)
+    }
+
+    @Test
     fun appSettingsDerivedFlagsReflectDrawerTabs() {
         val defaultSettings = AppSettings()
         assertTrue(defaultSettings.historyEnabled)

@@ -1162,13 +1162,6 @@ private fun FileGridCard(
 
 
 @Composable
-internal fun CenterLoading() {
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        LoadingIndicator()
-    }
-}
-
-@Composable
 internal fun EmptyState(query: String, modifier: Modifier = Modifier.fillMaxSize()) {
     Box(modifier, contentAlignment = Alignment.Center) {
         Column(

@@ -170,6 +170,10 @@
     <string name="settings_section_interface">界面</string>
     <string name="settings_elevated_top_bar">悬浮顶栏</string>
     <string name="settings_elevated_top_bar_subtitle">使用更明亮的顶栏表面，与内容区域区分。</string>
+    <string name="settings_translucent_fab">半透明新建按钮</string>
+    <string name="settings_translucent_fab_subtitle">菜单收起时，将加号按钮设为半透明。</string>
+    <string name="settings_dim_fab_menu">新建菜单背景变暗</string>
+    <string name="settings_dim_fab_menu_subtitle">打开新建菜单时调暗文件列表。</string>
     <string name="settings_micro_animations">微动画</string>
     <string name="settings_micro_animations_subtitle">在界面中启用过渡、弹性动效与图标动画。</string>
     <string name="settings_reset_drawer_tabs">重置侧边栏标签</string>

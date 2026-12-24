@@ -1044,6 +1044,8 @@ fun KArchiverRoot(
                 vm = vm,
                 confirmDelete = settings?.confirmDelete != false,
                 autoRefresh = settings?.autoRefresh == true,
+                translucentFab = settings?.translucentFab == true,
+                dimFabMenu = settings?.dimFabMenu != false,
                 equalShapes = settings?.equalShapes == true,
                 externalFile = externalSheetFile,
                 onExternalHandled = { externalSheetFile = null },

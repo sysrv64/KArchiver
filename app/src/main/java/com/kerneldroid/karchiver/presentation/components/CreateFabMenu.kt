@@ -25,6 +25,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.res.stringResource
 import com.kerneldroid.karchiver.R
@@ -34,6 +35,7 @@ enum class CreateKind { FOLDER, FILE }
 @Composable
 fun CreateFabMenu(
     expanded: Boolean,
+    translucent: Boolean = false,
     onExpandedChange: (Boolean) -> Unit,
     onCreateFolder: () -> Unit,
     onCreateFile: () -> Unit,
@@ -44,6 +46,7 @@ fun CreateFabMenu(
         modifier = modifier,
         button = {
             ToggleFloatingActionButton(
+                modifier = Modifier.alpha(if (translucent && !expanded) 0.72f else 1f),
                 checked = expanded,
                 onCheckedChange = onExpandedChange
             ) {

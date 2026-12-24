@@ -170,6 +170,10 @@
     <string name="settings_section_interface">Интерфейс</string>
     <string name="settings_elevated_top_bar">Приподнятая верхняя панель</string>
     <string name="settings_elevated_top_bar_subtitle">Выделять верхнюю панель более светлой поверхностью.</string>
+    <string name="settings_translucent_fab">Полупрозрачная кнопка «+»</string>
+    <string name="settings_translucent_fab_subtitle">Пока меню закрыто, сквозь кнопку виден список файлов.</string>
+    <string name="settings_dim_fab_menu">Затемнение под меню «+»</string>
+    <string name="settings_dim_fab_menu_subtitle">Затемнять фон при открытии меню создания файлов и папок.</string>
     <string name="settings_micro_animations">Микро-анимации</string>
     <string name="settings_micro_animations_subtitle">Плавные переходы, пружинная физика и анимации иконок в интерфейсе.</string>
     <string name="settings_reset_drawer_tabs">Сбросить вкладки меню</string>

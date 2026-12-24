@@ -170,6 +170,10 @@
     <string name="settings_section_interface">Interface</string>
     <string name="settings_elevated_top_bar">Elevated top bar</string>
     <string name="settings_elevated_top_bar_subtitle">Use a lighter, raised top bar above the content surface.</string>
+    <string name="settings_translucent_fab">Translucent create button</string>
+    <string name="settings_translucent_fab_subtitle">Make the + button semi-transparent when its menu is closed.</string>
+    <string name="settings_dim_fab_menu">Dim the background</string>
+    <string name="settings_dim_fab_menu_subtitle">Dim the file list behind the open create menu.</string>
     <string name="settings_micro_animations">Micro-animations</string>
     <string name="settings_micro_animations_subtitle">Enable transitions, spring motion, and icon animations across the interface.</string>
     <string name="settings_reset_drawer_tabs">Reset drawer tabs</string>

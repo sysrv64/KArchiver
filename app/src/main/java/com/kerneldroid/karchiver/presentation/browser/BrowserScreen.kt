@@ -51,7 +51,8 @@ import androidx.compose.material3.SuggestionChip
 import com.kerneldroid.karchiver.data.BrowserQuickFilter
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
-import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -113,6 +114,8 @@ fun BrowserScreen(
     vm: BrowserViewModel,
     confirmDelete: Boolean = true,
     autoRefresh: Boolean = false,
+    translucentFab: Boolean = false,
+    dimFabMenu: Boolean = true,
     equalShapes: Boolean = false,
     externalFile: File? = null,
     onExternalHandled: () -> Unit = {},
@@ -199,6 +202,13 @@ fun BrowserScreen(
     var pendingExtract by remember { mutableStateOf<File?>(null) }
     var createKind by remember { mutableStateOf<CreateKind?>(null) }
     var fabMenuExpanded by rememberSaveable { mutableStateOf(false) }
+    val canCreate = !searchActive && !state.isSelectionMode && vm.clipboard == null && state.accessIssue == null
+    LaunchedEffect(canCreate) {
+        if (!canCreate) fabMenuExpanded = false
+    }
+    val dismissMenu = Modifier
+        .background(MaterialTheme.colorScheme.scrim.copy(alpha = if (dimFabMenu) 0.32f else 0f))
+        .clickable(interactionSource = null, indication = null) { fabMenuExpanded = false }
     var fabMenuHeight by remember { mutableIntStateOf(0) }
     var fabMenuCollapsedHeight by remember { mutableIntStateOf(Int.MAX_VALUE) }
     val pullRefreshState = rememberPullToRefreshState()
@@ -390,7 +400,7 @@ fun BrowserScreen(
         snackbarHost = { DismissibleSnackbarHost(snackbar, Modifier.navigationBarsPadding()) },
         floatingActionButton = {
             AnimatedVisibility(
-                visible = !searchActive && !state.isSelectionMode && vm.clipboard == null && state.accessIssue == null,
+                visible = canCreate,
                 enter = fadeIn(KArchiverMotion.fastFade) +
                     scaleIn(initialScale = 0.8f, animationSpec = KArchiverMotion.snappyFloat) +
                     slideInVertically(KArchiverMotion.snappySpatial) { it / 3 },
@@ -434,6 +444,7 @@ fun BrowserScreen(
                     )
                     CreateFabMenu(
                         expanded = fabMenuExpanded,
+                        translucent = translucentFab,
                         onExpandedChange = { fabMenuExpanded = it },
                         onCreateFolder = { createKind = CreateKind.FOLDER },
                         onCreateFile = { createKind = CreateKind.FILE },
@@ -554,10 +565,13 @@ fun BrowserScreen(
                         }
                     }
                 }
+                if (fabMenuExpanded && canCreate) Box(Modifier.matchParentSize().then(dismissMenu))
             }
         }
     ) { padding ->
         val chipMode = when {
+            state.accessIssue != null -> 2
+            !searchActive && state.items.isEmpty() && state.quickFilter == null -> 2
             !searchActive -> 0 // Universal quick-filter chips
             state.query.isBlank() && searchHistory.isNotEmpty() -> 1 // Search history chips
             else -> 2 // Collapsed during active search query
@@ -721,6 +735,36 @@ fun BrowserScreen(
                         .padding(horizontal = 12.dp, vertical = 6.dp)
                 )
             }
+            val showPullInfo = state.accessIssue == null &&
+                (pullRefreshState.distanceFraction > 0.08f || refreshing)
+            LaunchedEffect(showPullInfo, state.currentDir) {
+                if (showPullInfo) vm.ensureFolderSize(state.currentDir)
+            }
+            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = showPullInfo,
+                    enter = fadeIn(KArchiverMotion.fastFade) +
+                        expandVertically(
+                            animationSpec = KArchiverMotion.snappySize,
+                            expandFrom = Alignment.Top
+                        ) +
+                        scaleIn(initialScale = 0.96f, animationSpec = KArchiverMotion.snappyFloat),
+                    exit = fadeOut(KArchiverMotion.fastFade) +
+                        shrinkVertically(
+                            animationSpec = KArchiverMotion.snappySize,
+                            shrinkTowards = Alignment.Top
+                        )
+                ) {
+                    val matchingSize = folderSize.path == state.currentDir.absolutePath
+                    FolderPullInfoCard(
+                        currentDir = state.currentDir,
+                        items = state.items,
+                        folderSizeBytes = if (matchingSize) folderSize.bytes else null,
+                        isCalculatingSize = !matchingSize || folderSize.isCalculating,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                    )
+                }
+            }
             Box(Modifier.fillMaxWidth().weight(1f)) {
                 PullToRefreshBox(
                     isRefreshing = refreshing,
@@ -733,7 +777,7 @@ fun BrowserScreen(
                         val upAction: (() -> Unit)? = if (vm.canGoUp()) { { vm.navigateUp() } } else null
                         val accessIssue = state.accessIssue
                         when {
-                            showLoadingUi && state.items.isEmpty() -> CenterLoading()
+                            showLoadingUi && state.items.isEmpty() -> Unit
                             state.items.isEmpty() && upAction == null && accessIssue != null ->
                                 AccessBlockedState(issue = accessIssue)
                             state.items.isEmpty() && upAction == null -> Column(Modifier.fillMaxSize()) {
@@ -753,7 +797,7 @@ fun BrowserScreen(
                                 equalShapes = equalShapes,
                                 onSelectionChange = vm::setSelection,
                                 tabletGridState = tabletGridState,
-                                headerContent = browserChipsHeader,
+                                headerContent = if (chipMode == 2) null else browserChipsHeader,
                                 contextActions = itemContextActions,
                                 onDropUris = handleDropUris
                             )
@@ -765,49 +809,12 @@ fun BrowserScreen(
                                 onNavigateUp = upAction,
                                 equalShapes = equalShapes,
                                 onSelectionChange = vm::setSelection,
-                                headerContent = browserChipsHeader,
+                                headerContent = if (chipMode == 2) null else browserChipsHeader,
                                 contextActions = itemContextActions,
                                 onDropUris = handleDropUris
                             )
                         }
                     }
-                }
-                val showPullInfo = pullRefreshState.distanceFraction > 0.08f || refreshing
-                LaunchedEffect(showPullInfo, state.currentDir) {
-                    if (showPullInfo) vm.ensureFolderSize(state.currentDir)
-                }
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth()
-                ) {
-                    AnimatedVisibility(
-                        visible = showPullInfo,
-                        enter = fadeIn(KArchiverMotion.fastFade) +
-                            expandVertically(
-                                animationSpec = KArchiverMotion.snappySize,
-                                expandFrom = Alignment.Top
-                            ) +
-                            scaleIn(initialScale = 0.96f, animationSpec = KArchiverMotion.snappyFloat),
-                        exit = fadeOut(KArchiverMotion.fastFade) +
-                            shrinkVertically(
-                                animationSpec = KArchiverMotion.snappySize,
-                                shrinkTowards = Alignment.Top
-                            )
-                    ) {
-                        val matchingSize = folderSize.path == state.currentDir.absolutePath
-                        FolderPullInfoCard(
-                            currentDir = state.currentDir,
-                            items = state.items,
-                            folderSizeBytes = if (matchingSize) folderSize.bytes else null,
-                            isCalculatingSize = !matchingSize || folderSize.isCalculating,
-                            modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 10.dp)
-                        )
-                    }
-                    PullToRefreshDefaults.LoadingIndicator(
-                        state = pullRefreshState,
-                        isRefreshing = refreshing,
-                        modifier = Modifier.padding(top = 6.dp)
-                    )
                 }
                 SelectionBottomBar(
                     modifier = Modifier
@@ -940,6 +947,7 @@ fun BrowserScreen(
                 )
             }
         }
+        if (fabMenuExpanded && canCreate) Box(Modifier.fillMaxSize().then(dismissMenu))
     }
 
     if (showSortSheet) {

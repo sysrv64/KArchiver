@@ -298,6 +298,9 @@ internal fun Breadcrumbs(
             .padding(start = 16.dp, end = 8.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
+    if (scroll.canScrollBackward) {
+        Text("…", style = MaterialTheme.typography.labelMedium)
+    }
     Row(
         modifier = Modifier
             .weight(1f)
@@ -538,6 +541,7 @@ internal fun ancestorsOf(
 }
 
 @Composable
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 internal fun FolderPullInfoCard(
     currentDir: File,
     items: List<FileItem>,
@@ -555,7 +559,6 @@ internal fun FolderPullInfoCard(
             }.getOrNull()
         }
     }
-    val folderLabel = currentDir.name.ifEmpty { currentDir.absolutePath }
     Surface(
         shape = RoundedCornerShape(20.dp),
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -582,23 +585,16 @@ internal fun FolderPullInfoCard(
                     modifier = Modifier.size(18.dp)
                 )
                 Text(
-                    text = folderLabel,
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
-                Text(
                     text = stringResource(R.string.browser_pull_counts, folderCount, fileCount),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1
                 )
             }
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
+            androidx.compose.foundation.layout.FlowRow(
+                itemVerticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 storageStats?.let { (freeBytes, totalBytes) ->
@@ -649,9 +645,9 @@ internal fun FolderPullInfoCard(
             }
             storageStats?.let { (freeBytes, totalBytes) ->
                 if (totalBytes > 0L) {
-                    val usedFraction = ((totalBytes - freeBytes).toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
+                    val freeFraction = (freeBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
                     LinearProgressIndicator(
-                        progress = { usedFraction },
+                        progress = { freeFraction },
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(3.dp)
