@@ -166,7 +166,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-private object RootRoute {
+internal object RootRoute {
     const val BROWSER = "browser"
     const val HOME = "home"
     const val HISTORY = "history"
@@ -268,9 +268,10 @@ private fun DeviceDrawerRow(
 }
 
 @Composable
-fun KArchiverRoot(
-    incomingFile: File? = null,
-    onIncomingHandled: () -> Unit = {}
+internal fun AppShell(
+    incomingFile: File?,
+    onIncomingHandled: () -> Unit,
+    drawerTools: @Composable (BrowserViewModel, (String) -> Unit) -> Unit = { _, _ -> }
 ) {
     val context = LocalContext.current
     val settingsRepo = remember { SettingsRepository(context.applicationContext) }
@@ -588,6 +589,7 @@ fun KArchiverRoot(
                             style = MaterialTheme.typography.titleLarge,
                             modifier = Modifier.padding(horizontal = 28.dp, vertical = 16.dp)
                         )
+                        if (ready) drawerTools(vm, ::selectDestination)
                         ReorderableColumn(
                             items = drawerTabs,
                             itemKey = { it.id },

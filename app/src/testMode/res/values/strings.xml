@@ -1,0 +1,35 @@
+<resources>
+    <string name="app_name" translatable="false">KArchiver Test</string>
+    <string name="lab_test">Test Mode</string>
+    <string name="lab_live">Live</string>
+    <string name="lab_real_warning">Actions affect real tasks.</string>
+    <string name="lab_info">Simulated tasks only. Changing the scenario or count resets the queue.</string>
+    <string name="lab_scenario">Scenario · %1$s</string>
+    <string name="lab_count">Tasks · %1$d</string>
+    <string name="lab_interval">Tick · %1$d ms (0 = manual)</string>
+    <string name="lab_step">Advance one tick</string>
+    <string name="lab_fail">Fail running tasks (EIO)</string>
+    <string name="lab_resume">Resume paused tasks</string>
+    <string name="lab_reset">Reset scenario</string>
+    <string name="lab_probe">Bridge · %1$d MiB · %2$s · Short by %3$d B</string>
+    <string name="lab_switch_live">Show real tasks</string>
+    <string name="lab_ui">Appearance</string>
+    <string name="lab_states">Components</string>
+    <string name="lab_backend">Backend</string>
+    <string name="lab_workspace_info">Create a new folder in app storage. File operations are real. Recents will scan this folder until you switch back.</string>
+    <string name="lab_rows">Long list · %1$d files</string>
+    <string name="lab_apk">Copy the installed test APK (uses extra space)</string>
+    <string name="lab_library">Record visits and move sample copies to Trash</string>
+    <string name="lab_generate">Create and open samples</string>
+    <string name="lab_recents">Recents · samples only</string>
+    <string name="lab_font">Font scale · %1$s</string>
+    <string name="lab_theme">Theme · %1$s</string>
+    <string name="lab_motion_toggle">Micro animations</string>
+    <string name="lab_shape">Equal shapes</string>
+    <string name="lab_folders">Thematic folders</string>
+    <string name="lab_reset_ui">Restore system scale and direction</string>
+    <string name="lab_backend_info">Run checks on temporary archives in the app cache. No user archives are opened.</string>
+    <string name="lab_run">Run backend checks</string>
+    <string name="lab_preview_info">Preview only. Try Documents as a duplicate name. Use dummy passwords.</string>
+    <string name="lab_restore_tabs">Restore hidden tabs</string>
+</resources>

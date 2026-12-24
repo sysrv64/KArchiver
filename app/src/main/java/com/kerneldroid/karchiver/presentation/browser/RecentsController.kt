@@ -1,6 +1,7 @@
 package com.kerneldroid.karchiver.presentation.browser
 
 import android.content.Context
+import com.kerneldroid.karchiver.presentation.buildRecentRoots
 import com.kerneldroid.karchiver.data.FileItem
 import com.kerneldroid.karchiver.data.FileSystemRepository
 import com.kerneldroid.karchiver.data.SortBy
@@ -60,7 +61,7 @@ internal class RecentsController(
             try {
                 val result = withContext(Dispatchers.IO) {
                     scanRecents(
-                        roots = roots,
+                        roots = buildRecentRoots(roots),
                         listDir = { dir ->
                             repo.listDir(
                                 dir,

@@ -93,17 +93,32 @@ private fun finishedStatusIcon(status: TaskStatus): AppSymbol = when (status) {
 }
 
 @Composable
-fun ProcessesScreen(
+internal fun LiveProcesses(
     onBack: () -> Unit,
-    modifier: Modifier = Modifier,
-    barLifted: Boolean = false,
+    barLifted: Boolean,
+    modifier: Modifier,
+    actions: @Composable () -> Unit = {}
+) {
+    val tasks by TaskManager.tasks.collectAsStateWithLifecycle()
+    ProcessesContent(
+        onBack, barLifted, modifier, tasks, TaskManager::cancel,
+        TaskManager::remove, TaskManager::clearFinished, actions
+    )
+}
 
+@Composable
+internal fun ProcessesContent(
+    onBack: () -> Unit,
+    barLifted: Boolean,
+    modifier: Modifier,
+    tasks: List<ArchiveTask>,
+    onCancel: (Long) -> Unit,
+    onRemove: (Long) -> Unit,
+    onClear: () -> Unit,
+    actions: @Composable () -> Unit
 ) {
     val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
-    val tasks by TaskManager.tasks.collectAsStateWithLifecycle()
-    val activeCount by TaskManager.activeCount.collectAsStateWithLifecycle()
-
     val active = tasks.filter { it.isActive }
     val finished = tasks.filter { !it.isActive }
 
@@ -124,8 +139,9 @@ fun ProcessesScreen(
                     }
                 },
                 actions = {
+                    actions()
                     if (finished.isNotEmpty()) {
-                        IconButton(onClick = { haptics.performHapticFeedback(HapticFeedbackType.VirtualKey); TaskManager.clearFinished() }) {
+                        IconButton(onClick = { haptics.performHapticFeedback(HapticFeedbackType.VirtualKey); onClear() }) {
                             Icon(AppSymbols.Close, stringResource(R.string.archive_clear_finished))
                         }
                     }
@@ -144,10 +160,10 @@ fun ProcessesScreen(
                 ) {
                     if (active.isNotEmpty()) {
                         item(key = "active-header") {
-                            SectionLabel(stringResource(R.string.archive_section_active), activeCount)
+                            SectionLabel(stringResource(R.string.archive_section_active), active.size)
                         }
                         itemsIndexed(active, key = { _, task -> "active-${task.id}" }) { index, task ->
-                            ActiveTaskRow(task, context, index, active.size)
+                            ActiveTaskRow(task, context, index, active.size, onCancel)
                         }
                     }
                     if (finished.isNotEmpty()) {
@@ -155,7 +171,7 @@ fun ProcessesScreen(
                             SectionLabel(stringResource(R.string.archive_section_finished), finished.size)
                         }
                         itemsIndexed(finished, key = { _, task -> "finished-${task.id}" }) { index, task ->
-                            FinishedTaskRow(task, context, index, finished.size)
+                            FinishedTaskRow(task, context, index, finished.size, onRemove)
                         }
                     }
                     item {
@@ -175,7 +191,13 @@ private fun SectionLabel(title: String, count: Int) {
 }
 
 @Composable
-private fun ActiveTaskRow(task: ArchiveTask, context: android.content.Context, index: Int, count: Int) {
+private fun ActiveTaskRow(
+    task: ArchiveTask,
+    context: android.content.Context,
+    index: Int,
+    count: Int,
+    onCancel: (Long) -> Unit
+) {
     val statusLabel = stringResource(activeStatusRes(task.status))
     val fraction = task.fraction
     SegmentedListItem(
@@ -196,11 +218,11 @@ private fun ActiveTaskRow(task: ArchiveTask, context: android.content.Context, i
         },
         trailingContent = {
             if (task.cooperativePause) {
-                TextButton(onClick = { TaskManager.cancel(task.id) }) {
+                TextButton(onClick = { onCancel(task.id) }) {
                     Text(stringResource(R.string.low_space_zip_pause))
                 }
             } else {
-                IconButton(onClick = { TaskManager.cancel(task.id) }) {
+                IconButton(onClick = { onCancel(task.id) }) {
                     Icon(AppSymbols.Close, stringResource(R.string.archive_cancel))
                 }
             }
@@ -272,7 +294,13 @@ private fun ActiveTaskRow(task: ArchiveTask, context: android.content.Context, i
 }
 
 @Composable
-private fun FinishedTaskRow(task: ArchiveTask, context: android.content.Context, index: Int, count: Int) {
+private fun FinishedTaskRow(
+    task: ArchiveTask,
+    context: android.content.Context,
+    index: Int,
+    count: Int,
+    onRemove: (Long) -> Unit
+) {
     val statusLabel = stringResource(finishedStatusRes(task.status))
     val (badgeBg, badgeFg) = when (task.status) {
         TaskStatus.DONE -> MaterialTheme.colorScheme.primaryContainer to MaterialTheme.colorScheme.onPrimaryContainer
@@ -298,7 +326,7 @@ private fun FinishedTaskRow(task: ArchiveTask, context: android.content.Context,
             }
         },
         trailingContent = {
-            IconButton(onClick = { TaskManager.remove(task.id) }) {
+            IconButton(onClick = { onRemove(task.id) }) {
                 Icon(AppSymbols.Close, stringResource(R.string.archive_remove))
             }
         }
