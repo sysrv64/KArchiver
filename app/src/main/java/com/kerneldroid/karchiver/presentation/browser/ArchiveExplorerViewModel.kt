@@ -257,36 +257,6 @@ class ArchiveExplorerViewModel(
         }
     }
 
-    fun selectedTotalBytes(): Long {
-        val selected = _state.value.selected
-        if (selected.isEmpty()) return 0L
-        val entries = cachedListing?.entries.orEmpty()
-        if (entries.isEmpty()) {
-            return _state.value.rows.filter { it.path in selected && !it.isDir }.sumOf { it.size.coerceAtLeast(0L) }
-        }
-        val fileTargets = HashSet<String>()
-        val dirPrefixes = ArrayList<String>()
-        for (sel in selected) {
-            val norm = normalizeArchiveEntryPath(sel)
-            if (norm.isEmpty()) continue
-            val row = _state.value.rows.firstOrNull { it.path == sel }
-            if (row?.isDir == true || sel.endsWith('/')) {
-                dirPrefixes.add("$norm/")
-            } else {
-                fileTargets.add(norm)
-            }
-        }
-        var total = 0L
-        for (entry in entries) {
-            if (entry.isDir) continue
-            val norm = normalizeArchiveEntryPath(entry.name)
-            if (norm in fileTargets || dirPrefixes.any { norm.startsWith(it) }) {
-                total += entry.size.coerceAtLeast(0L)
-            }
-        }
-        return total
-    }
-
     @Volatile
     private var lastErrorDetail: String? = null
 
@@ -800,7 +770,7 @@ class ArchiveExplorerViewModel(
             if (parts.size > 1) {
                 dirFlags.add(childPath)
                 if (!isDirEntry) {
-                    sizes[childPath] = (sizes[childPath] ?: 0L) + entry.size
+                    sizes[childPath] = addEntryBytes(sizes[childPath] ?: 0L, entry.size)
                 }
             } else {
                 if (isDirEntry) {
@@ -810,9 +780,9 @@ class ArchiveExplorerViewModel(
                     }
                 } else {
                     if (dirFlags.contains(childPath)) {
-                        sizes[childPath] = (sizes[childPath] ?: 0L) + entry.size
+                        sizes[childPath] = addEntryBytes(sizes[childPath] ?: 0L, entry.size)
                     } else {
-                        sizes[childPath] = entry.size
+                        sizes[childPath] = entry.size.coerceAtLeast(0L)
                     }
                 }
             }

@@ -142,22 +142,26 @@ fun FileOverflowMenu(
     onBatchRename: (() -> Unit)? = null,
     onProperties: () -> Unit,
     onShare: (() -> Unit)? = null,
-    onOpenWith: () -> Unit,
-    onCopyPath: (() -> Unit)? = null
+    onOpenWith: (() -> Unit)?,
+    onCopyPath: (() -> Unit)? = null,
+    copyPathLabel: String? = null,
+    showProperties: Boolean = single
 ) {
     var showFavSubmenu by remember { mutableStateOf(false) }
     LaunchedEffect(expanded) {
         if (!expanded) showFavSubmenu = false
     }
     val hasFavActions = favoriteState != null && onAddFavorites != null && onRemoveFavorites != null
-    val showTopGroup = single || (!single && onBatchRename != null) || hasFavActions
+    val showTopGroup = showProperties || (single && onRename != null) ||
+        (!single && onBatchRename != null) || hasFavActions
+    val showBottomGroup = onShare != null || (single && onOpenWith != null) || onCopyPath != null
     DropdownMenuPopup(
         expanded = expanded && !showFavSubmenu,
         onDismissRequest = onDismiss
     ) {
         if (showTopGroup) {
             DropdownMenuGroup(
-                shapes = MenuDefaults.groupShape(index = 0, count = 2)
+                shapes = MenuDefaults.groupShape(index = 0, count = if (showBottomGroup) 2 else 1)
             ) {
                 if (single && onRename != null) {
                     DropdownMenuItem(
@@ -173,7 +177,7 @@ fun FileOverflowMenu(
                         onClick = { onDismiss(); onBatchRename() }
                     )
                 }
-                if (single) {
+                if (showProperties) {
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.action_properties)) },
                         trailingIcon = { Icon(AppSymbols.Info, null, Modifier.size(20.dp)) },
@@ -227,7 +231,6 @@ fun FileOverflowMenu(
                 }
             }
         }
-        val showBottomGroup = onShare != null || single || onCopyPath != null
         if (showBottomGroup) {
             if (showTopGroup) Spacer(Modifier.height(3.dp))
             DropdownMenuGroup(
@@ -243,7 +246,7 @@ fun FileOverflowMenu(
                         onClick = { onDismiss(); onShare() }
                     )
                 }
-                if (single) {
+                if (single && onOpenWith != null) {
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.action_open_with)) },
                         trailingIcon = { Icon(AppSymbols.OpenInNew, null, Modifier.size(20.dp)) },
@@ -252,7 +255,7 @@ fun FileOverflowMenu(
                 }
                 if (onCopyPath != null) {
                     DropdownMenuItem(
-                        text = { Text(stringResource(R.string.browser_copy_path)) },
+                        text = { Text(copyPathLabel ?: stringResource(R.string.browser_copy_path)) },
                         trailingIcon = { Icon(AppSymbols.ContentCopy, null, Modifier.size(20.dp)) },
                         onClick = { onDismiss(); onCopyPath() }
                     )
@@ -1233,10 +1236,7 @@ fun copyPaths(context: Context, files: List<File>, quote: Boolean = false) {
 }
 
 internal fun joinPaths(files: List<File>, quote: Boolean): String =
-    files.joinToString(" ") { file ->
-        val path = file.absolutePath
-        if (quote) "'" + path.replace("'", "'\\''") + "'" else path
-    }
+    files.joinToString(" ") { formatClipboardPath(it.absolutePath, quote) }
 
 internal fun ResolveInfo.isKArchiverText(context: Context): Boolean =
     activityInfo.packageName == context.packageName &&

@@ -45,6 +45,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import android.content.ClipData
+import android.content.ClipboardManager
+import com.kerneldroid.karchiver.data.formatBytes
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
@@ -227,8 +230,10 @@ fun ArchiveExplorerRoute(
     var addError by remember(archive.absolutePath) { mutableStateOf<String?>(null) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var showCompressDialog by remember { mutableStateOf(false) }
-    var showOverflow by remember { mutableStateOf(false) }
-    var showDestMenu by remember { mutableStateOf(false) }
+    val menuKey = remember(archive, state.selected, state.insidePath, state.isLoading, canEdit) { Any() }
+    var showOverflow by remember(menuKey) { mutableStateOf(false) }
+    var showDestMenu by remember(menuKey) { mutableStateOf(false) }
+    var showSelectionInfo by remember(menuKey) { mutableStateOf(false) }
     var destCut by remember { mutableStateOf(false) }
     var propsTarget by remember { mutableStateOf<String?>(null) }
     var pendingTreeCut by remember(archive.absolutePath) { mutableStateOf(false) }
@@ -310,7 +315,8 @@ fun ArchiveExplorerRoute(
     }
 
     val rowsByPath = remember(state.rows) { state.rows.associateBy { it.path } }
-    val items = remember(state.rows) {
+    val selection = remember(rowsByPath, state.selected) { ArchiveSelection(rowsByPath, state.selected) }
+    val items = remember(archive, state.rows) {
         state.rows.map { row ->
             val vFile = if (row.path.isEmpty()) archive else File(archive, row.path)
             FileItem(
@@ -323,7 +329,7 @@ fun ArchiveExplorerRoute(
             )
         }
     }
-    val virtualSelected = remember(state.selected) {
+    val virtualSelected = remember(archive, state.selected) {
         state.selected.map { path ->
             if (path.isEmpty()) archive.absolutePath else File(archive, path).absolutePath
         }.toSet()
@@ -333,6 +339,7 @@ fun ArchiveExplorerRoute(
             currentDir = if (state.insidePath.isEmpty()) archive else File(archive, state.insidePath),
             items = items,
             selected = virtualSelected,
+            isSelectionMode = virtualSelected.isNotEmpty(),
             viewMode = viewMode
         )
     }
@@ -343,10 +350,13 @@ fun ArchiveExplorerRoute(
         return if (abs == base) "" else abs.removePrefix(base + "/")
     }
 
-    fun selectedVirtualFiles(): List<File> {
-        return state.selected.map { path ->
-            if (path.isEmpty()) archive else File(archive, path)
-        }
+    fun copyEntryPaths() {
+        val copied = runCatching {
+            val clipboard = checkNotNull(context.getSystemService(ClipboardManager::class.java))
+            clipboard.setPrimaryClip(ClipData.newPlainText("paths", selection.clipboardText(quoteCopyPath)))
+        }.isSuccess
+        val message = if (copied) R.string.browser_paths_copied else R.string.archive_copy_failed
+        scope.launch { snackbar.showSnackbar(context.getString(message)) }
     }
 
     suspend fun stageSelectionToCache(tag: String, paths: List<String>): File? {
@@ -356,7 +366,10 @@ fun ArchiveExplorerRoute(
         var created = false
         try {
             withContext(Dispatchers.IO) { created = dir.mkdir() }
-            if (!created) return null
+            if (!created) {
+                addError = context.getString(R.string.archive_extract_entries_failed)
+                return null
+            }
             if (!vm.extractPaths(paths, dir)) return null
             keep = true
             return dir
@@ -505,12 +518,14 @@ fun ArchiveExplorerRoute(
         val paths = state.selected.toList()
         scope.launch {
             val dir = stageSelectionToCache("share", paths) ?: return@launch
-            val files = paths.mapNotNull { path ->
-                val rel = normalizeArchiveEntryPath(path)
-                if (rel.isEmpty()) null else File(dir, rel).takeIf { it.isFile }
+            val files = withContext(Dispatchers.IO) {
+                paths.mapNotNull { path ->
+                    val rel = normalizeArchiveEntryPath(path)
+                    if (rel.isEmpty()) null else File(dir, rel).takeIf { it.isFile }
+                }
             }
-            if (files.isEmpty()) {
-                addError = context.getString(R.string.archive_nothing_to_share)
+            if (files.size != paths.size || files.isEmpty()) {
+                addError = context.getString(R.string.archive_cannot_share)
                 withContext(Dispatchers.IO) { runCatching { deleteSingle(dir) } }
                 return@launch
             }
@@ -773,29 +788,18 @@ fun ArchiveExplorerRoute(
             label = "archivePreviewSelectionHeader"
         ) { selecting ->
             if (selecting) {
-                val selectedArchiveBytes = remember(state.selected, state.rows, state.isLoading) {
-                    vm.selectedTotalBytes()
-                }
+                val allSelected = state.rows.isNotEmpty() && state.rows.all { it.path in state.selected }
                 SelectionTopBar(
                     count = state.selected.size,
-                    allSelected = state.rows.isNotEmpty() && state.rows.all { state.selected.contains(it.path) },
-                    selectedSizeBytes = selectedArchiveBytes,
+                    allSelected = allSelected,
+                    selectedSizeBytes = selection.bytes,
                     onClose = vm::clearSelection,
                     onSelectAll = {
-                        if (state.rows.isNotEmpty() && state.rows.all { state.selected.contains(it.path) }) {
-                            vm.clearSelection()
-                        } else {
-                            for (row in state.rows) {
-                                if (!state.selected.contains(row.path)) vm.toggleSelect(row.path)
-                            }
-                        }
+                        if (allSelected) vm.clearSelection()
+                        else vm.setSelection(rowsByPath.keys)
                     },
                     onInvertSelection = {
-                        val current = state.selected.toSet()
-                        vm.clearSelection()
-                        for (row in state.rows) {
-                            if (row.path !in current) vm.toggleSelect(row.path)
-                        }
+                        vm.setSelection(rowsByPath.keys.filterNotTo(LinkedHashSet()) { it in state.selected })
                     },
                     windowInsets = WindowInsets(0, 0, 0, 0)
                 )
@@ -979,8 +983,21 @@ fun ArchiveExplorerRoute(
                     )
                 }
             }
-            val canShareSelection = state.selected.isNotEmpty() && state.selected.none { path ->
-                rowsByPath[normalizeArchiveEntryPath(path)]?.isDir == true || rowsByPath[path]?.isDir == true
+            val archiveOverflow: @Composable () -> Unit = {
+                FileOverflowMenu(
+                    expanded = showOverflow && selection.valid && !state.isLoading,
+                    onDismiss = { showOverflow = false },
+                    single = selection.single != null,
+                    showProperties = selection.valid,
+                    onProperties = {
+                        val row = selection.single
+                        if (row == null) showSelectionInfo = true else propsTarget = row.path
+                    },
+                    onShare = if (canEdit && selection.canShare) { { shareSelection() } } else null,
+                    onOpenWith = if (selection.canOpenWith) { { openWithSelection() } } else null,
+                    onCopyPath = { copyEntryPaths() },
+                    copyPathLabel = stringResource(R.string.archive_copy_paths)
+                )
             }
             Box(
                 modifier = Modifier.align(Alignment.BottomCenter)
@@ -988,30 +1005,20 @@ fun ArchiveExplorerRoute(
             ) {
                 if (canEdit) {
                     SelectionBottomBar(
-                        visible = selectionMode && !state.isLoading,
+                        visible = selection.valid && !state.isLoading,
                         canExtract = selectionMode,
-                        onCopy = { showDestMenu(false) },
+                        onCopy = null,
                         onCut = { showDestMenu(true) },
                         onDelete = { showDeleteConfirm = true },
                         onCompress = { showCompressDialog = true },
                         onExtract = { showDestMenu(false) },
                         onShare = null,
                         onOpenOverflow = { showOverflow = true },
-                        overflowContent = {
-                            FileOverflowMenu(
-                                expanded = showOverflow,
-                                onDismiss = { showOverflow = false },
-                                single = state.selected.size == 1,
-                                onProperties = { propsTarget = state.selected.singleOrNull() },
-                                onShare = if (canShareSelection) { { shareSelection() } } else null,
-                                onOpenWith = { openWithSelection() },
-                                onCopyPath = null
-                            )
-                        }
+                        overflowContent = archiveOverflow
                     )
                 } else {
                     androidx.compose.animation.AnimatedVisibility(
-                        visible = selectionMode && !state.isLoading,
+                        visible = selection.valid && !state.isLoading,
                         enter = if (microAnimations) fadeIn(KArchiverMotion.fastFade) +
                             slideInVertically(KArchiverMotion.snappySpatial) { (it * 0.4f).toInt() } else EnterTransition.None,
                         exit = if (microAnimations) fadeOut(KArchiverMotion.fastFade) +
@@ -1037,7 +1044,7 @@ fun ArchiveExplorerRoute(
                                     expandedShadowElevation = 0.dp,
                                     collapsedShadowElevation = 0.dp,
                                     content = {
-                                        if (canShareSelection) {
+                                        if (selection.canShare) {
                                             IconButton(onClick = { shareSelection() }) {
                                                 Icon(AppSymbols.Share, stringResource(R.string.action_share))
                                             }
@@ -1054,21 +1061,11 @@ fun ArchiveExplorerRoute(
                                             ) {
                                                 Icon(AppSymbols.FolderOpen, stringResource(R.string.archive_extract))
                                             }
-                                            if (state.selected.size == 1) {
-                                                Box {
-                                                    IconButton(onClick = { showOverflow = true }) {
-                                                        Icon(AppSymbols.MoreVert, stringResource(R.string.archive_more_actions))
-                                                    }
-                                                    FileOverflowMenu(
-                                                        expanded = showOverflow,
-                                                        onDismiss = { showOverflow = false },
-                                                        single = true,
-                                                        onProperties = { propsTarget = state.selected.singleOrNull() },
-                                                        onShare = null,
-                                                        onOpenWith = { openWithSelection() },
-                                                        onCopyPath = null
-                                                    )
+                                            Box {
+                                                IconButton(onClick = { showOverflow = true }) {
+                                                    Icon(AppSymbols.MoreVert, stringResource(R.string.archive_more_actions))
                                                 }
+                                                archiveOverflow()
                                             }
                                         }
                                     }
@@ -1340,6 +1337,23 @@ fun ArchiveExplorerRoute(
                 TextButton(onClick = vm::dismissPasswordPrompt) {
                     Text(stringResource(R.string.action_cancel))
                 }
+            }
+        )
+    }
+
+    if (showSelectionInfo && selection.valid) {
+        AlertDialog(
+            onDismissRequest = { showSelectionInfo = false },
+            title = { Text(stringResource(R.string.action_properties)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(archive.name, maxLines = 2)
+                    Text(stringResource(R.string.browser_pull_counts, selection.folders, selection.files))
+                    Text(formatBytes(selection.bytes))
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showSelectionInfo = false }) { Text(stringResource(R.string.action_close)) }
             }
         )
     }

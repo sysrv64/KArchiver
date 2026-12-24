@@ -367,7 +367,7 @@ internal fun SelectionBottomBar(
     modifier: Modifier = Modifier,
     visible: Boolean,
     canExtract: Boolean,
-    onCopy: () -> Unit,
+    onCopy: (() -> Unit)?,
     onCut: () -> Unit,
     onDelete: () -> Unit,
     onCompress: () -> Unit,
@@ -411,7 +411,9 @@ internal fun SelectionBottomBar(
                     expandedShadowElevation = 0.dp,
                     collapsedShadowElevation = 0.dp,
                     content = {
-                        IconButton(onClick = onCopy) { Icon(AppSymbols.ContentCopy, stringResource(R.string.action_copy)) }
+                        if (onCopy != null) {
+                            IconButton(onClick = onCopy) { Icon(AppSymbols.ContentCopy, stringResource(R.string.action_copy)) }
+                        }
                         IconButton(onClick = onCut) { Icon(AppSymbols.ContentCut, stringResource(R.string.action_cut)) }
                         IconButton(onClick = onDelete) {
                             Icon(AppSymbols.Delete, stringResource(R.string.action_delete), tint = MaterialTheme.colorScheme.error)

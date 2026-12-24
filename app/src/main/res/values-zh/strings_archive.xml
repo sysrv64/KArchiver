@@ -86,4 +86,6 @@
     <string name="archive_partial_extraction">已解压可用的条目。已跳过现有项目，并保留了原压缩包。</string>
     <string name="archive_destination_uncertain">无法检查现有项目。请选择一个空文件夹。</string>
     <string name="archive_would_replace_source">其中一个条目将覆盖压缩包本身。请选择“跳过”、“两者都保留”或其他文件夹。</string>
+    <string name="archive_copy_paths">复制压缩包内路径</string>
+    <string name="archive_copy_failed">无法复制压缩包内路径</string>
 </resources>
