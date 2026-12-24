@@ -51,6 +51,7 @@ import androidx.compose.material3.SuggestionChip
 import com.kerneldroid.karchiver.data.BrowserQuickFilter
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
@@ -772,7 +773,13 @@ fun BrowserScreen(
                     onRefresh = ::refreshFolder,
                     state = pullRefreshState,
                     modifier = Modifier.fillMaxSize(),
-                    indicator = {}
+                    indicator = {
+                        PullToRefreshDefaults.LoadingIndicator(
+                            state = pullRefreshState,
+                            isRefreshing = refreshing,
+                            modifier = Modifier.align(Alignment.TopCenter).padding(top = 6.dp)
+                        )
+                    }
                 ) {
                     Box(Modifier.fillMaxSize()) {
                         val upAction: (() -> Unit)? = if (vm.canGoUp()) { { vm.navigateUp() } } else null
