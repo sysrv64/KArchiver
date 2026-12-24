@@ -40,7 +40,7 @@ internal object ApkIconLoader {
         cache.get(cacheKey(path, lastModified, size))
 
     suspend fun load(context: Context, file: File): Bitmap? {
-        val key = cacheKey(file)
+        val key = withContext(Dispatchers.IO) { cacheKey(file) }
         cache.get(key)?.let { return it }
         return gate.withPermit {
             cache.get(key)?.let { return@withPermit it }

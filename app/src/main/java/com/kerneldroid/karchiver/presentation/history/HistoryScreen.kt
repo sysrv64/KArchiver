@@ -80,7 +80,7 @@ import com.kerneldroid.karchiver.data.history.groupHistory
 import com.kerneldroid.karchiver.data.history.relativeTime
 import com.kerneldroid.karchiver.data.history.sectionFor
 import com.kerneldroid.karchiver.presentation.browser.copyPath
-import com.kerneldroid.karchiver.presentation.browser.rememberEntrySymbol
+import com.kerneldroid.karchiver.presentation.browser.LibraryPreview
 import com.kerneldroid.karchiver.presentation.components.SearchableTopBar
 import com.kerneldroid.karchiver.presentation.components.RoundedTopScaffold
 import com.kerneldroid.karchiver.presentation.components.ScrollTopButton
@@ -405,9 +405,17 @@ private fun HistoryItemRow(
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
         ),
         leadingContent = {
-            Icon(
-                rememberEntrySymbol(entry.name, entry.isDirectory),
-                null
+            LibraryPreview(
+                remember(entry) {
+                    com.kerneldroid.karchiver.data.FileItem(
+                        file = java.io.File(entry.path),
+                        name = entry.name,
+                        isDirectory = entry.isDirectory,
+                        extension = entry.name.substringAfterLast('.', "").lowercase(),
+                        size = entry.size,
+                        lastModified = entry.lastVisitedAt
+                    )
+                }
             )
         },
         supportingContent = {
