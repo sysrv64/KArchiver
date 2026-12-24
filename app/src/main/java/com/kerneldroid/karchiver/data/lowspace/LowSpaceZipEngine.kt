@@ -509,7 +509,7 @@ class LowSpaceZipEngine(
             usesZip64 = false,
             formatKind = kind,
             strategy = LowSpaceStrategy.TAIL_TRUNCATE,
-            requiresPassword = false,
+            requiresPassword = parsed.entries.any { it.encrypted },
             copyFallbackRequiredBytes = safeAdd(peak.copyPeakBytes, reserve)
         )
     }
@@ -676,7 +676,7 @@ class LowSpaceZipEngine(
                         onProgress, isCancelled
                     )
                     LowSpaceFormatKind.TAR, LowSpaceFormatKind.RAR -> runStored(
-                        kind,
+                        kind, pwBytes,
                         archiveCanonical, destCanonical, src, deleteEmptyZip,
                         initialReclaimed, initialFilesDone, initialFilesTotal,
                         onProgress, isCancelled
@@ -1005,6 +1005,7 @@ class LowSpaceZipEngine(
 
     private fun runStored(
         kind: LowSpaceFormatKind,
+        password: ByteArray?,
         archiveCanonical: File,
         destCanonical: File,
         src: MutableSource,
@@ -1022,8 +1023,11 @@ class LowSpaceZipEngine(
         val parsed = storedLayout(src, kind)
         val preflight = OutputPreflight(destCanonical, archiveCanonical, isCancelled)
         for (entry in parsed.entries) {
+            checkCancellation(isCancelled)
+            // Verify all encrypted members before reclaiming even a plaintext tail.
+            if (entry.encrypted) LowSpaceRar5.decode(src, entry, password).fill(0)
             preflight.check(entry.relativePath, entry.isDirectory, entry.size) {
-                hashMember(src, entry)
+                hashMember(src, entry, password)
             }
         }
         val totalFiles = if (initialFilesTotal >= 0) initialFilesTotal else parsed.entries.count { !it.isDirectory }
@@ -1047,8 +1051,17 @@ class LowSpaceZipEngine(
             }
             val newRetained = retained - batch.size
             val rar = kind == LowSpaceFormatKind.RAR
-            val boundary = if (!rar && newRetained == 0) 0L else batch.last().memberStartOffset
-            val trailer = if (rar) LowSpaceRarFormat.endHeader else ByteArray(TAR_TRAILER_BYTES)
+            val boundary = when {
+                newRetained > 0 -> batch.last().memberStartOffset
+                parsed.rar5 -> LowSpaceRar5.PREFIX_SIZE
+                rar -> LowSpaceRarFormat.PREFIX_SIZE
+                else -> 0L
+            }
+            val trailer = when {
+                parsed.rar5 -> LowSpaceRar5.endHeader
+                rar -> LowSpaceRarFormat.endHeader
+                else -> ByteArray(TAR_TRAILER_BYTES)
+            }
             val newSize = boundary + trailer.size
             if (newSize >= src.length) {
                 throw LowSpaceException(LowSpaceFailure.BAD_FORMAT, "$kind tail has no complete member to reclaim")
@@ -1085,7 +1098,7 @@ class LowSpaceZipEngine(
                         ) {
                             throw LowSpaceException(LowSpaceFailure.OVERWRITE_CONFLICT, "File already exists: ${entry.relativePath}")
                         }
-                        val digest = hashMember(src, entry)
+                        val digest = hashMember(src, entry, password)
                         if (hashFile(target) != digest) {
                             throw LowSpaceException(LowSpaceFailure.OVERWRITE_CONFLICT, "File already exists: ${entry.relativePath}")
                         }
@@ -1111,39 +1124,44 @@ class LowSpaceZipEngine(
                         var lastReport = 0L
                         val digest = sha256Digest()
                         val crc = entry.crc32?.let { CRC32() }
-                        val decoded = if (entry.rar29Compressed) LowSpaceRarFormat.decode(src, entry) else null
-                        FileOutputStream(tmpFile).use { out ->
-                            while (offset < entry.size) {
-                                checkCancellation(isCancelled)
-                                val toRead = minOf(inBuf.size.toLong(), entry.size - offset).toInt()
-                                if (decoded == null) {
-                                    src.readFully(entry.dataOffset + offset, inBuf, 0, toRead)
-                                } else {
-                                    decoded.copyInto(inBuf, 0, offset.toInt(), offset.toInt() + toRead)
-                                }
-                                digest.update(inBuf, 0, toRead)
-                                crc?.update(inBuf, 0, toRead)
-                                out.write(inBuf, 0, toRead)
-                                offset += toRead
-                                if (offset - lastReport >= PROGRESS_INTERVAL_BYTES) {
-                                    lastReport = offset
-                                    onProgress(
-                                        LowSpaceProgress(
-                                            phase = LowSpacePhase.EXTRACTING,
-                                            currentEntry = entry.relativePath,
-                                            filesDone = filesDone,
-                                            filesTotal = totalFiles,
-                                            bytesDone = bytesExtractedTotal + offset,
-                                            bytesTotal = totalUncompressed,
-                                            currentArchiveSize = src.length,
-                                            reclaimedBytes = reclaimed,
-                                            availableBytes = freeNow
+                        val decoded = decodeMember(src, entry, password)
+                        try {
+                            FileOutputStream(tmpFile).use { out ->
+                                while (offset < entry.size) {
+                                    checkCancellation(isCancelled)
+                                    val toRead = minOf(inBuf.size.toLong(), entry.size - offset).toInt()
+                                    if (decoded == null) {
+                                        src.readFully(entry.dataOffset + offset, inBuf, 0, toRead)
+                                    } else {
+                                        decoded.copyInto(inBuf, 0, offset.toInt(), offset.toInt() + toRead)
+                                    }
+                                    digest.update(inBuf, 0, toRead)
+                                    crc?.update(inBuf, 0, toRead)
+                                    out.write(inBuf, 0, toRead)
+                                    offset += toRead
+                                    if (offset - lastReport >= PROGRESS_INTERVAL_BYTES) {
+                                        lastReport = offset
+                                        onProgress(
+                                            LowSpaceProgress(
+                                                phase = LowSpacePhase.EXTRACTING,
+                                                currentEntry = entry.relativePath,
+                                                filesDone = filesDone,
+                                                filesTotal = totalFiles,
+                                                bytesDone = bytesExtractedTotal + offset,
+                                                bytesTotal = totalUncompressed,
+                                                currentArchiveSize = src.length,
+                                                reclaimedBytes = reclaimed,
+                                                availableBytes = freeNow
+                                            )
                                         )
-                                    )
+                                    }
                                 }
+                                out.flush()
+                                out.fd.sync()
                             }
-                            out.flush()
-                            out.fd.sync()
+                        } finally {
+                            decoded?.fill(0)
+                            if (entry.encrypted) inBuf.fill(0)
                         }
                         verifyStoredCrc(crc, entry.crc32)
                         val output = CutOutput(entry.relativePath, false, entry.size, digest.digest().toHex())
@@ -1253,7 +1271,10 @@ class LowSpaceZipEngine(
         var deleted = false
         var finalReclaimed = reclaimed
         val isRemovableEmpty = when (formatKind) {
-            LowSpaceFormatKind.RAR -> archiveSizeForProgress(archive) == LowSpaceRarFormat.PREFIX_SIZE + LowSpaceRarFormat.endHeader.size
+            LowSpaceFormatKind.RAR -> archiveSizeForProgress(archive) in listOf(
+                LowSpaceRarFormat.PREFIX_SIZE + LowSpaceRarFormat.endHeader.size,
+                LowSpaceRar5.PREFIX_SIZE + LowSpaceRar5.endHeader.size
+            )
             LowSpaceFormatKind.TAR -> archiveSizeForProgress(archive) == TAR_TRAILER_BYTES.toLong()
             else -> archiveSizeForProgress(archive) == 22L
         }
@@ -1324,8 +1345,10 @@ class LowSpaceZipEngine(
             val expectedCount = intent.remainingEntries
             val actualCount = if (expectedCount == 0) {
                 val exactlyEmpty = when (intent.formatKind) {
-                    LowSpaceFormatKind.RAR -> intent.boundary == LowSpaceRarFormat.PREFIX_SIZE &&
-                        intent.patch.contentEquals(LowSpaceRarFormat.endHeader)
+                    LowSpaceFormatKind.RAR -> (intent.boundary == LowSpaceRarFormat.PREFIX_SIZE &&
+                        intent.patch.contentEquals(LowSpaceRarFormat.endHeader)) ||
+                        (intent.boundary == LowSpaceRar5.PREFIX_SIZE && LowSpaceRar5.matches(projected) &&
+                            intent.patch.contentEquals(LowSpaceRar5.endHeader))
                     LowSpaceFormatKind.ZIP -> intent.boundary == 0L && intent.patch.size == 22 &&
                         intent.patch[0] == 0x50.toByte() && intent.patch[1] == 0x4b.toByte() &&
                         intent.patch[2] == 0x05.toByte() && intent.patch[3] == 0x06.toByte() &&
@@ -1788,9 +1811,19 @@ class LowSpaceZipEngine(
         if (isCancelled()) throw LowSpaceException(LowSpaceFailure.CANCELLED, "Extraction paused before shrinking")
     }
 
-    private fun hashMember(source: RandomAccessSource, entry: StoredMember): String {
-        if (entry.rar29Compressed) {
-            return sha256Digest().digest(LowSpaceRarFormat.decode(source, entry)).toHex()
+    private fun decodeMember(source: RandomAccessSource, entry: StoredMember, password: ByteArray?): ByteArray? = when {
+        entry.rar5Encoded -> LowSpaceRar5.decode(source, entry, password)
+        entry.rar29Compressed -> LowSpaceRarFormat.decode(source, entry)
+        else -> null
+    }
+
+    private fun hashMember(source: RandomAccessSource, entry: StoredMember, password: ByteArray?): String {
+        decodeMember(source, entry, password)?.let { decoded ->
+            try {
+                return sha256Digest().digest(decoded).toHex()
+            } finally {
+                decoded.fill(0)
+            }
         }
         return hashSourceRange(source, entry.dataOffset, entry.dataOffset + entry.size, entry.crc32)
     }

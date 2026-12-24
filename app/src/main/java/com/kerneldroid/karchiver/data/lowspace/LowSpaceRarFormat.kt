@@ -40,6 +40,7 @@ internal object LowSpaceRarFormat {
     }
 
     fun parse(source: RandomAccessSource, limits: LowSpaceLimits): StoredArchive {
+        if (LowSpaceRar5.matches(source)) return LowSpaceRar5.parse(source, limits)
         val length = source.length
         if (length < PREFIX_SIZE || !LowSpaceZipFormat.readBytes(source, 0, 7).contentEquals(marker)) unsupported()
         val main = header(source, 7)

@@ -76,6 +76,7 @@ object RustBridge {
     @JvmStatic external fun takeLastArchiveEditNotice(): String?
     @JvmStatic external fun takeArchiveEditNoticeForTask(taskId: Long): String?
     /** 0 moved, 1 conflict, 2 unavailable with no change, 3 I/O failure. */
+    @JvmStatic external fun lowspaceDecodeRar5(block: ByteArray, size: Int, password: ByteArray): ByteArray?
     @JvmStatic external fun lowspaceDecodeRar29(packed: ByteArray, size: Int, crc: Long): ByteArray?
     @JvmStatic external fun lowspaceRenameNoReplace(sourcePath: String, outputPath: String): Int
     @JvmStatic external fun lowspaceInspectJson(archivePath: String): String

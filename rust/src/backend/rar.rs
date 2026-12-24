@@ -105,6 +105,36 @@ fn molt_member_checks_size_and_crc() {
     assert!(decode_molt_member(&packed[..2], data.len(), crc).is_none());
 }
 
+/// Decode a single original RAR5 file block, including its encryption, hash
+/// and compression metadata. Molt retains the original archive descriptor.
+pub(crate) fn decode_molt_rar5(block: &[u8], size: usize, password: &[u8]) -> Option<Vec<u8>> {
+    const MAX_BYTES: usize = 8 * 1024 * 1024;
+    if block.len() > MAX_BYTES + 64 * 1024 || size > MAX_BYTES {
+        return None;
+    }
+    let mut frame = Vec::with_capacity(24 + block.len());
+    frame.extend_from_slice(b"Rar!\x1a\x07\x01\x00\xc5\x1a\x33\x32\x03\x01\x00\x00");
+    frame.extend_from_slice(block);
+    frame.extend_from_slice(&[0x19, 0xb2, 0x3a, 0x35, 3, 5, 0, 0]);
+    let options = || {
+        read_options(
+            (!password.is_empty()).then_some(password),
+            &Limits::default(),
+        )
+        .with_max_reader_workspace_bytes(64 * 1024 * 1024)
+        .with_max_member_output_bytes(size as u64)
+        .with_strict_member_sizes(true)
+    };
+    let archive = ArchiveReader::read_owned_with_options(frame, options()).ok()?;
+    let mut members = archive.members();
+    let member = members.next()?;
+    if member.is_solid() || member.crc32().is_none() || members.next().is_some() {
+        return None;
+    }
+    let output = archive.read_member_at_with_options(0, options()).ok()??;
+    (output.len() == size).then_some(output)
+}
+
 fn rar50_scratch_cap(limits: &Limits) -> u64 {
     // `rars::Rar50Scratch` admission reserves room for twice the declared
     // member size, so scale with `limits.max_entry_size` up to 64 GiB.

@@ -103,6 +103,94 @@ class LowSpaceRarFormatTest {
         }
     }
 
+    // Generated with rars 0.13.3, level 3, visible UTF-8 names and optional file encryption.
+    private val rar5 = (
+            "526172211a070100c51a3332030100004abab3581103061c041c00278cc66900000452415253726172732f302e31332e" +
+            "330a6d61726b65722d736368656d613d310a212ebddf1f02021c04981120bf0ecc4f800300106469722fd182d0b5d181" +
+            "d1822e747874c2811934433fb224aecb8d2607d9435fea4a0e173abf81e264da8bc0ec87f0de12020203040320c24124" +
+            "35000005612e74787461626319b23a3503050000"
+        ).chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+    private val protectedRar5 = (
+            "526172211a070100c51a3332030100004abab3581103061c041c00278cc66900000452415253726172732f302e31332e" +
+            "330a6d61726b65722d736368656d613d310a66ce430e5102033120049811208982bfb5800300106469722fd182d0b5d1" +
+            "81d1822e747874300100030f7571bd3d228e5ab19fdb604ab661737ecb1a094e8fdcc8ab5299ab39c929868cee52cb65" +
+            "6b9b24954f73bc4b28d5e690e63a08ab5a79d36450e266a9bb72f454586b41b2fdd17fb3442bc274587ccdb544020331" +
+            "10040320d4d72f1b000005612e747874300100030f7571bd3d228e5ab19fdb604ab661737ec798ea892d265a38f05e14" +
+            "3731eb61f5ee52cb656b9b24954f73bc4bc99e978577b88f5103abba998bc862d419b23a3503050000"
+        ).chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+
+    @Test fun extractsRar5WithUtf8AndChecksPasswordBeforeCut() {
+        for (encrypted in listOf(false, true)) {
+            val bytes = if (encrypted) protectedRar5 else rar5
+            val source = tmp.newFile().apply { writeBytes(bytes) }
+            val dest = tmp.newFolder()
+            val engine = LowSpaceZipEngine(tmp.newFolder())
+            val plan = engine.inspect(source, dest)
+            if (!LowSpaceRustBridge.isAvailable()) {
+                assertFalse(plan.eligible)
+                continue
+            }
+            assertTrue(plan.toString(), plan.eligible)
+            assertEquals(encrypted, plan.requiresPassword)
+            assertEquals(2203L, plan.totalUncompressedBytes)
+            if (encrypted) {
+                for (password in listOf("", "wrong")) {
+                    val failed = engine.run(source, dest, password = password.toCharArray()) as LowSpaceRunResult.Failed
+                    assertEquals(if (password.isEmpty()) LowSpaceFailure.PASSWORD_REQUIRED else LowSpaceFailure.WRONG_PASSWORD, failed.failure)
+                    assertArrayEquals(bytes, source.readBytes())
+                    assertTrue(dest.listFiles()!!.isEmpty())
+                }
+            }
+            val password = if (encrypted) "molt-check".toCharArray() else null
+            val result = engine.run(source, dest, false, password = password)
+            assertTrue(result.toString(), result is LowSpaceRunResult.Completed)
+            assertEquals("hello molt!".repeat(200), File(dest, "dir/тест.txt").readText())
+            assertEquals("abc", File(dest, "a.txt").readText())
+            assertArrayEquals(bytes.copyOf(16) + LowSpaceRar5.endHeader, source.readBytes())
+        }
+    }
+
+    @Test fun storedRar5UsesCrcAndRejectsBrokenHeadersOrTrailingData() {
+        val bytes = rar5.copyOf(16) + rar5.takeLast(34).toByteArray()
+        val source = tmp.newFile("store.cbr")
+        val engine = LowSpaceZipEngine(tmp.newFolder())
+        val dest = tmp.newFolder()
+        for (bad in listOf(bytes + 1.toByte(), bytes.clone().apply { this[16] = 0 }, bytes.clone().apply { this[lastIndex - 8] = 0 })) {
+            source.writeBytes(bad)
+            assertTrue(engine.run(source, dest) is LowSpaceRunResult.Failed)
+            assertArrayEquals(bad, source.readBytes())
+        }
+        source.writeBytes(bytes)
+        val result = engine.run(source, dest)
+        assertTrue(result.toString(), result is LowSpaceRunResult.Completed)
+        assertEquals("abc", File(dest, "a.txt").readText())
+    }
+
+    @Test fun rar5RemainderCanResumeAfterBatchBoundary() {
+        val block = rar5.takeLast(34).take(26).toByteArray()
+        val source = tmp.newFile("batch.rar")
+        source.outputStream().use { out ->
+            out.write(rar5.copyOf(16))
+            repeat(70) { index ->
+                index.toString().padStart(5, '0').toByteArray().copyInto(block, 18)
+                val crc = CRC32().apply { update(block, 4, 19) }.value
+                repeat(4) { block[it] = (crc shr (it * 8)).toByte() }
+                out.write(block)
+            }
+            out.write(LowSpaceRar5.endHeader)
+        }
+        val engine = LowSpaceZipEngine(tmp.newFolder())
+        val dest = tmp.newFolder()
+        var pause = false
+        val result = engine.run(source, dest, false, onProgress = {
+            if (it.phase == LowSpacePhase.SHRINKING) pause = true
+        }, isCancelled = { pause })
+        assertTrue(result.toString(), result is LowSpaceRunResult.Paused)
+        assertEquals(6, engine.inspect(source, dest).fileCount)
+        assertTrue(engine.run(source, dest) is LowSpaceRunResult.Completed)
+        assertEquals(70, dest.listFiles()!!.count { it.readText() == "abc" })
+    }
+
     private fun ByteArray.updateFileHeaderCrc() {
         val checksum = CRC32().apply { update(this@updateFileHeaderCrc, 22, 35) }.value
         this[20] = checksum.toByte()

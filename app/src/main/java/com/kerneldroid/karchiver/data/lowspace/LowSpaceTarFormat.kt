@@ -15,12 +15,15 @@ internal data class StoredMember(
     /** Exclusive offset after the payload and any format padding. */
     val memberEndOffset: Long,
     val crc32: Long? = null,
-    val rar29Compressed: Boolean = false
+    val rar29Compressed: Boolean = false,
+    val rar5Encoded: Boolean = false,
+    val encrypted: Boolean = false
 )
 
 internal class StoredArchive(
     val entries: List<StoredMember>,
-    val archiveSize: Long
+    val archiveSize: Long,
+    val rar5: Boolean = false
 )
 
 private const val TAR_BLOCK = 512L
