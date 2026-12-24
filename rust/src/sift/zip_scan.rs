@@ -1,0 +1,294 @@
+//! Budget central-directory allocation before constructing a general-purpose ZIP decoder.
+use super::*;
+use std::io::{self, BufReader};
+const CD_LIMIT: u64 = 4 * MIB;
+fn le16(b: &[u8], i: usize) -> u16 {
+    u16::from_le_bytes(b[i..i + 2].try_into().unwrap())
+}
+fn le32(b: &[u8], i: usize) -> u32 {
+    u32::from_le_bytes(b[i..i + 4].try_into().unwrap())
+}
+fn le64(b: &[u8], i: usize) -> u64 {
+    u64::from_le_bytes(b[i..i + 8].try_into().unwrap())
+}
+fn preflight(file: &mut File, len: u64) -> Result<(u64, u64, u64)> {
+    let tail_len = len.min(65535 + 22) as usize;
+    let start = len - tail_len as u64;
+    file.seek(SeekFrom::Start(start))?;
+    let mut tail = vec![0u8; tail_len];
+    file.read_exact(&mut tail)?;
+    let pos = tail
+        .windows(4)
+        .rposition(|x| x == b"PK\x05\x06")
+        .ok_or_else(|| ArchiveError::invalid("missing ZIP end"))?;
+    let end = &tail[pos..];
+    if end.len() < 22
+        || 22 + usize::from(le16(end, 20)) != end.len()
+        || le16(end, 4) != 0
+        || le16(end, 6) != 0
+        || le16(end, 8) != le16(end, 10)
+    {
+        return Err(ArchiveError::invalid("inconsistent or split ZIP end"));
+    }
+    let eocd = start + pos as u64;
+    let mut locator = [0u8; 20];
+    if eocd >= 20 {
+        file.seek(SeekFrom::Start(eocd - 20))?;
+        file.read_exact(&mut locator)?;
+    }
+    let (count, cd_size, offset, cd_end) = if locator[..4] == *b"PK\x06\x07" {
+        let at = le64(&locator, 8);
+        if le32(&locator, 4) != 0
+            || le32(&locator, 16) != 1
+            || at.checked_add(56) != Some(eocd - 20)
+        {
+            return Err(ArchiveError::Unsupported("noncanonical ZIP64 end".into()));
+        }
+        file.seek(SeekFrom::Start(at))?;
+        let mut buf = [0; 56];
+        file.read_exact(&mut buf)?;
+        if buf[..4] != *b"PK\x06\x06"
+            || le64(&buf, 4) != 44
+            || le32(&buf, 16) != 0
+            || le32(&buf, 20) != 0
+            || le64(&buf, 24) != le64(&buf, 32)
+        {
+            return Err(ArchiveError::invalid("invalid ZIP64 end"));
+        }
+        (le64(&buf, 32), le64(&buf, 40), le64(&buf, 48), at)
+    } else {
+        (
+            u64::from(le16(end, 10)),
+            u64::from(le32(end, 12)),
+            u64::from(le32(end, 16)),
+            eocd,
+        )
+    };
+    if count > MAX_ENTRIES as u64 || cd_size > CD_LIMIT {
+        return Err(ArchiveError::limit("Sift ZIP directory"));
+    }
+    if offset.checked_add(cd_size) != Some(cd_end) || count.saturating_mul(46) > cd_size {
+        return Err(ArchiveError::invalid("inconsistent ZIP directory bounds"));
+    }
+    Ok((count, offset, cd_end))
+}
+
+struct Gated<'a> {
+    file: File,
+    left: u64,
+    cancelled: &'a AtomicBool,
+}
+impl Read for Gated<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.cancelled.load(Ordering::Relaxed) {
+            return Err(io::Error::other("Sift cancelled"));
+        }
+        if !buf.is_empty() && self.left == 0 {
+            return Err(io::Error::other("Sift compressed read budget"));
+        }
+        let want = buf.len().min(self.left.min(usize::MAX as u64) as usize);
+        let n = self.file.read(&mut buf[..want])?;
+        self.left -= n as u64;
+        Ok(n)
+    }
+}
+impl Seek for Gated<'_> {
+    fn seek(&mut self, p: SeekFrom) -> io::Result<u64> {
+        if self.cancelled.load(Ordering::Relaxed) {
+            return Err(io::Error::other("Sift cancelled"));
+        }
+        self.file.seek(p)
+    }
+}
+
+fn parse_index(
+    mut file: File,
+    len: u64,
+    cx: &Context<'_>,
+) -> Result<(File, std::sync::Arc<zip::read::ZipArchiveMetadata>, usize)> {
+    let (count, offset, end) = preflight(&mut file, len)?;
+    file.seek(SeekFrom::Start(offset))?;
+    let mut verifier = BufReader::with_capacity(32 * 1024, file);
+    let mut cursor = offset;
+    for _ in 0..count {
+        cx.check()?;
+        let mut header = [0; 46];
+        verifier.read_exact(&mut header)?;
+        if header[..4] != *b"PK\x01\x02" {
+            return Err(ArchiveError::invalid("bad central directory entry"));
+        }
+        let skip = u64::from(le16(&header, 28))
+            + u64::from(le16(&header, 30))
+            + u64::from(le16(&header, 32));
+        cursor = cursor
+            .checked_add(46 + skip)
+            .filter(|v| *v <= end)
+            .ok_or_else(|| ArchiveError::invalid("ZIP directory overrun"))?;
+        verifier.seek_relative(skip as i64)?;
+    }
+    if cursor != end {
+        return Err(ArchiveError::invalid(
+            "unexpected trailing ZIP directory metadata",
+        ));
+    }
+    let input = BufReader::with_capacity(
+        32 * 1024,
+        Gated {
+            file: verifier.into_inner(),
+            left: 16 * MIB + cx.total_left().saturating_mul(4),
+            cancelled: cx.cancelled,
+        },
+    );
+    let config = zip::read::Config {
+        archive_offset: zip::read::ArchiveOffset::Known(0),
+    };
+    let zip = zip::ZipArchive::with_config(config, input).map_err(ArchiveError::backend)?;
+    let md = zip.metadata();
+    if md.has_duplicate_names() || md.len() as u64 != count {
+        return Err(ArchiveError::invalid("ambiguous ZIP directory"));
+    }
+    let weight = count as usize * 1200 + (end - offset) as usize * 3 + 8192;
+    Ok((zip.into_inner().into_inner().file, md, weight))
+}
+
+// No decoder or descriptor is retained. Per-grant FD scans never share this cache.
+type Meta = std::sync::Arc<zip::read::ZipArchiveMetadata>;
+#[derive(Clone, PartialEq, Eq)]
+struct Stamp {
+    hint: String,
+    len: u64,
+    inode: u64,
+    device: u64,
+    mtime: (i64, i64),
+    ctime: (i64, i64),
+}
+impl Stamp {
+    fn read(file: &File, hint: &str) -> Option<Self> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let m = file.metadata().ok()?;
+            Some(Self {
+                hint: hint.to_string(),
+                len: m.len(),
+                inode: m.ino(),
+                device: m.dev(),
+                mtime: (m.mtime(), m.mtime_nsec()),
+                ctime: (m.ctime(), m.ctime_nsec()),
+            })
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = (file, hint);
+            None
+        }
+    }
+}
+const CACHE_BYTES: usize = 8 * 1024 * 1024;
+type Slots = std::collections::VecDeque<(Stamp, Meta, usize)>;
+static CACHE: std::sync::LazyLock<std::sync::Mutex<Slots>> =
+    std::sync::LazyLock::new(Default::default);
+fn lookup(key: &Stamp) -> Option<Meta> {
+    let mut cache = CACHE.lock().unwrap_or_else(|p| p.into_inner());
+    let i = cache.iter().position(|s| s.0 == *key)?;
+    let slot = cache.remove(i)?;
+    let result = slot.1.clone();
+    cache.push_back(slot);
+    Some(result)
+}
+fn insert(key: Stamp, metadata: Meta, weight: usize) {
+    if weight > CACHE_BYTES {
+        return;
+    }
+    let mut cache = CACHE.lock().unwrap_or_else(|p| p.into_inner());
+    cache.retain(|(k, _, _)| k.hint != key.hint);
+    while cache.len() >= 16 || cache.iter().map(|s| s.2).sum::<usize>() + weight > CACHE_BYTES {
+        cache.pop_front();
+    }
+    cache.push_back((key, metadata, weight));
+}
+pub(super) fn scan(file: File, len: u64, hint: Option<&str>, cx: &mut Context<'_>) -> Result<()> {
+    let stamp = hint.and_then(|h| Stamp::read(&file, h));
+    let (file, md) = if let Some(hit) = stamp.as_ref().and_then(lookup) {
+        (file, hit)
+    } else {
+        let (file, md, weight) = parse_index(file, len, cx)?;
+        if let Some(k) = &stamp
+            && Stamp::read(&file, &k.hint).as_ref() == Some(k)
+        {
+            insert(k.clone(), md.clone(), weight);
+        }
+        (file, md)
+    };
+    let mut input = BufReader::with_capacity(
+        32 * 1024,
+        Gated {
+            file,
+            left: 8 * MIB + cx.total_left().saturating_mul(4),
+            cancelled: cx.cancelled,
+        },
+    );
+    for i in 0..md.len() {
+        if cx.done() {
+            break;
+        }
+        let e = md.entry(i).map_err(ArchiveError::backend)?;
+        let name = e
+            .name()
+            .unwrap_or_else(|_| String::from_utf8_lossy(e.name_raw()))
+            .into_owned();
+        let size = e.size();
+        let modified = e.last_modified().map(|d| {
+            let days = crate::time_util::days_from_civil(
+                i64::from(d.year()),
+                u32::from(d.month()),
+                u32::from(d.day()),
+            );
+            (days.max(0) as u64 * 86400
+                + u64::from(d.hour()) * 3600
+                + u64::from(d.minute()) * 60
+                + u64::from(d.second()))
+                * 1000
+        });
+        if !cx.record(&name, Some(size), modified, e.is_dir(), e.encrypted())? || e.is_symlink() {
+            continue;
+        }
+        // Other codecs expose no safe dictionary cap via ZipFile.
+        if !matches!(
+            e.compression(),
+            zip::CompressionMethod::Stored
+                | zip::CompressionMethod::Deflated
+                | zip::CompressionMethod::Bzip2
+        ) {
+            cx.unsupported();
+            continue;
+        }
+        if size
+            > e.compressed_size()
+                .saturating_mul(512)
+                .saturating_add(128 * 1024)
+        {
+            cx.limit();
+            continue;
+        }
+        match e.with_reader(&mut input, zip::ZipReadOptions::new()) {
+            Ok(mut entry) => {
+                if let Err(e) = cx.consume(&name, &mut entry, Some(size)) {
+                    cx.check()?;
+                    if matches!(e, ArchiveError::Io(_)) {
+                        cx.report.skipped_corrupt += 1;
+                    } else {
+                        return Err(e);
+                    }
+                }
+            }
+            Err(_) => cx.report.skipped_corrupt += 1,
+        }
+    }
+    if let Some(k) = stamp
+        && Stamp::read(&input.get_ref().file, &k.hint).as_ref() != Some(&k)
+    {
+        return Err(ArchiveError::invalid("Sift ZIP changed during search"));
+    }
+    Ok(())
+}

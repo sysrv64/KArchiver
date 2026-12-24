@@ -21,7 +21,7 @@ use crate::error::{ArchiveError, Result};
 use crate::format;
 use crate::io_util::{CODE_CANCELLED, CODE_OK, Limits, TaskGuard};
 
-fn with_safe_env<'local, T, F>(mut env: EnvUnowned<'local>, f: F) -> T
+pub(crate) fn with_safe_env<'local, T, F>(mut env: EnvUnowned<'local>, f: F) -> T
 where
     T: Default + 'local,
     F: FnOnce(&mut Env<'local>) -> T,
@@ -37,7 +37,7 @@ fn throw(env: &mut Env, msg: impl AsRef<str>) {
     );
 }
 
-fn read_string(env: &mut Env, value: &JString) -> Result<String> {
+pub(crate) fn read_string(env: &mut Env, value: &JString) -> Result<String> {
     value
         .try_to_string(env)
         .map_err(|e| ArchiveError::backend(format!("invalid Java string: {e}")))
@@ -780,7 +780,7 @@ fn do_set_entry_meta(
 
 /// Shared JNI string-result finisher so fd and path variants throw identical
 /// `RuntimeException` shapes with only the `op` label differing.
-fn finish_json_string<'local>(
+pub(crate) fn finish_json_string<'local>(
     env: &mut Env<'local>,
     op: &str,
     outcome: std::thread::Result<Result<String>>,
