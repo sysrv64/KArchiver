@@ -190,7 +190,7 @@ private enum class DrawerTab(
     FILES("files", RootRoute.BROWSER, R.string.library_drawer_files, AppSymbols.Folder, mandatory = true),
     HOME("home", RootRoute.HOME, R.string.library_drawer_home, AppSymbols.Home),
     RECENTS("recents", RootRoute.RECENTS, R.string.library_drawer_recents, AppSymbols.Schedule),
-    HISTORY("history", RootRoute.HISTORY, R.string.library_drawer_history, AppSymbols.History),
+    HISTORY("history", RootRoute.HISTORY, R.string.library_drawer_history, AppSymbols.Visibility),
     TRASH("trash", RootRoute.TRASH, R.string.library_drawer_trash, AppSymbols.Delete),
     PROCESSES("processes", RootRoute.PROCESSES, R.string.library_drawer_processes, AppSymbols.Memory),
     SETTINGS("settings", RootRoute.SETTINGS, R.string.library_drawer_settings, AppSymbols.Settings, mandatory = true);
@@ -582,7 +582,11 @@ fun KArchiverRoot(
                                 .statusBarsPadding()
                                 .onSizeChanged { drawerItemsHeightPx = it.height }
                         ) {
-                        Spacer(modifier = Modifier.height(12.dp))
+                        Text(
+                            text = stringResource(R.string.app_name),
+                            style = MaterialTheme.typography.titleLarge,
+                            modifier = Modifier.padding(horizontal = 28.dp, vertical = 16.dp)
+                        )
                         ReorderableColumn(
                             items = drawerTabs,
                             itemKey = { it.id },
@@ -610,6 +614,9 @@ fun KArchiverRoot(
                                         }
                                     }
                             ) {
+                            if (tab == DrawerTab.SETTINGS && tabIndex > 0) {
+                                HorizontalDivider(Modifier.padding(horizontal = 28.dp))
+                            }
                             DrawerTabRow(
                                 tab = tab,
                                 selected = backStack?.destination?.route == tab.route ||

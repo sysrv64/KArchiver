@@ -51,7 +51,7 @@ class DrawerTabsTest {
     fun migrationKeepsHistoryAndTrashPreferences() {
         val tabs = migrateDrawerTabs(historyEnabled = true, trashEnabled = true)
         assertEquals(
-            listOf("files", "home", "recents", "history", "trash", "settings"),
+            listOf("home", "files", "recents", "history", "trash", "settings"),
             tabs
         )
     }
@@ -59,7 +59,7 @@ class DrawerTabsTest {
     @Test
     fun migrationDropsDisabledTabs() {
         val tabs = migrateDrawerTabs(historyEnabled = false, trashEnabled = false)
-        assertEquals(listOf("files", "home", "recents", "settings"), tabs)
+        assertEquals(listOf("home", "files", "recents", "settings"), tabs)
     }
 
     @Test

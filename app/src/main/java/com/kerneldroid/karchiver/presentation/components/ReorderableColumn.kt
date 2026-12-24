@@ -131,6 +131,7 @@ fun <T> ReorderableColumn(
             val translation = when {
                 isDragging && settling && draggingIndex >= 0 -> settleOffset.value
                 isDragging -> effectiveDragOffset
+                effectiveDraggingIndex < 0 -> 0f
                 else -> animatedShift
             }
 
@@ -139,16 +140,16 @@ fun <T> ReorderableColumn(
                     modifier = Modifier
                         .fillMaxWidth()
                         .zIndex(if (isDragging) 2f else 0f)
-                        .shadow(elevation, RoundedCornerShape(30.dp), clip = false)
-                        .background(
-                            color = if (isDragging) MaterialTheme.colorScheme.surfaceContainerHighest else Color.Transparent,
-                            shape = RoundedCornerShape(30.dp)
-                        )
                         .graphicsLayer {
                             translationY = translation
                             scaleX = scale
                             scaleY = scale
                         }
+                        .shadow(elevation, RoundedCornerShape(30.dp), clip = false)
+                        .background(
+                            color = if (isDragging) MaterialTheme.colorScheme.surfaceContainerHighest else Color.Transparent,
+                            shape = RoundedCornerShape(30.dp)
+                        )
                         .pointerInput(index) {
                             val touchSlop = viewConfiguration.touchSlop
                             val longPressMs = viewConfiguration.longPressTimeoutMillis

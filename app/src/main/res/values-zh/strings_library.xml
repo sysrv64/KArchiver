@@ -2,7 +2,7 @@
     <string name="library_drawer_files">文件</string>
     <string name="library_drawer_home">首页</string>
     <string name="library_drawer_recents">最近</string>
-    <string name="library_drawer_history">历史记录</string>
+    <string name="library_drawer_history">访问记录</string>
     <string name="library_drawer_trash">回收站</string>
     <string name="library_drawer_processes">进程</string>
     <string name="library_drawer_settings">设置</string>
@@ -33,7 +33,7 @@
     <string name="library_recents_file">文件</string>
     <string name="library_recents_empty_title">暂无最近项目</string>
     <string name="library_recents_empty_sub">您更改的文件和文件夹将显示在这里</string>
-    <string name="library_history_title">历史记录</string>
+    <string name="library_history_title">访问记录</string>
     <string name="library_history_search_hint">搜索历史记录</string>
     <string name="library_desc_clear_history">清除历史记录</string>
     <string name="library_history_section_today">今天</string>

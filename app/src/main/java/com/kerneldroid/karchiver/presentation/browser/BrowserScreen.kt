@@ -920,7 +920,7 @@ fun BrowserScreen(
                 )
                 ClipboardFloatingBar(
                     modifier = Modifier
-                        .align(Alignment.BottomStart)
+                        .align(Alignment.BottomCenter)
                         .navigationBarsPadding(),
                     visible = !state.isSelectionMode && vm.clipboard != null,
                     count = vm.clipboard?.first?.size ?: 0,

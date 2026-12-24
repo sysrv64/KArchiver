@@ -23,7 +23,7 @@ const val DRAWER_TAB_TRASH = "trash"
 const val DRAWER_TAB_HISTORY = "history"
 const val DRAWER_TAB_PROCESSES = "processes"
 
-val DEFAULT_DRAWER_TABS = listOf("files", "home", "recents", "history", "settings")
+val DEFAULT_DRAWER_TABS = listOf("home", "files", "recents", "history", "settings")
 
 internal fun insertDrawerTab(current: List<String>, id: String): List<String> {
     val settingsIndex = current.indexOf("settings")
@@ -33,7 +33,7 @@ internal fun insertDrawerTab(current: List<String>, id: String): List<String> {
 }
 
 internal fun migrateDrawerTabs(historyEnabled: Boolean, trashEnabled: Boolean): List<String> {
-    val tabs = mutableListOf("files", "home", "recents")
+    val tabs = mutableListOf("home", "files", "recents")
     if (historyEnabled) tabs.add(DRAWER_TAB_HISTORY)
     if (trashEnabled) tabs.add(DRAWER_TAB_TRASH)
     tabs.add("settings")

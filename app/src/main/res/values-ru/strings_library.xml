@@ -2,7 +2,7 @@
     <string name="library_drawer_files">Файлы</string>
     <string name="library_drawer_home">Главная</string>
     <string name="library_drawer_recents">Недавние</string>
-    <string name="library_drawer_history">История</string>
+    <string name="library_drawer_history">Посещённые</string>
     <string name="library_drawer_trash">Корзина</string>
     <string name="library_drawer_processes">Процессы</string>
     <string name="library_drawer_settings">Настройки</string>
@@ -33,7 +33,7 @@
     <string name="library_recents_file">Файл</string>
     <string name="library_recents_empty_title">Нет недавних</string>
     <string name="library_recents_empty_sub">Изменённые файлы и папки появятся здесь</string>
-    <string name="library_history_title">История</string>
+    <string name="library_history_title">Посещённые</string>
     <string name="library_history_search_hint">Поиск по истории</string>
     <string name="library_desc_clear_history">Очистить историю</string>
     <string name="library_history_section_today">Сегодня</string>
