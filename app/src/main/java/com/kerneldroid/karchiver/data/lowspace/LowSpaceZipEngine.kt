@@ -760,27 +760,13 @@ class LowSpaceZipEngine(
 
             val filesBeforeBatch = filesDone
             val freeNow = queryFreeBytes(destCanonical)
-            val batchBudget = computeBatchBudget(freeNow)
+            val reserve = computeReserveBytes(parsed.cdSize, src.length)
+            val window = MoltBatchWindow(freeNow, reserve)
             val batch = ArrayList<ZipEntryRecord>()
-            var batchBytes = 0L
-            var largestInBatch = 0L
-            var idx = retained - 1
-            while (idx >= 0) {
-                val entry = parsed.physicalEntries[idx]
-                val footprint = if (entry.isDirectory) 0L else blockBytes(entry.uncompressedSize)
-                // Reserve one additional copy of the largest staged file in a grouped batch.
-                // A single large file may still fit via atomic rename or hard link.
-                val groupedBytes = batchBytes + footprint
-                val groupedMax = maxOf(largestInBatch, footprint)
-                if (batch.isNotEmpty() && (
-                        batch.size >= MAX_BATCH_FILES || groupedBytes > batchBudget ||
-                            (footprint > 0L && groupedBytes + groupedMax > freeNow)
-                        )
-                ) break
+            for (index in retained - 1 downTo 0) {
+                val entry = parsed.physicalEntries[index]
+                if (!window.include(if (entry.isDirectory) 0L else blockBytes(entry.uncompressedSize))) break
                 batch += entry
-                batchBytes = groupedBytes
-                largestInBatch = groupedMax
-                idx--
             }
 
             // Expand batch until residual size is strictly smaller than current archive size (or retained hits 0).
@@ -789,13 +775,12 @@ class LowSpaceZipEngine(
             var boundary = if (newRetained == 0) 0L else parsed.physicalEntries[newRetained].localOffset
             var newSize = boundary + trailer.size
             while (newSize >= src.length && newRetained > 0) {
-                if (batch.size >= MAX_BATCH_FILES) {
+                if (batch.size >= MoltBatchWindow.MAX_FILES) {
                     throw LowSpaceException(LowSpaceFailure.INSUFFICIENT_SPACE, "No bounded batch can shrink the ZIP")
                 }
                 newRetained--
                 val extra = parsed.physicalEntries[newRetained]
                 batch += extra
-                if (!extra.isDirectory) batchBytes += blockBytes(extra.uncompressedSize)
                 trailer = parsed.buildTrailer(newRetained)
                 boundary = if (newRetained == 0) 0L else parsed.physicalEntries[newRetained].localOffset
                 newSize = boundary + trailer.size
@@ -831,7 +816,7 @@ class LowSpaceZipEngine(
             val bytesToStage = batch.sumOf {
                 if (it.isDirectory || it.relativePath in preVerifiedFiles) 0L else blockBytes(it.uncompressedSize)
             }
-            if (newSize >= src.length || bytesToStage > freeNow) {
+            if (newSize >= src.length || bytesToStage > window.available) {
                 throw LowSpaceException(LowSpaceFailure.INSUFFICIENT_SPACE, "Not enough space for a shrinking ZIP batch")
             }
 
@@ -876,7 +861,7 @@ class LowSpaceZipEngine(
                             throw LowSpaceException(LowSpaceFailure.IO_ERROR, "Cannot create parent dir")
                         }
                         requireDirectOutputVolume(parent)
-                        if (queryFreeBytes(destCanonical) < blockBytes(entry.uncompressedSize)) {
+                        if (queryFreeBytes(destCanonical) < safeAdd(reserve, blockBytes(entry.uncompressedSize))) {
                             throw LowSpaceException(
                                 LowSpaceFailure.INSUFFICIENT_SPACE,
                                 "Not enough space for ${entry.relativePath}"
@@ -929,7 +914,7 @@ class LowSpaceZipEngine(
                 // Pause at a safe batch boundary. Once publishing begins, complete the current
                 // verified cut rather than leaving an unrecorded subset because of a Pause tap.
                 checkCancellation(isCancelled)
-                for (staged in pendingMoves) publishWithoutReplacing(staged, destCanonical)
+                for (staged in pendingMoves) publishWithoutReplacing(staged, destCanonical, reserve)
                 pendingMoves.clear()
                 syncOutputDirectories(destCanonical, dirtyDirs)
             } catch (e: Throwable) {
@@ -1031,27 +1016,13 @@ class LowSpaceZipEngine(
             }
             val filesBeforeBatch = filesDone
             val freeNow = queryFreeBytes(destCanonical)
-            val batchBudget = computeBatchBudget(freeNow)
+            val reserve = computeReserveBytes(0L, src.length)
+            val window = MoltBatchWindow(freeNow, reserve)
             val batch = ArrayList<TarEntryRecord>()
-            var batchBytes = 0L
-            var largestInBatch = 0L
-            var idx = retained - 1
-            while (idx >= 0) {
-                val entry = parsed.entries[idx]
-                val footprint = if (entry.isDirectory) 0L else blockBytes(entry.size)
-                // Reserve one additional copy of the largest staged file in a grouped batch.
-                // A single large file may still fit via atomic rename or hard link.
-                val groupedBytes = batchBytes + footprint
-                val groupedMax = maxOf(largestInBatch, footprint)
-                if (batch.isNotEmpty() && (
-                        batch.size >= MAX_BATCH_FILES || groupedBytes > batchBudget ||
-                            (footprint > 0L && groupedBytes + groupedMax > freeNow)
-                        )
-                ) break
+            for (index in retained - 1 downTo 0) {
+                val entry = parsed.entries[index]
+                if (!window.include(if (entry.isDirectory) 0L else blockBytes(entry.size))) break
                 batch += entry
-                batchBytes = groupedBytes
-                largestInBatch = groupedMax
-                idx--
             }
             val newRetained = retained - batch.size
             val boundary = if (newRetained == 0) 0L else batch.last().memberStartOffset
@@ -1108,7 +1079,7 @@ class LowSpaceZipEngine(
                         throw LowSpaceException(LowSpaceFailure.IO_ERROR, "Cannot create parent dir")
                     }
                     requireDirectOutputVolume(parent)
-                    if (queryFreeBytes(destCanonical) < blockBytes(entry.size)) {
+                    if (queryFreeBytes(destCanonical) < safeAdd(reserve, blockBytes(entry.size))) {
                         throw LowSpaceException(LowSpaceFailure.INSUFFICIENT_SPACE, "Not enough space for ${entry.relativePath}")
                     }
                     val tmpFile = File.createTempFile(".karchiver-", ".kpart", parent)
@@ -1157,7 +1128,7 @@ class LowSpaceZipEngine(
                 }
 
                 checkCancellation(isCancelled)
-                for (staged in pendingMoves) publishWithoutReplacing(staged, destCanonical)
+                for (staged in pendingMoves) publishWithoutReplacing(staged, destCanonical, reserve)
                 pendingMoves.clear()
                 syncOutputDirectories(destCanonical, dirtyDirs)
             } catch (e: Throwable) {
@@ -1659,7 +1630,7 @@ class LowSpaceZipEngine(
      * Native no-replace rename first, then an exclusive hard link, then CREATE_NEW copy.
      * Runtime errors other than a positive unsupported result must not route to another write.
      */
-    private fun publishWithoutReplacing(staged: StagedOutput, root: File) {
+    private fun publishWithoutReplacing(staged: StagedOutput, root: File, reserve: Long) {
         val (src, dst, evidence) = staged
         val relative = evidence.relativePath
         if (src.parentFile != dst.parentFile || resolveSafeChild(root, relative) != dst ||
@@ -1690,7 +1661,7 @@ class LowSpaceZipEngine(
             }
         }
 
-        if (queryFreeBytes(checkNotNull(dst.parentFile)) < blockBytes(evidence.length)) {
+        if (queryFreeBytes(checkNotNull(dst.parentFile)) < safeAdd(reserve, blockBytes(evidence.length))) {
             throw LowSpaceException(LowSpaceFailure.INSUFFICIENT_SPACE, "This storage needs room for a temporary copy of $relative")
         }
         var outputId: String? = null
@@ -1835,11 +1806,6 @@ class LowSpaceZipEngine(
         bb.get(bytes)
         if (bb.hasArray()) bb.array().fill(0)
         return bytes
-    }
-
-    private fun computeBatchBudget(availableBytes: Long): Long {
-        if (availableBytes <= 0L) return 0L
-        return (availableBytes / 8L).coerceIn(MIN_BATCH_BYTES, MAX_BATCH_BYTES).coerceAtMost(availableBytes)
     }
 
     private fun computeReserveBytes(cdSize: Long, archiveSize: Long): Long {
@@ -2042,9 +2008,6 @@ class LowSpaceZipEngine(
         fun blockBytes(bytes: Long): Long = ((bytes + STORAGE_BLOCK - 1) / STORAGE_BLOCK) * STORAGE_BLOCK
         const val IO_BUFFER_SIZE = 256 * 1024
         const val PROGRESS_INTERVAL_BYTES = 256L * 1024L
-        const val MAX_BATCH_FILES = 64
-        const val MIN_BATCH_BYTES = 128L * 1024L
-        const val MAX_BATCH_BYTES = 8L * 1024L * 1024L
         const val MIN_RESERVE_BYTES = 16L * 1024L * 1024L
         const val MAX_RESERVE_BYTES = 64L * 1024L * 1024L
     }
