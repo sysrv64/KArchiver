@@ -94,4 +94,5 @@
   <string name="low_space_zip_space_compact">需要 %1$s · 可用 %2$s</string>
   <string name="low_space_zip_space_fits_low_compact">仅低空间可容纳 · 可用 %1$s</string>
   <string name="low_space_zip_space_short_compact">缺少 %1$s · 可用 %2$s</string>
+    <string name="low_space_zip_via_saf">SAF 来源 · Molt 会缩小所选文档，文件将直接写入同一卷上的可写文件夹。保留空归档。</string>
 </resources>

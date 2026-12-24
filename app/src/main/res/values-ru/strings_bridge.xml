@@ -94,4 +94,5 @@
   <string name="low_space_zip_space_compact">Нужно %1$s · Свободно %2$s</string>
   <string name="low_space_zip_space_fits_low_compact">Влезет с экономией · Свободно %1$s</string>
   <string name="low_space_zip_space_short_compact">Не хватает %1$s · Свободно %2$s</string>
+    <string name="low_space_zip_via_saf">Источник SAF · Molt уменьшает выбранный документ. Файлы записываются напрямую в доступную папку на том же томе. Пустой архив сохраняется.</string>
 </resources>

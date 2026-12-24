@@ -1,6 +1,10 @@
 package com.kerneldroid.karchiver.presentation.browser
 
 import android.content.Context
+import android.content.ContentResolver
+import android.net.Uri
+import com.kerneldroid.karchiver.data.lowspace.SafLowSpaceArchiveAccess
+import com.kerneldroid.karchiver.data.storage.SafGrants
 import android.os.Build
 import android.os.Environment
 import androidx.compose.animation.AnimatedContent
@@ -157,6 +161,9 @@ internal fun BrowserExtractFlows(
     val lowSpaceEngine = remember(lowSpaceJournalDir) { createBrowserLowSpaceEngine(lowSpaceJournalDir) }
     val elevationMode by remember(vm) { vm.state.map { it.elevationMode } }
         .collectAsStateWithLifecycle(initialValue = "off")
+    val grants = remember(context) { SafGrants(context.applicationContext) }
+    val grantedTrees by vm.safGrants.collectAsStateWithLifecycle()
+    val resolver = context.applicationContext.contentResolver
     val storageVolumes by vm.volumes.collectAsStateWithLifecycle()
     val forcedProviderVolumes by vm.forcedSaf.collectAsStateWithLifecycle()
 
@@ -221,11 +228,11 @@ internal fun BrowserExtractFlows(
             file.name.endsWith(".cbz", ignoreCase = true) ||
             file.name.endsWith(".tar", ignoreCase = true)
         val storageAccess by produceState<ExtractStorageAccess?>(
-            null, file, checkDestination, storageVolumes, forcedProviderVolumes, elevationMode
+            null, file, checkDestination, storageVolumes, forcedProviderVolumes, elevationMode, grantedTrees
         ) {
             val dest = checkDestination
             value = if (dest == null) null else withContext(Dispatchers.IO) {
-                classifyExtractStorage(file, dest, storageVolumes, forcedProviderVolumes, elevationMode)
+                classifyExtractStorage(grants, file, dest, storageVolumes, forcedProviderVolumes, elevationMode)
             }
         }
         val access = storageAccess?.takeIf {
@@ -235,17 +242,17 @@ internal fun BrowserExtractFlows(
         // dialog layout does not collapse and re-expand (visible stall) when switching destinations.
         val displayAccess = access ?: storageAccess?.takeIf { it.archive == file && it.elevationMode == elevationMode }
         val needsExistingAccess = displayAccess?.route == LowSpaceRoute.NONE
-        val expectsPrivilegedSource = displayAccess?.route == LowSpaceRoute.PRIVILEGED_SOURCE
+        val descriptorSource = displayAccess?.route == LowSpaceRoute.PRIVILEGED_SOURCE || displayAccess?.route == LowSpaceRoute.SAF_SOURCE
         val canCheck = BuildConfig.BRIDGE_SPACE_CHECK && spaceCheckEnabled && Build.VERSION.SDK_INT >= 27 &&
             isLowSpaceArchive
         val lowSpaceAvailable = lowSpaceEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && isLowSpaceArchive
         val showLowSpaceOption = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
             isLowSpaceArchive && displayAccess?.route?.let { it != LowSpaceRoute.NONE } == true
         var spaceRefreshTick by remember(file.absolutePath, checkDestination?.absolutePath) { mutableStateOf(0) }
-        LaunchedEffect(needsExistingAccess, expectsPrivilegedSource) {
+        LaunchedEffect(needsExistingAccess, descriptorSource) {
             if (needsExistingAccess) useLowSpaceMode = false
-            if (needsExistingAccess || expectsPrivilegedSource) extractDeleteAfter = false
-            if (expectsPrivilegedSource) deleteEmptyZip = false
+            if (needsExistingAccess || descriptorSource) extractDeleteAfter = false
+            if (descriptorSource) deleteEmptyZip = false
         }
 
         val inspectedLowSpacePlan by produceState<RoutedLowSpacePlan?>(
@@ -266,15 +273,17 @@ internal fun BrowserExtractFlows(
             }
             value = withContext(Dispatchers.IO) {
                 val current = classifyExtractStorage(
-                    file, dest, vm.volumes.value, vm.forcedSaf.value, vm.state.value.elevationMode
+                    grants, file, dest, vm.volumes.value, vm.forcedSaf.value, vm.state.value.elevationMode
                 )
                 if (current.elevationMode != elevationMode) return@withContext null
-                val plan = withBrowserLowSpaceEngine(current, lowSpaceJournalDir, writable = false) { engine, source, _ ->
+                var inspectedIdentity: String? = null
+                val plan = withBrowserLowSpaceEngine(resolver, current, lowSpaceJournalDir, writable = false) { engine, source, identity ->
+                    inspectedIdentity = identity
                     engine.inspect(source, dest).copy(archive = file)
                 } ?: LowSpacePlan(
                     archive = file, destDir = dest, eligible = false, failure = LowSpaceFailure.IO_ERROR
                 )
-                RoutedLowSpacePlan(current, plan)
+                RoutedLowSpacePlan(current, plan, inspectedIdentity)
             }
         }
 
@@ -342,11 +351,11 @@ internal fun BrowserExtractFlows(
                             try {
                                 val result = withContext(Dispatchers.IO) {
                                     val current = classifyExtractStorage(
-                                        file, dest, vm.volumes.value, vm.forcedSaf.value, vm.state.value.elevationMode
+                                        grants, file, dest, vm.volumes.value, vm.forcedSaf.value, vm.state.value.elevationMode
                                     )
                                     if (current.elevationMode != elevationMode) return@withContext recoveryUnavailable()
                                     withBrowserLowSpaceEngine(
-                                        current, lowSpaceJournalDir, writable = true,
+                                        resolver, current, lowSpaceJournalDir, writable = true,
                                         expectedIdentity = pendingJob?.sourceIdentity
                                     ) { engine, source, _ -> engine.rollbackPendingCut(source, dest) }
                                         ?: recoveryUnavailable()
@@ -396,11 +405,11 @@ internal fun BrowserExtractFlows(
                                             val result = withContext(Dispatchers.IO) {
                                                 val dest = File(saved.job.destDir)
                                                 val current = classifyExtractStorage(
-                                                    file, dest, vm.volumes.value, vm.forcedSaf.value, vm.state.value.elevationMode
+                                                    grants, file, dest, vm.volumes.value, vm.forcedSaf.value, vm.state.value.elevationMode
                                                 )
                                                 if (current.elevationMode != elevationMode) return@withContext recoveryUnavailable()
                                                 withBrowserLowSpaceEngine(
-                                                    current, lowSpaceJournalDir, writable = false,
+                                                    resolver, current, lowSpaceJournalDir, writable = false,
                                                     expectedIdentity = saved.job.sourceIdentity
                                                 ) { engine, source, _ ->
                                                     engine.activateQuarantinedJob(saved.id, source, dest)
@@ -452,7 +461,7 @@ internal fun BrowserExtractFlows(
             val resumeIdentity = when {
                 resumeOnly -> pendingJob?.sourceIdentity
                 continuePaused -> activeSourceIdentity
-                else -> null
+                else -> inspectedLowSpacePlan?.takeIf { it.access == access }?.identity
             }
             activeLowSpaceDestination = dest
             if (!resumeOnly && !continuePaused) activeSourceIdentity = null
@@ -475,14 +484,17 @@ internal fun BrowserExtractFlows(
             ) { onProgress, shouldPause ->
                 var operationIdentity: String? = null
                 val current = classifyExtractStorage(
-                    file, dest, currentVolumes.value, currentForcedProviders.value, currentBrowserState.value.elevationMode
+                    grants, file, dest, currentVolumes.value, currentForcedProviders.value, currentBrowserState.value.elevationMode
                 )
                 val res = if (shouldPause()) {
                     LowSpaceRunResult.Paused(0, 0, 0L)
-                } else if (current.elevationMode != chosenElevation) {
+                } else if (current.elevationMode != chosenElevation ||
+                    (!resumeOnly && !continuePaused && current != access) ||
+                    (current.route == LowSpaceRoute.SAF_SOURCE && resumeIdentity == null)
+                ) {
                     LowSpaceRunResult.Failed(LowSpaceFailure.IO_ERROR, "Storage actor changed")
                 } else withBrowserLowSpaceEngine(
-                    current, lowSpaceJournalDir, writable = true, expectedIdentity = resumeIdentity
+                    resolver, current, lowSpaceJournalDir, writable = true, expectedIdentity = resumeIdentity
                 ) { engine, source, identity ->
                     operationIdentity = identity
                     if (resumeOnly) {
@@ -688,8 +700,10 @@ internal fun BrowserExtractFlows(
                                     }
                                 )
 
-                                if (expectsPrivilegedSource) {
-                                    val title = if (elevationMode == "root") {
+                                if (descriptorSource) {
+                                    val title = if (displayAccess?.route == LowSpaceRoute.SAF_SOURCE) {
+                                        R.string.low_space_zip_via_saf
+                                    } else if (elevationMode == "root") {
                                         R.string.low_space_zip_via_uid_zero
                                     } else R.string.low_space_zip_via_shizuku
                                     Text(
@@ -775,7 +789,7 @@ internal fun BrowserExtractFlows(
                                 }
 
                                 if (useLowSpaceMode && showLowSpaceOption && displayLowSpacePlan?.eligible == true) {
-                                    if (!expectsPrivilegedSource) Row(
+                                    if (!descriptorSource) Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .clip(RoundedCornerShape(12.dp))
@@ -1136,21 +1150,23 @@ private data class ExtractRecovery(
     val saved: List<QuarantinedLowSpaceJob>
 )
 
-private enum class LowSpaceRoute { DIRECT, PRIVILEGED_SOURCE, NONE }
+private enum class LowSpaceRoute { DIRECT, SAF_SOURCE, PRIVILEGED_SOURCE, NONE }
 
 private data class ExtractStorageAccess(
     val archive: File,
     val destination: File,
     val elevationMode: String,
-    val route: LowSpaceRoute
+    val route: LowSpaceRoute,
+    val document: Uri? = null
 )
 
-private data class RoutedLowSpacePlan(val access: ExtractStorageAccess, val plan: LowSpacePlan)
+private data class RoutedLowSpacePlan(val access: ExtractStorageAccess, val plan: LowSpacePlan, val identity: String?)
 
 private fun File.canonicalPathOrNull(): String? = runCatching { canonicalPath }.getOrNull()
 
 /** Only the selected source may be elevated. All publication still uses direct app access. */
-private fun classifyExtractStorage(
+private suspend fun classifyExtractStorage(
+    grants: SafGrants,
     archive: File,
     destination: File,
     volumes: List<AppVolume>,
@@ -1172,9 +1188,15 @@ private fun classifyExtractStorage(
         generateSequence(File(target)) { it.parentFile }.firstOrNull { it.exists() }
     }
     val directOutput = target != null && !protected(destination.absolutePath) && !protected(target) &&
-        !providerOnly(target) && closest?.isDirectory == true && closest.canWrite()
+        closest?.isDirectory == true && closest.canWrite()
+    val needsProvider = source != null && (providerOnly(source) || !archive.canRead() || !archive.canWrite())
+    val document = if (directOutput && needsProvider && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+        archive.absolutePath == source && !isAndroidSystemPath(source)
+    ) SafLowSpaceArchiveAccess.resolveDocument(grants, archive, volumes) else null
     val route = when {
-        !directOutput || source == null || providerOnly(source) -> LowSpaceRoute.NONE
+        !directOutput || source == null -> LowSpaceRoute.NONE
+        document != null -> LowSpaceRoute.SAF_SOURCE
+        providerOnly(source) || providerOnly(target) -> LowSpaceRoute.NONE
         !protected(archive.absolutePath) && !protected(source) && archive.canRead() && archive.canWrite() ->
             LowSpaceRoute.DIRECT
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
@@ -1184,7 +1206,7 @@ private fun classifyExtractStorage(
             LowSpaceRoute.PRIVILEGED_SOURCE
         else -> LowSpaceRoute.NONE
     }
-    return ExtractStorageAccess(archive, destination, elevationMode, route)
+    return ExtractStorageAccess(archive, destination, elevationMode, route, document)
 }
 
 private fun createBrowserLowSpaceEngine(journalDir: File, source: LowSpaceArchiveAccess? = null): LowSpaceZipEngine =
@@ -1201,6 +1223,7 @@ private fun createBrowserLowSpaceEngine(journalDir: File, source: LowSpaceArchiv
     )
 
 private fun savedLowSpaceActor(identity: String): String? = when {
+    identity.startsWith("saf:") -> "saf"
     identity.startsWith("shizuku:2000:") -> "shizuku:2000"
     identity.startsWith("shizuku:0:") -> "shizuku:0"
     else -> null
@@ -1211,6 +1234,7 @@ private fun recoveryUnavailable() = LowSpaceRecoveryResult.Refused(
 )
 
 private suspend fun <T : Any> withBrowserLowSpaceEngine(
+    resolver: ContentResolver,
     route: ExtractStorageAccess,
     journalDir: File,
     writable: Boolean,
@@ -1222,6 +1246,16 @@ private suspend fun <T : Any> withBrowserLowSpaceEngine(
         if (savedActor != null) return null
         return action(createBrowserLowSpaceEngine(journalDir), route.archive, null)
     }
+    if (route.route == LowSpaceRoute.SAF_SOURCE) {
+        val document = route.document ?: return null
+        if (expectedIdentity != null && savedActor != "saf") return null
+        val access = SafLowSpaceArchiveAccess.open(resolver, document, route.archive, writable) ?: return null
+        return access.use {
+            if (expectedIdentity != null && access.identity != expectedIdentity) return null
+            action(createBrowserLowSpaceEngine(journalDir, access), access.archive, access.identity)
+        }
+    }
+    if (savedActor == "saf") return null
     if (route.route != LowSpaceRoute.PRIVILEGED_SOURCE ||
         (expectedIdentity != null && savedActor == null)
     ) return null

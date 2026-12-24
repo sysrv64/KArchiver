@@ -94,4 +94,5 @@
   <string name="low_space_zip_space_compact">Need %1$s · Free %2$s</string>
   <string name="low_space_zip_space_fits_low_compact">Fits in Low-space · Free %1$s</string>
   <string name="low_space_zip_space_short_compact">Short by %1$s · Free %2$s</string>
+    <string name="low_space_zip_via_saf">SAF source · Molt shrinks the selected document. Output is written directly to a writable folder on the same volume. The empty archive is kept.</string>
 </resources>
