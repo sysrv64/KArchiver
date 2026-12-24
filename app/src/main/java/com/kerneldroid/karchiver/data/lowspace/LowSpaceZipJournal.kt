@@ -173,6 +173,7 @@ internal class LowSpaceZipJournal(private val dir: File) {
             when (props.getProperty("format")) {
                 "ZIP" -> LowSpaceFormatKind.ZIP
                 "TAR" -> LowSpaceFormatKind.TAR
+                "RAR" -> LowSpaceFormatKind.RAR
                 else -> throw corrupt("format")
             }
         }

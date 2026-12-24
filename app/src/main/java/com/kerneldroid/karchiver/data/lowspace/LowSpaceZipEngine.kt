@@ -348,7 +348,7 @@ class LowSpaceZipEngine(
                 val kind = LowSpaceFormatDetector.detect(archive.name, src)
                 when (kind) {
                     LowSpaceFormatKind.ZIP -> inspectZip(archive, destDir, src, freeBytes)
-                    LowSpaceFormatKind.TAR -> inspectTar(archive, destDir, src, freeBytes)
+                    LowSpaceFormatKind.TAR, LowSpaceFormatKind.RAR -> inspectStored(archive, destDir, src, freeBytes, kind)
                     LowSpaceFormatKind.TAR_GZ,
                     LowSpaceFormatKind.TAR_BZ2,
                     LowSpaceFormatKind.TAR_XZ,
@@ -364,8 +364,7 @@ class LowSpaceZipEngine(
                         formatKind = kind,
                         strategy = LowSpaceStrategy.FRONT_PUNCH_HOLE
                     )
-                    LowSpaceFormatKind.SEVEN_Z,
-                    LowSpaceFormatKind.RAR -> LowSpacePlan(
+                    LowSpaceFormatKind.SEVEN_Z -> LowSpacePlan(
                         archive = archive,
                         destDir = destDir,
                         eligible = false,
@@ -460,8 +459,16 @@ class LowSpaceZipEngine(
         )
     }
 
-    private fun inspectTar(archive: File, destDir: File, src: MutableSource, freeBytes: Long): LowSpacePlan {
-        val parsed = LowSpaceTarFormat.parse(src, limits = limits)
+    private fun storedLayout(src: RandomAccessSource, kind: LowSpaceFormatKind): StoredArchive = when (kind) {
+        LowSpaceFormatKind.TAR -> LowSpaceTarFormat.parse(src, limits)
+        LowSpaceFormatKind.RAR -> LowSpaceRarFormat.parse(src, limits)
+        else -> throw LowSpaceException(LowSpaceFailure.BAD_FORMAT, "Unsupported stored archive")
+    }
+
+    private fun inspectStored(
+        archive: File, destDir: File, src: MutableSource, freeBytes: Long, kind: LowSpaceFormatKind
+    ): LowSpacePlan {
+        val parsed = storedLayout(src, kind)
         var files = 0
         var dirs = 0
         var totalOut = 0L
@@ -499,7 +506,7 @@ class LowSpaceZipEngine(
             lowSpaceRequiredBytes = lowNeed,
             availableBytes = freeBytes,
             usesZip64 = false,
-            formatKind = LowSpaceFormatKind.TAR,
+            formatKind = kind,
             strategy = LowSpaceStrategy.TAIL_TRUNCATE,
             requiresPassword = false,
             copyFallbackRequiredBytes = safeAdd(peak.copyPeakBytes, reserve)
@@ -667,7 +674,8 @@ class LowSpaceZipEngine(
                         pwChars, pwBytes, initialReclaimed, initialFilesDone, initialFilesTotal,
                         onProgress, isCancelled
                     )
-                    LowSpaceFormatKind.TAR -> runTar(
+                    LowSpaceFormatKind.TAR, LowSpaceFormatKind.RAR -> runStored(
+                        kind,
                         archiveCanonical, destCanonical, src, deleteEmptyZip,
                         initialReclaimed, initialFilesDone, initialFilesTotal,
                         onProgress, isCancelled
@@ -680,8 +688,7 @@ class LowSpaceZipEngine(
                         LowSpaceFailure.PUNCH_HOLE_UNSUPPORTED,
                         "Compressed TAR requires native front hole-punching"
                     )
-                    LowSpaceFormatKind.SEVEN_Z,
-                    LowSpaceFormatKind.RAR -> throw LowSpaceException(
+                    LowSpaceFormatKind.SEVEN_Z -> throw LowSpaceException(
                         LowSpaceFailure.SOLID_ARCHIVE_UNSUPPORTED,
                         "${kind.name} archives cannot be tail-truncated in place"
                     )
@@ -989,7 +996,8 @@ class LowSpaceZipEngine(
         )
     }
 
-    private fun runTar(
+    private fun runStored(
+        kind: LowSpaceFormatKind,
         archiveCanonical: File,
         destCanonical: File,
         src: MutableSource,
@@ -1004,7 +1012,7 @@ class LowSpaceZipEngine(
         var bytesExtractedTotal = 0L
         var reclaimed = initialReclaimed
         val sourceId = src.identity()
-        val parsed = LowSpaceTarFormat.parse(src, limits = limits)
+        val parsed = storedLayout(src, kind)
         val totalFiles = if (initialFilesTotal >= 0) initialFilesTotal else parsed.entries.count { !it.isDirectory }
         val totalUncompressed = parsed.entries.sumOf { if (it.isDirectory) 0L else it.size }
         var retained = parsed.entries.size
@@ -1018,17 +1026,19 @@ class LowSpaceZipEngine(
             val freeNow = queryFreeBytes(destCanonical)
             val reserve = computeReserveBytes(0L, src.length)
             val window = MoltBatchWindow(freeNow, reserve)
-            val batch = ArrayList<TarEntryRecord>()
+            val batch = ArrayList<StoredMember>()
             for (index in retained - 1 downTo 0) {
                 val entry = parsed.entries[index]
                 if (!window.include(if (entry.isDirectory) 0L else blockBytes(entry.size))) break
                 batch += entry
             }
             val newRetained = retained - batch.size
-            val boundary = if (newRetained == 0) 0L else batch.last().memberStartOffset
-            val newSize = boundary + TAR_TRAILER_BYTES
+            val rar = kind == LowSpaceFormatKind.RAR
+            val boundary = if (!rar && newRetained == 0) 0L else batch.last().memberStartOffset
+            val trailer = if (rar) LowSpaceRarFormat.endHeader else ByteArray(TAR_TRAILER_BYTES)
+            val newSize = boundary + trailer.size
             if (newSize >= src.length) {
-                throw LowSpaceException(LowSpaceFailure.BAD_FORMAT, "TAR tail has no complete member to reclaim")
+                throw LowSpaceException(LowSpaceFailure.BAD_FORMAT, "$kind tail has no complete member to reclaim")
             }
             val dirtyDirs = LinkedHashSet<File>()
             val pendingMoves = ArrayList<StagedOutput>(batch.size)
@@ -1062,7 +1072,7 @@ class LowSpaceZipEngine(
                         ) {
                             throw LowSpaceException(LowSpaceFailure.OVERWRITE_CONFLICT, "File already exists: ${entry.relativePath}")
                         }
-                        val digest = hashSourceRange(src, entry.dataOffset, entry.dataOffset + entry.size)
+                        val digest = hashSourceRange(src, entry.dataOffset, entry.dataOffset + entry.size, entry.crc32)
                         if (hashFile(target) != digest) {
                             throw LowSpaceException(LowSpaceFailure.OVERWRITE_CONFLICT, "File already exists: ${entry.relativePath}")
                         }
@@ -1087,12 +1097,14 @@ class LowSpaceZipEngine(
                         var offset = 0L
                         var lastReport = 0L
                         val digest = sha256Digest()
+                        val crc = entry.crc32?.let { CRC32() }
                         FileOutputStream(tmpFile).use { out ->
                             while (offset < entry.size) {
                                 checkCancellation(isCancelled)
                                 val toRead = minOf(inBuf.size.toLong(), entry.size - offset).toInt()
                                 src.readFully(entry.dataOffset + offset, inBuf, 0, toRead)
                                 digest.update(inBuf, 0, toRead)
+                                crc?.update(inBuf, 0, toRead)
                                 out.write(inBuf, 0, toRead)
                                 offset += toRead
                                 if (offset - lastReport >= PROGRESS_INTERVAL_BYTES) {
@@ -1115,6 +1127,7 @@ class LowSpaceZipEngine(
                             out.flush()
                             out.fd.sync()
                         }
+                        verifyStoredCrc(crc, entry.crc32)
                         val output = CutOutput(entry.relativePath, false, entry.size, digest.digest().toHex())
                         pendingMoves += StagedOutput(tmpFile, target, output)
                         evidence[entry.relativePath] = output
@@ -1141,8 +1154,7 @@ class LowSpaceZipEngine(
 
             val oldSize = src.length
             if (newSize < oldSize) {
-                val trailer = ByteArray(TAR_TRAILER_BYTES)
-                val oldPatch = LowSpaceZipFormat.readBytes(src, boundary, TAR_TRAILER_BYTES)
+                val oldPatch = LowSpaceZipFormat.readBytes(src, boundary, trailer.size)
                 val reclaimedNow = reclaimed + (oldSize - newSize)
                 val intent = CutIntent(
                     archivePath = archiveCanonical.absolutePath,
@@ -1161,7 +1173,7 @@ class LowSpaceZipEngine(
                     reclaimedBytes = reclaimedNow,
                     patch = trailer,
                     oldPatch = oldPatch,
-                    formatKind = LowSpaceFormatKind.TAR,
+                    formatKind = kind,
                     outputs = evidence.values.toList()
                 )
                 onProgress(
@@ -1189,7 +1201,7 @@ class LowSpaceZipEngine(
 
         return finishEmptyArchive(
             archive = archiveCanonical,
-            formatKind = LowSpaceFormatKind.TAR,
+            formatKind = kind,
             deleteEmptyZip = deleteEmptyZip,
             filesDone = filesDone,
             sourceId = sourceId,
@@ -1223,6 +1235,7 @@ class LowSpaceZipEngine(
         var deleted = false
         var finalReclaimed = reclaimed
         val isRemovableEmpty = when (formatKind) {
+            LowSpaceFormatKind.RAR -> archiveSizeForProgress(archive) == LowSpaceRarFormat.PREFIX_SIZE + LowSpaceRarFormat.endHeader.size
             LowSpaceFormatKind.TAR -> archiveSizeForProgress(archive) == TAR_TRAILER_BYTES.toLong()
             else -> archiveSizeForProgress(archive) == 22L
         }
@@ -1292,12 +1305,14 @@ class LowSpaceZipEngine(
             val projected = TrailerView(src, intent.boundary, intent.patch, intent.newSize)
             val expectedCount = intent.remainingEntries
             val actualCount = if (expectedCount == 0) {
-                val exactlyEmpty = intent.boundary == 0L && when (intent.formatKind) {
-                    LowSpaceFormatKind.ZIP -> intent.patch.size == 22 &&
+                val exactlyEmpty = when (intent.formatKind) {
+                    LowSpaceFormatKind.RAR -> intent.boundary == LowSpaceRarFormat.PREFIX_SIZE &&
+                        intent.patch.contentEquals(LowSpaceRarFormat.endHeader)
+                    LowSpaceFormatKind.ZIP -> intent.boundary == 0L && intent.patch.size == 22 &&
                         intent.patch[0] == 0x50.toByte() && intent.patch[1] == 0x4b.toByte() &&
                         intent.patch[2] == 0x05.toByte() && intent.patch[3] == 0x06.toByte() &&
                         (4 until 22).all { intent.patch[it] == 0.toByte() }
-                    LowSpaceFormatKind.TAR -> intent.patch.size == TAR_TRAILER_BYTES && intent.patch.all { it == 0.toByte() }
+                    LowSpaceFormatKind.TAR -> intent.boundary == 0L && intent.patch.size == TAR_TRAILER_BYTES && intent.patch.all { it == 0.toByte() }
                     else -> false
                 }
                 if (!exactlyEmpty) {
@@ -1330,7 +1345,7 @@ class LowSpaceZipEngine(
 
     private fun parseRecoveredArchive(src: RandomAccessSource, kind: LowSpaceFormatKind): Int = when (kind) {
         LowSpaceFormatKind.ZIP -> LowSpaceZipFormat.parse(src, verifyLocalHeaders = true, limits = limits).physicalEntries.size
-        LowSpaceFormatKind.TAR -> LowSpaceTarFormat.parse(src, limits = limits).entries.size
+        LowSpaceFormatKind.TAR, LowSpaceFormatKind.RAR -> storedLayout(src, kind).entries.size
         else -> throw LowSpaceException(LowSpaceFailure.BAD_FORMAT, "Recovery format does not support a backward cut")
     }
 
@@ -1755,7 +1770,12 @@ class LowSpaceZipEngine(
         if (isCancelled()) throw LowSpaceException(LowSpaceFailure.CANCELLED, "Extraction paused before shrinking")
     }
 
-    private fun hashSourceRange(source: RandomAccessSource, start: Long, end: Long): String {
+    private fun verifyStoredCrc(crc: CRC32?, expected: Long?) {
+        if (crc?.value != expected) throw LowSpaceException(LowSpaceFailure.VERIFY_FAILED, "RAR data CRC mismatch")
+    }
+
+    private fun hashSourceRange(source: RandomAccessSource, start: Long, end: Long, expectedCrc: Long? = null): String {
+        val crc = expectedCrc?.let { CRC32() }
         val hash = sha256Digest()
         val buffer = ByteArray(IO_BUFFER_SIZE)
         var at = start
@@ -1763,8 +1783,10 @@ class LowSpaceZipEngine(
             val count = minOf(buffer.size.toLong(), end - at).toInt()
             source.readFully(at, buffer, 0, count)
             hash.update(buffer, 0, count)
+            crc?.update(buffer, 0, count)
             at += count
         }
+        verifyStoredCrc(crc, expectedCrc)
         return hash.digest().toHex()
     }
 

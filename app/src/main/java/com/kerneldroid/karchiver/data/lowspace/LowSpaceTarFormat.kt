@@ -4,7 +4,7 @@ import java.nio.ByteBuffer
 import java.nio.charset.CharacterCodingException
 import java.nio.charset.StandardCharsets
 
-internal data class TarEntryRecord(
+internal data class StoredMember(
     val relativePath: String,
     val isDirectory: Boolean,
     /** Offset of the earliest attached prefix header (GNU L/K or POSIX x), or the ustar header itself. */
@@ -12,12 +12,13 @@ internal data class TarEntryRecord(
     /** Offset of the member's raw data payload. */
     val dataOffset: Long,
     val size: Long,
-    /** Exclusive offset immediately after the 512-byte-padded payload. */
-    val memberEndOffset: Long
+    /** Exclusive offset after the payload and any format padding. */
+    val memberEndOffset: Long,
+    val crc32: Long? = null
 )
 
-internal class ParsedTar(
-    val entries: List<TarEntryRecord>,
+internal class StoredArchive(
+    val entries: List<StoredMember>,
     val archiveSize: Long
 )
 
@@ -36,13 +37,13 @@ internal object LowSpaceTarFormat {
     fun parse(
         source: RandomAccessSource,
         limits: LowSpaceLimits = LowSpaceLimits()
-    ): ParsedTar {
+    ): StoredArchive {
         val fileSize = source.length
         if (fileSize < TAR_BLOCK * 2) {
             throw LowSpaceException(LowSpaceFailure.BAD_FORMAT, "File is too small to be a TAR archive")
         }
         val header = ByteArray(TAR_BLOCK_INT)
-        val entries = ArrayList<TarEntryRecord>()
+        val entries = ArrayList<StoredMember>()
         val seenFiles = HashSet<String>()
         var offset = 0L
         var terminated = false
@@ -152,7 +153,7 @@ internal object LowSpaceTarFormat {
             }
 
             val memberStart = pendingStartOffset ?: offset
-            entries += TarEntryRecord(
+            entries += StoredMember(
                 relativePath = normalized,
                 isDirectory = isDir,
                 memberStartOffset = memberStart,
@@ -171,7 +172,7 @@ internal object LowSpaceTarFormat {
             throw LowSpaceException(LowSpaceFailure.EMPTY, "TAR archive is empty")
         }
         LowSpaceZipFormat.requireConsistentOutputPaths(entries.asSequence().map { it.relativePath to it.isDirectory })
-        return ParsedTar(entries = entries, archiveSize = fileSize)
+        return StoredArchive(entries = entries, archiveSize = fileSize)
     }
 
     private fun isAllZero(block: ByteArray): Boolean {
