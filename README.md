@@ -18,7 +18,7 @@ Android file manager and archive utility built with Jetpack Compose (Material 3 
 - **Archive formats:** Create, extract, browse, and test `ZIP` (including split `.z01`/`.zip.001`), `7Z` (via `zesven` with `7zAES:19` and optional header encryption), `RAR` (native read and write via `rars`), and `TAR` (`tar`, `tar.gz`, `tar.bz2`, `tar.xz`, `tar.zst`). Read, extract, browse, test, and edit `tar.lz4`; read, extract, browse, and test single-stream compressed files (`gz`, `bz2`, `xz`, `zst`, `lz4`). In-place add, rename, and delete for `ZIP`, `7Z`, and the full `TAR` family (including `tar.lz4`).
 - **File management:** Multi-volume storage browser (Internal, SD card, USB OTG, and legacy Chromebook `My files` at `/mnt/chromeos/MyFiles`), list and adaptive grid views, global sorting and type filter for Browser and Trash, with newest-first chronological defaults in Recents and History, multi-select with drag-select, copy/cut/paste with conflict resolution, Undo/Redo, bulk Favorites, Trash, and MediaStore scanning after extraction.
 - **Search:** Filter by name, extension, date, size, and type, plus `content:` inside text files and `archive:` inside archive entries.
-- **Space & low-space check:** Check required vs. available space directly inside the Extract dialog using `LowSpaceZipEngine.inspect()` for supported ZIP, ZIP64, CBZ, and uncompressed TAR archives (including folders, encrypted entries, and Shizuku sources), showing normal and low-space requirements side by side without writing files or modifying the archive.
+- **Space & low-space check:** Check required vs. available space directly inside the Extract dialog using `LowSpaceZipEngine.inspect()` for supported ZIP, ZIP64, CBZ, uncompressed TAR and eligible RAR 4/CBR archives (including folders, encrypted entries, and Shizuku sources), showing normal and low-space requirements side by side without writing files or modifying the archive.
 - **Privileged access:** Optional Nightzuku, Shizuku (`IPrivilegedFS` v5), and persistent-shell Root (Magisk / KernelSU / APatch) engines for restricted paths, with automatic SAF fallback.
 - **Input and large screens:** Permanent navigation drawer and two-pane Settings on screens `>= 840 dp`, two-column file list on tablets, Android Desktop / Googlebook OS, and Chromebooks, and hardware keyboard shortcuts (`Ctrl+F`, `Ctrl+A`, `Ctrl+C/X/V`, `Ctrl+Z`, `Alt+Left`, `Esc`).
 
@@ -26,7 +26,15 @@ Android file manager and archive utility built with Jetpack Compose (Material 3 
 
 Built into both debug and release builds (**disabled by default**). Enable it in **Settings → Archive settings → Beta** after accepting the beta warning to extract supported archives directly from the Extract dialog with verified batch tail truncation, resumable journaling, foreground `ArchiveService` execution, and cooperative pause/resume in **Processes**.
 
-Requires Android 9+ and supports single-volume 64-bit ZIP/ZIP64/CBZ (including subfolders, STORE/DEFLATE, ZipCrypto, and WinZip AE-1/AE-2 AES-128/192/256) and uncompressed TAR on the same storage volume, plus pinned Shizuku UID 2000/0 source descriptors on Android 11+ (for regular single-link archives under emulated `Android/data` or `Android/obb`). Compressed TAR (`tar.gz`, `tar.bz2`, `tar.xz`, `tar.zst`), split/multi-volume archives, solid `7z`/`RAR`, and SAF `content://` provider sources remain on normal extraction. Always keep a backup of important archives.
+Molt requires Android 9+ and a directly writable output folder on the same volume. It checks destination conflicts before shrinking the source and adjusts each batch to current free space. **Keep a backup of important archives.** Each verified batch permanently shortens the original.
+
+- ZIP/ZIP64/CBZ supports subfolders, STORE/DEFLATE, ZipCrypto and WinZip AE-1/AE-2 AES-128/192/256.
+- Uncompressed TAR supports independent entries.
+- Single-volume RAR 4/CBR supports basic regular-file headers with ASCII paths, Store and independent RAR 2.9 compressed data via [rars](https://crates.io/crates/rars). Each compressed member must fit within 8 MiB both packed and unpacked. Use normal extraction for other RAR layouts, 7z, compressed TAR and split archives.
+
+On Android 11+, Molt can also open regular single-link sources via Shizuku (UID 2000/0 under emulated `Android/data` or `Android/obb`) or a persisted read/write SAF folder grant from the Android external storage provider. SAF requires a seekable file descriptor and leaves the empty archive in place.
+
+[HatchZip](https://github.com/xevrion/hatchzip) inspired the in-place extraction workflow. Molt uses KArchiver’s own batch planner and recovery journal.
 
 ## Screenshots
 

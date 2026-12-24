@@ -2,10 +2,10 @@
 <resources>
     <string name="low_space_zip_title">Molt · 低空间解压</string>
     <string name="low_space_zip_section">测试版</string>
-    <string name="low_space_zip_subtitle">直接在解压对话框中逐批解压 ZIP/ZIP64/CBZ（支持子文件夹和 ZipCrypto/AES）以及未压缩 TAR，支持校验缩减、Shizuku 源文件访问和在“进程”中暂停/继续（默认关闭）。</string>
+    <string name="low_space_zip_subtitle">直接在解压对话框中逐批解压 ZIP/ZIP64/CBZ（支持子文件夹和 ZipCrypto/AES）、未压缩 TAR 和部分 RAR 4/CBR 归档，支持校验缩减、Shizuku 或 SAF 源文件访问和在“进程”中暂停/继续（默认关闭）。</string>
     <string name="low_space_zip_api_note">需要 Android 9 或更高版本。</string>
     <string name="low_space_zip_beta_title">启用 Molt（测试版）？</string>
-    <string name="low_space_zip_beta_message">此功能仍处于测试阶段。在解压对话框中开启后，已解压的文件会在校验通过后使源归档（ZIP/ZIP64/CBZ 或未压缩 TAR）就地永久缩减以释放空间。\n\n请务必备份重要归档，关闭可能修改归档或输出文件夹的其他应用，并在完成前不要清除应用数据。</string>
+    <string name="low_space_zip_beta_message">此功能仍处于测试阶段。在解压对话框中开启后，已解压的文件会在校验通过后使源归档（ZIP/ZIP64/CBZ、未压缩 TAR 或支持的 RAR 4/CBR）就地永久缩减以释放空间。\n\n请务必备份重要归档，关闭可能修改归档或输出文件夹的其他应用，并在完成前不要清除应用数据。</string>
     <string name="low_space_zip_beta_enable">我已了解，启用</string>
     <string name="low_space_zip_toggle_title">Molt · 低空间模式</string>
     <string name="low_space_zip_toggle_subtitle">解压时同步缩减归档（无需双倍空间）</string>

@@ -134,10 +134,10 @@ sealed interface LowSpaceRunResult {
  *
  * Supported in-place tail-truncating formats:
  * - ZIP / ZIP64 (STORE & DEFLATE, unencrypted, ZipCrypto, and WinZip AE-1/AE-2 AES-128/192/256)
- * - Single-volume RAR 4 with checksummed stored members
+ * - Single-volume RAR 4 with Store or independent RAR 2.9 members
  * - Uncompressed POSIX/GNU TAR (grouping GNU 'L'/'K' and POSIX 'x' prefix headers with their member)
  *
- * Compressed sequential and solid formats (TAR.GZ/BZ2/XZ/ZST/LZ4, 7z, RAR) are explicitly detected
+ * Compressed sequential and solid formats (TAR.GZ/BZ2/XZ/ZST/LZ4, 7z, solid RAR) are explicitly detected
  * and refused by this engine without changing the source.
  */
 class LowSpaceZipEngine(
