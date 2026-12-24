@@ -316,7 +316,7 @@ internal fun AppShell(
     var tabMenuId by remember { mutableStateOf<String?>(null) }
     var emptyMenu by remember { mutableStateOf(false) }
     var restorePress by remember { mutableStateOf<Offset?>(null) }
-    var externalSheetFile by remember { mutableStateOf<File?>(null) }
+    var externalSheetFile by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<File?>(null) }
     var showDrawerGuidePrompt by remember { mutableStateOf(false) }
     var showDrawerGuideOverlay by remember { mutableStateOf(false) }
     var lastGuideCompleted by remember { mutableStateOf<Boolean?>(null) }
@@ -1055,6 +1055,7 @@ internal fun AppShell(
                 translucentFab = settings?.translucentFab == true,
                 dimFabMenu = settings?.dimFabMenu != false,
                 equalShapes = settings?.equalShapes == true,
+                saveIncomingArchives = settings?.saveIncomingArchives == true,
                 externalFile = externalSheetFile,
                 onExternalHandled = { externalSheetFile = null },
                 barLifted = currentBarLifted,

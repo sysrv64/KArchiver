@@ -274,4 +274,13 @@
     <string name="browser_rename_not_verified">Имя файла не изменилось после операции</string>
     <string name="browser_selected_size_calculating">%1$s · расчёт…</string>
     <string name="browser_open_elevation">Открыть настройки повышения прав</string>
+    <string name="settings_save_incoming">Сохранение входящих архивов</string>
+    <string name="settings_save_incoming_subtitle">Показывать «Сохранить в…» для архивов из других приложений. Копия сохраняется без распаковки, оригинал остаётся на месте.</string>
+    <string name="browser_save_incoming">Сохранить в…</string>
+    <string name="browser_incoming_saved">Сохранено в %1$s</string>
+    <string name="browser_incoming_open_folder">Открыть папку</string>
+    <string name="browser_incoming_save_failed">Не удалось сохранить архив. Проверьте доступ и свободное место или выберите другую папку.</string>
+    <string name="browser_incoming_retry">Выбрать папку</string>
+    <string name="browser_incoming_save_title">Сохранить %1$s</string>
+    <string name="browser_incoming_save_here">Сохранить здесь</string>
 </resources>

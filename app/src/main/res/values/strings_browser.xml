@@ -254,4 +254,13 @@
     <string name="browser_rename_not_verified">The file name did not change after the operation</string>
     <string name="browser_selected_size_calculating">%1$s · calculating…</string>
     <string name="browser_open_elevation">Open Elevation</string>
+    <string name="settings_save_incoming">Save incoming archives</string>
+    <string name="settings_save_incoming_subtitle">Show “Save to…” for archives opened from other apps. Keep the original and save a separate copy without extracting it.</string>
+    <string name="browser_save_incoming">Save to…</string>
+    <string name="browser_incoming_saved">Saved %1$s</string>
+    <string name="browser_incoming_open_folder">Open folder</string>
+    <string name="browser_incoming_save_failed">Could not save the archive. Check access and free space, then try another folder.</string>
+    <string name="browser_incoming_retry">Choose folder</string>
+    <string name="browser_incoming_save_title">Save %1$s</string>
+    <string name="browser_incoming_save_here">Save here</string>
 </resources>

@@ -42,6 +42,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -95,6 +96,7 @@ internal fun BrowserActionFlows(
     conflict: ConflictRequest?,
     showDeleteConfirm: Boolean,
     onDismissDeleteConfirm: () -> Unit,
+    saveIncomingArchives: Boolean,
     externalFile: File?,
     onExternalHandled: () -> Unit,
     onPendingExtractChange: (File?) -> Unit,
@@ -363,7 +365,38 @@ internal fun BrowserActionFlows(
         )
     }
 
-    externalFile?.let { file ->
+    var savePicker by rememberSaveable { mutableStateOf<File?>(null) }
+    LaunchedEffect(vm, snackbar) {
+        for (result in vm.incomingSaveResults) {
+            val saved = result.saved
+            val response = snackbar.showSnackbar(
+                message = if (saved != null) context.getString(R.string.browser_incoming_saved, saved.absolutePath)
+                    else context.getString(R.string.browser_incoming_save_failed),
+                actionLabel = context.getString(
+                    if (saved != null) R.string.browser_incoming_open_folder else R.string.browser_incoming_retry
+                ),
+                duration = SnackbarDuration.Long
+            )
+            if (response == SnackbarResult.ActionPerformed) {
+                if (saved != null) saved.parentFile?.let(vm::navigateTo)
+                else savePicker = result.source
+            }
+        }
+    }
+    val picking = savePicker
+    if (picking != null && saveIncomingArchives) {
+        FolderPickerDialog(
+            startDir = safeExtractBaseDirFast(context, picking, state.currentDir),
+            saveName = picking.name,
+            vm = vm,
+            onPick = { destination ->
+                savePicker = null
+                if (externalFile == picking) onExternalHandled()
+                vm.saveIncomingArchive(picking, destination)
+            },
+            onDismiss = { savePicker = null }
+        )
+    } else externalFile?.let { file ->
         AdaptiveActionSurface(onDismiss = onExternalHandled, skipPartiallyExpanded = true) {
             Column(
                 modifier = Modifier
@@ -395,6 +428,11 @@ internal fun BrowserActionFlows(
                     SheetActionRow(AppSymbols.FolderOpen, stringResource(R.string.action_extract)) {
                         onPendingExtractChange(file)
                         onExternalHandled()
+                    }
+                    if (saveIncomingArchives) {
+                        SheetActionRow(AppSymbols.Download, stringResource(R.string.browser_save_incoming)) {
+                            savePicker = file
+                        }
                     }
                     SheetActionRow(AppSymbols.Verified, stringResource(R.string.browser_verify)) {
                         onExternalHandled()

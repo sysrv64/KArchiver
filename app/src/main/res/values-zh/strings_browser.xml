@@ -244,4 +244,13 @@
     <string name="browser_rename_not_verified">操作后文件名未发生变化</string>
     <string name="browser_selected_size_calculating">%1$s · 正在计算…</string>
     <string name="browser_open_elevation">打开提权设置</string>
+    <string name="settings_save_incoming">保存外部压缩包</string>
+    <string name="settings_save_incoming_subtitle">从其他应用打开压缩包时显示“保存到…”。保留原文件，无需解压即可保存副本。</string>
+    <string name="browser_save_incoming">保存到…</string>
+    <string name="browser_incoming_saved">已保存到 %1$s</string>
+    <string name="browser_incoming_open_folder">打开文件夹</string>
+    <string name="browser_incoming_save_failed">无法保存压缩包。请检查访问权限和可用空间，或选择其他文件夹。</string>
+    <string name="browser_incoming_retry">选择文件夹</string>
+    <string name="browser_incoming_save_title">保存 %1$s</string>
+    <string name="browser_incoming_save_here">保存到此处</string>
 </resources>

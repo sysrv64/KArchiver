@@ -112,6 +112,7 @@ data class AppSettings(
     val rarCompressionLevel: Int = 3,
     val quickIconSelect: Boolean = false,
     val useKarchiverTextDefault: Boolean = false,
+    val saveIncomingArchives: Boolean = false,
     val lowSpaceZipEnabled: Boolean = false,
     val searchHistory: List<String> = emptyList()
 ) {
@@ -139,6 +140,7 @@ class SettingsRepository(private val appContext: Context) {
     private object Keys {
         val OPEN_LAST_FOLDER = booleanPreferencesKey("open_last_folder")
         val USE_KARCHIVER_TEXT_DEFAULT = booleanPreferencesKey("use_karchiver_text_default")
+        val SAVE_INCOMING_ARCHIVES = booleanPreferencesKey("save_incoming_archives")
         val LOW_SPACE_ZIP_ENABLED = booleanPreferencesKey("low_space_zip_enabled")
         val HIDE_HIDDEN = booleanPreferencesKey("hide_hidden")
         val LAST_PATH = stringPreferencesKey("last_path")
@@ -292,6 +294,7 @@ class SettingsRepository(private val appContext: Context) {
         AppSettings(
             openLastFolder = p[Keys.OPEN_LAST_FOLDER] ?: true,
             useKarchiverTextDefault = p[Keys.USE_KARCHIVER_TEXT_DEFAULT] ?: false,
+            saveIncomingArchives = p[Keys.SAVE_INCOMING_ARCHIVES] ?: false,
             lowSpaceZipEnabled = p[Keys.LOW_SPACE_ZIP_ENABLED] ?: false,
             hideHidden = p[Keys.HIDE_HIDDEN] ?: false,
             lastPath = p[Keys.LAST_PATH],
@@ -354,6 +357,9 @@ class SettingsRepository(private val appContext: Context) {
 
     suspend fun setUseKarchiverTextDefault(value: Boolean) =
         appContext.dataStore.edit { it[Keys.USE_KARCHIVER_TEXT_DEFAULT] = value }
+
+    suspend fun setSaveIncomingArchives(value: Boolean) =
+        appContext.dataStore.edit { it[Keys.SAVE_INCOMING_ARCHIVES] = value }
 
     suspend fun setLowSpaceZipEnabled(value: Boolean) =
         appContext.dataStore.edit { it[Keys.LOW_SPACE_ZIP_ENABLED] = value }

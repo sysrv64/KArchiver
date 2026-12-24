@@ -162,13 +162,17 @@ internal fun ExtractDestRow(
 internal fun FolderPickerDialog(
     startDir: File,
     vm: BrowserViewModel,
+    saveName: String? = null,
     onPick: (File) -> Unit,
     onDismiss: () -> Unit
 ) {
     KArchiverFolderPickerDialog(
         startPath = startDir.absolutePath,
-        title = stringResource(R.string.browser_choose_folder),
-        confirmLabel = stringResource(R.string.browser_select_this_folder),
+        title = if (saveName == null) stringResource(R.string.browser_choose_folder)
+            else stringResource(R.string.browser_incoming_save_title, saveName),
+        confirmLabel = stringResource(
+            if (saveName == null) R.string.browser_select_this_folder else R.string.browser_incoming_save_here
+        ),
         cancelLabel = stringResource(R.string.action_cancel),
         emptyLabel = stringResource(R.string.browser_no_subfolders),
         upContentDescription = stringResource(R.string.browser_up),

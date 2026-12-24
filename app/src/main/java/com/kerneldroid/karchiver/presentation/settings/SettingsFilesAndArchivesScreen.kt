@@ -378,7 +378,7 @@ fun SettingsArchivesScreen(
         Column(verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
             SegmentedListItem(
                 onClick = { showDefaultFormatPicker = true },
-                shapes = ListItemDefaults.segmentedShapes(index = 0, count = 2),
+                shapes = ListItemDefaults.segmentedShapes(index = 0, count = 3),
                 colors = ListItemDefaults.segmentedColors(
                     containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
                 ),
@@ -390,7 +390,7 @@ fun SettingsArchivesScreen(
             }
             SegmentedListItem(
                 onClick = { showLevelFormatPicker = true },
-                shapes = ListItemDefaults.segmentedShapes(index = 1, count = 2),
+                shapes = ListItemDefaults.segmentedShapes(index = 1, count = 3),
                 colors = ListItemDefaults.segmentedColors(
                     containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
                 ),
@@ -400,6 +400,14 @@ fun SettingsArchivesScreen(
             ) {
                 Text(stringResource(R.string.settings_archives_compression_level))
             }
+            SettingSwitch(
+                index = 2,
+                count = 3,
+                title = stringResource(R.string.settings_save_incoming),
+                subtitle = stringResource(R.string.settings_save_incoming_subtitle),
+                checked = settings.saveIncomingArchives,
+                onCheckedChange = { scope.launch { repo.setSaveIncomingArchives(it) } }
+            )
         }
         Text(
             stringResource(R.string.settings_archives_tar_no_level),

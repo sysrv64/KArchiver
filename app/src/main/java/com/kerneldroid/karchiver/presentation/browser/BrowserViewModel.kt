@@ -102,6 +102,9 @@ class BrowserViewModel(
     val verifyActive: StateFlow<Boolean> = previewCoordinator.verifyActive
     val tasks: StateFlow<List<ArchiveTask>> = TaskManager.tasks
     val activeTaskCount: StateFlow<Int> = TaskManager.activeCount
+    internal val incomingSaveResults = kotlinx.coroutines.channels.Channel<IncomingSaveResult>(
+        kotlinx.coroutines.channels.Channel.BUFFERED
+    )
     val progressTaskId = MutableStateFlow<Long?>(null)
 
     internal val _conflict = MutableStateFlow<ConflictRequest?>(null)
