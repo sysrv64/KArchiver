@@ -26,7 +26,6 @@
     <string name="lab_theme">Theme · %1$s</string>
     <string name="lab_motion_toggle">Micro animations</string>
     <string name="lab_shape">Equal shapes</string>
-    <string name="lab_folders">Thematic folders</string>
     <string name="lab_reset_ui">Restore system scale and direction</string>
     <string name="lab_backend_info">Run checks on temporary archives in the app cache. No user archives are opened.</string>
     <string name="lab_run">Run backend checks</string>

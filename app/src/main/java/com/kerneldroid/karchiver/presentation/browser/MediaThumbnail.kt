@@ -39,7 +39,6 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import com.kerneldroid.karchiver.presentation.components.AppSymbols
 import com.kerneldroid.karchiver.presentation.components.Icon
 
-val LocalThematicIcons = compositionLocalOf { true }
 val LocalApkSvgPreviews = compositionLocalOf { true }
 val LocalQuickIconSelect = compositionLocalOf { false }
 
@@ -58,6 +57,17 @@ internal fun thematicFolderSymbol(folderName: String): FolderGlyph? =
         ".trash-storage", "trash" -> FolderGlyph.TRASH
         else -> null
     }
+
+@Composable
+internal fun FolderIcon(
+    name: String,
+    tint: Color = MaterialTheme.colorScheme.onSurfaceVariant,
+    iconModifier: Modifier = Modifier
+) {
+    val glyph = thematicFolderSymbol(name)
+    if (glyph == null) Icon(AppSymbols.Folder, null, iconModifier, tint = tint)
+    else CategoryFolder(glyph, tint)
+}
 
 @Composable
 private fun CategoryFolder(glyph: FolderGlyph, tint: Color) {
@@ -147,12 +157,9 @@ internal fun FileLeadingContent(
     iconModifier: Modifier,
     enableThumbnails: Boolean
 ) {
-    val thematicEnabled = LocalThematicIcons.current
     val apkSvgEnabled = LocalApkSvgPreviews.current
     if (item.isDirectory) {
-        val glyph = if (thematicEnabled) thematicFolderSymbol(item.name) else null
-        if (glyph == null) Icon(AppSymbols.Folder, null, iconModifier, tint = tint)
-        else CategoryFolder(glyph, tint)
+        FolderIcon(item.name, tint, iconModifier)
         return
     }
     val fallback: @Composable () -> Unit = { Icon(item.format.icon, null, iconModifier, tint = tint) }

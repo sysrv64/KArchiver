@@ -1,7 +1,7 @@
 package com.kerneldroid.karchiver.presentation.home
 
 import com.kerneldroid.karchiver.presentation.components.AppSymbols
-import com.kerneldroid.karchiver.presentation.components.AppSymbol
+import com.kerneldroid.karchiver.presentation.browser.FolderIcon
 import com.kerneldroid.karchiver.presentation.components.Icon
 
 import android.os.Environment
@@ -71,7 +71,7 @@ import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-private data class HomeEntry(val titleRes: Int, val path: String, val icon: AppSymbol)
+private data class HomeEntry(val titleRes: Int, val path: String)
 
 private val StorageCardHeight = 168.dp
 
@@ -191,7 +191,7 @@ fun HomeScreen(
                                 colors = ListItemDefaults.segmentedColors(
                                     containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
                                 ),
-                                leadingContent = { Icon(AppSymbols.Folder, null) },
+                                leadingContent = { FolderIcon(file.name) },
                                 supportingContent = {
                                     Text(
                                         file.parent ?: path,
@@ -219,7 +219,7 @@ fun HomeScreen(
                             colors = ListItemDefaults.segmentedColors(
                                 containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
                             ),
-                            leadingContent = { Icon(entry.icon, null) },
+                            leadingContent = { FolderIcon(File(entry.path).name) },
                             trailingContent = { Icon(AppSymbols.ChevronRight, null) }
                         ) {
                             Text(stringResource(entry.titleRes))
@@ -496,15 +496,15 @@ private fun SectionHeader(title: String) {
 }
 
 private fun homeEntries(): List<HomeEntry> {
-    fun publicDir(type: String, titleRes: Int, icon: AppSymbol): HomeEntry =
-        HomeEntry(titleRes, Environment.getExternalStoragePublicDirectory(type).absolutePath, icon)
+    fun publicDir(type: String, titleRes: Int): HomeEntry =
+        HomeEntry(titleRes, Environment.getExternalStoragePublicDirectory(type).absolutePath)
 
     return listOf(
-        HomeEntry(R.string.library_home_internal_storage, Environment.getExternalStorageDirectory().absolutePath, AppSymbols.Folder),
-        publicDir(Environment.DIRECTORY_DOWNLOADS, R.string.library_home_downloads, AppSymbols.Download),
-        publicDir(Environment.DIRECTORY_DOCUMENTS, R.string.library_home_documents, AppSymbols.Description),
-        publicDir(Environment.DIRECTORY_PICTURES, R.string.library_home_pictures, AppSymbols.Image),
-        publicDir(Environment.DIRECTORY_MUSIC, R.string.library_home_music, AppSymbols.AudioFile),
-        publicDir(Environment.DIRECTORY_MOVIES, R.string.library_home_movies, AppSymbols.VideoFile)
+        HomeEntry(R.string.library_home_internal_storage, Environment.getExternalStorageDirectory().absolutePath),
+        publicDir(Environment.DIRECTORY_DOWNLOADS, R.string.library_home_downloads),
+        publicDir(Environment.DIRECTORY_DOCUMENTS, R.string.library_home_documents),
+        publicDir(Environment.DIRECTORY_PICTURES, R.string.library_home_pictures),
+        publicDir(Environment.DIRECTORY_MUSIC, R.string.library_home_music),
+        publicDir(Environment.DIRECTORY_MOVIES, R.string.library_home_movies)
     )
 }

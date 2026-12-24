@@ -148,9 +148,6 @@ internal fun LabDashboard(session: LabSession, vm: BrowserViewModel, navigate: (
                                     LabToggle(stringResource(R.string.lab_shape), prefs.equalShapes, !busy) {
                                         execute { repo.setEqualShapes(it) }
                                     }
-                                    LabToggle(stringResource(R.string.lab_folders), prefs.thematicIcons, !busy) {
-                                        execute { repo.setThematicIcons(it) }
-                                    }
                                     LabToggle("Glimpse", prefs.apkSvgPreviews, !busy) { execute { repo.setApkSvgPreviews(it) } }
                                     LabToggle("Sift", prefs.searchInArchives, !busy) { execute { repo.setSearchInArchives(it) } }
                                     LabButton(stringResource(R.string.lab_reset_ui)) {

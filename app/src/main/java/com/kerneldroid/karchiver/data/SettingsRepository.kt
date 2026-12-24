@@ -82,7 +82,6 @@ data class AppSettings(
     val microAnimations: Boolean = true,
     val translucentFab: Boolean = false,
     val dimFabMenu: Boolean = true,
-    val thematicIcons: Boolean = true,
     val apkSvgPreviews: Boolean = true,
     val elevationMode: String = "off",
     val elevatedAndroidData: Boolean = true,
@@ -164,7 +163,6 @@ class SettingsRepository(private val appContext: Context) {
         val TRANSLUCENT_FAB = booleanPreferencesKey("translucent_fab")
         val DIM_FAB_MENU = booleanPreferencesKey("dim_fab_menu")
         val MICRO_ANIMATIONS = booleanPreferencesKey("micro_animations")
-        val THEMATIC_ICONS = booleanPreferencesKey("thematic_icons")
         val APK_SVG_PREVIEWS = booleanPreferencesKey("apk_svg_previews")
         val SAF_AUTO_FALLBACK = booleanPreferencesKey("saf_auto_fallback")
         val SEE_DEVICES_IN_UI = booleanPreferencesKey("see_devices_in_ui")
@@ -314,7 +312,6 @@ class SettingsRepository(private val appContext: Context) {
             microAnimations = p[Keys.MICRO_ANIMATIONS] ?: true,
             translucentFab = p[Keys.TRANSLUCENT_FAB] ?: false,
             dimFabMenu = p[Keys.DIM_FAB_MENU] ?: true,
-            thematicIcons = p[Keys.THEMATIC_ICONS] ?: true,
             apkSvgPreviews = p[Keys.APK_SVG_PREVIEWS] ?: true,
             elevationMode = run {
                 val stored = p[Keys.ELEVATION_MODE] ?: "off"
@@ -501,7 +498,6 @@ class SettingsRepository(private val appContext: Context) {
 
     suspend fun setMicroAnimations(value: Boolean) = appContext.dataStore.edit { it[Keys.MICRO_ANIMATIONS] = value }
 
-    suspend fun setThematicIcons(value: Boolean) = appContext.dataStore.edit { it[Keys.THEMATIC_ICONS] = value }
 
     suspend fun setApkSvgPreviews(value: Boolean) = appContext.dataStore.edit { it[Keys.APK_SVG_PREVIEWS] = value }
 

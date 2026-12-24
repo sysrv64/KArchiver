@@ -135,7 +135,6 @@ import com.kerneldroid.karchiver.presentation.browser.BrowserScreen
 import com.kerneldroid.karchiver.presentation.browser.LocalOpenElevation
 import com.kerneldroid.karchiver.presentation.browser.LocalApkSvgPreviews
 import com.kerneldroid.karchiver.presentation.browser.LocalQuickIconSelect
-import com.kerneldroid.karchiver.presentation.browser.LocalThematicIcons
 import com.kerneldroid.karchiver.presentation.browser.BrowserViewModel
 import com.kerneldroid.karchiver.presentation.browser.SearchSettings
 import com.kerneldroid.karchiver.presentation.browser.ViewMode
@@ -990,7 +989,6 @@ internal fun AppShell(
             }
         },
         LocalQuoteCopyPath provides (settings?.copyPathQuotes == true),
-        LocalThematicIcons provides (settings?.thematicIcons != false),
         LocalApkSvgPreviews provides (settings?.apkSvgPreviews != false),
         LocalQuickIconSelect provides (settings?.quickIconSelect == true)
     ) {

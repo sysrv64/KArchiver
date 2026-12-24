@@ -25,7 +25,6 @@
     <string name="lab_theme">Тема · %1$s</string>
     <string name="lab_motion_toggle">Микроанимации</string>
     <string name="lab_shape">Одинаковые формы</string>
-    <string name="lab_folders">Тематические папки</string>
     <string name="lab_reset_ui">Вернуть системный масштаб и направление</string>
     <string name="lab_backend_info">Проверки на временных архивах в кеше приложения. Пользовательские архивы не открываются.</string>
     <string name="lab_run">Запустить проверки</string>

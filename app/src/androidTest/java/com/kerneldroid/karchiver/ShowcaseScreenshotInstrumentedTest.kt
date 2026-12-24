@@ -91,7 +91,6 @@ class ShowcaseScreenshotInstrumentedTest {
             settingsRepo.setDefaultAscending(true)
             settingsRepo.setFoldersFirst(true)
             settingsRepo.setApkSvgPreviews(true)
-            settingsRepo.setThematicIcons(true)
             settingsRepo.setSeeDevicesInUi(true)
             settingsRepo.setMicroAnimations(false)
             settingsRepo.toggleFavorite(showcaseDir.absolutePath)

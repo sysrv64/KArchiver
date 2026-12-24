@@ -25,7 +25,6 @@
     <string name="lab_theme">主题 · %1$s</string>
     <string name="lab_motion_toggle">微动画</string>
     <string name="lab_shape">统一形状</string>
-    <string name="lab_folders">主题文件夹</string>
     <string name="lab_reset_ui">恢复系统缩放和方向</string>
     <string name="lab_backend_info">使用应用缓存中的临时压缩包进行检查。不会打开用户压缩包。</string>
     <string name="lab_run">运行后端检查</string>
