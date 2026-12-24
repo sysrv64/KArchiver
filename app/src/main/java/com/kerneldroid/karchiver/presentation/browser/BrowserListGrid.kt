@@ -988,7 +988,7 @@ internal fun FileRow(
                     item.snippet ?: metaText(item),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
+                    maxLines = if (item.snippet == null) 1 else 2,
                     overflow = TextOverflow.Ellipsis
                 )
             },

@@ -6,6 +6,7 @@
     <string name="browser_removed_favorites">Удалено из избранного</string>
     <string name="browser_favorite">Избранное</string>
     <string name="browser_selected">Выбрано</string>
+    <string name="browser_sift_progress_skipped">%1$s · Пропущено: зашифрованных — %2$d, по лимитам — %3$d</string>
     <plurals name="browser_scanned_files">
         <item quantity="one">Просканирован %1$d файл</item>
         <item quantity="few">Просканировано %1$d файла</item>

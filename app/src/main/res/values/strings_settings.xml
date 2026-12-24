@@ -67,12 +67,12 @@
     <string name="settings_search_in_content">Search inside file contents</string>
     <string name="settings_search_in_content_subtitle">Plain queries also match text inside files, not only names.</string>
     <string name="settings_search_in_archives">Sift · Search inside archives</string>
-    <string name="settings_search_in_archives_subtitle">Match entry names and entry contents inside zip, 7z, tar and rar archives.</string>
+    <string name="settings_search_in_archives_subtitle">Search entry names and eligible text inside supported archives.</string>
     <string name="settings_search_case_sensitive">Case-sensitive content search</string>
     <string name="settings_search_case_sensitive_subtitle">Match the exact letter case when scanning file and entry contents.</string>
     <string name="settings_scan_limit">Per-file content scan limit</string>
     <string name="settings_scan_size_mb">%1$d MB</string>
-    <string name="settings_search_help">Use content:\"text\" to match file contents and archive:\"name\" to match entries inside archives. Plain words match names, or contents when enabled above.</string>
+    <string name="settings_search_help">Use archive:\"name\" for entry names or content:\"text\" for text. To search inside matching entries only, combine filters, e.g. entry:*.txt content:hello. Plain words match names, or also contents if enabled.</string>
 
     <string name="settings_elevation_off">Off</string>
     <string name="settings_elevation_off_subtitle">Never use elevated access.</string>

@@ -6,6 +6,7 @@
     <string name="browser_removed_favorites">Removed from favorites</string>
     <string name="browser_favorite">Favorite</string>
     <string name="browser_selected">Selected</string>
+    <string name="browser_sift_progress_skipped">%1$s · Skipped: %2$d encrypted, %3$d over limits</string>
     <plurals name="browser_scanned_files">
         <item quantity="one">Scanned %1$d file</item>
         <item quantity="other">Scanned %1$d files</item>

@@ -717,12 +717,16 @@ fun BrowserScreen(
                 LinearWavyProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 6.dp))
             }
             if (state.searchDeep && state.query.isNotBlank()) {
+                val scanned = pluralStringResource(
+                    if (state.searchCapped) R.plurals.browser_scanned_files_limit else R.plurals.browser_scanned_files,
+                    state.searchScanned, state.searchScanned
+                )
                 Text(
-                    text = if (state.searchCapped) {
-                        pluralStringResource(R.plurals.browser_scanned_files_limit, state.searchScanned, state.searchScanned)
-                    } else {
-                        pluralStringResource(R.plurals.browser_scanned_files, state.searchScanned, state.searchScanned)
-                    },
+                    text = if (state.searchSkippedEncrypted == 0 && state.searchSkippedLimited == 0) scanned
+                    else stringResource(
+                        R.string.browser_sift_progress_skipped, scanned,
+                        state.searchSkippedEncrypted, state.searchSkippedLimited
+                    ),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
@@ -785,7 +789,7 @@ fun BrowserScreen(
                         val upAction: (() -> Unit)? = if (vm.canGoUp()) { { vm.navigateUp() } } else null
                         val accessIssue = state.accessIssue
                         when {
-                            showLoadingUi && state.items.isEmpty() -> Unit
+                            state.items.isEmpty() && (showLoadingUi || (state.isLoading && state.searchDeep)) -> Unit
                             state.items.isEmpty() && upAction == null && accessIssue != null ->
                                 AccessBlockedState(issue = accessIssue)
                             state.items.isEmpty() && upAction == null -> Column(Modifier.fillMaxSize()) {

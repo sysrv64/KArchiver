@@ -5,7 +5,7 @@ Use the same short name in the interface, issue titles, logs written by testers 
 | Name | Feature | Where to find it | Code reference |
 | --- | --- | --- | --- |
 | **Molt** | Low-space extraction | Archive settings and the Extract dialog | `lowSpaceZipEnabled`, `LowSpaceZipEngine` |
-| **Sift** | Search inside archives | Search settings | `searchInArchives` |
+| **Sift** | [Archive member and content search](docs/SIFT.md) | Search settings | `searchInArchives` |
 | **Glimpse** | APK icons and SVG previews | File settings | `apkSvgPreviews`, `FileLeadingContent` |
 
 ## Scope

@@ -17,13 +17,14 @@ data class SearchQuery(
     val sizeMin: Long? = null,
     val sizeMax: Long? = null,
     val dirsOnly: Boolean = false,
-    val filesOnly: Boolean = false
+    val filesOnly: Boolean = false,
+    val sift: SiftFilters = SiftFilters()
 ) {
     val isEmpty: Boolean get() =
         nameParts.isEmpty() && contentParts.isEmpty() && archiveParts.isEmpty() &&
             extensions.isEmpty() && modifiedAfter == null &&
             modifiedBefore == null && sizeMin == null && sizeMax == null &&
-            !dirsOnly && !filesOnly
+            !dirsOnly && !filesOnly && !sift.hasMembers && sift.namesOnly == null
 
     fun matchesBase(
         extension: String,
@@ -50,9 +51,9 @@ data class SearchQuery(
         size: Long,
         lastModified: Long
     ): Boolean {
-        if (!matchesBase(extension, isDirectory, size, lastModified)) return false
+        if (sift.hasMembers || sift.namesOnly != null || !matchesBase(extension, isDirectory, size, lastModified)) return false
         for (part in nameParts) {
-            if (!name.contains(part, ignoreCase = true)) return false
+            if (!name.contains(part, ignoreCase = sift.caseSensitive != true)) return false
         }
         return true
     }
@@ -62,6 +63,11 @@ fun parseSearchQuery(raw: String, now: Long = System.currentTimeMillis()): Searc
     var q = SearchQuery()
     if (raw.isBlank()) return q
     val names = mutableListOf<String>()
+    val positional = mutableSetOf<Int>()
+    val members = mutableListOf<String>()
+    val globs = mutableListOf<String>()
+    val memberExts = mutableSetOf<String>()
+    var sift = SiftFilters()
     val contents = mutableListOf<String>()
     val archives = mutableListOf<String>()
     val exts = mutableSetOf<String>()
@@ -79,6 +85,29 @@ fun parseSearchQuery(raw: String, now: Long = System.currentTimeMillis()): Searc
                     .map { it.trim().trimStart('.').lowercase() }
                     .filter { it.isNotEmpty() }
                     .forEach { exts.add(it) }
+                "entry" -> if (value.isEmpty()) names.add(token) else if ('*' in value || '?' in value) globs.add(value) else members.add(value)
+                "entryext" -> value.split(',', ';', '|').map { it.trim().trimStart('.').lowercase() }
+                    .filter { it.isNotEmpty() }.forEach { memberExts.add(it) }
+                "entryregex" -> sift = sift.copy(memberRegex = value)
+                "entrymin", "entrymax" -> {
+                    val size = parseSizeBytes(value)
+                    if (size == null) names.add(token) else sift = if (key == "entrymin") sift.copy(minSize = size) else sift.copy(maxSize = size)
+                }
+                "entryafter", "entrybefore" -> {
+                    val zone = java.time.ZoneOffset.UTC
+                    val time = if (key == "entryafter") dayStart(value, zone) else dayEnd(value, zone)?.minus(1)
+                    if (time == null) names.add(token) else sift = if (key == "entryafter") sift.copy(afterMs = time) else sift.copy(beforeMs = time)
+                }
+                "case" -> when (value.lowercase()) {
+                    "sensitive" -> sift = sift.copy(caseSensitive = true)
+                    "insensitive" -> sift = sift.copy(caseSensitive = false)
+                    else -> names.add(token)
+                }
+                "mode" -> when (value.lowercase()) {
+                    "names" -> sift = sift.copy(namesOnly = true)
+                    "both" -> sift = sift.copy(namesOnly = false)
+                    else -> names.add(token)
+                }
                 "date", "d" -> {
                     val applied = applyDate(q, value, now)
                     if (applied != null) q = applied else names.add(token)
@@ -95,11 +124,14 @@ fun parseSearchQuery(raw: String, now: Long = System.currentTimeMillis()): Searc
                 else -> names.add(token)
             }
         } else {
+            positional.add(names.size)
             names.add(unquote(token))
         }
     }
     return q.copy(
-        nameParts = names.filter { it.isNotEmpty() },
+        nameParts = names.filterIndexed { i, s -> s.isNotEmpty() && (sift.namesOnly == null || i !in positional) },
+        sift = sift.copy(memberNames = members, memberGlobs = globs, memberExtensions = memberExts,
+            modeTerms = if (sift.namesOnly == null) emptyList() else names.filterIndexed { i, s -> s.isNotEmpty() && i in positional }),
         contentParts = contents.filter { it.isNotEmpty() },
         archiveParts = archives.filter { it.isNotEmpty() },
         extensions = exts

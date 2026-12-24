@@ -6,6 +6,7 @@
     <string name="browser_removed_favorites">已从收藏中移除</string>
     <string name="browser_favorite">收藏</string>
     <string name="browser_selected">已选择</string>
+    <string name="browser_sift_progress_skipped">%1$s · 已跳过：加密 %2$d，超出限制 %3$d</string>
     <plurals name="browser_scanned_files">
         <item quantity="other">已扫描 %1$d 个文件</item>
     </plurals>

@@ -67,12 +67,12 @@
     <string name="settings_search_in_content">Искать в содержимом файлов</string>
     <string name="settings_search_in_content_subtitle">Обычные запросы также совпадают с текстом внутри файлов, а не только с именами.</string>
     <string name="settings_search_in_archives">Sift · Искать в архивах</string>
-    <string name="settings_search_in_archives_subtitle">Совпадать с именами и содержимым записей внутри архивов zip, 7z, tar и rar.</string>
+    <string name="settings_search_in_archives_subtitle">Поиск по именам записей и тексту внутри поддерживаемых архивов.</string>
     <string name="settings_search_case_sensitive">Поиск по содержимому с учётом регистра</string>
     <string name="settings_search_case_sensitive_subtitle">Учитывать точный регистр букв при сканировании содержимого файлов и записей.</string>
     <string name="settings_scan_limit">Лимит сканирования содержимого на файл</string>
     <string name="settings_scan_size_mb">%1$d МБ</string>
-    <string name="settings_search_help">Используйте content:\"text\" для поиска по содержимому файлов и archive:\"name\" для поиска по записям в архивах. Обычные слова совпадают с именами или содержимым, если включено выше.</string>
+    <string name="settings_search_help">Используйте archive:\"имя\" для поиска по именам записей или content:\"текст\" для поиска по тексту. Чтобы искать только в подходящих записях, объедините фильтры: entry:*.txt content:привет. Обычные слова ищутся в именах, а при включённой настройке и в содержимом.</string>
 
     <string name="settings_elevation_off">Выкл.</string>
     <string name="settings_elevation_off_subtitle">Никогда не использовать повышенный доступ.</string>

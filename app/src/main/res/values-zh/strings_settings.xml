@@ -67,12 +67,12 @@
     <string name="settings_search_in_content">搜索文件内容</string>
     <string name="settings_search_in_content_subtitle">普通查询也会匹配文件内的文本，而不仅是名称。</string>
     <string name="settings_search_in_archives">Sift · 搜索压缩包内部</string>
-    <string name="settings_search_in_archives_subtitle">匹配 zip、7z、tar 和 rar 压缩包内的条目名称和内容。</string>
+    <string name="settings_search_in_archives_subtitle">在支持的压缩包内搜索条目名和可读取的文本。</string>
     <string name="settings_search_case_sensitive">区分大小写的内容搜索</string>
     <string name="settings_search_case_sensitive_subtitle">扫描文件和条目内容时严格匹配字母大小写。</string>
     <string name="settings_scan_limit">单文件内容扫描上限</string>
     <string name="settings_scan_size_mb">%1$d MB</string>
-    <string name="settings_search_help">使用 content:\"text\" 匹配文件内容，使用 archive:\"name\" 匹配压缩包内的条目。普通词语匹配名称，或在上面启用后匹配内容。</string>
+    <string name="settings_search_help">用 archive:\"名称\" 搜索条目名，用 content:\"文本\" 搜索内容。可组合条件，例如 entry:*.txt content:你好 只搜索匹配的条目。普通关键词匹配名称，启用内容搜索后也会匹配内容。</string>
 
     <string name="settings_elevation_off">关闭</string>
     <string name="settings_elevation_off_subtitle">从不使用提权访问。</string>

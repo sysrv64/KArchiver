@@ -221,6 +221,7 @@ class BrowserViewModel(
 
     private var initialized = false
     private var loadToken = 0
+    private val deepSearch = DeepSearch(repo)
     private var searchJob: Job? = null
     private var searchDebounce: Job? = null
     private var searchSettings = SearchSettings()
@@ -602,9 +603,12 @@ class BrowserViewModel(
         val deep = search.requiresDeepSearch(options)
         _state.value = s.copy(
             isLoading = if (silent) s.isLoading else true,
+            items = if (deep && !s.isSelectionMode) emptyList() else s.items,
             searchDeep = deep,
             searchScanned = 0,
-            searchCapped = false
+            searchCapped = false,
+            searchSkippedEncrypted = 0,
+            searchSkippedLimited = 0
         )
         if (pullToRefresh) {
             _refreshing.value = true
@@ -618,15 +622,31 @@ class BrowserViewModel(
         searchJob = viewModelScope.launch {
             try {
                 if (deep) {
-                    val result = withContext(Dispatchers.IO) {
-                        DeepSearch(repo).run(s.currentDir, search, options, elevationEngine()) { scanned ->
-                            if (token == loadToken) _state.update { it.copy(searchScanned = scanned) }
-                        }
-                    }
-                    if (token != loadToken) return@launch
-                    val filteredDeep = result.items.filter {
+                    val elevated = elevationEngine()
+                    fun visible(items: List<FileItem>) = items.filter {
                         matchesTypeFilter(it, s.typeFilter) && it.matchesQuickFilter(s.quickFilter)
                     }
+                    val result = withContext(Dispatchers.IO) {
+                        deepSearch.runStreaming(
+                            s.currentDir, search, options, elevated,
+                            onPartial = { snapshot ->
+                                val rows = visible(snapshot)
+                                withContext(Dispatchers.Main.immediate) {
+                                    if (token == loadToken) _state.update {
+                                        // Keep selected rows stable until all matching paths are known.
+                                        if (it.isSelectionMode) it else it.copy(items = rows, accessIssue = null)
+                                    }
+                                }
+                            },
+                            onProgress = { scanned ->
+                                withContext(Dispatchers.Main.immediate) {
+                                    if (token == loadToken) _state.update { it.copy(searchScanned = scanned) }
+                                }
+                            }
+                        )
+                    }
+                    if (token != loadToken) return@launch
+                    val filteredDeep = visible(result.items)
                     _state.update {
                         val selected = selectionFor(it, filteredDeep)
                         it.copy(
@@ -635,6 +655,8 @@ class BrowserViewModel(
                             searchDeep = true,
                             searchScanned = result.scanned,
                             searchCapped = result.capped,
+                            searchSkippedEncrypted = result.skippedEncrypted,
+                            searchSkippedLimited = result.skippedLimited,
                             selected = selected,
                             isSelectionMode = selected.isNotEmpty(),
                             accessIssue = null
@@ -881,25 +903,40 @@ class BrowserViewModel(
         val prev = _state.value.query
         if (prev == q) return
         searchDebounce?.cancel()
+        // Invalidate immediately, not 300 ms later: a slow archive may finish during debounce.
+        ++loadToken
+        searchJob?.cancel()
+        searchJob = null
+        _refreshing.value = false
         if (q.isEmpty()) {
-            searchJob?.cancel()
-            searchJob = null
             val currentPath = _state.value.currentDir.absolutePath
             val cached = if (cachedDirPath == currentPath) cachedDirItems else null
             _state.update { s ->
                 s.copy(
                     query = "",
-                    items = cached ?: s.items,
-                    isLoading = false,
+                    items = cached ?: if (s.searchDeep && !s.isSelectionMode) emptyList() else s.items,
+                    isLoading = cached == null && s.searchDeep,
                     searchDeep = false,
                     searchScanned = 0,
-                    searchCapped = false
+                    searchCapped = false,
+                    searchSkippedEncrypted = 0,
+                    searchSkippedLimited = 0
                 )
             }
             refresh(silent = true)
             return
         }
-        _state.update { it.copy(query = q) }
+        _state.update { s ->
+            s.copy(
+                query = q,
+                items = if (s.searchDeep && !s.isSelectionMode) emptyList() else s.items,
+                isLoading = s.searchDeep || s.isLoading,
+                searchScanned = 0,
+                searchCapped = false,
+                searchSkippedEncrypted = 0,
+                searchSkippedLimited = 0
+            )
+        }
         searchDebounce = viewModelScope.launch {
             delay(SEARCH_DEBOUNCE_MILLIS)
             val s = _state.value
