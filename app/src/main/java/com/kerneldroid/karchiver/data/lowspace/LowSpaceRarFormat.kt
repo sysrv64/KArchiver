@@ -1,10 +1,12 @@
 package com.kerneldroid.karchiver.data.lowspace
 
+import com.kerneldroid.karchiver.data.RustBridge
 import java.util.zip.CRC32
 
-/** RAR 4.x with independent stored members. Only accept layouts whose ENDARC
+/** RAR 4.x with independent Store or RAR 2.9 members. Only accept layouts whose ENDARC
  * can move without invalidating a volume checksum or an auxiliary block. */
 internal object LowSpaceRarFormat {
+    private const val MAX_CODEC_BYTES = 8L * 1024 * 1024
     private val marker = byteArrayOf(0x52, 0x61, 0x72, 0x21, 0x1a, 7, 0)
     val endHeader get() = byteArrayOf(0xc4.toByte(), 0x3d, 0x7b, 0, 0x40, 7, 0)
     const val PREFIX_SIZE = 20L
@@ -15,7 +17,7 @@ internal object LowSpaceRarFormat {
 
     private fun invalid(detail: String): Nothing = throw LowSpaceException(LowSpaceFailure.BAD_FORMAT, detail)
     private fun unsupported(): Nothing = throw LowSpaceException(
-        LowSpaceFailure.UNSUPPORTED_METHOD, "Molt requires a single RAR 4 archive with stored regular files"
+        LowSpaceFailure.UNSUPPORTED_METHOD, "Molt requires a single RAR 4 archive with supported independent regular files"
     )
 
     private fun header(source: RandomAccessSource, offset: Long): ByteArray {
@@ -27,6 +29,14 @@ internal object LowSpaceRarFormat {
         val crc = CRC32().apply { update(bytes, 2, size - 2) }.value
         if (bytes.u16(5) != size || bytes.u16(0) != (crc.toInt() and 0xffff)) invalid("RAR header CRC mismatch")
         return bytes
+    }
+
+    fun decode(source: RandomAccessSource, entry: StoredMember): ByteArray {
+        val count = (entry.memberEndOffset - entry.dataOffset).toInt()
+        val packed = LowSpaceZipFormat.readBytes(source, entry.dataOffset, count)
+        return RustBridge.lowspaceDecodeRar29(packed, entry.size.toInt(), checkNotNull(entry.crc32))
+            ?.takeIf { it.size.toLong() == entry.size }
+            ?: throw LowSpaceException(LowSpaceFailure.VERIFY_FAILED, "RAR decode failed: ${entry.relativePath}")
     }
 
     fun parse(source: RandomAccessSource, limits: LowSpaceLimits): StoredArchive {
@@ -45,7 +55,7 @@ internal object LowSpaceRarFormat {
                 if (data != length) invalid("Trailing RAR data")
                 break
             }
-            if (block.u8(2) != 0x74 || block.size < 33 || block.u8(25) != 0x30) unsupported()
+            if (block.u8(2) != 0x74 || block.size < 33) unsupported()
             val flags = block.u16(3)
             // LONG_BLOCK and dictionary bits only. Directory, split, solid, encrypted,
             // large and extended-name headers require different decoding or recovery.
@@ -56,8 +66,22 @@ internal object LowSpaceRarFormat {
                 3 -> if ((attrs and 0xf000) != 0x8000) unsupported()
                 else -> unsupported()
             }
-            val size = block.u32(7)
-            if (size != block.u32(11) || size > length - data) invalid("Invalid stored RAR size")
+            val packed = block.u32(7)
+            val size = block.u32(11)
+            if (packed > length - data) invalid("Truncated RAR payload")
+            val compressed = when (block.u8(25)) {
+                0x30 -> {
+                    if (packed != size) invalid("Invalid stored RAR size")
+                    false
+                }
+                in 0x31..0x35 -> {
+                    if (block.u8(24) != 29 || packed !in 1L..MAX_CODEC_BYTES ||
+                        size !in 1L..MAX_CODEC_BYTES || !RustBridge.isLoaded()
+                    ) unsupported()
+                    true
+                }
+                else -> unsupported()
+            }
             if (entries.size >= limits.maxEntries || size > limits.maxEntryBytes || size > limits.maxTotalBytes - total) {
                 throw LowSpaceException(LowSpaceFailure.RATIO_LIMIT_EXCEEDED, "RAR exceeds extraction limits")
             }
@@ -68,9 +92,10 @@ internal object LowSpaceRarFormat {
             if (!names.add(LowSpaceZipFormat.collisionKey(relative))) {
                 throw LowSpaceException(LowSpaceFailure.DUPLICATE_PATH, "Duplicate RAR member")
             }
-            entries += StoredMember(relative, false, offset, data, size, data + size, block.u32(16))
+            if (compressed) LowSpaceZipFormat.checkCompressionRatio(relative, packed, size, limits)
+            entries += StoredMember(relative, false, offset, data, size, data + packed, block.u32(16), compressed)
             total += size
-            offset = data + size
+            offset = data + packed
         }
         if (entries.isEmpty()) throw LowSpaceException(LowSpaceFailure.EMPTY, "Empty RAR")
         return StoredArchive(entries, length)

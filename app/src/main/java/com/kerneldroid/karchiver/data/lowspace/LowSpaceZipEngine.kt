@@ -1023,7 +1023,7 @@ class LowSpaceZipEngine(
         val preflight = OutputPreflight(destCanonical, archiveCanonical, isCancelled)
         for (entry in parsed.entries) {
             preflight.check(entry.relativePath, entry.isDirectory, entry.size) {
-                hashSourceRange(src, entry.dataOffset, entry.dataOffset + entry.size, entry.crc32)
+                hashMember(src, entry)
             }
         }
         val totalFiles = if (initialFilesTotal >= 0) initialFilesTotal else parsed.entries.count { !it.isDirectory }
@@ -1085,7 +1085,7 @@ class LowSpaceZipEngine(
                         ) {
                             throw LowSpaceException(LowSpaceFailure.OVERWRITE_CONFLICT, "File already exists: ${entry.relativePath}")
                         }
-                        val digest = hashSourceRange(src, entry.dataOffset, entry.dataOffset + entry.size, entry.crc32)
+                        val digest = hashMember(src, entry)
                         if (hashFile(target) != digest) {
                             throw LowSpaceException(LowSpaceFailure.OVERWRITE_CONFLICT, "File already exists: ${entry.relativePath}")
                         }
@@ -1111,11 +1111,16 @@ class LowSpaceZipEngine(
                         var lastReport = 0L
                         val digest = sha256Digest()
                         val crc = entry.crc32?.let { CRC32() }
+                        val decoded = if (entry.rar29Compressed) LowSpaceRarFormat.decode(src, entry) else null
                         FileOutputStream(tmpFile).use { out ->
                             while (offset < entry.size) {
                                 checkCancellation(isCancelled)
                                 val toRead = minOf(inBuf.size.toLong(), entry.size - offset).toInt()
-                                src.readFully(entry.dataOffset + offset, inBuf, 0, toRead)
+                                if (decoded == null) {
+                                    src.readFully(entry.dataOffset + offset, inBuf, 0, toRead)
+                                } else {
+                                    decoded.copyInto(inBuf, 0, offset.toInt(), offset.toInt() + toRead)
+                                }
                                 digest.update(inBuf, 0, toRead)
                                 crc?.update(inBuf, 0, toRead)
                                 out.write(inBuf, 0, toRead)
@@ -1781,6 +1786,13 @@ class LowSpaceZipEngine(
 
     private fun checkCancellation(isCancelled: () -> Boolean) {
         if (isCancelled()) throw LowSpaceException(LowSpaceFailure.CANCELLED, "Extraction paused before shrinking")
+    }
+
+    private fun hashMember(source: RandomAccessSource, entry: StoredMember): String {
+        if (entry.rar29Compressed) {
+            return sha256Digest().digest(LowSpaceRarFormat.decode(source, entry)).toHex()
+        }
+        return hashSourceRange(source, entry.dataOffset, entry.dataOffset + entry.size, entry.crc32)
     }
 
     private fun verifyStoredCrc(crc: CRC32?, expected: Long?) {

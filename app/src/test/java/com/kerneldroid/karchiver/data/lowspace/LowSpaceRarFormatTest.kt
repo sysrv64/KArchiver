@@ -21,6 +21,37 @@ class LowSpaceRarFormatTest {
             "c43d7b00400700"
         ).chunked(2).map { it.toInt(16).toByte() }.toByteArray()
 
+    @Test fun decodesIndependentCompressedMembersThroughRars() {
+        // Produced by rars unpack29_encode_literals("hello").
+        val payload = "08ccc00000000000000c9b5837142bffbadb8a1f8190"
+            .chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+        val bytes = (sample.copyOf(57) + payload + sample.copyOfRange(62, sample.size)).apply {
+            this[27] = payload.size.toByte()
+            this[44] = 29
+            this[45] = 0x33
+            updateFileHeaderCrc()
+        }
+        val source = tmp.newFile("compressed.rar").apply { writeBytes(bytes) }
+        val engine = LowSpaceZipEngine(tmp.newFolder())
+        val dest = tmp.newFolder()
+        if (!LowSpaceRustBridge.isAvailable()) {
+            assertFalse(engine.inspect(source, dest).eligible)
+            return
+        }
+        assertEquals(10L, engine.inspect(source, dest).totalUncompressedBytes)
+        val damaged = bytes.clone().apply { this[36] = 0; updateFileHeaderCrc() }
+        source.writeBytes(damaged)
+        assertTrue(engine.run(source, dest) is LowSpaceRunResult.Failed)
+        assertArrayEquals(damaged, source.readBytes())
+        assertTrue(dest.listFiles()!!.isEmpty())
+        source.writeBytes(bytes)
+        assertTrue(engine.run(source, dest, false) is LowSpaceRunResult.Completed)
+        assertEquals("hello", File(dest, "a.txt").readText())
+        assertEquals("world", File(dest, "b.txt").readText())
+        source.writeBytes(bytes)
+        assertTrue(engine.run(source, dest, false) is LowSpaceRunResult.Completed)
+    }
+
     @Test fun storesVerifiedMembersAndLeavesAValidEmptyArchive() {
         val engine = LowSpaceZipEngine(tmp.newFolder())
         val source = tmp.newFile("test.rar").apply { writeBytes(sample) }

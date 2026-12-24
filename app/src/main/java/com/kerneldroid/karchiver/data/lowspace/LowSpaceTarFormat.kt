@@ -14,7 +14,8 @@ internal data class StoredMember(
     val size: Long,
     /** Exclusive offset after the payload and any format padding. */
     val memberEndOffset: Long,
-    val crc32: Long? = null
+    val crc32: Long? = null,
+    val rar29Compressed: Boolean = false
 )
 
 internal class StoredArchive(

@@ -1668,6 +1668,32 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceEx
 }
 
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceDecodeRar29<
+    'local,
+>(
+    env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    packed: JByteArray<'local>,
+    size: jint,
+    crc: jlong,
+) -> JByteArray<'local> {
+    with_safe_env(env, |env| {
+        catch_unwind(AssertUnwindSafe(|| {
+            let input = read_content_bytes(env, &packed).ok()?;
+            let output = crate::backend::rar::decode_molt_member(
+                &input.0,
+                size.try_into().ok()?,
+                crc.try_into().ok()?,
+            )?;
+            env.byte_array_from_slice(&output).ok()
+        }))
+        .ok()
+        .flatten()
+        .unwrap_or_default()
+    })
+}
+
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceRenameNoReplace<
     'local,
 >(

@@ -62,6 +62,49 @@ fn read_options<'a>(password: Option<&'a [u8]>, limits: &Limits) -> ArchiveReadO
         .with_max_reader_workspace_bytes(workspace_limit)
 }
 
+/// Decode one independent RAR 2.9 payload from Molt's pinned source. Frame it
+/// as a single file so rars enforces its reader workspace budget and CRC even
+/// when the source is a SAF descriptor. Never reopen a path or trust an on-disk
+/// size field for allocations here.
+pub(crate) fn decode_molt_member(packed: &[u8], size: usize, crc: u32) -> Option<Vec<u8>> {
+    const MAX_BYTES: usize = 8 * 1024 * 1024;
+    if packed.is_empty() || packed.len() > MAX_BYTES || !(1..=MAX_BYTES).contains(&size) {
+        return None;
+    }
+    let mut frame = Vec::with_capacity(60 + packed.len());
+    frame
+        .extend_from_slice(b"Rar!\x1a\x07\x00\xcf\x90\x73\x00\x00\x0d\x00\x00\x00\x00\x00\x00\x00");
+    // LONG_BLOCK, 4 MiB dictionary, DOS regular file, one-byte name.
+    let mut header = [0u8; 33];
+    header[2..7].copy_from_slice(&[0x74, 0xc0, 0x80, 33, 0]);
+    header[7..11].copy_from_slice(&(packed.len() as u32).to_le_bytes());
+    header[11..15].copy_from_slice(&(size as u32).to_le_bytes());
+    header[15] = 2;
+    header[16..20].copy_from_slice(&crc.to_le_bytes());
+    header[24..].copy_from_slice(&[29, 0x33, 1, 0, 32, 0, 0, 0, b'x']);
+    let checksum = crate::lowspace::crc32_digest(&header[2..]) as u16;
+    header[..2].copy_from_slice(&checksum.to_le_bytes());
+    frame.extend_from_slice(&header);
+    frame.extend_from_slice(packed);
+    frame.extend_from_slice(&[0xc4, 0x3d, 0x7b, 0, 0x40, 7, 0]);
+    let options =
+        || read_options(None, &Limits::default()).with_max_reader_workspace_bytes(64 * 1024 * 1024);
+    let archive = ArchiveReader::read_owned_with_options(frame, options()).ok()?;
+    let output = archive.read_member_at_with_options(0, options()).ok()??;
+    (output.len() == size).then_some(output)
+}
+
+#[test]
+fn molt_member_checks_size_and_crc() {
+    let data = b"hello";
+    let packed = rars::codec::rar29::unpack29_encode_literals(data).unwrap();
+    let crc = crate::lowspace::crc32_digest(data);
+    assert_eq!(decode_molt_member(&packed, data.len(), crc).unwrap(), data);
+    assert!(decode_molt_member(&packed, data.len(), crc ^ 1).is_none());
+    assert!(decode_molt_member(&packed, usize::MAX, crc).is_none());
+    assert!(decode_molt_member(&packed[..2], data.len(), crc).is_none());
+}
+
 fn rar50_scratch_cap(limits: &Limits) -> u64 {
     // `rars::Rar50Scratch` admission reserves room for twice the declared
     // member size, so scale with `limits.max_entry_size` up to 64 GiB.
