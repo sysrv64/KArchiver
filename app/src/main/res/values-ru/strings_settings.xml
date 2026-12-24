@@ -66,7 +66,7 @@
 
     <string name="settings_search_in_content">Искать в содержимом файлов</string>
     <string name="settings_search_in_content_subtitle">Обычные запросы также совпадают с текстом внутри файлов, а не только с именами.</string>
-    <string name="settings_search_in_archives">Искать в архивах</string>
+    <string name="settings_search_in_archives">Sift · Искать в архивах</string>
     <string name="settings_search_in_archives_subtitle">Совпадать с именами и содержимым записей внутри архивов zip, 7z, tar и rar.</string>
     <string name="settings_search_case_sensitive">Поиск по содержимому с учётом регистра</string>
     <string name="settings_search_case_sensitive_subtitle">Учитывать точный регистр букв при сканировании содержимого файлов и записей.</string>
@@ -165,7 +165,7 @@
     <string name="settings_section_application">Приложение</string>
     <string name="settings_thematic_icons">Тематические иконки папок</string>
     <string name="settings_thematic_icons_subtitle">Показывать тематические иконки для папок Download, Music, Pictures, Movies, Documents и Android.</string>
-    <string name="settings_apk_svg_previews">Иконки APK и SVG</string>
+    <string name="settings_apk_svg_previews">Glimpse · Иконки APK и SVG</string>
     <string name="settings_apk_svg_previews_subtitle">Показывать иконки приложений для APK/APKS/APKM/XAPK и превью для SVG-файлов.</string>
     <string name="settings_section_interface">Интерфейс</string>
     <string name="settings_elevated_top_bar">Приподнятая верхняя панель</string>

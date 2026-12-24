@@ -1,13 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="low_space_zip_title">Low-space extraction</string>
+    <string name="low_space_zip_title">Molt · Low-space extraction</string>
     <string name="low_space_zip_section">Beta</string>
     <string name="low_space_zip_subtitle">Extract ZIP/ZIP64/CBZ (incl. subfolders and ZipCrypto/AES) and uncompressed TAR directly from the Extract dialog with verified batch shrinking, Shizuku source access, and Pause/Resume in Processes (off by default).</string>
     <string name="low_space_zip_api_note">Requires Android 9 or newer.</string>
-    <string name="low_space_zip_beta_title">Enable Low-space extraction (Beta)?</string>
+    <string name="low_space_zip_beta_title">Enable Molt (Beta)?</string>
     <string name="low_space_zip_beta_message">This feature is still in beta. When turned on in the Extract dialog, extracted files are verified before the source archive (ZIP/ZIP64/CBZ or uncompressed TAR) is permanently shrunk in place so freed space can be reused.\n\nAlways keep a backup of important archives, close other apps that may modify the archive or output folder, and do not clear app data until extraction finishes.</string>
     <string name="low_space_zip_beta_enable">I understand, enable</string>
-    <string name="low_space_zip_toggle_title">Low-space mode</string>
+    <string name="low_space_zip_toggle_title">Molt · Low-space mode</string>
     <string name="low_space_zip_toggle_subtitle">Shrink archive as files extract (no extra copy)</string>
     <string name="low_space_zip_beta_badge">Beta</string>
     <string name="low_space_zip_delete_empty">Delete empty archive when finished</string>
@@ -32,7 +32,7 @@
     <string name="low_space_zip_pause">Pause</string>
     <string name="low_space_zip_resume">Resume</string>
     <string name="low_space_zip_discard">Discard</string>
-    <string name="low_space_zip_pending_title">Interrupted low-space job</string>
+    <string name="low_space_zip_pending_title">Molt · Interrupted low-space job</string>
     <string name="low_space_zip_pending_subtitle">%1$s (%2$d / %3$d files)</string>
     <string name="low_space_zip_err_encrypted">Encrypted archive. Enter the password to extract in low-space mode.</string>
     <string name="low_space_zip_err_password_required">Password required for this encrypted archive.</string>
@@ -84,13 +84,13 @@
   <string name="low_space_check_fits_normal">Enough free space for normal extraction.</string>
   <string name="low_space_check_short">Short by %1$s even in Low-space mode.</string>
   <string name="low_space_check_label_normal">Normal extract</string>
-  <string name="low_space_check_label_low">Low-space mode</string>
+  <string name="low_space_check_label_low">Molt</string>
   <string name="low_space_check_label_copy_fallback">Copy fallback</string>
   <string name="low_space_check_label_saved">Estimated savings</string>
   <string name="low_space_check_label_available">Available space</string>
   <string name="low_space_check_copy_fallback_note">Copy fallback applies only if atomic replace is unavailable.</string>
   <string name="low_space_zip_mode_standard">Standard</string>
-  <string name="low_space_zip_mode_low_space">Low-space</string>
+  <string name="low_space_zip_mode_low_space">Molt</string>
   <string name="low_space_zip_space_compact">Need %1$s · Free %2$s</string>
   <string name="low_space_zip_space_fits_low_compact">Fits in Low-space · Free %1$s</string>
   <string name="low_space_zip_space_short_compact">Short by %1$s · Free %2$s</string>

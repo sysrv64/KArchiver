@@ -1,13 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="low_space_zip_title">Распаковка при нехватке места</string>
+    <string name="low_space_zip_title">Molt · Распаковка при нехватке места</string>
     <string name="low_space_zip_section">Бета</string>
     <string name="low_space_zip_subtitle">Распаковывает ZIP/ZIP64/CBZ (подпапки, ZipCrypto/AES) и несжатый TAR прямо из диалога «Распаковать» с проверенным уменьшением архива, доступом Shizuku и паузой/продолжением в «Процессах» (выключено по умолчанию).</string>
     <string name="low_space_zip_api_note">Требуется Android 9 или новее.</string>
-    <string name="low_space_zip_beta_title">Включить распаковку при нехватке места (Бета)?</string>
+    <string name="low_space_zip_beta_title">Включить Molt (бета)?</string>
     <string name="low_space_zip_beta_message">Функция ещё находится в бета-версии. При включении в диалоге распаковки извлечённые файлы проверяются, а исходный архив (ZIP/ZIP64/CBZ или несжатый TAR) безвозвратно уменьшается, освобождая место для следующих файлов.\n\nСохраняйте резервную копию важных архивов, закрывайте другие приложения, которые могут менять архив или папку результатов, и не удаляйте данные приложения до завершения.</string>
     <string name="low_space_zip_beta_enable">Понятно, включить</string>
-    <string name="low_space_zip_toggle_title">Режим нехватки места</string>
+    <string name="low_space_zip_toggle_title">Molt · Режим нехватки места</string>
     <string name="low_space_zip_toggle_subtitle">Уменьшать архив по мере распаковки</string>
     <string name="low_space_zip_beta_badge">Бета</string>
     <string name="low_space_zip_delete_empty">Удалить пустой архив после завершения</string>
@@ -32,7 +32,7 @@
     <string name="low_space_zip_pause">Пауза</string>
     <string name="low_space_zip_resume">Продолжить</string>
     <string name="low_space_zip_discard">Сбросить</string>
-    <string name="low_space_zip_pending_title">Прерванная распаковка</string>
+    <string name="low_space_zip_pending_title">Molt · Прерванная распаковка</string>
     <string name="low_space_zip_pending_subtitle">%1$s (%2$d / %3$d файлов)</string>
     <string name="low_space_zip_err_encrypted">Зашифрованный архив. Введите пароль для распаковки без дублирования.</string>
     <string name="low_space_zip_err_password_required">Для этого зашифрованного архива требуется пароль.</string>
@@ -84,13 +84,13 @@
   <string name="low_space_check_fits_normal">Места достаточно для обычной распаковки.</string>
   <string name="low_space_check_short">Не хватает %1$s даже в режиме экономии.</string>
   <string name="low_space_check_label_normal">Обычная распаковка</string>
-  <string name="low_space_check_label_low">Режим экономии</string>
+  <string name="low_space_check_label_low">Molt</string>
   <string name="low_space_check_label_copy_fallback">Резервное копирование</string>
   <string name="low_space_check_label_saved">Экономия места</string>
   <string name="low_space_check_label_available">Свободно</string>
   <string name="low_space_check_copy_fallback_note">Резервное копирование используется, только если атомарная замена недоступна.</string>
   <string name="low_space_zip_mode_standard">Обычный</string>
-  <string name="low_space_zip_mode_low_space">Экономия</string>
+  <string name="low_space_zip_mode_low_space">Molt</string>
   <string name="low_space_zip_space_compact">Нужно %1$s · Свободно %2$s</string>
   <string name="low_space_zip_space_fits_low_compact">Влезет с экономией · Свободно %1$s</string>
   <string name="low_space_zip_space_short_compact">Не хватает %1$s · Свободно %2$s</string>
