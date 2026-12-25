@@ -520,6 +520,7 @@ internal fun AppShell(
         lastElevatedScopes = current
         if (previous != null && previous != current) {
             ElevatedPolicy.update(s.elevatedScopes)
+            vm.invalidateFolderSize()
             vm.setSystemBrowsing(s.elevatedSystemPaths)
             vm.refresh()
         }

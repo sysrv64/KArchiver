@@ -48,7 +48,7 @@ internal class SiftArchiveScanner(private val source: SiftSource, private val ca
         }
         val readable = try { file.isFile && file.canRead() } catch (_: SecurityException) { false }
         val stamp = if (readable) SiftStamp.read(file) else null
-        var index = stamp?.let(cache::get)
+        var index = stamp?.let { cache.get(it, options.hideHidden) }
         // Content-only queries already receive the validated member in their hit. Avoid
         // serializing thousands of unrelated entries to Kotlin just to warm a metadata cache.
         val useMetadata = query.archiveParts.isNotEmpty() || f.modeTerms.isNotEmpty() || f.memberRegex != null || needles.isEmpty()
@@ -68,7 +68,7 @@ internal class SiftArchiveScanner(private val source: SiftSource, private val ca
             val page = read(file, readable, elevated, request(f, emptyList(), sensitive, options, true, null)) ?: return SiftOutcome()
             response = page
             index = page.index
-            save(stamp, file, page)
+            save(stamp, file, page, options.hideHidden)
         }
         var members = index?.let(::eligible)
         if (members != null && (!legacyHit(members) || (f.hasMembers && members.isEmpty()))) return noMatch()
@@ -92,7 +92,7 @@ internal class SiftArchiveScanner(private val source: SiftSource, private val ca
             response = page
             if (includeIndex) {
                 index = page.index
-                save(stamp, file, page)
+                save(stamp, file, page, options.hideHidden)
                 members = eligible(page.index)
             }
             if (!content.indices.all { term -> page.hits.any { it.term == term } }) return noMatch()
@@ -117,14 +117,15 @@ internal class SiftArchiveScanner(private val source: SiftSource, private val ca
         return noMatch().copy(snippet = snippet)
     }
 
-    private fun save(stamp: SiftStamp?, file: File, response: SiftResponse) {
+    private fun save(stamp: SiftStamp?, file: File, response: SiftResponse, hideHidden: Boolean) {
         if (stamp != null && !response.truncated && !response.unsupported && SiftStamp.read(file) == stamp)
-            cache.put(stamp, response.index)
+            cache.put(stamp, response.index, hideHidden)
     }
 
     private fun request(f: SiftFilters, terms: List<String>, sensitive: Boolean, o: SearchOptions, index: Boolean,
                         candidates: List<String>?): String = JSONObject().apply {
         put("needles", JSONArray(terms)); put("caseSensitive", sensitive); put("includeIndex", index)
+        put("hideHidden", o.hideHidden)
         put("memberBytes", o.maxScanBytes.coerceIn(0L, 32L shl 20)); put("totalBytes", o.maxArchiveScanBytes.coerceIn(0L, 64L shl 20))
         put("names", JSONArray(f.memberNames)); put("globs", JSONArray(f.memberGlobs)); put("extensions", JSONArray(f.memberExtensions))
         f.minSize?.let { put("minSize", it) }; f.maxSize?.let { put("maxSize", it) }

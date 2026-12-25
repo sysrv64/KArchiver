@@ -37,10 +37,13 @@ class SafBridge(private val context: Context, private val grants: SafGrants) {
     }
 
     suspend fun itemsFor(dir: File, volumes: List<AppVolume>): List<FileItem>? =
+        itemsFor(dir, volumes, requireFileSizes = false)
+
+    internal suspend fun itemsFor(dir: File, volumes: List<AppVolume>, requireFileSizes: Boolean): List<FileItem>? =
         withContext(Dispatchers.IO) {
             try {
                 val binding = bindingFor(dir, volumes) ?: return@withContext null
-                val entries = SafFs.listEntries(appContext, binding.second, binding.third)
+                val entries = SafFs.listEntries(appContext, binding.second, binding.third, requireFileSizes)
                     ?: return@withContext null
                 entries.map { entry ->
                     FileItem(

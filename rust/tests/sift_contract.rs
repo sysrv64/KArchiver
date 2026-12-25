@@ -195,3 +195,41 @@ fn damaged_member_does_not_publish_its_provisional_match() {
     assert!(r["matches"].as_array().unwrap().is_empty());
     assert_eq!(r["skippedCorrupt"], 1);
 }
+
+#[test]
+fn visibility_prunes_names_and_payloads_on_cold_and_warm_index() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("hidden.zip");
+    let data: &[(&str, &[u8])] = &[
+        ("./docs/visible.txt", b"public a"),
+        ("Trash/visible.txt", b"public b"),
+        (".hidden/inside.txt", b"secret"),
+        ("docs/.dot", b"secret"),
+        (r"docs\.hidden\inside.txt", b"secret"),
+        (".karchiver-trash-notes/old.txt", b"secret"),
+        ("backup/.karchiver-trash/files/old.txt", b"deleted"),
+    ];
+    archive(&path, data);
+    for hide in [false, true, false] {
+        let r = scan(
+            &path,
+            json!({"includeIndex":true,"hideHidden":hide,"needles":["secret","deleted","nomatch"]}),
+        );
+        let visible = if hide { &data[..2] } else { &data[..6] };
+        let entries: Vec<_> = r["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(entries, visible.iter().map(|e| e.0).collect::<Vec<_>>());
+        assert_eq!(
+            r["scannedBytes"],
+            visible.iter().map(|e| e.1.len()).sum::<usize>()
+        );
+        assert_eq!(
+            r["matches"].as_array().unwrap().len(),
+            if hide { 0 } else { 1 }
+        );
+    }
+}

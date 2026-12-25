@@ -26,6 +26,7 @@ struct Request {
     member_bytes: Option<u64>,
     total_bytes: Option<u64>,
     include_index: bool,
+    hide_hidden: bool,
     names: Vec<String>,
     globs: Vec<String>,
     extensions: Vec<String>,
@@ -242,6 +243,15 @@ impl Context<'_> {
         if name.len() > MAX_NAME || name.contains('\0') {
             self.report.truncated = true;
             self.limit();
+            return Ok(false);
+        }
+        // Apply the same visibility policy before collecting metadata or reading payloads.
+        // A conventional TAR "./" prefix is not a hidden directory.
+        if name.split(['/', '\\']).any(|part| {
+            part == ".karchiver-trash"
+                || part == ".."
+                || (self.query.hide_hidden && part != "." && part.starts_with('.'))
+        }) {
             return Ok(false);
         }
         if encrypted {

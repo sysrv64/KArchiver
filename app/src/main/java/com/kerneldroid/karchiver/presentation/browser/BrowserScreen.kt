@@ -234,7 +234,8 @@ fun BrowserScreen(
         state.items.filter { state.selected.contains(it.file.absolutePath) }
     }
     val selectedSize by vm.selectedSize.collectAsStateWithLifecycle()
-    LaunchedEffect(selectedItems, state.opRevision) {
+    val selectedSizeRevision by vm.selectedSizeRevision.collectAsStateWithLifecycle()
+    LaunchedEffect(selectedItems, state.opRevision, selectedSizeRevision, state.isLoading) {
         vm.updateSelectedSize(selectedItems)
     }
     val selectedSizeBytes = selectedSize.bytes

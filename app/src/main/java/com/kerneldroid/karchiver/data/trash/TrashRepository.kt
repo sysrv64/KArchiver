@@ -68,7 +68,7 @@ class TrashRepository private constructor(
         val failed = ArrayList<String>()
         val volumes = runCatching { loadAppVolumes(appContext) }.getOrDefault(emptyList())
         val roots = volumes.map { it.root }
-        val fallback = File(appContext.filesDir, "trash")
+        val fallback = privateTrashRoot(appContext.filesDir)
         for (file in files) {
             val placement = try {
                 trashOne(file, roots, volumes, fallback, elevated)
@@ -293,7 +293,7 @@ class TrashRepository private constructor(
         for (vol in volumes) {
             roots.add(vol.root to File(vol.root, TRASH_DIR_NAME))
         }
-        val fallbackRoot = File(appContext.filesDir, "trash")
+        val fallbackRoot = privateTrashRoot(appContext.filesDir)
         roots.add(appContext.filesDir to fallbackRoot)
         val existing = dao.allOnce()
         val existingIds = existing.mapTo(HashSet(existing.size)) { it.id }

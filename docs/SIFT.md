@@ -2,6 +2,8 @@
 
 Enable **Sift** in Search settings. Sift searches archives under the current browser folder without changing the archive. An archive hit is a single row for the original archive. Its details identify a matching member; for text hits they include the format, member path, line number when available, and an excerpt. Standard file actions still act on the archive, not on that member. Plain text files can also appear with `content:`.
 
+Sift skips KArchiver’s trash even when hidden files are shown. The browser’s hidden-file setting applies to both loose files and dot-prefixed files or folders inside archives. Ordinary folders named `Trash` are still searchable.
+
 | Query | What it searches |
 | --- | --- |
 | `archive:manual` | An entry name containing “manual”. |

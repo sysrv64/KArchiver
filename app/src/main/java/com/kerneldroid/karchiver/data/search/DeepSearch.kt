@@ -9,6 +9,7 @@ import com.kerneldroid.karchiver.data.elevation.ElevatedFS
 import com.kerneldroid.karchiver.data.elevation.canUseElevatedForPath
 import com.kerneldroid.karchiver.data.elevation.isAndroidDataOrObbPath
 import com.kerneldroid.karchiver.data.elevation.isAndroidSystemPath
+import com.kerneldroid.karchiver.data.trash.TRASH_DIR_NAME
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
@@ -21,6 +22,8 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.Path
 
 data class SearchOptions(
     val searchInContent: Boolean = false,
@@ -43,7 +46,10 @@ fun SearchQuery.requiresDeepSearch(options: SearchOptions): Boolean =
     contentParts.isNotEmpty() || ((archiveParts.isNotEmpty() || sift.hasMembers || sift.namesOnly != null) && options.searchInArchives) ||
         (options.searchInContent && nameParts.isNotEmpty())
 
-class DeepSearch(private val repo: FileSystemRepository) {
+class DeepSearch @JvmOverloads constructor(
+    private val repo: FileSystemRepository,
+    private val privateTrashRoot: () -> File? = { null }
+) {
     private companion object {
         // A cancelled UI session can still be unwinding a codec. Bound all concurrent
         // decoders, including searches from a second browser window.
@@ -67,12 +73,19 @@ class DeepSearch(private val repo: FileSystemRepository) {
                     var admitted = 0
                     val stack = ArrayDeque<File>()
                     val seen = HashSet<String>()
-                    stack.addLast(root)
+                    val privateTrash = privateTrashRoot()?.canonicalFile?.toPath()
+                    fun excludedName(name: String) = name == TRASH_DIR_NAME || (options.hideHidden && name.startsWith('.'))
+                    fun excludedPath(path: Path) = (privateTrash != null && path.startsWith(privateTrash)) ||
+                        path.any { excludedName(it.toString()) }
+
+                    if (!excludedPath(root.toPath().toAbsolutePath().normalize())) stack.addLast(root)
                     while (stack.isNotEmpty() && admitted < options.maxScanned) {
                         ensureActive()
                         val dir = stack.removeLast()
-                        val path = try { dir.canonicalPath } catch (_: java.io.IOException) { continue }
-                        if (!seen.add(path)) continue
+                        val canonical = try { dir.canonicalFile } catch (_: java.io.IOException) { continue }
+                        val path = canonical.path
+                        val dirPath = canonical.toPath()
+                        if (excludedPath(dirPath) || !seen.add(path)) continue
                         val useElevated = elevated != null && (isAndroidDataOrObbPath(path) || isAndroidSystemPath(path)) &&
                             canUseElevatedForPath(path, write = false)
                         val entries = try {
@@ -80,7 +93,13 @@ class DeepSearch(private val repo: FileSystemRepository) {
                         } catch (e: CancellationException) { throw e } catch (_: Exception) { continue }
                         for (entry in entries) {
                             ensureActive()
-                            if (options.hideHidden && entry.name.startsWith(".")) continue
+                            if (excludedName(entry.name)) continue
+                            if (privateTrash != null && dirPath.resolve(entry.name) == privateTrash) continue
+                            // A visible alias must not expose a hidden or trashed target.
+                            if (Files.isSymbolicLink(entry.file.toPath())) {
+                                val target = try { entry.file.canonicalFile } catch (_: java.io.IOException) { continue }
+                                if (excludedPath(target.toPath())) continue
+                            }
                             if (entry.isDirectory) stack.addLast(entry.file)
                             work.send(entry)
                             if (++admitted >= options.maxScanned) break

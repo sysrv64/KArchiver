@@ -26,22 +26,22 @@ internal data class SiftIndex(val format: String, val entries: List<SiftMember>,
 
 /** Metadata only: a scan interrupted by cancellation, malformed input or a budget is never cached. */
 internal class SiftIndexCache(private val maxArchives: Int = 24, private val maxWeight: Int = 2 * 1024 * 1024) {
-    private data class Slot(val stamp: SiftStamp, val index: SiftIndex, val weight: Long)
+    private data class Slot(val stamp: SiftStamp, val hideHidden: Boolean, val index: SiftIndex, val weight: Long)
 
     private val slots = LinkedHashMap<String, Slot>(16, .75f, true)
     private var weight = 0L
 
     @Synchronized
-    fun get(stamp: SiftStamp): SiftIndex? {
+    fun get(stamp: SiftStamp, hideHidden: Boolean = false): SiftIndex? {
         val slot = slots[stamp.path] ?: return null
-        if (slot.stamp == stamp) return slot.index
+        if (slot.stamp == stamp && slot.hideHidden == hideHidden) return slot.index
         weight -= slot.weight
         slots.remove(stamp.path)
         return null
     }
 
     @Synchronized
-    fun put(stamp: SiftStamp, index: SiftIndex) {
+    fun put(stamp: SiftStamp, index: SiftIndex, hideHidden: Boolean = false) {
         slots.remove(stamp.path)?.let { weight -= it.weight }
         val cost = 128L + 2L * stamp.path.length + index.entries.sumOf { 112L + 2L * it.name.length }
         if (cost > maxWeight || maxArchives < 1) return
@@ -50,7 +50,7 @@ internal class SiftIndexCache(private val maxArchives: Int = 24, private val max
             weight -= iter.next().value.weight
             iter.remove()
         }
-        slots[stamp.path] = Slot(stamp, index, cost)
+        slots[stamp.path] = Slot(stamp, hideHidden, index, cost)
         weight += cost
     }
 }

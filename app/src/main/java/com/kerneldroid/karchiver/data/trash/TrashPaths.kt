@@ -4,6 +4,8 @@ import java.io.File
 
 const val TRASH_DIR_NAME = ".karchiver-trash"
 
+internal fun privateTrashRoot(filesDir: File) = File(filesDir, "trash")
+
 fun trashRootFor(path: File, volumeRoots: List<File>, fallback: File): File {
     val canonical = canonicalPathOf(path)
     var best: File? = null

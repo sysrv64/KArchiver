@@ -16,5 +16,5 @@ opt='maxScanBytes=262_144'
 if test -f "$src/search/SiftIndex.kt"; then opt="$opt, maxArchiveScanBytes=16_777_216"; candidate="$here/../candidate/JniProbe.kt"; fi
 printf '%s\n' 'package com.kerneldroid.karchiver.data.search' "internal fun benchOptions()=SearchOptions($opt)" >"$tmp/BenchOptions.kt"
 java -cp "$jars/*" org.jetbrains.kotlin.cli.jvm.K2JVMCompiler -no-stdlib -no-reflect -classpath "$cp" \
-  -d "$out" "$src/search/FileSearch.kt" "$src/search/ContentSearch.kt" "$src/search/DeepSearch.kt" \
+  -d "$out" "$src/search/FileSearch.kt" "$src/search/ContentSearch.kt" "$src/search/DeepSearch.kt" "$src/trash/TrashPaths.kt" \
   $sources $candidate "$tmp/BenchOptions.kt" "$here/"*.kt "$repo"/app/src/test/java/com/kerneldroid/karchiver/data/search/FileSearchTest.kt "$repo"/app/src/test/java/com/kerneldroid/karchiver/data/search/ContentSearchTest.kt $sifttest

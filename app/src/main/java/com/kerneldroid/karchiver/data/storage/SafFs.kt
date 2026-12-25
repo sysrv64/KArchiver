@@ -161,6 +161,11 @@ object SafFs {
         }
 
     suspend fun listEntries(context: Context, treeUri: Uri, rel: String): List<SafEntry>? =
+        listEntries(context, treeUri, rel, requireFileSizes = false)
+
+    internal suspend fun listEntries(
+        context: Context, treeUri: Uri, rel: String, requireFileSizes: Boolean
+    ): List<SafEntry>? =
         withContext(Dispatchers.IO) {
             try {
                 val dirUri = resolveUri(context, treeUri, rel) ?: return@withContext null
@@ -202,12 +207,16 @@ object SafFs {
                                 null
                             }
                             val isDir = mime == DocumentsContract.Document.MIME_TYPE_DIR
+                            if (requireFileSizes && (mime == null || (!isDir && (sizeIdx < 0 || c.isNull(sizeIdx))))) {
+                                return@withContext null
+                            }
                             val size = if (isDir || sizeIdx < 0) {
                                 0L
                             } else {
                                 try {
                                     c.getLong(sizeIdx)
                                 } catch (_: Exception) {
+                                    if (requireFileSizes) return@withContext null
                                     0L
                                 }
                             }

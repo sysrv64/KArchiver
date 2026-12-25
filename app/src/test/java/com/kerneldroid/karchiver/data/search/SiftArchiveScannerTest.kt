@@ -78,6 +78,24 @@ class SiftArchiveScannerTest {
         assertEquals(1, candidates.length()); assertEquals(entries.first(), candidates.getString(0))
     }
 
+    @Test fun indexesCannotCrossHiddenVisibilityChanges() = fixture { file ->
+        val calls = mutableListOf<Boolean>()
+        val scanner = SiftArchiveScanner(SiftSource { _, _, _, raw ->
+            val hide = JSONObject(raw).getBoolean("hideHidden")
+            calls.add(hide)
+            val names = JSONArray()
+            if (!hide) names.put(JSONObject().put("name", "docs/.hidden/Manual.txt"))
+            JSONObject().put("format", "ZIP").put("entries", names).put("matches", JSONArray()).toString()
+        }, SiftIndexCache())
+        suspend fun hit(hide: Boolean) = scanner.scan(file, parseSearchQuery("archive:manual"), emptyList(),
+            SearchOptions(hideHidden = hide), null).snippet
+        assertNotNull(hit(false))
+        assertNull(hit(true))
+        assertNull(hit(true))
+        assertNotNull(hit(false))
+        assertEquals(listOf(false, true, false), calls)
+    }
+
     @Test fun truncatedAndChangedIndexesAreNeverReused() = fixture { file ->
         var reads = 0
         var truncate = true
