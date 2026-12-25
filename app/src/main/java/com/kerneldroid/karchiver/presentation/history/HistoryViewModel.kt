@@ -46,6 +46,11 @@ class HistoryViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch { repo.remove(path) }
     }
 
+    fun removeAll(paths: Collection<String>) {
+        if (paths.isEmpty()) return
+        viewModelScope.launch { repo.removeAll(paths) }
+    }
+
     fun clear() {
         viewModelScope.launch { repo.clear() }
     }

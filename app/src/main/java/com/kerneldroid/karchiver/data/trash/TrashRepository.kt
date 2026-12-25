@@ -68,7 +68,7 @@ class TrashRepository private constructor(
         val failed = ArrayList<String>()
         val volumes = runCatching { loadAppVolumes(appContext) }.getOrDefault(emptyList())
         val roots = volumes.map { it.root }
-        val fallback = File(appContext.filesDir, "trash")
+        val fallback = privateTrashRoot(appContext.filesDir)
         for (file in files) {
             val placement = try {
                 trashOne(file, roots, volumes, fallback, elevated)
@@ -198,10 +198,14 @@ class TrashRepository private constructor(
         try {
             // Once the payload moved, its recovery record must not be lost
             // just because the browser screen left composition.
-            withContext(NonCancellable) { dao.insert(entry) }
+            withContext(NonCancellable) {
+                dao.insert(entry)
+                writeTrashMetadata(entryDir, entry)
+            }
         } catch (t: Throwable) {
             if (complete) withContext(NonCancellable) {
                 runCatching {
+                    File(entryDir, TRASH_META_FILE_NAME).delete()
                     if (relocate(dest, file, elevated, volumes)) removeEntryDir(entry, elevated, volumes)
                 }
             }
@@ -283,16 +287,67 @@ class TrashRepository private constructor(
         }
     }
 
-    suspend fun empty(elevated: ElevatedFS? = null): Result<Int> = withContext(Dispatchers.IO) {
-        val all = dao.allOnce()
+    suspend fun reconcileFromDisk(elevated: ElevatedFS? = null): Int = mutate {
+        val volumes = runCatching { loadAppVolumes(appContext) }.getOrDefault(emptyList())
+        val roots = ArrayList<Pair<File, File>>(volumes.size + 1)
+        for (vol in volumes) {
+            roots.add(vol.root to File(vol.root, TRASH_DIR_NAME))
+        }
+        val fallbackRoot = privateTrashRoot(appContext.filesDir)
+        roots.add(appContext.filesDir to fallbackRoot)
+        val existing = dao.allOnce()
+        val existingIds = existing.mapTo(HashSet(existing.size)) { it.id }
+        val existingPaths = existing.mapTo(HashSet(existing.size)) { it.storedPath }
+        val scan = scanDiskTrashEntries(
+            trashRoots = roots,
+            existingIds = existingIds,
+            existingStoredPaths = existingPaths
+        )
+        for (entry in scan.recovered) {
+            withContext(NonCancellable) { dao.insert(entry) }
+        }
+        for (staleDir in scan.staleEntryDirs) {
+            runCatching {
+                val meta = File(staleDir, TRASH_META_FILE_NAME)
+                if (meta.isFile) meta.delete()
+                if (staleDir.list()?.isEmpty() == true) {
+                    if (!staleDir.delete()) {
+                        elevatedForWrite(elevated, staleDir)?.deleteRecursively(listOf(staleDir))
+                    }
+                }
+            }
+        }
+        scan.recovered.size
+    }
+
+    suspend fun restoreAll(entries: List<TrashEntry>, elevated: ElevatedFS? = null): Pair<Int, List<String>> {
+        var restored = 0
+        val failures = ArrayList<String>()
+        for (entry in entries) {
+            restore(entry, elevated).fold(
+                onSuccess = { restored++ },
+                onFailure = { failures.add(entry.name) }
+            )
+        }
+        return restored to failures
+    }
+
+    suspend fun deletePermanentlyAll(entries: List<TrashEntry>, elevated: ElevatedFS? = null): Pair<Int, List<String>> {
         var deleted = 0
         val failures = ArrayList<String>()
-        for (entry in all) {
+        for (entry in entries) {
             deletePermanently(entry, elevated).fold(
                 onSuccess = { deleted++ },
                 onFailure = { failures.add(entry.name) }
             )
         }
+        return deleted to failures
+    }
+
+    suspend fun empty(elevated: ElevatedFS? = null): Result<Int> = withContext(Dispatchers.IO) {
+        reconcileFromDisk(elevated)
+        val all = dao.allOnce()
+        val (deleted, failures) = deletePermanentlyAll(all, elevated)
         if (failures.isEmpty()) {
             Result.success(deleted)
         } else {
@@ -373,6 +428,13 @@ class TrashRepository private constructor(
     private suspend fun removeEntryDir(entry: TrashEntry, elevated: ElevatedFS? = null, volumes: List<AppVolume> = emptyList()) {
         val dir = File(entry.storedPath).parentFile ?: return
         if (dir.name != entry.id) return
+        val meta = File(dir, TRASH_META_FILE_NAME)
+        if (existsNoFollow(meta)) {
+            if (!runCatching { meta.delete() }.getOrDefault(false)) {
+                elevatedForWrite(elevated, meta)?.deleteRecursively(listOf(meta))
+                if (existsNoFollow(meta)) runCatching { safBridge.deleteTargets(listOf(meta), volumes) }
+            }
+        }
         val removed = runCatching { if (dir.list()?.isEmpty() == true) dir.delete() else false }.getOrDefault(false)
         if (!removed) {
             val remaining = elevatedForRead(elevated, dir)?.listFiles(dir)

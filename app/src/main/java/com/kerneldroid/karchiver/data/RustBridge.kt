@@ -1,5 +1,7 @@
 package com.kerneldroid.karchiver.data
 
+import com.kerneldroid.karchiver.data.log.KLog
+
 object RustBridge {
     const val CODE_OK: Int = 0
     const val CODE_CANCELLED: Int = 2
@@ -7,9 +9,30 @@ object RustBridge {
     @Volatile
     private var loaded: Boolean? = null
 
+    @Volatile
+    var loadError: Throwable? = null
+        private set
+
+    // Logging must never turn a load failure into a different crash (android.util.Log is unavailable in JVM unit tests).
+    private fun logLoadFailure(msg: String, e: Throwable) {
+        try { KLog.e("RustBridge", msg, e) } catch (_: RuntimeException) { }
+    }
+
     fun isLoaded(): Boolean {
         loaded?.let { return it }
-        val result = try { System.loadLibrary("karchiver_rs"); true } catch (_: Throwable) { false }
+        val result = try {
+            System.loadLibrary("karchiver_rs")
+            loadError = null
+            true
+        } catch (e: UnsatisfiedLinkError) {
+            loadError = e
+            logLoadFailure("Failed to load native library karchiver_rs", e)
+            false
+        } catch (e: SecurityException) {
+            loadError = e
+            logLoadFailure("Security error loading native library karchiver_rs", e)
+            false
+        }
         loaded = result
         return result
     }
@@ -53,6 +76,35 @@ object RustBridge {
     @JvmStatic external fun takeLastArchiveEditNotice(): String?
     @JvmStatic external fun takeArchiveEditNoticeForTask(taskId: Long): String?
     /** 0 moved, 1 conflict, 2 unavailable with no change, 3 I/O failure. */
+    @JvmStatic external fun lowspaceSevenZLayout(start: ByteArray, tail: ByteArray, offset: Long): String?
+    @JvmStatic external fun lowspaceSevenZLayoutBudgeted(
+        start: ByteArray, tail: ByteArray, offset: Long, headerBudget: Int, entryBudget: Int
+    ): String?
+    @JvmStatic external fun lowspaceStreamLzma2(
+        source: java.io.InputStream, sink: java.io.OutputStream, dictionary: Int, size: Long
+    ): Boolean
+    @JvmStatic external fun lowspaceStreamCodec(
+        source: java.io.InputStream, sink: java.io.OutputStream, codec: Int, size: Long
+    ): Boolean
+    @JvmStatic external fun lowspaceStreamFilteredCodec(
+        source: java.io.InputStream, sink: java.io.OutputStream, codec: Int, filter: Int, size: Long
+    ): Boolean
+    @JvmStatic external fun lowspaceStreamSevenZCodec(
+        source: java.io.InputStream, sink: java.io.OutputStream, codec: Int,
+        properties: ByteArray, filters: LongArray, size: Long
+    ): Boolean
+    @JvmStatic external fun lowspaceStreamSevenZBcj2(
+        source: Any, sink: java.io.OutputStream, plan: LongArray, packedLength: Long, size: Long
+    ): Boolean
+    @JvmStatic external fun lowspaceSevenZAesKey(properties: ByteArray, password: ByteArray): ByteArray?
+    @JvmStatic external fun lowspaceDecodeSevenZ(frame: ByteArray, size: Int, password: ByteArray): ByteArray?
+    @JvmStatic external fun lowspaceStreamRarSource(source: java.io.InputStream, legacy: Boolean, frameLength: Long, headerOffset: Long, memberIndex: Int, replayBytes: Long, size: Long, password: ByteArray, sink: java.io.OutputStream): Boolean
+    @JvmStatic external fun lowspaceStreamRar(block: ByteArray, size: Long, legacy: Boolean, sink: java.io.OutputStream): Boolean
+    @JvmStatic external fun lowspaceDecodeRar5(block: ByteArray, size: Int, password: ByteArray): ByteArray?
+    @JvmStatic external fun lowspaceStreamFrame(source: java.io.InputStream, sink: java.io.OutputStream, codec: Int): Boolean
+    @JvmStatic external fun lowspaceDecodeTar(block: ByteArray, codec: Int): ByteArray?
+    @JvmStatic external fun lowspaceDecodeRar4(block: ByteArray, size: Int, password: ByteArray): ByteArray?
+    @JvmStatic external fun lowspaceDecodeRar29(packed: ByteArray, size: Int, crc: Long): ByteArray?
     @JvmStatic external fun lowspaceRenameNoReplace(sourcePath: String, outputPath: String): Int
     @JvmStatic external fun lowspaceInspectJson(archivePath: String): String
     @JvmStatic external fun lowspaceExtractJson(

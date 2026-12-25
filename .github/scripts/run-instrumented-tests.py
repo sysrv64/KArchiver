@@ -182,7 +182,16 @@ def pull_screenshots(out_dir: Path) -> list[Path]:
     out_dir.mkdir(parents=True, exist_ok=True)
     for stale_png in out_dir.glob("*.png"):
         stale_png.unlink(missing_ok=True)
-    expected = ["01_browser.webp", "02_settings.webp", "03_drawer.webp", "04_compress_dialog.webp"]
+    expected = [
+        "01_browser.webp",
+        "02_settings.webp",
+        "03_drawer.webp",
+        "04_compress_dialog.webp",
+        "05_browser_grid.webp",
+        "06_extract_dialog.webp",
+        "07_home.webp",
+        "08_recents.webp",
+    ]
     pulled: list[Path] = []
     for name in expected:
         dst = out_dir / name

@@ -10,24 +10,27 @@ import java.io.File
 import java.io.IOException
 
 /**
- * Uses a descriptor returned by an already authorized archive broker. The callback must obtain
- * current name evidence from the same actor, without substituting another file or privilege path.
+ * Uses a local or already authorized archive descriptor. The callback must obtain current
+ * name evidence from the same actor, without substituting another file or privilege path.
  */
 class AndroidLowSpaceArchiveAccess(
     override val archive: File,
     private val descriptor: ParcelFileDescriptor,
-    actorId: String,
+    actorId: String?,
     override val device: Long,
     override val inode: Long,
     override val writable: Boolean,
     private val verifyNamed: () -> Boolean
 ) : LowSpaceArchiveAccess {
-    override val identity: String = "$actorId:$device:$inode"
+    override val identity: String = actorId?.let { "$it:$device:$inode" } ?: "$device:$inode"
 
     init {
-        require(archive.isAbsolute && actorId.isNotBlank())
+        require(archive.isAbsolute && (actorId == null || actorId.isNotBlank()))
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
-            throw IOException("Privileged in-place extraction requires Android 11 or later")
+            throw IOException(
+                if (actorId != null) "Privileged in-place extraction requires Android 11 or later"
+                else "In-place extraction requires Android 11 or later"
+            )
         }
         val flags = retryInterrupted { Os.fcntlInt(descriptor.fileDescriptor, OsConstants.F_GETFL, 0) }
         val mode = flags and OsConstants.O_ACCMODE
@@ -92,7 +95,9 @@ class AndroidLowSpaceArchiveAccess(
 
     private fun pinnedStat(): android.system.StructStat {
         val stat = retryInterrupted { Os.fstat(descriptor.fileDescriptor) }
-        if (!OsConstants.S_ISREG(stat.st_mode) || stat.st_dev != device || stat.st_ino != inode || stat.st_size < 0L) {
+        if (!OsConstants.S_ISREG(stat.st_mode) || stat.st_nlink != 1L ||
+            stat.st_dev != device || stat.st_ino != inode || stat.st_size < 0L
+        ) {
             throw IOException("Archive descriptor no longer identifies its authorized regular file")
         }
         return stat

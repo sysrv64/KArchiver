@@ -2,7 +2,6 @@ package com.kerneldroid.karchiver.presentation.browser
 
 import com.kerneldroid.karchiver.data.CompressFormat
 import com.kerneldroid.karchiver.data.suggestedArchiveName
-import com.kerneldroid.karchiver.presentation.components.AppSymbols
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -11,16 +10,17 @@ class ThematicIconsAndArchiveNameTest {
 
     @Test
     fun thematicFolderSymbolMatchesCommonAndroidFolders() {
-        assertEquals(AppSymbols.Download, thematicFolderSymbol("Download"))
-        assertEquals(AppSymbols.Download, thematicFolderSymbol("downloads"))
-        assertEquals(AppSymbols.AudioFile, thematicFolderSymbol("Music"))
-        assertEquals(AppSymbols.AudioFile, thematicFolderSymbol("Podcasts"))
-        assertEquals(AppSymbols.Image, thematicFolderSymbol("Pictures"))
-        assertEquals(AppSymbols.Image, thematicFolderSymbol("DCIM"))
-        assertEquals(AppSymbols.VideoFile, thematicFolderSymbol("Movies"))
-        assertEquals(AppSymbols.Description, thematicFolderSymbol("Documents"))
-        assertEquals(AppSymbols.Android, thematicFolderSymbol("Android"))
-        assertEquals(AppSymbols.Delete, thematicFolderSymbol(".trash-storage"))
+        assertEquals(FolderGlyph.DOWNLOAD, thematicFolderSymbol("Download"))
+        assertEquals(FolderGlyph.DOWNLOAD, thematicFolderSymbol("downloads"))
+        assertEquals(FolderGlyph.MUSIC, thematicFolderSymbol("Music"))
+        assertEquals(FolderGlyph.MUSIC, thematicFolderSymbol("Podcasts"))
+        assertEquals(FolderGlyph.IMAGE, thematicFolderSymbol("Pictures"))
+        assertEquals(FolderGlyph.CAMERA, thematicFolderSymbol("DCIM"))
+        assertEquals(FolderGlyph.PLAY, thematicFolderSymbol("Movies"))
+        assertEquals(FolderGlyph.TEXT, thematicFolderSymbol("Documents"))
+        assertEquals(FolderGlyph.ANDROID, thematicFolderSymbol("Android"))
+        assertEquals(FolderGlyph.TRASH, thematicFolderSymbol(".trash-storage"))
+        assertEquals(FolderGlyph.BOOK, thematicFolderSymbol("Audiobooks"))
         assertNull(thematicFolderSymbol("MyCustomProject"))
     }
 

@@ -100,6 +100,24 @@ class DirectoryAccessDiagnosticsTest {
     }
 
     @Test
+    fun maskedPathKeepsRawErrnoButShowsDisabledScope() {
+        val probe = DirectoryOsProbe(false, false, errnoName = "ENOENT")
+        for ((path, key) in listOf("/sdcard/Android/data/example" to "androidData", "/system/example" to "systemPaths")) {
+            val issue = classifyDirectoryAccessIssue(
+                path, probe, "nightzuku", ElevatedScopes(false, false), 2000, true, false
+            )
+            assertEquals("ENOENT", issue.errnoName)
+            assertEquals("SCOPE_DISABLED", issue.detail)
+            assertEquals(key, issue.highlightKey)
+            val missing = classifyDirectoryAccessIssue(
+                path, probe, "nightzuku", ElevatedScopes(true, true), 2000, true, true
+            )
+            assertEquals(DirectoryAccessReason.DIRECTORY_NOT_FOUND, missing.reason)
+            assertEquals("ENOENT", missing.detail)
+        }
+    }
+
+    @Test
     fun missingDirectoryReportsNotFound() {
         val issue = classifyDirectoryAccessIssue(
             path = "/storage/emulated/0/MissingDir",

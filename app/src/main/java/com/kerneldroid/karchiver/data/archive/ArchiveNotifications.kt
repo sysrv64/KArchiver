@@ -116,7 +116,8 @@ internal object ArchiveNotifications {
         try {
             val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             manager.notify(ArchiveService.NOTIFICATION_ID, buildAggregateNotification(context))
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            com.kerneldroid.karchiver.data.log.KLog.w("ArchiveNotifications", "Failed to update aggregate notification", e)
         }
     }
 
@@ -147,7 +148,8 @@ internal object ArchiveNotifications {
             val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             val notificationId = 1000 + (spec.taskId % 100000L).toInt()
             manager.notify(notificationId, notification)
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            com.kerneldroid.karchiver.data.log.KLog.w("ArchiveNotifications", "Failed to post completion notification for task ${spec.taskId}", e)
         }
     }
 }

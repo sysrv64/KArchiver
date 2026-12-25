@@ -13,6 +13,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -39,15 +40,21 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.LinearWavyProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.SuggestionChip
+import com.kerneldroid.karchiver.data.BrowserQuickFilter
+import com.kerneldroid.karchiver.data.TypeFilter
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -66,6 +73,7 @@ import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isAltPressed
 import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
 import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
@@ -92,6 +100,7 @@ import com.kerneldroid.karchiver.presentation.components.DismissibleSnackbarHost
 import com.kerneldroid.karchiver.presentation.components.Icon
 import com.kerneldroid.karchiver.presentation.components.RoundedTopScaffold
 import com.kerneldroid.karchiver.presentation.components.ScrollTopButton
+import com.kerneldroid.karchiver.presentation.components.horizontalEdgeFade
 import com.kerneldroid.karchiver.presentation.components.SearchableTopBar
 import com.kerneldroid.karchiver.presentation.components.rememberAdaptiveLayoutInfo
 import com.kerneldroid.karchiver.ui.theme.KArchiverMotion
@@ -107,7 +116,10 @@ fun BrowserScreen(
     vm: BrowserViewModel,
     confirmDelete: Boolean = true,
     autoRefresh: Boolean = false,
+    translucentFab: Boolean = false,
+    dimFabMenu: Boolean = true,
     equalShapes: Boolean = false,
+    saveIncomingArchives: Boolean = false,
     externalFile: File? = null,
     onExternalHandled: () -> Unit = {},
     barLifted: Boolean,
@@ -180,6 +192,10 @@ fun BrowserScreen(
     }
 
     var searchActive by rememberSaveable { mutableStateOf(false) }
+    var flashingFileRevision by remember { mutableStateOf<Long?>(null) }
+    LaunchedEffect(state.fileReveal?.revision) {
+        if (state.fileReveal?.pending == true) searchActive = false
+    }
     var showSortSheet by rememberSaveable { mutableStateOf(false) }
     var showCompressDialog by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
@@ -191,8 +207,16 @@ fun BrowserScreen(
     var openWithOriginalFile by remember { mutableStateOf<File?>(null) }
     var openWithApps by remember { mutableStateOf<List<ResolveInfo>>(emptyList()) }
     var pendingExtract by remember { mutableStateOf<File?>(null) }
+    var pendingBatchExtract by remember { mutableStateOf<List<File>>(emptyList()) }
     var createKind by remember { mutableStateOf<CreateKind?>(null) }
     var fabMenuExpanded by rememberSaveable { mutableStateOf(false) }
+    val canCreate = !searchActive && !state.isSelectionMode && vm.clipboard == null && state.accessIssue == null
+    LaunchedEffect(canCreate) {
+        if (!canCreate) fabMenuExpanded = false
+    }
+    val dismissMenu = Modifier
+        .background(MaterialTheme.colorScheme.scrim.copy(alpha = if (dimFabMenu) 0.32f else 0f))
+        .clickable(interactionSource = null, indication = null) { fabMenuExpanded = false }
     var fabMenuHeight by remember { mutableIntStateOf(0) }
     var fabMenuCollapsedHeight by remember { mutableIntStateOf(Int.MAX_VALUE) }
     val pullRefreshState = rememberPullToRefreshState()
@@ -213,10 +237,16 @@ fun BrowserScreen(
     val selectedItems = remember(state.items, state.selected) {
         state.items.filter { state.selected.contains(it.file.absolutePath) }
     }
-    val selectedSizeBytes = remember(selectedItems) {
-        selectedItems.filter { !it.isDirectory }.sumOf { it.size }
+    val selectedSize by vm.selectedSize.collectAsStateWithLifecycle()
+    val selectedSizeRevision by vm.selectedSizeRevision.collectAsStateWithLifecycle()
+    LaunchedEffect(selectedItems, state.opRevision, selectedSizeRevision, state.isLoading) {
+        vm.updateSelectedSize(selectedItems)
     }
-    val singleArchive = selectedItems.singleOrNull()?.takeIf { FormatRegistry.isArchiveFile(it.name) }
+    val selectedSizeBytes = selectedSize.bytes
+    val selectedArchives = remember(selectedItems) {
+        selectedItems.filter { FormatRegistry.isArchiveFile(it.name) }
+    }
+    val allSelectedAreArchives = selectedItems.isNotEmpty() && selectedArchives.size == selectedItems.size
 
     fun openItem(item: FileItem) {
         when {
@@ -304,6 +334,13 @@ fun BrowserScreen(
         if (state.query.isNotEmpty()) vm.setQuery("")
     }
 
+    fun refreshFolder() {
+        if (!refreshing && !state.isLoading) {
+            haptics.performHapticFeedback(HapticFeedbackType.Confirm)
+            vm.refresh(pullToRefresh = true)
+        }
+    }
+
     BackHandler(enabled = fabMenuExpanded || searchActive || state.isSelectionMode || vm.canGoUp()) {
         when {
             fabMenuExpanded -> fabMenuExpanded = false
@@ -355,14 +392,30 @@ fun BrowserScreen(
                     }
                     true
                 }
+                !(searchActive || state.isSelectionMode || fabMenuExpanded || showSortSheet ||
+                    showVolumePicker || showCompressDialog || showDeleteConfirm || showBatchRename ||
+                    propsFile != null || renameFile != null || openWithFile != null ||
+                    pendingExtract != null || pendingBatchExtract.isNotEmpty() || createKind != null || externalFile != null ||
+                    preview.file != null || verifyActive || conflict != null || dialogVisible) &&
+                    isBrowserRefreshShortcut(
+                        event.nativeKeyEvent.keyCode,
+                        ctrl = event.isCtrlPressed,
+                        otherModifiers = event.isAltPressed || event.isMetaPressed || event.isShiftPressed
+                    ) -> {
+                    if (event.nativeKeyEvent.repeatCount == 0) refreshFolder()
+                    true
+                }
                 else -> false
             }
         },
         barLifted = barLifted,
         snackbarHost = { DismissibleSnackbarHost(snackbar, Modifier.navigationBarsPadding()) },
+        contentOverlay = {
+            if (fabMenuExpanded && canCreate) Box(Modifier.fillMaxSize().then(dismissMenu))
+        },
         floatingActionButton = {
             AnimatedVisibility(
-                visible = !searchActive && !state.isSelectionMode && vm.clipboard == null && state.accessIssue == null,
+                visible = canCreate,
                 enter = fadeIn(KArchiverMotion.fastFade) +
                     scaleIn(initialScale = 0.8f, animationSpec = KArchiverMotion.snappyFloat) +
                     slideInVertically(KArchiverMotion.snappySpatial) { it / 3 },
@@ -371,13 +424,14 @@ fun BrowserScreen(
                     slideOutVertically(KArchiverMotion.snappySpatial) { it / 3 }
             ) {
                 Column(
-                    modifier = Modifier.navigationBarsPadding(),
+                    modifier = Modifier
+                        .navigationBarsPadding()
+                        .padding(top = 16.dp),
                     horizontalAlignment = Alignment.End,
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                    verticalArrangement = Arrangement.spacedBy(0.dp)
                 ) {
                     ScrollTopButton(
                         visible = showScrollTop && !fabMenuExpanded && fabMenuHeight <= fabMenuCollapsedHeight,
-                        modifier = Modifier.padding(end = (FabMenuEdgeInset - 12.dp).coerceAtLeast(0.dp)),
                         onClick = {
                             scope.launch {
                                 when {
@@ -405,6 +459,7 @@ fun BrowserScreen(
                     )
                     CreateFabMenu(
                         expanded = fabMenuExpanded,
+                        translucent = translucentFab,
                         onExpandedChange = { fabMenuExpanded = it },
                         onCreateFolder = { createKind = CreateKind.FOLDER },
                         onCreateFile = { createKind = CreateKind.FILE },
@@ -440,6 +495,7 @@ fun BrowserScreen(
                             onClose = vm::clearSelection,
                             onSelectAll = vm::selectAll,
                             selectedSizeBytes = selectedSizeBytes,
+                            selectedSizeCalculating = selectedSize.isCalculating,
                             onInvertSelection = vm::invertSelection
                         )
                     } else {
@@ -491,6 +547,8 @@ fun BrowserScreen(
                                         }
                                     },
                                     onToggleSearch = { searchActive = true },
+                                    onRefresh = if (adaptive.isMediumOrExpanded) ::refreshFolder else null,
+                                    refreshEnabled = !refreshing && !state.isLoading,
                                     onOpenSort = { showSortSheet = true },
                                     showProgress = activeTaskCount > 0 && !dialogVisible,
                                     progressFraction = runningTask?.fraction ?: 0f,
@@ -522,53 +580,141 @@ fun BrowserScreen(
                         }
                     }
                 }
+                if (fabMenuExpanded && canCreate) Box(Modifier.matchParentSize().then(dismissMenu))
             }
         }
     ) { padding ->
-        val showSearchChips = searchActive && state.query.isBlank() && searchHistory.isNotEmpty()
-        LaunchedEffect(showSearchChips) {
-            if (showSearchChips) {
+        val chipMode = when {
+            state.accessIssue != null -> 2
+            !searchActive && state.items.isEmpty() && state.quickFilter == null -> 2
+            !searchActive -> 0 // Universal quick-filter chips
+            state.query.isBlank() && searchHistory.isNotEmpty() -> 1 // Search history chips
+            else -> 2 // Collapsed during active search query
+        }
+        LaunchedEffect(chipMode) {
+            if (chipMode == 1) {
                 when {
                     state.viewMode == ViewMode.LIST && adaptive.isExpanded ->
-                        if (tabletGridState.firstVisibleItemIndex <= 1) tabletGridState.scrollToItem(0)
+                        tabletGridState.scrollToItem(0)
                     state.viewMode == ViewMode.LIST ->
-                        if (listState.firstVisibleItemIndex <= 1) listState.scrollToItem(0)
+                        listState.scrollToItem(0)
                     else ->
-                        if (gridState.firstVisibleItemIndex <= 1) gridState.scrollToItem(0)
+                        gridState.scrollToItem(0)
                 }
             }
         }
-        val searchChipsHeader: (@Composable () -> Unit)? = if (showSearchChips) {
-            {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 4.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    searchHistory.forEach { recentQuery ->
-                        SuggestionChip(
-                            onClick = {
-                                vm.setQuery(recentQuery)
-                                vm.recordSearchHistory(recentQuery)
-                            },
-                            label = {
-                                Text(recentQuery, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            },
-                            icon = { Icon(AppSymbols.History, null, Modifier.size(16.dp)) }
-                        )
+        val browserChipsHeader: @Composable () -> Unit = {
+            AnimatedContent(
+                targetState = chipMode,
+                transitionSpec = {
+                    (fadeIn(KArchiverMotion.fastFade) +
+                        slideInVertically(KArchiverMotion.snappySpatial) { if (targetState > initialState) it / 4 else -it / 4 }) togetherWith
+                        (fadeOut(KArchiverMotion.fastFade) +
+                            slideOutVertically(KArchiverMotion.snappySpatial) { if (targetState > initialState) -it / 4 else it / 4 }) using
+                        SizeTransform(clip = false) { _, _ -> KArchiverMotion.snappySize }
+                },
+                label = "browserChipStrip"
+            ) { mode ->
+                when (mode) {
+                    0 -> {
+                        val chipScroll = rememberScrollState()
+                        // Intentional single-line horizontal scroll keeps universal Browser quick
+                        // filters compact while edge fades indicate additional chips off-screen.
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalEdgeFade(chipScroll)
+                                .horizontalScroll(chipScroll)
+                                .padding(vertical = 2.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            FilterChip(
+                                shapes = FilterChipDefaults.shapes(),
+                                selected = state.quickFilter == BrowserQuickFilter.ARCHIVES,
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
+                                    vm.setQuickFilter(if (state.quickFilter == BrowserQuickFilter.ARCHIVES) null else BrowserQuickFilter.ARCHIVES)
+                                },
+                                label = { Text(stringResource(R.string.library_filter_archives), maxLines = 1) },
+                                leadingIcon = { Icon(AppSymbols.FolderZip, null, Modifier.size(18.dp)) }
+                            )
+                            FilterChip(
+                                shapes = FilterChipDefaults.shapes(),
+                                selected = state.quickFilter == BrowserQuickFilter.MEDIA,
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
+                                    vm.setQuickFilter(if (state.quickFilter == BrowserQuickFilter.MEDIA) null else BrowserQuickFilter.MEDIA)
+                                },
+                                label = { Text(stringResource(R.string.library_recents_filter_media), maxLines = 1) },
+                                leadingIcon = { Icon(AppSymbols.Image, null, Modifier.size(18.dp)) }
+                            )
+                            FilterChip(
+                                shapes = FilterChipDefaults.shapes(),
+                                selected = state.quickFilter == BrowserQuickFilter.DOCUMENTS,
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
+                                    vm.setQuickFilter(if (state.quickFilter == BrowserQuickFilter.DOCUMENTS) null else BrowserQuickFilter.DOCUMENTS)
+                                },
+                                label = { Text(stringResource(R.string.library_recents_filter_documents), maxLines = 1) },
+                                leadingIcon = { Icon(AppSymbols.Description, null, Modifier.size(18.dp)) }
+                            )
+                            FilterChip(
+                                shapes = FilterChipDefaults.shapes(),
+                                selected = state.quickFilter == BrowserQuickFilter.APKS,
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
+                                    vm.setQuickFilter(if (state.quickFilter == BrowserQuickFilter.APKS) null else BrowserQuickFilter.APKS)
+                                },
+                                label = { Text(stringResource(R.string.library_recents_filter_apks), maxLines = 1) },
+                                leadingIcon = { Icon(AppSymbols.Android, null, Modifier.size(18.dp)) }
+                            )
+                            FilterChip(
+                                shapes = FilterChipDefaults.shapes(),
+                                selected = state.quickFilter == BrowserQuickFilter.LARGE,
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
+                                    vm.setQuickFilter(if (state.quickFilter == BrowserQuickFilter.LARGE) null else BrowserQuickFilter.LARGE)
+                                },
+                                label = { Text(stringResource(R.string.library_filter_large), maxLines = 1) },
+                                leadingIcon = { Icon(AppSymbols.Storage, null, Modifier.size(18.dp)) }
+                            )
+                        }
                     }
-                    AssistChip(
-                        onClick = { vm.clearSearchHistory() },
-                        label = { Text(stringResource(R.string.browser_search_history_clear)) },
-                        leadingIcon = { Icon(AppSymbols.Close, null, Modifier.size(16.dp)) }
-                    )
+                    1 -> {
+                        val chipScroll = rememberScrollState()
+                        // Intentional design: single-line scrollable chip row with edge fade.
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalEdgeFade(chipScroll)
+                                .horizontalScroll(chipScroll)
+                                .padding(vertical = 2.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            searchHistory.forEach { recentQuery ->
+                                SuggestionChip(
+                                    onClick = {
+                                        vm.setQuery(recentQuery)
+                                        vm.recordSearchHistory(recentQuery)
+                                    },
+                                    label = {
+                                        Text(recentQuery, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    },
+                                    icon = { Icon(AppSymbols.History, null, Modifier.size(16.dp)) }
+                                )
+                            }
+                            AssistChip(
+                                onClick = { vm.clearSearchHistory() },
+                                label = { Text(stringResource(R.string.browser_search_history_clear)) },
+                                leadingIcon = { Icon(AppSymbols.Close, null, Modifier.size(16.dp)) }
+                            )
+                        }
+                    }
+                    else -> Box(Modifier.fillMaxWidth())
                 }
             }
-        } else {
-            null
         }
         Column(Modifier.fillMaxSize().padding(padding)) {
             var showLoadingUi by remember { mutableStateOf(false) }
@@ -583,46 +729,144 @@ fun BrowserScreen(
             if (showLoadingUi) {
                 LinearWavyProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 6.dp))
             }
-            if (state.searchDeep && state.query.isNotBlank()) {
+            val hasSearchStatus = state.searchDeep && state.query.isNotBlank()
+            val accessBannerIssue = state.accessIssue
+            val hasAccessBanner = accessBannerIssue != null && state.items.isNotEmpty()
+            val searchStatusBanner: @Composable () -> Unit = {
+                val scanned = pluralStringResource(
+                    if (state.searchCapped) R.plurals.browser_scanned_files_limit else R.plurals.browser_scanned_files,
+                    state.searchScanned, state.searchScanned
+                )
                 Text(
-                    text = if (state.searchCapped) {
-                        pluralStringResource(R.plurals.browser_scanned_files_limit, state.searchScanned, state.searchScanned)
-                    } else {
-                        pluralStringResource(R.plurals.browser_scanned_files, state.searchScanned, state.searchScanned)
-                    },
+                    text = if (state.searchSkippedEncrypted == 0 && state.searchSkippedLimited == 0) scanned
+                    else stringResource(
+                        R.string.browser_sift_progress_skipped, scanned,
+                        state.searchSkippedEncrypted, state.searchSkippedLimited
+                    ),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)
                 )
             }
-            val accessBannerIssue = state.accessIssue
-            if (accessBannerIssue != null && state.items.isNotEmpty()) {
-                AccessIssueBanner(
-                    issue = accessBannerIssue,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 6.dp)
-                )
+            val listHeaderContent: (@Composable () -> Unit)? = when {
+                chipMode != 2 || hasSearchStatus || hasAccessBanner -> {
+                    {
+                        Column(Modifier.fillMaxWidth()) {
+                            if (chipMode != 2) browserChipsHeader()
+                            if (hasSearchStatus) searchStatusBanner()
+                            if (hasAccessBanner && accessBannerIssue != null) {
+                                AccessIssueBanner(
+                                    issue = accessBannerIssue,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 4.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+                else -> null
+            }
+            val reveal = state.fileReveal
+            val revealIndex = if (!state.isLoading && reveal?.pending == true) {
+                reveal.lazyIndex(state.items, state.currentDir, listHeaderContent != null, vm.canGoUp())
+            } else -1
+            // Wait for the destination listing and its actual lazy-list offsets. The
+            // file stays unselected, so ordinary tap and long-press retain their meaning.
+            LaunchedEffect(reveal?.revision, state.isLoading, state.viewMode, adaptive.isExpanded,
+                revealIndex, searchActive) {
+                if (reveal?.pending != true || state.isLoading || searchActive) return@LaunchedEffect
+                if (revealIndex < 0) {
+                    vm.completeFileReveal(reveal.revision, found = false)
+                    snackbar.showSnackbar(context.getString(R.string.library_file_location_unavailable))
+                    return@LaunchedEffect
+                }
+                when {
+                    state.viewMode == ViewMode.LIST && adaptive.isExpanded ->
+                        tabletGridState.scrollToItem(revealIndex)
+                    state.viewMode == ViewMode.LIST -> listState.scrollToItem(revealIndex)
+                    else -> gridState.scrollToItem(revealIndex)
+                }
+                if (vm.state.value.fileReveal?.revision != reveal.revision) return@LaunchedEffect
+                flashingFileRevision = reveal.revision
+                try {
+                    delay(1800L)
+                } finally {
+                    if (flashingFileRevision == reveal.revision) flashingFileRevision = null
+                    vm.completeFileReveal(reveal.revision, found = true)
+                }
+            }
+            val flashingFilePath = reveal?.takeIf { it.revision == flashingFileRevision }?.path
+            val showPullInfo = state.accessIssue == null &&
+                (pullRefreshState.distanceFraction > 0.08f || refreshing)
+            LaunchedEffect(showPullInfo, state.currentDir) {
+                if (showPullInfo) vm.ensureFolderSize(state.currentDir)
+            }
+            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = showPullInfo,
+                    enter = fadeIn(KArchiverMotion.fastFade) +
+                        expandVertically(
+                            animationSpec = KArchiverMotion.snappySize,
+                            expandFrom = Alignment.Top
+                        ) +
+                        scaleIn(initialScale = 0.96f, animationSpec = KArchiverMotion.snappyFloat),
+                    exit = fadeOut(KArchiverMotion.fastFade) +
+                        shrinkVertically(
+                            animationSpec = KArchiverMotion.snappySize,
+                            shrinkTowards = Alignment.Top
+                        )
+                ) {
+                    val matchingSize = folderSize.path == state.currentDir.absolutePath
+                    FolderPullInfoCard(
+                        currentDir = state.currentDir,
+                        items = state.items,
+                        folderSizeBytes = if (matchingSize) folderSize.bytes else null,
+                        isCalculatingSize = !matchingSize || folderSize.isCalculating,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                    )
+                }
             }
             Box(Modifier.fillMaxWidth().weight(1f)) {
                 PullToRefreshBox(
                     isRefreshing = refreshing,
-                    onRefresh = {
-                        haptics.performHapticFeedback(HapticFeedbackType.Confirm)
-                        vm.refresh(pullToRefresh = true)
-                    },
+                    onRefresh = ::refreshFolder,
                     state = pullRefreshState,
                     modifier = Modifier.fillMaxSize(),
-                    indicator = {}
+                    indicator = {
+                        PullToRefreshDefaults.LoadingIndicator(
+                            state = pullRefreshState,
+                            isRefreshing = refreshing,
+                            modifier = Modifier.align(Alignment.TopCenter).padding(top = 6.dp)
+                        )
+                    }
                 ) {
                     Box(Modifier.fillMaxSize()) {
                         val upAction: (() -> Unit)? = if (vm.canGoUp()) { { vm.navigateUp() } } else null
                         val accessIssue = state.accessIssue
                         when {
-                            showLoadingUi && state.items.isEmpty() -> CenterLoading()
+                            state.items.isEmpty() && (showLoadingUi || (state.isLoading && state.searchDeep)) -> {
+                                if (hasSearchStatus) {
+                                    Box(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
+                                        searchStatusBanner()
+                                    }
+                                }
+                            }
                             state.items.isEmpty() && upAction == null && accessIssue != null ->
                                 AccessBlockedState(issue = accessIssue)
-                            state.items.isEmpty() && upAction == null -> EmptyState(query = state.query)
+                            state.items.isEmpty() && upAction == null -> Column(Modifier.fillMaxSize()) {
+                                if (listHeaderContent != null) {
+                                    Box(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)) {
+                                        listHeaderContent()
+                                    }
+                                }
+                                Box(Modifier.fillMaxWidth().weight(1f)) {
+                                    EmptyState(
+                                        query = state.query,
+                                        filtered = state.quickFilter != null || state.typeFilter != TypeFilter.ALL
+                                    )
+                                }
+                            }
                             state.viewMode == ViewMode.LIST -> FileList(
                                 state = state,
                                 listState = listState,
@@ -632,9 +876,10 @@ fun BrowserScreen(
                                 equalShapes = equalShapes,
                                 onSelectionChange = vm::setSelection,
                                 tabletGridState = tabletGridState,
-                                headerContent = searchChipsHeader,
+                                headerContent = listHeaderContent,
                                 contextActions = itemContextActions,
-                                onDropUris = handleDropUris
+                                onDropUris = handleDropUris,
+                                flashingFilePath = flashingFilePath
                             )
                             else -> FileGrid(
                                 state = state,
@@ -644,57 +889,20 @@ fun BrowserScreen(
                                 onNavigateUp = upAction,
                                 equalShapes = equalShapes,
                                 onSelectionChange = vm::setSelection,
-                                headerContent = searchChipsHeader,
+                                headerContent = listHeaderContent,
                                 contextActions = itemContextActions,
-                                onDropUris = handleDropUris
+                                onDropUris = handleDropUris,
+                                flashingFilePath = flashingFilePath
                             )
                         }
                     }
                 }
-                val showPullInfo = pullRefreshState.distanceFraction > 0.08f || refreshing
-                LaunchedEffect(showPullInfo, state.currentDir) {
-                    if (showPullInfo) vm.ensureFolderSize(state.currentDir)
-                }
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth()
-                ) {
-                    AnimatedVisibility(
-                        visible = showPullInfo,
-                        enter = fadeIn(KArchiverMotion.fastFade) +
-                            expandVertically(
-                                animationSpec = KArchiverMotion.snappySize,
-                                expandFrom = Alignment.Top
-                            ) +
-                            scaleIn(initialScale = 0.96f, animationSpec = KArchiverMotion.snappyFloat),
-                        exit = fadeOut(KArchiverMotion.fastFade) +
-                            shrinkVertically(
-                                animationSpec = KArchiverMotion.snappySize,
-                                shrinkTowards = Alignment.Top
-                            )
-                    ) {
-                        val matchingSize = folderSize.path == state.currentDir.absolutePath
-                        FolderPullInfoCard(
-                            currentDir = state.currentDir,
-                            items = state.items,
-                            folderSizeBytes = if (matchingSize) folderSize.bytes else null,
-                            isCalculatingSize = !matchingSize || folderSize.isCalculating,
-                            modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 10.dp)
-                        )
-                    }
-                    PullToRefreshDefaults.LoadingIndicator(
-                        state = pullRefreshState,
-                        isRefreshing = refreshing,
-                        modifier = Modifier.padding(top = 6.dp)
-                    )
-                }
                 SelectionBottomBar(
                     modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .navigationBarsPadding()
-                        .padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
+                        .align(Alignment.BottomCenter)
+                        .navigationBarsPadding(),
                     visible = state.isSelectionMode,
-                    canExtract = singleArchive != null,
+                    canExtract = allSelectedAreArchives,
                     onCopy = {
                         haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
                         vm.copySelection()
@@ -711,19 +919,19 @@ fun BrowserScreen(
                         }
                     },
                     onCompress = { showCompressDialog = true },
-                    onExtract = { pendingExtract = singleArchive?.file },
-                    onShare = {
-                        val files = selectedItems.map { it.file }
-                        scope.launch {
-                            shareFiles(context, files, vm::stageFileForExternal).onFailure {
-                                snackbar.showSnackbar(context.getString(R.string.browser_cannot_share))
-                            }
+                    onExtract = {
+                        if (selectedArchives.size == 1) {
+                            pendingExtract = selectedArchives.first().file
+                        } else if (selectedArchives.size > 1) {
+                            pendingBatchExtract = selectedArchives.map { it.file }
                         }
                     },
+                    onShare = null,
                     onOpenOverflow = { showOverflow = true },
                     overflowContent = {
                         val files = selectedItems.map { it.file }
                         val single = files.singleOrNull()
+                        val canShareSelection = files.isNotEmpty() && files.none { it.isDirectory }
                         val selectedPaths = files.map { it.absolutePath }
                         val favCount = selectedPaths.count { it in state.favorites }
                         val favState = when {
@@ -761,7 +969,15 @@ fun BrowserScreen(
                             onRename = if (single != null) { { renameFile = single } } else null,
                             onBatchRename = if (files.size > 1) { { showBatchRename = true } } else null,
                             onProperties = { if (single != null) propsFile = single },
-                            onShare = null,
+                            onShare = if (canShareSelection) {
+                                {
+                                    scope.launch {
+                                        shareFiles(context, files, vm::stageFileForExternal).onFailure {
+                                            snackbar.showSnackbar(context.getString(R.string.browser_cannot_share))
+                                        }
+                                    }
+                                }
+                            } else null,
                             onOpenWith = {
                                 if (single != null) {
                                     scope.launch {
@@ -798,9 +1014,8 @@ fun BrowserScreen(
                 )
                 ClipboardFloatingBar(
                     modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .navigationBarsPadding()
-                        .padding(start = 16.dp, bottom = 16.dp),
+                        .align(Alignment.BottomCenter)
+                        .navigationBarsPadding(),
                     visible = !state.isSelectionMode && vm.clipboard != null,
                     count = vm.clipboard?.first?.size ?: 0,
                     onPaste = {
@@ -846,18 +1061,14 @@ fun BrowserScreen(
             sortAscending = state.ascending,
             foldersFirst = state.foldersFirst,
             onDismiss = vm::closePreview,
-            onExitToFolder = { vm.closePreview(); vm.navigateTo(it) },
+            onExitToFolder = {
+                vm.closePreview()
+                if (pendingExtract == file) pendingExtract = null
+                if (externalFile == file) onExternalHandled()
+                vm.navigateTo(it)
+            },
             onUnlock = { password -> vm.openPreview(file, password) }
         )
-    }
-
-    LaunchedEffect(preview.error) {
-        val err = preview.error
-        if (preview.file != null && err != null &&
-            err != R.string.browser_password_required && err != R.string.browser_wrong_password
-        ) {
-            snackbar.showSnackbar(context.getString(err))
-        }
     }
 
     var extractVerifyInline by remember { mutableStateOf(false) }
@@ -887,7 +1098,9 @@ fun BrowserScreen(
         conflict = conflict,
         showDeleteConfirm = showDeleteConfirm,
         onDismissDeleteConfirm = { showDeleteConfirm = false },
+        saveIncomingArchives = saveIncomingArchives,
         externalFile = externalFile,
+        archiveChildOpen = preview.file != null || pendingExtract != null,
         onExternalHandled = onExternalHandled,
         onPendingExtractChange = { pendingExtract = it },
         verify = verify,
@@ -916,12 +1129,24 @@ fun BrowserScreen(
         vm = vm,
         currentDir = state.currentDir,
         pendingExtract = pendingExtract,
+        previewVisible = preview.file != null,
         onPendingExtractChange = {
             pendingExtract = it
             if (it == null) extractVerifyInline = false
         },
         verify = verify,
         onInlineVerifyChange = { extractVerifyInline = it },
+        onExtractionSubmitted = { file -> if (externalFile == file) onExternalHandled() },
+        snackbar = snackbar,
+        scope = scope
+    )
+
+    BatchExtractDialog(
+        vm = vm,
+        currentDir = state.currentDir,
+        archives = pendingBatchExtract,
+        onDismiss = { pendingBatchExtract = emptyList() },
+        onStarted = { vm.clearSelection() },
         snackbar = snackbar,
         scope = scope
     )

@@ -89,6 +89,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.movableContentOf
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -105,6 +106,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.compose.NavHost
@@ -123,6 +126,7 @@ import com.kerneldroid.karchiver.data.IncomingUriResolver
 import com.kerneldroid.karchiver.data.elevation.ElevatedPolicy
 import com.kerneldroid.karchiver.data.elevation.NightzukuEngine
 import com.kerneldroid.karchiver.data.elevation.RootEngine
+import com.kerneldroid.karchiver.data.elevation.RootStatus
 import com.kerneldroid.karchiver.data.elevation.ShizukuEngine
 import com.kerneldroid.karchiver.data.VolumeStats
 import com.kerneldroid.karchiver.data.formatBytes
@@ -132,9 +136,12 @@ import com.kerneldroid.karchiver.data.loadVolumeStats
 import com.kerneldroid.karchiver.data.storage.AppVolume
 import com.kerneldroid.karchiver.data.storage.VolumeKind
 import com.kerneldroid.karchiver.presentation.browser.BrowserScreen
+import com.kerneldroid.karchiver.presentation.browser.FavoriteDrawerIcon
+import com.kerneldroid.karchiver.presentation.browser.LocalOpenElevation
 import com.kerneldroid.karchiver.presentation.browser.LocalApkSvgPreviews
+import com.kerneldroid.karchiver.presentation.browser.GlimpseReadAccess
+import com.kerneldroid.karchiver.presentation.browser.LocalGlimpseReadAccess
 import com.kerneldroid.karchiver.presentation.browser.LocalQuickIconSelect
-import com.kerneldroid.karchiver.presentation.browser.LocalThematicIcons
 import com.kerneldroid.karchiver.presentation.browser.BrowserViewModel
 import com.kerneldroid.karchiver.presentation.browser.SearchSettings
 import com.kerneldroid.karchiver.presentation.browser.ViewMode
@@ -165,7 +172,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-private object RootRoute {
+internal object RootRoute {
     const val BROWSER = "browser"
     const val HOME = "home"
     const val HISTORY = "history"
@@ -190,7 +197,7 @@ private enum class DrawerTab(
     FILES("files", RootRoute.BROWSER, R.string.library_drawer_files, AppSymbols.Folder, mandatory = true),
     HOME("home", RootRoute.HOME, R.string.library_drawer_home, AppSymbols.Home),
     RECENTS("recents", RootRoute.RECENTS, R.string.library_drawer_recents, AppSymbols.Schedule),
-    HISTORY("history", RootRoute.HISTORY, R.string.library_drawer_history, AppSymbols.History),
+    HISTORY("history", RootRoute.HISTORY, R.string.library_drawer_history, AppSymbols.Visibility),
     TRASH("trash", RootRoute.TRASH, R.string.library_drawer_trash, AppSymbols.Delete),
     PROCESSES("processes", RootRoute.PROCESSES, R.string.library_drawer_processes, AppSymbols.Memory),
     SETTINGS("settings", RootRoute.SETTINGS, R.string.library_drawer_settings, AppSymbols.Settings, mandatory = true);
@@ -267,9 +274,10 @@ private fun DeviceDrawerRow(
 }
 
 @Composable
-fun KArchiverRoot(
-    incomingFile: File? = null,
-    onIncomingHandled: () -> Unit = {}
+internal fun AppShell(
+    incomingFile: File?,
+    onIncomingHandled: () -> Unit,
+    drawerTools: @Composable (BrowserViewModel, (String) -> Unit) -> Unit = { _, _ -> }
 ) {
     val context = LocalContext.current
     val settingsRepo = remember { SettingsRepository(context.applicationContext) }
@@ -297,7 +305,33 @@ fun KArchiverRoot(
     val safGrants by vm.safGrants.collectAsStateWithLifecycle()
     val forcedSaf by vm.forcedSaf.collectAsStateWithLifecycle()
     val safAutoFallback by vm.safAutoFallback.collectAsStateWithLifecycle()
+    val previewScopes = settings?.elevatedScopes ?: ElevatedPolicy.currentScopes()
+    val previewShizuku by ShizukuEngine.status.collectAsStateWithLifecycle()
+    val previewNightzuku by NightzukuEngine.status.collectAsStateWithLifecycle()
+    val previewRoot by RootEngine.status.collectAsStateWithLifecycle()
+    val previewBrokerReady = when (browserState.elevationMode) {
+        "shizuku" -> previewShizuku == ShizukuEngine.ShizukuStatus.Ready
+        "nightzuku" -> previewNightzuku == NightzukuEngine.NightzukuStatus.Ready
+        "root" -> previewRoot == RootStatus.Available
+        else -> false
+    }
+    // Both main and drawer are remembered movable content. Keep their capture
+    // current when elevation, grants, or the listing revision changes.
+    val glimpseAccess by rememberUpdatedState(remember(vm, browserState.elevationMode, previewScopes, safGrants,
+        storageVolumes, forcedSaf, safAutoFallback, previewBrokerReady, browserState.opRevision) {
+        GlimpseReadAccess(vm, browserState.elevationMode, previewScopes, safGrants,
+            storageVolumes, forcedSaf, safAutoFallback, previewBrokerReady, browserState.opRevision)
+    })
     val favoriteOrder by settingsRepo.favoriteOrder.collectAsStateWithLifecycle(initialValue = emptyList())
+    // Match the main drawer's synchronous visual list: persisting a favorite
+    // move must not briefly restore the old row positions after release.
+    val drawerFavorites = remember { mutableStateListOf<String>().apply { addAll(favoriteOrder) } }
+    LaunchedEffect(favoriteOrder) {
+        if (drawerFavorites.toList() != favoriteOrder) {
+            drawerFavorites.clear()
+            drawerFavorites.addAll(favoriteOrder)
+        }
+    }
 
     val drawerOrder = settings?.drawerTabs ?: DEFAULT_DRAWER_TABS
     val storedTabs = remember(drawerOrder) { normalizeDrawerTabs(drawerOrder) }
@@ -314,7 +348,7 @@ fun KArchiverRoot(
     var tabMenuId by remember { mutableStateOf<String?>(null) }
     var emptyMenu by remember { mutableStateOf(false) }
     var restorePress by remember { mutableStateOf<Offset?>(null) }
-    var externalSheetFile by remember { mutableStateOf<File?>(null) }
+    var externalSheetFile by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<File?>(null) }
     var showDrawerGuidePrompt by remember { mutableStateOf(false) }
     var showDrawerGuideOverlay by remember { mutableStateOf(false) }
     var lastGuideCompleted by remember { mutableStateOf<Boolean?>(null) }
@@ -401,6 +435,17 @@ fun KArchiverRoot(
             Toast.makeText(context, R.string.browser_access_reason_not_found, Toast.LENGTH_SHORT).show()
             drawerState.close()
         }
+    }
+
+    suspend fun openLibraryFileInFolder(file: File): Boolean {
+        if (!vm.revealFileInFolder(file)) return false
+        haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
+        navController.navigate(RootRoute.BROWSER) {
+            popUpTo(navController.graph.startDestinationId) { saveState = true }
+            launchSingleTop = true
+            restoreState = true
+        }
+        return true
     }
 
     suspend fun openHistoryEntry(entry: HistoryEntry): Boolean {
@@ -516,6 +561,7 @@ fun KArchiverRoot(
         lastElevatedScopes = current
         if (previous != null && previous != current) {
             ElevatedPolicy.update(s.elevatedScopes)
+            vm.invalidateFolderSize()
             vm.setSystemBrowsing(s.elevatedSystemPaths)
             vm.refresh()
         }
@@ -543,7 +589,7 @@ fun KArchiverRoot(
     }
 
     val drawerInnerContent = remember {
-        movableContentOf {
+        movableContentOf<Boolean> { drawerVisible ->
                 val shownIds = drawerTabs.map { it.id }.toSet()
                 val restorable = DrawerTab.entries.filter { it.id !in shownIds && !it.mandatory }
                 val drawerDensity = LocalDensity.current
@@ -562,7 +608,7 @@ fun KArchiverRoot(
                 var demoFavoriteDragOffset by remember { mutableStateOf(0f) }
                 var favoriteToggleRect by remember { mutableStateOf<Rect?>(null) }
                 val favoriteRowRects = remember { mutableStateMapOf<Int, Rect>() }
-                val displayedFavorites = if (demoFavorites) listOf("Download", "Documents") else favoriteOrder
+                val displayedFavorites = if (demoFavorites) listOf("Download", "Documents") else drawerFavorites.toList()
                 BoxWithConstraints(
                     modifier = Modifier
                         .fillMaxSize()
@@ -582,7 +628,12 @@ fun KArchiverRoot(
                                 .statusBarsPadding()
                                 .onSizeChanged { drawerItemsHeightPx = it.height }
                         ) {
-                        Spacer(modifier = Modifier.height(12.dp))
+                        Text(
+                            text = stringResource(R.string.app_name),
+                            style = MaterialTheme.typography.titleLarge,
+                            modifier = Modifier.padding(horizontal = 28.dp, vertical = 16.dp)
+                        )
+                        if (ready) drawerTools(vm, ::selectDestination)
                         ReorderableColumn(
                             items = drawerTabs,
                             itemKey = { it.id },
@@ -610,6 +661,9 @@ fun KArchiverRoot(
                                         }
                                     }
                             ) {
+                            if (tab == DrawerTab.SETTINGS && tabIndex > 0) {
+                                HorizontalDivider(Modifier.padding(horizontal = 28.dp))
+                            }
                             DrawerTabRow(
                                 tab = tab,
                                 selected = backStack?.destination?.route == tab.route ||
@@ -642,11 +696,6 @@ fun KArchiverRoot(
                             }
                         }
                     if (displayedFavorites.isNotEmpty()) {
-                        val favDirs by produceState(initialValue = emptyMap<String, Boolean>(), displayedFavorites, demoFavorites) {
-                            value = withContext(Dispatchers.IO) {
-                                displayedFavorites.associateWith { demoFavorites || File(it).isDirectory }
-                            }
-                        }
                         val microAnimations = LocalMicroAnimationsEnabled.current
                         val favoritesCollapsed = if (demoFavorites) demoFavoritesCollapsed else settings?.favoritesCollapsed == true
                         var favBadgeArrow by remember { mutableStateOf<Boolean?>(null) }
@@ -749,8 +798,8 @@ fun KArchiverRoot(
                                     enter = if (microAnimations) {
                                         expandVertically(
                                             animationSpec = spring(
-                                                dampingRatio = Spring.DampingRatioNoBouncy,
-                                                stiffness = Spring.StiffnessMedium
+                                                dampingRatio = 0.88f,
+                                                stiffness = 520f
                                             )
                                         ) + fadeIn(tween(140))
                                     } else {
@@ -759,14 +808,28 @@ fun KArchiverRoot(
                                     exit = if (microAnimations) {
                                         shrinkVertically(
                                             animationSpec = spring(
-                                                dampingRatio = Spring.DampingRatioNoBouncy,
-                                                stiffness = Spring.StiffnessMedium
+                                                dampingRatio = 0.88f,
+                                                stiffness = 520f
                                             )
                                         ) + fadeOut(tween(110))
                                     } else {
                                         shrinkVertically(animationSpec = snap()) + fadeOut(snap())
                                     }
                                 ) {
+                                    // A protected folder may be known from the current authorized listing
+                                    // even though the app process cannot stat its path. Never elevate for icons.
+                                    var resumeRevision by remember { mutableIntStateOf(0) }
+                                    if (drawerVisible) {
+                                        LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { resumeRevision++ }
+                                    }
+                                    val visibleItems = if (drawerVisible && !demoFavorites) browserState.items else emptyList()
+                                    val listedFolders by produceState(emptySet<String>(), visibleItems, displayedFavorites) {
+                                        value = withContext(Dispatchers.Default) {
+                                            val wanted = displayedFavorites.toHashSet()
+                                            visibleItems.asSequence().filter { it.isDirectory }
+                                                .map { it.file.absolutePath }.filter { it in wanted }.take(wanted.size).toSet()
+                                        }
+                                    }
                                     Column {
                                         Spacer(Modifier.height(4.dp))
                                         ReorderableColumn(
@@ -777,8 +840,9 @@ fun KArchiverRoot(
                                             demoDragIndex = demoFavoriteDragIndex,
                                             demoDragOffsetPx = demoFavoriteDragOffset,
                                             onMove = { from, to ->
-                                                if (!showDrawerGuideOverlay && from in favoriteOrder.indices && to in favoriteOrder.indices) {
-                                                    val moved = favoriteOrder.toMutableList().apply { add(to, removeAt(from)) }
+                                                if (!showDrawerGuideOverlay && from in drawerFavorites.indices && to in drawerFavorites.indices) {
+                                                    drawerFavorites.add(to, drawerFavorites.removeAt(from))
+                                                    val moved = drawerFavorites.toList()
                                                     drawerScope.launch { settingsRepo.setFavoriteOrder(moved) }
                                                 }
                                             }
@@ -789,8 +853,20 @@ fun KArchiverRoot(
                                             CustomNavigationDrawerItem(
                                                 selected = false,
                                                 onSelected = { if (!showDrawerGuideOverlay) openFavorite(path) },
-                                                icon = if (demoFavorites || favDirs[path] == true) AppSymbols.Folder
-                                                else AppSymbols.InsertDriveFile,
+                                                icon = AppSymbols.InsertDriveFile,
+                                                leadingContent = { tint ->
+                                                    CompositionLocalProvider(
+                                                        LocalApkSvgPreviews provides (settings?.apkSvgPreviews != false),
+                                                        LocalGlimpseReadAccess provides glimpseAccess
+                                                    ) {
+                                                        FavoriteDrawerIcon(
+                                                            path = path, tint = tint, demoFolder = demoFavorites,
+                                                            visible = drawerVisible, revision = browserState.opRevision,
+                                                            resumeRevision = resumeRevision, knownDirectory = path in listedFolders ||
+                                                                (path == browserState.currentDir.absolutePath && browserState.accessIssue == null)
+                                                        )
+                                                    }
+                                                },
                                                 text = name,
                                                 modifier = Modifier.onGloballyPositioned { coords ->
                                                     val root = drawerRootCoords
@@ -974,10 +1050,16 @@ fun KArchiverRoot(
         val currentBarLifted = settings?.barLifted ?: true
         val activeRoute = backStack?.destination?.route
     CompositionLocalProvider(
+        LocalOpenElevation provides { key: String ->
+            navController.navigate("${SettingsCategory.ELEVATION.route}?highlightKey=$key") {
+                launchSingleTop = true
+            }
+        },
         LocalQuoteCopyPath provides (settings?.copyPathQuotes == true),
-        LocalThematicIcons provides (settings?.thematicIcons != false),
         LocalApkSvgPreviews provides (settings?.apkSvgPreviews != false),
-        LocalQuickIconSelect provides (settings?.quickIconSelect == true)
+        LocalGlimpseReadAccess provides glimpseAccess,
+        LocalQuickIconSelect provides (settings?.quickIconSelect == true),
+        com.kerneldroid.karchiver.presentation.components.LocalTranslucentFab provides (settings?.translucentFab == true)
     ) {
     Surface(
         modifier = Modifier.fillMaxSize(),
@@ -1037,7 +1119,10 @@ fun KArchiverRoot(
                 vm = vm,
                 confirmDelete = settings?.confirmDelete != false,
                 autoRefresh = settings?.autoRefresh == true,
+                translucentFab = settings?.translucentFab == true,
+                dimFabMenu = settings?.dimFabMenu != false,
                 equalShapes = settings?.equalShapes == true,
+                saveIncomingArchives = settings?.saveIncomingArchives == true,
                 externalFile = externalSheetFile,
                 onExternalHandled = { externalSheetFile = null },
                 barLifted = currentBarLifted,
@@ -1059,6 +1144,8 @@ fun KArchiverRoot(
                 onBack = { navController.popBackStack() },
                 recentFolders = recents,
                 appVolumes = storageVolumes,
+                hideMissingHomeFolders = settings?.hideMissingHomeFolders,
+                onHideMissingHomeFolders = { drawerScope.launch { settingsRepo.hideMissingHomeFolderPrompts() } },
                 historyEnabled = settings?.historyEnabled != false,
                 onOpenHistory = { navController.navigate(RootRoute.HISTORY) },
                 barLifted = currentBarLifted,
@@ -1070,22 +1157,31 @@ fun KArchiverRoot(
             HistoryScreen(
                 onBack = { navController.popBackStack() },
                 onOpenEntry = ::openHistoryEntry,
+                onOpenInFolder = ::openLibraryFileInFolder,
+                viewMode = browserState.viewMode,
+                typeFilter = browserState.typeFilter,
+                hideHidden = browserState.hideHidden,
+                equalShapes = settings?.equalShapes == true,
                 barLifted = currentBarLifted,
-
             )
         }
         composable(RootRoute.TRASH) {
             TrashScreen(
                 onBack = { navController.popBackStack() },
+                onOpenInFolder = ::openLibraryFileInFolder,
                 elevationMode = settings?.elevationMode ?: "off",
+                viewMode = browserState.viewMode,
+                typeFilter = browserState.typeFilter,
+                hideHidden = browserState.hideHidden,
+                equalShapes = settings?.equalShapes == true,
                 barLifted = currentBarLifted,
-
             )
         }
         composable(RootRoute.RECENTS) {
             RecentsScreen(
                 vm = vm,
                 onBack = { navController.popBackStack() },
+                onOpenInFolder = ::openLibraryFileInFolder,
                 onOpenBrowser = {
                     navController.navigate(RootRoute.BROWSER) {
                         popUpTo(navController.graph.startDestinationId) { saveState = true }
@@ -1093,8 +1189,8 @@ fun KArchiverRoot(
                         restoreState = true
                     }
                 },
+                equalShapes = settings?.equalShapes == true,
                 barLifted = currentBarLifted,
-
             )
         }
         composable(RootRoute.PROCESSES) {
@@ -1187,8 +1283,16 @@ fun KArchiverRoot(
 
             )
         }
-        composable(SettingsCategory.ELEVATION.route) {
+        composable(
+            "${SettingsCategory.ELEVATION.route}?highlightKey={highlightKey}",
+            arguments = listOf(androidx.navigation.navArgument("highlightKey") {
+                type = androidx.navigation.NavType.StringType
+                nullable = true
+                defaultValue = null
+            })
+        ) { entry ->
             SettingsElevationScreen(
+                highlightKey = entry.arguments?.getString("highlightKey"),
                 settings = settings ?: AppSettings(),
                 repo = settingsRepo,
                 onBack = { navController.popBackStack() },
@@ -1316,7 +1420,7 @@ fun KArchiverRoot(
                     drawerContentColor = MaterialTheme.colorScheme.onSurface,
                     windowInsets = WindowInsets(0, 0, 0, 0)
                 ) {
-                    drawerInnerContent()
+                    drawerInnerContent(true)
                 }
             },
             content = { mainScaffoldContent(adaptive.isExpanded) }
@@ -1333,7 +1437,7 @@ fun KArchiverRoot(
                     drawerContentColor = MaterialTheme.colorScheme.onSurface,
                     windowInsets = WindowInsets(0, 0, 0, 0)
                 ) {
-                    drawerInnerContent()
+                    drawerInnerContent(drawerState.currentValue == DrawerValue.Open || drawerState.targetValue == DrawerValue.Open)
                 }
             },
             content = { mainScaffoldContent(adaptive.isExpanded) }

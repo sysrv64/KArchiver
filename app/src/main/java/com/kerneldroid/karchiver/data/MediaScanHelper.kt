@@ -58,7 +58,8 @@ object MediaScanHelper {
         for (chunk in paths.chunked(BATCH_SIZE)) {
             try {
                 MediaScannerConnection.scanFile(appContext, chunk.toTypedArray(), null, null)
-            } catch (_: Throwable) {
+            } catch (e: Exception) {
+                com.kerneldroid.karchiver.data.log.KLog.w("MediaScan", "scanTree failed for ${target.absolutePath}", e)
             }
         }
     }
@@ -69,14 +70,15 @@ object MediaScanHelper {
         for (chunk in paths.distinct().chunked(BATCH_SIZE)) {
             try {
                 MediaScannerConnection.scanFile(appContext, chunk.toTypedArray(), null, null)
-            } catch (_: Throwable) {
+            } catch (e: Exception) {
+                com.kerneldroid.karchiver.data.log.KLog.w("MediaScan", "scanPaths failed for ${chunk.size} paths", e)
             }
         }
     }
 
     private fun isSymlink(file: File): Boolean = try {
         Files.isSymbolicLink(file.toPath())
-    } catch (_: Throwable) {
+    } catch (_: Exception) {
         false
     }
 }

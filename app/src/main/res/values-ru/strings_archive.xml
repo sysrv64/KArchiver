@@ -104,4 +104,6 @@
     <string name="archive_partial_extraction">Доступные файлы распакованы. Существующие пропущены, архив сохранён.</string>
     <string name="archive_destination_uncertain">Не удалось проверить содержимое папки. Выберите пустую папку.</string>
     <string name="archive_would_replace_source">Один из файлов заменит сам архив. Выберите «Пропустить», «Оба» или другую папку.</string>
+    <string name="archive_copy_paths">Копировать пути в архиве</string>
+    <string name="archive_copy_failed">Не удалось скопировать пути в архиве</string>
 </resources>

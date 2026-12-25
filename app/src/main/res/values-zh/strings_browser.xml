@@ -6,6 +6,7 @@
     <string name="browser_removed_favorites">已从收藏中移除</string>
     <string name="browser_favorite">收藏</string>
     <string name="browser_selected">已选择</string>
+    <string name="browser_sift_progress_skipped">%1$s · 已跳过：加密 %2$d，超出限制 %3$d</string>
     <plurals name="browser_scanned_files">
         <item quantity="other">已扫描 %1$d 个文件</item>
     </plurals>
@@ -85,6 +86,7 @@
     </plurals>
     <string name="browser_menu">菜单</string>
     <string name="browser_show_progress">显示进度</string>
+    <string name="browser_refresh_folder">刷新文件夹</string>
     <string name="browser_sort_and_view">排序与视图</string>
     <string name="browser_selected_count">已选择：%1$d</string>
     <string name="browser_deselect_all">取消全选</string>
@@ -157,10 +159,18 @@
       <string name="action_favorites_remove_selected">移除已收藏项</string>
       <string name="action_favorites_invert">反转收藏状态</string>
       <string name="browser_favorites_updated">收藏已更新</string>
-      <string name="browser_pull_free_space">可用 %1$s / %2$s</string>
-      <string name="browser_pull_folder_size">大小 %1$s</string>
+      <string name="browser_pull_free_short">可用 %1$s</string>
       <string name="browser_pull_folder_size_calculating">计算中…</string>
       <string name="browser_pull_counts">%1$d 个文件夹 • %2$d 个文件</string>
+      <plurals name="browser_pull_folders">
+          <item quantity="other">%1$d 个文件夹</item>
+      </plurals>
+      <plurals name="browser_pull_files">
+          <item quantity="other">%1$d 个文件</item>
+      </plurals>
+      <plurals name="browser_pull_archives">
+          <item quantity="other">%1$d 个压缩包</item>
+      </plurals>
     <string name="browser_invert_selection">反选</string>
     <string name="browser_search_history_clear">清除</string>
     <string name="browser_batch_rename_title">批量重命名（%1$d）</string>
@@ -237,4 +247,35 @@
     <string name="archive_kdf_weak_detected">检测到弱 7Z 加密 (7zAES:%1$d)，重新保存将升级至 7zAES:%2$d</string>
     <string name="archive_kdf_disabled_rejected">已阻止：该 7Z 归档禁用了密钥派生 (0x3F / 原始密码密钥)</string>
     <string name="browser_binary_not_text">二进制或不支持的文件无法作为文本打开</string>
+    <string name="browser_name_already_exists">已存在同名文件或文件夹</string>
+    <string name="browser_change_not_applied">更改未生效：%1$s</string>
+    <string name="browser_change_not_verified">存储已接受请求，但值未发生变化</string>
+    <string name="browser_rename_not_verified">操作后文件名未发生变化</string>
+    <string name="browser_selected_size_calculating">%1$s · 正在计算…</string>
+    <string name="browser_open_elevation">打开提权设置</string>
+    <string name="settings_save_incoming">保存外部压缩包</string>
+    <string name="settings_save_incoming_subtitle">从其他应用打开压缩包时显示“保存到…”。保留原文件，无需解压即可保存副本。</string>
+    <string name="browser_save_incoming">保存到…</string>
+    <string name="browser_incoming_saved">已保存到 %1$s</string>
+    <string name="browser_incoming_open_folder">打开文件夹</string>
+    <string name="browser_incoming_save_failed">无法保存压缩包。请检查访问权限和可用空间，或选择其他文件夹。</string>
+    <string name="browser_incoming_retry">选择文件夹</string>
+    <string name="browser_incoming_save_title">保存 %1$s</string>
+    <string name="browser_incoming_save_here">保存到此处</string>
+    <plurals name="browser_batch_extract_title">
+        <item quantity="other">解压 %1$d 个压缩包</item>
+    </plurals>
+    <string name="browser_batch_extract_separate_folders">分别解压到子文件夹</string>
+    <string name="browser_batch_extract_separate_folders_sub">在 %1$s 中为每个压缩包创建子文件夹</string>
+    <string name="browser_batch_extract_more">另有 %1$d 个</string>
+    <string name="browser_batch_extract_subfolder_toggle">为每个压缩包创建子文件夹</string>
+    <string name="browser_batch_extract_archives">压缩包</string>
+    <string name="browser_batch_extract_skip">跳过</string>
+    <string name="browser_batch_extract_split_note">已自动合并分卷压缩包的重复选择。</string>
+    <plurals name="browser_batch_extract_done">
+        <item quantity="other">已解压 %1$d 个压缩包</item>
+    </plurals>
+    <string name="browser_batch_extract_partial">已解压 %1$d / %2$d 个压缩包（失败 %3$d 个）</string>
+    <string name="browser_batch_extract_partial_pw">已解压 %1$d / %2$d 个压缩包（%3$d 个需要密码）</string>
+    <string name="browser_batch_extract_failed_all">无法解压 %1$d 个压缩包</string>
 </resources>

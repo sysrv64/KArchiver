@@ -11,12 +11,14 @@ import android.content.Intent
 import android.os.Environment
 import android.content.pm.ResolveInfo
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
+import com.kerneldroid.karchiver.ui.theme.KArchiverMotion
 import com.kerneldroid.karchiver.ui.theme.LocalMicroAnimationsEnabled
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
@@ -29,7 +31,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -43,6 +44,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DisplayMode
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
@@ -60,8 +62,6 @@ import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MenuDefaults
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -100,6 +100,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import androidx.core.graphics.drawable.toBitmap
+import com.kerneldroid.karchiver.presentation.components.AdaptiveActionSurface
 import com.kerneldroid.karchiver.R
 import com.kerneldroid.karchiver.data.elevation.isAndroidDataOrObbPath
 import com.kerneldroid.karchiver.data.isOwnAppExternalDataPath
@@ -141,22 +142,26 @@ fun FileOverflowMenu(
     onBatchRename: (() -> Unit)? = null,
     onProperties: () -> Unit,
     onShare: (() -> Unit)? = null,
-    onOpenWith: () -> Unit,
-    onCopyPath: () -> Unit
+    onOpenWith: (() -> Unit)?,
+    onCopyPath: (() -> Unit)? = null,
+    copyPathLabel: String? = null,
+    showProperties: Boolean = single
 ) {
     var showFavSubmenu by remember { mutableStateOf(false) }
     LaunchedEffect(expanded) {
         if (!expanded) showFavSubmenu = false
     }
     val hasFavActions = favoriteState != null && onAddFavorites != null && onRemoveFavorites != null
-    val showTopGroup = single || (!single && onBatchRename != null) || hasFavActions
+    val showTopGroup = showProperties || (single && onRename != null) ||
+        (!single && onBatchRename != null) || hasFavActions
+    val showBottomGroup = onShare != null || (single && onOpenWith != null) || onCopyPath != null
     DropdownMenuPopup(
         expanded = expanded && !showFavSubmenu,
         onDismissRequest = onDismiss
     ) {
         if (showTopGroup) {
             DropdownMenuGroup(
-                shapes = MenuDefaults.groupShape(index = 0, count = 2)
+                shapes = MenuDefaults.groupShape(index = 0, count = if (showBottomGroup) 2 else 1)
             ) {
                 if (single && onRename != null) {
                     DropdownMenuItem(
@@ -172,7 +177,7 @@ fun FileOverflowMenu(
                         onClick = { onDismiss(); onBatchRename() }
                     )
                 }
-                if (single) {
+                if (showProperties) {
                     DropdownMenuItem(
                         text = { Text(stringResource(R.string.action_properties)) },
                         trailingIcon = { Icon(AppSymbols.Info, null, Modifier.size(20.dp)) },
@@ -225,30 +230,37 @@ fun FileOverflowMenu(
                     }
                 }
             }
-            Spacer(Modifier.height(3.dp))
         }
-        DropdownMenuGroup(
-            shapes = MenuDefaults.groupShape(index = if (showTopGroup) 1 else 0, count = if (showTopGroup) 2 else 1)
-        ) {
-            if (onShare != null) {
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.action_share)) },
-                    trailingIcon = { Icon(AppSymbols.Share, null, Modifier.size(20.dp)) },
-                    onClick = { onDismiss(); onShare() }
+        if (showBottomGroup) {
+            if (showTopGroup) Spacer(Modifier.height(3.dp))
+            DropdownMenuGroup(
+                shapes = MenuDefaults.groupShape(
+                    index = if (showTopGroup) 1 else 0,
+                    count = if (showTopGroup) 2 else 1
                 )
+            ) {
+                if (onShare != null) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.action_share)) },
+                        trailingIcon = { Icon(AppSymbols.Share, null, Modifier.size(20.dp)) },
+                        onClick = { onDismiss(); onShare() }
+                    )
+                }
+                if (single && onOpenWith != null) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.action_open_with)) },
+                        trailingIcon = { Icon(AppSymbols.OpenInNew, null, Modifier.size(20.dp)) },
+                        onClick = { onDismiss(); onOpenWith() }
+                    )
+                }
+                if (onCopyPath != null) {
+                    DropdownMenuItem(
+                        text = { Text(copyPathLabel ?: stringResource(R.string.browser_copy_path)) },
+                        trailingIcon = { Icon(AppSymbols.ContentCopy, null, Modifier.size(20.dp)) },
+                        onClick = { onDismiss(); onCopyPath() }
+                    )
+                }
             }
-            if (single) {
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.action_open_with)) },
-                    trailingIcon = { Icon(AppSymbols.OpenInNew, null, Modifier.size(20.dp)) },
-                    onClick = { onDismiss(); onOpenWith() }
-                )
-            }
-            DropdownMenuItem(
-                text = { Text(stringResource(R.string.browser_copy_path)) },
-                trailingIcon = { Icon(AppSymbols.ContentCopy, null, Modifier.size(20.dp)) },
-                onClick = { onDismiss(); onCopyPath() }
-            )
         }
     }
     if (hasFavActions && favoriteState == FavoriteSelectionState.MIXED) {
@@ -444,24 +456,83 @@ class ArchiveEntryPropertiesTarget(
     override fun rename(newName: String, onDone: (Result<Unit>) -> Unit) {
         scope.launch {
             val ok = vm.renameEntry(path, newName)
-            onDone(if (ok) Result.success(Unit) else Result.failure(Exception("Could not rename")))
+            val detail = vm.consumeLastErrorDetail()
+            onDone(
+                if (ok) Result.success(Unit)
+                else Result.failure(
+                    if (detail == "The file name did not change after the operation") {
+                        com.kerneldroid.karchiver.data.MutationNotAppliedException(detail)
+                    } else {
+                        Exception(detail ?: "Could not rename")
+                    }
+                )
+            )
         }
     }
 
     override fun setModified(millis: Long, onDone: (Result<Unit>) -> Unit) {
         scope.launch {
             val ok = vm.setEntryModified(path, millis)
+            val detail = vm.consumeLastErrorDetail()
             if (ok) currentModified = millis
-            onDone(if (ok) Result.success(Unit) else Result.failure(Exception("Could not change date")))
+            onDone(
+                if (ok) Result.success(Unit)
+                else Result.failure(
+                    if (detail == "The storage accepted the request, but the value did not change") {
+                        com.kerneldroid.karchiver.data.MutationNotAppliedException(detail)
+                    } else {
+                        Exception(detail ?: "Could not change date")
+                    }
+                )
+            )
         }
     }
 
     override fun chmod(mode: Int, onDone: (Result<Unit>) -> Unit) {
         scope.launch {
             val ok = vm.setEntryMode(path, mode)
+            val detail = vm.consumeLastErrorDetail()
             if (ok) currentMode = mode
-            onDone(if (ok) Result.success(Unit) else Result.failure(Exception("Could not set permissions")))
+            onDone(
+                if (ok) Result.success(Unit)
+                else Result.failure(
+                    if (detail == "The storage accepted the request, but the value did not change") {
+                        com.kerneldroid.karchiver.data.MutationNotAppliedException(detail)
+                    } else {
+                        Exception(detail ?: "Could not set permissions")
+                    }
+                )
+            )
         }
+    }
+}
+
+internal fun formatMutationFailure(
+    context: Context,
+    @androidx.annotation.StringRes fallbackRes: Int,
+    error: Throwable?,
+    isRename: Boolean = false
+): String {
+    if (error is java.nio.file.FileAlreadyExistsException) {
+        return context.getString(R.string.browser_name_already_exists)
+    }
+    if (error is com.kerneldroid.karchiver.data.MutationNotAppliedException) {
+        return context.getString(
+            if (isRename) R.string.browser_rename_not_verified else R.string.browser_change_not_verified
+        )
+    }
+    val detail = error?.message?.trim().orEmpty()
+    val generic = setOf(
+        "Could not rename",
+        "Could not change date",
+        "Could not set permissions",
+        "Cannot change date here",
+        "Rename failed"
+    )
+    return if (detail.isNotEmpty() && detail !in generic) {
+        context.getString(R.string.browser_change_not_applied, detail)
+    } else {
+        context.getString(fallbackRes)
     }
 }
 
@@ -510,17 +581,19 @@ fun PropertiesSheet(
     var copiedLabel by remember(target) { mutableStateOf<String?>(null) }
     val checksumScope = rememberCoroutineScope()
     val sheetSnackbarHostState = remember(target) { SnackbarHostState() }
+    val sheetFocusManager = LocalFocusManager.current
+    val sheetKeyboard = LocalSoftwareKeyboardController.current
     val context = LocalContext.current
     LaunchedEffect(target, reloadTick) {
         props = withContext(Dispatchers.IO) { runCatching { target.load() }.getOrNull() }
         loaded = true
     }
     if (!loaded) return
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        contentWindowInsets = { WindowInsets(0, 0, 0, 0) }
+    val isDialogPresentation = com.kerneldroid.karchiver.presentation.components.rememberAdaptiveLayoutInfo().isMediumOrExpanded
+    AdaptiveActionSurface(
+        onDismiss = onDismiss,
+        skipPartiallyExpanded = true,
+        contentHandlesInsets = true
     ) {
         Box(modifier = Modifier.fillMaxWidth()) {
         Column(
@@ -528,9 +601,9 @@ fun PropertiesSheet(
                 .fillMaxWidth()
                 .then(if (!showRename) Modifier.imePadding() else Modifier)
                 .verticalScroll(rememberScrollState())
-                .navigationBarsPadding()
+                .then(if (isDialogPresentation) Modifier else Modifier.navigationBarsPadding())
                 .padding(horizontal = 20.dp)
-                .padding(bottom = 20.dp),
+                .padding(bottom = if (isDialogPresentation) 8.dp else 20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Text(stringResource(R.string.action_properties), style = MaterialTheme.typography.titleLarge)
@@ -564,10 +637,15 @@ fun PropertiesSheet(
                 stringResource(R.string.word_size),
                 p.sizeBytes?.let { formatBytes(it) } ?: stringResource(R.string.browser_unknown)
             )
+            val openDatePicker = {
+                sheetFocusManager.clearFocus()
+                sheetKeyboard?.hide()
+                showDatePicker = true
+            }
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.then(
-                    if (canSetDate) Modifier.clickable { showDatePicker = true } else Modifier
+                    if (canSetDate) Modifier.clickable(onClick = openDatePicker) else Modifier
                 )
             ) {
                 Column(Modifier.weight(1f)) {
@@ -579,7 +657,7 @@ fun PropertiesSheet(
                     )
                 }
                 if (canSetDate) {
-                    IconButton(onClick = { showDatePicker = true }) {
+                    IconButton(onClick = openDatePicker) {
                         Icon(
                             AppSymbols.CalendarMonth,
                             stringResource(R.string.browser_modified),
@@ -649,10 +727,14 @@ fun PropertiesSheet(
                                             reloadTick++
                                         }
                                         checksumScope.launch {
-                                            sheetSnackbarHostState.showSnackbar(context.getString(
-                                                if (result.isSuccess) R.string.browser_permissions_updated
-                                                else R.string.browser_could_not_set_permissions
-                                            ))
+                                            sheetSnackbarHostState.showSnackbar(
+                                                if (result.isSuccess) context.getString(R.string.browser_permissions_updated)
+                                                else formatMutationFailure(
+                                                    context,
+                                                    R.string.browser_could_not_set_permissions,
+                                                    result.exceptionOrNull()
+                                                )
+                                            )
                                         }
                                     }
                                 }
@@ -785,12 +867,15 @@ fun PropertiesSheet(
                         }
                         HorizontalPager(
                             state = pagerState,
-                            beyondViewportPageCount = hashEntries.lastIndex,
+                            beyondViewportPageCount = 0,
                             pageSpacing = 8.dp,
                             verticalAlignment = Alignment.Top,
                             flingBehavior = PagerDefaults.flingBehavior(pagerState, snapAnimationSpec = pageAnimation),
                             overscrollEffect = null,
-                            modifier = Modifier.fillMaxWidth().clipToBounds()
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clipToBounds()
+                                .animateContentSize(animationSpec = KArchiverMotion.snappySize)
                         ) { page ->
                             val (label, hash) = hashEntries[page]
                             ChecksumRow(
@@ -878,32 +963,63 @@ fun PropertiesSheet(
                 )
             )
         }
+        var submitting by remember(props?.path) { mutableStateOf(false) }
+        var submitError by remember(props?.path) { mutableStateOf<String?>(null) }
         val focusRequester = remember { FocusRequester() }
         LaunchedEffect(Unit) { focusRequester.requestFocus() }
         AlertDialog(
-            onDismissRequest = { showRename = false },
+            onDismissRequest = { if (!submitting) showRename = false },
             icon = { Icon(AppSymbols.Edit, null) },
             title = { Text(stringResource(R.string.action_rename)) },
             text = {
                 OutlinedTextField(
                     value = draft,
-                    onValueChange = { draft = it },
+                    onValueChange = {
+                        draft = it
+                        submitError = null
+                    },
                     label = { Text(stringResource(R.string.word_name)) },
+                    isError = submitError != null,
+                    supportingText = submitError?.let { err -> { Text(err) } },
+                    enabled = !submitting,
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth().focusRequester(focusRequester)
                 )
             },
             confirmButton = {
                 TextButton(
-                    enabled = draft.text.isNotBlank() && draft.text.trim() != props?.name,
+                    enabled = draft.text.isNotBlank() && draft.text.trim() != props?.name && !submitting,
                     onClick = {
                         val name = draft.text.trim()
-                        showRename = false
-                        target.rename(name) { reloadTick++ }
+                        submitting = true
+                        submitError = null
+                        target.rename(name) { result ->
+                            submitting = false
+                            if (result.isSuccess) {
+                                showRename = false
+                                reloadTick++
+                                checksumScope.launch {
+                                    sheetSnackbarHostState.showSnackbar(
+                                        context.getString(R.string.browser_renamed_to, name)
+                                    )
+                                }
+                            } else {
+                                submitError = formatMutationFailure(
+                                    context,
+                                    R.string.browser_could_not_rename,
+                                    result.exceptionOrNull(),
+                                    isRename = true
+                                )
+                            }
+                        }
                     }
                 ) { Text(stringResource(R.string.action_rename)) }
             },
-            dismissButton = { TextButton(onClick = { showRename = false }) { Text(stringResource(R.string.action_cancel)) } }
+            dismissButton = {
+                TextButton(enabled = !submitting, onClick = { showRename = false }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            }
         )
     }
     val currentModified = props?.modified
@@ -912,6 +1028,14 @@ fun PropertiesSheet(
         val dateState = rememberDatePickerState(
             initialSelectedDateMillis = localDate.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
         )
+        val dialogFocusManager = LocalFocusManager.current
+        val dialogKeyboard = LocalSoftwareKeyboardController.current
+        LaunchedEffect(dateState.displayMode) {
+            if (dateState.displayMode == DisplayMode.Picker) {
+                dialogFocusManager.clearFocus(force = true)
+                dialogKeyboard?.hide()
+            }
+        }
         DatePickerDialog(
             onDismissRequest = { showDatePicker = false },
             confirmButton = {
@@ -919,13 +1043,15 @@ fun PropertiesSheet(
                     enabled = dateState.selectedDateMillis != null,
                     onClick = {
                         selectedDate = dateState.selectedDateMillis
-                        showDatePicker = false
                     }
                 ) { Text(stringResource(R.string.browser_set_time)) }
             },
             dismissButton = { TextButton(onClick = { showDatePicker = false }) { Text(stringResource(R.string.action_cancel)) } }
         ) {
-            DatePicker(state = dateState)
+            DatePicker(
+                state = dateState,
+                modifier = Modifier.verticalScroll(rememberScrollState())
+            )
         }
     }
     val dateMillis = selectedDate
@@ -948,15 +1074,20 @@ fun PropertiesSheet(
                     val time = if (timeState.hour == oldTime.hour && timeState.minute == oldTime.minute) oldTime
                     else LocalTime.of(timeState.hour, timeState.minute)
                     selectedDate = null
+                    showDatePicker = false
                     savingMetadata = true
                     target.setModified(date.atTime(time).atZone(zone).toInstant().toEpochMilli()) { result ->
                         savingMetadata = false
                         if (result.isSuccess) reloadTick++
                         checksumScope.launch {
-                            sheetSnackbarHostState.showSnackbar(context.getString(
-                                if (result.isSuccess) R.string.browser_date_updated
-                                else R.string.browser_could_not_change_date
-                            ))
+                            sheetSnackbarHostState.showSnackbar(
+                                if (result.isSuccess) context.getString(R.string.browser_date_updated)
+                                else formatMutationFailure(
+                                    context,
+                                    R.string.browser_could_not_change_date,
+                                    result.exceptionOrNull()
+                                )
+                            )
                         }
                     }
                 }) { Text(stringResource(R.string.browser_apply)) }
@@ -1105,10 +1236,7 @@ fun copyPaths(context: Context, files: List<File>, quote: Boolean = false) {
 }
 
 internal fun joinPaths(files: List<File>, quote: Boolean): String =
-    files.joinToString(" ") { file ->
-        val path = file.absolutePath
-        if (quote) "'" + path.replace("'", "'\\''") + "'" else path
-    }
+    files.joinToString(" ") { formatClipboardPath(it.absolutePath, quote) }
 
 internal fun ResolveInfo.isKArchiverText(context: Context): Boolean =
     activityInfo.packageName == context.packageName &&
@@ -1270,7 +1398,6 @@ private fun ChecksumRow(
                     hash,
                     style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    minLines = 2,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )

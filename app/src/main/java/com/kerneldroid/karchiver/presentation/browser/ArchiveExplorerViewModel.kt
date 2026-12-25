@@ -118,7 +118,11 @@ class ArchiveExplorerViewModel(
             safInitJob = viewModelScope.launch(Dispatchers.IO) {
                 repo.safVolumes = runCatching { loadAppVolumes(ctx) }.getOrDefault(emptyList())
                 repo.safPreferredVolumes = runCatching { grants.forcedSaf.first() }.getOrDefault(emptySet())
-                repo.safAutoFallback = runCatching { SettingsRepository(ctx).settings.first().safAutoFallback }.getOrDefault(true)
+                val appSettings = runCatching { SettingsRepository(ctx).settings.first() }.getOrNull()
+                repo.safAutoFallback = appSettings?.safAutoFallback ?: true
+                if (appSettings != null) {
+                    repo.elevatedScopes = appSettings.elevatedScopes
+                }
             }
         }
         if (initialListing != null) {
@@ -246,6 +250,24 @@ class ArchiveExplorerViewModel(
         val current = _state.value.selected
         val updated = if (current.contains(path)) current - path else current + path
         _state.value = _state.value.copy(selected = updated)
+    }
+
+    fun setSelection(paths: Set<String>) {
+        if (_state.value.isLoading || pendingExtractPassword != null) return
+        val valid = _state.value.rows.mapTo(HashSet()) { it.path }
+        val filtered = paths.filterTo(LinkedHashSet()) { it in valid }
+        if (filtered != _state.value.selected) {
+            _state.value = _state.value.copy(selected = filtered)
+        }
+    }
+
+    @Volatile
+    private var lastErrorDetail: String? = null
+
+    fun consumeLastErrorDetail(): String? {
+        val out = lastErrorDetail
+        lastErrorDetail = null
+        return out
     }
 
     fun clearSelection() {
@@ -443,8 +465,28 @@ class ArchiveExplorerViewModel(
         return renamePath(from, target)
     }
 
+    private fun verifyRenamedEntry(target: String): Boolean {
+        val normTarget = normalizeArchiveEntryPath(target)
+        val entries = cachedListing?.entries ?: return true
+        return entries.any { normalizeArchiveEntryPath(it.name) == normTarget }
+    }
+
+    private fun verifyEntryModified(path: String, expectedMillis: Long): Boolean {
+        val normPath = normalizeArchiveEntryPath(path)
+        val entry = cachedListing?.entries?.firstOrNull { normalizeArchiveEntryPath(it.name) == normPath } ?: return true
+        return kotlin.math.abs(entry.modified - expectedMillis) <= 2_000L
+    }
+
+    private fun verifyEntryMode(path: String, expectedMode: Int): Boolean {
+        val normPath = normalizeArchiveEntryPath(path)
+        val entry = cachedListing?.entries?.firstOrNull { normalizeArchiveEntryPath(it.name) == normPath } ?: return true
+        if (entry.mode <= 0) return true
+        return (entry.mode and 0x1FF) == (expectedMode and 0x1FF)
+    }
+
     private suspend fun renamePath(from: String, target: String): Boolean {
         if (operationUnavailable()) return false
+        lastErrorDetail = null
         _state.value = _state.value.copy(isLoading = true, error = null)
         return try {
             var opTaskId = 0L
@@ -456,9 +498,15 @@ class ArchiveExplorerViewModel(
                 onSuccess = {
                     recordLastEditNotice(opTaskId)
                     doLoad()
-                    true
+                    if (!verifyRenamedEntry(target)) {
+                        lastErrorDetail = "The file name did not change after the operation"
+                        false
+                    } else {
+                        true
+                    }
                 },
                 onFailure = { e ->
+                    lastErrorDetail = e.message
                     handleFailure(e, R.string.archive_update_failed) {
                         renamePath(from, target)
                     }
@@ -473,6 +521,7 @@ class ArchiveExplorerViewModel(
 
     suspend fun setEntryModified(path: String, millis: Long): Boolean {
         if (operationUnavailable()) return false
+        lastErrorDetail = null
         if (path.isEmpty() || millis <= 0L) {
             _state.value = _state.value.copy(error = R.string.archive_invalid_date)
             return false
@@ -488,9 +537,15 @@ class ArchiveExplorerViewModel(
                 onSuccess = {
                     recordLastEditNotice(opTaskId)
                     doLoad()
-                    true
+                    if (!verifyEntryModified(path, millis)) {
+                        lastErrorDetail = "The storage accepted the request, but the value did not change"
+                        false
+                    } else {
+                        true
+                    }
                 },
                 onFailure = { e ->
+                    lastErrorDetail = e.message
                     handleFailure(e, R.string.archive_update_failed) {
                         setEntryModified(path, millis)
                     }
@@ -505,6 +560,7 @@ class ArchiveExplorerViewModel(
 
     suspend fun setEntryMode(path: String, mode: Int): Boolean {
         if (operationUnavailable()) return false
+        lastErrorDetail = null
         if (path.isEmpty() || mode < 0) {
             _state.value = _state.value.copy(error = R.string.archive_invalid_permissions)
             return false
@@ -520,9 +576,15 @@ class ArchiveExplorerViewModel(
                 onSuccess = {
                     recordLastEditNotice(opTaskId)
                     doLoad()
-                    true
+                    if (!verifyEntryMode(path, mode)) {
+                        lastErrorDetail = "The storage accepted the request, but the value did not change"
+                        false
+                    } else {
+                        true
+                    }
                 },
                 onFailure = { e ->
+                    lastErrorDetail = e.message
                     handleFailure(e, R.string.archive_update_failed) {
                         setEntryMode(path, mode)
                     }
@@ -712,7 +774,7 @@ class ArchiveExplorerViewModel(
             if (parts.size > 1) {
                 dirFlags.add(childPath)
                 if (!isDirEntry) {
-                    sizes[childPath] = (sizes[childPath] ?: 0L) + entry.size
+                    sizes[childPath] = addEntryBytes(sizes[childPath] ?: 0L, entry.size)
                 }
             } else {
                 if (isDirEntry) {
@@ -722,9 +784,9 @@ class ArchiveExplorerViewModel(
                     }
                 } else {
                     if (dirFlags.contains(childPath)) {
-                        sizes[childPath] = (sizes[childPath] ?: 0L) + entry.size
+                        sizes[childPath] = addEntryBytes(sizes[childPath] ?: 0L, entry.size)
                     } else {
-                        sizes[childPath] = entry.size
+                        sizes[childPath] = entry.size.coerceAtLeast(0L)
                     }
                 }
             }

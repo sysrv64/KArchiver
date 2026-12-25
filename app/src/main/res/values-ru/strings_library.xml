@@ -2,7 +2,7 @@
     <string name="library_drawer_files">Файлы</string>
     <string name="library_drawer_home">Главная</string>
     <string name="library_drawer_recents">Недавние</string>
-    <string name="library_drawer_history">История</string>
+    <string name="library_drawer_history">Посещённые</string>
     <string name="library_drawer_trash">Корзина</string>
     <string name="library_drawer_processes">Процессы</string>
     <string name="library_drawer_settings">Настройки</string>
@@ -33,7 +33,7 @@
     <string name="library_recents_file">Файл</string>
     <string name="library_recents_empty_title">Нет недавних</string>
     <string name="library_recents_empty_sub">Изменённые файлы и папки появятся здесь</string>
-    <string name="library_history_title">История</string>
+    <string name="library_history_title">Посещённые</string>
     <string name="library_history_search_hint">Поиск по истории</string>
     <string name="library_desc_clear_history">Очистить историю</string>
     <string name="library_history_section_today">Сегодня</string>
@@ -44,6 +44,9 @@
     <string name="library_history_filter_files">Файлы</string>
     <string name="library_desc_newest_first">Сначала новые</string>
     <string name="library_desc_oldest_first">Сначала старые</string>
+    <string name="library_open_in_folder">Открыть в папке</string>
+    <string name="library_file_location_unavailable">Файл отсутствует или его папка недоступна</string>
+    <string name="library_file_highlighted">Подсвеченный файл</string>
     <string name="library_desc_more_options">Ещё</string>
     <string name="library_history_unavailable">Этот элемент больше недоступен</string>
     <string name="library_history_remove_action">Удалить</string>
@@ -64,6 +67,12 @@
     <string name="library_home_storage">Хранилище</string>
     <string name="library_home_recent_folders">Недавние папки</string>
     <string name="library_home_quick_access">Быстрый доступ</string>
+    <string name="library_home_missing_folders">Отсутствующие папки</string>
+    <string name="library_home_missing_folders_prompt">Во внутреннем хранилище нет этих папок быстрого доступа:\n\n%1$s\n\nСоздать их или скрыть ярлыки, пока папки не появятся?</string>
+    <string name="library_home_create_folders">Создать папки</string>
+    <string name="library_home_hide_missing">Скрыть отсутствующие</string>
+    <string name="library_home_manage_missing">Управление отсутствующими папками</string>
+    <string name="library_home_create_failed">Не удалось создать: %1$s</string>
     <string name="library_home_recents_empty">Открытые папки появятся здесь</string>
     <string name="library_home_internal_storage">Внутреннее хранилище</string>
     <string name="library_home_downloads">Загрузки</string>
@@ -143,4 +152,42 @@
     <string name="library_native_fallback_message">Нативный архивный движок не загрузился, поэтому KArchiver перешёл на ограниченный встроенный резерв. Он создаёт и открывает только обычные ZIP-архивы, а архивы с паролем не поддерживаются.</string>
     <string name="library_native_fallback_ok">Понятно</string>
     <string name="library_recents_filter_archives">Все архивы</string>
+    <string name="library_recents_filter_today">Сегодня</string>
+    <string name="library_recents_filter_apks">APK</string>
+    <string name="library_recents_filter_documents">Документы</string>
+    <string name="library_recents_filter_media">Медиа</string>
+    <string name="library_filter_archives">Архивы</string>
+    <string name="library_filter_large">Крупные</string>
+    <string name="library_trash_filter_missing">Потерянные</string>
+    <string name="library_history_filter_frequent">Частые</string>
+    <plurals name="library_history_paths_copied">
+        <item quantity="one">Путь скопирован</item>
+        <item quantity="few">Скопировано %1$d пути</item>
+        <item quantity="many">Скопировано %1$d путей</item>
+        <item quantity="other">Скопировано %1$d путей</item>
+    </plurals>
+    <plurals name="library_history_removed_count">
+        <item quantity="one">Удалена %1$d запись</item>
+        <item quantity="few">Удалено %1$d записи</item>
+        <item quantity="many">Удалено %1$d записей</item>
+        <item quantity="other">Удалено %1$d записей</item>
+    </plurals>
+    <plurals name="library_trash_restored_count">
+        <item quantity="one">Восстановлен %1$d элемент</item>
+        <item quantity="few">Восстановлено %1$d элемента</item>
+        <item quantity="many">Восстановлено %1$d элементов</item>
+        <item quantity="other">Восстановлено %1$d элементов</item>
+    </plurals>
+    <plurals name="library_trash_deleted_count">
+        <item quantity="one">Удалён навсегда %1$d элемент</item>
+        <item quantity="few">Удалено навсегда %1$d элемента</item>
+        <item quantity="many">Удалено навсегда %1$d элементов</item>
+        <item quantity="other">Удалено навсегда %1$d элементов</item>
+    </plurals>
+    <plurals name="library_trash_delete_selected_text">
+        <item quantity="one">Безвозвратно удалить %1$d выбранный элемент? Это действие нельзя отменить.</item>
+        <item quantity="few">Безвозвратно удалить %1$d выбранных элемента? Это действие нельзя отменить.</item>
+        <item quantity="many">Безвозвратно удалить %1$d выбранных элементов? Это действие нельзя отменить.</item>
+        <item quantity="other">Безвозвратно удалить %1$d выбранных элементов? Это действие нельзя отменить.</item>
+    </plurals>
 </resources>

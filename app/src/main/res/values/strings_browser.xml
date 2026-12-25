@@ -6,6 +6,7 @@
     <string name="browser_removed_favorites">Removed from favorites</string>
     <string name="browser_favorite">Favorite</string>
     <string name="browser_selected">Selected</string>
+    <string name="browser_sift_progress_skipped">%1$s · Skipped: %2$d encrypted, %3$d over limits</string>
     <plurals name="browser_scanned_files">
         <item quantity="one">Scanned %1$d file</item>
         <item quantity="other">Scanned %1$d files</item>
@@ -92,6 +93,7 @@
     </plurals>
     <string name="browser_menu">Menu</string>
     <string name="browser_show_progress">Show progress</string>
+    <string name="browser_refresh_folder">Refresh folder</string>
     <string name="browser_sort_and_view">Sort and view</string>
     <string name="browser_selected_count">Selected: %1$d</string>
     <string name="browser_deselect_all">Deselect all</string>
@@ -166,10 +168,21 @@
       <string name="action_favorites_remove_selected">Remove favorites</string>
       <string name="action_favorites_invert">Invert favorites</string>
       <string name="browser_favorites_updated">Favorites updated</string>
-      <string name="browser_pull_free_space">Free %1$s / %2$s</string>
-      <string name="browser_pull_folder_size">Size %1$s</string>
+      <string name="browser_pull_free_short">%1$s free</string>
       <string name="browser_pull_folder_size_calculating">Calculating…</string>
       <string name="browser_pull_counts">%1$d folders • %2$d files</string>
+      <plurals name="browser_pull_folders">
+          <item quantity="one">%1$d folder</item>
+          <item quantity="other">%1$d folders</item>
+      </plurals>
+      <plurals name="browser_pull_files">
+          <item quantity="one">%1$d file</item>
+          <item quantity="other">%1$d files</item>
+      </plurals>
+      <plurals name="browser_pull_archives">
+          <item quantity="one">%1$d archive</item>
+          <item quantity="other">%1$d archives</item>
+      </plurals>
     <string name="browser_invert_selection">Invert selection</string>
     <string name="browser_search_history_clear">Clear</string>
     <string name="browser_batch_rename_title">Batch rename (%1$d)</string>
@@ -247,4 +260,37 @@
     <string name="archive_kdf_weak_detected">Weak 7Z encryption (7zAES:%1$d). Re-saving will upgrade to 7zAES:%2$d</string>
     <string name="archive_kdf_disabled_rejected">Blocked: 7Z archive disables key derivation (0x3F / raw password key)</string>
     <string name="browser_binary_not_text">Binary or unsupported file cannot be opened as text</string>
+    <string name="browser_name_already_exists">A file or folder with this name already exists</string>
+    <string name="browser_change_not_applied">Change was not applied: %1$s</string>
+    <string name="browser_change_not_verified">The storage accepted the request, but the value did not change</string>
+    <string name="browser_rename_not_verified">The file name did not change after the operation</string>
+    <string name="browser_selected_size_calculating">%1$s · calculating…</string>
+    <string name="browser_open_elevation">Open Elevation</string>
+    <string name="settings_save_incoming">Save incoming archives</string>
+    <string name="settings_save_incoming_subtitle">Show “Save to…” for archives opened from other apps. Keep the original and save a separate copy without extracting it.</string>
+    <string name="browser_save_incoming">Save to…</string>
+    <string name="browser_incoming_saved">Saved %1$s</string>
+    <string name="browser_incoming_open_folder">Open folder</string>
+    <string name="browser_incoming_save_failed">Could not save the archive. Check access and free space, then try another folder.</string>
+    <string name="browser_incoming_retry">Choose folder</string>
+    <string name="browser_incoming_save_title">Save %1$s</string>
+    <string name="browser_incoming_save_here">Save here</string>
+    <plurals name="browser_batch_extract_title">
+        <item quantity="one">Extract %1$d archive</item>
+        <item quantity="other">Extract %1$d archives</item>
+    </plurals>
+    <string name="browser_batch_extract_separate_folders">Separate folders</string>
+    <string name="browser_batch_extract_separate_folders_sub">One subfolder per archive in %1$s</string>
+    <string name="browser_batch_extract_more">+%1$d more</string>
+    <string name="browser_batch_extract_subfolder_toggle">Create a subfolder for each archive</string>
+    <string name="browser_batch_extract_archives">Archives</string>
+    <string name="browser_batch_extract_skip">Skip</string>
+    <string name="browser_batch_extract_split_note">Duplicate split volumes were grouped automatically.</string>
+    <plurals name="browser_batch_extract_done">
+        <item quantity="one">Extracted %1$d archive</item>
+        <item quantity="other">Extracted %1$d archives</item>
+    </plurals>
+    <string name="browser_batch_extract_partial">Extracted %1$d of %2$d archives (%3$d failed)</string>
+    <string name="browser_batch_extract_partial_pw">Extracted %1$d of %2$d archives (%3$d need a password)</string>
+    <string name="browser_batch_extract_failed_all">Could not extract %1$d archives</string>
 </resources>

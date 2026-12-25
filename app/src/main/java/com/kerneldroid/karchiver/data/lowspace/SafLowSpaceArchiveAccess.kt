@@ -2,6 +2,8 @@ package com.kerneldroid.karchiver.data.lowspace
 
 import android.content.ContentResolver
 import android.net.Uri
+import com.kerneldroid.karchiver.data.storage.AppVolume
+import com.kerneldroid.karchiver.data.storage.SafGrants
 import android.os.ParcelFileDescriptor
 import android.provider.DocumentsContract
 import android.system.ErrnoException
@@ -21,6 +23,7 @@ class SafLowSpaceArchiveAccess private constructor(
     override val archive: File,
     val uri: Uri,
     private val resolver: ContentResolver,
+    private val persistedGrant: Uri,
     private val descriptor: ParcelFileDescriptor,
     override val device: Long,
     override val inode: Long,
@@ -32,12 +35,15 @@ class SafLowSpaceArchiveAccess private constructor(
     override val length: Long get() = pinnedStat().st_size
 
     override fun verifyNamedSource(): Boolean = try {
+        // A still-open RW FD and a successful read reopen do not prove the write grant
+        // survived. The engine calls this again before destructive transaction boundaries.
+        if (!resolver.hasMoltGrant(persistedGrant, writable)) return false
         val pinned = pinnedStat()
         val reopened = resolver.openFileDescriptor(uri, "r") ?: return false
         reopened.use { pfd ->
             val current = retryInterrupted { Os.fstat(pfd.fileDescriptor) }
             OsConstants.S_ISREG(current.st_mode) &&
-                current.st_dev == pinned.st_dev &&
+                current.st_nlink == 1L && current.st_dev == pinned.st_dev &&
                 current.st_ino == pinned.st_ino &&
                 current.st_size == pinned.st_size
         }
@@ -89,7 +95,7 @@ class SafLowSpaceArchiveAccess private constructor(
 
     private fun pinnedStat(): android.system.StructStat {
         val stat = retryInterrupted { Os.fstat(descriptor.fileDescriptor) }
-        if (!OsConstants.S_ISREG(stat.st_mode) || stat.st_dev != device || stat.st_ino != inode || stat.st_size < 0L) {
+        if (!OsConstants.S_ISREG(stat.st_mode) || stat.st_nlink != 1L || stat.st_dev != device || stat.st_ino != inode || stat.st_size < 0L) {
             throw IOException("SAF descriptor no longer matches the selected regular archive")
         }
         return stat
@@ -113,6 +119,24 @@ class SafLowSpaceArchiveAccess private constructor(
     }
 
     companion object {
+        // Only the Android external storage provider has the volume:path mapping used here.
+        internal suspend fun resolveDocument(grants: SafGrants, archive: File, volumes: List<AppVolume>): Uri? {
+            val binding = grants.bindingForFile(archive, volumes, forWrite = true) ?: return null
+            val tree = binding.treeUri
+            if (tree.authority != SafGrants.EXTERNAL_STORAGE_AUTHORITY || !DocumentsContract.isTreeUri(tree)) return null
+            val volume = binding.volume
+            return try {
+                val root = volume.root.canonicalFile
+                if (archive.canonicalFile != archive || !archive.toPath().startsWith(root.toPath())) return null
+                val relative = root.toPath().relativize(archive.toPath()).toString()
+                val volumeId = if (volume.isPrimary) "primary" else volume.id.removePrefix("vol-")
+                val id = archiveDocumentId(DocumentsContract.getTreeDocumentId(tree), volumeId, relative) ?: return null
+                DocumentsContract.buildDocumentUriUsingTree(tree, id)
+            } catch (_: Exception) {
+                null
+            }
+        }
+
         /**
          * Opens a `content://` document URI backed by a seekable regular file.
          * Returns `null` if the provider does not expose a regular seekable RW descriptor.
@@ -124,12 +148,21 @@ class SafLowSpaceArchiveAccess private constructor(
             writable: Boolean,
         ): SafLowSpaceArchiveAccess? {
             if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.R) return null
-            if (uri.scheme != "content" || DocumentsContract.isTreeUri(uri)) return null
-            val hasPersisted = resolver.persistedUriPermissions.any { perm ->
-                perm.uri == uri && perm.isReadPermission && (!writable || perm.isWritePermission)
+            if (uri.scheme != "content") return null
+            val grant = try {
+                if (DocumentsContract.isTreeUri(uri)) {
+                    if (uri.authority != SafGrants.EXTERNAL_STORAGE_AUTHORITY) return null
+                    val tree = DocumentsContract.getTreeDocumentId(uri)
+                    val document = DocumentsContract.getDocumentId(uri)
+                    val (volume, path) = SafGrants.splitTreeDocId(document) ?: return null
+                    if (archiveDocumentId(tree, volume, path) != document) return null
+                    DocumentsContract.buildTreeDocumentUri(SafGrants.EXTERNAL_STORAGE_AUTHORITY, tree)
+                } else uri
+            } catch (_: Exception) {
+                return null
             }
-            if (!hasPersisted) return null
             val pfd = try {
+                if (!resolver.hasMoltGrant(grant, writable)) return null
                 resolver.openFileDescriptor(uri, if (writable) "rw" else "r") ?: return null
             } catch (_: Exception) {
                 return null
@@ -154,6 +187,7 @@ class SafLowSpaceArchiveAccess private constructor(
                     archive = syntheticArchivePath,
                     uri = uri,
                     resolver = resolver,
+                    persistedGrant = grant,
                     descriptor = pfd,
                     device = stat.st_dev,
                     inode = stat.st_ino,
@@ -166,3 +200,16 @@ class SafLowSpaceArchiveAccess private constructor(
         }
     }
 }
+
+internal fun archiveDocumentId(tree: String, volume: String, relative: String): String? {
+    val (root, base) = SafGrants.splitTreeDocId(tree) ?: return null
+    if (!root.equals(volume, ignoreCase = true) || tree != "$root:$base") return null
+    if (relative.split('/').any { it.isEmpty() || it == "." || it == ".." || '\u0000' in it }) return null
+    if (base.isNotEmpty() && !relative.startsWith("$base/")) return null
+    return "$root:$relative"
+}
+
+private fun ContentResolver.hasMoltGrant(grant: Uri, writable: Boolean): Boolean =
+    persistedUriPermissions.any { perm ->
+        perm.uri == grant && perm.isReadPermission && (!writable || perm.isWritePermission)
+    }

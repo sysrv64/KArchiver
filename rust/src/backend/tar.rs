@@ -202,6 +202,59 @@ pub fn compress(
     af.commit()
 }
 
+/// A sequential wrapper is one indivisible unit. Decode exactly one data frame
+/// and refuse trailing bytes, including a second frame which may hold more data.
+pub(crate) fn decode_molt_tar(input: &[u8], codec: i32) -> Option<Vec<u8>> {
+    const MAX: usize = 8 * 1024 * 1024;
+    if input.is_empty() || input.len() > MAX {
+        return None;
+    }
+
+    fn bounded(reader: &mut impl Read) -> Option<Vec<u8>> {
+        let mut bytes = Vec::new();
+        reader.take(MAX as u64 + 1).read_to_end(&mut bytes).ok()?;
+        (bytes.len() <= MAX).then_some(bytes)
+    }
+
+    // FrameDecoder treats EOF before the LZ4 end marker as a clean stop.
+    // Require a real frame terminator, including its checksum when present.
+    struct CompleteFrame<'a>(&'a [u8]);
+    impl Read for CompleteFrame<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            if self.0.is_empty() && !buf.is_empty() {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            self.0.read(buf)
+        }
+    }
+
+    let (output, rest) = match codec {
+        1 => {
+            let mut reader = flate2::bufread::GzDecoder::new(input);
+            (bounded(&mut reader)?, reader.into_inner())
+        }
+        2 => {
+            let mut reader = bzip2::bufread::BzDecoder::new(input);
+            (bounded(&mut reader)?, reader.into_inner())
+        }
+        3 => {
+            let mut reader = XzReader::new_mem_limit(input, false, 32 * 1024);
+            (bounded(&mut reader)?, reader.into_inner())
+        }
+        4 if input.starts_with(&[0x28, 0xb5, 0x2f, 0xfd]) => {
+            let mut reader = ZstdDecoder::with_buffer(input).ok()?.single_frame();
+            reader.window_log_max(25).ok()?;
+            (bounded(&mut reader)?, reader.into_inner())
+        }
+        5 if input.starts_with(&[4, 34, 77, 24]) => {
+            let mut reader = FrameDecoder::new(CompleteFrame(input));
+            (bounded(&mut reader)?, reader.into_inner().0)
+        }
+        _ => return None,
+    };
+    rest.is_empty().then_some(output)
+}
+
 fn open_tar_reader_from_file(file: File, format: Format) -> Result<Box<dyn Read>> {
     let buffered = BufReader::with_capacity(IO_BUF_CAP, file);
     let reader: Box<dyn Read> = match format {

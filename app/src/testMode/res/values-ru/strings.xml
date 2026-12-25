@@ -1,0 +1,33 @@
+<resources>
+    <string name="lab_test">Test Mode</string>
+    <string name="lab_live">Реальные</string>
+    <string name="lab_real_warning">Действия влияют на реальные задачи.</string>
+    <string name="lab_info">Здесь только тестовые задачи. Смена сценария или количества сбрасывает очередь.</string>
+    <string name="lab_scenario">Сценарий · %1$s</string>
+    <string name="lab_count">Задачи · %1$d</string>
+    <string name="lab_interval">Шаг · %1$d мс (0 = вручную)</string>
+    <string name="lab_step">На шаг вперёд</string>
+    <string name="lab_fail">Вызвать ошибку EIO</string>
+    <string name="lab_resume">Продолжить приостановленные</string>
+    <string name="lab_reset">Сбросить сценарий</string>
+    <string name="lab_probe">Bridge · %1$d МиБ · %2$s · Не хватает %3$d Б</string>
+    <string name="lab_switch_live">К реальным задачам</string>
+    <string name="lab_ui">Вид</string>
+    <string name="lab_states">Компоненты</string>
+    <string name="lab_backend">Бэкенд</string>
+    <string name="lab_workspace_info">Новая папка создаётся в хранилище приложения. Операции с файлами реальны. «Недавние» будут сканировать только эту папку до переключения.</string>
+    <string name="lab_rows">Длинный список · %1$d файлов</string>
+    <string name="lab_apk">Копировать установленный тестовый APK (занимает место)</string>
+    <string name="lab_library">Добавить в посещённые и отправить копии образцов в корзину</string>
+    <string name="lab_generate">Создать и открыть образцы</string>
+    <string name="lab_recents">Недавние · только образцы</string>
+    <string name="lab_font">Масштаб текста · %1$s</string>
+    <string name="lab_theme">Тема · %1$s</string>
+    <string name="lab_motion_toggle">Микроанимации</string>
+    <string name="lab_shape">Одинаковые формы</string>
+    <string name="lab_reset_ui">Вернуть системный масштаб и направление</string>
+    <string name="lab_backend_info">Проверки на временных архивах в кеше приложения. Пользовательские архивы не открываются.</string>
+    <string name="lab_run">Запустить проверки</string>
+    <string name="lab_preview_info">Только предпросмотр. Для проверки совпадения имён введите Documents. Используйте вымышленные пароли.</string>
+    <string name="lab_restore_tabs">Вернуть скрытые вкладки</string>
+</resources>

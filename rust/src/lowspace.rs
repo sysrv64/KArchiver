@@ -1330,8 +1330,11 @@ fn read_zip_cd_layout(file: &mut File, file_size: u64) -> Result<ZipCdLayout, Lo
     if end[4..8] != [0, 0, 0, 0] || end[8..10] != end[10..12] {
         return Err(LowSpaceFailure::MultiVolume);
     }
-    let cd_offset_32 =
-        u32::from_le_bytes(tail_buf[eocd_rel + 16..eocd_rel + 20].try_into().unwrap()) as u64;
+    let cd_offset_32 = u32::from_le_bytes(
+        tail_buf[eocd_rel + 16..eocd_rel + 20]
+            .try_into()
+            .map_err(|_| LowSpaceFailure::BadFormat)?,
+    ) as u64;
 
     let cd_offset = if cd_offset_32 == 0xFFFF_FFFF && eocd_abs >= 20 {
         // ZIP64 End of Central Directory Locator sits right before EOCD.
@@ -1343,10 +1346,19 @@ fn read_zip_cd_layout(file: &mut File, file_size: u64) -> Result<ZipCdLayout, Lo
         if loc[0..4] != [0x50, 0x4B, 0x06, 0x07] {
             return Err(LowSpaceFailure::BadFormat);
         }
-        if loc[4..8] != [0; 4] || u32::from_le_bytes(loc[16..20].try_into().unwrap()) != 1 {
+        let total_disks = u32::from_le_bytes(
+            loc[16..20]
+                .try_into()
+                .map_err(|_| LowSpaceFailure::BadFormat)?,
+        );
+        if loc[4..8] != [0; 4] || total_disks != 1 {
             return Err(LowSpaceFailure::MultiVolume);
         }
-        let z64_eocd_off = u64::from_le_bytes(loc[8..16].try_into().unwrap());
+        let z64_eocd_off = u64::from_le_bytes(
+            loc[8..16]
+                .try_into()
+                .map_err(|_| LowSpaceFailure::BadFormat)?,
+        );
         let mut z64 = [0u8; 56];
         file.seek(SeekFrom::Start(z64_eocd_off))
             .map_err(|_| LowSpaceFailure::IoError)?;
@@ -1358,7 +1370,11 @@ fn read_zip_cd_layout(file: &mut File, file_size: u64) -> Result<ZipCdLayout, Lo
         if z64[16..24] != [0; 8] || z64[24..32] != z64[32..40] {
             return Err(LowSpaceFailure::MultiVolume);
         }
-        u64::from_le_bytes(z64[48..56].try_into().unwrap())
+        u64::from_le_bytes(
+            z64[48..56]
+                .try_into()
+                .map_err(|_| LowSpaceFailure::BadFormat)?,
+        )
     } else {
         cd_offset_32
     };
@@ -1455,11 +1471,19 @@ pub fn restore_zip_from_tail(
                         z += 8;
                     }
                     if comp_sz_32 == 0xFFFF_FFFF && z + 8 <= ep + sz {
-                        comp_sz = u64::from_le_bytes(rec[z..z + 8].try_into().unwrap());
+                        comp_sz = u64::from_le_bytes(
+                            rec[z..z + 8]
+                                .try_into()
+                                .map_err(|_| LowSpaceFailure::BadFormat)?,
+                        );
                         z += 8;
                     }
                     if local_off == 0xFFFF_FFFF && z + 8 <= ep + sz {
-                        local_off = u64::from_le_bytes(rec[z..z + 8].try_into().unwrap());
+                        local_off = u64::from_le_bytes(
+                            rec[z..z + 8]
+                                .try_into()
+                                .map_err(|_| LowSpaceFailure::BadFormat)?,
+                        );
                     }
                 }
                 ep += sz;
@@ -1612,10 +1636,17 @@ fn tail_directory_offset(
         {
             return Err(LowSpaceFailure::BadFormat);
         }
-        let offset = u64::from_le_bytes(end[48..56].try_into().unwrap());
-        if offset.checked_add(cd_len as u64)
-            != Some(u64::from_le_bytes(end[64..72].try_into().unwrap()))
-        {
+        let offset = u64::from_le_bytes(
+            end[48..56]
+                .try_into()
+                .map_err(|_| LowSpaceFailure::BadFormat)?,
+        );
+        let locator_offset = u64::from_le_bytes(
+            end[64..72]
+                .try_into()
+                .map_err(|_| LowSpaceFailure::BadFormat)?,
+        );
+        if offset.checked_add(cd_len as u64) != Some(locator_offset) {
             return Err(LowSpaceFailure::BadFormat);
         }
         zip64_offset = Some(offset);
@@ -1629,9 +1660,21 @@ fn tail_directory_offset(
     {
         return Err(LowSpaceFailure::BadFormat);
     }
-    let count = u16::from_le_bytes(end[10..12].try_into().unwrap()) as u64;
-    let size = u32::from_le_bytes(end[12..16].try_into().unwrap()) as u64;
-    let offset = u32::from_le_bytes(end[16..20].try_into().unwrap()) as u64;
+    let count = u16::from_le_bytes(
+        end[10..12]
+            .try_into()
+            .map_err(|_| LowSpaceFailure::BadFormat)?,
+    ) as u64;
+    let size = u32::from_le_bytes(
+        end[12..16]
+            .try_into()
+            .map_err(|_| LowSpaceFailure::BadFormat)?,
+    ) as u64;
+    let offset = u32::from_le_bytes(
+        end[16..20]
+            .try_into()
+            .map_err(|_| LowSpaceFailure::BadFormat)?,
+    ) as u64;
     let offset64 = zip64_offset.unwrap_or(offset);
     if !(count == entry_count || zip64_offset.is_some() && count == u16::MAX as u64)
         || !(size == cd_len as u64 || zip64_offset.is_some() && size == u32::MAX as u64)
@@ -3309,7 +3352,10 @@ impl Read for SplitVolumeReader {
         }
         let part_len = self.parts[idx].len;
         let max_here = (part_len - local_off).min(buf.len() as u64) as usize;
-        let f = self.active_file.as_mut().unwrap();
+        let f = self
+            .active_file
+            .as_mut()
+            .ok_or_else(|| io::Error::other("active split volume not opened"))?;
         f.seek(SeekFrom::Start(local_off))?;
         let n = f.read(&mut buf[..max_here])?;
         self.pos = self.pos.saturating_add(n as u64);

@@ -66,13 +66,13 @@
 
     <string name="settings_search_in_content">搜索文件内容</string>
     <string name="settings_search_in_content_subtitle">普通查询也会匹配文件内的文本，而不仅是名称。</string>
-    <string name="settings_search_in_archives">搜索压缩包内部</string>
-    <string name="settings_search_in_archives_subtitle">匹配 zip、7z、tar 和 rar 压缩包内的条目名称和内容。</string>
+    <string name="settings_search_in_archives">Sift</string>
+    <string name="settings_search_in_archives_subtitle">启用 Sift 以支持 archive:/entry:/content: 筛选（开启“搜索文件内容”后也用于普通查询）。</string>
     <string name="settings_search_case_sensitive">区分大小写的内容搜索</string>
     <string name="settings_search_case_sensitive_subtitle">扫描文件和条目内容时严格匹配字母大小写。</string>
     <string name="settings_scan_limit">单文件内容扫描上限</string>
     <string name="settings_scan_size_mb">%1$d MB</string>
-    <string name="settings_search_help">使用 content:\"text\" 匹配文件内容，使用 archive:\"name\" 匹配压缩包内的条目。普通词语匹配名称，或在上面启用后匹配内容。</string>
+    <string name="settings_search_help">用 archive:\"名称\" 搜索条目名，用 content:\"文本\" 搜索内容。可组合条件，例如 entry:*.txt content:你好 只搜索匹配的条目。普通关键词匹配名称，启用内容搜索后也会匹配内容。</string>
 
     <string name="settings_elevation_off">关闭</string>
     <string name="settings_elevation_off_subtitle">从不使用提权访问。</string>
@@ -86,7 +86,8 @@
     <string name="settings_browse_system_paths">浏览系统路径</string>
     <string name="settings_browse_system_paths_subtitle">默认关闭。允许你越过内部存储访问 /、/data、/data/data、/vendor 和其他用户。/data 和应用数据需要 Root；Shizuku 只能读取部分系统路径。</string>
 
-    <string name="settings_status_checking">检查中</string>
+    <string name="settings_root_not_checked">尚未检查</string>
+    <string name="settings_nightzuku_user_service_disabled">请在 Nightzuku 中为 KArchiver 启用特权 UserService</string>
     <string name="settings_status_ready">就绪</string>
     <string name="settings_status_permission_required">需要授权</string>
     <string name="settings_status_unavailable">不可用</string>
@@ -163,13 +164,15 @@
     <string name="settings_section_removable_drives">可移动存储设备</string>
     <string name="settings_section_privileged_access">特权访问</string>
     <string name="settings_section_application">应用信息</string>
-    <string name="settings_thematic_icons">主题文件夹图标</string>
-    <string name="settings_thematic_icons_subtitle">为 Download、Music、Pictures、Movies、Documents 和 Android 文件夹显示分类图标。</string>
-    <string name="settings_apk_svg_previews">APK 和 SVG 图标</string>
-    <string name="settings_apk_svg_previews_subtitle">加载 APK/APKS/APKM/XAPK 应用图标以及 SVG 文件预览。</string>
+    <string name="settings_apk_svg_previews">Glimpse</string>
+    <string name="settings_apk_svg_previews_subtitle">加载 APK/APKS/APKM/XAPK 安装包和 Android/data、Android/obb 应用文件夹的应用图标，以及 SVG 文件预览。</string>
     <string name="settings_section_interface">界面</string>
     <string name="settings_elevated_top_bar">悬浮顶栏</string>
     <string name="settings_elevated_top_bar_subtitle">使用更明亮的顶栏表面，与内容区域区分。</string>
+    <string name="settings_translucent_fab">半透明新建按钮</string>
+    <string name="settings_translucent_fab_subtitle">菜单收起时，将加号按钮设为半透明。</string>
+    <string name="settings_dim_fab_menu">新建菜单背景变暗</string>
+    <string name="settings_dim_fab_menu_subtitle">打开新建菜单时调暗文件列表。</string>
     <string name="settings_micro_animations">微动画</string>
     <string name="settings_micro_animations_subtitle">在界面中启用过渡、弹性动效与图标动画。</string>
     <string name="settings_reset_drawer_tabs">重置侧边栏标签</string>

@@ -51,7 +51,7 @@ class DrawerTabsTest {
     fun migrationKeepsHistoryAndTrashPreferences() {
         val tabs = migrateDrawerTabs(historyEnabled = true, trashEnabled = true)
         assertEquals(
-            listOf("files", "home", "recents", "history", "trash", "settings"),
+            listOf("home", "files", "recents", "history", "trash", "settings"),
             tabs
         )
     }
@@ -59,7 +59,7 @@ class DrawerTabsTest {
     @Test
     fun migrationDropsDisabledTabs() {
         val tabs = migrateDrawerTabs(historyEnabled = false, trashEnabled = false)
-        assertEquals(listOf("files", "home", "recents", "settings"), tabs)
+        assertEquals(listOf("home", "files", "recents", "settings"), tabs)
     }
 
     @Test
@@ -80,6 +80,15 @@ class DrawerTabsTest {
             listOf("settings", "files", "trash"),
             parseDrawerTabs("settings\r\nfiles\r\nsettings\r\ntrash\r\nfiles")
         )
+    }
+
+    @Test
+    fun createButtonAndMenuDimmingHaveIndependentDefaults() {
+        val defaults = AppSettings()
+        assertFalse(defaults.translucentFab)
+        assertTrue(defaults.dimFabMenu)
+        assertTrue(defaults.copy(translucentFab = true).dimFabMenu)
+        assertFalse(defaults.copy(dimFabMenu = false).translucentFab)
     }
 
     @Test

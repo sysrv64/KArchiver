@@ -1,5 +1,7 @@
 package com.kerneldroid.karchiver.data.elevation;
 
+import com.kerneldroid.karchiver.data.elevation.IDirectoryCursor;
+
 // listDir entry encoding per element: name + '\0' + isDir(0/1) + '\0' + size + '\0' + mtime + '\0' + mode, null on error; int results are 0 on success, nonzero on failure.
 interface IPrivilegedFS {
     void destroy() = 16777114;
@@ -14,4 +16,7 @@ interface IPrivilegedFS {
     List<String> listDirPaged(String path, int offset, int limit) = 9;
     int replacePath(String src, String dst) = 10;
     ParcelFileDescriptor openLowSpaceSource(String path, int expectedUid, boolean writable) = 11;
+    int serviceUid() = 12;
+    String statPath(String path) = 13;
+    IDirectoryCursor openDirectory(String path, boolean namesOnly) = 14;
 }

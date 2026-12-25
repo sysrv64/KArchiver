@@ -17,6 +17,8 @@ val ephemeralDebugKeystore = envValue("KARCHIVER_DEBUG_KEYSTORE")
 // This flag controls a read-only estimate, not extraction or beta mode.
 val bridgeSpaceCheck = providers.gradleProperty("karchiver.bridgeSpaceCheck")
     .map { it.toBooleanStrict() }.orElse(true)
+val testMode = providers.gradleProperty("karchiver.testMode")
+    .map { it.toBooleanStrict() }.orElse(false).get()
 val generatedJniLibsDir = layout.buildDirectory.dir("generated/jniLibs")
 
 android {
@@ -56,8 +58,8 @@ android {
         applicationId = "com.kerneldroid.karchiver"
         minSdk = 26
         targetSdk = 37
-        versionCode = 20261203
-        versionName = "2026.12.3-beta"
+        versionCode = 20261204
+        versionName = "2026.12.4-beta"
         buildConfigField("boolean", "BRIDGE_SPACE_CHECK", bridgeSpaceCheck.get().toString())
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
@@ -66,6 +68,19 @@ android {
         }
     }
 
+    // Only the selected entry point is compiled. Release always uses live tasks.
+    sourceSets {
+        if (testMode) {
+            getByName("release").kotlin.srcDir("src/live/kotlin")
+            getByName("debug").apply {
+                kotlin.srcDir("src/testMode/kotlin")
+                res.srcDir("src/testMode/res")
+            }
+            maybeCreate("testDebug").kotlin.srcDir("src/testModeUnit/kotlin")
+        } else {
+            getByName("main").kotlin.srcDir("src/live/kotlin")
+        }
+    }
     buildTypes {
         release {
             isMinifyEnabled = true
@@ -77,6 +92,10 @@ android {
             signingConfigs.findByName("release")?.let { signingConfig = it }
         }
         debug {
+            if (testMode) {
+                applicationIdSuffix = ".testmode"
+                versionNameSuffix = "-test"
+            }
             isMinifyEnabled = false
             isShrinkResources = false
             (signingConfigs.findByName("debugEphemeral") ?: signingConfigs.getByName("debug"))
@@ -106,7 +125,7 @@ android {
     ndkVersion = "28.2.13676358"
     lint {
         abortOnError = true
-        checkReleaseBuilds = false
+        checkReleaseBuilds = true
         disable += setOf(
             "LocalContextGetResourceValueCall",
             "NonObservableLocale",

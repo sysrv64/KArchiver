@@ -50,6 +50,13 @@ internal fun normalizeElevatedPath(rawPath: String): String {
     return if (collapsed.length > 1) collapsed.trimEnd('/') else collapsed
 }
 
+// Only a lost transport reply permits another attempt, never a normal negative result.
+internal fun fsAttempts(readOnly: Boolean): IntRange = if (readOnly) 1..2 else 1..1
+
+internal fun isDeletablePath(path: String): Boolean =
+    path.startsWith('/') && path.any { it != '/' } &&
+        path.split('/').none { it == "." || it == ".." } && '\u0000' !in path
+
 fun isAndroidDataOrObbPath(path: String): Boolean {
     val norm = normalizeElevatedPath(path)
     val isExternal = norm == "/sdcard" || norm == "/mnt/sdcard" ||
@@ -118,6 +125,7 @@ interface ElevatedFS {
         return listDetailed(parent)?.firstOrNull { it.file.name == name }
     }
     suspend fun openReadFd(path: String): ParcelFileDescriptor? = null
+    suspend fun openPreviewFd(path: String): ParcelFileDescriptor? = null
     suspend fun openWriteFd(path: String): ParcelFileDescriptor? = null
     suspend fun openCreateExclusiveFd(path: String): ParcelFileDescriptor? = null
     suspend fun createEmptyFileExclusive(path: File): Boolean = false

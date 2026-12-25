@@ -106,7 +106,7 @@ fun KArchiverTheme(
     CompositionLocalProvider(LocalMicroAnimationsEnabled provides microAnimations) {
         MaterialExpressiveTheme(
             colorScheme = colorScheme,
-            motionScheme = if (microAnimations) MotionScheme.expressive() else InstantMotionScheme,
+            motionScheme = if (microAnimations) KArchiverExpressiveMotionScheme else InstantMotionScheme,
             typography = KArchiverTypography,
             shapes = KArchiverShapes,
             content = content
@@ -114,8 +114,26 @@ fun KArchiverTheme(
     }
 }
 
-// Bounce is intentionally disabled (DampingRatioNoBouncy) so tab and screen transitions
-// do not overshoot or wobble file list cards, keeping items immediately tappable.
+// Balanced M3 Expressive motion scheme: keeps lively spring physics on tactile controls
+// while raising spatial damping (0.78-0.88) to prevent jarring wobble on large surfaces.
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+private object KArchiverExpressiveMotionScheme : MotionScheme {
+    override fun <T> fastSpatialSpec(): FiniteAnimationSpec<T> =
+        spring(dampingRatio = 0.78f, stiffness = 800f)
+    override fun <T> defaultSpatialSpec(): FiniteAnimationSpec<T> =
+        spring(dampingRatio = 0.85f, stiffness = 520f)
+    override fun <T> slowSpatialSpec(): FiniteAnimationSpec<T> =
+        spring(dampingRatio = 0.88f, stiffness = 340f)
+    override fun <T> fastEffectsSpec(): FiniteAnimationSpec<T> =
+        spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 3800f)
+    override fun <T> defaultEffectsSpec(): FiniteAnimationSpec<T> =
+        spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 1600f)
+    override fun <T> slowEffectsSpec(): FiniteAnimationSpec<T> =
+        spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 800f)
+}
+
+// Shared motion tokens tuned for M3 Expressive feel without distracting jitter on file lists
+// or dialogs. Opacity/color effects strictly stay critically damped (no overshoot).
 object KArchiverMotion {
     const val WIDTH_FRACTION = 0.25f
 
@@ -130,29 +148,29 @@ object KArchiverMotion {
         }
 
     private val defaultSpatialSpring = spring(
-        stiffness = Spring.StiffnessMedium,
-        dampingRatio = Spring.DampingRatioNoBouncy,
+        stiffness = 520f,
+        dampingRatio = 0.85f,
         visibilityThreshold = IntOffset.VisibilityThreshold
     )
     private val defaultSnappySpatial = spring(
-        stiffness = Spring.StiffnessMedium,
-        dampingRatio = Spring.DampingRatioNoBouncy,
+        stiffness = 800f,
+        dampingRatio = 0.78f,
         visibilityThreshold = IntOffset.VisibilityThreshold
     )
-    private val defaultSnappySize = spring<IntSize>(
-        stiffness = Spring.StiffnessMedium,
-        dampingRatio = Spring.DampingRatioNoBouncy
+    private val defaultCalmSize = spring<IntSize>(
+        stiffness = 520f,
+        dampingRatio = 0.88f
     )
     private val defaultSnappyFloat = spring<Float>(
-        stiffness = Spring.StiffnessMedium,
-        dampingRatio = Spring.DampingRatioNoBouncy
+        stiffness = 800f,
+        dampingRatio = 0.80f
     )
     private val defaultFadeSpring = spring<Float>(
-        stiffness = Spring.StiffnessMedium,
+        stiffness = 1600f,
         dampingRatio = Spring.DampingRatioNoBouncy
     )
     private val defaultFastFade = spring<Float>(
-        stiffness = Spring.StiffnessHigh,
+        stiffness = 3800f,
         dampingRatio = Spring.DampingRatioNoBouncy
     )
 
@@ -163,7 +181,7 @@ object KArchiverMotion {
         get() = if (enabled) defaultSnappySpatial else snap()
 
     val snappySize: FiniteAnimationSpec<IntSize>
-        get() = if (enabled) defaultSnappySize else snap()
+        get() = if (enabled) defaultCalmSize else snap()
 
     val snappyFloat: FiniteAnimationSpec<Float>
         get() = if (enabled) defaultSnappyFloat else snap()

@@ -2,7 +2,7 @@
     <string name="library_drawer_files">Files</string>
     <string name="library_drawer_home">Home</string>
     <string name="library_drawer_recents">Recents</string>
-    <string name="library_drawer_history">History</string>
+    <string name="library_drawer_history">Visited</string>
     <string name="library_drawer_trash">Trash</string>
     <string name="library_drawer_processes">Processes</string>
     <string name="library_drawer_settings">Settings</string>
@@ -33,7 +33,7 @@
     <string name="library_recents_file">File</string>
     <string name="library_recents_empty_title">Nothing recent</string>
     <string name="library_recents_empty_sub">Files and folders you change will appear here</string>
-    <string name="library_history_title">History</string>
+    <string name="library_history_title">Visited</string>
     <string name="library_history_search_hint">Search history</string>
     <string name="library_desc_clear_history">Clear history</string>
     <string name="library_history_section_today">Today</string>
@@ -44,6 +44,9 @@
     <string name="library_history_filter_files">Files</string>
     <string name="library_desc_newest_first">Newest first</string>
     <string name="library_desc_oldest_first">Oldest first</string>
+    <string name="library_open_in_folder">Open in folder</string>
+    <string name="library_file_location_unavailable">This file is missing or its folder is inaccessible</string>
+    <string name="library_file_highlighted">Highlighted file</string>
     <string name="library_desc_more_options">More options</string>
     <string name="library_history_unavailable">This item is no longer available</string>
     <string name="library_history_remove_action">Remove</string>
@@ -64,6 +67,12 @@
     <string name="library_home_storage">Storage</string>
     <string name="library_home_recent_folders">Recent folders</string>
     <string name="library_home_quick_access">Quick access</string>
+    <string name="library_home_missing_folders">Missing folders</string>
+    <string name="library_home_missing_folders_prompt">These quick-access folders are missing from internal storage:\n\n%1$s\n\nCreate them, or hide their shortcuts until the folders exist.</string>
+    <string name="library_home_create_folders">Create folders</string>
+    <string name="library_home_hide_missing">Hide missing</string>
+    <string name="library_home_manage_missing">Manage missing folders</string>
+    <string name="library_home_create_failed">Could not create: %1$s</string>
     <string name="library_home_recents_empty">Folders you open will appear here</string>
     <string name="library_home_internal_storage">Internal storage</string>
     <string name="library_home_downloads">Downloads</string>
@@ -131,4 +140,32 @@
     <string name="library_native_fallback_message">The native archive engine could not be loaded, so KArchiver switched to a limited built-in fallback. It only creates and opens plain ZIP archives, and password-protected archives are not supported.</string>
     <string name="library_native_fallback_ok">Got it</string>
     <string name="library_recents_filter_archives">All archives</string>
+    <string name="library_recents_filter_today">Today</string>
+    <string name="library_recents_filter_apks">APKs</string>
+    <string name="library_recents_filter_documents">Documents</string>
+    <string name="library_recents_filter_media">Media</string>
+    <string name="library_filter_archives">Archives</string>
+    <string name="library_filter_large">Large</string>
+    <string name="library_trash_filter_missing">Missing</string>
+    <string name="library_history_filter_frequent">Frequent</string>
+    <plurals name="library_history_paths_copied">
+        <item quantity="one">Path copied</item>
+        <item quantity="other">%1$d paths copied</item>
+    </plurals>
+    <plurals name="library_history_removed_count">
+        <item quantity="one">Removed %1$d entry</item>
+        <item quantity="other">Removed %1$d entries</item>
+    </plurals>
+    <plurals name="library_trash_restored_count">
+        <item quantity="one">Restored %1$d item</item>
+        <item quantity="other">Restored %1$d items</item>
+    </plurals>
+    <plurals name="library_trash_deleted_count">
+        <item quantity="one">Deleted %1$d item permanently</item>
+        <item quantity="other">Deleted %1$d items permanently</item>
+    </plurals>
+    <plurals name="library_trash_delete_selected_text">
+        <item quantity="one">Permanently delete %1$d selected item? This cannot be undone.</item>
+        <item quantity="other">Permanently delete %1$d selected items? This cannot be undone.</item>
+    </plurals>
 </resources>

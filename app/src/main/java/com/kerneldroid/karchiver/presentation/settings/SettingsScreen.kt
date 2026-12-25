@@ -148,8 +148,8 @@ internal fun SettingsScaffold(
         ) {
             Column(
                 modifier = Modifier
-                    .fillMaxWidth()
                     .widthIn(max = 840.dp)
+                    .fillMaxWidth()
                     .verticalScroll(rememberScrollState())
                     .navigationBarsPadding()
                     .padding(horizontal = 16.dp, vertical = 12.dp),

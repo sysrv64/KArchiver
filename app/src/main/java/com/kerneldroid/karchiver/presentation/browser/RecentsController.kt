@@ -1,6 +1,7 @@
 package com.kerneldroid.karchiver.presentation.browser
 
 import android.content.Context
+import com.kerneldroid.karchiver.presentation.buildRecentRoots
 import com.kerneldroid.karchiver.data.FileItem
 import com.kerneldroid.karchiver.data.FileSystemRepository
 import com.kerneldroid.karchiver.data.SortBy
@@ -36,15 +37,18 @@ internal class RecentsController(
 
     private var recentsJob: Job? = null
     private var recentsLoaded = false
+    private var lastHideHidden: Boolean? = null
 
     fun loadRecents(
         appContext: Context?,
         volumes: List<AppVolume>,
         elevationEngine: () -> ElevatedFS?,
+        hideHidden: Boolean = false,
         force: Boolean = false
     ) {
-        if (recentsLoaded && !force && _recents.value.isNotEmpty()) return
+        if (recentsLoaded && !force && lastHideHidden == hideHidden && _recents.value.isNotEmpty()) return
         val ctx = appContext ?: return
+        lastHideHidden = hideHidden
         recentsJob?.cancel()
         recentsJob = scope.launch {
             val roots = volumes
@@ -57,7 +61,7 @@ internal class RecentsController(
             try {
                 val result = withContext(Dispatchers.IO) {
                     scanRecents(
-                        roots = roots,
+                        roots = buildRecentRoots(roots),
                         listDir = { dir ->
                             repo.listDir(
                                 dir,
@@ -67,6 +71,7 @@ internal class RecentsController(
                                 elevated = elevationEngine()
                             )
                         },
+                        hideHidden = hideHidden,
                         onProgress = { _recentsScanned.value = it },
                         onBatch = { items -> _recents.value = items }
                     )

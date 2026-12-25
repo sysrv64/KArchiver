@@ -2,7 +2,7 @@
     <string name="library_drawer_files">文件</string>
     <string name="library_drawer_home">首页</string>
     <string name="library_drawer_recents">最近</string>
-    <string name="library_drawer_history">历史记录</string>
+    <string name="library_drawer_history">访问记录</string>
     <string name="library_drawer_trash">回收站</string>
     <string name="library_drawer_processes">进程</string>
     <string name="library_drawer_settings">设置</string>
@@ -33,7 +33,7 @@
     <string name="library_recents_file">文件</string>
     <string name="library_recents_empty_title">暂无最近项目</string>
     <string name="library_recents_empty_sub">您更改的文件和文件夹将显示在这里</string>
-    <string name="library_history_title">历史记录</string>
+    <string name="library_history_title">访问记录</string>
     <string name="library_history_search_hint">搜索历史记录</string>
     <string name="library_desc_clear_history">清除历史记录</string>
     <string name="library_history_section_today">今天</string>
@@ -44,6 +44,9 @@
     <string name="library_history_filter_files">文件</string>
     <string name="library_desc_newest_first">最新在前</string>
     <string name="library_desc_oldest_first">最早在前</string>
+    <string name="library_open_in_folder">在文件夹中打开</string>
+    <string name="library_file_location_unavailable">此文件已丢失，或无法访问其所在文件夹</string>
+    <string name="library_file_highlighted">已高亮的文件</string>
     <string name="library_desc_more_options">更多选项</string>
     <string name="library_history_unavailable">此项目已不可用</string>
     <string name="library_history_remove_action">移除</string>
@@ -64,6 +67,12 @@
     <string name="library_home_storage">存储空间</string>
     <string name="library_home_recent_folders">最近的文件夹</string>
     <string name="library_home_quick_access">快速访问</string>
+    <string name="library_home_missing_folders">缺少文件夹</string>
+    <string name="library_home_missing_folders_prompt">内部存储中缺少以下快捷访问文件夹：\n\n%1$s\n\n要创建这些文件夹，还是在它们出现前隐藏对应的快捷方式？</string>
+    <string name="library_home_create_folders">创建文件夹</string>
+    <string name="library_home_hide_missing">隐藏缺少的文件夹</string>
+    <string name="library_home_manage_missing">管理缺少的文件夹</string>
+    <string name="library_home_create_failed">无法创建：%1$s</string>
     <string name="library_home_recents_empty">您打开的文件夹将显示在这里</string>
     <string name="library_home_internal_storage">内部存储</string>
     <string name="library_home_downloads">下载</string>
@@ -125,4 +134,27 @@
     <string name="library_native_fallback_message">原生压缩引擎未能加载，KArchiver 已切换到受限的内置后备方案。它只能创建和打开普通 ZIP 压缩包，不支持加密压缩包。</string>
     <string name="library_native_fallback_ok">知道了</string>
     <string name="library_recents_filter_archives">全部压缩包</string>
+    <string name="library_recents_filter_today">今天</string>
+    <string name="library_recents_filter_apks">APK</string>
+    <string name="library_recents_filter_documents">文档</string>
+    <string name="library_recents_filter_media">媒体</string>
+    <string name="library_filter_archives">压缩包</string>
+    <string name="library_filter_large">大文件</string>
+    <string name="library_trash_filter_missing">已缺失</string>
+    <string name="library_history_filter_frequent">常用</string>
+    <plurals name="library_history_paths_copied">
+        <item quantity="other">已复制 %1$d 个路径</item>
+    </plurals>
+    <plurals name="library_history_removed_count">
+        <item quantity="other">已移除 %1$d 条记录</item>
+    </plurals>
+    <plurals name="library_trash_restored_count">
+        <item quantity="other">已恢复 %1$d 个项目</item>
+    </plurals>
+    <plurals name="library_trash_deleted_count">
+        <item quantity="other">已永久删除 %1$d 个项目</item>
+    </plurals>
+    <plurals name="library_trash_delete_selected_text">
+        <item quantity="other">要永久删除所选的 %1$d 个项目吗？此操作无法撤销。</item>
+    </plurals>
 </resources>

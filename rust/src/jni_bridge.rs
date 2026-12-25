@@ -21,7 +21,7 @@ use crate::error::{ArchiveError, Result};
 use crate::format;
 use crate::io_util::{CODE_CANCELLED, CODE_OK, Limits, TaskGuard};
 
-fn with_safe_env<'local, T, F>(mut env: EnvUnowned<'local>, f: F) -> T
+pub(crate) fn with_safe_env<'local, T, F>(mut env: EnvUnowned<'local>, f: F) -> T
 where
     T: Default + 'local,
     F: FnOnce(&mut Env<'local>) -> T,
@@ -37,7 +37,7 @@ fn throw(env: &mut Env, msg: impl AsRef<str>) {
     );
 }
 
-fn read_string(env: &mut Env, value: &JString) -> Result<String> {
+pub(crate) fn read_string(env: &mut Env, value: &JString) -> Result<String> {
     value
         .try_to_string(env)
         .map_err(|e| ArchiveError::backend(format!("invalid Java string: {e}")))
@@ -780,7 +780,7 @@ fn do_set_entry_meta(
 
 /// Shared JNI string-result finisher so fd and path variants throw identical
 /// `RuntimeException` shapes with only the `op` label differing.
-fn finish_json_string<'local>(
+pub(crate) fn finish_json_string<'local>(
     env: &mut Env<'local>,
     op: &str,
     outcome: std::thread::Result<Result<String>>,
@@ -1664,6 +1664,1379 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceEx
                 JString::default()
             }
         }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceSevenZLayout<
+    'local,
+>(
+    env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    start: JByteArray<'local>,
+    tail: JByteArray<'local>,
+    offset: jlong,
+) -> JString<'local> {
+    with_safe_env(env, |env| {
+        catch_unwind(AssertUnwindSafe(|| {
+            let start = read_content_bytes(env, &start).ok()?;
+            let tail = read_content_bytes(env, &tail).ok()?;
+            let layout = crate::backend::sevenz::molt_sevenz_layout(
+                &start.0,
+                &tail.0,
+                offset.try_into().ok()?,
+            )?;
+            env.new_string(layout).ok()
+        }))
+        .ok()
+        .flatten()
+        .unwrap_or_default()
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceSevenZLayoutBudgeted<
+    'local,
+>(
+    env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    start: JByteArray<'local>,
+    tail: JByteArray<'local>,
+    offset: jlong,
+    header_budget: jint,
+    entry_budget: jint,
+) -> JString<'local> {
+    with_safe_env(env, |env| {
+        catch_unwind(AssertUnwindSafe(|| {
+            let start = read_content_bytes(env, &start).ok()?;
+            let tail = read_content_bytes(env, &tail).ok()?;
+            let layout = backend::sevenz::molt_sevenz_layout_budgeted(
+                &start.0,
+                &tail.0,
+                offset.try_into().ok()?,
+                header_budget.try_into().ok()?,
+                entry_budget.try_into().ok()?,
+            )?;
+            env.new_string(layout).ok()
+        }))
+        .ok()
+        .flatten()
+        .unwrap_or_default()
+    })
+}
+
+const MOLT_CHUNK: usize = 64 * 1024;
+
+/// ppmd-rust treats UnexpectedEof as successful decoder termination. ZIP
+/// requires a valid range-coder end marker: an attempted non-empty read at
+/// source EOF is corruption, not a permitted way to finish a Molt member.
+struct MoltRequiredMarker<R>(R);
+impl<R: std::io::Read> std::io::Read for MoltRequiredMarker<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let count = self.0.read(buf).map_err(|error| {
+            if error.kind() == std::io::ErrorKind::UnexpectedEof {
+                std::io::ErrorKind::InvalidData.into()
+            } else {
+                error
+            }
+        })?;
+        if count == 0 && !buf.is_empty() {
+            return Err(std::io::ErrorKind::InvalidData.into());
+        }
+        Ok(count)
+    }
+}
+
+struct MoltInput<'env, 'local> {
+    env: &'env mut Env<'local>,
+    source: jni::objects::JObject<'local>,
+    array: JByteArray<'local>,
+    scratch: Vec<i8>,
+}
+
+impl std::io::Read for MoltInput<'_, '_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        use jni::{JValue, jni_sig, jni_str};
+        let len = buf.len().min(MOLT_CHUNK);
+        let count = self
+            .env
+            .call_method(
+                &self.source,
+                jni_str!("read"),
+                jni_sig!("([BII)I"),
+                &[
+                    JValue::Object(&self.array),
+                    JValue::Int(0),
+                    JValue::Int(len as i32),
+                ],
+            )
+            .and_then(|value| value.i())
+            .map_err(std::io::Error::other)?;
+        if count == -1 {
+            return Ok(0);
+        }
+        if count <= 0 || count as usize > len {
+            return Err(std::io::ErrorKind::InvalidData.into());
+        }
+        let bytes = &mut self.scratch[..count as usize];
+        self.array
+            .get_region(self.env, 0, bytes)
+            .map_err(std::io::Error::other)?;
+        for (dst, src) in buf.iter_mut().zip(bytes) {
+            *dst = *src as u8;
+        }
+        Ok(count as usize)
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceStreamLzma2<
+    'local,
+>(
+    env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    source: jni::objects::JObject<'local>,
+    sink: jni::objects::JObject<'local>,
+    dictionary: jint,
+    size: jlong,
+) -> jboolean {
+    if !(4096..=32 * 1024 * 1024).contains(&dictionary) {
+        return false;
+    }
+    stream_codec(env, source, sink, dictionary, 0, size)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceStreamCodec<
+    'local,
+>(
+    env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    source: jni::objects::JObject<'local>,
+    sink: jni::objects::JObject<'local>,
+    codec: jint,
+    size: jlong,
+) -> jboolean {
+    stream_codec(env, source, sink, codec, 0, size)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceStreamFilteredCodec<
+    'local,
+>(
+    env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    source: jni::objects::JObject<'local>,
+    sink: jni::objects::JObject<'local>,
+    codec: jint,
+    filter: jint,
+    size: jlong,
+) -> jboolean {
+    stream_codec(env, source, sink, codec, filter, size)
+}
+
+fn stream_codec<'local>(
+    env: EnvUnowned<'local>,
+    source: jni::objects::JObject<'local>,
+    sink: jni::objects::JObject<'local>,
+    codec: jint,
+    filter: jint,
+    size: jlong,
+) -> jboolean {
+    use std::io::BufReader;
+    with_safe_env(env, |env| {
+        catch_unwind(AssertUnwindSafe(|| {
+            if size < 0 {
+                return None;
+            }
+            let input = MoltInput {
+                array: env.new_byte_array(MOLT_CHUNK).ok()?,
+                source,
+                env,
+                scratch: vec![0; MOLT_CHUNK],
+            };
+            let reader = BufReader::with_capacity(MOLT_CHUNK, input);
+            match codec {
+                -1 => pump_filtered(
+                    flate2::bufread::DeflateDecoder::new(reader),
+                    |d| d.get_mut(),
+                    sink,
+                    size,
+                    filter,
+                ),
+                -2 => pump_filtered(
+                    bzip2::bufread::BzDecoder::new(reader),
+                    |d| d.get_mut(),
+                    sink,
+                    size,
+                    filter,
+                ),
+                -4 => pump_filtered(reader, |d| d, sink, size, filter),
+                -3 => {
+                    let mut decoder = zstd::stream::read::Decoder::with_buffer(reader)
+                        .ok()?
+                        .single_frame();
+                    decoder.window_log_max(25).ok()?;
+                    pump_filtered(decoder, |d| d.get_mut(), sink, size, filter)
+                }
+                -12 | -11 if filter == 0 => {
+                    use std::io::Read;
+                    let mut reader = reader;
+                    // ZIP method 14: two SDK version bytes, a little-endian
+                    // property length (five), LZMA1 properties and raw payload.
+                    let mut header = [0u8; 9];
+                    reader.read_exact(&mut header).ok()?;
+                    if u16::from_le_bytes([header[2], header[3]]) != 5 {
+                        return None;
+                    }
+                    let props = header[4];
+                    let dict = u32::from_le_bytes(header[5..9].try_into().ok()?);
+                    if dict > 32 * 1024 * 1024
+                        || lzma_rust2::lzma_get_memory_usage_by_props(dict, props).ok()? > 40 * 1024
+                    {
+                        return None;
+                    }
+                    let declared = if codec == -12 { u64::MAX } else { size as u64 };
+                    let mut decoder =
+                        lzma_rust2::LzmaReader::new_with_props(reader, declared, props, dict, None)
+                            .ok()?;
+                    decoder.set_relaxed_end_condition(false);
+                    let decoder = pump_decoder_checked(decoder, |d| d.inner_mut(), sink, size)?;
+                    // The LZMA decoder performs its own read-ahead. Require no
+                    // unused compressed bytes in either layer, not just the outer reader.
+                    let (reader, unused) = decoder.into_parts();
+                    (unused.is_empty() && reader.buffer().is_empty()).then_some(())
+                }
+                -13 if filter == 0 => pump_decoder(
+                    lzma_rust2::XzReader::new_mem_limit(reader, false, 40 * 1024),
+                    |d| d.inner_mut(),
+                    sink,
+                    size,
+                ),
+                -14 if filter == 0 => {
+                    use std::io::Read;
+                    let mut reader = reader;
+                    let mut properties = [0u8; 2];
+                    reader.read_exact(&mut properties).ok()?;
+                    let properties = u16::from_le_bytes(properties);
+                    let order = u32::from(properties & 0xf) + 1;
+                    let memory_mib = u32::from((properties >> 4) & 0xff) + 1;
+                    let restore = u32::from(properties >> 12);
+                    if !(2..=16).contains(&order) || memory_mib > 32 || restore > 1 {
+                        return None;
+                    }
+                    let decoder = ppmd_rust::Ppmd8Decoder::new(
+                        MoltRequiredMarker(reader),
+                        order,
+                        memory_mib * 1024 * 1024,
+                        restore.into(),
+                    )
+                    .ok()?;
+                    pump_decoder(decoder, |d| &mut d.get_mut().0, sink, size)
+                }
+
+                4096..=33_554_432 => pump_filtered(
+                    lzma_rust2::Lzma2Reader::new(reader, codec as u32, None),
+                    |d| d.inner_mut(),
+                    sink,
+                    size,
+                    filter,
+                ),
+                _ => None,
+            }
+        }))
+        .ok()
+        .flatten()
+        .is_some()
+    })
+}
+
+// 7z folder coder graphs need a dedicated bounded decoder: unlike a ZIP
+// member, LZMA1 properties are in the 7z index and a folder can include a
+// chain of length-preserving filters. Keep ownership of each decoder so
+// its exact input consumption can be checked at EOF.
+type MoltBuf<R> = std::io::BufReader<R>;
+enum MoltSevenZDecoder<R: std::io::Read> {
+    Copy(Box<MoltBuf<R>>),
+    Deflate(Box<flate2::bufread::DeflateDecoder<MoltBuf<R>>>),
+    Bzip2(Box<bzip2::bufread::BzDecoder<MoltBuf<R>>>),
+    Zstd(Box<zstd::stream::read::Decoder<'static, MoltBuf<R>>>),
+    Lzma1(Box<lzma_rust2::LzmaReader<MoltBuf<R>>>),
+    Lzma2(Box<lzma_rust2::Lzma2Reader<MoltBuf<R>>>),
+    Bcj(Box<lzma_rust2::filter::bcj::BcjReader<Box<Self>>>),
+    Delta(Box<lzma_rust2::filter::delta::DeltaReader<Box<Self>>>),
+}
+
+impl<R: std::io::Read> std::io::Read for MoltSevenZDecoder<R> {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        match self {
+            Self::Copy(reader) => reader.read(out),
+            Self::Deflate(reader) => reader.read(out),
+            Self::Bzip2(reader) => reader.read(out),
+            Self::Zstd(reader) => reader.read(out),
+            Self::Lzma1(reader) => reader.read(out),
+            Self::Lzma2(reader) => reader.read(out),
+            Self::Bcj(reader) => reader.read(out),
+            Self::Delta(reader) => reader.read(out),
+        }
+    }
+}
+
+impl<R: std::io::Read> MoltSevenZDecoder<R> {
+    fn new(reader: MoltBuf<R>, codec: i32, properties: &[u8], size: u64) -> Option<Self> {
+        if codec != -20 && !properties.is_empty() {
+            return None;
+        }
+        Some(match codec {
+            -4 => Self::Copy(Box::new(reader)),
+            -1 => Self::Deflate(Box::new(flate2::bufread::DeflateDecoder::new(reader))),
+            -2 => Self::Bzip2(Box::new(bzip2::bufread::BzDecoder::new(reader))),
+            -3 => {
+                let mut decoder = zstd::stream::read::Decoder::with_buffer(reader)
+                    .ok()?
+                    .single_frame();
+                decoder.window_log_max(25).ok()?;
+                Self::Zstd(Box::new(decoder))
+            }
+            -20 => {
+                let (props, dictionary) = backend::sevenz::molt_lzma1_properties(properties)?;
+                let mut decoder =
+                    lzma_rust2::LzmaReader::new_with_props(reader, size, props, dictionary, None)
+                        .ok()?;
+                decoder.set_relaxed_end_condition(false);
+                Self::Lzma1(Box::new(decoder))
+            }
+            4096..=33_554_432 => Self::Lzma2(Box::new(lzma_rust2::Lzma2Reader::new(
+                reader,
+                codec as u32,
+                None,
+            ))),
+            _ => return None,
+        })
+    }
+
+    fn input(&mut self) -> &mut MoltBuf<R> {
+        match self {
+            Self::Copy(reader) => reader,
+            Self::Deflate(reader) => reader.get_mut(),
+            Self::Bzip2(reader) => reader.get_mut(),
+            Self::Zstd(reader) => reader.get_mut(),
+            Self::Lzma1(reader) => reader.inner_mut(),
+            Self::Lzma2(reader) => reader.inner_mut(),
+            Self::Bcj(reader) => reader.inner_mut().input(),
+            Self::Delta(reader) => reader.inner_mut().input(),
+        }
+    }
+
+    fn verify_finished(self) -> Option<()> {
+        match self {
+            // LZMA1 has an additional private read-ahead buffer. Outer EOF
+            // alone does not prove that the packed extent was consumed.
+            Self::Lzma1(reader) => {
+                let (reader, unused) = reader.into_parts();
+                (unused.is_empty() && reader.buffer().is_empty()).then_some(())
+            }
+            Self::Bcj(reader) => reader.into_inner().verify_finished(),
+            Self::Delta(reader) => reader.into_inner().verify_finished(),
+            _ => Some(()), // pump_decoder_checked checked the outer buffer.
+        }
+    }
+
+    fn filter(self, spec: i64) -> Option<Self> {
+        use lzma_rust2::filter::{bcj::BcjReader, delta::DeltaReader};
+        let (tag, offset) = backend::sevenz::molt_filter_descriptor(spec)?;
+        let reader = Box::new(self);
+        let bcj = match tag {
+            1..=256 => {
+                return Some(Self::Delta(Box::new(DeltaReader::new(
+                    reader,
+                    tag as usize,
+                ))));
+            }
+            -1 => BcjReader::new_x86(reader, offset),
+            -2 => BcjReader::new_arm(reader, offset),
+            -3 => BcjReader::new_arm_thumb(reader, offset),
+            -4 => BcjReader::new_arm64(reader, offset),
+            -5 => BcjReader::new_ppc(reader, offset),
+            -6 => BcjReader::new_sparc(reader, offset),
+            -7 => BcjReader::new_ia64(reader, offset),
+            -8 => BcjReader::new_riscv(reader, offset),
+            _ => return None,
+        };
+        Some(Self::Bcj(Box::new(bcj)))
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceStreamSevenZCodec<
+    'local,
+>(
+    env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    source: jni::objects::JObject<'local>,
+    sink: jni::objects::JObject<'local>,
+    codec: jint,
+    properties: JByteArray<'local>,
+    filters: JLongArray<'local>,
+    size: jlong,
+) -> jboolean {
+    use MoltSevenZDecoder as Decoder;
+    with_safe_env(env, |env| {
+        catch_unwind(AssertUnwindSafe(|| {
+            if size < 0 || properties.len(env).ok()? > 5 || filters.len(env).ok()? > 16 {
+                return None;
+            }
+            let properties = env.convert_byte_array(&properties).ok()?;
+            let mut chain = vec![0i64; filters.len(env).ok()?];
+            filters.get_region(env, 0, &mut chain).ok()?;
+            if codec != -20 && !properties.is_empty() {
+                return None;
+            }
+            let input = MoltInput {
+                array: env.new_byte_array(MOLT_CHUNK).ok()?,
+                source,
+                env,
+                scratch: vec![0; MOLT_CHUNK],
+            };
+            let reader = std::io::BufReader::with_capacity(MOLT_CHUNK, input);
+            let mut decoder = Decoder::new(reader, codec, &properties, size as u64)?;
+            for spec in chain {
+                decoder = decoder.filter(spec)?;
+            }
+            pump_decoder_checked(decoder, Decoder::input, sink, size)?.verify_finished()
+        }))
+        .ok()
+        .flatten()
+        .is_some()
+    })
+}
+
+// BCJ2 requests four independent packed extents in an interleaved order.
+// The single JNI environment is shared only on this thread; every branch has
+// its own read position, bounded input extent and decoder state.
+type SharedMoltIo<'env, 'local> = std::rc::Rc<std::cell::RefCell<MoltInput<'env, 'local>>>;
+struct MoltExtent<'env, 'local> {
+    io: SharedMoltIo<'env, 'local>,
+    position: u64,
+    end: u64,
+}
+
+impl std::io::Read for MoltExtent<'_, '_> {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        use jni::{JValue, jni_sig, jni_str};
+        let count = out
+            .len()
+            .min(MOLT_CHUNK)
+            .min((self.end - self.position).min(usize::MAX as u64) as usize);
+        if count == 0 {
+            return Ok(0);
+        }
+        let mut io = self.io.borrow_mut();
+        let MoltInput {
+            env,
+            source,
+            array,
+            scratch,
+        } = &mut *io;
+        let read = env
+            .call_method(
+                source,
+                jni_str!("readAt"),
+                jni_sig!("(J[BII)I"),
+                &[
+                    JValue::Long(self.position as i64),
+                    JValue::Object(array),
+                    JValue::Int(0),
+                    JValue::Int(count as i32),
+                ],
+            )
+            .and_then(|value| value.i())
+            .map_err(std::io::Error::other)?;
+        if read <= 0 || read as usize > count {
+            return Err(std::io::ErrorKind::UnexpectedEof.into());
+        }
+        array
+            .get_region(env, 0, &mut scratch[..read as usize])
+            .map_err(std::io::Error::other)?;
+        for (dst, src) in out.iter_mut().zip(&scratch[..read as usize]) {
+            *dst = *src as u8;
+        }
+        self.position += read as u64;
+        Ok(read as usize)
+    }
+}
+
+struct MoltBcj2Branch<'env, 'local> {
+    decoder: MoltSevenZDecoder<MoltExtent<'env, 'local>>,
+    remaining: u64,
+}
+
+impl std::io::Read for MoltBcj2Branch<'_, '_> {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        if out.is_empty() {
+            return Ok(0);
+        }
+        if self.remaining == 0 {
+            return if self.decoder.read(&mut [0])? == 0 {
+                Ok(0)
+            } else {
+                Err(std::io::ErrorKind::InvalidData.into())
+            };
+        }
+        let n = out
+            .len()
+            .min(self.remaining.min(usize::MAX as u64) as usize);
+        let got = self.decoder.read(&mut out[..n])?;
+        if got == 0 {
+            return Err(std::io::ErrorKind::UnexpectedEof.into());
+        }
+        self.remaining -= got as u64;
+        Ok(got)
+    }
+}
+
+impl MoltBcj2Branch<'_, '_> {
+    fn verify_finished(mut self) -> Option<()> {
+        let reader = self.decoder.input();
+        if self.remaining != 0
+            || !reader.buffer().is_empty()
+            || reader.get_ref().position != reader.get_ref().end
+        {
+            return None;
+        }
+        self.decoder.verify_finished()
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceStreamSevenZBcj2<
+    'local,
+>(
+    env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    source: jni::objects::JObject<'local>,
+    sink: jni::objects::JObject<'local>,
+    plan: JLongArray<'local>,
+    packed_length: jlong,
+    size: jlong,
+) -> jboolean {
+    use jni::{JValue, jni_sig, jni_str};
+    use std::io::Read;
+    with_safe_env(env, |env| {
+        catch_unwind(AssertUnwindSafe(|| {
+            if size < 0 || packed_length < 0 || plan.len(env).ok()? != 20 {
+                return None;
+            }
+            let mut descriptors = [0i64; 20];
+            plan.get_region(env, 0, &mut descriptors).ok()?;
+            let mut memory = 0u64;
+            let mut extents = Vec::with_capacity(4);
+            let mut sizes = Vec::with_capacity(4);
+            for branch in descriptors.as_chunks::<5>().0 {
+                let offset = u64::try_from(branch[0]).ok()?;
+                let packed = u64::try_from(branch[1]).ok()?;
+                let decoded = u64::try_from(branch[2]).ok()?;
+                let codec = i32::try_from(branch[3]).ok()?;
+                let props = branch[4].to_le_bytes();
+                let props = if codec == -20 && props[5..] == [0; 3] {
+                    &props[..5]
+                } else if branch[4] == 0 {
+                    &[]
+                } else {
+                    return None;
+                };
+                memory = memory.checked_add(backend::sevenz::molt_bcj2_memory(codec, props)?)?;
+                extents.push((offset, packed));
+                sizes.push(decoded);
+            }
+            if !backend::sevenz::molt_bcj2_budget(memory)
+                || sizes[0].checked_add(sizes[1])?.checked_add(sizes[2])? != size as u64
+                || !sizes[1].is_multiple_of(4)
+                || !sizes[2].is_multiple_of(4)
+                || !(5..=size as u64 + 64).contains(&sizes[3])
+            {
+                return None;
+            }
+            extents.sort_unstable();
+            let mut end = 0u64;
+            for (offset, n) in extents {
+                if offset != end {
+                    return None;
+                }
+                end = end.checked_add(n)?;
+            }
+            if end != packed_length as u64 {
+                return None;
+            }
+            let io = std::rc::Rc::new(std::cell::RefCell::new(MoltInput {
+                array: env.new_byte_array(MOLT_CHUNK).ok()?,
+                source,
+                env,
+                scratch: vec![0; MOLT_CHUNK],
+            }));
+            let mut inputs = Vec::with_capacity(4);
+            for branch in descriptors.as_chunks::<5>().0 {
+                let codec = branch[3] as i32;
+                let props = branch[4].to_le_bytes();
+                let props = if codec == -20 { &props[..5] } else { &[] };
+                let extent = MoltExtent {
+                    io: io.clone(),
+                    position: branch[0] as u64,
+                    end: (branch[0] as u64).checked_add(branch[1] as u64)?,
+                };
+                let remaining = branch[2] as u64;
+                let decoder = MoltSevenZDecoder::new(
+                    std::io::BufReader::with_capacity(MOLT_CHUNK, extent),
+                    codec,
+                    props,
+                    remaining,
+                )?;
+                inputs.push(MoltBcj2Branch { decoder, remaining });
+            }
+            let mut decoder =
+                lzma_rust2::filter::bcj2::Bcj2Reader::try_new(inputs, size as u64).ok()?;
+            let mut produced = 0u64;
+            let mut output = WipedBytes(vec![0; MOLT_CHUNK]);
+            loop {
+                let count = decoder.read(&mut output.0).ok()?;
+                if count == 0 {
+                    break;
+                }
+                produced = produced.checked_add(count as u64)?;
+                if produced > size as u64 {
+                    return None;
+                }
+                let mut io = io.borrow_mut();
+                let MoltInput {
+                    env,
+                    array,
+                    scratch,
+                    ..
+                } = &mut *io;
+                for (dst, src) in scratch[..count].iter_mut().zip(&output.0) {
+                    *dst = *src as i8;
+                }
+                array.set_region(env, 0, &scratch[..count]).ok()?;
+                env.call_method(
+                    &sink,
+                    jni_str!("write"),
+                    jni_sig!("([BII)V"),
+                    &[
+                        JValue::Object(array),
+                        JValue::Int(0),
+                        JValue::Int(count as i32),
+                    ],
+                )
+                .ok()?;
+            }
+            if produced != size as u64 {
+                return None;
+            }
+            for input in decoder.finish().ok()? {
+                input.verify_finished()?;
+            }
+            Some(())
+        }))
+        .ok()
+        .flatten()
+        .is_some()
+    })
+}
+
+fn pump_filtered<'env, 'local: 'env, D: std::io::Read>(
+    decoder: D,
+    reader: impl Fn(&mut D) -> &mut std::io::BufReader<MoltInput<'env, 'local>>,
+    sink: jni::objects::JObject<'local>,
+    size: i64,
+    filter: i32,
+) -> Option<()> {
+    use lzma_rust2::filter::{bcj::BcjReader, delta::DeltaReader};
+    match filter {
+        0 => pump_decoder(decoder, reader, sink, size),
+        1..=256 => pump_decoder(
+            DeltaReader::new(decoder, filter as usize),
+            |d| reader(d.inner_mut()),
+            sink,
+            size,
+        ),
+        -8..=-1 => {
+            let filtered = match filter {
+                -1 => BcjReader::new_x86(decoder, 0),
+                -2 => BcjReader::new_arm(decoder, 0),
+                -3 => BcjReader::new_arm_thumb(decoder, 0),
+                -4 => BcjReader::new_arm64(decoder, 0),
+                -5 => BcjReader::new_ppc(decoder, 0),
+                -6 => BcjReader::new_sparc(decoder, 0),
+                -7 => BcjReader::new_ia64(decoder, 0),
+                _ => BcjReader::new_riscv(decoder, 0),
+            };
+            pump_decoder(filtered, |d| reader(d.inner_mut()), sink, size)
+        }
+        _ => None,
+    }
+}
+
+fn pump_decoder<'env, 'local: 'env, D: std::io::Read>(
+    decoder: D,
+    reader: impl Fn(&mut D) -> &mut std::io::BufReader<MoltInput<'env, 'local>>,
+    sink: jni::objects::JObject<'local>,
+    remaining: i64,
+) -> Option<()> {
+    pump_decoder_checked(decoder, reader, sink, remaining).map(|_| ())
+}
+
+fn pump_decoder_checked<'env, 'local: 'env, D: std::io::Read>(
+    mut decoder: D,
+    reader: impl Fn(&mut D) -> &mut std::io::BufReader<MoltInput<'env, 'local>>,
+    sink: jni::objects::JObject<'local>,
+    mut remaining: i64,
+) -> Option<D> {
+    use jni::{JValue, jni_sig, jni_str};
+    let mut output = WipedBytes(vec![0; MOLT_CHUNK]);
+    loop {
+        let count = decoder.read(&mut output.0).ok()?;
+        if count == 0 {
+            return (remaining == 0 && reader(&mut decoder).buffer().is_empty()).then_some(decoder);
+        }
+        remaining -= count as i64;
+        if remaining < 0 {
+            return None;
+        }
+        let io = reader(&mut decoder).get_mut();
+        let bytes = &mut io.scratch[..count];
+        for (dst, src) in bytes.iter_mut().zip(&output.0) {
+            *dst = *src as i8;
+        }
+        io.array.set_region(io.env, 0, bytes).ok()?;
+        io.env
+            .call_method(
+                &sink,
+                jni_str!("write"),
+                jni_sig!("([BII)V"),
+                &[
+                    JValue::Object(&io.array),
+                    JValue::Int(0),
+                    JValue::Int(count as i32),
+                ],
+            )
+            .ok()?;
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceSevenZAesKey<
+    'local,
+>(
+    env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    properties: JByteArray<'local>,
+    password: JByteArray<'local>,
+) -> JByteArray<'local> {
+    with_safe_env(env, |env| {
+        catch_unwind(AssertUnwindSafe(|| {
+            let properties = read_content_bytes(env, &properties).ok()?;
+            let password = read_password(env, &password).ok()?;
+            let mut key =
+                backend::sevenz::molt_sevenz_key(&properties.0, password_str(&password).ok()?)?;
+            let result = env.byte_array_from_slice(&key).ok();
+            crate::io_util::wipe_bytes(&mut key);
+            result
+        }))
+        .ok()
+        .flatten()
+        .unwrap_or_default()
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceDecodeSevenZ<
+    'local,
+>(
+    env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    frame: JByteArray<'local>,
+    size: jint,
+    password: JByteArray<'local>,
+) -> JByteArray<'local> {
+    with_safe_env(env, |env| {
+        catch_unwind(AssertUnwindSafe(|| {
+            let frame = read_content_bytes(env, &frame).ok()?;
+            let password = read_password(env, &password).ok()?;
+            let decoded = WipedBytes(crate::backend::sevenz::decode_molt_sevenz(
+                frame.0.clone(),
+                size.try_into().ok()?,
+                password_str(&password).ok()?,
+            )?);
+            env.byte_array_from_slice(&decoded.0).ok()
+        }))
+        .ok()
+        .flatten()
+        .unwrap_or_default()
+    })
+}
+
+// The next magic may straddle a chunk boundary. Keep the residual bytes
+// while ensuring a complete signature to distinguish data and metadata frames.
+struct FrameBuffered<'env, 'local> {
+    input: MoltInput<'env, 'local>,
+    buf: Vec<u8>,
+    start: usize,
+    end: usize,
+    consumed: u64,
+}
+
+impl FrameBuffered<'_, '_> {
+    fn prefix(&mut self) -> std::io::Result<&[u8]> {
+        use std::io::Read;
+        if self.end - self.start < 4 {
+            self.buf.copy_within(self.start..self.end, 0);
+            self.end -= self.start;
+            self.start = 0;
+            while self.end < 4 {
+                let count = self.input.read(&mut self.buf[self.end..])?;
+                if count == 0 {
+                    break;
+                }
+                self.end += count;
+            }
+        }
+        Ok(&self.buf[self.start..self.end])
+    }
+}
+
+impl std::io::BufRead for FrameBuffered<'_, '_> {
+    fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
+        self.prefix()
+    }
+    fn consume(&mut self, amount: usize) {
+        let count = amount.min(self.end - self.start);
+        self.start += count;
+        self.consumed += count as u64;
+    }
+}
+
+impl std::io::Read for FrameBuffered<'_, '_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        use std::io::BufRead;
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        let data = self.fill_buf()?;
+        let count = buf.len().min(data.len());
+        buf[..count].copy_from_slice(&data[..count]);
+        self.consume(count);
+        Ok(count)
+    }
+}
+
+// Bounded transfer for whole streams whose decompressed length is not declared.
+// The sink enforces the project's byte/ratio limits and receives only provisional
+// output; true is returned only after stream validation and complete consumption.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceStreamFrame<
+    'local,
+>(
+    env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    source: jni::objects::JObject<'local>,
+    sink: jni::objects::JObject<'local>,
+    codec: jint,
+) -> jboolean {
+    use std::io::{self, Read};
+
+    // LZ4's reader can report EOF at an incomplete block boundary. Track
+    // framing in parallel with decompression and require an actual end marker.
+    struct CompleteFrame<R> {
+        inner: R,
+        header: [u8; 5],
+        header_read: usize,
+        remaining: usize,
+        flags: u8,
+        word: [u8; 4],
+        word_read: usize,
+        terminal: bool,
+    }
+    impl<R> CompleteFrame<R> {
+        fn new(inner: R) -> Self {
+            Self {
+                inner,
+                header: [0; 5],
+                header_read: 0,
+                remaining: 0,
+                flags: 0,
+                word: [0; 4],
+                word_read: 0,
+                terminal: false,
+            }
+        }
+        fn ended(&self) -> bool {
+            self.terminal && self.remaining == 0
+        }
+        fn observe(&mut self, mut bytes: &[u8]) -> io::Result<()> {
+            while !bytes.is_empty() {
+                if self.header_read < 5 {
+                    let n = (5 - self.header_read).min(bytes.len());
+                    self.header[self.header_read..self.header_read + n]
+                        .copy_from_slice(&bytes[..n]);
+                    self.header_read += n;
+                    bytes = &bytes[n..];
+                    if self.header_read == 5 {
+                        self.flags = self.header[4];
+                        self.remaining = 2
+                            + if self.flags & 8 != 0 { 8 } else { 0 }
+                            + if self.flags & 1 != 0 { 4 } else { 0 };
+                    }
+                } else if self.remaining > 0 {
+                    let n = self.remaining.min(bytes.len());
+                    self.remaining -= n;
+                    bytes = &bytes[n..];
+                } else if self.terminal {
+                    return Err(io::ErrorKind::InvalidData.into());
+                } else {
+                    let n = (4 - self.word_read).min(bytes.len());
+                    self.word[self.word_read..self.word_read + n].copy_from_slice(&bytes[..n]);
+                    self.word_read += n;
+                    bytes = &bytes[n..];
+                    if self.word_read == 4 {
+                        self.word_read = 0;
+                        let word = u32::from_le_bytes(self.word);
+                        if word == 0 {
+                            self.terminal = true;
+                            self.remaining = if self.flags & 4 != 0 { 4 } else { 0 };
+                        } else {
+                            let size = (word & 0x7fff_ffff) as usize;
+                            if size == 0 {
+                                return Err(io::ErrorKind::InvalidData.into());
+                            }
+                            self.remaining = size + if self.flags & 16 != 0 { 4 } else { 0 };
+                        }
+                    }
+                }
+            }
+            Ok(())
+        }
+    }
+    impl<R: Read> Read for CompleteFrame<R> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let count = self.inner.read(buf)?;
+            if count == 0 && !buf.is_empty() {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            self.observe(&buf[..count])?;
+            Ok(count)
+        }
+    }
+
+    with_safe_env(env, |env| {
+        catch_unwind(AssertUnwindSafe(|| {
+            let input = MoltInput {
+                array: env.new_byte_array(MOLT_CHUNK).ok()?,
+                source,
+                env,
+                scratch: vec![0; MOLT_CHUNK],
+            };
+            let mut reader = FrameBuffered {
+                input,
+                buf: vec![0; MOLT_CHUNK],
+                start: 0,
+                end: 0,
+                consumed: 0,
+            };
+            loop {
+                // A decoder never receives unverified trailing bytes as another
+                // format. GZIP/BZIP2/XZ support concatenated data streams; Zstd
+                // and LZ4 use an explicit frame loop to reject skippable frames.
+                let before = reader.consumed;
+                let head = reader.prefix().ok()?;
+                if head.is_empty() {
+                    break;
+                }
+                match codec {
+                    1 => {
+                        pump_frame(
+                            flate2::bufread::GzDecoder::new(&mut reader),
+                            |d| d.get_mut(),
+                            &sink,
+                        )?;
+                    }
+                    2 => {
+                        pump_frame(
+                            bzip2::bufread::BzDecoder::new(&mut reader),
+                            |d| d.get_mut(),
+                            &sink,
+                        )?;
+                    }
+                    3 => {
+                        pump_frame(
+                            lzma_rust2::XzReader::new_mem_limit(&mut reader, true, 32 * 1024),
+                            |d| d.inner_mut(),
+                            &sink,
+                        )?;
+                    }
+                    4 if head.starts_with(&[0x28, 0xb5, 0x2f, 0xfd]) => {
+                        let mut decoder = zstd::stream::read::Decoder::with_buffer(&mut reader)
+                            .ok()?
+                            .single_frame();
+                        decoder.window_log_max(25).ok()?;
+                        pump_frame(decoder, |d| d.get_mut(), &sink)?;
+                    }
+                    5 if head.starts_with(&[4, 34, 77, 24]) => {
+                        let decoder = pump_frame(
+                            lz4_flex::frame::FrameDecoder::new(CompleteFrame::new(&mut reader)),
+                            |d| &mut *d.get_mut().inner,
+                            &sink,
+                        )?;
+                        if !decoder.get_ref().ended() {
+                            return None;
+                        }
+                    }
+                    _ => return None,
+                }
+                if reader.consumed <= before {
+                    return None;
+                }
+            }
+            Some(())
+        }))
+        .ok()
+        .flatten()
+        .is_some()
+    })
+}
+
+fn pump_frame<'env, 'local: 'env, D: std::io::Read>(
+    mut decoder: D,
+    reader: impl Fn(&mut D) -> &mut FrameBuffered<'env, 'local>,
+    sink: &jni::objects::JObject<'local>,
+) -> Option<D> {
+    use jni::{JValue, jni_sig, jni_str};
+    let mut output = WipedBytes(vec![0; MOLT_CHUNK]);
+    loop {
+        let count = decoder.read(&mut output.0).ok()?;
+        if count == 0 {
+            return Some(decoder);
+        }
+        let io = &mut reader(&mut decoder).input;
+        let bytes = &mut io.scratch[..count];
+        for (dst, src) in bytes.iter_mut().zip(&output.0) {
+            *dst = *src as i8;
+        }
+        io.array.set_region(io.env, 0, bytes).ok()?;
+        io.env
+            .call_method(
+                sink,
+                jni_str!("write"),
+                jni_sig!("([BII)V"),
+                &[
+                    JValue::Object(&io.array),
+                    JValue::Int(0),
+                    JValue::Int(count as i32),
+                ],
+            )
+            .ok()?;
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceDecodeTar<'local>(
+    env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    block: JByteArray<'local>,
+    codec: jint,
+) -> JByteArray<'local> {
+    with_safe_env(env, |env| {
+        catch_unwind(AssertUnwindSafe(|| {
+            let input = read_content_bytes(env, &block).ok()?;
+            let output = WipedBytes(backend::tar::decode_molt_tar(&input.0, codec)?);
+            env.byte_array_from_slice(&output.0).ok()
+        }))
+        .ok()
+        .flatten()
+        .unwrap_or_default()
+    })
+}
+
+/// Positional, bounded JNI input for rars' seekable-reader API. The worker owns
+/// global refs; no local JNI handles or Rust stack borrows cross threads.
+struct MoltRarSource {
+    vm: jni::JavaVM,
+    source: jni::refs::Global<jni::objects::JObject<'static>>,
+    array: jni::refs::Global<JByteArray<'static>>,
+    length: u64,
+    position: u64,
+    java_position: u64,
+    scratch: Vec<i8>,
+}
+
+impl std::io::Seek for MoltRarSource {
+    fn seek(&mut self, from: std::io::SeekFrom) -> std::io::Result<u64> {
+        use std::io::{ErrorKind, SeekFrom};
+        let position = match from {
+            SeekFrom::Start(n) => Some(n),
+            SeekFrom::Current(n) => self.position.checked_add_signed(n),
+            SeekFrom::End(n) => self.length.checked_add_signed(n),
+        }
+        .ok_or(ErrorKind::InvalidInput)?;
+        if position > self.length {
+            return Err(ErrorKind::InvalidInput.into());
+        }
+        self.position = position;
+        Ok(position)
+    }
+}
+
+impl std::io::Read for MoltRarSource {
+    fn read(&mut self, output: &mut [u8]) -> std::io::Result<usize> {
+        use jni::{JValue, jni_sig, jni_str};
+        let len = output
+            .len()
+            .min(MOLT_CHUNK)
+            .min((self.length - self.position).min(MOLT_CHUNK as u64) as usize);
+        if len == 0 {
+            return Ok(0);
+        }
+        let count = self
+            .vm
+            .attach_current_thread(|env| -> jni::errors::Result<i32> {
+                if self.position != self.java_position {
+                    env.call_method(
+                        self.source.as_ref(),
+                        jni_str!("reset"),
+                        jni_sig!("()V"),
+                        &[],
+                    )?;
+                    let skipped = env
+                        .call_method(
+                            self.source.as_ref(),
+                            jni_str!("skip"),
+                            jni_sig!("(J)J"),
+                            &[JValue::Long(self.position as i64)],
+                        )?
+                        .j()?;
+                    if skipped != self.position as i64 {
+                        return Ok(-1);
+                    }
+                    self.java_position = self.position;
+                }
+                let count = env
+                    .call_method(
+                        self.source.as_ref(),
+                        jni_str!("read"),
+                        jni_sig!("([BII)I"),
+                        &[
+                            JValue::Object(self.array.as_ref()),
+                            JValue::Int(0),
+                            JValue::Int(len as i32),
+                        ],
+                    )?
+                    .i()?;
+                if count > 0 && count as usize <= len {
+                    let array: &JByteArray<'static> = self.array.as_ref();
+                    array.get_region(env, 0, &mut self.scratch[..count as usize])?;
+                }
+                Ok(count)
+            })
+            .map_err(std::io::Error::other)?;
+        if count <= 0 || count as usize > len {
+            return Err(std::io::ErrorKind::UnexpectedEof.into());
+        }
+        self.position += count as u64;
+        self.java_position += count as u64;
+        for (dst, &src) in output.iter_mut().zip(&self.scratch[..count as usize]) {
+            *dst = src as u8;
+        }
+        Ok(count as usize)
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceStreamRarSource<
+    'local,
+>(
+    env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    source: jni::objects::JObject<'local>,
+    legacy: jboolean,
+    frame_len: jlong,
+    header: jlong,
+    index: jint,
+    replay_bytes: jlong,
+    size: jlong,
+    password: JByteArray<'local>,
+    sink: jni::objects::JObject<'local>,
+) -> jboolean {
+    use jni::{JValue, jni_sig, jni_str};
+    with_safe_env(env, |env| {
+        catch_unwind(AssertUnwindSafe(|| {
+            let frame_len = u64::try_from(frame_len).ok()?;
+            let header = u64::try_from(header).ok()?;
+            let index = usize::try_from(index).ok()?;
+            let replay_bytes = u64::try_from(replay_bytes).ok()?;
+            let size = u64::try_from(size).ok()?;
+            let password = read_password(env, &password).ok()?;
+            let read_array = env.new_byte_array(MOLT_CHUNK).ok()?;
+            let source = MoltRarSource {
+                vm: env.get_java_vm().ok()?,
+                source: env.new_global_ref(&source).ok()?,
+                array: env.new_global_ref(&read_array).ok()?,
+                position: 0,
+                java_position: 0,
+                length: frame_len
+                    .checked_add(if legacy { 7 } else { 8 })
+                    .filter(|n| *n <= i64::MAX as u64)?,
+                scratch: vec![0; MOLT_CHUNK],
+            };
+            let array = env.new_byte_array(MOLT_CHUNK).ok()?;
+            let mut scratch = vec![0i8; MOLT_CHUNK];
+            backend::rar::stream_molt_rar_source(
+                source,
+                backend::rar::MoltRarRecord {
+                    legacy,
+                    span: (header, frame_len),
+                    index,
+                    replay_bytes,
+                    size,
+                },
+                &password.0,
+                |bytes| {
+                    let chunk = scratch.get_mut(..bytes.len())?;
+                    for (out, b) in chunk.iter_mut().zip(bytes) {
+                        *out = *b as i8;
+                    }
+                    array.set_region(env, 0, chunk).ok()?;
+                    env.call_method(
+                        &sink,
+                        jni_str!("write"),
+                        jni_sig!("([BII)V"),
+                        &[
+                            JValue::Object(&array),
+                            JValue::Int(0),
+                            JValue::Int(chunk.len() as i32),
+                        ],
+                    )
+                    .ok()?;
+                    Some(())
+                },
+            )
+        }))
+        .ok()
+        .flatten()
+        .is_some()
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceStreamRar<'local>(
+    env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    block: JByteArray<'local>,
+    size: jlong,
+    legacy: jboolean,
+    sink: jni::objects::JObject<'local>,
+) -> jboolean {
+    use jni::{JValue, jni_sig, jni_str};
+    with_safe_env(env, |env| {
+        catch_unwind(AssertUnwindSafe(|| {
+            let size = u64::try_from(size).ok()?;
+            let input = read_content_bytes(env, &block).ok()?;
+            let array = env.new_byte_array(MOLT_CHUNK).ok()?;
+            let mut scratch = vec![0i8; MOLT_CHUNK];
+            crate::backend::rar::stream_molt_rar(&input.0, size, legacy, |bytes| {
+                let chunk = scratch.get_mut(..bytes.len())?;
+                for (out, b) in chunk.iter_mut().zip(bytes) {
+                    *out = *b as i8;
+                }
+                array.set_region(env, 0, chunk).ok()?;
+                env.call_method(
+                    &sink,
+                    jni_str!("write"),
+                    jni_sig!("([BII)V"),
+                    &[
+                        JValue::Object(&array),
+                        JValue::Int(0),
+                        JValue::Int(chunk.len() as i32),
+                    ],
+                )
+                .ok()?;
+                Some(())
+            })
+        }))
+        .ok()
+        .flatten()
+        .is_some()
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceDecodeRar5<'local>(
+    env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    block: JByteArray<'local>,
+    size: jint,
+    password: JByteArray<'local>,
+) -> JByteArray<'local> {
+    decode_rar_block(env, block, size, password, false)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceDecodeRar4<'local>(
+    env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    block: JByteArray<'local>,
+    size: jint,
+    password: JByteArray<'local>,
+) -> JByteArray<'local> {
+    decode_rar_block(env, block, size, password, true)
+}
+
+fn decode_rar_block<'local>(
+    env: EnvUnowned<'local>,
+    block: JByteArray<'local>,
+    size: jint,
+    password: JByteArray<'local>,
+    legacy: bool,
+) -> JByteArray<'local> {
+    with_safe_env(env, |env| {
+        catch_unwind(AssertUnwindSafe(|| {
+            let input = read_content_bytes(env, &block).ok()?;
+            let password = read_password(env, &password).ok()?;
+            let output = WipedBytes(crate::backend::rar::decode_molt_rar(
+                &input.0,
+                size.try_into().ok()?,
+                &password.0,
+                legacy,
+            )?);
+            env.byte_array_from_slice(&output.0).ok()
+        }))
+        .ok()
+        .flatten()
+        .unwrap_or_default()
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceDecodeRar29<
+    'local,
+>(
+    env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    packed: JByteArray<'local>,
+    size: jint,
+    crc: jlong,
+) -> JByteArray<'local> {
+    with_safe_env(env, |env| {
+        catch_unwind(AssertUnwindSafe(|| {
+            let input = read_content_bytes(env, &packed).ok()?;
+            let output = crate::backend::rar::decode_molt_member(
+                &input.0,
+                size.try_into().ok()?,
+                crc.try_into().ok()?,
+            )?;
+            env.byte_array_from_slice(&output).ok()
+        }))
+        .ok()
+        .flatten()
+        .unwrap_or_default()
     })
 }
 

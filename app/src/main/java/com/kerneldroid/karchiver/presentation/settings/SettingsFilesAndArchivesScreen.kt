@@ -67,7 +67,6 @@ fun SettingsFilesScreen(
         SectionHeader(stringResource(R.string.settings_section_sorting_view))
         Column(verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
             SegmentedListItem(
-                onClick = {},
                 shapes = ListItemDefaults.segmentedShapes(index = 0, count = 4),
                 colors = ListItemDefaults.segmentedColors(
                     containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
@@ -112,7 +111,6 @@ fun SettingsFilesScreen(
                 onCheckedChange = { scope.launch { repo.setFoldersFirst(it) } }
             )
             SegmentedListItem(
-                onClick = {},
                 shapes = ListItemDefaults.segmentedShapes(index = 2, count = 4),
                 colors = ListItemDefaults.segmentedColors(
                     containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
@@ -174,7 +172,7 @@ fun SettingsFilesScreen(
         Column(verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
             SettingSwitch(
                 index = 0,
-                count = 8,
+                count = 7,
                 title = stringResource(R.string.settings_open_last_folder),
                 subtitle = stringResource(R.string.settings_open_last_folder_subtitle),
                 checked = settings.openLastFolder,
@@ -182,7 +180,7 @@ fun SettingsFilesScreen(
             )
             SettingSwitch(
                 index = 1,
-                count = 8,
+                count = 7,
                 title = stringResource(R.string.settings_auto_refresh),
                 subtitle = stringResource(R.string.settings_auto_refresh_subtitle),
                 checked = settings.autoRefresh,
@@ -190,7 +188,7 @@ fun SettingsFilesScreen(
             )
             SettingSwitch(
                 index = 2,
-                count = 8,
+                count = 7,
                 title = stringResource(R.string.settings_hide_hidden),
                 subtitle = stringResource(R.string.settings_hide_hidden_subtitle),
                 checked = settings.hideHidden,
@@ -198,7 +196,7 @@ fun SettingsFilesScreen(
             )
             SettingSwitch(
                 index = 3,
-                count = 8,
+                count = 7,
                 title = stringResource(R.string.settings_see_devices),
                 subtitle = stringResource(R.string.settings_see_devices_subtitle),
                 checked = settings.seeDevicesInUi,
@@ -206,31 +204,23 @@ fun SettingsFilesScreen(
             )
             SettingSwitch(
                 index = 4,
-                count = 8,
-                title = stringResource(R.string.settings_thematic_icons),
-                subtitle = stringResource(R.string.settings_thematic_icons_subtitle),
-                checked = settings.thematicIcons,
-                onCheckedChange = { scope.launch { repo.setThematicIcons(it) } }
-            )
-            SettingSwitch(
-                index = 5,
-                count = 8,
+                count = 7,
                 title = stringResource(R.string.settings_apk_svg_previews),
                 subtitle = stringResource(R.string.settings_apk_svg_previews_subtitle),
                 checked = settings.apkSvgPreviews,
                 onCheckedChange = { scope.launch { repo.setApkSvgPreviews(it) } }
             )
             SettingSwitch(
-                index = 6,
-                count = 8,
+                index = 5,
+                count = 7,
                 title = stringResource(R.string.settings_quick_icon_select),
                 subtitle = stringResource(R.string.settings_quick_icon_select_subtitle),
                 checked = settings.quickIconSelect,
                 onCheckedChange = { scope.launch { repo.setQuickIconSelect(it) } }
             )
             SettingSwitch(
-                index = 7,
-                count = 8,
+                index = 6,
+                count = 7,
                 title = stringResource(R.string.settings_use_karchiver_text_default),
                 subtitle = stringResource(R.string.settings_use_karchiver_text_default_subtitle),
                 checked = settings.useKarchiverTextDefault,
@@ -302,7 +292,6 @@ fun SettingsSearchScreen(
                 onCheckedChange = { scope.launch { repo.setSearchCaseSensitive(it) } }
             )
             SegmentedListItem(
-                onClick = {},
                 shapes = ListItemDefaults.segmentedShapes(index = 1, count = 2),
                 colors = ListItemDefaults.segmentedColors(
                     containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
@@ -381,7 +370,7 @@ fun SettingsArchivesScreen(
         Column(verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
             SegmentedListItem(
                 onClick = { showDefaultFormatPicker = true },
-                shapes = ListItemDefaults.segmentedShapes(index = 0, count = 2),
+                shapes = ListItemDefaults.segmentedShapes(index = 0, count = 3),
                 colors = ListItemDefaults.segmentedColors(
                     containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
                 ),
@@ -393,7 +382,7 @@ fun SettingsArchivesScreen(
             }
             SegmentedListItem(
                 onClick = { showLevelFormatPicker = true },
-                shapes = ListItemDefaults.segmentedShapes(index = 1, count = 2),
+                shapes = ListItemDefaults.segmentedShapes(index = 1, count = 3),
                 colors = ListItemDefaults.segmentedColors(
                     containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
                 ),
@@ -403,6 +392,14 @@ fun SettingsArchivesScreen(
             ) {
                 Text(stringResource(R.string.settings_archives_compression_level))
             }
+            SettingSwitch(
+                index = 2,
+                count = 3,
+                title = stringResource(R.string.settings_save_incoming),
+                subtitle = stringResource(R.string.settings_save_incoming_subtitle),
+                checked = settings.saveIncomingArchives,
+                onCheckedChange = { scope.launch { repo.setSaveIncomingArchives(it) } }
+            )
         }
         Text(
             stringResource(R.string.settings_archives_tar_no_level),
@@ -429,7 +426,6 @@ fun SettingsArchivesScreen(
                 )
             } else {
                 SegmentedListItem(
-                    onClick = {},
                     shapes = ListItemDefaults.segmentedShapes(index = 0, count = 1),
                     colors = ListItemDefaults.segmentedColors(
                         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
@@ -491,77 +487,86 @@ fun SettingsArchivesScreen(
         )
     }
 
-    if (showLevelFormatPicker) {
+    if (showLevelFormatPicker || levelFormat != null) {
+        val activeFormat = levelFormat
+        val spec = activeFormat?.let(CompressionLevels::spec)
         AlertDialog(
-            onDismissRequest = { showLevelFormatPicker = false },
-            icon = { Icon(AppSymbols.Compress, null) },
-            title = { Text(stringResource(R.string.settings_archives_choose_format_title)) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        stringResource(R.string.settings_archives_level_hint),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    formats.forEach { format ->
-                        val level = settings.compressionLevel(format)
-                        ChoiceRow(
-                            selected = false,
-                            title = format.label,
-                            subtitle = stringResource(R.string.settings_archives_current_level, "$level"),
-                            showSelection = false,
-                            onSelect = {
-                                showLevelFormatPicker = false
-                                levelFormat = format
-                            }
-                        )
-                    }
+            onDismissRequest = {
+                if (activeFormat != null) {
+                    levelFormat = null
+                } else {
+                    showLevelFormatPicker = false
                 }
             },
-            confirmButton = {
-                TextButton(onClick = { showLevelFormatPicker = false }) {
-                    Text(stringResource(R.string.action_close))
-                }
-            }
-        )
-    }
-
-    levelFormat?.let { format ->
-        val spec = CompressionLevels.spec(format)
-        if (spec != null) {
-            val current = settings.compressionLevel(format)
-            AlertDialog(
-                onDismissRequest = { levelFormat = null },
-                icon = { Icon(AppSymbols.Compress, null) },
-                title = {
-                    Text(stringResource(R.string.settings_archives_choose_level_title, format.label))
-                },
-                text = {
+            icon = { Icon(AppSymbols.Compress, null) },
+            title = {
+                Text(
+                    if (activeFormat != null && spec != null) {
+                        stringResource(R.string.settings_archives_choose_level_title, activeFormat.label)
+                    } else {
+                        stringResource(R.string.settings_archives_choose_format_title)
+                    }
+                )
+            },
+            text = {
+                if (activeFormat != null && spec != null) {
+                    val current = settings.compressionLevel(activeFormat)
                     LazyColumn(
                         modifier = Modifier.heightIn(max = 320.dp),
                         verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
                         items((spec.min..spec.max).toList(), key = { it }) { level ->
-                            val marker = compressionMarkerLabel(CompressionLevels.marker(format, level))
+                            val marker = compressionMarkerLabel(CompressionLevels.marker(activeFormat, level))
                             ChoiceRow(
                                 selected = level == current,
                                 title = "$level",
                                 subtitle = marker.takeIf { it.isNotEmpty() },
                                 onSelect = {
-                                    scope.launch { repo.setCompressionLevel(format, level) }
+                                    scope.launch { repo.setCompressionLevel(activeFormat, level) }
                                     levelFormat = null
+                                    showLevelFormatPicker = false
                                 }
                             )
                         }
                     }
-                },
-                confirmButton = {
-                    TextButton(onClick = { levelFormat = null }) {
-                        Text(stringResource(R.string.action_close))
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            stringResource(R.string.settings_archives_level_hint),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        formats.forEach { format ->
+                            val level = settings.compressionLevel(format)
+                            ChoiceRow(
+                                selected = false,
+                                title = format.label,
+                                subtitle = stringResource(R.string.settings_archives_current_level, "$level"),
+                                showSelection = false,
+                                onSelect = { levelFormat = format }
+                            )
+                        }
                     }
                 }
-            )
-        }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        levelFormat = null
+                        showLevelFormatPicker = false
+                    }
+                ) {
+                    Text(stringResource(R.string.action_close))
+                }
+            },
+            dismissButton = if (activeFormat != null && showLevelFormatPicker) {
+                {
+                    TextButton(onClick = { levelFormat = null }) {
+                        Text(stringResource(R.string.library_desc_back))
+                    }
+                }
+            } else null
+        )
     }
 }
 

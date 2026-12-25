@@ -7,6 +7,8 @@ package com.kerneldroid.karchiver.presentation.components
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -19,32 +21,90 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.ToggleFloatingActionButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 import com.kerneldroid.karchiver.R
+import com.kerneldroid.karchiver.ui.theme.KArchiverMotion
+
+val LocalTranslucentFab = compositionLocalOf { false }
+
+/**
+ * Renders an elevated composable with [alpha] without clipping its outer shadow halo and
+ * without altering its reported layout size or shifting sibling composables.
+ */
+internal fun Modifier.translucentShadowLayer(
+    alpha: Float,
+    bleed: Dp = 20.dp
+): Modifier = this
+    .layout { measurable, constraints ->
+        val pad = bleed.roundToPx()
+        val maxW = if (constraints.hasBoundedWidth) {
+            (constraints.maxWidth.toLong() + pad * 2L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+        } else {
+            Constraints.Infinity
+        }
+        val maxH = if (constraints.hasBoundedHeight) {
+            (constraints.maxHeight.toLong() + pad * 2L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+        } else {
+            Constraints.Infinity
+        }
+        val expanded = Constraints(
+            minWidth = (constraints.minWidth + pad * 2).coerceAtMost(maxW),
+            maxWidth = maxW,
+            minHeight = (constraints.minHeight + pad * 2).coerceAtMost(maxH),
+            maxHeight = maxH
+        )
+        val placeable = measurable.measure(expanded)
+        layout(
+            width = (placeable.width - pad * 2).coerceAtLeast(0),
+            height = (placeable.height - pad * 2).coerceAtLeast(0)
+        ) {
+            placeable.place(-pad, -pad)
+        }
+    }
+    .graphicsLayer {
+        this.alpha = alpha
+    }
+    .padding(bleed)
 
 enum class CreateKind { FOLDER, FILE }
 
 @Composable
 fun CreateFabMenu(
     expanded: Boolean,
+    translucent: Boolean = LocalTranslucentFab.current,
     onExpandedChange: (Boolean) -> Unit,
     onCreateFolder: () -> Unit,
     onCreateFile: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    // Keep expanded actions fully opaque over the scrim for maximum legibility, and apply
+    // alpha via translucentShadowLayer so the offscreen buffer never clips the FAB shadow
+    // or shifts sibling layout.
+    val fabAlpha by animateFloatAsState(
+        targetValue = if (translucent && !expanded) 0.72f else 1f,
+        animationSpec = KArchiverMotion.fastFade,
+        label = "createFabAlpha"
+    )
     FloatingActionButtonMenu(
         expanded = expanded,
         modifier = modifier,
         button = {
             ToggleFloatingActionButton(
                 checked = expanded,
-                onCheckedChange = onExpandedChange
+                onCheckedChange = onExpandedChange,
+                modifier = Modifier.translucentShadowLayer(fabAlpha, bleed = 20.dp)
             ) {
                 val rotation by animateFloatAsState(
                     targetValue = if (expanded) 45f else 0f,
@@ -81,6 +141,10 @@ fun CreateFabMenu(
 @Composable
 fun CreateNameDialog(
     kind: CreateKind,
+    existingNames: Set<String> = emptySet(),
+    isSubmitting: Boolean = false,
+    submitError: String? = null,
+    onInputChange: () -> Unit = {},
     onConfirm: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -89,8 +153,15 @@ fun CreateNameDialog(
     var name by rememberSaveable(kind) {
         mutableStateOf(if (kind == CreateKind.FOLDER) defaultFolderName else defaultFileName)
     }
+    val trimmed = name.trim()
+    val hasCollision = trimmed.isNotEmpty() && trimmed in existingNames
+    val errorText = when {
+        hasCollision -> stringResource(R.string.browser_name_already_exists)
+        submitError != null -> submitError
+        else -> null
+    }
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!isSubmitting) onDismiss() },
         icon = {
             Icon(
                 if (kind == CreateKind.FOLDER) AppSymbols.CreateNewFolder else AppSymbols.NoteAdd,
@@ -107,18 +178,30 @@ fun CreateNameDialog(
         text = {
             OutlinedTextField(
                 value = name,
-                onValueChange = { name = it },
+                onValueChange = {
+                    name = it
+                    onInputChange()
+                },
                 label = { Text(stringResource(R.string.word_name)) },
-                singleLine = true
+                isError = errorText != null,
+                supportingText = errorText?.let { err -> { Text(err) } },
+                enabled = !isSubmitting,
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
             )
         },
         confirmButton = {
-            Button(onClick = { onConfirm(name) }) {
+            Button(
+                enabled = trimmed.isNotEmpty() && !hasCollision && !isSubmitting,
+                onClick = { onConfirm(trimmed) }
+            ) {
                 Text(stringResource(R.string.browser_create))
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_cancel)) }
+            TextButton(enabled = !isSubmitting, onClick = onDismiss) {
+                Text(stringResource(R.string.action_cancel))
+            }
         }
     )
 }

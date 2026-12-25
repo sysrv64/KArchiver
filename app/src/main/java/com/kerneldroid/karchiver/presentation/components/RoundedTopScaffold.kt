@@ -37,6 +37,7 @@ fun RoundedTopScaffold(
     topBar: @Composable () -> Unit = {},
     floatingActionButton: @Composable () -> Unit = {},
     snackbarHost: @Composable () -> Unit = {},
+    contentOverlay: @Composable () -> Unit = {},
     content: @Composable (PaddingValues) -> Unit
 ) {
     val layoutDirection = LocalLayoutDirection.current
@@ -76,6 +77,13 @@ fun RoundedTopScaffold(
                             bottom = innerPadding.calculateBottomPadding()
                         )
                     )
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(top = innerPadding.calculateTopPadding())
+                ) {
+                    contentOverlay()
                 }
             }
         }

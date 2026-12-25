@@ -1,0 +1,33 @@
+<resources>
+    <string name="lab_test">测试模式</string>
+    <string name="lab_live">实时</string>
+    <string name="lab_real_warning">操作会影响真实任务。</string>
+    <string name="lab_info">仅显示模拟任务。更改场景或数量将重置队列。</string>
+    <string name="lab_scenario">场景 · %1$s</string>
+    <string name="lab_count">任务 · %1$d</string>
+    <string name="lab_interval">间隔 · %1$d 毫秒（0 为手动）</string>
+    <string name="lab_step">前进一步</string>
+    <string name="lab_fail">模拟运行错误 EIO</string>
+    <string name="lab_resume">恢复已暂停的任务</string>
+    <string name="lab_reset">重置场景</string>
+    <string name="lab_probe">Bridge · %1$d MiB · %2$s · 缺少 %3$d B</string>
+    <string name="lab_switch_live">查看真实任务</string>
+    <string name="lab_ui">外观</string>
+    <string name="lab_states">组件</string>
+    <string name="lab_backend">后端</string>
+    <string name="lab_workspace_info">在应用存储中创建新文件夹。文件操作真实有效。切换前，最近使用仅扫描此文件夹。</string>
+    <string name="lab_rows">长列表 · %1$d 个文件</string>
+    <string name="lab_apk">复制已安装的测试 APK（占用额外空间）</string>
+    <string name="lab_library">添加访问记录并将样本副本移至回收站</string>
+    <string name="lab_generate">创建并打开样本</string>
+    <string name="lab_recents">最近使用 · 仅样本</string>
+    <string name="lab_font">字体缩放 · %1$s</string>
+    <string name="lab_theme">主题 · %1$s</string>
+    <string name="lab_motion_toggle">微动画</string>
+    <string name="lab_shape">统一形状</string>
+    <string name="lab_reset_ui">恢复系统缩放和方向</string>
+    <string name="lab_backend_info">使用应用缓存中的临时压缩包进行检查。不会打开用户压缩包。</string>
+    <string name="lab_run">运行后端检查</string>
+    <string name="lab_preview_info">仅供预览。输入 Documents 测试重名。请使用虚拟密码。</string>
+    <string name="lab_restore_tabs">恢复隐藏标签页</string>
+</resources>

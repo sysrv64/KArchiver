@@ -6,6 +6,7 @@
     <string name="browser_removed_favorites">Удалено из избранного</string>
     <string name="browser_favorite">Избранное</string>
     <string name="browser_selected">Выбрано</string>
+    <string name="browser_sift_progress_skipped">%1$s · Пропущено: зашифрованных — %2$d, по лимитам — %3$d</string>
     <plurals name="browser_scanned_files">
         <item quantity="one">Просканирован %1$d файл</item>
         <item quantity="few">Просканировано %1$d файла</item>
@@ -106,6 +107,7 @@
     </plurals>
     <string name="browser_menu">Меню</string>
     <string name="browser_show_progress">Показать прогресс</string>
+    <string name="browser_refresh_folder">Обновить папку</string>
     <string name="browser_sort_and_view">Сортировка и вид</string>
     <string name="browser_selected_count">Выбрано: %1$d</string>
     <string name="browser_deselect_all">Снять выделение</string>
@@ -184,10 +186,27 @@
       <string name="action_favorites_remove_selected">Убрать избранные</string>
       <string name="action_favorites_invert">Инвертировать избранное</string>
       <string name="browser_favorites_updated">Избранное обновлено</string>
-      <string name="browser_pull_free_space">Свободно %1$s / %2$s</string>
-      <string name="browser_pull_folder_size">Размер %1$s</string>
+      <string name="browser_pull_free_short">Свободно %1$s</string>
       <string name="browser_pull_folder_size_calculating">Подсчёт…</string>
       <string name="browser_pull_counts">%1$d папок • %2$d файлов</string>
+      <plurals name="browser_pull_folders">
+          <item quantity="one">%1$d папка</item>
+          <item quantity="few">%1$d папки</item>
+          <item quantity="many">%1$d папок</item>
+          <item quantity="other">%1$d папок</item>
+      </plurals>
+      <plurals name="browser_pull_files">
+          <item quantity="one">%1$d файл</item>
+          <item quantity="few">%1$d файла</item>
+          <item quantity="many">%1$d файлов</item>
+          <item quantity="other">%1$d файлов</item>
+      </plurals>
+      <plurals name="browser_pull_archives">
+          <item quantity="one">%1$d архив</item>
+          <item quantity="few">%1$d архива</item>
+          <item quantity="many">%1$d архивов</item>
+          <item quantity="other">%1$d архивов</item>
+      </plurals>
     <string name="browser_invert_selection">Инвертировать выбор</string>
     <string name="browser_search_history_clear">Очистить</string>
     <string name="browser_batch_rename_title">Пакетное переименование (%1$d)</string>
@@ -267,4 +286,41 @@
     <string name="archive_kdf_weak_detected">Слабое шифрование 7Z (7zAES:%1$d). Пересохранение усилит его до 7zAES:%2$d</string>
     <string name="archive_kdf_disabled_rejected">Заблокировано: в архиве 7Z отключён KDF (0x3F / сырой ключ)</string>
     <string name="browser_binary_not_text">Бинарный или неподдерживаемый файл нельзя открыть как текст</string>
+    <string name="browser_name_already_exists">Файл или папка с таким именем уже существует</string>
+    <string name="browser_change_not_applied">Изменение не применилось: %1$s</string>
+    <string name="browser_change_not_verified">Хранилище приняло запрос, но значение не изменилось</string>
+    <string name="browser_rename_not_verified">Имя файла не изменилось после операции</string>
+    <string name="browser_selected_size_calculating">%1$s · расчёт…</string>
+    <string name="browser_open_elevation">Открыть настройки повышения прав</string>
+    <string name="settings_save_incoming">Сохранение входящих архивов</string>
+    <string name="settings_save_incoming_subtitle">Показывать «Сохранить в…» для архивов из других приложений. Копия сохраняется без распаковки, оригинал остаётся на месте.</string>
+    <string name="browser_save_incoming">Сохранить в…</string>
+    <string name="browser_incoming_saved">Сохранено в %1$s</string>
+    <string name="browser_incoming_open_folder">Открыть папку</string>
+    <string name="browser_incoming_save_failed">Не удалось сохранить архив. Проверьте доступ и свободное место или выберите другую папку.</string>
+    <string name="browser_incoming_retry">Выбрать папку</string>
+    <string name="browser_incoming_save_title">Сохранить %1$s</string>
+    <string name="browser_incoming_save_here">Сохранить здесь</string>
+    <plurals name="browser_batch_extract_title">
+        <item quantity="one">Распаковать %1$d архив</item>
+        <item quantity="few">Распаковать %1$d архива</item>
+        <item quantity="many">Распаковать %1$d архивов</item>
+        <item quantity="other">Распаковать %1$d архивов</item>
+    </plurals>
+    <string name="browser_batch_extract_separate_folders">Отдельные папки</string>
+    <string name="browser_batch_extract_separate_folders_sub">Подпапка для каждого архива в %1$s</string>
+    <string name="browser_batch_extract_more">и ещё %1$d</string>
+    <string name="browser_batch_extract_subfolder_toggle">Создавать подпапку для каждого архива</string>
+    <string name="browser_batch_extract_archives">Архивы</string>
+    <string name="browser_batch_extract_skip">Пропустить</string>
+    <string name="browser_batch_extract_split_note">Дублирующиеся тома многотомных архивов объединены автоматически.</string>
+    <plurals name="browser_batch_extract_done">
+        <item quantity="one">Распакован %1$d архив</item>
+        <item quantity="few">Распакованы %1$d архива</item>
+        <item quantity="many">Распаковано %1$d архивов</item>
+        <item quantity="other">Распаковано %1$d архивов</item>
+    </plurals>
+    <string name="browser_batch_extract_partial">Распаковано %1$d из %2$d архивов (ошибок: %3$d)</string>
+    <string name="browser_batch_extract_partial_pw">Распаковано %1$d из %2$d архивов (нужен пароль: %3$d)</string>
+    <string name="browser_batch_extract_failed_all">Не удалось распаковать архивов: %1$d</string>
 </resources>

@@ -14,6 +14,9 @@ pub mod lowspace;
 mod jni_bridge;
 mod time_util;
 
+pub mod sift;
+mod sift_jni;
+
 pub use error::{ArchiveError, Result};
 pub use format::Format;
 pub use io_util::Limits;

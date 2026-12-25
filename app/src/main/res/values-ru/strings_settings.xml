@@ -66,13 +66,13 @@
 
     <string name="settings_search_in_content">Искать в содержимом файлов</string>
     <string name="settings_search_in_content_subtitle">Обычные запросы также совпадают с текстом внутри файлов, а не только с именами.</string>
-    <string name="settings_search_in_archives">Искать в архивах</string>
-    <string name="settings_search_in_archives_subtitle">Совпадать с именами и содержимым записей внутри архивов zip, 7z, tar и rar.</string>
+    <string name="settings_search_in_archives">Sift</string>
+    <string name="settings_search_in_archives_subtitle">Включает Sift для фильтров archive:/entry:/content: (и обычных запросов, если включён поиск в содержимом файлов).</string>
     <string name="settings_search_case_sensitive">Поиск по содержимому с учётом регистра</string>
     <string name="settings_search_case_sensitive_subtitle">Учитывать точный регистр букв при сканировании содержимого файлов и записей.</string>
     <string name="settings_scan_limit">Лимит сканирования содержимого на файл</string>
     <string name="settings_scan_size_mb">%1$d МБ</string>
-    <string name="settings_search_help">Используйте content:\"text\" для поиска по содержимому файлов и archive:\"name\" для поиска по записям в архивах. Обычные слова совпадают с именами или содержимым, если включено выше.</string>
+    <string name="settings_search_help">Используйте archive:\"имя\" для поиска по именам записей или content:\"текст\" для поиска по тексту. Чтобы искать только в подходящих записях, объедините фильтры: entry:*.txt content:привет. Обычные слова ищутся в именах, а при включённой настройке и в содержимом.</string>
 
     <string name="settings_elevation_off">Выкл.</string>
     <string name="settings_elevation_off_subtitle">Никогда не использовать повышенный доступ.</string>
@@ -86,7 +86,8 @@
     <string name="settings_browse_system_paths">Просмотр системных путей</string>
     <string name="settings_browse_system_paths_subtitle">По умолчанию выключено. Позволяет выйти за пределы внутреннего хранилища в /, /data, /data/data, /vendor и к другим пользователям. /data и данные приложений требуют Root; Shizuku может читать только некоторые системные пути.</string>
 
-    <string name="settings_status_checking">Проверка</string>
+    <string name="settings_root_not_checked">Не проверено</string>
+    <string name="settings_nightzuku_user_service_disabled">Разрешите KArchiver использовать UserService в настройках Nightzuku</string>
     <string name="settings_status_ready">Готово</string>
     <string name="settings_status_permission_required">Требуется разрешение</string>
     <string name="settings_status_unavailable">Недоступно</string>
@@ -163,13 +164,15 @@
     <string name="settings_section_removable_drives">Съёмные накопители</string>
     <string name="settings_section_privileged_access">Привилегированный доступ</string>
     <string name="settings_section_application">Приложение</string>
-    <string name="settings_thematic_icons">Тематические иконки папок</string>
-    <string name="settings_thematic_icons_subtitle">Показывать тематические иконки для папок Download, Music, Pictures, Movies, Documents и Android.</string>
-    <string name="settings_apk_svg_previews">Иконки APK и SVG</string>
-    <string name="settings_apk_svg_previews_subtitle">Показывать иконки приложений для APK/APKS/APKM/XAPK и превью для SVG-файлов.</string>
+    <string name="settings_apk_svg_previews">Glimpse</string>
+    <string name="settings_apk_svg_previews_subtitle">Показывать иконки приложений для APK/APKS/APKM/XAPK, папок в Android/data и Android/obb, а также превью для SVG-файлов.</string>
     <string name="settings_section_interface">Интерфейс</string>
     <string name="settings_elevated_top_bar">Приподнятая верхняя панель</string>
     <string name="settings_elevated_top_bar_subtitle">Выделять верхнюю панель более светлой поверхностью.</string>
+    <string name="settings_translucent_fab">Полупрозрачная кнопка «+»</string>
+    <string name="settings_translucent_fab_subtitle">Пока меню закрыто, сквозь кнопку виден список файлов.</string>
+    <string name="settings_dim_fab_menu">Затемнение под меню «+»</string>
+    <string name="settings_dim_fab_menu_subtitle">Затемнять фон при открытии меню создания файлов и папок.</string>
     <string name="settings_micro_animations">Микро-анимации</string>
     <string name="settings_micro_animations_subtitle">Плавные переходы, пружинная физика и анимации иконок в интерфейсе.</string>
     <string name="settings_reset_drawer_tabs">Сбросить вкладки меню</string>

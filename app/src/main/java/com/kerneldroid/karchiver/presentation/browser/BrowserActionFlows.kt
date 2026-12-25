@@ -27,20 +27,25 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import com.kerneldroid.karchiver.presentation.components.AdaptiveActionSurface
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -94,7 +99,9 @@ internal fun BrowserActionFlows(
     conflict: ConflictRequest?,
     showDeleteConfirm: Boolean,
     onDismissDeleteConfirm: () -> Unit,
+    saveIncomingArchives: Boolean,
     externalFile: File?,
+    archiveChildOpen: Boolean,
     onExternalHandled: () -> Unit,
     onPendingExtractChange: (File?) -> Unit,
     verify: VerifyUiState,
@@ -110,6 +117,7 @@ internal fun BrowserActionFlows(
     val context = LocalContext.current
     val resources = LocalResources.current
     val quoteCopyPath = LocalQuoteCopyPath.current
+    val currentExternalFile by rememberUpdatedState(externalFile)
 
     propsFile?.let { file ->
         val target = remember(file, state.elevationMode) {
@@ -128,7 +136,10 @@ internal fun BrowserActionFlows(
                                 )
                             )
                         }
-                        if (r.isSuccess) onPropsFileChange(null)
+                        if (r.isSuccess) {
+                            if (currentExternalFile == file) onExternalHandled() // The old name no longer exists.
+                            onPropsFileChange(null)
+                        }
                         onDone(r.map { })
                     }
                 },
@@ -148,35 +159,67 @@ internal fun BrowserActionFlows(
                 )
             )
         }
+        var submitting by remember(file.absolutePath) { mutableStateOf(false) }
+        var submitError by remember(file.absolutePath) { mutableStateOf<String?>(null) }
+        val visibleNames = remember(state.items) { state.items.map { it.name }.toSet() }
+        val existingNames by produceState(
+            initialValue = visibleNames,
+            state.currentDir.absolutePath,
+            state.elevationMode,
+            visibleNames
+        ) {
+            val fullNames = withContext(Dispatchers.IO) {
+                vm.repository.listNames(state.currentDir, elevationEngineFor(state.elevationMode))
+            }
+            value = if (fullNames.isNotEmpty()) fullNames + visibleNames else visibleNames
+        }
+        val trimmed = draft.text.trim()
+        val hasCollision = nameCollidesWithExisting(trimmed, existingNames, selfName = file.name)
+        val errorText = when {
+            hasCollision -> stringResource(R.string.browser_name_already_exists)
+            submitError != null -> submitError
+            else -> null
+        }
         val focusRequester = remember { FocusRequester() }
         LaunchedEffect(Unit) { focusRequester.requestFocus() }
         AlertDialog(
-            onDismissRequest = { onRenameFileChange(null) },
+            onDismissRequest = { if (!submitting) onRenameFileChange(null) },
             icon = { Icon(AppSymbols.Edit, null) },
             title = { Text(stringResource(R.string.action_rename)) },
             text = {
                 OutlinedTextField(
                     value = draft,
-                    onValueChange = { draft = it },
+                    onValueChange = {
+                        draft = it
+                        submitError = null
+                    },
                     label = { Text(stringResource(R.string.word_name)) },
+                    isError = errorText != null,
+                    supportingText = errorText?.let { err -> { Text(err) } },
+                    enabled = !submitting,
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth().focusRequester(focusRequester)
                 )
             },
             confirmButton = {
                 TextButton(
-                    enabled = draft.text.isNotBlank() && draft.text.trim() != file.name,
+                    enabled = trimmed.isNotEmpty() && trimmed != file.name && !hasCollision && !submitting,
                     onClick = {
-                        val newName = draft.text.trim()
-                        onRenameFileChange(null)
-                        vm.clearSelection()
-                        vm.renameFile(file, newName) { r ->
-                            scope.launch {
-                                snackbar.showSnackbar(
-                                    if (r.isSuccess) context.getString(R.string.browser_renamed_to, r.getOrNull()?.name ?: newName)
-                                    else context.getString(
-                                        vm.archiveOpMessage(r.exceptionOrNull(), R.string.browser_renamed, R.string.browser_could_not_rename)
+                        submitting = true
+                        submitError = null
+                        vm.renameFile(file, trimmed) { r ->
+                            submitting = false
+                            if (r.isSuccess) {
+                                onRenameFileChange(null)
+                                vm.clearSelection()
+                                scope.launch {
+                                    snackbar.showSnackbar(
+                                        context.getString(R.string.browser_renamed_to, r.getOrNull()?.name ?: trimmed)
                                     )
+                                }
+                            } else {
+                                submitError = context.getString(
+                                    vm.archiveOpMessage(r.exceptionOrNull(), R.string.browser_renamed, R.string.browser_could_not_rename)
                                 )
                             }
                         }
@@ -184,7 +227,9 @@ internal fun BrowserActionFlows(
                 ) { Text(stringResource(R.string.action_rename)) }
             },
             dismissButton = {
-                TextButton(onClick = { onRenameFileChange(null) }) { Text(stringResource(R.string.action_cancel)) }
+                TextButton(enabled = !submitting, onClick = { onRenameFileChange(null) }) {
+                    Text(stringResource(R.string.action_cancel))
+                }
             }
         )
     }
@@ -328,12 +373,39 @@ internal fun BrowserActionFlows(
         )
     }
 
-    externalFile?.let { file ->
-        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        ModalBottomSheet(onDismissRequest = onExternalHandled, sheetState = sheetState) {
+    var savePicker by rememberSaveable { mutableStateOf<File?>(null) }
+    LaunchedEffect(vm, snackbar) {
+        for (result in vm.incomingSaveResults) {
+            val saved = result.saved
+            val response = snackbar.showSnackbar(
+                message = if (saved != null) context.getString(R.string.browser_incoming_saved, saved.absolutePath)
+                    else context.getString(R.string.browser_incoming_save_failed),
+                actionLabel = context.getString(
+                    if (saved != null) R.string.browser_incoming_open_folder else R.string.browser_incoming_retry
+                ),
+                duration = SnackbarDuration.Long
+            )
+            if (response == SnackbarResult.ActionPerformed) {
+                if (saved != null) saved.parentFile?.let(vm::navigateTo)
+                else savePicker = result.source
+            }
+        }
+    }
+    val verifyFile = verify.file
+    val showStandaloneVerify = !suppressVerifyDialog && verifyFile != null &&
+        (verify.isLoading || verifyActive || verify.report != null || verify.error != null)
+    // The incoming file owns the action surface. Opening a child hides the surface, it does
+    // not consume the file. The child owns Back until it is actually dismissed.
+    val childOpen = archiveChildOpen || propsFile != null || openWithFile != null || showStandaloneVerify ||
+        (savePicker != null && saveIncomingArchives) || conflict != null || (activeOp != null && dialogVisible)
+    if (externalFile != null && !childOpen) key(externalFile) {
+        val file = externalFile
+        val sheetScope = rememberCoroutineScope()
+        AdaptiveActionSurface(onDismiss = onExternalHandled, skipPartiallyExpanded = true) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
                     .padding(horizontal = 20.dp)
                     .padding(bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp)
@@ -354,25 +426,26 @@ internal fun BrowserActionFlows(
                 Spacer(Modifier.height(8.dp))
                 if (FormatRegistry.isArchiveFile(file.name)) {
                     SheetActionRow(AppSymbols.Visibility, stringResource(R.string.browser_preview)) {
-                        onExternalHandled()
                         vm.openPreview(file)
                     }
                     SheetActionRow(AppSymbols.FolderOpen, stringResource(R.string.action_extract)) {
                         onPendingExtractChange(file)
-                        onExternalHandled()
+                    }
+                    if (saveIncomingArchives) {
+                        SheetActionRow(AppSymbols.Download, stringResource(R.string.browser_save_incoming)) {
+                            savePicker = file
+                        }
                     }
                     SheetActionRow(AppSymbols.Verified, stringResource(R.string.browser_verify)) {
-                        onExternalHandled()
                         vm.verifyArchive(file)
                     }
                 } else {
                     SheetActionRow(AppSymbols.Description, stringResource(R.string.action_open)) {
-                        onExternalHandled()
                         vm.openFile(context, file)
                     }
                 }
                 SheetActionRow(AppSymbols.OpenInNew, stringResource(R.string.action_open_with)) {
-                    scope.launch {
+                    sheetScope.launch {
                         val resolved = prepareFileForExternal(context, file, vm::stageFileForExternal).getOrNull()
                         if (resolved == null) {
                             snackbar.showSnackbar(context.getString(R.string.browser_cannot_open_with))
@@ -381,31 +454,39 @@ internal fun BrowserActionFlows(
                             onOpenWithReady(resolved, queryOpenWith(context, resolved, mime))
                         }
                     }
-                    onExternalHandled()
                 }
                 SheetActionRow(AppSymbols.Share, stringResource(R.string.action_share)) {
-                    scope.launch {
+                    sheetScope.launch {
                         shareFiles(context, listOf(file), vm::stageFileForExternal).onFailure {
                             snackbar.showSnackbar(context.getString(R.string.browser_cannot_share))
                         }
                     }
-                    onExternalHandled()
                 }
                 SheetActionRow(AppSymbols.Info, stringResource(R.string.action_properties)) {
                     onPropsFileChange(file)
-                    onExternalHandled()
                 }
                 SheetActionRow(AppSymbols.ContentCopy, stringResource(R.string.browser_copy_path)) {
                     copyPaths(context, listOf(file), quoteCopyPath)
-                    onExternalHandled()
                 }
             }
         }
     }
 
-    val verifyFile = verify.file
-    val showStandaloneVerify = !suppressVerifyDialog && verifyFile != null &&
-        (verify.isLoading || verifyActive || verify.report != null || verify.error != null)
+    val picking = savePicker
+    if (picking != null && saveIncomingArchives) {
+        FolderPickerDialog(
+            startDir = safeExtractBaseDirFast(context, picking, state.currentDir),
+            saveName = picking.name,
+            vm = vm,
+            onPick = { destination ->
+                savePicker = null
+                if (externalFile == picking) onExternalHandled()
+                vm.saveIncomingArchive(picking, destination)
+            },
+            onDismiss = { savePicker = null }
+        )
+    }
+
     if (showStandaloneVerify && verifyFile != null) {
         var verifyPassword by remember(verifyFile.absolutePath, verify.passwordUsed) { mutableStateOf("") }
         val isBusy = verify.isLoading || verifyActive
@@ -475,38 +556,77 @@ internal fun BrowserActionFlows(
     )
 
     createKind?.let { kind ->
+        var submitting by remember(kind) { mutableStateOf(false) }
+        var submitError by remember(kind) { mutableStateOf<String?>(null) }
+        val visibleNames = remember(state.items) { state.items.map { it.name }.toSet() }
+        val existingNames by produceState(
+            initialValue = visibleNames,
+            state.currentDir.absolutePath,
+            state.elevationMode,
+            visibleNames
+        ) {
+            val fullNames = withContext(Dispatchers.IO) {
+                vm.repository.listNames(state.currentDir, elevationEngineFor(state.elevationMode))
+            }
+            value = if (fullNames.isNotEmpty()) fullNames + visibleNames else visibleNames
+        }
         CreateNameDialog(
             kind = kind,
+            existingNames = existingNames,
+            isSubmitting = submitting,
+            submitError = submitError,
+            onInputChange = { submitError = null },
             onConfirm = { name ->
-                onDismissCreate()
+                submitting = true
+                submitError = null
                 if (kind == CreateKind.FOLDER) {
                     vm.createFolder(name) { r ->
-                        scope.launch {
-                            val res = snackbar.showSnackbar(
-                                message = context.getString(
-                                    if (r.isSuccess) R.string.browser_folder_created else R.string.browser_create_folder_failed
-                                ),
-                                actionLabel = if (r.isSuccess) context.getString(R.string.action_undo) else null,
-                                duration = SnackbarDuration.Short
-                            )
-                            if (res == SnackbarResult.ActionPerformed) {
-                                vm.undo()
+                        submitting = false
+                        if (r.isSuccess) {
+                            onDismissCreate()
+                            scope.launch {
+                                val res = snackbar.showSnackbar(
+                                    message = context.getString(R.string.browser_folder_created),
+                                    actionLabel = context.getString(R.string.action_undo),
+                                    duration = SnackbarDuration.Short
+                                )
+                                if (res == SnackbarResult.ActionPerformed) {
+                                    vm.undo()
+                                }
                             }
+                        } else {
+                            submitError = context.getString(
+                                vm.archiveOpMessage(
+                                    r.exceptionOrNull(),
+                                    R.string.browser_folder_created,
+                                    R.string.browser_create_folder_failed
+                                )
+                            )
                         }
                     }
                 } else {
                     vm.createFile(name) { r ->
-                        scope.launch {
-                            val res = snackbar.showSnackbar(
-                                message = context.getString(
-                                    if (r.isSuccess) R.string.browser_file_created else R.string.browser_create_file_failed
-                                ),
-                                actionLabel = if (r.isSuccess) context.getString(R.string.action_undo) else null,
-                                duration = SnackbarDuration.Short
-                            )
-                            if (res == SnackbarResult.ActionPerformed) {
-                                vm.undo()
+                        submitting = false
+                        if (r.isSuccess) {
+                            onDismissCreate()
+                            scope.launch {
+                                val res = snackbar.showSnackbar(
+                                    message = context.getString(R.string.browser_file_created),
+                                    actionLabel = context.getString(R.string.action_undo),
+                                    duration = SnackbarDuration.Short
+                                )
+                                if (res == SnackbarResult.ActionPerformed) {
+                                    vm.undo()
+                                }
                             }
+                        } else {
+                            submitError = context.getString(
+                                vm.archiveOpMessage(
+                                    r.exceptionOrNull(),
+                                    R.string.browser_file_created,
+                                    R.string.browser_create_file_failed
+                                )
+                            )
                         }
                     }
                 }
@@ -514,6 +634,16 @@ internal fun BrowserActionFlows(
             onDismiss = onDismissCreate
         )
     }
+}
+
+internal fun nameCollidesWithExisting(
+    trimmedName: String,
+    existingNames: Set<String>,
+    selfName: String? = null
+): Boolean {
+    if (trimmedName.isEmpty()) return false
+    if (selfName != null && trimmedName.equals(selfName, ignoreCase = true)) return false
+    return trimmedName in existingNames
 }
 
 private val VerifyDialogEasing = CubicBezierEasing(0.05f, 0.7f, 0.1f, 1.0f)

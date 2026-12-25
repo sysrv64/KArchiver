@@ -131,7 +131,8 @@ class FullAppUiInstrumentedTest {
             compose.waitUntil(15_000) {
                 compose.onAllNodesWithText("alpha.txt").fetchSemanticsNodes().isNotEmpty()
             }
-            compose.onNodeWithText("Documents").assertIsDisplayed()
+            // "Documents" also matches the quick-filter chip, so assert on all matches.
+            assertTrue(compose.onAllNodesWithText("Documents").fetchSemanticsNodes().isNotEmpty())
             compose.onNodeWithText("alpha.txt").assertIsDisplayed()
 
             compose.onNodeWithContentDescription(sortDesc).performClick()

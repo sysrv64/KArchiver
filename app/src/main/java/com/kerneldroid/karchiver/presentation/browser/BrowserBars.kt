@@ -9,9 +9,11 @@ package com.kerneldroid.karchiver.presentation.browser
 import com.kerneldroid.karchiver.presentation.components.AppSymbols
 import com.kerneldroid.karchiver.presentation.components.Icon
 import com.kerneldroid.karchiver.presentation.components.SymbolIcon
+import com.kerneldroid.karchiver.presentation.components.horizontalEdgeFade
 
 import android.os.Environment
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.togetherWith
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.AnimatedContent
@@ -51,6 +53,7 @@ import androidx.compose.animation.core.snap
 import com.kerneldroid.karchiver.ui.theme.KArchiverMotion
 import com.kerneldroid.karchiver.ui.theme.LocalMicroAnimationsEnabled
 import com.kerneldroid.karchiver.data.FileItem
+import com.kerneldroid.karchiver.data.FormatRegistry
 import com.kerneldroid.karchiver.data.formatBytes
 import com.kerneldroid.karchiver.data.storage.AppVolume
 import com.kerneldroid.karchiver.presentation.storage.deepestVolumeFor
@@ -75,6 +78,8 @@ internal fun BrowserTopBar(
     onRedo: () -> Unit = {},
     onToggleSearch: () -> Unit,
     onOpenSort: () -> Unit,
+    onRefresh: (() -> Unit)? = null,
+    refreshEnabled: Boolean = true,
     showProgress: Boolean = false,
     progressFraction: Float = 0f,
     progressDeterminate: Boolean = false,
@@ -184,6 +189,18 @@ internal fun BrowserTopBar(
                     }
                 }
             }
+            if (onRefresh != null) {
+                val label = stringResource(R.string.browser_refresh_folder)
+                TooltipBox(
+                    positionProvider = TooltipDefaults.rememberTooltipPositionProvider(TooltipAnchorPosition.Below),
+                    tooltip = { PlainTooltip { Text(label) } },
+                    state = rememberTooltipState()
+                ) {
+                    IconButton(onClick = onRefresh, enabled = refreshEnabled) {
+                        Icon(AppSymbols.Refresh, label)
+                    }
+                }
+            }
             IconButton(onClick = onToggleSearch) { Icon(AppSymbols.Search, stringResource(R.string.action_search)) }
             IconButton(onClick = onOpenSort) { Icon(AppSymbols.SortByAlpha, stringResource(R.string.browser_sort_and_view)) }
         }
@@ -196,7 +213,8 @@ internal fun SelectionTopBar(
     allSelected: Boolean,
     onClose: () -> Unit,
     onSelectAll: () -> Unit,
-    selectedSizeBytes: Long = 0L,
+    selectedSizeBytes: Long? = 0L,
+    selectedSizeCalculating: Boolean = false,
     onInvertSelection: (() -> Unit)? = null,
     windowInsets: WindowInsets = TopAppBarDefaults.windowInsets
 ) {
@@ -222,9 +240,20 @@ internal fun SelectionTopBar(
                 ) { n ->
                     Text(stringResource(R.string.browser_selected_count, n), style = MaterialTheme.typography.titleLarge)
                 }
-                if (selectedSizeBytes > 0L) {
+                val sizeLabel = when {
+                    selectedSizeCalculating && selectedSizeBytes != null && selectedSizeBytes > 0L ->
+                        stringResource(R.string.browser_selected_size_calculating, formatBytes(selectedSizeBytes))
+                    selectedSizeCalculating ->
+                        stringResource(R.string.browser_pull_folder_size_calculating)
+                    selectedSizeBytes == null ->
+                        stringResource(R.string.browser_unknown)
+                    selectedSizeBytes > 0L ->
+                        formatBytes(selectedSizeBytes)
+                    else -> null
+                }
+                if (sizeLabel != null) {
                     Text(
-                        text = formatBytes(selectedSizeBytes),
+                        text = sizeLabel,
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1
@@ -276,6 +305,7 @@ internal fun Breadcrumbs(
     Row(
         modifier = Modifier
             .weight(1f)
+            .horizontalEdgeFade(scroll)
             .horizontalScroll(scroll),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -339,7 +369,7 @@ internal fun SelectionBottomBar(
     modifier: Modifier = Modifier,
     visible: Boolean,
     canExtract: Boolean,
-    onCopy: () -> Unit,
+    onCopy: (() -> Unit)?,
     onCut: () -> Unit,
     onDelete: () -> Unit,
     onCompress: () -> Unit,
@@ -351,64 +381,84 @@ internal fun SelectionBottomBar(
     AnimatedVisibility(
         visible = visible,
         modifier = modifier,
-        enter = slideInVertically(animationSpec = KArchiverMotion.snappySpatial) { (it * 0.75f).toInt() } +
+        enter = slideInVertically(animationSpec = KArchiverMotion.snappySpatial) { (it * 0.45f).toInt() } +
             fadeIn(KArchiverMotion.fastFade) +
-            scaleIn(initialScale = 0.94f, animationSpec = KArchiverMotion.snappyFloat),
-        exit = slideOutVertically(animationSpec = KArchiverMotion.snappySpatial) { (it * 0.75f).toInt() } +
+            scaleIn(initialScale = 0.95f, animationSpec = KArchiverMotion.snappyFloat),
+        exit = slideOutVertically(animationSpec = KArchiverMotion.snappySpatial) { (it * 0.40f).toInt() } +
             fadeOut(KArchiverMotion.fastFade) +
-            scaleOut(targetScale = 0.94f, animationSpec = KArchiverMotion.snappyFloat)
+            scaleOut(targetScale = 0.95f, animationSpec = KArchiverMotion.snappyFloat)
     ) {
-        HorizontalFloatingToolbar(
-            expanded = true,
-            colors = FloatingToolbarDefaults.standardFloatingToolbarColors(
-                toolbarContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                toolbarContentColor = MaterialTheme.colorScheme.onSurface
-            ),
-            expandedShadowElevation = 6.dp,
-            collapsedShadowElevation = 6.dp,
-            content = {
-                IconButton(onClick = onCopy) { Icon(AppSymbols.ContentCopy, stringResource(R.string.action_copy)) }
-                IconButton(onClick = onCut) { Icon(AppSymbols.ContentCut, stringResource(R.string.action_cut)) }
-                IconButton(onClick = onDelete) {
-                    Icon(AppSymbols.Delete, stringResource(R.string.action_delete), tint = MaterialTheme.colorScheme.error)
-                }
-                IconButton(onClick = onCompress) { Icon(AppSymbols.Archive, stringResource(R.string.action_compress)) }
-                if (onShare != null) {
-                    IconButton(onClick = onShare) { Icon(AppSymbols.Share, stringResource(R.string.action_share)) }
-                }
-            },
-            trailingContent = {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    AnimatedVisibility(
-                        visible = canExtract,
-                        enter = fadeIn(KArchiverMotion.fastFade) +
-                            scaleIn(initialScale = 0.8f, animationSpec = KArchiverMotion.snappyFloat) +
-                            expandHorizontally(animationSpec = if (LocalMicroAnimationsEnabled.current) androidx.compose.animation.core.spring(stiffness = androidx.compose.animation.core.Spring.StiffnessMedium, dampingRatio = androidx.compose.animation.core.Spring.DampingRatioNoBouncy) else snap()),
-                        exit = fadeOut(KArchiverMotion.fastFade) +
-                            scaleOut(targetScale = 0.8f, animationSpec = KArchiverMotion.snappyFloat) +
-                            shrinkHorizontally(animationSpec = if (LocalMicroAnimationsEnabled.current) androidx.compose.animation.core.spring(stiffness = androidx.compose.animation.core.Spring.StiffnessMedium, dampingRatio = androidx.compose.animation.core.Spring.DampingRatioNoBouncy) else snap())
-                    ) {
-                        FilledTonalIconButton(
-                            onClick = onExtract,
-                            colors = IconButtonDefaults.filledTonalIconButtonColors(
-                                containerColor = MaterialTheme.colorScheme.primaryContainer,
-                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer
-                            )
-                        ) {
-                            Icon(AppSymbols.FolderOpen, stringResource(R.string.action_extract))
-                        }
-                    }
-                    if (onOpenOverflow != null) {
-                        Box {
-                            IconButton(onClick = onOpenOverflow) {
-                                Icon(AppSymbols.MoreVert, stringResource(R.string.browser_more_actions))
-                            }
-                            overflowContent?.invoke()
-                        }
-                    }
-                }
-            }
+        val barShape = CircleShape
+        val barContainer = MaterialTheme.colorScheme.surfaceContainerLow
+        val barBorder = androidx.compose.foundation.BorderStroke(
+            width = 1.dp,
+            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f)
         )
+        // Keep generous transparent padding inside AnimatedVisibility so its offscreen alpha layer
+        // during fade/scale/slide never clips the outer pill shadow halo.
+        Box(modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 16.dp)) {
+            Surface(
+                shape = barShape,
+                color = barContainer,
+                shadowElevation = 10.dp,
+                border = barBorder
+            ) {
+                HorizontalFloatingToolbar(
+                    expanded = true,
+                    modifier = Modifier.animateContentSize(animationSpec = KArchiverMotion.snappySize),
+                    colors = FloatingToolbarDefaults.standardFloatingToolbarColors(
+                        toolbarContainerColor = barContainer,
+                        toolbarContentColor = MaterialTheme.colorScheme.onSurface
+                    ),
+                    expandedShadowElevation = 0.dp,
+                    collapsedShadowElevation = 0.dp,
+                    content = {
+                        if (onCopy != null) {
+                            IconButton(onClick = onCopy) { Icon(AppSymbols.ContentCopy, stringResource(R.string.action_copy)) }
+                        }
+                        IconButton(onClick = onCut) { Icon(AppSymbols.ContentCut, stringResource(R.string.action_cut)) }
+                        IconButton(onClick = onDelete) {
+                            Icon(AppSymbols.Delete, stringResource(R.string.action_delete), tint = MaterialTheme.colorScheme.error)
+                        }
+                        IconButton(onClick = onCompress) { Icon(AppSymbols.Archive, stringResource(R.string.action_compress)) }
+                        if (onShare != null) {
+                            IconButton(onClick = onShare) { Icon(AppSymbols.Share, stringResource(R.string.action_share)) }
+                        }
+                    },
+                    trailingContent = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            AnimatedVisibility(
+                                visible = canExtract,
+                                enter = fadeIn(KArchiverMotion.fastFade) +
+                                    scaleIn(initialScale = 0.84f, animationSpec = KArchiverMotion.snappyFloat) +
+                                    expandHorizontally(animationSpec = KArchiverMotion.snappySize),
+                                exit = fadeOut(KArchiverMotion.fastFade) +
+                                    scaleOut(targetScale = 0.84f, animationSpec = KArchiverMotion.snappyFloat) +
+                                    shrinkHorizontally(animationSpec = KArchiverMotion.snappySize)
+                            ) {
+                                FilledTonalIconButton(
+                                    onClick = onExtract,
+                                    colors = IconButtonDefaults.filledTonalIconButtonColors(
+                                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                                    )
+                                ) {
+                                    Icon(AppSymbols.FolderOpen, stringResource(R.string.action_extract))
+                                }
+                            }
+                            if (onOpenOverflow != null) {
+                                Box {
+                                    IconButton(onClick = onOpenOverflow) {
+                                        Icon(AppSymbols.MoreVert, stringResource(R.string.browser_more_actions))
+                                    }
+                                    overflowContent?.invoke()
+                                }
+                            }
+                        }
+                    }
+                )
+            }
+        }
     }
 }
 
@@ -423,19 +473,24 @@ internal fun ClipboardFloatingBar(
     AnimatedVisibility(
         visible = visible,
         modifier = modifier,
-        enter = slideInVertically(animationSpec = KArchiverMotion.snappySpatial) { (it * 0.75f).toInt() } +
+        enter = slideInVertically(animationSpec = KArchiverMotion.snappySpatial) { (it * 0.40f).toInt() } +
             fadeIn(KArchiverMotion.fastFade) +
             scaleIn(initialScale = 0.94f, animationSpec = KArchiverMotion.snappyFloat),
-        exit = slideOutVertically(animationSpec = KArchiverMotion.snappySpatial) { (it * 0.75f).toInt() } +
+        exit = slideOutVertically(animationSpec = KArchiverMotion.snappySpatial) { (it * 0.35f).toInt() } +
             fadeOut(KArchiverMotion.fastFade) +
             scaleOut(targetScale = 0.94f, animationSpec = KArchiverMotion.snappyFloat)
     ) {
-        Surface(
-            shape = RoundedCornerShape(20.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            tonalElevation = 4.dp,
-            shadowElevation = 6.dp
-        ) {
+        // Inner shadow-bleed padding prevents offscreen alpha layer clipping during fade/scale.
+        Box(modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 16.dp)) {
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                shadowElevation = 10.dp,
+                border = androidx.compose.foundation.BorderStroke(
+                    width = 1.dp,
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f)
+                )
+            ) {
             Row(
                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -452,6 +507,7 @@ internal fun ClipboardFloatingBar(
                 IconButton(onClick = onCancel, modifier = Modifier.size(36.dp)) {
                     Icon(AppSymbols.Close, stringResource(R.string.action_cancel), Modifier.size(18.dp))
                 }
+            }
             }
         }
     }
@@ -496,8 +552,20 @@ internal fun FolderPullInfoCard(
     isCalculatingSize: Boolean,
     modifier: Modifier = Modifier
 ) {
-    val folderCount = remember(items) { items.count { it.isDirectory } }
-    val fileCount = remember(items) { items.count { !it.isDirectory } }
+    val (folderCount, fileCount, archiveCount) = remember(items) {
+        var folders = 0
+        var files = 0
+        var archives = 0
+        for (item in items) {
+            if (item.isDirectory) {
+                folders++
+            } else {
+                files++
+                if (FormatRegistry.isArchiveFile(item.name)) archives++
+            }
+        }
+        Triple(folders, files, archives)
+    }
     val storageStats by produceState<Pair<Long, Long>?>(initialValue = null, currentDir.absolutePath) {
         value = withContext(Dispatchers.IO) {
             runCatching {
@@ -506,7 +574,25 @@ internal fun FolderPullInfoCard(
             }.getOrNull()
         }
     }
-    val folderLabel = currentDir.name.ifEmpty { currentDir.absolutePath }
+    val foldersText = pluralStringResource(R.plurals.browser_pull_folders, folderCount, folderCount)
+    val filesText = pluralStringResource(R.plurals.browser_pull_files, fileCount, fileCount)
+    val archivesText = pluralStringResource(R.plurals.browser_pull_archives, archiveCount, archiveCount)
+    val breakdownText = when {
+        folderCount > 0 && fileCount > 0 -> "$foldersText · $filesText"
+        folderCount == 0 && archiveCount > 0 && archiveCount < fileCount -> "$filesText · $archivesText"
+        folderCount == 0 && archiveCount > 0 && archiveCount == fileCount -> archivesText
+        folderCount > 0 -> foldersText
+        fileCount > 0 -> filesText
+        else -> stringResource(R.string.empty_folder)
+    }
+    val usedFraction = storageStats?.let { (freeBytes, totalBytes) ->
+        if (totalBytes > 0L) ((totalBytes - freeBytes).toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f) else 0f
+    } ?: 0f
+    val usedPercent = (usedFraction * 100f).toInt()
+    val lowSpace = storageStats?.let { (freeBytes, totalBytes) ->
+        totalBytes > 0L && freeBytes < totalBytes * 0.1
+    } == true
+
     Surface(
         shape = RoundedCornerShape(20.dp),
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -518,96 +604,89 @@ internal fun FolderPullInfoCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                SymbolIcon(
-                    symbol = AppSymbols.Folder,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    filled = true,
-                    modifier = Modifier.size(18.dp)
-                )
-                Text(
-                    text = folderLabel,
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
-                Text(
-                    text = stringResource(R.string.browser_pull_counts, folderCount, fileCount),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1
-                )
-            }
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                storageStats?.let { (freeBytes, totalBytes) ->
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        SymbolIcon(
+                            symbol = AppSymbols.Folder,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            filled = true,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        if (isCalculatingSize) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(12.dp),
+                                strokeWidth = 1.5.dp,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                text = stringResource(R.string.browser_pull_folder_size_calculating),
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        } else {
+                            Text(
+                                text = folderSizeBytes?.let(::formatBytes) ?: "—",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
                     Text(
-                        text = stringResource(
-                            R.string.browser_pull_free_space,
-                            formatBytes(freeBytes),
-                            formatBytes(totalBytes)
-                        ),
+                        text = breakdownText,
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                if (isCalculatingSize) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                storageStats?.let { (freeBytes, _) ->
+                    Column(
+                        horizontalAlignment = Alignment.End,
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(11.dp),
-                            strokeWidth = 1.5.dp,
-                            color = MaterialTheme.colorScheme.primary
+                        Text(
+                            text = stringResource(R.string.browser_pull_free_short, formatBytes(freeBytes)),
+                            style = MaterialTheme.typography.titleSmall,
+                            color = if (lowSpace) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1
                         )
                         Text(
-                            text = stringResource(R.string.browser_pull_folder_size_calculating),
+                            text = stringResource(R.string.library_home_percent_used, usedPercent),
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = if (lowSpace) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1
                         )
                     }
-                } else if (folderSizeBytes == null) {
-                    Text(
-                        text = stringResource(R.string.browser_pull_folder_size, "—"),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1
-                    )
-                } else {
-                    Text(
-                        text = stringResource(R.string.browser_pull_folder_size, formatBytes(folderSizeBytes)),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary,
-                        maxLines = 1
-                    )
                 }
             }
-            storageStats?.let { (freeBytes, totalBytes) ->
+            storageStats?.let { (_, totalBytes) ->
                 if (totalBytes > 0L) {
-                    val usedFraction = ((totalBytes - freeBytes).toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
                     LinearProgressIndicator(
                         progress = { usedFraction },
+                        color = if (lowSpace) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                        trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(3.dp)
-                            .clip(RoundedCornerShape(50)),
-                        trackColor = MaterialTheme.colorScheme.surfaceContainerHighest
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(50))
                     )
                 }
             }

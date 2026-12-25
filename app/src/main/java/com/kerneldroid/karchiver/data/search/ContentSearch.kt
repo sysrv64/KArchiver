@@ -5,6 +5,9 @@ import java.io.InputStream
 import java.io.InputStreamReader
 import java.io.Reader
 import java.io.StringReader
+import java.nio.ByteBuffer
+import java.nio.CharBuffer
+import java.nio.charset.CharacterCodingException
 
 data class ContentMatch(
     val line: Int,
@@ -19,10 +22,14 @@ class ContentScanner(
 
     fun scan(input: InputStream, needle: String): ContentMatch? = scan(input, listOf(needle))
 
-    fun scan(input: InputStream, needles: List<String>): ContentMatch? {
-        BufferedInputStream(CapInputStream(input, maxBytes), READ_CHUNK).use { buffered ->
+    fun scan(input: InputStream, needles: List<String>): ContentMatch? = scanChecked(input, needles) {}
+
+    internal fun scanChecked(input: InputStream, needles: List<String>, checkActive: () -> Unit): ContentMatch? {
+        BufferedInputStream(CapInputStream(input, maxBytes, checkActive), READ_CHUNK).use { buffered ->
             if (isBinary(buffered)) return null
-            return InputStreamReader(buffered, Charsets.UTF_8).use { scan(it, needles) }
+            return try {
+                InputStreamReader(buffered, Charsets.UTF_8.newDecoder()).use { scan(it, needles) }
+            } catch (_: CharacterCodingException) { null }
         }
     }
 
@@ -126,7 +133,8 @@ class ContentScanner(
         }
         input.reset()
         for (i in 0 until total) if (probe[i] == 0.toByte()) return true
-        return false
+        // REPORT invalid UTF-8, but allow the probe to end halfway through a valid code point.
+        return Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(probe, 0, total), CharBuffer.allocate(total), false).isError
     }
 
     companion object {
@@ -140,10 +148,12 @@ class ContentScanner(
 
 private class CapInputStream(
     private val source: InputStream,
-    private var remaining: Long
+    private var remaining: Long,
+    private val checkActive: () -> Unit
 ) : InputStream() {
 
     override fun read(): Int {
+        checkActive()
         if (remaining <= 0) return -1
         val b = source.read()
         if (b >= 0) remaining--
@@ -151,6 +161,7 @@ private class CapInputStream(
     }
 
     override fun read(b: ByteArray, off: Int, len: Int): Int {
+        checkActive()
         if (remaining <= 0) return -1
         val cap = minOf(len.toLong(), remaining).toInt()
         val n = source.read(b, off, cap)

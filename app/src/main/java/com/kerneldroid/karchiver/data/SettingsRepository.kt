@@ -23,7 +23,7 @@ const val DRAWER_TAB_TRASH = "trash"
 const val DRAWER_TAB_HISTORY = "history"
 const val DRAWER_TAB_PROCESSES = "processes"
 
-val DEFAULT_DRAWER_TABS = listOf("files", "home", "recents", "history", "settings")
+val DEFAULT_DRAWER_TABS = listOf("home", "files", "recents", "history", "settings")
 
 internal fun insertDrawerTab(current: List<String>, id: String): List<String> {
     val settingsIndex = current.indexOf("settings")
@@ -33,7 +33,7 @@ internal fun insertDrawerTab(current: List<String>, id: String): List<String> {
 }
 
 internal fun migrateDrawerTabs(historyEnabled: Boolean, trashEnabled: Boolean): List<String> {
-    val tabs = mutableListOf("files", "home", "recents")
+    val tabs = mutableListOf("home", "files", "recents")
     if (historyEnabled) tabs.add(DRAWER_TAB_HISTORY)
     if (trashEnabled) tabs.add(DRAWER_TAB_TRASH)
     tabs.add("settings")
@@ -80,7 +80,8 @@ data class AppSettings(
     val confirmDelete: Boolean = true,
     val barLifted: Boolean = true,
     val microAnimations: Boolean = true,
-    val thematicIcons: Boolean = true,
+    val translucentFab: Boolean = false,
+    val dimFabMenu: Boolean = true,
     val apkSvgPreviews: Boolean = true,
     val elevationMode: String = "off",
     val elevatedAndroidData: Boolean = true,
@@ -110,8 +111,10 @@ data class AppSettings(
     val rarCompressionLevel: Int = 3,
     val quickIconSelect: Boolean = false,
     val useKarchiverTextDefault: Boolean = false,
+    val saveIncomingArchives: Boolean = false,
     val lowSpaceZipEnabled: Boolean = false,
-    val searchHistory: List<String> = emptyList()
+    val searchHistory: List<String> = emptyList(),
+    val hideMissingHomeFolders: Boolean = false
 ) {
     val trashEnabled: Boolean get() = drawerTabs.contains(DRAWER_TAB_TRASH)
     val historyEnabled: Boolean get() = drawerTabs.contains(DRAWER_TAB_HISTORY)
@@ -137,6 +140,7 @@ class SettingsRepository(private val appContext: Context) {
     private object Keys {
         val OPEN_LAST_FOLDER = booleanPreferencesKey("open_last_folder")
         val USE_KARCHIVER_TEXT_DEFAULT = booleanPreferencesKey("use_karchiver_text_default")
+        val SAVE_INCOMING_ARCHIVES = booleanPreferencesKey("save_incoming_archives")
         val LOW_SPACE_ZIP_ENABLED = booleanPreferencesKey("low_space_zip_enabled")
         val HIDE_HIDDEN = booleanPreferencesKey("hide_hidden")
         val LAST_PATH = stringPreferencesKey("last_path")
@@ -157,8 +161,9 @@ class SettingsRepository(private val appContext: Context) {
         val ELEVATED_SYSTEM_PATHS = booleanPreferencesKey("elevated_system_paths")
         val ELEVATED_WRITE_ACCESS = booleanPreferencesKey("elevated_write_access")
         val BAR_LIFTED = booleanPreferencesKey("bar_lifted")
+        val TRANSLUCENT_FAB = booleanPreferencesKey("translucent_fab")
+        val DIM_FAB_MENU = booleanPreferencesKey("dim_fab_menu")
         val MICRO_ANIMATIONS = booleanPreferencesKey("micro_animations")
-        val THEMATIC_ICONS = booleanPreferencesKey("thematic_icons")
         val APK_SVG_PREVIEWS = booleanPreferencesKey("apk_svg_previews")
         val SAF_AUTO_FALLBACK = booleanPreferencesKey("saf_auto_fallback")
         val SEE_DEVICES_IN_UI = booleanPreferencesKey("see_devices_in_ui")
@@ -171,6 +176,7 @@ class SettingsRepository(private val appContext: Context) {
         val DRAWER_GUIDE_COMPLETED = booleanPreferencesKey("drawer_guide_completed")
         val BETA_DISCLAIMER_ACCEPTED = booleanPreferencesKey("beta_disclaimer_accepted")
         val FAVORITES_COLLAPSED = booleanPreferencesKey("favorites_collapsed")
+        val HIDE_MISSING_HOME_FOLDERS = booleanPreferencesKey("hide_missing_home_folders")
         val SEARCH_IN_CONTENT = booleanPreferencesKey("search_in_content")
         val SEARCH_IN_ARCHIVES = booleanPreferencesKey("search_in_archives")
         val SEARCH_CASE_SENSITIVE = booleanPreferencesKey("search_case_sensitive")
@@ -288,6 +294,7 @@ class SettingsRepository(private val appContext: Context) {
         AppSettings(
             openLastFolder = p[Keys.OPEN_LAST_FOLDER] ?: true,
             useKarchiverTextDefault = p[Keys.USE_KARCHIVER_TEXT_DEFAULT] ?: false,
+            saveIncomingArchives = p[Keys.SAVE_INCOMING_ARCHIVES] ?: false,
             lowSpaceZipEnabled = p[Keys.LOW_SPACE_ZIP_ENABLED] ?: false,
             hideHidden = p[Keys.HIDE_HIDDEN] ?: false,
             lastPath = p[Keys.LAST_PATH],
@@ -305,7 +312,8 @@ class SettingsRepository(private val appContext: Context) {
             confirmDelete = p[Keys.CONFIRM_DELETE] ?: true,
             barLifted = p[Keys.BAR_LIFTED] ?: true,
             microAnimations = p[Keys.MICRO_ANIMATIONS] ?: true,
-            thematicIcons = p[Keys.THEMATIC_ICONS] ?: true,
+            translucentFab = p[Keys.TRANSLUCENT_FAB] ?: false,
+            dimFabMenu = p[Keys.DIM_FAB_MENU] ?: true,
             apkSvgPreviews = p[Keys.APK_SVG_PREVIEWS] ?: true,
             elevationMode = run {
                 val stored = p[Keys.ELEVATION_MODE] ?: "off"
@@ -330,6 +338,7 @@ class SettingsRepository(private val appContext: Context) {
             drawerGuideCompleted = p[Keys.DRAWER_GUIDE_COMPLETED] ?: false,
             betaDisclaimerAccepted = p[Keys.BETA_DISCLAIMER_ACCEPTED] ?: false,
             favoritesCollapsed = p[Keys.FAVORITES_COLLAPSED] ?: false,
+            hideMissingHomeFolders = p[Keys.HIDE_MISSING_HOME_FOLDERS] ?: false,
             defaultCompressFormat = p[Keys.DEFAULT_COMPRESS_FORMAT] ?: CompressFormat.ZIP.name,
             zipCompressionLevel = p[Keys.ZIP_COMPRESSION_LEVEL] ?: 6,
             sevenZCompressionLevel = p[Keys.SEVENZ_COMPRESSION_LEVEL] ?: 5,
@@ -348,6 +357,9 @@ class SettingsRepository(private val appContext: Context) {
 
     suspend fun setUseKarchiverTextDefault(value: Boolean) =
         appContext.dataStore.edit { it[Keys.USE_KARCHIVER_TEXT_DEFAULT] = value }
+
+    suspend fun setSaveIncomingArchives(value: Boolean) =
+        appContext.dataStore.edit { it[Keys.SAVE_INCOMING_ARCHIVES] = value }
 
     suspend fun setLowSpaceZipEnabled(value: Boolean) =
         appContext.dataStore.edit { it[Keys.LOW_SPACE_ZIP_ENABLED] = value }
@@ -478,14 +490,21 @@ class SettingsRepository(private val appContext: Context) {
         appContext.dataStore.edit { it[key] = clamped }
     }
 
+    suspend fun hideMissingHomeFolderPrompts() {
+        appContext.dataStore.edit { it[Keys.HIDE_MISSING_HOME_FOLDERS] = true }
+    }
+
     suspend fun setFavoritesCollapsed(value: Boolean) =
         appContext.dataStore.edit { it[Keys.FAVORITES_COLLAPSED] = value }
 
     suspend fun setBarLifted(value: Boolean) = appContext.dataStore.edit { it[Keys.BAR_LIFTED] = value }
 
+    suspend fun setTranslucentFab(value: Boolean) = appContext.dataStore.edit { it[Keys.TRANSLUCENT_FAB] = value }
+
+    suspend fun setDimFabMenu(value: Boolean) = appContext.dataStore.edit { it[Keys.DIM_FAB_MENU] = value }
+
     suspend fun setMicroAnimations(value: Boolean) = appContext.dataStore.edit { it[Keys.MICRO_ANIMATIONS] = value }
 
-    suspend fun setThematicIcons(value: Boolean) = appContext.dataStore.edit { it[Keys.THEMATIC_ICONS] = value }
 
     suspend fun setApkSvgPreviews(value: Boolean) = appContext.dataStore.edit { it[Keys.APK_SVG_PREVIEWS] = value }
 

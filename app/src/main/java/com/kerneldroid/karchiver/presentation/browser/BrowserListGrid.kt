@@ -9,8 +9,16 @@ package com.kerneldroid.karchiver.presentation.browser
 import android.content.ClipData
 import android.net.Uri
 import android.view.View
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.draganddrop.dragAndDropSource
 import androidx.compose.foundation.draganddrop.dragAndDropTarget
+import com.kerneldroid.karchiver.ui.theme.KArchiverMotion
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
@@ -49,10 +57,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
@@ -60,6 +70,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.kerneldroid.karchiver.R
 import com.kerneldroid.karchiver.ui.theme.LocalMicroAnimationsEnabled
@@ -72,6 +83,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import com.kerneldroid.karchiver.data.formatBytes
 import com.kerneldroid.karchiver.data.FormatRegistry
+import com.kerneldroid.karchiver.data.TypeFilter
+import com.kerneldroid.karchiver.presentation.components.EmptyStateView
+import com.kerneldroid.karchiver.presentation.components.SearchOffVector
 import com.kerneldroid.karchiver.presentation.components.rememberAdaptiveLayoutInfo
 import java.io.File
 import java.text.SimpleDateFormat
@@ -121,7 +135,7 @@ private fun LazyGridLayoutInfo.itemIndexAt(x: Float, y: Float): Int? {
         ?.index
 }
 
-private fun Modifier.dragSelectList(
+internal fun Modifier.dragSelectList(
     listState: LazyListState,
     layoutCoords: State<LayoutCoordinates?>,
     longPressTick: State<Int>,
@@ -183,7 +197,7 @@ private fun Modifier.dragSelectList(
     }
 }
 
-private fun Modifier.dragSelectGrid(
+internal fun Modifier.dragSelectGrid(
     gridState: LazyGridState,
     layoutCoords: State<LayoutCoordinates?>,
     longPressTick: State<Int>,
@@ -417,20 +431,55 @@ private fun Modifier.desktopFileDragSource(
     )
 }
 
-private fun Modifier.secondaryClickMenu(
-    key: Any,
-    enabled: Boolean,
-    onSecondaryClick: () -> Unit
-): Modifier {
-    if (!enabled) return this
-    return this.pointerInput(key) {
-        awaitPointerEventScope {
-            while (true) {
-                val event = awaitPointerEvent()
-                if (event.type == PointerEventType.Press && event.buttons.isSecondaryPressed) {
-                    event.changes.forEach { it.consume() }
-                    onSecondaryClick()
+/** The popup measures a point at the physical click, not the full file row/card. */
+@Composable
+private fun FileActionMenuHost(
+    item: FileItem,
+    actions: FileContextActions?,
+    modifier: Modifier,
+    content: @Composable BoxScope.() -> Unit
+) {
+    var expanded by remember(item.file.absolutePath) { mutableStateOf(false) }
+    var click by remember(item.file.absolutePath) { mutableStateOf<IntOffset?>(null) }
+    val input = if (actions == null) Modifier else Modifier
+        .onPreviewKeyEvent { event ->
+            val key = event.nativeKeyEvent
+            if (isFileMenuShortcut(key.keyCode, key.isShiftPressed,
+                    key.isAltPressed || key.isCtrlPressed || key.isMetaPressed)) {
+                // Open on key-up so the new popup does not also receive the invocation.
+                if (key.action == android.view.KeyEvent.ACTION_UP && !key.isCanceled) {
+                    click = null
+                    expanded = true
                 }
+                true
+            } else false
+        }
+        .pointerInput(item.file.absolutePath) {
+            awaitPointerEventScope {
+                while (true) {
+                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                    if (event.type == PointerEventType.Press && event.buttons.isSecondaryPressed) {
+                        val pos = (event.changes.firstOrNull { it.pressed } ?: event.changes.firstOrNull())?.position ?: continue
+                        click = IntOffset(
+                            pos.x.roundToInt().coerceIn(0, size.width),
+                            pos.y.roundToInt().coerceIn(0, size.height)
+                        )
+                        expanded = true
+                        event.changes.forEach { it.consume() }
+                    }
+                }
+            }
+        }
+    Box(modifier.then(input)) {
+        content()
+        if (actions != null) {
+            val point = click
+            // absoluteOffset is intentional: pointer coordinates aren't mirrored in RTL.
+            // A keyboard invocation instead uses the logical leading edge of the focused item.
+            val anchor = if (point == null) Modifier.align(Alignment.BottomStart)
+                else Modifier.align(AbsoluteAlignment.TopLeft).absoluteOffset { point }
+            Box(anchor.size(0.dp)) {
+                FileContextMenu(item, expanded, { expanded = false }, actions)
             }
         }
     }
@@ -449,7 +498,8 @@ internal fun FileList(
     tabletGridState: LazyGridState = rememberLazyGridState(),
     headerContent: (@Composable () -> Unit)? = null,
     contextActions: FileContextActions? = null,
-    onDropUris: ((List<Uri>, File, () -> Unit) -> Unit)? = null
+    onDropUris: ((List<Uri>, File, () -> Unit) -> Unit)? = null,
+    flashingFilePath: String? = null
 ) {
     val extra = if (onNavigateUp != null) 1 else 0
     val dragOffset = extra + (if (headerContent != null) 1 else 0)
@@ -527,7 +577,8 @@ internal fun FileList(
                     equalShapes = equalShapes,
                     contextActions = contextActions,
                     onDropUris = onDropUris,
-                    modifier = if (LocalMicroAnimationsEnabled.current) Modifier.animateItem() else Modifier
+                    modifier = (if (LocalMicroAnimationsEnabled.current) Modifier.animateItem() else Modifier)
+                        .fileRevealHighlight(item.file.absolutePath == flashingFilePath)
                 )
             }
             if (state.items.isEmpty() && (!state.isLoading || state.accessIssue != null)) {
@@ -543,6 +594,7 @@ internal fun FileList(
                     } else {
                         EmptyState(
                             query = state.query,
+                            filtered = state.quickFilter != null || state.typeFilter != TypeFilter.ALL,
                             modifier = Modifier.fillMaxWidth().padding(vertical = 48.dp).let { if (LocalMicroAnimationsEnabled.current) it.animateItem() else it }
                         )
                     }
@@ -605,7 +657,8 @@ internal fun FileList(
                 equalShapes = equalShapes,
                 contextActions = contextActions,
                 onDropUris = onDropUris,
-                modifier = if (LocalMicroAnimationsEnabled.current) Modifier.animateItem() else Modifier
+                modifier = (if (LocalMicroAnimationsEnabled.current) Modifier.animateItem() else Modifier)
+                    .fileRevealHighlight(item.file.absolutePath == flashingFilePath)
             )
         }
         if (state.items.isEmpty() && (!state.isLoading || state.accessIssue != null)) {
@@ -621,6 +674,7 @@ internal fun FileList(
                 } else {
                     EmptyState(
                         query = state.query,
+                        filtered = state.quickFilter != null || state.typeFilter != TypeFilter.ALL,
                         modifier = Modifier.fillMaxWidth().padding(vertical = 48.dp).let { if (LocalMicroAnimationsEnabled.current) it.animateItem() else it }
                     )
                 }
@@ -642,7 +696,8 @@ internal fun FileGrid(
     onSelectionChange: (Set<String>) -> Unit = {},
     headerContent: (@Composable () -> Unit)? = null,
     contextActions: FileContextActions? = null,
-    onDropUris: ((List<Uri>, File, () -> Unit) -> Unit)? = null
+    onDropUris: ((List<Uri>, File, () -> Unit) -> Unit)? = null,
+    flashingFilePath: String? = null
 ) {
     val extra = if (onNavigateUp != null) 1 else 0
     val dragOffset = extra + (if (headerContent != null) 1 else 0)
@@ -714,7 +769,8 @@ internal fun FileGrid(
                 equalShapes = equalShapes,
                 contextActions = contextActions,
                 onDropUris = onDropUris,
-                modifier = if (LocalMicroAnimationsEnabled.current) Modifier.animateItem() else Modifier
+                modifier = (if (LocalMicroAnimationsEnabled.current) Modifier.animateItem() else Modifier)
+                    .fileRevealHighlight(item.file.absolutePath == flashingFilePath)
             )
         }
         if (state.items.isEmpty() && (!state.isLoading || state.accessIssue != null)) {
@@ -729,6 +785,7 @@ internal fun FileGrid(
                 } else {
                     EmptyState(
                         query = state.query,
+                        filtered = state.quickFilter != null || state.typeFilter != TypeFilter.ALL,
                         modifier = Modifier.fillMaxWidth().padding(vertical = 48.dp)
                     )
                 }
@@ -878,7 +935,6 @@ internal fun FileRow(
     val interactionSource = remember { MutableInteractionSource() }
     val hovered by interactionSource.collectIsHoveredAsState()
     var dropHovered by remember { mutableStateOf(false) }
-    var contextMenuExpanded by remember { mutableStateOf(false) }
     val folderDropModifier = if (item.isDirectory && onDropUris != null) {
         val dropTarget = rememberUriDropTarget(
             targetDir = item.file,
@@ -903,7 +959,7 @@ internal fun FileRow(
     } else {
         baseContainerColor
     }
-    Box(modifier = modifier) {
+    FileActionMenuHost(item, contextActions, modifier) {
     SegmentedListItem(
         onClick = onClick,
         onLongClick = onLongClick,
@@ -913,11 +969,6 @@ internal fun FileRow(
         ),
         modifier = Modifier
             .hoverable(interactionSource)
-            .secondaryClickMenu(
-                key = item.file.absolutePath,
-                enabled = contextActions != null,
-                onSecondaryClick = { contextMenuExpanded = true }
-            )
             .desktopFileDragSource(
                 context = context,
                 item = item,
@@ -956,7 +1007,7 @@ internal fun FileRow(
                     item.snippet ?: metaText(item),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
+                    maxLines = if (item.snippet == null) 1 else 2,
                     overflow = TextOverflow.Ellipsis
                 )
             },
@@ -969,16 +1020,25 @@ internal fun FileRow(
                             modifier = Modifier.size(18.dp)
                         )
                     }
-                when {
-                    selected -> Icon(
-                        AppSymbols.CheckCircle, stringResource(R.string.browser_selected),
-                        tint = MaterialTheme.colorScheme.primary
-                    )
-                    item.isDirectory -> Icon(
-                        AppSymbols.ChevronRight, null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
+                    AnimatedContent(
+                        targetState = selected,
+                        transitionSpec = {
+                            (fadeIn(KArchiverMotion.fastFade) + scaleIn(KArchiverMotion.fastFade, initialScale = 0.72f)) togetherWith
+                                (fadeOut(KArchiverMotion.fastFade) + scaleOut(KArchiverMotion.fastFade, targetScale = 0.72f))
+                        },
+                        label = "browserRowTrailing"
+                    ) { isSelected ->
+                        when {
+                            isSelected -> Icon(
+                                AppSymbols.CheckCircle, stringResource(R.string.browser_selected),
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                            item.isDirectory -> Icon(
+                                AppSymbols.ChevronRight, null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
                 }
             }
         ) {
@@ -994,14 +1054,6 @@ internal fun FileRow(
                 }
             )
         }
-    if (contextActions != null) {
-        FileContextMenu(
-            item = item,
-            expanded = contextMenuExpanded,
-            onDismiss = { contextMenuExpanded = false },
-            actions = contextActions
-        )
-    }
     }
 }
 
@@ -1022,7 +1074,6 @@ private fun FileGridCard(
     val interactionSource = remember { MutableInteractionSource() }
     val hovered by interactionSource.collectIsHoveredAsState()
     var dropHovered by remember { mutableStateOf(false) }
-    var contextMenuExpanded by remember { mutableStateOf(false) }
     val folderDropModifier = if (item.isDirectory && onDropUris != null) {
         val dropTarget = rememberUriDropTarget(
             targetDir = item.file,
@@ -1048,7 +1099,7 @@ private fun FileGridCard(
         baseContainerColor
     }
     val shape = RoundedCornerShape(if (selected) 20.dp else 16.dp)
-    Box(modifier = modifier) {
+    FileActionMenuHost(item, contextActions, modifier) {
     Surface(
         color = containerColor,
         contentColor = if (selected) MaterialTheme.colorScheme.onPrimaryContainer
@@ -1060,11 +1111,6 @@ private fun FileGridCard(
             .then(if (equalShapes) Modifier.height(120.dp) else Modifier)
             .clip(shape)
             .hoverable(interactionSource)
-            .secondaryClickMenu(
-                key = item.file.absolutePath,
-                enabled = contextActions != null,
-                onSecondaryClick = { contextMenuExpanded = true }
-            )
             .desktopFileDragSource(
                 context = context,
                 item = item,
@@ -1124,12 +1170,17 @@ private fun FileGridCard(
             )
         }
     }
-    if (selected) {
+    AnimatedVisibility(
+        visible = selected,
+        enter = fadeIn(KArchiverMotion.fastFade) + scaleIn(KArchiverMotion.fastFade, initialScale = 0.6f),
+        exit = fadeOut(KArchiverMotion.fastFade) + scaleOut(KArchiverMotion.fastFade, targetScale = 0.6f),
+        modifier = Modifier.align(Alignment.TopStart).padding(8.dp)
+    ) {
         Icon(
             AppSymbols.CheckCircle,
             stringResource(R.string.browser_selected),
             tint = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.align(Alignment.TopStart).padding(8.dp).size(18.dp)
+            modifier = Modifier.size(18.dp)
         )
     }
     if (favorite) {
@@ -1139,43 +1190,29 @@ private fun FileGridCard(
             modifier = Modifier.align(Alignment.TopEnd).padding(8.dp).size(14.dp)
         )
     }
-    if (contextActions != null) {
-        FileContextMenu(
-            item = item,
-            expanded = contextMenuExpanded,
-            onDismiss = { contextMenuExpanded = false },
-            actions = contextActions
+    }
+}
+
+
+@Composable
+internal fun EmptyState(
+    query: String,
+    filtered: Boolean = false,
+    modifier: Modifier = Modifier.fillMaxSize()
+) {
+    if (query.isNotBlank() || filtered) {
+        EmptyStateView(
+            imageVector = SearchOffVector,
+            title = stringResource(R.string.browser_nothing_found),
+            modifier = modifier
         )
-    }
-    }
-}
-
-
-@Composable
-internal fun CenterLoading() {
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        LoadingIndicator()
-    }
-}
-
-@Composable
-internal fun EmptyState(query: String, modifier: Modifier = Modifier.fillMaxSize()) {
-    Box(modifier, contentAlignment = Alignment.Center) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Icon(
-                AppSymbols.FolderOpen, null,
-                modifier = Modifier.size(56.dp),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Text(
-                stringResource(if (query.isBlank()) R.string.empty_folder else R.string.browser_nothing_found),
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
+    } else {
+        EmptyStateView(
+            symbol = AppSymbols.FolderOpen,
+            title = stringResource(R.string.empty_folder),
+            filled = true,
+            modifier = modifier
+        )
     }
 }
 
@@ -1215,6 +1252,17 @@ private fun accessIssueReasonText(issue: DirectoryAccessIssue): String {
             stringResource(R.string.browser_access_reason_not_dir)
         DirectoryAccessReason.IO_ERROR ->
             stringResource(R.string.browser_access_reason_io_error)
+    }
+}
+
+internal val LocalOpenElevation = androidx.compose.runtime.staticCompositionLocalOf<(String) -> Unit> { {} }
+
+@Composable
+private fun ElevationAction(issue: DirectoryAccessIssue) {
+    val key = issue.highlightKey ?: return
+    val open = LocalOpenElevation.current
+    androidx.compose.material3.Button(onClick = { open(key) }) {
+        Text(stringResource(R.string.browser_open_elevation))
     }
 }
 
@@ -1273,6 +1321,7 @@ internal fun AccessIssueBanner(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                ElevationAction(issue)
             }
         }
     }
@@ -1344,6 +1393,7 @@ internal fun AccessBlockedState(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center
                 )
+                ElevationAction(issue)
                 val detail = issue.detail?.takeIf { it.isNotBlank() }
                 if (detail != null) {
                     Surface(

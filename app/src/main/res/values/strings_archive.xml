@@ -92,4 +92,6 @@
     <string name="archive_partial_extraction">Extracted available entries. Existing items were skipped and the archive was kept.</string>
     <string name="archive_destination_uncertain">Choose an empty folder. Existing items could not be checked.</string>
     <string name="archive_would_replace_source">An entry would overwrite the archive itself. Choose Skip, Keep both or another folder.</string>
+    <string name="archive_copy_paths">Copy paths in archive</string>
+    <string name="archive_copy_failed">Could not copy archive paths</string>
 </resources>

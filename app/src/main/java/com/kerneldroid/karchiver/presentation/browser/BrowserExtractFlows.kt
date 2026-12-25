@@ -1,15 +1,23 @@
 package com.kerneldroid.karchiver.presentation.browser
 
 import android.content.Context
+import android.content.ContentResolver
+import android.net.Uri
+import com.kerneldroid.karchiver.data.lowspace.SafLowSpaceArchiveAccess
+import com.kerneldroid.karchiver.data.storage.SafGrants
 import android.os.Build
 import android.os.Environment
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
@@ -64,12 +72,15 @@ import com.kerneldroid.karchiver.R
 import com.kerneldroid.karchiver.data.RustBridge
 import com.kerneldroid.karchiver.data.SettingsRepository
 import com.kerneldroid.karchiver.data.archive.TaskManager
+import com.kerneldroid.karchiver.data.elevation.NightzukuEngine
 import com.kerneldroid.karchiver.data.elevation.ShizukuEngine
 import com.kerneldroid.karchiver.data.elevation.canUseElevatedForPath
 import com.kerneldroid.karchiver.data.elevation.isAndroidDataOrObbPath
 import com.kerneldroid.karchiver.data.elevation.isAndroidSystemPath
+import com.kerneldroid.karchiver.data.elevation.lowSpaceSourceComponents
 import com.kerneldroid.karchiver.data.formatBytes
 import com.kerneldroid.karchiver.data.lowspace.AndroidLowSpaceArchiveAccess
+import com.kerneldroid.karchiver.data.lowspace.directNamedIdentity
 import com.kerneldroid.karchiver.data.lowspace.LowSpaceArchiveAccess
 import com.kerneldroid.karchiver.data.lowspace.LowSpaceDiscardResult
 import com.kerneldroid.karchiver.data.lowspace.LowSpaceFailure
@@ -78,6 +89,8 @@ import com.kerneldroid.karchiver.data.lowspace.LowSpacePhase
 import com.kerneldroid.karchiver.data.lowspace.LowSpacePlan
 import com.kerneldroid.karchiver.data.lowspace.LowSpaceProgress
 import com.kerneldroid.karchiver.data.lowspace.LowSpaceProcessOutcome
+import com.kerneldroid.karchiver.data.lowspace.LowSpaceFormatDetector
+import com.kerneldroid.karchiver.data.archive.ArchiveService
 import com.kerneldroid.karchiver.data.lowspace.LowSpaceProcessRunner
 import com.kerneldroid.karchiver.data.lowspace.LowSpaceRecoveryResult
 import com.kerneldroid.karchiver.data.lowspace.LowSpaceRunResult
@@ -96,6 +109,8 @@ import com.kerneldroid.karchiver.ui.theme.KArchiverMotion
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -139,9 +154,11 @@ internal fun BrowserExtractFlows(
     vm: BrowserViewModel,
     currentDir: File,
     pendingExtract: File?,
+    previewVisible: Boolean,
     onPendingExtractChange: (File?) -> Unit,
     verify: VerifyUiState = VerifyUiState(),
     onInlineVerifyChange: (Boolean) -> Unit = {},
+    onExtractionSubmitted: (File) -> Unit = {},
     snackbar: SnackbarHostState,
     scope: CoroutineScope,
     spaceCheckEnabled: Boolean = BuildConfig.BRIDGE_SPACE_CHECK,
@@ -149,13 +166,17 @@ internal fun BrowserExtractFlows(
 ) {
     val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
-    val lowSpaceEnabled by remember(context) {
-        SettingsRepository(context.applicationContext).settings.map { it.lowSpaceZipEnabled }
+    val settingsRepo = remember(context) { SettingsRepository(context.applicationContext) }
+    val lowSpaceEnabled by remember(settingsRepo) {
+        settingsRepo.settings.map { it.lowSpaceZipEnabled }
     }.collectAsStateWithLifecycle(initialValue = false)
     val lowSpaceJournalDir = context.applicationContext.noBackupFilesDir
     val lowSpaceEngine = remember(lowSpaceJournalDir) { createBrowserLowSpaceEngine(lowSpaceJournalDir) }
     val elevationMode by remember(vm) { vm.state.map { it.elevationMode } }
         .collectAsStateWithLifecycle(initialValue = "off")
+    val grants = remember(context) { SafGrants(context.applicationContext) }
+    val grantedTrees by vm.safGrants.collectAsStateWithLifecycle()
+    val resolver = context.applicationContext.contentResolver
     val storageVolumes by vm.volumes.collectAsStateWithLifecycle()
     val forcedProviderVolumes by vm.forcedSaf.collectAsStateWithLifecycle()
 
@@ -165,6 +186,7 @@ internal fun BrowserExtractFlows(
     var extractCustomDir by remember(pendingExtract?.absolutePath) { mutableStateOf<File?>(null) }
     var extractDeleteAfter by remember(pendingExtract?.absolutePath) { mutableStateOf(false) }
     var useLowSpaceMode by remember(pendingExtract?.absolutePath) { mutableStateOf(false) }
+    var showLowSpaceBetaAlert by remember(pendingExtract?.absolutePath) { mutableStateOf(false) }
     var deleteEmptyZip by remember(pendingExtract?.absolutePath) { mutableStateOf(false) }
     var showFolderPicker by remember(pendingExtract?.absolutePath) { mutableStateOf(false) }
 
@@ -188,12 +210,13 @@ internal fun BrowserExtractFlows(
             onInlineVerifyChange(mode == ExtractDialogMode.VERIFY)
         }
 
-        val deletionSnapshot by produceState<ArchiveDeletionPlan?>(null, file.absolutePath) {
+        val deletionSnapshot by produceState<CheckedArchiveDeletion?>(null, file.absolutePath) {
             value = withContext(Dispatchers.IO) {
-                if (isInsideCacheDir(context, file)) null else ArchiveDeletionPlan.capture(file)
+                CheckedArchiveDeletion(file, if (isInsideCacheDir(context, file)) null else ArchiveDeletionPlan.capture(file))
             }
         }
-        val deletionPlan = deletionSnapshot?.takeIf { it.selected == file }
+        val checkedDeletion = deletionSnapshot?.takeIf { it.selected == file }
+        val deletionPlan = checkedDeletion?.plan?.takeIf { it.selected == file }
         val extractBaseDir by produceState(
             initialValue = safeExtractBaseDirFast(context, file, currentDir),
             file.absolutePath,
@@ -204,7 +227,7 @@ internal fun BrowserExtractFlows(
         val newFolder = remember(extractBaseDir.absolutePath, file, elevationMode) {
             // Give protected sources a useful direct output on their emulated storage volume.
             // "Here" still means the source folder; it uses normal extraction if privileged.
-            val parent = if (elevationMode in setOf("shizuku", "root") &&
+            val parent = if (elevationMode in setOf("shizuku", "nightzuku", "root") &&
                 isAndroidDataOrObbPath(file.absolutePath)
             ) Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS) else extractBaseDir
             File(parent, safeExtractionFolderName(file.name))
@@ -214,32 +237,48 @@ internal fun BrowserExtractFlows(
             ExtractDest.NEW_FOLDER -> newFolder
             ExtractDest.CUSTOM -> extractCustomDir
         }
-        val isZip = file.name.endsWith(".zip", ignoreCase = true)
-        val isLowSpaceArchive = isZip ||
-            file.name.endsWith(".cbz", ignoreCase = true) ||
-            file.name.endsWith(".tar", ignoreCase = true)
+        val isLowSpaceArchive = LowSpaceFormatDetector.supportsName(file.name)
         val storageAccess by produceState<ExtractStorageAccess?>(
-            null, file, checkDestination, storageVolumes, forcedProviderVolumes, elevationMode
+            null, file, checkDestination, storageVolumes, forcedProviderVolumes, elevationMode, grantedTrees
         ) {
             val dest = checkDestination
             value = if (dest == null) null else withContext(Dispatchers.IO) {
-                classifyExtractStorage(file, dest, storageVolumes, forcedProviderVolumes, elevationMode)
+                classifyExtractStorage(grants, file, dest, storageVolumes, forcedProviderVolumes, elevationMode)
             }
         }
         val access = storageAccess?.takeIf {
             it.archive == file && it.destination == checkDestination && it.elevationMode == elevationMode
         }
-        val needsExistingAccess = access?.route == LowSpaceRoute.NONE
-        val expectsPrivilegedSource = access?.route == LowSpaceRoute.PRIVILEGED_SOURCE
+        // Keep the previous classification on screen while a new destination is classified so the
+        // dialog layout does not collapse and re-expand (visible stall) when switching destinations.
+        val displayAccess = access ?: storageAccess?.takeIf { it.archive == file && it.elevationMode == elevationMode }
+        val needsExistingAccess = displayAccess?.route == LowSpaceRoute.NONE
+        val descriptorSource = displayAccess?.route == LowSpaceRoute.PRIVILEGED_SOURCE || displayAccess?.route == LowSpaceRoute.SAF_SOURCE
         val canCheck = BuildConfig.BRIDGE_SPACE_CHECK && spaceCheckEnabled && Build.VERSION.SDK_INT >= 27 &&
             isLowSpaceArchive
         val lowSpaceAvailable = lowSpaceEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && isLowSpaceArchive
-        val showLowSpaceOption = lowSpaceAvailable && access?.route?.let { it != LowSpaceRoute.NONE } == true
+        val showLowSpaceOption = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+            isLowSpaceArchive && displayAccess?.route?.let { it != LowSpaceRoute.NONE } == true
+        // The visible geometry may be reserved or held from a previous classification,
+        // whereas enabled actions must always use the exact current access and plan.
+        val optionSlots = extractOptionSlots(
+            supportsMolt = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && isLowSpaceArchive,
+            hasDestination = checkDestination != null,
+            route = when (displayAccess?.route) {
+                null -> ExtractDisplayRoute.PENDING
+                LowSpaceRoute.DIRECT -> ExtractDisplayRoute.DIRECT
+                LowSpaceRoute.PRIVILEGED_SOURCE, LowSpaceRoute.SAF_SOURCE -> ExtractDisplayRoute.DESCRIPTOR
+                LowSpaceRoute.NONE -> ExtractDisplayRoute.UNAVAILABLE
+            },
+            routeIsCurrent = access != null,
+            deletionChecked = checkedDeletion != null,
+            hasDeletionPlan = deletionPlan != null
+        )
         var spaceRefreshTick by remember(file.absolutePath, checkDestination?.absolutePath) { mutableStateOf(0) }
-        LaunchedEffect(needsExistingAccess, expectsPrivilegedSource) {
+        LaunchedEffect(needsExistingAccess, descriptorSource) {
             if (needsExistingAccess) useLowSpaceMode = false
-            if (needsExistingAccess || expectsPrivilegedSource) extractDeleteAfter = false
-            if (expectsPrivilegedSource) deleteEmptyZip = false
+            if (needsExistingAccess || descriptorSource) extractDeleteAfter = false
+            if (descriptorSource) deleteEmptyZip = false
         }
 
         val inspectedLowSpacePlan by produceState<RoutedLowSpacePlan?>(
@@ -259,21 +298,25 @@ internal fun BrowserExtractFlows(
                 return@produceState
             }
             value = withContext(Dispatchers.IO) {
+                val inspectionContext = currentCoroutineContext()
                 val current = classifyExtractStorage(
-                    file, dest, vm.volumes.value, vm.forcedSaf.value, vm.state.value.elevationMode
+                    grants, file, dest, vm.volumes.value, vm.forcedSaf.value, vm.state.value.elevationMode
                 )
                 if (current.elevationMode != elevationMode) return@withContext null
-                val plan = withBrowserLowSpaceEngine(current, lowSpaceJournalDir, writable = false) { engine, source, _ ->
-                    engine.inspect(source, dest).copy(archive = file)
+                var inspectedIdentity: String? = null
+                val plan = withBrowserLowSpaceEngine(resolver, current, lowSpaceJournalDir, writable = false) { engine, source, identity ->
+                    inspectedIdentity = identity
+                    engine.inspect(source, dest, isCancelled = { !inspectionContext.isActive }).copy(archive = file)
                 } ?: LowSpacePlan(
                     archive = file, destDir = dest, eligible = false, failure = LowSpaceFailure.IO_ERROR
                 )
-                RoutedLowSpacePlan(current, plan)
+                RoutedLowSpacePlan(current, plan, inspectedIdentity)
             }
         }
 
         // produceState retains its previous value until the next scan finishes.
         val lowSpacePlan = inspectedLowSpacePlan?.takeIf { it.access == access }?.plan
+        val displayLowSpacePlan = lowSpacePlan ?: inspectedLowSpacePlan?.plan
         val recovery by produceState<ExtractRecovery?>(null, file, lowSpaceAvailable, lowSpaceResult, pendingRefresh) {
             value = if (!lowSpaceAvailable) null else withContext(Dispatchers.IO) {
                 val status = lowSpaceEngine.pendingJobStatus()
@@ -335,11 +378,11 @@ internal fun BrowserExtractFlows(
                             try {
                                 val result = withContext(Dispatchers.IO) {
                                     val current = classifyExtractStorage(
-                                        file, dest, vm.volumes.value, vm.forcedSaf.value, vm.state.value.elevationMode
+                                        grants, file, dest, vm.volumes.value, vm.forcedSaf.value, vm.state.value.elevationMode
                                     )
                                     if (current.elevationMode != elevationMode) return@withContext recoveryUnavailable()
                                     withBrowserLowSpaceEngine(
-                                        current, lowSpaceJournalDir, writable = true,
+                                        resolver, current, lowSpaceJournalDir, writable = true,
                                         expectedIdentity = pendingJob?.sourceIdentity
                                     ) { engine, source, _ -> engine.rollbackPendingCut(source, dest) }
                                         ?: recoveryUnavailable()
@@ -389,11 +432,11 @@ internal fun BrowserExtractFlows(
                                             val result = withContext(Dispatchers.IO) {
                                                 val dest = File(saved.job.destDir)
                                                 val current = classifyExtractStorage(
-                                                    file, dest, vm.volumes.value, vm.forcedSaf.value, vm.state.value.elevationMode
+                                                    grants, file, dest, vm.volumes.value, vm.forcedSaf.value, vm.state.value.elevationMode
                                                 )
                                                 if (current.elevationMode != elevationMode) return@withContext recoveryUnavailable()
                                                 withBrowserLowSpaceEngine(
-                                                    current, lowSpaceJournalDir, writable = false,
+                                                    resolver, current, lowSpaceJournalDir, writable = false,
                                                     expectedIdentity = saved.job.sourceIdentity
                                                 ) { engine, source, _ ->
                                                     engine.activateQuarantinedJob(saved.id, source, dest)
@@ -445,10 +488,12 @@ internal fun BrowserExtractFlows(
             val resumeIdentity = when {
                 resumeOnly -> pendingJob?.sourceIdentity
                 continuePaused -> activeSourceIdentity
-                else -> null
+                else -> inspectedLowSpacePlan?.takeIf { it.access == access }?.identity
             }
             activeLowSpaceDestination = dest
-            if (!resumeOnly && !continuePaused) activeSourceIdentity = null
+            // Retain the inspected/journalled source identity even if pause is
+            // requested before the worker opens its descriptor.
+            activeSourceIdentity = resumeIdentity
             val chosenPassword = password.toCharArray()
             val shouldDeleteEmpty = deleteEmptyZip
             val chosenElevation = elevationMode
@@ -458,24 +503,28 @@ internal fun BrowserExtractFlows(
             val initial = LowSpaceProgress(
                 phase = if (resumeOnly) LowSpacePhase.RECOVERING else LowSpacePhase.SCANNING
             )
+            val appContext = context.applicationContext
             val process = LowSpaceProcessRunner.start(
                 title = "${context.getString(R.string.low_space_zip_toggle_title)}: ${file.name}",
                 destination = dest.absolutePath,
                 initial = initial,
                 genericError = context.getString(R.string.low_space_zip_phase_failed),
                 cleanup = { chosenPassword.fill('\u0000') },
-                context = context.applicationContext,
+                attachForeground = { id -> ArchiveService.attachCooperativeTask(appContext, id) },
             ) { onProgress, shouldPause ->
                 var operationIdentity: String? = null
                 val current = classifyExtractStorage(
-                    file, dest, currentVolumes.value, currentForcedProviders.value, currentBrowserState.value.elevationMode
+                    grants, file, dest, currentVolumes.value, currentForcedProviders.value, currentBrowserState.value.elevationMode
                 )
                 val res = if (shouldPause()) {
                     LowSpaceRunResult.Paused(0, 0, 0L)
-                } else if (current.elevationMode != chosenElevation) {
+                } else if (current.elevationMode != chosenElevation ||
+                    (!resumeOnly && !continuePaused && current != access) ||
+                    resumeIdentity == null
+                ) {
                     LowSpaceRunResult.Failed(LowSpaceFailure.IO_ERROR, "Storage actor changed")
                 } else withBrowserLowSpaceEngine(
-                    current, lowSpaceJournalDir, writable = true, expectedIdentity = resumeIdentity
+                    resolver, current, lowSpaceJournalDir, writable = true, expectedIdentity = resumeIdentity
                 ) { engine, source, identity ->
                     operationIdentity = identity
                     if (resumeOnly) {
@@ -509,6 +558,7 @@ internal fun BrowserExtractFlows(
                 try {
                     val finished = process.outcome.await()
                     if (finished.sourceIdentity != null) activeSourceIdentity = finished.sourceIdentity
+                    if (finished.result !is LowSpaceRunResult.Paused) password = ""
                     lowSpaceResult = finished.result
                     if (finished.result is LowSpaceRunResult.Completed || finished.result is LowSpaceRunResult.Paused) {
                         vm.refresh()
@@ -518,10 +568,6 @@ internal fun BrowserExtractFlows(
                     lowSpaceTaskId = null
                 }
             }
-        }
-
-        if (showFolderPicker) {
-            return@let
         }
 
         val showSpaceCheck = mode == ExtractDialogMode.SPACE_CHECK && canCheck && checkDestination != null
@@ -550,7 +596,9 @@ internal fun BrowserExtractFlows(
             ((verifyReport?.passwordRequired == true) ||
                 verifyError == R.string.browser_password_required || verifyError == R.string.browser_wrong_password)
 
-        AlertDialog(
+        // Preview is a child of these options. Retain destination and other draft choices
+        // without stacking a second dialog window above the preview.
+        if (!previewVisible) AlertDialog(
             onDismissRequest = {
                 when (mode) {
                     ExtractDialogMode.SPACE_CHECK -> mode = ExtractDialogMode.OPTIONS
@@ -558,7 +606,7 @@ internal fun BrowserExtractFlows(
                         if (!isVerifyBusy) {
                             vm.closeVerify()
                             onInlineVerifyChange(false)
-                            onPendingExtractChange(null)
+                            mode = ExtractDialogMode.OPTIONS
                         }
                     }
                     ExtractDialogMode.LOW_SPACE_RUN -> {
@@ -607,10 +655,10 @@ internal fun BrowserExtractFlows(
                         if (KArchiverMotion.enabled) {
                             (fadeIn(animationSpec = tween(170, easing = ExtractDialogEasing)) togetherWith
                                 fadeOut(animationSpec = tween(95)))
-                                .using(SizeTransform(clip = true) { _, _ -> tween(210, easing = ExtractDialogEasing) })
+                                .using(SizeTransform(clip = false) { _, _ -> tween(180, easing = ExtractDialogEasing) })
                         } else {
                             (EnterTransition.None togetherWith ExitTransition.None)
-                                .using(SizeTransform(clip = true) { _, _ -> snap() })
+                                .using(SizeTransform(clip = false) { _, _ -> snap() })
                         }
                     },
                     label = "extractDialogMode"
@@ -621,7 +669,7 @@ internal fun BrowserExtractFlows(
                             if (inspectSpace === defaultInspectSpace && dest != null) {
                                 EngineSpaceCheckContent(
                                     destination = dest,
-                                    plan = lowSpacePlan,
+                                    plan = displayLowSpacePlan,
                                     onRefresh = { spaceRefreshTick++ }
                                 )
                             } else if (spaceRequest != null) {
@@ -654,6 +702,8 @@ internal fun BrowserExtractFlows(
                         }
 
                         ExtractDialogMode.OPTIONS -> {
+                            // Keep the scrollable column free of animateContentSize so the dialog
+                            // measures all options immediately on open instead of clamping vertically.
                             Column(
                                 modifier = Modifier.verticalScroll(rememberScrollState()),
                                 verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -681,58 +731,71 @@ internal fun BrowserExtractFlows(
                                     }
                                 )
 
-                                if (expectsPrivilegedSource) {
-                                    val title = if (elevationMode == "root") {
-                                        R.string.low_space_zip_via_uid_zero
-                                    } else R.string.low_space_zip_via_shizuku
-                                    Text(
-                                        stringResource(title),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    if (lowSpacePlan?.eligible == false) {
-                                        Text(
-                                            stringResource(R.string.low_space_zip_privileged_not_ready),
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
+                                ExtractOptionVisibility(descriptorSource || needsExistingAccess) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        if (descriptorSource) {
+                                            val title = if (displayAccess?.route == LowSpaceRoute.SAF_SOURCE) {
+                                                R.string.low_space_zip_via_saf
+                                            } else if (elevationMode == "root") {
+                                                R.string.low_space_zip_via_uid_zero
+                                            } else R.string.low_space_zip_via_shizuku
+                                            Text(
+                                                stringResource(title),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                            if (displayLowSpacePlan?.eligible == false) {
+                                                Text(
+                                                    stringResource(R.string.low_space_zip_privileged_not_ready),
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                        } else if (needsExistingAccess) {
+                                            val routeText = when (elevationMode) {
+                                                "shizuku", "nightzuku" -> R.string.low_space_zip_use_shizuku
+                                                "root" -> R.string.low_space_zip_use_root
+                                                else -> R.string.low_space_zip_direct_only
+                                            }
+                                            Text(
+                                                stringResource(routeText),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
                                     }
-                                } else if (needsExistingAccess) {
-                                    val routeText = when (elevationMode) {
-                                        "shizuku" -> R.string.low_space_zip_use_shizuku
-                                        "root" -> R.string.low_space_zip_use_root
-                                        else -> R.string.low_space_zip_direct_only
-                                    }
-                                    Text(
-                                        stringResource(routeText),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
                                 }
                                 // Single unified Material 3 card for space check + low-space mode (Beta).
-                                if ((canCheck && checkDestination != null) || showLowSpaceOption) {
-                                    Spacer(Modifier.height(2.dp))
-                                    UnifiedSpaceAndLowSpaceCard(
-                                        canCheckSpace = canCheck && checkDestination != null,
-                                        showLowSpaceToggle = showLowSpaceOption,
-                                        plan = lowSpacePlan,
-                                        lowSpaceEnabled = useLowSpaceMode,
-                                        onToggleLowSpace = { checked ->
-                                            haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
-                                            useLowSpaceMode = checked
-                                            if (checked) extractDeleteAfter = false
-                                        },
-                                        onOpenSpaceCheck = { mode = ExtractDialogMode.SPACE_CHECK },
-                                        hasPendingJob = pendingForThis && !journalUpdating,
-                                        pendingJobDone = pendingJob?.filesDone ?: 0,
-                                        pendingJobTotal = pendingJob?.filesTotal ?: 0,
-                                        onResumePending = {
-                                            pendingJob?.let { launchLowSpace(File(it.destDir), resumeOnly = true) }
-                                        }
-                                    )
+                                ExtractOptionVisibility((canCheck && checkDestination != null) || optionSlots.showMolt) {
+                                    Column {
+                                        Spacer(Modifier.height(2.dp))
+                                        UnifiedSpaceAndLowSpaceCard(
+                                            canCheckSpace = canCheck && checkDestination != null,
+                                            showLowSpaceToggle = optionSlots.showMolt,
+                                            lowSpaceToggleEnabled = optionSlots.enableMolt && lowSpacePlan?.eligible == true,
+                                            plan = displayLowSpacePlan,
+                                            lowSpaceEnabled = useLowSpaceMode,
+                                            onToggleLowSpace = { checked ->
+                                                haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
+                                                if (checked && !lowSpaceEnabled) {
+                                                    showLowSpaceBetaAlert = true
+                                                } else {
+                                                    useLowSpaceMode = checked
+                                                    if (checked) extractDeleteAfter = false
+                                                }
+                                            },
+                                            onOpenSpaceCheck = { mode = ExtractDialogMode.SPACE_CHECK },
+                                            hasPendingJob = pendingForThis && !journalUpdating,
+                                            pendingJobDone = pendingJob?.filesDone ?: 0,
+                                            pendingJobTotal = pendingJob?.filesTotal ?: 0,
+                                            onResumePending = {
+                                                pendingJob?.let { launchLowSpace(File(it.destDir), resumeOnly = true) }
+                                            }
+                                        )
+                                    }
                                 }
 
-                                if (pendingForThis && !showLowSpaceOption && !journalUpdating && !isLowSpaceRunning) {
+                                if (pendingForThis && !optionSlots.showMolt && !journalUpdating && !isLowSpaceRunning) {
                                     TextButton(onClick = {
                                         pendingJob?.let { launchLowSpace(File(it.destDir), resumeOnly = true) }
                                     }) { Text(stringResource(R.string.low_space_zip_resume)) }
@@ -763,59 +826,87 @@ internal fun BrowserExtractFlows(
                                     }
                                 }
 
-                                if (useLowSpaceMode && showLowSpaceOption && lowSpacePlan?.eligible == true) {
-                                    if (!expectsPrivilegedSource) Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(12.dp))
-                                            .clickable {
-                                                haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
-                                                deleteEmptyZip = !deleteEmptyZip
-                                            }
-                                            .padding(vertical = 4.dp),
-                                        verticalAlignment = Alignment.CenterVertically
+                                val showMoltDetails = useLowSpaceMode && showLowSpaceOption &&
+                                    displayLowSpacePlan?.eligible == true
+                                ExtractOptionVisibility(showMoltDetails || optionSlots.showDelete) {
+                                    Column(
+                                        modifier = Modifier.animateContentSize(
+                                            animationSpec = KArchiverMotion.snappySize,
+                                            alignment = Alignment.TopStart
+                                        ),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
-                                        Checkbox(checked = deleteEmptyZip, onCheckedChange = { deleteEmptyZip = it })
-                                        Spacer(Modifier.width(8.dp))
-                                        Text(stringResource(R.string.low_space_zip_delete_empty))
-                                    }
-                                    Text(
-                                        text = stringResource(R.string.low_space_zip_confirm_hint),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.padding(horizontal = 4.dp)
-                                    )
-                                } else {
-                                    if (deletionPlan != null && access?.route == LowSpaceRoute.DIRECT) {
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .clip(RoundedCornerShape(12.dp))
-                                                .clickable {
-                                                    haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
-                                                    extractDeleteAfter = !extractDeleteAfter
-                                                }
-                                                .padding(vertical = 4.dp),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Checkbox(checked = extractDeleteAfter, onCheckedChange = { extractDeleteAfter = it })
-                                            Spacer(Modifier.width(8.dp))
-                                            Text(stringResource(R.string.browser_delete_after_extraction))
-                                        }
-                                        if (extractDeleteAfter && deletionPlan.names.size > 1) {
+                                        if (showMoltDetails) {
+                                            if (!descriptorSource) Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clip(RoundedCornerShape(12.dp))
+                                                    .clickable {
+                                                        haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
+                                                        deleteEmptyZip = !deleteEmptyZip
+                                                    }
+                                                    .padding(vertical = 4.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Checkbox(checked = deleteEmptyZip, onCheckedChange = { deleteEmptyZip = it })
+                                                Spacer(Modifier.width(8.dp))
+                                                Text(stringResource(R.string.low_space_zip_delete_empty))
+                                            }
                                             Text(
-                                                text = deletionPlan.names.joinToString("\n"),
+                                                text = stringResource(R.string.low_space_zip_confirm_hint),
                                                 style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.padding(horizontal = 4.dp)
                                             )
+                                        } else {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clip(RoundedCornerShape(12.dp))
+                                                    .clickable(enabled = optionSlots.enableDelete) {
+                                                        haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
+                                                        extractDeleteAfter = !extractDeleteAfter
+                                                    }
+                                                    .padding(vertical = 4.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Checkbox(
+                                                    checked = extractDeleteAfter,
+                                                    enabled = optionSlots.enableDelete,
+                                                    onCheckedChange = { extractDeleteAfter = it }
+                                                )
+                                                Spacer(Modifier.width(8.dp))
+                                                Text(
+                                                    stringResource(R.string.browser_delete_after_extraction),
+                                                    color = if (optionSlots.enableDelete) MaterialTheme.colorScheme.onSurface
+                                                    else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+                                                )
+                                            }
+                                            val names = deletionPlan?.names.orEmpty()
+                                            if (optionSlots.enableDelete && extractDeleteAfter && names.size > 1) {
+                                                Text(
+                                                    text = names.joinToString("\n"),
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
                                         }
                                     }
-                                    Spacer(Modifier.height(2.dp))
-                                    PasswordField(
-                                        value = password,
-                                        onValueChange = { password = it },
-                                        label = stringResource(R.string.browser_password_if_required)
-                                    )
+                                }
+                                // Pending jobs can require a password even before inspection succeeds.
+                                val needsPassword = useLowSpaceMode && displayLowSpacePlan?.requiresPassword == true
+                                ExtractOptionVisibility(!useLowSpaceMode || needsPassword || pendingForThis) {
+                                    Column {
+                                        Spacer(Modifier.height(2.dp))
+                                        PasswordField(
+                                            value = password,
+                                            onValueChange = { password = it },
+                                            label = stringResource(
+                                                if (needsPassword) R.string.browser_password_required
+                                                else R.string.browser_password_if_required
+                                            )
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -847,7 +938,7 @@ internal fun BrowserExtractFlows(
                             else -> TextButton(onClick = {
                                 vm.closeVerify()
                                 onInlineVerifyChange(false)
-                                onPendingExtractChange(null)
+                                mode = ExtractDialogMode.OPTIONS
                             }) { Text(stringResource(R.string.action_ok)) }
                         }
                     }
@@ -877,7 +968,7 @@ internal fun BrowserExtractFlows(
                                 (!lowSpacePlan.requiresPassword || password.isNotEmpty())
                             )
                         Button(
-                            enabled = destReady && lowReady && access != null,
+                            enabled = destReady && lowReady && displayAccess != null,
                             onClick = {
                                 val dest = when (extractDest) {
                                     ExtractDest.HERE -> extractBaseDir
@@ -885,7 +976,7 @@ internal fun BrowserExtractFlows(
                                     ExtractDest.CUSTOM -> extractCustomDir
                                 } ?: return@Button
                                 if (useLowSpaceMode) {
-                                    if (!lowReady) return@Button
+                                    if (!lowReady || access == null) return@Button
                                     launchLowSpace(dest, resumeOnly = false)
                                     return@Button
                                 }
@@ -893,6 +984,7 @@ internal fun BrowserExtractFlows(
                                 val isNewFolder = extractDest == ExtractDest.NEW_FOLDER
                                 val deleteAfter = deletionPlan?.takeIf { extractDeleteAfter && access?.route == LowSpaceRoute.DIRECT }
                                 onPendingExtractChange(null)
+                                onExtractionSubmitted(file)
                                 vm.startExtractTo(context, file, dest, chosenPassword) { r, resolvedDest ->
                                     val effectiveNewFolder = isNewFolder || resolvedDest.absolutePath != dest.absolutePath
                                     val err = r.exceptionOrNull()
@@ -953,10 +1045,7 @@ internal fun BrowserExtractFlows(
                     }
                     ExtractDialogMode.OPTIONS -> {
                         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            TextButton(onClick = {
-                                onPendingExtractChange(null)
-                                vm.openPreview(file)
-                            }) { Text(stringResource(R.string.browser_preview)) }
+                            TextButton(onClick = { vm.openPreview(file) }) { Text(stringResource(R.string.browser_preview)) }
                             TextButton(onClick = {
                                 onInlineVerifyChange(true)
                                 mode = ExtractDialogMode.VERIFY
@@ -967,6 +1056,30 @@ internal fun BrowserExtractFlows(
                             }
                         }
                     }
+                }
+            }
+        )
+    }
+
+    if (showLowSpaceBetaAlert) {
+        AlertDialog(
+            onDismissRequest = { showLowSpaceBetaAlert = false },
+            icon = { Icon(AppSymbols.Warning, null) },
+            title = { Text(stringResource(R.string.low_space_zip_beta_title)) },
+            text = { Text(stringResource(R.string.low_space_zip_beta_message)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    showLowSpaceBetaAlert = false
+                    useLowSpaceMode = true
+                    extractDeleteAfter = false
+                    scope.launch { settingsRepo.setLowSpaceZipEnabled(true) }
+                }) {
+                    Text(stringResource(R.string.low_space_zip_beta_enable))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showLowSpaceBetaAlert = false }) {
+                    Text(stringResource(R.string.action_cancel))
                 }
             }
         )
@@ -1094,6 +1207,19 @@ internal fun BrowserExtractFlows(
     }
 }
 
+private data class CheckedArchiveDeletion(val selected: File, val plan: ArchiveDeletionPlan?)
+
+@Composable
+internal fun ExtractOptionVisibility(visible: Boolean, content: @Composable () -> Unit) {
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(KArchiverMotion.fastFade) +
+            expandVertically(KArchiverMotion.snappySize, expandFrom = Alignment.Top),
+        exit = fadeOut(KArchiverMotion.fastFade) +
+            shrinkVertically(KArchiverMotion.snappySize, shrinkTowards = Alignment.Top)
+    ) { content() }
+}
+
 private data class ExtractRecovery(
     val selected: File,
     val selectedCanonical: String?,
@@ -1101,21 +1227,23 @@ private data class ExtractRecovery(
     val saved: List<QuarantinedLowSpaceJob>
 )
 
-private enum class LowSpaceRoute { DIRECT, PRIVILEGED_SOURCE, NONE }
+private enum class LowSpaceRoute { DIRECT, SAF_SOURCE, PRIVILEGED_SOURCE, NONE }
 
 private data class ExtractStorageAccess(
     val archive: File,
     val destination: File,
     val elevationMode: String,
-    val route: LowSpaceRoute
+    val route: LowSpaceRoute,
+    val document: Uri? = null
 )
 
-private data class RoutedLowSpacePlan(val access: ExtractStorageAccess, val plan: LowSpacePlan)
+private data class RoutedLowSpacePlan(val access: ExtractStorageAccess, val plan: LowSpacePlan, val identity: String?)
 
 private fun File.canonicalPathOrNull(): String? = runCatching { canonicalPath }.getOrNull()
 
 /** Only the selected source may be elevated. All publication still uses direct app access. */
-private fun classifyExtractStorage(
+private suspend fun classifyExtractStorage(
+    grants: SafGrants,
     archive: File,
     destination: File,
     volumes: List<AppVolume>,
@@ -1137,22 +1265,31 @@ private fun classifyExtractStorage(
         generateSequence(File(target)) { it.parentFile }.firstOrNull { it.exists() }
     }
     val directOutput = target != null && !protected(destination.absolutePath) && !protected(target) &&
-        !providerOnly(target) && closest?.isDirectory == true && closest.canWrite()
+        closest?.isDirectory == true && closest.canWrite()
+    val needsProvider = source != null && (providerOnly(source) || !archive.canRead() || !archive.canWrite())
+    val document = if (directOutput && needsProvider && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+        archive.absolutePath == source && !isAndroidSystemPath(source)
+    ) SafLowSpaceArchiveAccess.resolveDocument(grants, archive, volumes) else null
     val route = when {
-        !directOutput || source == null || providerOnly(source) -> LowSpaceRoute.NONE
+        !directOutput || source == null -> LowSpaceRoute.NONE
+        document != null -> LowSpaceRoute.SAF_SOURCE
+        providerOnly(source) || providerOnly(target) -> LowSpaceRoute.NONE
         !protected(archive.absolutePath) && !protected(source) && archive.canRead() && archive.canWrite() ->
             LowSpaceRoute.DIRECT
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
-            (elevationMode == "shizuku" || elevationMode == "root") &&
-            archive.absolutePath == source && isAndroidDataOrObbPath(source) &&
+            (elevationMode == "shizuku" || elevationMode == "nightzuku" || elevationMode == "root") &&
+            archive.absolutePath == source &&
+            lowSpaceSourceComponents(source, android.os.Process.myUid()) != null &&
             canUseElevatedForPath(source, write = true) ->
             LowSpaceRoute.PRIVILEGED_SOURCE
         else -> LowSpaceRoute.NONE
     }
-    return ExtractStorageAccess(archive, destination, elevationMode, route)
+    return ExtractStorageAccess(archive, destination, elevationMode, route, document)
 }
 
-private fun createBrowserLowSpaceEngine(journalDir: File, source: LowSpaceArchiveAccess? = null): LowSpaceZipEngine =
+private fun createBrowserLowSpaceEngine(
+    journalDir: File, source: LowSpaceArchiveAccess? = null, expectedDirectIdentity: String? = null
+): LowSpaceZipEngine =
     LowSpaceZipEngine(
         journalDir,
         renameNoReplace = { from, to ->
@@ -1162,12 +1299,16 @@ private fun createBrowserLowSpaceEngine(journalDir: File, source: LowSpaceArchiv
                 2
             }
         },
-        archiveAccess = source
+        archiveAccess = source,
+        expectedDirectIdentity = expectedDirectIdentity
     )
 
 private fun savedLowSpaceActor(identity: String): String? = when {
+    identity.startsWith("saf:") -> "saf"
     identity.startsWith("shizuku:2000:") -> "shizuku:2000"
     identity.startsWith("shizuku:0:") -> "shizuku:0"
+    identity.startsWith("nightzuku:2000:") -> "nightzuku:2000"
+    identity.startsWith("nightzuku:0:") -> "nightzuku:0"
     else -> null
 }
 
@@ -1176,6 +1317,7 @@ private fun recoveryUnavailable() = LowSpaceRecoveryResult.Refused(
 )
 
 private suspend fun <T : Any> withBrowserLowSpaceEngine(
+    resolver: ContentResolver,
     route: ExtractStorageAccess,
     journalDir: File,
     writable: Boolean,
@@ -1185,22 +1327,40 @@ private suspend fun <T : Any> withBrowserLowSpaceEngine(
     val savedActor = expectedIdentity?.let(::savedLowSpaceActor)
     if (route.route == LowSpaceRoute.DIRECT) {
         if (savedActor != null) return null
-        return action(createBrowserLowSpaceEngine(journalDir), route.archive, null)
+        val canonical = route.archive.canonicalPathOrNull()?.let(::File) ?: return null
+        val identity = runCatching { directNamedIdentity(canonical).toString() }.getOrNull() ?: return null
+        if (expectedIdentity != null && identity != expectedIdentity) return null
+        return action(createBrowserLowSpaceEngine(journalDir, expectedDirectIdentity = identity), route.archive, identity)
     }
+    if (route.route == LowSpaceRoute.SAF_SOURCE) {
+        val document = route.document ?: return null
+        if (expectedIdentity != null && savedActor != "saf") return null
+        val access = SafLowSpaceArchiveAccess.open(resolver, document, route.archive, writable) ?: return null
+        return access.use {
+            if (expectedIdentity != null && access.identity != expectedIdentity) return null
+            action(createBrowserLowSpaceEngine(journalDir, access), access.archive, access.identity)
+        }
+    }
+    if (savedActor == "saf") return null
     if (route.route != LowSpaceRoute.PRIVILEGED_SOURCE ||
         (expectedIdentity != null && savedActor == null)
     ) return null
     val requiredActor = when (route.elevationMode) {
         "root" -> {
-            if (savedActor != null && savedActor != "shizuku:0") return null
-            "shizuku:0"
+            if (savedActor != null && savedActor != "shizuku:0" && savedActor != "nightzuku:0") return null
+            if (savedActor == "nightzuku:0") "nightzuku:0" else "shizuku:0"
         }
-        "shizuku" -> savedActor
+        "shizuku" -> savedActor?.takeIf { it.startsWith("shizuku:") } ?: if (savedActor == null) null else return null
+        "nightzuku" -> savedActor?.takeIf { it.startsWith("nightzuku:") } ?: if (savedActor == null) null else return null
         else -> return null
     }
     val canonicalSource = route.archive.canonicalPathOrNull()?.let(::File) ?: return null
     if (route.archive.absolutePath != canonicalSource.absolutePath) return null
-    val source = ShizukuEngine.openLowSpaceSource(canonicalSource, writable, requiredActor) ?: return null
+    val source = if (route.elevationMode == "nightzuku" || requiredActor == "nightzuku:0") {
+        NightzukuEngine.openLowSpaceSource(canonicalSource, writable, requiredActor)
+    } else {
+        ShizukuEngine.openLowSpaceSource(canonicalSource, writable, requiredActor)
+    } ?: return null
     // The adapter owns the client descriptor for this single operation; the engine only borrows it.
     val access = try {
         AndroidLowSpaceArchiveAccess(
