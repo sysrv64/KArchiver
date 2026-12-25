@@ -71,3 +71,14 @@ Detailed guides live in the [Wiki](https://github.com/sysrv64/KArchiver/wiki):
 - [Troubleshooting & Logs](https://github.com/sysrv64/KArchiver/wiki/Troubleshooting)
 
 See [SECURITY.md](SECURITY.md) for security guarantees and release verification instructions.
+
+## Acknowledgements
+
+KArchiver is independently implemented, with inspiration and design references from:
+
+- [Tomato](https://github.com/nsh07/Tomato) — inspiration for parts of the Material 3 Expressive UI.
+- [Voyager](https://github.com/AlanHuang99/Voyager) — general design inspiration.
+- [HatchZip](https://github.com/xevrion/hatchzip) — inspiration for the in-place low-space extraction workflow (Molt).
+- [Local1stDotApp/XFiles](https://github.com/Local1stDotApp/XFiles) — design references for passive Root checks, numeric file metadata, and Binder lifecycle handling.
+
+See [NOTICE](NOTICE) for full attributions.
