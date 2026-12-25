@@ -7,9 +7,11 @@ import java.util.zip.CRC32
  * Positive codec values are LZMA2 dictionary sizes. Negative tags match stream_codec in Rust.
  */
 internal object MoltStream {
-    fun zipCodec(method: Int): Int? = when (method) {
+    fun zipCodec(method: Int, flags: Int = 0): Int? = when (method) {
         12 -> -2 // BZIP2
-        93 -> -3 // Zstandard
+        14 -> if (flags and 0x0002 != 0) -12 else -11 // ZIP LZMA1, with/without required EOS
+        20, 93 -> -3 // Historical and current Zstandard method IDs
+        95 -> -13 // XZ
         else -> null
     }
 

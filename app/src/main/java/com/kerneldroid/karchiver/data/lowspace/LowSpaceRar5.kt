@@ -58,9 +58,14 @@ internal object LowSpaceRar5 {
 
     fun parse(source: RandomAccessSource, limits: LowSpaceLimits): StoredArchive {
         val main = header(source, 8)
-        if (main.small() != 1 || main.small() !in listOf(0, 4) || main.number() != 0L ||
-            main.pos != 8 || main.pos != main.bytes.size
-        ) unsupported()
+        if (main.small() != 1 || main.small() !in listOf(0, 4)) unsupported()
+        val mainFlags = main.number()
+        if (mainFlags !in listOf(0L, 4L) || main.pos != 8 || main.pos != main.bytes.size) unsupported()
+        val solidArchive = mainFlags == 4L
+        // Replaying preceding history in reverse extraction is bounded. No
+        // unbounded quadratic traversal or disk-backed decode workspace.
+        val replayBudget = 256L * 1024 * 1024
+        if (solidArchive && source.length > replayBudget) unsupported()
         var offset = PREFIX_SIZE
         var total = 0L
         val entries = ArrayList<StoredMember>()
@@ -101,7 +106,8 @@ internal object LowSpaceRar5 {
             if (fileFlags and 2 != 0) h.word()
             val crc = if (fileFlags and 4 != 0) h.word() else null
             val compression = h.small()
-            if (compression and 64 != 0) unsupported()
+            val solidMember = compression and 64 != 0
+            if (solidMember && !solidArchive) unsupported()
             val method = (compression shr 7) and 7
             if (method > 5) unsupported()
             when (h.small()) {
@@ -139,17 +145,14 @@ internal object LowSpaceRar5 {
                     else -> unsupported() // redirects, versioned files and unknown dependencies
                 }
             }
-            if (directory && (size != 0L || packed != 0L || method != 0)) invalid()
+            if (directory && (size != 0L || packed != 0L || method != 0 || solidMember)) invalid()
             // Our native writer annotates visible, empty directory records with encryption
             // metadata too. They have no ciphertext: require a verifiable password check.
             if (directory && encrypted && (!hasPasswordCheck || crc == null || hash)) unsupported()
             if (!directory && crc == null && !hash) unsupported()
-            val native = encrypted || (!directory && (method != 0 || hash))
+            val native = encrypted || (!directory && (method != 0 || hash || solidMember))
             if (!native && size != packed) invalid()
-            if (native) {
-                val maxOutput = if (encrypted) LowSpaceRarFormat.MAX_CODEC_BYTES else LowSpaceRarFormat.MAX_STREAM_OUTPUT
-                if (size > maxOutput || packed > LowSpaceRarFormat.MAX_CODEC_BYTES || !RustBridge.isLoaded()) unsupported()
-            }
+            if (native && !RustBridge.isLoaded()) unsupported()
             if (entries.size >= limits.maxEntries || size > limits.maxEntryBytes || size > limits.maxTotalBytes - total) {
                 throw LowSpaceException(LowSpaceFailure.RATIO_LIMIT_EXCEEDED, "RAR5 exceeds extraction limits")
             }
@@ -159,8 +162,12 @@ internal object LowSpaceRar5 {
                 throw LowSpaceException(LowSpaceFailure.DUPLICATE_PATH, "Duplicate RAR5 path")
             }
             if (!directory) LowSpaceZipFormat.checkCompressionRatio(relative, packed, size, limits)
+            if (solidArchive && (entries.size >= 64 || size > replayBudget - total)) unsupported()
+            if (solidMember && entries.none { !it.isDirectory }) unsupported()
             entries += StoredMember(relative, directory, offset, data, size, end,
-                crc32 = if (encrypted || directory) null else crc, rar5Encoded = native, encrypted = encrypted)
+                crc32 = if (encrypted || directory) null else crc, rar5Encoded = native, encrypted = encrypted,
+                rar5ReplayIndex = if (solidMember) entries.size else -1,
+                rar5ReplayBytes = if (solidMember) total + size else 0)
             total += size
             offset = end
         }

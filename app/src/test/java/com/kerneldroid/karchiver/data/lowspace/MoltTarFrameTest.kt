@@ -34,7 +34,7 @@ class MoltTarFrameTest {
         assertEquals(1, plan.fileCount)
         val limited = LowSpaceZipEngine(tmp.newFolder(), LowSpaceLimits(maxEntryBytes = 5))
         assertEquals(LowSpaceFailure.RATIO_LIMIT_EXCEEDED, limited.inspect(file, dest).failure)
-        for (bad in listOf(bytes + bytes, bytes.clone().apply { this[lastIndex] = 0 })) {
+        for (bad in listOf(bytes + bytes.copyOf(4), bytes.clone().apply { this[lastIndex] = 0 })) {
             file.writeBytes(bad)
             assertTrue(engine.run(file, dest) is LowSpaceRunResult.Failed)
             assertArrayEquals(bad, file.readBytes())
@@ -51,6 +51,10 @@ class MoltTarFrameTest {
         assertEquals("Molt Zstandard payload", File(output, "отчёт.txt").readText())
         assertArrayEquals(MoltFrame.trailer(LowSpaceFormatKind.ZSTD), file.readBytes())
         assertEquals(LowSpaceFailure.EMPTY, engine.inspect(file, output).failure)
+        file.writeBytes(bytes + bytes)
+        val both = tmp.newFolder()
+        assertTrue(engine.run(file, both, deleteEmptyZip = false) is LowSpaceRunResult.Completed)
+        assertEquals("Molt Zstandard payload".repeat(2), File(both, "отчёт.txt").readText())
     }
 
     @Test fun standaloneCodecsKeepOnlyTheFinalSuffixAndPublishVerifiedBytesBeforeCut() {
@@ -86,7 +90,7 @@ class MoltTarFrameTest {
                 val pos = if (kind == LowSpaceFormatKind.BZIP2) 10 else lastIndex
                 this[pos] = (this[pos].toInt() xor 1).toByte()
             }
-            for (bad in listOf(bytes + bytes, bytes + 0x7f.toByte(), bytes.copyOf(bytes.size - 1), corrupt)) {
+            for (bad in listOf(bytes + bytes.copyOf(4), bytes + 0x7f.toByte(), bytes.copyOf(bytes.size - 1), corrupt)) {
                 src.writeBytes(bad)
                 assertTrue("$kind accepted malformed input", engine.run(src, dest) is LowSpaceRunResult.Failed)
                 assertArrayEquals(bad, src.readBytes())
@@ -104,6 +108,10 @@ class MoltTarFrameTest {
             assertArrayEquals(MoltFrame.trailer(kind), src.readBytes())
             assertArrayEquals(ByteArray(0), com.kerneldroid.karchiver.data.RustBridge.lowspaceDecodeTar(src.readBytes(), codec))
             assertEquals(LowSpaceFailure.EMPTY, engine.inspect(src, output).failure)
+            src.writeBytes(if (kind == LowSpaceFormatKind.XZ) bytes + ByteArray(4) + bytes + ByteArray(8) else bytes + bytes)
+            val both = tmp.newFolder()
+            assertTrue("$kind concatenated", engine.run(src, both, deleteEmptyZip = false) is LowSpaceRunResult.Completed)
+            assertEquals("Plain frame payload\n".repeat(2), File(both, "данные.log").readText())
         }
     }
 
@@ -163,6 +171,167 @@ class MoltTarFrameTest {
             assertEquals("nested payload\n", File(dest, "dir/file.txt").readText())
             assertEquals(LowSpaceFailure.EMPTY, engine.inspect(src, dest).failure)
         }
+    }
+
+    private fun gzip(bytes: ByteArray): ByteArray {
+        val buffer = java.io.ByteArrayOutputStream()
+        java.util.zip.GZIPOutputStream(buffer).use { it.write(bytes) }
+        return buffer.toByteArray()
+    }
+
+    @Test fun largeStandaloneStreamsCountWithoutOutputAndStageOnlyOnce() {
+        org.junit.Assume.assumeTrue(LowSpaceRustBridge.isAvailable())
+        val raw = ByteArray(9 * 1024 * 1024).also { java.util.Random(1).nextBytes(it) }
+        val bytes = gzip(raw)
+        assertTrue(bytes.size > 8 * 1024 * 1024)
+        val journal = tmp.newFolder()
+        val dest = tmp.newFolder()
+        val src = tmp.newFile("large.dat.gz").apply { writeBytes(bytes) }
+        val engine = LowSpaceZipEngine(journal)
+        val plan = engine.inspect(src, dest)
+        assertTrue(plan.toString(), plan.eligible)
+        assertEquals(raw.size.toLong(), plan.totalUncompressedBytes)
+        assertTrue(journal.listFiles()!!.isEmpty())
+        assertTrue(dest.listFiles()!!.isEmpty())
+
+        var calls = 0
+        val paused = engine.run(src, dest, isCancelled = { ++calls > 100 })
+        assertTrue(paused.toString(), paused is LowSpaceRunResult.Paused)
+        assertArrayEquals(bytes, src.readBytes())
+        assertTrue(dest.listFiles()!!.isEmpty())
+
+        val damaged = bytes.copyOf(bytes.size - 5)
+        src.writeBytes(damaged)
+        assertTrue(engine.run(src, dest) is LowSpaceRunResult.Failed)
+        assertArrayEquals(damaged, src.readBytes())
+        assertTrue(dest.listFiles()!!.isEmpty())
+
+        src.writeBytes(bytes)
+        val result = engine.run(src, dest, deleteEmptyZip = false)
+        assertTrue(result.toString(), result is LowSpaceRunResult.Completed)
+        assertArrayEquals(raw, File(dest, "large.dat").readBytes())
+        assertEquals(listOf("large.dat"), dest.list()!!.toList())
+        assertArrayEquals(MoltFrame.trailer(LowSpaceFormatKind.GZIP), src.readBytes())
+
+        // A completed output can be reused after publication/restart without making another copy.
+        src.writeBytes(bytes)
+        val reused = engine.run(src, dest, deleteEmptyZip = false, isCancelled = {
+            assertEquals(listOf("large.dat"), dest.list()!!.toList())
+            false
+        })
+        assertTrue(reused.toString(), reused is LowSpaceRunResult.Completed)
+        assertArrayEquals(raw, File(dest, "large.dat").readBytes())
+    }
+
+    @Test fun largeFrameChangedAtCutLeavesSourceUnshrunk() {
+        org.junit.Assume.assumeTrue(LowSpaceRustBridge.isAvailable())
+        val raw = ByteArray(9 * 1024 * 1024).also { java.util.Random(42).nextBytes(it) }
+        val bytes = gzip(raw)
+        val source = tmp.newFile("racing.gz").apply { writeBytes(bytes) }
+        val changed = bytes.clone().apply { this[2000] = (this[2000].toInt() xor 1).toByte() }
+        val dest = tmp.newFolder()
+        val engine = LowSpaceZipEngine(tmp.newFolder())
+        var mutated = false
+        val result = engine.run(source, dest, deleteEmptyZip = false, onProgress = {
+            if (!mutated && it.phase == LowSpacePhase.SHRINKING) {
+                mutated = true
+                source.writeBytes(changed)
+            }
+        })
+        assertTrue(mutated)
+        assertEquals(LowSpaceFailure.SOURCE_CHANGED, (result as LowSpaceRunResult.Failed).failure)
+        assertArrayEquals(changed, source.readBytes())
+    }
+
+    @Test fun lz4ZeroLengthRawBlockIsNotAnEndMarker() {
+        org.junit.Assume.assumeTrue(LowSpaceRustBridge.isAvailable())
+        val bad = "04224d1860408214000080506c61696e206672616d65207061796c6f61640a00000080"
+            .chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+        val src = tmp.newFile("bad.lz4").apply { writeBytes(bad) }
+        val dest = tmp.newFolder()
+        assertTrue(LowSpaceZipEngine(tmp.newFolder()).run(src, dest) is LowSpaceRunResult.Failed)
+        assertArrayEquals(bad, src.readBytes())
+        assertTrue(dest.listFiles()!!.isEmpty())
+    }
+
+    private fun appendTar(out: java.io.OutputStream, name: String, data: ByteArray) {
+        val header = ByteArray(512)
+        name.toByteArray().copyInto(header)
+        fun octal(value: Int, offset: Int, width: Int) {
+            value.toString(8).padStart(width - 1, '0').toByteArray().copyInto(header, offset)
+        }
+        octal(420,100,8); octal(0,108,8); octal(0,116,8)
+        octal(data.size,124,12); octal(0,136,12)
+        header.fill(32,148,156)
+        header[156] = '0'.code.toByte()
+        "ustar\u000000".toByteArray().copyInto(header,257)
+        octal(header.sumOf { it.toInt() and 255 },148,7)
+        header[155] = 32
+        out.write(header)
+        out.write(data)
+        out.write(ByteArray((512 - data.size % 512) % 512))
+    }
+
+    @Test fun lz4FrameSignatureMayCrossJniChunkBoundary() {
+        org.junit.Assume.assumeTrue(LowSpaceRustBridge.isAvailable())
+        val raw = ByteArray(65519).also { java.util.Random(3).nextBytes(it) }
+        val header = "04224d18604082".chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+        val block = java.nio.ByteBuffer.allocate(4).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+            .putInt(raw.size or Int.MIN_VALUE).array()
+        val frame = header + block + raw + ByteArray(4)
+        assertEquals(65534, frame.size)
+        val src = tmp.newFile("boundary.lz4").apply { writeBytes(frame + frame) }
+        val dest = tmp.newFolder()
+        val result = LowSpaceZipEngine(tmp.newFolder()).run(src, dest, deleteEmptyZip = false)
+        assertTrue(result.toString(), result is LowSpaceRunResult.Completed)
+        assertArrayEquals(raw + raw, File(dest, "boundary").readBytes())
+    }
+
+    @Test fun wrappedTarAboveJournalCountNeverPublishes() {
+        org.junit.Assume.assumeTrue(LowSpaceRustBridge.isAvailable())
+        val tar = java.io.ByteArrayOutputStream().apply {
+            for (i in 0..LowSpaceZipJournal.MAX_ATOMIC_OUTPUTS) {
+                appendTar(this, "item-$i", i.toString().toByteArray())
+            }
+            write(ByteArray(1024))
+        }.toByteArray()
+        val src = tmp.newFile("over-budget.tar.gz").apply { writeBytes(gzip(tar)) }
+        val original = src.readBytes()
+        val dest = tmp.newFolder()
+        val engine = LowSpaceZipEngine(tmp.newFolder())
+        assertFalse(engine.inspect(src, dest).eligible)
+        assertTrue(engine.run(src, dest) is LowSpaceRunResult.Failed)
+        assertArrayEquals(original, src.readBytes())
+        assertTrue(dest.listFiles()!!.isEmpty())
+    }
+
+    @Test fun largeWrappedTarCountsScratchAndAcceptsSplitGzipFrames() {
+        org.junit.Assume.assumeTrue(LowSpaceRustBridge.isAvailable())
+        val raw = ByteArray(9 * 1024 * 1024).also { java.util.Random(2).nextBytes(it) }
+        val tar = java.io.ByteArrayOutputStream().apply {
+            appendTar(this, "nested/main.dat", raw)
+            for (i in 0..89) appendTar(this, "nested/small-$i.txt", "item-$i".toByteArray())
+            appendTar(this, "nested/end.txt", "tail".toByteArray())
+            write(ByteArray(1024))
+        }.toByteArray()
+        val split = tar.size / 2
+        // A valid TAR split across two separately checksummed gzip members.
+        val frames = gzip(tar.copyOfRange(0, split)) + gzip(tar.copyOfRange(split, tar.size))
+        val src = tmp.newFile("large.tar.gz").apply { writeBytes(frames) }
+        val dir = tmp.newFolder()
+        val dest = tmp.newFolder()
+        val engine = LowSpaceZipEngine(dir)
+        val plan = engine.inspect(src, dest)
+        assertTrue(plan.toString(), plan.eligible)
+        assertEquals(92, plan.fileCount)
+        assertTrue(plan.lowSpaceRequiredBytes >= raw.size.toLong() + tar.size + 16L * 1024 * 1024)
+        assertTrue(dir.listFiles()!!.isEmpty())
+        val result = engine.run(src, dest, deleteEmptyZip = false)
+        assertTrue(result.toString(), result is LowSpaceRunResult.Completed)
+        assertArrayEquals(raw, File(dest, "nested/main.dat").readBytes())
+        assertEquals("tail", File(dest, "nested/end.txt").readText())
+        for (i in 0..89) assertEquals("item-$i", File(dest, "nested/small-$i.txt").readText())
+        assertTrue(dir.listFiles()!!.isEmpty())
     }
 
     @Test fun validatesEntireFrameAndLeavesAReadableEmptyTar() {

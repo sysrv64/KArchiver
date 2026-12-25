@@ -57,11 +57,7 @@ internal class LowSpaceZipJournal(private val dir: File) {
 
     fun saveIntent(intent: CutIntent) {
         if (hasPending()) throw LowSpaceException(LowSpaceFailure.JOB_PENDING, "An active cut already exists")
-        dir.mkdirs()
-        writeAtomic(patchFile, intent.patch)
-        writeAtomic(oldPatchFile, intent.oldPatch)
-        // Make both dependencies durable before publishing a state that references them.
-        fsyncDir(dir)
+        intent.outputs?.let { requireAtomicOutputBudget(it.asSequence().map(CutOutput::relativePath)) }
         val props = Properties().apply {
             setProperty("version", if (intent.outputs == null) "2" else "3")
             setProperty("format", intent.formatKind.name)
@@ -104,6 +100,11 @@ internal class LowSpaceZipJournal(private val dir: File) {
             write(body)
         }.toByteArray()
         if (payload.size > MAX_STATE_BYTES) throw corrupt("oversized state")
+        dir.mkdirs()
+        writeAtomic(patchFile, intent.patch)
+        writeAtomic(oldPatchFile, intent.oldPatch)
+        // Make both dependencies durable before publishing a state that references them.
+        fsyncDir(dir)
         FileOutputStream(tmpStateFile).use { out ->
             out.write(payload)
             out.flush()
@@ -238,7 +239,7 @@ internal class LowSpaceZipJournal(private val dir: File) {
         ) throw corrupt("cut dimensions")
         val outputs = if (version == "3") {
             val count = props.getProperty("outputs")?.toIntOrNull()
-                ?.takeIf { it in 0..MAX_BATCH_OUTPUTS } ?: throw corrupt("outputs")
+                ?.takeIf { it in 0..MAX_ATOMIC_OUTPUTS } ?: throw corrupt("outputs")
             List(count) { index ->
                 val directory = props.getProperty("dir.$index")?.toBooleanStrictOrNull()
                     ?: throw corrupt("output kind")
@@ -359,15 +360,44 @@ internal class LowSpaceZipJournal(private val dir: File) {
         Files.deleteIfExists(tmpStateFile.toPath())
     }
 
-    private companion object {
-        const val MAX_STATE_BYTES = 2 * 1024 * 1024
-        const val MAX_PATCH_BYTES = 128 * 1024 * 1024 + 1024
-        const val MAX_BATCH_OUTPUTS = 64
-        const val QUARANTINE_PREFIX = "low-space-quarantine-"
-        val QUARANTINE_ID = Regex("low-space-quarantine-[a-zA-Z0-9_-]{1,80}")
-        const val MAX_QUARANTINES_SCANNED = 128
-        const val MAX_QUARANTINES_SHOWN = 20
-        const val MAX_QUARANTINE_PAYLOAD_BYTES = 32L * 1024L * 1024L
+    companion object {
+        private const val MAX_STATE_BYTES = 2 * 1024 * 1024
+        private const val MAX_PATCH_BYTES = 128 * 1024 * 1024 + 1024
+        // Sequential wrappers may require one indivisible transaction. Ordinary
+        // ZIP/TAR/RAR batches retain their independent 64-item scheduling window.
+        const val MAX_ATOMIC_OUTPUTS = 512
+        private const val ATOMIC_OUTPUT_BUDGET = 1536 * 1024L
+
+        /** Upper bound on Properties.store() escaped path bytes, plus record keys,
+         * sizes and SHA-256 values. Leaves 512 KiB for other journal metadata.
+         * Call at format planning time for an atomic group, before creating outputs.
+         */
+        fun requireAtomicOutputBudget(paths: Sequence<String>) {
+            var count = 0
+            var estimated = 0L
+            for (path in paths) {
+                if (++count > MAX_ATOMIC_OUTPUTS) {
+                    throw LowSpaceException(LowSpaceFailure.RATIO_LIMIT_EXCEEDED, "Atomic batch exceeds journal entry limit")
+                }
+                estimated += 256
+                for (c in path) {
+                    estimated += when {
+                        c.code !in 0x20..0x7e -> 6L
+                        c in " \\=:#!" -> 2L
+                        else -> 1L
+                    }
+                    if (estimated > ATOMIC_OUTPUT_BUDGET) {
+                        throw LowSpaceException(LowSpaceFailure.RATIO_LIMIT_EXCEEDED, "Atomic batch exceeds journal metadata budget")
+                    }
+                }
+            }
+        }
+
+        private const val QUARANTINE_PREFIX = "low-space-quarantine-"
+        private val QUARANTINE_ID = Regex("low-space-quarantine-[a-zA-Z0-9_-]{1,80}")
+        private const val MAX_QUARANTINES_SCANNED = 128
+        private const val MAX_QUARANTINES_SHOWN = 20
+        private const val MAX_QUARANTINE_PAYLOAD_BYTES = 32L * 1024L * 1024L
     }
 
     private fun String.isSha256(): Boolean = length == 64 && all { it in '0'..'9' || it in 'a'..'f' }

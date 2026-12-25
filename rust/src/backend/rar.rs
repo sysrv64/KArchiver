@@ -188,11 +188,30 @@ fn molt_rar_frame(block: &[u8], size: u64, password: &[u8], legacy: bool) -> Opt
     let frame = [prefix, block, end].concat();
     let archive =
         ArchiveReader::read_owned_with_options(frame, molt_options(password, size)).ok()?;
+    validate_molt_member(
+        &archive,
+        legacy,
+        size,
+        prefix.len() as u64,
+        (prefix.len() + block.len()) as u64,
+        password,
+    )?;
+    Some(archive)
+}
+
+fn validate_molt_member(
+    archive: &rars::Archive,
+    legacy: bool,
+    size: u64,
+    start: u64,
+    end: u64,
+    password: &[u8],
+) -> Option<()> {
     let mut members = archive.member_refs();
     let record = members.next()?;
-    // Independently confirm that the block Kotlin pinned contains this one whole record.
-    if record.header_offset()? != prefix.len() as u64
-        || record.packed_range().end != (prefix.len() + block.len()) as u64
+    // Require an exact, complete original record (no extra headers or payload).
+    if record.header_offset()? != start
+        || record.packed_range().end != end
         || members.next().is_some()
     {
         return None;
@@ -216,26 +235,89 @@ fn molt_rar_frame(block: &[u8], size: u64, password: &[u8], legacy: bool) -> Opt
     {
         return None;
     }
-    Some(archive)
+    Some(())
 }
 
-/// Independently verified, bounded output. Sink bytes are provisional until reading
-/// through EOF succeeds: a CRC/hash error may be reported after the last payload byte.
-pub(crate) fn stream_molt_rar(
-    block: &[u8],
+/// RAR5/7 supports streaming both the packed input and the decoded output. The
+/// virtual source consists of canonical single-volume framing around one original
+/// member on the pinned descriptor. Reading to EOF is mandatory for verification.
+pub(crate) fn stream_molt_rar5_source(
+    reader: impl std::io::Read + std::io::Seek + Send + 'static,
+    span: (u64, u64),
+    index: usize,
+    replay_bytes: u64,
     size: u64,
-    legacy: bool,
+    password: &[u8],
+    consume: impl FnMut(&[u8]) -> Option<()>,
+) -> Option<()> {
+    let options = || {
+        molt_options(password, replay_bytes)
+            .with_max_total_output_bytes(replay_bytes)
+            .with_max_rar50_buffered_member_bytes(0)
+            .with_rar50_decode_workers(0)
+    };
+    let archive = ArchiveReader::read_reader_with_options(reader, options()).ok()?;
+    if index == 0 {
+        validate_molt_member(&archive, false, size, span.0, span.1, password)?;
+    } else {
+        // Match independently parsed physical boundaries and ordinal, and bound
+        // the cost of replaying predecessors at every reverse cut.
+        const BUDGET: u64 = 256 * 1024 * 1024;
+        if index >= 64 || replay_bytes > BUDGET || span.1 > BUDGET {
+            return None;
+        }
+        let mut total = 0u64;
+        let mut selected = false;
+        for (i, reference) in archive.member_refs().enumerate() {
+            let member = reference.to_owned();
+            if i > index
+                || member.meta.is_redirection
+                || member.meta.is_split_before
+                || member.meta.is_split_after
+            {
+                return None;
+            }
+            total = total.checked_add(member.meta.unpacked_size)?;
+            if total > replay_bytes {
+                return None;
+            }
+            if !member.meta.is_directory {
+                let hash = matches!(
+                    member.detail,
+                    rars::ArchiveMemberDetail::Rar50Plus {
+                        hash: Some(rars::ArchiveMemberHash::Blake2sp(_)),
+                        ..
+                    }
+                );
+                if member.crc32().is_none() && !hash {
+                    return None;
+                }
+            }
+            if i == index {
+                if !member.is_solid()
+                    || member.meta.is_directory
+                    || member.meta.unpacked_size != size
+                    || reference.header_offset()? != span.0
+                    || reference.packed_range().end != span.1
+                {
+                    return None;
+                }
+                selected = true;
+            }
+        }
+        if !selected || total != replay_bytes {
+            return None;
+        }
+    }
+    let member = archive.open_member(index, options()).ok()?;
+    pump_molt_rar(member, size, consume)
+}
+
+fn pump_molt_rar(
+    mut reader: impl std::io::Read,
+    size: u64,
     mut consume: impl FnMut(&[u8]) -> Option<()>,
 ) -> Option<()> {
-    use std::io::Read;
-    if size > 256 * 1024 * 1024 {
-        return None;
-    }
-    let archive = molt_rar_frame(block, size, &[], legacy)?;
-    if archive.members().next()?.meta.is_encrypted {
-        return None;
-    }
-    let mut reader = archive.open_member(0, molt_options(&[], size)).ok()?;
     let mut buf = vec![0; 64 * 1024];
     let mut left = size;
     loop {
@@ -246,6 +328,25 @@ pub(crate) fn stream_molt_rar(
         left = left.checked_sub(n as u64)?;
         consume(&buf[..n])?;
     }
+}
+
+/// Independently verified, bounded output. Sink bytes are provisional until reading
+/// through EOF succeeds: a CRC/hash error may be reported after the last payload byte.
+pub(crate) fn stream_molt_rar(
+    block: &[u8],
+    size: u64,
+    legacy: bool,
+    consume: impl FnMut(&[u8]) -> Option<()>,
+) -> Option<()> {
+    if size > 256 * 1024 * 1024 {
+        return None;
+    }
+    let archive = molt_rar_frame(block, size, &[], legacy)?;
+    if archive.members().next()?.meta.is_encrypted {
+        return None;
+    }
+    let reader = archive.open_member(0, molt_options(&[], size)).ok()?;
+    pump_molt_rar(reader, size, consume)
 }
 
 #[test]

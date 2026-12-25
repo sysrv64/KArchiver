@@ -203,6 +203,90 @@ internal object LowSpaceRarFormat {
         return StoredArchive(entries, length)
     }
 
+    fun needsSeekableStream(entry: StoredMember): Boolean =
+        entry.rar5Encoded && !entry.isDirectory &&
+            (entry.rar5ReplayIndex >= 0 || entry.memberEndOffset - entry.dataOffset > MAX_CODEC_BYTES || entry.size > MAX_CODEC_BYTES)
+
+    /** Virtual RAR5 archive over the original member on the pinned source; never
+     * duplicate packed bytes or allocate the complete decoded member. The Rust
+     * reader can seek, but its native sink must consume/verify through EOF. */
+    fun streamSeekable(source: RandomAccessSource, entry: StoredMember, password: ByteArray?,
+                       checkCancelled: () -> Unit, consume: (ByteArray, Int, Int) -> Unit) {
+        if (entry.encrypted && (password == null || password.isEmpty())) {
+            throw LowSpaceException(LowSpaceFailure.PASSWORD_REQUIRED, "RAR password required")
+        }
+        val key = password ?: byteArrayOf()
+        val replay = entry.rar5ReplayIndex >= 0
+        val prefix = if (replay) byteArrayOf() else byteArrayOf(82, 97, 114, 33, 26, 7, 1, 0, -59, 26, 51, 50, 3, 1, 0, 0)
+        val trailer = LowSpaceRar5.endHeader
+        val originalStart = if (replay) 0L else entry.memberStartOffset
+        val blockLength = entry.memberEndOffset - originalStart
+        if (blockLength <= 0 || blockLength > Long.MAX_VALUE - prefix.size - trailer.size) invalid("Invalid RAR block length")
+        val dataEnd = prefix.size + blockLength
+        val length = dataEnd + trailer.size
+        var position = 0L
+        val error = java.util.concurrent.atomic.AtomicReference<Exception>()
+        val input = object : java.io.InputStream() {
+            override fun read(): Int {
+                val one = ByteArray(1)
+                return if (read(one, 0, 1) == 1) one[0].toInt() and 255 else -1
+            }
+            override fun reset() { position = 0 }
+            override fun skip(n: Long): Long {
+                val count = n.coerceIn(0L, length - position)
+                position += count
+                return count
+            }
+            override fun read(bytes: ByteArray, offset: Int, len: Int): Int {
+                if (len == 0) return 0
+                if (position >= length) return -1
+                return try {
+                    checkCancelled()
+                    // A read stops at a virtual segment boundary; Rust can request more.
+                    val count = when {
+                        position < prefix.size -> minOf(len, prefix.size - position.toInt()).also {
+                            prefix.copyInto(bytes, offset, position.toInt(), position.toInt() + it)
+                        }
+                        position < dataEnd -> minOf(len.toLong(), dataEnd - position).toInt().also {
+                            source.readFully(originalStart + position - prefix.size, bytes, offset, it)
+                        }
+                        else -> minOf(len.toLong(), length - position).toInt().also {
+                            val start = (position - dataEnd).toInt()
+                            trailer.copyInto(bytes, offset, start, start + it)
+                        }
+                    }
+                    position += count
+                    count
+                } catch (e: Exception) {
+                    error.compareAndSet(null, e)
+                    -1
+                }
+            }
+        }
+        val crc = entry.crc32?.let { CRC32() }
+        var written = 0L
+        val sink = object : java.io.OutputStream() {
+            override fun write(value: Int) = write(byteArrayOf(value.toByte()), 0, 1)
+            override fun write(bytes: ByteArray, offset: Int, len: Int) {
+                checkCancelled()
+                if (len > entry.size - written) invalid("RAR output exceeds declared size")
+                crc?.update(bytes, offset, len)
+                consume(bytes, offset, len)
+                written += len
+            }
+        }
+        val verified = RustBridge.lowspaceStreamRar5Source(input, dataEnd,
+            if (replay) entry.memberStartOffset else prefix.size.toLong(),
+            if (replay) entry.rar5ReplayIndex else 0,
+            if (replay) entry.rar5ReplayBytes else entry.size,
+            entry.size, key, sink)
+        error.get()?.let { throw it }
+        if (!verified || written != entry.size || crc?.value != entry.crc32) {
+            throw LowSpaceException(if (entry.encrypted) LowSpaceFailure.WRONG_PASSWORD else LowSpaceFailure.VERIFY_FAILED,
+                "RAR streamed member verification failed")
+        }
+    }
+
     fun streamLarge(source: RandomAccessSource, entry: StoredMember, checkCancelled: () -> Unit,
                     consume: (ByteArray, Int, Int) -> Unit) {
         check(!entry.encrypted && entry.size in MAX_CODEC_BYTES + 1..MAX_STREAM_OUTPUT)

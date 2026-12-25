@@ -365,6 +365,116 @@ class LowSpaceRarFormatTest {
         assertArrayEquals(rar5.copyOf(16) + LowSpaceRar5.endHeader, archive.readBytes())
     }
 
+    @Test fun streamsRar5WithMoreThanEightMiBPackedIncludingEncryptedFiles() {
+        org.junit.Assume.assumeTrue(LowSpaceRustBridge.isAvailable())
+        val payload = tmp.newFile("large.bin")
+        val rng = java.util.Random(71)
+        payload.outputStream().use { out ->
+            val chunk = ByteArray(4 * 1024)
+            repeat(2304) { rng.nextBytes(chunk); repeat(2) { out.write(chunk) } }
+        }
+        val expected = payload.readBytes()
+        val key = "verified fixture".toByteArray()
+        val native = com.kerneldroid.karchiver.data.RustBridge
+        for (encrypted in listOf(false, true)) {
+            val archive = File(tmp.root, "large-$encrypted.rar")
+            val paths = arrayOf(payload.path)
+            val code = if (encrypted) native.compressWithPasswordOptions(7760, paths, archive.path, 3, key, false)
+                else native.compress(7761, paths, archive.path, 3)
+            assertEquals(native.CODE_OK, code)
+            val original = archive.readBytes()
+            val source = object : RandomAccessSource {
+                override val length = original.size.toLong()
+                override fun readFully(offset: Long, buffer: ByteArray, dstOffset: Int, count: Int) {
+                    assertTrue("Unbounded source transfer of $count bytes", count <= 64 * 1024)
+                    original.copyInto(buffer, dstOffset, offset.toInt(), offset.toInt() + count)
+                }
+                override fun close() = Unit
+            }
+            val entry = LowSpaceRar5.parse(source, LowSpaceLimits()).entries.single()
+            assertTrue("fixture native", entry.rar5Encoded)
+            assertTrue("fixture packed size", entry.memberEndOffset - entry.dataOffset > LowSpaceRarFormat.MAX_CODEC_BYTES)
+            assertEquals(encrypted, entry.encrypted)
+            var written = 0
+            LowSpaceRarFormat.streamSeekable(source, entry, if (encrypted) key else null, {}) { bytes, offset, count ->
+                assertTrue("Unbounded output transfer", count <= 64 * 1024)
+                assertArrayEquals(expected.copyOfRange(written, written + count), bytes.copyOfRange(offset, offset + count))
+                written += count
+            }
+            assertEquals(expected.size, written)
+            val dest = tmp.newFolder()
+            val engine = LowSpaceZipEngine(tmp.newFolder())
+            assertTrue(engine.inspect(archive, dest).eligible)
+            if (encrypted) {
+                val failure = engine.run(archive, dest, password = "bad".toCharArray()) as LowSpaceRunResult.Failed
+                assertEquals(LowSpaceFailure.WRONG_PASSWORD, failure.failure)
+                assertArrayEquals(original, archive.readBytes())
+                assertTrue(dest.listFiles()!!.isEmpty())
+            }
+            val damaged = original.clone().apply {
+                this[entry.dataOffset.toInt() + 16] = (this[entry.dataOffset.toInt() + 16].toInt() xor 0x80).toByte()
+            }
+            archive.writeBytes(damaged)
+            val password = if (encrypted) String(key).toCharArray() else null
+            assertTrue(engine.run(archive, dest, password = password) is LowSpaceRunResult.Failed)
+            assertArrayEquals(damaged, archive.readBytes())
+            assertTrue(dest.listFiles()!!.isEmpty())
+            archive.writeBytes(original)
+            val result = engine.run(archive, dest, false, password = if (encrypted) String(key).toCharArray() else null)
+            assertTrue(result.toString(), result is LowSpaceRunResult.Completed)
+            assertArrayEquals(expected, File(dest, payload.name).readBytes())
+        }
+    }
+
+    @Test fun solidRar5ReplaysEarlierHistoryAndKeepsCompleteVerifiedPrefix() {
+        // Produced with rars 0.13.3 Builder::solid(true), independent first stream,
+        // then two physical members that depend on earlier dictionary history.
+        val bytes = (
+            "526172211a070100dcde5e35030100044abab3581103061c041c00278cc66900000452415253726172732f302e31" +
+            "332e330a6d61726b65722d736368656d613d310afdffc74a1502023404982a20794072c78003000666302e747874" +
+            "c4af31330323fa33def1476b2d0c04828910fff0bd1d7b3ea9a4f817cc3d1d5bb8fc108a3020e5d1286a1d525a76" +
+            "d675fff7ef90b22ca7851502021304982a20794072c7c003000666312e747874c58f1031fe32bfdb5233e4a9b202" +
+            "8cbbffb458625607c21502021304982a20794072c7c003000666322e747874c58f1031fe32bfdb5233e4a9b2028c" +
+            "bbffb45819b23a3503050000"
+        ).chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+        org.junit.Assume.assumeTrue(LowSpaceRustBridge.isAvailable())
+        val expected = "identical data across solid members\n".repeat(150)
+        val source = object : RandomAccessSource {
+            override val length = bytes.size.toLong()
+            override fun readFully(offset: Long, buffer: ByteArray, dstOffset: Int, count: Int) {
+                bytes.copyInto(buffer, dstOffset, offset.toInt(), offset.toInt() + count)
+            }
+            override fun close() = Unit
+        }
+        val entries = LowSpaceRar5.parse(source, LowSpaceLimits()).entries
+        assertEquals(listOf(-1, 1, 2), entries.map { it.rar5ReplayIndex })
+        val archive = tmp.newFile("solid.rar")
+        val dest = tmp.newFolder()
+        val engine = LowSpaceZipEngine(tmp.newFolder())
+        // Damage the first packed member. Later streams depend on its history;
+        // not one byte of the archive should be reclaimed.
+        val bad = bytes.clone().apply { this[entries.first().dataOffset.toInt()] = 0 }
+        archive.writeBytes(bad)
+        val failed = engine.run(archive, dest)
+        assertTrue(failed.toString(), failed is LowSpaceRunResult.Failed)
+        assertArrayEquals(bad, archive.readBytes())
+        assertTrue(dest.listFiles()!!.isEmpty())
+        // The same physical prefix is what remains after a successful suffix cut.
+        // Check independently that it retains the earlier solid member's history.
+        val prefix = bytes.copyOf(entries.last().memberStartOffset.toInt()) + LowSpaceRar5.endHeader
+        archive.writeBytes(prefix)
+        assertEquals(2, engine.inspect(archive, dest).fileCount)
+        assertTrue(engine.run(archive, dest, false) is LowSpaceRunResult.Completed)
+        assertEquals(expected, File(dest, "f0.txt").readText())
+        assertEquals(expected, File(dest, "f1.txt").readText())
+        assertArrayEquals(bytes.copyOf(16) + LowSpaceRar5.endHeader, archive.readBytes())
+        val fullDest = tmp.newFolder()
+        val fullEngine = LowSpaceZipEngine(tmp.newFolder())
+        archive.writeBytes(bytes)
+        assertTrue(fullEngine.run(archive, fullDest, false) is LowSpaceRunResult.Completed)
+        for (i in 0..2) assertEquals(expected, File(fullDest, "f$i.txt").readText())
+    }
+
     @Test fun storedRar5UsesCrcAndRejectsBrokenHeadersOrTrailingData() {
         val bytes = rar5.copyOf(16) + rar5.takeLast(34).toByteArray()
         val source = tmp.newFile("store.cbr")

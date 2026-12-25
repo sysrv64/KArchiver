@@ -3,6 +3,7 @@ package com.kerneldroid.karchiver.data.elevation
 import android.os.ParcelFileDescriptor
 import android.system.Os
 import android.system.OsConstants
+import com.kerneldroid.karchiver.data.lowspace.LowSpaceFormatDetector
 import java.io.Closeable
 import java.io.File
 
@@ -26,7 +27,6 @@ internal class PrivilegedLowSpaceSource(
 
 // AOSP assigns each Android user a separate 100,000-UID range.
 private const val ANDROID_UID_USER_RANGE = 100_000
-private val archiveExtensions = setOf("zip", "cbz", "tar")
 private val appPackageName = Regex("[A-Za-z][A-Za-z0-9_]*(?:\\.[A-Za-z][A-Za-z0-9_]*)+")
 
 /**
@@ -47,7 +47,7 @@ internal fun lowSpaceSourceComponents(path: String, appUid: Int): List<String>? 
     if (names[0] != "storage" || names[1] != "emulated" || names[2] != user ||
         names[3] != "Android" || (names[4] != "data" && names[4] != "obb") ||
         !appPackageName.matches(names[5]) ||
-        names.last().substringAfterLast('.', "").lowercase() !in archiveExtensions
+        !LowSpaceFormatDetector.supportsName(names.last())
     ) return null
     return names
 }

@@ -20,7 +20,11 @@ internal data class StoredMember(
     val encrypted: Boolean = false,
     val sevenZ: SevenZFolder? = null,
     val substream: Int = 0,
-    val sevenZMetadata: SevenZMetadata? = null
+    val sevenZMetadata: SevenZMetadata? = null,
+    /** RAR5/7 solid replay selects this exact original ordinal. Earlier physical
+     * records remain on the pinned source until after this member verifies. */
+    val rar5ReplayIndex: Int = -1,
+    val rar5ReplayBytes: Long = 0
 )
 
 internal class StoredArchive(

@@ -73,6 +73,7 @@ import com.kerneldroid.karchiver.data.elevation.ShizukuEngine
 import com.kerneldroid.karchiver.data.elevation.canUseElevatedForPath
 import com.kerneldroid.karchiver.data.elevation.isAndroidDataOrObbPath
 import com.kerneldroid.karchiver.data.elevation.isAndroidSystemPath
+import com.kerneldroid.karchiver.data.elevation.lowSpaceSourceComponents
 import com.kerneldroid.karchiver.data.formatBytes
 import com.kerneldroid.karchiver.data.lowspace.AndroidLowSpaceArchiveAccess
 import com.kerneldroid.karchiver.data.lowspace.LowSpaceArchiveAccess
@@ -1212,7 +1213,8 @@ private suspend fun classifyExtractStorage(
             LowSpaceRoute.DIRECT
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
             (elevationMode == "shizuku" || elevationMode == "root") &&
-            archive.absolutePath == source && isAndroidDataOrObbPath(source) &&
+            archive.absolutePath == source &&
+            lowSpaceSourceComponents(source, android.os.Process.myUid()) != null &&
             canUseElevatedForPath(source, write = true) ->
             LowSpaceRoute.PRIVILEGED_SOURCE
         else -> LowSpaceRoute.NONE

@@ -24,7 +24,8 @@ class PrivilegedFSService @JvmOverloads constructor(owner: Context? = null) : IP
     private val ownerUid = owner?.applicationInfo?.uid
 
     companion object {
-        const val VERSION: Int = 8
+        // Rebind after source allowlist changes even when the AIDL contract is unchanged.
+        const val VERSION: Int = 9
 
         const val OPEN_MODE_READ = 0
         const val OPEN_MODE_WRITE_TRUNCATE = 1

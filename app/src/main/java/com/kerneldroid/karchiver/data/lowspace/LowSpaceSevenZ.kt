@@ -22,7 +22,9 @@ internal data class SevenZFolder(
     val sizes: List<Long> = emptyList(),
     val blockCrc: Long = 0,
     val streamCodec: Int? = null,
-    val streamFilter: Int = 0
+    val streamFilter: Int = 0,
+    val streamAes: ByteArray? = null,
+    val compressedSize: Long? = null
 )
 
 /** Rewrites the 7z index around untouched, independently decoded packed streams. */
@@ -56,7 +58,8 @@ internal object LowSpaceSevenZ {
             val folder = if (packed == 0L) null else SevenZFolder(
                 row.getJSONArray("folder").bytes(), row.getJSONArray("unpack_sizes").bytes(), row.getBoolean("direct"),
                 parts.map { it.getLong("size") }, row.getLong("crc"), row.optionalLong("stream_codec")?.toInt(),
-                row.optInt("stream_filter", 0)
+                row.optInt("stream_filter", 0),
+                row.optJSONArray("stream_aes")?.bytes(), row.optionalLong("compressed_size")
             )
             LowSpaceZipFormat.checkCompressionRatio(row.getString("name"), packed, row.getLong("size"), limits)
             val directory = row.getBoolean("directory")
@@ -78,6 +81,9 @@ internal object LowSpaceSevenZ {
                     encrypted = row.getBoolean("encrypted"), sevenZ = folder, substream = part, sevenZMetadata = metadata
                 )
                 total += size
+            }
+            if (parts.isNotEmpty()) {
+                LowSpaceZipJournal.requireAtomicOutputBudget(entries.takeLast(parts.size).asSequence().map { it.relativePath })
             }
             at += packed
         }
@@ -207,6 +213,100 @@ internal object LowSpaceSevenZ {
         repeat(8) { write((value ushr (8 * it)).toInt()) }
     }
 
+    /** Decodes one complete folder with bounded buffers. No substream can be
+     * published until the shared decoder, all file CRCs and packed extent pass. */
+    fun streamMembers(
+        source: RandomAccessSource,
+        entries: List<StoredMember>,
+        password: ByteArray?,
+        checkCancelled: () -> Unit,
+        begin: (StoredMember) -> Unit,
+        write: (StoredMember, ByteArray, Int, Int) -> Unit,
+        finish: (StoredMember) -> Unit
+    ) {
+        val first = entries.first()
+        val folder = checkNotNull(first.sevenZ)
+        val codec = checkNotNull(folder.streamCodec)
+        require(first.substream == 0 && entries.size == maxOf(1, folder.sizes.size))
+        require(entries.withIndex().all { (i, entry) -> entry.sevenZ === folder && entry.substream == i })
+        val size = entries.sumOf { it.size }
+        val crc = if (folder.sizes.isEmpty()) first.crc32 else folder.blockCrc
+        var index = 0
+        var completed = 0L
+        var active = false
+        val memberCrc = CRC32()
+        fun nextMember() {
+            while (index < entries.size && !active) {
+                checkCancelled()
+                val entry = entries[index]
+                begin(entry)
+                completed = 0
+                memberCrc.reset()
+                active = true
+                if (entry.size == 0L) {
+                    if (entry.crc32 != 0L) throw verificationFailure()
+                    finish(entry)
+                    active = false
+                    index++
+                }
+            }
+        }
+        fun consume(bytes: ByteArray, off: Int, len: Int) {
+            var at = off
+            val end = off + len
+            while (at < end) {
+                nextMember()
+                val entry = entries.getOrNull(index) ?: throw verificationFailure()
+                val count = minOf(entry.size - completed, (end - at).toLong()).toInt()
+                memberCrc.update(bytes, at, count)
+                write(entry, bytes, at, count)
+                completed += count
+                at += count
+                if (completed == entry.size) {
+                    if (memberCrc.value != entry.crc32) throw verificationFailure()
+                    finish(entry)
+                    active = false
+                    index++
+                }
+            }
+        }
+        val encrypted = folder.streamAes
+        try {
+            if (encrypted == null) {
+                MoltStream.decode(source, first.dataOffset, first.memberEndOffset, size, crc, codec, checkCancelled,
+                    filter = folder.streamFilter, consume = ::consume)
+            } else {
+                if (password == null || password.isEmpty()) {
+                    throw LowSpaceException(LowSpaceFailure.PASSWORD_REQUIRED, "7z password required")
+                }
+                val key = RustBridge.lowspaceSevenZAesKey(encrypted, password)
+                    ?: throw LowSpaceException(LowSpaceFailure.WRONG_PASSWORD, "7z key derivation failed")
+                val decrypted = try {
+                    SevenZAesSource(source, first.dataOffset, first.memberEndOffset, checkNotNull(folder.compressedSize),
+                        key, checkCancelled)
+                } finally {
+                    key.fill(0)
+                }
+                decrypted.use {
+                    MoltStream.decode(it, 0, it.length, size, crc, codec, checkCancelled,
+                        filter = folder.streamFilter, consume = ::consume)
+                    it.verifyComplete()
+                }
+            }
+            // Zero-sized substreams at the end have no decoder output callback.
+            nextMember()
+            if (index != entries.size || active) throw verificationFailure()
+        } catch (failure: LowSpaceException) {
+            if (encrypted != null && failure.failure == LowSpaceFailure.VERIFY_FAILED) {
+                throw LowSpaceException(LowSpaceFailure.WRONG_PASSWORD, "7z encrypted folder verification failed")
+            }
+            throw failure
+        }
+    }
+
+    private fun verificationFailure() =
+        LowSpaceException(LowSpaceFailure.VERIFY_FAILED, "7z substream length or CRC mismatch")
+
     fun decode(source: RandomAccessSource, entry: StoredMember, password: ByteArray?): ByteArray {
         if (entry.encrypted && (password == null || password.isEmpty())) {
             throw LowSpaceException(LowSpaceFailure.PASSWORD_REQUIRED, "7z password required")
@@ -223,6 +323,76 @@ internal object LowSpaceSevenZ {
                 if (entry.encrypted) LowSpaceFailure.WRONG_PASSWORD else LowSpaceFailure.VERIFY_FAILED,
                 "7z member verification failed"
             )
+    }
+}
+
+/** A strictly sequential view of a 7z AES-CBC packed extent. Only the
+ * declared compressed bytes enter the decoder; block padding stays private.
+ * All reads are block-aligned, including short reads from JNI. */
+private class SevenZAesSource(
+    private val source: RandomAccessSource,
+    private var position: Long,
+    private val end: Long,
+    override val length: Long,
+    keyIv: ByteArray,
+    private val checkCancelled: () -> Unit
+) : RandomAccessSource {
+    private var delivered = 0L
+    private val ciphertext = ByteArray(65536)
+    private val plaintext = ByteArray(65536 + 16)
+    private var loaded = 0
+    private var at = 0
+    private val cipher = javax.crypto.Cipher.getInstance("AES/CBC/NoPadding").apply {
+        require(keyIv.size == 48)
+        init(javax.crypto.Cipher.DECRYPT_MODE,
+            javax.crypto.spec.SecretKeySpec(keyIv, 0, 32, "AES"),
+            javax.crypto.spec.IvParameterSpec(keyIv, 32, 16))
+    }
+
+    init {
+        require(length > 0 && end - position == ((length + 15L) and -16L))
+    }
+
+    override fun readFully(offset: Long, buffer: ByteArray, dstOffset: Int, count: Int) {
+        if (offset != delivered || count < 0 || count > length - delivered) {
+            throw LowSpaceException(LowSpaceFailure.VERIFY_FAILED, "Invalid 7z encrypted stream extent")
+        }
+        var out = dstOffset
+        var remaining = count
+        while (remaining > 0) {
+            checkCancelled()
+            if (at == loaded) {
+                val n = minOf(ciphertext.size.toLong(), end - position).toInt()
+                if (n <= 0 || n % 16 != 0) {
+                    throw LowSpaceException(LowSpaceFailure.VERIFY_FAILED, "Truncated 7z encrypted stream")
+                }
+                source.readFully(position, ciphertext, 0, n)
+                position += n
+                loaded = if (position == end) cipher.doFinal(ciphertext, 0, n, plaintext, 0)
+                    else cipher.update(ciphertext, 0, n, plaintext, 0)
+                if (loaded != n) {
+                    throw LowSpaceException(LowSpaceFailure.VERIFY_FAILED, "Unexpected 7z AES buffer length")
+                }
+                at = 0
+            }
+            val n = minOf(remaining, loaded - at)
+            plaintext.copyInto(buffer, out, at, at + n)
+            at += n
+            out += n
+            remaining -= n
+            delivered += n
+        }
+    }
+
+    fun verifyComplete() {
+        if (delivered != length || position != end) {
+            throw LowSpaceException(LowSpaceFailure.VERIFY_FAILED, "Incomplete 7z AES stream")
+        }
+    }
+
+    override fun close() {
+        plaintext.fill(0)
+        ciphertext.fill(0)
     }
 }
 
