@@ -18,6 +18,7 @@ import com.kerneldroid.karchiver.data.CompressFormat
 import com.kerneldroid.karchiver.data.CompressionLevels
 import com.kerneldroid.karchiver.data.ConflictPolicy
 import com.kerneldroid.karchiver.data.BrowserQuickFilter
+import com.kerneldroid.karchiver.data.DirectoryListingResult
 import com.kerneldroid.karchiver.data.FileItem
 import com.kerneldroid.karchiver.data.matchesQuickFilter
 import com.kerneldroid.karchiver.data.FileSystemRepository
@@ -225,6 +226,7 @@ class BrowserViewModel(
 
     private var initialized = false
     private var loadToken = 0
+    private var revealRevision = 0L
     private val deepSearch = DeepSearch(repo) { appCtx?.filesDir?.let(::privateTrashRoot) }
     private var searchJob: Job? = null
     private var searchDebounce: Job? = null
@@ -470,7 +472,7 @@ class BrowserViewModel(
 
     fun setElevationMode(value: String) {
         if (_state.value.elevationMode == value) return
-        _state.value = _state.value.copy(elevationMode = value)
+        _state.value = _state.value.copy(elevationMode = value, fileReveal = null)
         invalidateFolderSize()
         refresh()
     }
@@ -493,7 +495,7 @@ class BrowserViewModel(
 
     fun setHideHidden(value: Boolean) {
         if (_state.value.hideHidden == value) return
-        _state.value = _state.value.copy(hideHidden = value)
+        _state.value = _state.value.copy(hideHidden = value, fileReveal = null)
         refresh()
     }
 
@@ -639,27 +641,18 @@ class BrowserViewModel(
                         )
                     }
                 } else {
-                    val elevated = elevationEngine()
-                    val isRestrictedAndroid = isAndroidDataOrObbPath(s.currentDir.absolutePath) &&
-                        !isOwnAppExternalDataPath(s.currentDir.absolutePath)
-                    val listing = repo.listDirWithStatus(
-                        s.currentDir,
-                        s.sortBy,
-                        s.ascending,
-                        s.foldersFirst,
-                        elevated,
-                        elevatedFirst = elevated != null && ((canBrowseSystem() && isSystemPath(s.currentDir)) || isRestrictedAndroid),
-                        elevationMode = s.elevationMode
-                    )
+                    val listing = listBrowserDirectory(s.currentDir, s)
                     val items = listing.items
                         .asSequence()
-                        .filter { !s.hideHidden || !it.name.startsWith(".") }
-                        .filter { matchesTypeFilter(it, s.typeFilter) }
-                        .filter { it.matchesQuickFilter(s.quickFilter) }
+                        .filter {
+                            val revealed = s.fileReveal?.matches(it, s.currentDir) == true
+                            revealed || ((!s.hideHidden || !it.name.startsWith(".")) &&
+                                matchesTypeFilter(it, s.typeFilter) && it.matchesQuickFilter(s.quickFilter))
+                        }
                         .filter { search.isEmpty || it.matchesSearch(search) }
                         .toList()
                     if (token != loadToken) return@launch
-                    if (search.isEmpty && s.quickFilter == null) {
+                    if (search.isEmpty && s.quickFilter == null && s.fileReveal == null) {
                         cachedDirPath = s.currentDir.absolutePath
                         cachedDirItems = items
                     }
@@ -684,6 +677,52 @@ class BrowserViewModel(
             } finally {
                 if (token == loadToken) _refreshing.value = false
             }
+        }
+    }
+
+    private suspend fun listBrowserDirectory(dir: File, snapshot: BrowserUiState): DirectoryListingResult {
+        val elevated = elevationEngine()
+        val restricted = isAndroidDataOrObbPath(dir.absolutePath) &&
+            !isOwnAppExternalDataPath(dir.absolutePath)
+        val system = snapshot.systemBrowsing && snapshot.elevationMode != "off" && isSystemPath(dir)
+        return repo.listDirWithStatus(
+            dir, snapshot.sortBy, snapshot.ascending, snapshot.foldersFirst, elevated,
+            elevatedFirst = elevated != null && (system || restricted),
+            elevationMode = snapshot.elevationMode
+        )
+    }
+
+    /** Navigate only to a folder that actually contains the requested file.
+     * Use the normal authorized local/SAF/elevated listing, not File.exists alone. */
+    suspend fun revealFileInFolder(file: File): Boolean {
+        val parent = file.takeIf { it.isAbsolute }?.parentFile ?: return false
+        val revision = ++revealRevision
+        val previous = _state.value
+        val listing = try {
+            listBrowserDirectory(parent, previous)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            return false
+        }
+        coroutineContext.ensureActive()
+        val current = _state.value
+        if (revision != revealRevision ||
+            current.currentDir != previous.currentDir ||
+            current.elevationMode != previous.elevationMode ||
+            current.systemBrowsing != previous.systemBrowsing ||
+            !listing.items.hasRevealFile(file)
+        ) return false
+        navigateJob?.cancel()
+        searchDebounce?.cancel()
+        searchDebounce = null
+        commitNavigateTo(parent, BrowserFileReveal(file.absolutePath, revision))
+        return true
+    }
+
+    fun completeFileReveal(revision: Long, found: Boolean) {
+        _state.update { state ->
+            state.copy(fileReveal = state.fileReveal.afterCompletion(revision, found))
         }
     }
 
@@ -716,7 +755,7 @@ class BrowserViewModel(
 
     fun setSystemBrowsing(value: Boolean) {
         if (_state.value.systemBrowsing == value) return
-        _state.value = _state.value.copy(systemBrowsing = value)
+        _state.value = _state.value.copy(systemBrowsing = value, fileReveal = null)
         refresh()
     }
 
@@ -756,6 +795,7 @@ class BrowserViewModel(
     }
 
     fun navigateTo(dir: File) {
+        ++revealRevision
         val elevatedAndroidDir = dir.isAbsolute &&
             _state.value.elevationMode != "off" &&
             isAndroidDataOrObbPath(dir.absolutePath) &&
@@ -773,13 +813,20 @@ class BrowserViewModel(
         }
     }
 
-    private fun commitNavigateTo(dir: File) {
+    private fun commitNavigateTo(dir: File, reveal: BrowserFileReveal? = null) {
         cachedDirPath = null
         cachedDirItems = null
         folderSizeJob?.cancel()
         folderSizeJob = null
         _state.update {
-            it.copy(currentDir = dir, selected = emptySet(), isSelectionMode = false, query = "")
+            it.copy(
+                currentDir = dir, selected = emptySet(), isSelectionMode = false, query = "",
+                fileReveal = reveal,
+                quickFilter = if (reveal != null) null else it.quickFilter,
+                items = if (reveal != null) emptyList() else it.items,
+                accessIssue = if (reveal != null) null else it.accessIssue,
+                isLoading = reveal != null || it.isLoading
+            )
         }
         recordInteraction(dir)
         refresh()
@@ -851,14 +898,14 @@ class BrowserViewModel(
 
     fun setTypeFilter(filter: TypeFilter) {
         if (_state.value.typeFilter == filter) return
-        _state.value = _state.value.copy(typeFilter = filter)
+        _state.value = _state.value.copy(typeFilter = filter, fileReveal = null)
         settingsRepo?.let { repo -> viewModelScope.launch { repo.setDefaultTypeFilter(filter) } }
         refresh()
     }
 
     fun setQuickFilter(filter: BrowserQuickFilter?) {
         if (_state.value.quickFilter == filter) return
-        _state.value = _state.value.copy(quickFilter = filter)
+        _state.value = _state.value.copy(quickFilter = filter, fileReveal = null)
         refresh()
     }
 
@@ -890,6 +937,7 @@ class BrowserViewModel(
             _state.update { s ->
                 s.copy(
                     query = "",
+                    fileReveal = null,
                     items = cached ?: if (s.searchDeep && !s.isSelectionMode) emptyList() else s.items,
                     isLoading = cached == null && s.searchDeep,
                     searchDeep = false,
@@ -905,6 +953,7 @@ class BrowserViewModel(
         _state.update { s ->
             s.copy(
                 query = q,
+                fileReveal = null,
                 items = if (s.searchDeep && !s.isSelectionMode) emptyList() else s.items,
                 isLoading = s.searchDeep || s.isLoading,
                 searchScanned = 0,

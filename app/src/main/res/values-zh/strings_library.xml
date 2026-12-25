@@ -44,6 +44,9 @@
     <string name="library_history_filter_files">文件</string>
     <string name="library_desc_newest_first">最新在前</string>
     <string name="library_desc_oldest_first">最早在前</string>
+    <string name="library_open_in_folder">在文件夹中打开</string>
+    <string name="library_file_location_unavailable">此文件已丢失，或无法访问其所在文件夹</string>
+    <string name="library_file_highlighted">已高亮的文件</string>
     <string name="library_desc_more_options">更多选项</string>
     <string name="library_history_unavailable">此项目已不可用</string>
     <string name="library_history_remove_action">移除</string>

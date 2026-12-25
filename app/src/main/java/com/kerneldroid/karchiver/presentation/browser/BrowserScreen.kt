@@ -192,6 +192,10 @@ fun BrowserScreen(
     }
 
     var searchActive by rememberSaveable { mutableStateOf(false) }
+    var flashingFileRevision by remember { mutableStateOf<Long?>(null) }
+    LaunchedEffect(state.fileReveal?.revision) {
+        if (state.fileReveal?.pending == true) searchActive = false
+    }
     var showSortSheet by rememberSaveable { mutableStateOf(false) }
     var showCompressDialog by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
@@ -763,6 +767,36 @@ fun BrowserScreen(
                 }
                 else -> null
             }
+            val reveal = state.fileReveal
+            val revealIndex = if (!state.isLoading && reveal?.pending == true) {
+                reveal.lazyIndex(state.items, state.currentDir, listHeaderContent != null, vm.canGoUp())
+            } else -1
+            // Wait for the destination listing and its actual lazy-list offsets. The
+            // file stays unselected, so ordinary tap and long-press retain their meaning.
+            LaunchedEffect(reveal?.revision, state.isLoading, state.viewMode, adaptive.isExpanded,
+                revealIndex, searchActive) {
+                if (reveal?.pending != true || state.isLoading || searchActive) return@LaunchedEffect
+                if (revealIndex < 0) {
+                    vm.completeFileReveal(reveal.revision, found = false)
+                    snackbar.showSnackbar(context.getString(R.string.library_file_location_unavailable))
+                    return@LaunchedEffect
+                }
+                when {
+                    state.viewMode == ViewMode.LIST && adaptive.isExpanded ->
+                        tabletGridState.scrollToItem(revealIndex)
+                    state.viewMode == ViewMode.LIST -> listState.scrollToItem(revealIndex)
+                    else -> gridState.scrollToItem(revealIndex)
+                }
+                if (vm.state.value.fileReveal?.revision != reveal.revision) return@LaunchedEffect
+                flashingFileRevision = reveal.revision
+                try {
+                    delay(1800L)
+                } finally {
+                    if (flashingFileRevision == reveal.revision) flashingFileRevision = null
+                    vm.completeFileReveal(reveal.revision, found = true)
+                }
+            }
+            val flashingFilePath = reveal?.takeIf { it.revision == flashingFileRevision }?.path
             val showPullInfo = state.accessIssue == null &&
                 (pullRefreshState.distanceFraction > 0.08f || refreshing)
             LaunchedEffect(showPullInfo, state.currentDir) {
@@ -844,7 +878,8 @@ fun BrowserScreen(
                                 tabletGridState = tabletGridState,
                                 headerContent = listHeaderContent,
                                 contextActions = itemContextActions,
-                                onDropUris = handleDropUris
+                                onDropUris = handleDropUris,
+                                flashingFilePath = flashingFilePath
                             )
                             else -> FileGrid(
                                 state = state,
@@ -856,7 +891,8 @@ fun BrowserScreen(
                                 onSelectionChange = vm::setSelection,
                                 headerContent = listHeaderContent,
                                 contextActions = itemContextActions,
-                                onDropUris = handleDropUris
+                                onDropUris = handleDropUris,
+                                flashingFilePath = flashingFilePath
                             )
                         }
                     }

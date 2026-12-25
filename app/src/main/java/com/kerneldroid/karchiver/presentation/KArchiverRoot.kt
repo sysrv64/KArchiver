@@ -302,6 +302,15 @@ internal fun AppShell(
     val forcedSaf by vm.forcedSaf.collectAsStateWithLifecycle()
     val safAutoFallback by vm.safAutoFallback.collectAsStateWithLifecycle()
     val favoriteOrder by settingsRepo.favoriteOrder.collectAsStateWithLifecycle(initialValue = emptyList())
+    // Match the main drawer's synchronous visual list: persisting a favorite
+    // move must not briefly restore the old row positions after release.
+    val drawerFavorites = remember { mutableStateListOf<String>().apply { addAll(favoriteOrder) } }
+    LaunchedEffect(favoriteOrder) {
+        if (drawerFavorites.toList() != favoriteOrder) {
+            drawerFavorites.clear()
+            drawerFavorites.addAll(favoriteOrder)
+        }
+    }
 
     val drawerOrder = settings?.drawerTabs ?: DEFAULT_DRAWER_TABS
     val storedTabs = remember(drawerOrder) { normalizeDrawerTabs(drawerOrder) }
@@ -405,6 +414,17 @@ internal fun AppShell(
             Toast.makeText(context, R.string.browser_access_reason_not_found, Toast.LENGTH_SHORT).show()
             drawerState.close()
         }
+    }
+
+    suspend fun openLibraryFileInFolder(file: File): Boolean {
+        if (!vm.revealFileInFolder(file)) return false
+        haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
+        navController.navigate(RootRoute.BROWSER) {
+            popUpTo(navController.graph.startDestinationId) { saveState = true }
+            launchSingleTop = true
+            restoreState = true
+        }
+        return true
     }
 
     suspend fun openHistoryEntry(entry: HistoryEntry): Boolean {
@@ -567,7 +587,7 @@ internal fun AppShell(
                 var demoFavoriteDragOffset by remember { mutableStateOf(0f) }
                 var favoriteToggleRect by remember { mutableStateOf<Rect?>(null) }
                 val favoriteRowRects = remember { mutableStateMapOf<Int, Rect>() }
-                val displayedFavorites = if (demoFavorites) listOf("Download", "Documents") else favoriteOrder
+                val displayedFavorites = if (demoFavorites) listOf("Download", "Documents") else drawerFavorites.toList()
                 BoxWithConstraints(
                     modifier = Modifier
                         .fillMaxSize()
@@ -799,8 +819,9 @@ internal fun AppShell(
                                             demoDragIndex = demoFavoriteDragIndex,
                                             demoDragOffsetPx = demoFavoriteDragOffset,
                                             onMove = { from, to ->
-                                                if (!showDrawerGuideOverlay && from in favoriteOrder.indices && to in favoriteOrder.indices) {
-                                                    val moved = favoriteOrder.toMutableList().apply { add(to, removeAt(from)) }
+                                                if (!showDrawerGuideOverlay && from in drawerFavorites.indices && to in drawerFavorites.indices) {
+                                                    drawerFavorites.add(to, drawerFavorites.removeAt(from))
+                                                    val moved = drawerFavorites.toList()
                                                     drawerScope.launch { settingsRepo.setFavoriteOrder(moved) }
                                                 }
                                             }
@@ -1111,6 +1132,7 @@ internal fun AppShell(
             HistoryScreen(
                 onBack = { navController.popBackStack() },
                 onOpenEntry = ::openHistoryEntry,
+                onOpenInFolder = ::openLibraryFileInFolder,
                 viewMode = browserState.viewMode,
                 typeFilter = browserState.typeFilter,
                 hideHidden = browserState.hideHidden,
@@ -1121,6 +1143,7 @@ internal fun AppShell(
         composable(RootRoute.TRASH) {
             TrashScreen(
                 onBack = { navController.popBackStack() },
+                onOpenInFolder = ::openLibraryFileInFolder,
                 elevationMode = settings?.elevationMode ?: "off",
                 viewMode = browserState.viewMode,
                 typeFilter = browserState.typeFilter,
@@ -1133,6 +1156,7 @@ internal fun AppShell(
             RecentsScreen(
                 vm = vm,
                 onBack = { navController.popBackStack() },
+                onOpenInFolder = ::openLibraryFileInFolder,
                 onOpenBrowser = {
                     navController.navigate(RootRoute.BROWSER) {
                         popUpTo(navController.graph.startDestinationId) { saveState = true }

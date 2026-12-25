@@ -96,7 +96,8 @@ data class BrowserUiState(
     val searchCapped: Boolean = false,
     val accessIssue: DirectoryAccessIssue? = null,
     val searchSkippedEncrypted: Int = 0,
-    val searchSkippedLimited: Int = 0
+    val searchSkippedLimited: Int = 0,
+    val fileReveal: BrowserFileReveal? = null
 )
 
 @StringRes

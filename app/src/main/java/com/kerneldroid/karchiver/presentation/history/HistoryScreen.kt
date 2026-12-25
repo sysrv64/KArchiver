@@ -8,6 +8,8 @@ package com.kerneldroid.karchiver.presentation.history
 
 import com.kerneldroid.karchiver.presentation.components.AppSymbols
 import com.kerneldroid.karchiver.presentation.components.Icon
+import com.kerneldroid.karchiver.presentation.components.LibraryOpenFolderItem
+import com.kerneldroid.karchiver.presentation.components.LibraryOpenFolderMenu
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
@@ -164,6 +166,7 @@ private fun hasHiddenPathSegment(path: String, name: String): Boolean {
 fun HistoryScreen(
     onBack: () -> Unit,
     onOpenEntry: suspend (HistoryEntry) -> Boolean,
+    onOpenInFolder: suspend (File) -> Boolean,
     viewMode: ViewMode = ViewMode.LIST,
     typeFilter: TypeFilter = TypeFilter.ALL,
     hideHidden: Boolean = false,
@@ -264,6 +267,14 @@ fun HistoryScreen(
                     actionLabel = removeLabel
                 )
                 if (result == SnackbarResult.ActionPerformed) vm.remove(entry.path)
+            }
+        }
+    }
+
+    fun reveal(entry: HistoryEntry) {
+        scope.launch {
+            if (!onOpenInFolder(File(entry.path))) {
+                snackbar.showSnackbar(resources.getString(R.string.library_file_location_unavailable))
             }
         }
     }
@@ -541,6 +552,8 @@ fun HistoryScreen(
                                             entry = row.entry,
                                             selected = isSelected,
                                             equalShapes = equalShapes,
+                                            showOpenInFolder = !selectionMode && !row.entry.isDirectory,
+                                            onOpenInFolder = { reveal(row.entry) },
                                             onClick = {
                                                 if (selectionMode) {
                                                     haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
@@ -630,6 +643,7 @@ fun HistoryScreen(
                                                 haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
                                                 toggleSelection(row.entry.path)
                                             },
+                                            onOpenInFolder = { reveal(row.entry) },
                                             onCopyPath = {
                                                 copyPath(context, File(row.entry.path), quoteCopyPath)
                                                 val copiedMessage = resources.getString(R.string.library_history_path_copied)
@@ -718,7 +732,8 @@ private fun HistoryItemRow(
     onLongClick: () -> Unit,
     onIconClick: () -> Unit,
     onCopyPath: () -> Unit,
-    onRemove: () -> Unit
+    onRemove: () -> Unit,
+    onOpenInFolder: () -> Unit
 ) {
     val context = LocalContext.current
     val timeLabel = relativeTime(context, entry.lastVisitedAt, now)
@@ -806,6 +821,12 @@ private fun HistoryItemRow(
                             DropdownMenuGroup(
                                 shapes = MenuDefaults.groupShape(index = 0, count = 1)
                             ) {
+                                if (!entry.isDirectory) {
+                                    LibraryOpenFolderItem {
+                                        onMenuOpenChange(false)
+                                        onOpenInFolder()
+                                    }
+                                }
                                 DropdownMenuItem(
                                     text = { Text(stringResource(R.string.library_history_copy_path)) },
                                     leadingIcon = { Icon(AppSymbols.ContentCopy, null, Modifier.size(20.dp)) },
@@ -871,6 +892,8 @@ private fun HistoryGridCard(
     entry: HistoryEntry,
     selected: Boolean,
     equalShapes: Boolean,
+    showOpenInFolder: Boolean,
+    onOpenInFolder: () -> Unit,
     onClick: () -> Unit,
     onLongClick: () -> Unit
 ) {
@@ -939,6 +962,9 @@ private fun HistoryGridCard(
                     textAlign = TextAlign.Center
                 )
             }
+        }
+        if (showOpenInFolder) {
+            LibraryOpenFolderMenu(onOpenInFolder, Modifier.align(Alignment.TopEnd))
         }
         AnimatedVisibility(
             visible = selected,

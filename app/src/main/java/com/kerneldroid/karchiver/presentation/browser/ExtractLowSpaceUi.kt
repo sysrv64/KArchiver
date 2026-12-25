@@ -269,6 +269,7 @@ private data class Quadruple<A, B, C, D>(val first: A, val second: B, val third:
 internal fun UnifiedSpaceAndLowSpaceCard(
     canCheckSpace: Boolean,
     showLowSpaceToggle: Boolean,
+    lowSpaceToggleEnabled: Boolean,
     plan: LowSpacePlan?,
     lowSpaceEnabled: Boolean,
     onToggleLowSpace: (Boolean) -> Unit,
@@ -353,74 +354,78 @@ internal fun UnifiedSpaceAndLowSpaceCard(
                     )
                 }
             }
-            if (canCheckSpace && showLowSpaceToggle) {
-                HorizontalDivider(
-                    modifier = Modifier.padding(horizontal = 14.dp),
-                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
-                )
-            }
-            if (showLowSpaceToggle) {
-                val eligible = plan?.eligible == true
-                // Keep the Extract dialog compact using a single-line M3 segmented mode selector.
-                // Detailed savings, fallback cost, and notes live inside SPACE_CHECK.
-                SingleChoiceSegmentedButtonRow(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 10.dp)
-                ) {
-                    SegmentedButton(
-                        selected = !lowSpaceEnabled,
-                        onClick = { onToggleLowSpace(false) },
-                        shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
-                        icon = {}
-                    ) {
-                        Text(
-                            text = stringResource(R.string.low_space_zip_mode_standard),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+            ExtractOptionVisibility(showLowSpaceToggle) {
+                Column {
+                    if (canCheckSpace) {
+                        HorizontalDivider(
+                            modifier = Modifier.padding(horizontal = 14.dp),
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
                         )
                     }
-                    SegmentedButton(
-                        selected = lowSpaceEnabled && eligible,
-                        onClick = { onToggleLowSpace(true) },
-                        enabled = eligible,
-                        shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
-                        icon = {}
-                    ) {
-                        Text(
-                            text = stringResource(R.string.low_space_zip_mode_low_space),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-                if (hasPendingJob) {
-                    HorizontalDivider(
-                        modifier = Modifier.padding(horizontal = 14.dp),
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
-                    )
-                    Row(
+                    val eligible = lowSpaceToggleEnabled && plan?.eligible == true
+                    // Keep the Extract dialog compact using a single-line M3 segmented mode selector.
+                    // Detailed savings, fallback cost, and notes live inside SPACE_CHECK.
+                    SingleChoiceSegmentedButtonRow(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable(onClick = onResumePending)
-                            .padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            .padding(horizontal = 12.dp, vertical = 10.dp)
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
+                        SegmentedButton(
+                            selected = !lowSpaceEnabled,
+                            onClick = { onToggleLowSpace(false) },
+                            shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
+                            icon = {}
+                        ) {
                             Text(
-                                text = stringResource(R.string.low_space_zip_pending_title),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                            Text(
-                                text = "$pendingJobDone / $pendingJobTotal",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                text = stringResource(R.string.low_space_zip_mode_standard),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
-                        TextButton(onClick = onResumePending) {
-                            Text(stringResource(R.string.low_space_zip_resume))
+                        SegmentedButton(
+                            selected = lowSpaceEnabled,
+                            onClick = { onToggleLowSpace(true) },
+                            enabled = eligible,
+                            shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
+                            icon = {}
+                        ) {
+                            Text(
+                                text = stringResource(R.string.low_space_zip_mode_low_space),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    ExtractOptionVisibility(hasPendingJob) {
+                        Column {
+                            HorizontalDivider(
+                                modifier = Modifier.padding(horizontal = 14.dp),
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable(onClick = onResumePending)
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = stringResource(R.string.low_space_zip_pending_title),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                    Text(
+                                        text = "$pendingJobDone / $pendingJobTotal",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                TextButton(onClick = onResumePending) {
+                                    Text(stringResource(R.string.low_space_zip_resume))
+                                }
+                            }
                         }
                     }
                 }

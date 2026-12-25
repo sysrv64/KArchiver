@@ -8,6 +8,8 @@ package com.kerneldroid.karchiver.presentation.trash
 
 import com.kerneldroid.karchiver.presentation.components.AppSymbols
 import com.kerneldroid.karchiver.presentation.components.Icon
+import com.kerneldroid.karchiver.presentation.components.LibraryOpenFolderItem
+import com.kerneldroid.karchiver.presentation.components.LibraryOpenFolderMenu
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
@@ -131,6 +133,7 @@ private fun hasHiddenPathSegment(path: String, name: String): Boolean {
 @Composable
 fun TrashScreen(
     onBack: () -> Unit,
+    onOpenInFolder: suspend (java.io.File) -> Boolean,
     elevationMode: String = "off",
     viewMode: ViewMode = ViewMode.LIST,
     typeFilter: TypeFilter = TypeFilter.ALL,
@@ -300,6 +303,15 @@ fun TrashScreen(
                 else -> resources.getString(R.string.library_trash_delete_failed)
             }
             scope.launch { snackbar.showSnackbar(message) }
+        }
+    }
+
+    fun reveal(entry: TrashEntry) {
+        scope.launch {
+            // The original path is only historical metadata; the file is still in Trash.
+            if (!onOpenInFolder(java.io.File(entry.storedPath))) {
+                snackbar.showSnackbar(resources.getString(R.string.library_file_location_unavailable))
+            }
         }
     }
 
@@ -574,6 +586,8 @@ fun TrashScreen(
                                     selected = isSelected,
                                     equalShapes = equalShapes,
                                     enabled = !busy,
+                                    showOpenInFolder = !selectionMode && !entry.isDirectory,
+                                    onOpenInFolder = { reveal(entry) },
                                     onClick = {
                                         if (selectionMode) {
                                             haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
@@ -650,6 +664,7 @@ fun TrashScreen(
                                         haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
                                         toggleSelection(entry.id)
                                     },
+                                    onOpenInFolder = { reveal(entry) },
                                     onRestore = { restore(entry) },
                                     onDelete = { pendingDelete = entry }
                                 )
@@ -776,7 +791,8 @@ private fun TrashItemRow(
     onLongClick: () -> Unit,
     onIconClick: () -> Unit,
     onRestore: () -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    onOpenInFolder: () -> Unit
 ) {
     val context = LocalContext.current
     val timeLabel = relativeTime(context, entry.deletedAt, now)
@@ -865,6 +881,12 @@ private fun TrashItemRow(
                             DropdownMenuGroup(
                                 shapes = MenuDefaults.groupShape(index = 0, count = 1)
                             ) {
+                                if (!entry.isDirectory) {
+                                    LibraryOpenFolderItem(enabled && !missing) {
+                                        menuOpen = false
+                                        onOpenInFolder()
+                                    }
+                                }
                                 DropdownMenuItem(
                                     text = { Text(stringResource(R.string.library_desc_restore)) },
                                     leadingIcon = { Icon(AppSymbols.Restore, null, Modifier.size(20.dp)) },
@@ -936,6 +958,8 @@ private fun TrashGridCard(
     selected: Boolean,
     equalShapes: Boolean,
     enabled: Boolean,
+    showOpenInFolder: Boolean,
+    onOpenInFolder: () -> Unit,
     onClick: () -> Unit,
     onLongClick: () -> Unit
 ) {
@@ -1011,6 +1035,9 @@ private fun TrashGridCard(
                     textAlign = TextAlign.Center
                 )
             }
+        }
+        if (showOpenInFolder) {
+            LibraryOpenFolderMenu(onOpenInFolder, Modifier.align(Alignment.TopEnd), enabled && !missing)
         }
         AnimatedVisibility(
             visible = selected,

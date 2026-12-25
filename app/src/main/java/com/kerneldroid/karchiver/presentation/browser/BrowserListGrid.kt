@@ -498,7 +498,8 @@ internal fun FileList(
     tabletGridState: LazyGridState = rememberLazyGridState(),
     headerContent: (@Composable () -> Unit)? = null,
     contextActions: FileContextActions? = null,
-    onDropUris: ((List<Uri>, File, () -> Unit) -> Unit)? = null
+    onDropUris: ((List<Uri>, File, () -> Unit) -> Unit)? = null,
+    flashingFilePath: String? = null
 ) {
     val extra = if (onNavigateUp != null) 1 else 0
     val dragOffset = extra + (if (headerContent != null) 1 else 0)
@@ -576,7 +577,8 @@ internal fun FileList(
                     equalShapes = equalShapes,
                     contextActions = contextActions,
                     onDropUris = onDropUris,
-                    modifier = if (LocalMicroAnimationsEnabled.current) Modifier.animateItem() else Modifier
+                    modifier = (if (LocalMicroAnimationsEnabled.current) Modifier.animateItem() else Modifier)
+                        .fileRevealHighlight(item.file.absolutePath == flashingFilePath)
                 )
             }
             if (state.items.isEmpty() && (!state.isLoading || state.accessIssue != null)) {
@@ -655,7 +657,8 @@ internal fun FileList(
                 equalShapes = equalShapes,
                 contextActions = contextActions,
                 onDropUris = onDropUris,
-                modifier = if (LocalMicroAnimationsEnabled.current) Modifier.animateItem() else Modifier
+                modifier = (if (LocalMicroAnimationsEnabled.current) Modifier.animateItem() else Modifier)
+                    .fileRevealHighlight(item.file.absolutePath == flashingFilePath)
             )
         }
         if (state.items.isEmpty() && (!state.isLoading || state.accessIssue != null)) {
@@ -693,7 +696,8 @@ internal fun FileGrid(
     onSelectionChange: (Set<String>) -> Unit = {},
     headerContent: (@Composable () -> Unit)? = null,
     contextActions: FileContextActions? = null,
-    onDropUris: ((List<Uri>, File, () -> Unit) -> Unit)? = null
+    onDropUris: ((List<Uri>, File, () -> Unit) -> Unit)? = null,
+    flashingFilePath: String? = null
 ) {
     val extra = if (onNavigateUp != null) 1 else 0
     val dragOffset = extra + (if (headerContent != null) 1 else 0)
@@ -765,7 +769,8 @@ internal fun FileGrid(
                 equalShapes = equalShapes,
                 contextActions = contextActions,
                 onDropUris = onDropUris,
-                modifier = if (LocalMicroAnimationsEnabled.current) Modifier.animateItem() else Modifier
+                modifier = (if (LocalMicroAnimationsEnabled.current) Modifier.animateItem() else Modifier)
+                    .fileRevealHighlight(item.file.absolutePath == flashingFilePath)
             )
         }
         if (state.items.isEmpty() && (!state.isLoading || state.accessIssue != null)) {

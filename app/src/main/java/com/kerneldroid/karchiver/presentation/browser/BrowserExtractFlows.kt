@@ -8,6 +8,7 @@ import com.kerneldroid.karchiver.data.storage.SafGrants
 import android.os.Build
 import android.os.Environment
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.SizeTransform
@@ -15,6 +16,8 @@ import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
@@ -206,12 +209,13 @@ internal fun BrowserExtractFlows(
             onInlineVerifyChange(mode == ExtractDialogMode.VERIFY)
         }
 
-        val deletionSnapshot by produceState<ArchiveDeletionPlan?>(null, file.absolutePath) {
+        val deletionSnapshot by produceState<CheckedArchiveDeletion?>(null, file.absolutePath) {
             value = withContext(Dispatchers.IO) {
-                if (isInsideCacheDir(context, file)) null else ArchiveDeletionPlan.capture(file)
+                CheckedArchiveDeletion(file, if (isInsideCacheDir(context, file)) null else ArchiveDeletionPlan.capture(file))
             }
         }
-        val deletionPlan = deletionSnapshot?.takeIf { it.selected == file }
+        val checkedDeletion = deletionSnapshot?.takeIf { it.selected == file }
+        val deletionPlan = checkedDeletion?.plan?.takeIf { it.selected == file }
         val extractBaseDir by produceState(
             initialValue = safeExtractBaseDirFast(context, file, currentDir),
             file.absolutePath,
@@ -254,6 +258,21 @@ internal fun BrowserExtractFlows(
         val lowSpaceAvailable = lowSpaceEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && isLowSpaceArchive
         val showLowSpaceOption = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
             isLowSpaceArchive && displayAccess?.route?.let { it != LowSpaceRoute.NONE } == true
+        // The visible geometry may be reserved or held from a previous classification,
+        // whereas enabled actions must always use the exact current access and plan.
+        val optionSlots = extractOptionSlots(
+            supportsMolt = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && isLowSpaceArchive,
+            hasDestination = checkDestination != null,
+            route = when (displayAccess?.route) {
+                null -> ExtractDisplayRoute.PENDING
+                LowSpaceRoute.DIRECT -> ExtractDisplayRoute.DIRECT
+                LowSpaceRoute.PRIVILEGED_SOURCE, LowSpaceRoute.SAF_SOURCE -> ExtractDisplayRoute.DESCRIPTOR
+                LowSpaceRoute.NONE -> ExtractDisplayRoute.UNAVAILABLE
+            },
+            routeIsCurrent = access != null,
+            deletionChecked = checkedDeletion != null,
+            hasDeletionPlan = deletionPlan != null
+        )
         var spaceRefreshTick by remember(file.absolutePath, checkDestination?.absolutePath) { mutableStateOf(0) }
         LaunchedEffect(needsExistingAccess, descriptorSource) {
             if (needsExistingAccess) useLowSpaceMode = false
@@ -711,64 +730,71 @@ internal fun BrowserExtractFlows(
                                     }
                                 )
 
-                                if (descriptorSource) {
-                                    val title = if (displayAccess?.route == LowSpaceRoute.SAF_SOURCE) {
-                                        R.string.low_space_zip_via_saf
-                                    } else if (elevationMode == "root") {
-                                        R.string.low_space_zip_via_uid_zero
-                                    } else R.string.low_space_zip_via_shizuku
-                                    Text(
-                                        stringResource(title),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    if (displayLowSpacePlan?.eligible == false) {
-                                        Text(
-                                            stringResource(R.string.low_space_zip_privileged_not_ready),
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
+                                ExtractOptionVisibility(descriptorSource || needsExistingAccess) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        if (descriptorSource) {
+                                            val title = if (displayAccess?.route == LowSpaceRoute.SAF_SOURCE) {
+                                                R.string.low_space_zip_via_saf
+                                            } else if (elevationMode == "root") {
+                                                R.string.low_space_zip_via_uid_zero
+                                            } else R.string.low_space_zip_via_shizuku
+                                            Text(
+                                                stringResource(title),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                            if (displayLowSpacePlan?.eligible == false) {
+                                                Text(
+                                                    stringResource(R.string.low_space_zip_privileged_not_ready),
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                        } else if (needsExistingAccess) {
+                                            val routeText = when (elevationMode) {
+                                                "shizuku" -> R.string.low_space_zip_use_shizuku
+                                                "root" -> R.string.low_space_zip_use_root
+                                                else -> R.string.low_space_zip_direct_only
+                                            }
+                                            Text(
+                                                stringResource(routeText),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
                                     }
-                                } else if (needsExistingAccess) {
-                                    val routeText = when (elevationMode) {
-                                        "shizuku" -> R.string.low_space_zip_use_shizuku
-                                        "root" -> R.string.low_space_zip_use_root
-                                        else -> R.string.low_space_zip_direct_only
-                                    }
-                                    Text(
-                                        stringResource(routeText),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
                                 }
                                 // Single unified Material 3 card for space check + low-space mode (Beta).
-                                if ((canCheck && checkDestination != null) || showLowSpaceOption) {
-                                    Spacer(Modifier.height(2.dp))
-                                    UnifiedSpaceAndLowSpaceCard(
-                                        canCheckSpace = canCheck && checkDestination != null,
-                                        showLowSpaceToggle = showLowSpaceOption,
-                                        plan = displayLowSpacePlan,
-                                        lowSpaceEnabled = useLowSpaceMode,
-                                        onToggleLowSpace = { checked ->
-                                            haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
-                                            if (checked && !lowSpaceEnabled) {
-                                                showLowSpaceBetaAlert = true
-                                            } else {
-                                                useLowSpaceMode = checked
-                                                if (checked) extractDeleteAfter = false
+                                ExtractOptionVisibility((canCheck && checkDestination != null) || optionSlots.showMolt) {
+                                    Column {
+                                        Spacer(Modifier.height(2.dp))
+                                        UnifiedSpaceAndLowSpaceCard(
+                                            canCheckSpace = canCheck && checkDestination != null,
+                                            showLowSpaceToggle = optionSlots.showMolt,
+                                            lowSpaceToggleEnabled = optionSlots.enableMolt && lowSpacePlan?.eligible == true,
+                                            plan = displayLowSpacePlan,
+                                            lowSpaceEnabled = useLowSpaceMode,
+                                            onToggleLowSpace = { checked ->
+                                                haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
+                                                if (checked && !lowSpaceEnabled) {
+                                                    showLowSpaceBetaAlert = true
+                                                } else {
+                                                    useLowSpaceMode = checked
+                                                    if (checked) extractDeleteAfter = false
+                                                }
+                                            },
+                                            onOpenSpaceCheck = { mode = ExtractDialogMode.SPACE_CHECK },
+                                            hasPendingJob = pendingForThis && !journalUpdating,
+                                            pendingJobDone = pendingJob?.filesDone ?: 0,
+                                            pendingJobTotal = pendingJob?.filesTotal ?: 0,
+                                            onResumePending = {
+                                                pendingJob?.let { launchLowSpace(File(it.destDir), resumeOnly = true) }
                                             }
-                                        },
-                                        onOpenSpaceCheck = { mode = ExtractDialogMode.SPACE_CHECK },
-                                        hasPendingJob = pendingForThis && !journalUpdating,
-                                        pendingJobDone = pendingJob?.filesDone ?: 0,
-                                        pendingJobTotal = pendingJob?.filesTotal ?: 0,
-                                        onResumePending = {
-                                            pendingJob?.let { launchLowSpace(File(it.destDir), resumeOnly = true) }
-                                        }
-                                    )
+                                        )
+                                    }
                                 }
 
-                                if (pendingForThis && !showLowSpaceOption && !journalUpdating && !isLowSpaceRunning) {
+                                if (pendingForThis && !optionSlots.showMolt && !journalUpdating && !isLowSpaceRunning) {
                                     TextButton(onClick = {
                                         pendingJob?.let { launchLowSpace(File(it.destDir), resumeOnly = true) }
                                     }) { Text(stringResource(R.string.low_space_zip_resume)) }
@@ -799,66 +825,87 @@ internal fun BrowserExtractFlows(
                                     }
                                 }
 
-                                if (useLowSpaceMode && showLowSpaceOption && displayLowSpacePlan?.eligible == true) {
-                                    if (!descriptorSource) Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(12.dp))
-                                            .clickable {
-                                                haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
-                                                deleteEmptyZip = !deleteEmptyZip
-                                            }
-                                            .padding(vertical = 4.dp),
-                                        verticalAlignment = Alignment.CenterVertically
+                                val showMoltDetails = useLowSpaceMode && showLowSpaceOption &&
+                                    displayLowSpacePlan?.eligible == true
+                                ExtractOptionVisibility(showMoltDetails || optionSlots.showDelete) {
+                                    Column(
+                                        modifier = Modifier.animateContentSize(
+                                            animationSpec = KArchiverMotion.snappySize,
+                                            alignment = Alignment.TopStart
+                                        ),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
-                                        Checkbox(checked = deleteEmptyZip, onCheckedChange = { deleteEmptyZip = it })
-                                        Spacer(Modifier.width(8.dp))
-                                        Text(stringResource(R.string.low_space_zip_delete_empty))
-                                    }
-                                    Text(
-                                        text = stringResource(R.string.low_space_zip_confirm_hint),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.padding(horizontal = 4.dp)
-                                    )
-                                } else {
-                                    if (deletionPlan != null && displayAccess?.route == LowSpaceRoute.DIRECT) {
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .clip(RoundedCornerShape(12.dp))
-                                                .clickable {
-                                                    haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
-                                                    extractDeleteAfter = !extractDeleteAfter
-                                                }
-                                                .padding(vertical = 4.dp),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Checkbox(checked = extractDeleteAfter, onCheckedChange = { extractDeleteAfter = it })
-                                            Spacer(Modifier.width(8.dp))
-                                            Text(stringResource(R.string.browser_delete_after_extraction))
-                                        }
-                                        if (extractDeleteAfter && deletionPlan.names.size > 1) {
+                                        if (showMoltDetails) {
+                                            if (!descriptorSource) Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clip(RoundedCornerShape(12.dp))
+                                                    .clickable {
+                                                        haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
+                                                        deleteEmptyZip = !deleteEmptyZip
+                                                    }
+                                                    .padding(vertical = 4.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Checkbox(checked = deleteEmptyZip, onCheckedChange = { deleteEmptyZip = it })
+                                                Spacer(Modifier.width(8.dp))
+                                                Text(stringResource(R.string.low_space_zip_delete_empty))
+                                            }
                                             Text(
-                                                text = deletionPlan.names.joinToString("\n"),
+                                                text = stringResource(R.string.low_space_zip_confirm_hint),
                                                 style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.padding(horizontal = 4.dp)
                                             )
+                                        } else {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clip(RoundedCornerShape(12.dp))
+                                                    .clickable(enabled = optionSlots.enableDelete) {
+                                                        haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
+                                                        extractDeleteAfter = !extractDeleteAfter
+                                                    }
+                                                    .padding(vertical = 4.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Checkbox(
+                                                    checked = extractDeleteAfter,
+                                                    enabled = optionSlots.enableDelete,
+                                                    onCheckedChange = { extractDeleteAfter = it }
+                                                )
+                                                Spacer(Modifier.width(8.dp))
+                                                Text(
+                                                    stringResource(R.string.browser_delete_after_extraction),
+                                                    color = if (optionSlots.enableDelete) MaterialTheme.colorScheme.onSurface
+                                                    else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+                                                )
+                                            }
+                                            val names = deletionPlan?.names.orEmpty()
+                                            if (optionSlots.enableDelete && extractDeleteAfter && names.size > 1) {
+                                                Text(
+                                                    text = names.joinToString("\n"),
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
                                         }
                                     }
                                 }
                                 // Pending jobs can require a password even before inspection succeeds.
                                 val needsPassword = useLowSpaceMode && displayLowSpacePlan?.requiresPassword == true
-                                if (!useLowSpaceMode || needsPassword || pendingForThis) {
-                                    Spacer(Modifier.height(2.dp))
-                                    PasswordField(
-                                        value = password,
-                                        onValueChange = { password = it },
-                                        label = stringResource(
-                                            if (needsPassword) R.string.browser_password_required
-                                            else R.string.browser_password_if_required
+                                ExtractOptionVisibility(!useLowSpaceMode || needsPassword || pendingForThis) {
+                                    Column {
+                                        Spacer(Modifier.height(2.dp))
+                                        PasswordField(
+                                            value = password,
+                                            onValueChange = { password = it },
+                                            label = stringResource(
+                                                if (needsPassword) R.string.browser_password_required
+                                                else R.string.browser_password_if_required
+                                            )
                                         )
-                                    )
+                                    }
                                 }
                             }
                         }
@@ -1157,6 +1204,19 @@ internal fun BrowserExtractFlows(
             onDismiss = { showFolderPicker = false }
         )
     }
+}
+
+private data class CheckedArchiveDeletion(val selected: File, val plan: ArchiveDeletionPlan?)
+
+@Composable
+internal fun ExtractOptionVisibility(visible: Boolean, content: @Composable () -> Unit) {
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(KArchiverMotion.fastFade) +
+            expandVertically(KArchiverMotion.snappySize, expandFrom = Alignment.Top),
+        exit = fadeOut(KArchiverMotion.fastFade) +
+            shrinkVertically(KArchiverMotion.snappySize, shrinkTowards = Alignment.Top)
+    ) { content() }
 }
 
 private data class ExtractRecovery(

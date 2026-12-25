@@ -48,6 +48,7 @@ import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SegmentedListItem
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
@@ -84,10 +85,13 @@ import com.kerneldroid.karchiver.data.history.relativeTime
 import com.kerneldroid.karchiver.presentation.browser.BrowserViewModel
 import com.kerneldroid.karchiver.presentation.browser.LibraryPreview
 import com.kerneldroid.karchiver.presentation.components.EmptyStateView
+import com.kerneldroid.karchiver.presentation.components.DismissibleSnackbarHost
+import com.kerneldroid.karchiver.presentation.components.LibraryOpenFolderMenu
 import com.kerneldroid.karchiver.presentation.components.RoundedTopScaffold
 import com.kerneldroid.karchiver.presentation.components.ScrollTopButton
 import com.kerneldroid.karchiver.presentation.components.SearchOffVector
 import com.kerneldroid.karchiver.presentation.components.horizontalEdgeFade
+import java.io.File
 import kotlinx.coroutines.launch
 
 private enum class RecentsCategory { ARCHIVES, APKS, DOCUMENTS, MEDIA }
@@ -107,12 +111,14 @@ fun RecentsScreen(
     vm: BrowserViewModel,
     onBack: () -> Unit,
     onOpenBrowser: () -> Unit,
+    onOpenInFolder: suspend (File) -> Boolean,
     equalShapes: Boolean = false,
     barLifted: Boolean = false,
 ) {
     val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
+    val snackbar = remember { SnackbarHostState() }
     val listState = rememberLazyListState()
     val gridState = rememberLazyGridState()
     val browserState by vm.state.collectAsStateWithLifecycle()
@@ -177,8 +183,17 @@ fun RecentsScreen(
         }
     }
 
+    fun reveal(item: FileItem) {
+        scope.launch {
+            if (!onOpenInFolder(item.file)) {
+                snackbar.showSnackbar(context.getString(R.string.library_file_location_unavailable))
+            }
+        }
+    }
+
     RoundedTopScaffold(
         barLifted = barLifted,
+        snackbarHost = { DismissibleSnackbarHost(snackbar, Modifier.navigationBarsPadding()) },
         floatingActionButton = {
             ScrollTopButton(
                 visible = showScrollTop,
@@ -335,7 +350,8 @@ fun RecentsScreen(
                                 RecentsGridCard(
                                     item = item,
                                     equalShapes = equalShapes,
-                                    onClick = { open(item) }
+                                    onClick = { open(item) },
+                                    onOpenInFolder = { reveal(item) }
                                 )
                             }
                         }
@@ -371,7 +387,8 @@ fun RecentsScreen(
                                 count = items.size,
                                 now = now,
                                 equalShapes = equalShapes,
-                                onClick = { open(item) }
+                                onClick = { open(item) },
+                                onOpenInFolder = { reveal(item) }
                             )
                         }
                         if (!showEmptyState) {
@@ -396,7 +413,8 @@ private fun RecentsRow(
     count: Int,
     now: Long,
     equalShapes: Boolean,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    onOpenInFolder: () -> Unit
 ) {
     val context = LocalContext.current
     val folderLabel = stringResource(R.string.library_recents_folder)
@@ -417,6 +435,9 @@ private fun RecentsRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
+        },
+        trailingContent = if (item.isDirectory) null else {
+            { LibraryOpenFolderMenu(onOpenInFolder) }
         }
     ) {
         Column {
@@ -449,54 +470,60 @@ private fun RecentsRow(
 private fun RecentsGridCard(
     item: FileItem,
     equalShapes: Boolean,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    onOpenInFolder: () -> Unit
 ) {
     val folderLabel = stringResource(R.string.word_folder)
     val shape = RoundedCornerShape(16.dp)
-    Surface(
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        contentColor = MaterialTheme.colorScheme.onSurface,
-        shape = shape,
-        modifier = Modifier
-            .fillMaxWidth()
-            .then(if (equalShapes) Modifier.height(120.dp) else Modifier)
-            .clip(shape)
-            .combinedClickable(onClick = onClick)
-    ) {
-        Column(
-            modifier = if (equalShapes) {
-                Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 10.dp)
-            } else {
-                Modifier.padding(14.dp)
-            },
-            verticalArrangement = if (equalShapes) {
-                Arrangement.spacedBy(6.dp, Alignment.CenterVertically)
-            } else {
-                Arrangement.spacedBy(8.dp)
-            },
-            horizontalAlignment = Alignment.CenterHorizontally
+    Box {
+        Surface(
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            contentColor = MaterialTheme.colorScheme.onSurface,
+            shape = shape,
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(if (equalShapes) Modifier.height(120.dp) else Modifier)
+                .clip(shape)
+                .combinedClickable(onClick = onClick)
         ) {
-            LibraryPreview(item)
-            Text(
-                text = item.name,
-                style = MaterialTheme.typography.labelMedium,
-                maxLines = if (equalShapes) 1 else 2,
-                overflow = TextOverflow.Ellipsis,
-                textAlign = TextAlign.Center,
+            Column(
                 modifier = if (equalShapes) {
-                    Modifier.basicMarquee(initialDelayMillis = 1200, repeatDelayMillis = 2200)
+                    Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 10.dp)
                 } else {
-                    Modifier
-                }
-            )
-            Text(
-                text = if (item.isDirectory) folderLabel else item.extension.uppercase(),
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = if (equalShapes) 1 else 2,
-                overflow = TextOverflow.Ellipsis,
-                textAlign = TextAlign.Center
-            )
+                    Modifier.padding(14.dp)
+                },
+                verticalArrangement = if (equalShapes) {
+                    Arrangement.spacedBy(6.dp, Alignment.CenterVertically)
+                } else {
+                    Arrangement.spacedBy(8.dp)
+                },
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                LibraryPreview(item)
+                Text(
+                    text = item.name,
+                    style = MaterialTheme.typography.labelMedium,
+                    maxLines = if (equalShapes) 1 else 2,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center,
+                    modifier = if (equalShapes) {
+                        Modifier.basicMarquee(initialDelayMillis = 1200, repeatDelayMillis = 2200)
+                    } else {
+                        Modifier
+                    }
+                )
+                Text(
+                    text = if (item.isDirectory) folderLabel else item.extension.uppercase(),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = if (equalShapes) 1 else 2,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center
+                )
+            }
+        }
+        if (!item.isDirectory) {
+            LibraryOpenFolderMenu(onOpenInFolder, Modifier.align(Alignment.TopEnd))
         }
     }
 }

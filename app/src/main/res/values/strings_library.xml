@@ -44,6 +44,9 @@
     <string name="library_history_filter_files">Files</string>
     <string name="library_desc_newest_first">Newest first</string>
     <string name="library_desc_oldest_first">Oldest first</string>
+    <string name="library_open_in_folder">Open in folder</string>
+    <string name="library_file_location_unavailable">This file is missing or its folder is inaccessible</string>
+    <string name="library_file_highlighted">Highlighted file</string>
     <string name="library_desc_more_options">More options</string>
     <string name="library_history_unavailable">This item is no longer available</string>
     <string name="library_history_remove_action">Remove</string>

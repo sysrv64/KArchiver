@@ -44,6 +44,9 @@
     <string name="library_history_filter_files">Файлы</string>
     <string name="library_desc_newest_first">Сначала новые</string>
     <string name="library_desc_oldest_first">Сначала старые</string>
+    <string name="library_open_in_folder">Открыть в папке</string>
+    <string name="library_file_location_unavailable">Файл отсутствует или его папка недоступна</string>
+    <string name="library_file_highlighted">Подсвеченный файл</string>
     <string name="library_desc_more_options">Ещё</string>
     <string name="library_history_unavailable">Этот элемент больше недоступен</string>
     <string name="library_history_remove_action">Удалить</string>
