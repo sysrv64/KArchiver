@@ -118,7 +118,11 @@ class ArchiveExplorerViewModel(
             safInitJob = viewModelScope.launch(Dispatchers.IO) {
                 repo.safVolumes = runCatching { loadAppVolumes(ctx) }.getOrDefault(emptyList())
                 repo.safPreferredVolumes = runCatching { grants.forcedSaf.first() }.getOrDefault(emptySet())
-                repo.safAutoFallback = runCatching { SettingsRepository(ctx).settings.first().safAutoFallback }.getOrDefault(true)
+                val appSettings = runCatching { SettingsRepository(ctx).settings.first() }.getOrNull()
+                repo.safAutoFallback = appSettings?.safAutoFallback ?: true
+                if (appSettings != null) {
+                    repo.elevatedScopes = appSettings.elevatedScopes
+                }
             }
         }
         if (initialListing != null) {

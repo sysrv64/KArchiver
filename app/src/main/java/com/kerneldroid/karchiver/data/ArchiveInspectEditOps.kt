@@ -20,7 +20,9 @@ internal suspend fun FileSystemRepository.previewArchiveImpl(
         if (isNonRetryableArchiveError(e)) throw e
         tryPfdPreview(archive, password)?.let { return@recoverCatching it }
         val eng = elevated ?: throw e
-        if (archive.canRead()) throw e
+        val isProtected = com.kerneldroid.karchiver.data.elevation.isAndroidDataOrObbPath(archive.absolutePath) ||
+            com.kerneldroid.karchiver.data.elevation.isAndroidSystemPath(archive.absolutePath)
+        if (archive.canRead() && !isProtected) throw e
         previewElevated(archive, password, eng, elevationMode).getOrThrow()
     }
 }
@@ -115,7 +117,9 @@ internal suspend fun FileSystemRepository.searchArchiveContentImpl(
         if (isNonRetryableArchiveError(e)) throw e
         tryPfdSearchArchiveContent(archive, needle, caseSensitive, maxBytes)?.let { return@recoverCatching it }
         val eng = elevated ?: throw e
-        if (archive.canRead() || !canUseElevatedForPath(archive.absolutePath, write = false)) throw e
+        val isProtected = com.kerneldroid.karchiver.data.elevation.isAndroidDataOrObbPath(archive.absolutePath) ||
+            com.kerneldroid.karchiver.data.elevation.isAndroidSystemPath(archive.absolutePath)
+        if ((archive.canRead() && !isProtected) || !canUseElevatedForPath(archive.absolutePath, write = false)) throw e
         if (!RustBridge.isLoaded()) throw e
         val pfd = eng.openReadFd(archive.absolutePath)
         if (pfd != null) {

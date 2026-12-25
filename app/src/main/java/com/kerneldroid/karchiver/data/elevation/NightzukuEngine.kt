@@ -4,8 +4,11 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.system.Os
+import android.system.OsConstants
 import com.kerneldroid.karchiver.data.log.KLog
 import java.io.File
+import kotlinx.coroutines.CancellationException
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -239,5 +242,64 @@ object NightzukuEngine : ElevatedFS by nightzukuFs {
             if (!res.timedOut && res.exitCode == 0) return true
         }
         return false
+    }
+
+    internal suspend fun openLowSpaceSource(
+        file: File,
+        writable: Boolean,
+        requiredActorId: String? = null
+    ): PrivilegedLowSpaceSource? {
+        var opened: PrivilegedLowSpaceSource? = null
+        try {
+            return withContext(Dispatchers.IO) {
+                val ownerUid = appContext?.applicationInfo?.uid ?: return@withContext null
+                val path = file.absolutePath
+                if (lowSpaceSourceComponents(path, ownerUid) == null ||
+                    !canUseElevatedForPath(path, write = writable)
+                ) return@withContext null
+                val uid = nightzukuUid() ?: return@withContext null
+                if (uid != 0 && uid != 2000) return@withContext null
+                val actor = "nightzuku:$uid"
+                if (requiredActorId != null && actor != requiredActorId) return@withContext null
+                opened = nightzukuFs.call("openLowSpaceSource") { service ->
+                    val descriptor = validateFd(service.openLowSpaceSource(path, uid, writable))
+                        ?: return@call null
+                    var taken = false
+                    try {
+                        val st = Os.fstat(descriptor.fileDescriptor)
+                        if (!OsConstants.S_ISREG(st.st_mode) || st.st_nlink != 1L) return@call null
+                        val binder = service.asBinder()
+                        val session = PrivilegedLowSpaceSource(
+                            archive = File(path), descriptor = descriptor, actorId = actor,
+                            device = st.st_dev, inode = st.st_ino, writable = writable
+                        ) {
+                            runCatching {
+                                if (!nightzukuFs.isCurrent(binder, NightClient.getSession()?.binder) ||
+                                    !NightClient.pingBinder() ||
+                                    NightClient.checkSelfPermission() != PackageManager.PERMISSION_GRANTED ||
+                                    NightClient.getUid() != uid ||
+                                    !canUseElevatedForPath(path, write = writable)
+                                ) return@runCatching false
+                                val named = service.openLowSpaceSource(path, uid, false)
+                                    ?: return@runCatching false
+                                named.use {
+                                    val current = Os.fstat(it.fileDescriptor)
+                                    OsConstants.S_ISREG(current.st_mode) && current.st_nlink == 1L &&
+                                        current.st_dev == st.st_dev && current.st_ino == st.st_ino
+                                }
+                            }.getOrDefault(false)
+                        }
+                        taken = true
+                        session
+                    } finally {
+                        if (!taken) runCatching { descriptor.close() }
+                    }
+                }
+                opened
+            }
+        } catch (e: CancellationException) {
+            runCatching { opened?.close() }
+            throw e
+        }
     }
 }

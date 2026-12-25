@@ -72,6 +72,7 @@ import com.kerneldroid.karchiver.R
 import com.kerneldroid.karchiver.data.RustBridge
 import com.kerneldroid.karchiver.data.SettingsRepository
 import com.kerneldroid.karchiver.data.archive.TaskManager
+import com.kerneldroid.karchiver.data.elevation.NightzukuEngine
 import com.kerneldroid.karchiver.data.elevation.ShizukuEngine
 import com.kerneldroid.karchiver.data.elevation.canUseElevatedForPath
 import com.kerneldroid.karchiver.data.elevation.isAndroidDataOrObbPath
@@ -226,7 +227,7 @@ internal fun BrowserExtractFlows(
         val newFolder = remember(extractBaseDir.absolutePath, file, elevationMode) {
             // Give protected sources a useful direct output on their emulated storage volume.
             // "Here" still means the source folder; it uses normal extraction if privileged.
-            val parent = if (elevationMode in setOf("shizuku", "root") &&
+            val parent = if (elevationMode in setOf("shizuku", "nightzuku", "root") &&
                 isAndroidDataOrObbPath(file.absolutePath)
             ) Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS) else extractBaseDir
             File(parent, safeExtractionFolderName(file.name))
@@ -752,7 +753,7 @@ internal fun BrowserExtractFlows(
                                             }
                                         } else if (needsExistingAccess) {
                                             val routeText = when (elevationMode) {
-                                                "shizuku" -> R.string.low_space_zip_use_shizuku
+                                                "shizuku", "nightzuku" -> R.string.low_space_zip_use_shizuku
                                                 "root" -> R.string.low_space_zip_use_root
                                                 else -> R.string.low_space_zip_direct_only
                                             }
@@ -1276,7 +1277,7 @@ private suspend fun classifyExtractStorage(
         !protected(archive.absolutePath) && !protected(source) && archive.canRead() && archive.canWrite() ->
             LowSpaceRoute.DIRECT
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
-            (elevationMode == "shizuku" || elevationMode == "root") &&
+            (elevationMode == "shizuku" || elevationMode == "nightzuku" || elevationMode == "root") &&
             archive.absolutePath == source &&
             lowSpaceSourceComponents(source, android.os.Process.myUid()) != null &&
             canUseElevatedForPath(source, write = true) ->
@@ -1306,6 +1307,8 @@ private fun savedLowSpaceActor(identity: String): String? = when {
     identity.startsWith("saf:") -> "saf"
     identity.startsWith("shizuku:2000:") -> "shizuku:2000"
     identity.startsWith("shizuku:0:") -> "shizuku:0"
+    identity.startsWith("nightzuku:2000:") -> "nightzuku:2000"
+    identity.startsWith("nightzuku:0:") -> "nightzuku:0"
     else -> null
 }
 
@@ -1344,15 +1347,20 @@ private suspend fun <T : Any> withBrowserLowSpaceEngine(
     ) return null
     val requiredActor = when (route.elevationMode) {
         "root" -> {
-            if (savedActor != null && savedActor != "shizuku:0") return null
-            "shizuku:0"
+            if (savedActor != null && savedActor != "shizuku:0" && savedActor != "nightzuku:0") return null
+            if (savedActor == "nightzuku:0") "nightzuku:0" else "shizuku:0"
         }
-        "shizuku" -> savedActor
+        "shizuku" -> savedActor?.takeIf { it.startsWith("shizuku:") } ?: if (savedActor == null) null else return null
+        "nightzuku" -> savedActor?.takeIf { it.startsWith("nightzuku:") } ?: if (savedActor == null) null else return null
         else -> return null
     }
     val canonicalSource = route.archive.canonicalPathOrNull()?.let(::File) ?: return null
     if (route.archive.absolutePath != canonicalSource.absolutePath) return null
-    val source = ShizukuEngine.openLowSpaceSource(canonicalSource, writable, requiredActor) ?: return null
+    val source = if (route.elevationMode == "nightzuku" || requiredActor == "nightzuku:0") {
+        NightzukuEngine.openLowSpaceSource(canonicalSource, writable, requiredActor)
+    } else {
+        ShizukuEngine.openLowSpaceSource(canonicalSource, writable, requiredActor)
+    } ?: return null
     // The adapter owns the client descriptor for this single operation; the engine only borrows it.
     val access = try {
         AndroidLowSpaceArchiveAccess(
