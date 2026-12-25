@@ -100,6 +100,7 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
+import com.kerneldroid.karchiver.presentation.components.EmptyStateView
 import com.kerneldroid.karchiver.presentation.components.KArchiverPasswordField
 import com.kerneldroid.karchiver.presentation.components.horizontalEdgeFade
 import androidx.compose.ui.text.style.TextOverflow
@@ -944,23 +945,12 @@ fun ArchiveExplorerRoute(
                                     readOnlyBanner()
                                 }
                             }
-                            Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
-                                Column(
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Icon(
-                                        AppSymbols.FolderOpen, null,
-                                        modifier = Modifier.size(56.dp),
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    Text(
-                                        stringResource(R.string.archive_empty_folder),
-                                        style = MaterialTheme.typography.titleMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                            }
+                            EmptyStateView(
+                                symbol = AppSymbols.FolderOpen,
+                                title = stringResource(R.string.archive_empty_folder),
+                                filled = true,
+                                modifier = Modifier.fillMaxWidth().weight(1f)
+                            )
                         }
                     }
                     viewMode == ViewMode.LIST -> FileList(

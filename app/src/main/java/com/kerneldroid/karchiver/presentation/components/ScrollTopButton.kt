@@ -23,7 +23,6 @@ import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.kerneldroid.karchiver.R
@@ -66,15 +65,12 @@ fun ScrollTopButton(
         )
     ) {
         if (standalone) {
-            // Keep 16.dp padding inside the alpha graphicsLayer so the offscreen buffer
-            // never clips the FAB shadow halo, while end/bottom match CreateFabMenu.
-            Box(
-                modifier = Modifier
-                    .graphicsLayer { alpha = fabAlpha }
-                    .padding(16.dp)
-            ) {
+            // Keep 16.dp padding on all sides inside AnimatedVisibility so enter/exit fade
+            // layers never clip the FAB shadow halo, while end/bottom match CreateFabMenu.
+            Box(modifier = Modifier.padding(16.dp)) {
                 FloatingActionButton(
                     onClick = onClick,
+                    modifier = Modifier.translucentShadowLayer(fabAlpha, bleed = 16.dp),
                     containerColor = MaterialTheme.colorScheme.tertiaryContainer,
                     contentColor = MaterialTheme.colorScheme.onTertiaryContainer
                 ) {
@@ -82,14 +78,11 @@ fun ScrollTopButton(
                 }
             }
         } else {
-            // All-side shadow-bleed buffer inside alpha graphicsLayer prevents clipped halos.
-            Box(
-                modifier = Modifier
-                    .graphicsLayer { alpha = fabAlpha }
-                    .padding(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 10.dp)
-            ) {
+            // All-side shadow-bleed buffer preserves the original position above CreateFabMenu.
+            Box(modifier = Modifier.padding(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 12.dp)) {
                 SmallFloatingActionButton(
                     onClick = onClick,
+                    modifier = Modifier.translucentShadowLayer(fabAlpha, bleed = 16.dp),
                     containerColor = MaterialTheme.colorScheme.tertiaryContainer,
                     contentColor = MaterialTheme.colorScheme.onTertiaryContainer
                 ) {

@@ -10,6 +10,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.Alignment
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.compositionLocalOf
@@ -152,10 +153,12 @@ internal fun LibraryPreview(item: FileItem, available: Boolean = true) {
         val canPreview = available && (
             item.canShowThumbnail && (!svg || glimpse) || item.isApkBundle && glimpse
         )
+        val isAppFolder = available && glimpse && item.isDirectory &&
+            InstalledAppIconSafety.extractAndroidAppFolderPackage(item.file) != null
         // History and Trash carry event timestamps rather than actual file
         // mtimes. Resolve the real file metadata off Main before using a
         // shared thumbnail cache; Recents uses the same preview path.
-        key(item.file, item.size, item.lastModified, canPreview) {
+        key(item.file, item.size, item.lastModified, canPreview, isAppFolder) {
             val source by produceState<FileItem?>(initialValue = null) {
                 if (canPreview) value = withContext(Dispatchers.IO) {
                     try {
@@ -173,7 +176,7 @@ internal fun LibraryPreview(item: FileItem, available: Boolean = true) {
             }
             FileLeadingContent(
                 source ?: item, MaterialTheme.colorScheme.onSurfaceVariant, Modifier,
-                canPreview && source != null
+                (canPreview && source != null) || isAppFolder
             )
         }
     }
@@ -197,6 +200,35 @@ internal fun FileLeadingContent(
 ) {
     val apkSvgEnabled = LocalApkSvgPreviews.current
     if (item.isDirectory) {
+        if (apkSvgEnabled && enableThumbnails) {
+            val appPackage = remember(item.file.absolutePath) {
+                InstalledAppIconSafety.extractAndroidAppFolderPackage(item.file)
+            }
+            if (appPackage != null) {
+                val context = LocalContext.current
+                val configuration = Configuration(LocalConfiguration.current)
+                key(appPackage, configuration, context) {
+                    val appBitmap by produceState<Bitmap?>(initialValue = null) {
+                        value = InstalledAppIconLoader.load(context, appPackage)
+                    }
+                    val bitmap = appBitmap
+                    if (bitmap == null) {
+                        FolderIcon(item.name, tint, iconModifier)
+                    } else {
+                        Image(
+                            bitmap = bitmap.asImageBitmap(),
+                            contentDescription = null,
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(3.dp)
+                                .clip(CircleShape)
+                        )
+                    }
+                }
+                return
+            }
+        }
         FolderIcon(item.name, tint, iconModifier)
         return
     }

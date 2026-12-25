@@ -68,8 +68,10 @@ import com.kerneldroid.karchiver.data.formatBytes
 import com.kerneldroid.karchiver.data.history.relativeTime
 import com.kerneldroid.karchiver.presentation.browser.BrowserViewModel
 import com.kerneldroid.karchiver.presentation.browser.LibraryPreview
+import com.kerneldroid.karchiver.presentation.components.EmptyStateView
 import com.kerneldroid.karchiver.presentation.components.RoundedTopScaffold
 import com.kerneldroid.karchiver.presentation.components.ScrollTopButton
+import com.kerneldroid.karchiver.presentation.components.SearchOffVector
 import com.kerneldroid.karchiver.presentation.components.horizontalEdgeFade
 import kotlinx.coroutines.launch
 
@@ -294,7 +296,7 @@ fun RecentsScreen(
                                 )
                             }
                             if (showEmptyState) {
-                                RecentsEmptyState(Modifier.weight(1f))
+                                RecentsEmptyState(hasAny = rawItems.isNotEmpty(), modifier = Modifier.weight(1f))
                             }
                         }
                     }
@@ -368,24 +370,21 @@ private fun RecentsRow(
 }
 
 @Composable
-private fun RecentsEmptyState(modifier: Modifier = Modifier) {
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .padding(horizontal = 16.dp),
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Text(
-            text = stringResource(R.string.library_recents_empty_title),
-            style = MaterialTheme.typography.titleMedium,
-            color = MaterialTheme.colorScheme.onSurface
+private fun RecentsEmptyState(hasAny: Boolean, modifier: Modifier = Modifier) {
+    if (hasAny) {
+        EmptyStateView(
+            imageVector = SearchOffVector,
+            title = stringResource(R.string.library_history_empty_filtered_title),
+            subtitle = stringResource(R.string.library_history_empty_filtered_sub),
+            modifier = modifier
         )
-        Text(
-            text = stringResource(R.string.library_recents_empty_sub),
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(top = 6.dp)
+    } else {
+        EmptyStateView(
+            symbol = AppSymbols.Schedule,
+            title = stringResource(R.string.library_recents_empty_title),
+            subtitle = stringResource(R.string.library_recents_empty_sub),
+            filled = false,
+            modifier = modifier
         )
     }
 }

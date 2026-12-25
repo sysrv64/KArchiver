@@ -53,6 +53,7 @@ import androidx.compose.animation.core.snap
 import com.kerneldroid.karchiver.ui.theme.KArchiverMotion
 import com.kerneldroid.karchiver.ui.theme.LocalMicroAnimationsEnabled
 import com.kerneldroid.karchiver.data.FileItem
+import com.kerneldroid.karchiver.data.FormatRegistry
 import com.kerneldroid.karchiver.data.formatBytes
 import com.kerneldroid.karchiver.data.storage.AppVolume
 import com.kerneldroid.karchiver.presentation.storage.deepestVolumeFor
@@ -542,7 +543,6 @@ internal fun ancestorsOf(
 }
 
 @Composable
-@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 internal fun FolderPullInfoCard(
     currentDir: File,
     items: List<FileItem>,
@@ -550,8 +550,20 @@ internal fun FolderPullInfoCard(
     isCalculatingSize: Boolean,
     modifier: Modifier = Modifier
 ) {
-    val folderCount = remember(items) { items.count { it.isDirectory } }
-    val fileCount = remember(items) { items.count { !it.isDirectory } }
+    val (folderCount, fileCount, archiveCount) = remember(items) {
+        var folders = 0
+        var files = 0
+        var archives = 0
+        for (item in items) {
+            if (item.isDirectory) {
+                folders++
+            } else {
+                files++
+                if (FormatRegistry.isArchiveFile(item.name)) archives++
+            }
+        }
+        Triple(folders, files, archives)
+    }
     val storageStats by produceState<Pair<Long, Long>?>(initialValue = null, currentDir.absolutePath) {
         value = withContext(Dispatchers.IO) {
             runCatching {
@@ -560,6 +572,25 @@ internal fun FolderPullInfoCard(
             }.getOrNull()
         }
     }
+    val foldersText = pluralStringResource(R.plurals.browser_pull_folders, folderCount, folderCount)
+    val filesText = pluralStringResource(R.plurals.browser_pull_files, fileCount, fileCount)
+    val archivesText = pluralStringResource(R.plurals.browser_pull_archives, archiveCount, archiveCount)
+    val breakdownText = when {
+        folderCount > 0 && fileCount > 0 -> "$foldersText · $filesText"
+        folderCount == 0 && archiveCount > 0 && archiveCount < fileCount -> "$filesText · $archivesText"
+        folderCount == 0 && archiveCount > 0 && archiveCount == fileCount -> archivesText
+        folderCount > 0 -> foldersText
+        fileCount > 0 -> filesText
+        else -> stringResource(R.string.empty_folder)
+    }
+    val usedFraction = storageStats?.let { (freeBytes, totalBytes) ->
+        if (totalBytes > 0L) ((totalBytes - freeBytes).toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f) else 0f
+    } ?: 0f
+    val usedPercent = (usedFraction * 100f).toInt()
+    val lowSpace = storageStats?.let { (freeBytes, totalBytes) ->
+        totalBytes > 0L && freeBytes < totalBytes * 0.1
+    } == true
+
     Surface(
         shape = RoundedCornerShape(20.dp),
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -571,89 +602,89 @@ internal fun FolderPullInfoCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                SymbolIcon(
-                    symbol = AppSymbols.Folder,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    filled = true,
-                    modifier = Modifier.size(18.dp)
-                )
-                Text(
-                    text = stringResource(R.string.browser_pull_counts, folderCount, fileCount),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1
-                )
-            }
-            androidx.compose.foundation.layout.FlowRow(
-                itemVerticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-                modifier = Modifier.fillMaxWidth()
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                storageStats?.let { (freeBytes, totalBytes) ->
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        SymbolIcon(
+                            symbol = AppSymbols.Folder,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            filled = true,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        if (isCalculatingSize) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(12.dp),
+                                strokeWidth = 1.5.dp,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                text = stringResource(R.string.browser_pull_folder_size_calculating),
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        } else {
+                            Text(
+                                text = folderSizeBytes?.let(::formatBytes) ?: "—",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
                     Text(
-                        text = stringResource(
-                            R.string.browser_pull_free_space,
-                            formatBytes(freeBytes),
-                            formatBytes(totalBytes)
-                        ),
+                        text = breakdownText,
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                if (isCalculatingSize) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                storageStats?.let { (freeBytes, _) ->
+                    Column(
+                        horizontalAlignment = Alignment.End,
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(11.dp),
-                            strokeWidth = 1.5.dp,
-                            color = MaterialTheme.colorScheme.primary
+                        Text(
+                            text = stringResource(R.string.browser_pull_free_short, formatBytes(freeBytes)),
+                            style = MaterialTheme.typography.titleSmall,
+                            color = if (lowSpace) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1
                         )
                         Text(
-                            text = stringResource(R.string.browser_pull_folder_size_calculating),
+                            text = stringResource(R.string.library_home_percent_used, usedPercent),
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = if (lowSpace) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1
                         )
                     }
-                } else if (folderSizeBytes == null) {
-                    Text(
-                        text = stringResource(R.string.browser_pull_folder_size, "—"),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1
-                    )
-                } else {
-                    Text(
-                        text = stringResource(R.string.browser_pull_folder_size, formatBytes(folderSizeBytes)),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary,
-                        maxLines = 1
-                    )
                 }
             }
-            storageStats?.let { (freeBytes, totalBytes) ->
+            storageStats?.let { (_, totalBytes) ->
                 if (totalBytes > 0L) {
-                    val freeFraction = (freeBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
                     LinearProgressIndicator(
-                        progress = { freeFraction },
+                        progress = { usedFraction },
+                        color = if (lowSpace) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                        trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(3.dp)
-                            .clip(RoundedCornerShape(50)),
-                        trackColor = MaterialTheme.colorScheme.surfaceContainerHighest
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(50))
                     )
                 }
             }

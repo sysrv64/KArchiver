@@ -62,6 +62,7 @@ import com.kerneldroid.karchiver.data.archive.ArchiveTask
 import com.kerneldroid.karchiver.data.archive.TaskKind
 import com.kerneldroid.karchiver.data.archive.TaskManager
 import com.kerneldroid.karchiver.data.archive.TaskStatus
+import com.kerneldroid.karchiver.presentation.components.EmptyStateView
 import com.kerneldroid.karchiver.presentation.components.RoundedTopScaffold
 import com.kerneldroid.karchiver.presentation.components.SectionHeader
 
@@ -377,23 +378,10 @@ private fun FinishedTaskRow(
 
 @Composable
 private fun ProcessesEmptyState() {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(horizontal = 32.dp),
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Text(
-            text = stringResource(R.string.archive_no_tasks),
-            style = MaterialTheme.typography.titleMedium,
-            color = MaterialTheme.colorScheme.onSurface
-        )
-        Text(
-            text = stringResource(R.string.archive_no_tasks_hint),
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(top = 6.dp)
-        )
-    }
+    EmptyStateView(
+        symbol = AppSymbols.CheckCircle,
+        title = stringResource(R.string.archive_no_tasks),
+        subtitle = stringResource(R.string.archive_no_tasks_hint),
+        filled = false
+    )
 }

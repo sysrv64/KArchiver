@@ -75,6 +75,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import com.kerneldroid.karchiver.data.formatBytes
 import com.kerneldroid.karchiver.data.FormatRegistry
+import com.kerneldroid.karchiver.data.TypeFilter
+import com.kerneldroid.karchiver.presentation.components.EmptyStateView
+import com.kerneldroid.karchiver.presentation.components.SearchOffVector
 import com.kerneldroid.karchiver.presentation.components.rememberAdaptiveLayoutInfo
 import java.io.File
 import java.text.SimpleDateFormat
@@ -581,6 +584,7 @@ internal fun FileList(
                     } else {
                         EmptyState(
                             query = state.query,
+                            filtered = state.quickFilter != null || state.typeFilter != TypeFilter.ALL,
                             modifier = Modifier.fillMaxWidth().padding(vertical = 48.dp).let { if (LocalMicroAnimationsEnabled.current) it.animateItem() else it }
                         )
                     }
@@ -659,6 +663,7 @@ internal fun FileList(
                 } else {
                     EmptyState(
                         query = state.query,
+                        filtered = state.quickFilter != null || state.typeFilter != TypeFilter.ALL,
                         modifier = Modifier.fillMaxWidth().padding(vertical = 48.dp).let { if (LocalMicroAnimationsEnabled.current) it.animateItem() else it }
                     )
                 }
@@ -767,6 +772,7 @@ internal fun FileGrid(
                 } else {
                     EmptyState(
                         query = state.query,
+                        filtered = state.quickFilter != null || state.typeFilter != TypeFilter.ALL,
                         modifier = Modifier.fillMaxWidth().padding(vertical = 48.dp)
                     )
                 }
@@ -1162,23 +1168,24 @@ private fun FileGridCard(
 
 
 @Composable
-internal fun EmptyState(query: String, modifier: Modifier = Modifier.fillMaxSize()) {
-    Box(modifier, contentAlignment = Alignment.Center) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Icon(
-                AppSymbols.FolderOpen, null,
-                modifier = Modifier.size(56.dp),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Text(
-                stringResource(if (query.isBlank()) R.string.empty_folder else R.string.browser_nothing_found),
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
+internal fun EmptyState(
+    query: String,
+    filtered: Boolean = false,
+    modifier: Modifier = Modifier.fillMaxSize()
+) {
+    if (query.isNotBlank() || filtered) {
+        EmptyStateView(
+            imageVector = SearchOffVector,
+            title = stringResource(R.string.browser_nothing_found),
+            modifier = modifier
+        )
+    } else {
+        EmptyStateView(
+            symbol = AppSymbols.FolderOpen,
+            title = stringResource(R.string.empty_folder),
+            filled = true,
+            modifier = modifier
+        )
     }
 }
 

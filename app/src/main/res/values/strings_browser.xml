@@ -168,10 +168,21 @@
       <string name="action_favorites_remove_selected">Remove favorites</string>
       <string name="action_favorites_invert">Invert favorites</string>
       <string name="browser_favorites_updated">Favorites updated</string>
-      <string name="browser_pull_free_space">Free %1$s / %2$s</string>
-      <string name="browser_pull_folder_size">Size %1$s</string>
+      <string name="browser_pull_free_short">%1$s free</string>
       <string name="browser_pull_folder_size_calculating">Calculating…</string>
       <string name="browser_pull_counts">%1$d folders • %2$d files</string>
+      <plurals name="browser_pull_folders">
+          <item quantity="one">%1$d folder</item>
+          <item quantity="other">%1$d folders</item>
+      </plurals>
+      <plurals name="browser_pull_files">
+          <item quantity="one">%1$d file</item>
+          <item quantity="other">%1$d files</item>
+      </plurals>
+      <plurals name="browser_pull_archives">
+          <item quantity="one">%1$d archive</item>
+          <item quantity="other">%1$d archives</item>
+      </plurals>
     <string name="browser_invert_selection">Invert selection</string>
     <string name="browser_search_history_clear">Clear</string>
     <string name="browser_batch_rename_title">Batch rename (%1$d)</string>

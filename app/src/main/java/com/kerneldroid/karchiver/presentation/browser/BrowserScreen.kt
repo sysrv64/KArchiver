@@ -49,6 +49,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.SuggestionChip
 import com.kerneldroid.karchiver.data.BrowserQuickFilter
+import com.kerneldroid.karchiver.data.TypeFilter
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
@@ -415,7 +416,9 @@ fun BrowserScreen(
                     slideOutVertically(KArchiverMotion.snappySpatial) { it / 3 }
             ) {
                 Column(
-                    modifier = Modifier.navigationBarsPadding(),
+                    modifier = Modifier
+                        .navigationBarsPadding()
+                        .padding(top = 16.dp),
                     horizontalAlignment = Alignment.End,
                     verticalArrangement = Arrangement.spacedBy(0.dp)
                 ) {
@@ -820,7 +823,10 @@ fun BrowserScreen(
                                     }
                                 }
                                 Box(Modifier.fillMaxWidth().weight(1f)) {
-                                    EmptyState(query = state.query)
+                                    EmptyState(
+                                        query = state.query,
+                                        filtered = state.quickFilter != null || state.typeFilter != TypeFilter.ALL
+                                    )
                                 }
                             }
                             state.viewMode == ViewMode.LIST -> FileList(

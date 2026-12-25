@@ -164,7 +164,7 @@
     <string name="settings_section_privileged_access">Привилегированный доступ</string>
     <string name="settings_section_application">Приложение</string>
     <string name="settings_apk_svg_previews">Glimpse</string>
-    <string name="settings_apk_svg_previews_subtitle">Показывать иконки приложений для APK/APKS/APKM/XAPK и превью для SVG-файлов.</string>
+    <string name="settings_apk_svg_previews_subtitle">Показывать иконки приложений для APK/APKS/APKM/XAPK, папок в Android/data и Android/obb, а также превью для SVG-файлов.</string>
     <string name="settings_section_interface">Интерфейс</string>
     <string name="settings_elevated_top_bar">Приподнятая верхняя панель</string>
     <string name="settings_elevated_top_bar_subtitle">Выделять верхнюю панель более светлой поверхностью.</string>

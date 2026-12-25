@@ -186,10 +186,27 @@
       <string name="action_favorites_remove_selected">Убрать избранные</string>
       <string name="action_favorites_invert">Инвертировать избранное</string>
       <string name="browser_favorites_updated">Избранное обновлено</string>
-      <string name="browser_pull_free_space">Свободно %1$s / %2$s</string>
-      <string name="browser_pull_folder_size">Размер %1$s</string>
+      <string name="browser_pull_free_short">Свободно %1$s</string>
       <string name="browser_pull_folder_size_calculating">Подсчёт…</string>
       <string name="browser_pull_counts">%1$d папок • %2$d файлов</string>
+      <plurals name="browser_pull_folders">
+          <item quantity="one">%1$d папка</item>
+          <item quantity="few">%1$d папки</item>
+          <item quantity="many">%1$d папок</item>
+          <item quantity="other">%1$d папок</item>
+      </plurals>
+      <plurals name="browser_pull_files">
+          <item quantity="one">%1$d файл</item>
+          <item quantity="few">%1$d файла</item>
+          <item quantity="many">%1$d файлов</item>
+          <item quantity="other">%1$d файлов</item>
+      </plurals>
+      <plurals name="browser_pull_archives">
+          <item quantity="one">%1$d архив</item>
+          <item quantity="few">%1$d архива</item>
+          <item quantity="many">%1$d архивов</item>
+          <item quantity="other">%1$d архивов</item>
+      </plurals>
     <string name="browser_invert_selection">Инвертировать выбор</string>
     <string name="browser_search_history_clear">Очистить</string>
     <string name="browser_batch_rename_title">Пакетное переименование (%1$d)</string>

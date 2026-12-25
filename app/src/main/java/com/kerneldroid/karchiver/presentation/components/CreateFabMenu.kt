@@ -29,12 +29,54 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.kerneldroid.karchiver.R
 import com.kerneldroid.karchiver.ui.theme.KArchiverMotion
 
 val LocalTranslucentFab = compositionLocalOf { false }
+
+/**
+ * Renders an elevated composable with [alpha] without clipping its outer shadow halo and
+ * without altering its reported layout size or shifting sibling composables.
+ */
+internal fun Modifier.translucentShadowLayer(
+    alpha: Float,
+    bleed: Dp = 20.dp
+): Modifier = this
+    .layout { measurable, constraints ->
+        val pad = bleed.roundToPx()
+        val maxW = if (constraints.hasBoundedWidth) {
+            (constraints.maxWidth.toLong() + pad * 2L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+        } else {
+            Constraints.Infinity
+        }
+        val maxH = if (constraints.hasBoundedHeight) {
+            (constraints.maxHeight.toLong() + pad * 2L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+        } else {
+            Constraints.Infinity
+        }
+        val expanded = Constraints(
+            minWidth = (constraints.minWidth + pad * 2).coerceAtMost(maxW),
+            maxWidth = maxW,
+            minHeight = (constraints.minHeight + pad * 2).coerceAtMost(maxH),
+            maxHeight = maxH
+        )
+        val placeable = measurable.measure(expanded)
+        layout(
+            width = (placeable.width - pad * 2).coerceAtLeast(0),
+            height = (placeable.height - pad * 2).coerceAtLeast(0)
+        ) {
+            placeable.place(-pad, -pad)
+        }
+    }
+    .graphicsLayer {
+        this.alpha = alpha
+    }
+    .padding(bleed)
 
 enum class CreateKind { FOLDER, FILE }
 
@@ -48,7 +90,8 @@ fun CreateFabMenu(
     modifier: Modifier = Modifier
 ) {
     // Keep expanded actions fully opaque over the scrim for maximum legibility, and apply
-    // alpha outside shadow-bleed padding so the offscreen buffer never clips the FAB shadow.
+    // alpha via translucentShadowLayer so the offscreen buffer never clips the FAB shadow
+    // or shifts sibling layout.
     val fabAlpha by animateFloatAsState(
         targetValue = if (translucent && !expanded) 0.72f else 1f,
         animationSpec = KArchiverMotion.fastFade,
@@ -56,13 +99,12 @@ fun CreateFabMenu(
     )
     FloatingActionButtonMenu(
         expanded = expanded,
-        modifier = modifier
-            .graphicsLayer { alpha = fabAlpha }
-            .padding(start = 16.dp, top = 12.dp),
+        modifier = modifier,
         button = {
             ToggleFloatingActionButton(
                 checked = expanded,
-                onCheckedChange = onExpandedChange
+                onCheckedChange = onExpandedChange,
+                modifier = Modifier.translucentShadowLayer(fabAlpha, bleed = 20.dp)
             ) {
                 val rotation by animateFloatAsState(
                     targetValue = if (expanded) 45f else 0f,

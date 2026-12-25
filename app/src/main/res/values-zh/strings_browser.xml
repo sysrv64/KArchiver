@@ -159,10 +159,18 @@
       <string name="action_favorites_remove_selected">移除已收藏项</string>
       <string name="action_favorites_invert">反转收藏状态</string>
       <string name="browser_favorites_updated">收藏已更新</string>
-      <string name="browser_pull_free_space">可用 %1$s / %2$s</string>
-      <string name="browser_pull_folder_size">大小 %1$s</string>
+      <string name="browser_pull_free_short">可用 %1$s</string>
       <string name="browser_pull_folder_size_calculating">计算中…</string>
       <string name="browser_pull_counts">%1$d 个文件夹 • %2$d 个文件</string>
+      <plurals name="browser_pull_folders">
+          <item quantity="other">%1$d 个文件夹</item>
+      </plurals>
+      <plurals name="browser_pull_files">
+          <item quantity="other">%1$d 个文件</item>
+      </plurals>
+      <plurals name="browser_pull_archives">
+          <item quantity="other">%1$d 个压缩包</item>
+      </plurals>
     <string name="browser_invert_selection">反选</string>
     <string name="browser_search_history_clear">清除</string>
     <string name="browser_batch_rename_title">批量重命名（%1$d）</string>

@@ -72,6 +72,8 @@ import com.kerneldroid.karchiver.data.formatBytes
 import com.kerneldroid.karchiver.data.history.relativeTime
 import com.kerneldroid.karchiver.data.trash.TrashEntry
 import com.kerneldroid.karchiver.presentation.browser.LibraryPreview
+import com.kerneldroid.karchiver.presentation.components.EmptyStateView
+import com.kerneldroid.karchiver.presentation.components.SearchOffVector
 import com.kerneldroid.karchiver.presentation.components.SearchableTopBar
 import com.kerneldroid.karchiver.presentation.components.RoundedTopScaffold
 import com.kerneldroid.karchiver.presentation.components.ScrollTopButton
@@ -487,25 +489,20 @@ private fun TrashItemRow(
 
 @Composable
 private fun TrashEmptyState(hasAny: Boolean, modifier: Modifier = Modifier) {
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .padding(horizontal = 32.dp),
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Text(
-            text = if (hasAny) stringResource(R.string.library_trash_empty_filtered_title)
-            else stringResource(R.string.library_trash_empty_state_title),
-            style = MaterialTheme.typography.titleMedium,
-            color = MaterialTheme.colorScheme.onSurface
+    if (hasAny) {
+        EmptyStateView(
+            imageVector = SearchOffVector,
+            title = stringResource(R.string.library_trash_empty_filtered_title),
+            subtitle = stringResource(R.string.library_trash_empty_filtered_sub),
+            modifier = modifier
         )
-        Text(
-            text = if (hasAny) stringResource(R.string.library_trash_empty_filtered_sub)
-            else stringResource(R.string.library_trash_empty_state_sub),
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(top = 6.dp)
+    } else {
+        EmptyStateView(
+            symbol = AppSymbols.Delete,
+            title = stringResource(R.string.library_trash_empty_state_title),
+            subtitle = stringResource(R.string.library_trash_empty_state_sub),
+            filled = false,
+            modifier = modifier
         )
     }
 }
