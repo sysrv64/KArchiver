@@ -105,6 +105,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.compose.NavHost
@@ -132,6 +134,7 @@ import com.kerneldroid.karchiver.data.loadVolumeStats
 import com.kerneldroid.karchiver.data.storage.AppVolume
 import com.kerneldroid.karchiver.data.storage.VolumeKind
 import com.kerneldroid.karchiver.presentation.browser.BrowserScreen
+import com.kerneldroid.karchiver.presentation.browser.FavoriteDrawerIcon
 import com.kerneldroid.karchiver.presentation.browser.LocalOpenElevation
 import com.kerneldroid.karchiver.presentation.browser.LocalApkSvgPreviews
 import com.kerneldroid.karchiver.presentation.browser.LocalQuickIconSelect
@@ -544,7 +547,7 @@ internal fun AppShell(
     }
 
     val drawerInnerContent = remember {
-        movableContentOf {
+        movableContentOf<Boolean> { drawerVisible ->
                 val shownIds = drawerTabs.map { it.id }.toSet()
                 val restorable = DrawerTab.entries.filter { it.id !in shownIds && !it.mandatory }
                 val drawerDensity = LocalDensity.current
@@ -651,11 +654,6 @@ internal fun AppShell(
                             }
                         }
                     if (displayedFavorites.isNotEmpty()) {
-                        val favDirs by produceState(initialValue = emptyMap<String, Boolean>(), displayedFavorites, demoFavorites) {
-                            value = withContext(Dispatchers.IO) {
-                                displayedFavorites.associateWith { demoFavorites || File(it).isDirectory }
-                            }
-                        }
                         val microAnimations = LocalMicroAnimationsEnabled.current
                         val favoritesCollapsed = if (demoFavorites) demoFavoritesCollapsed else settings?.favoritesCollapsed == true
                         var favBadgeArrow by remember { mutableStateOf<Boolean?>(null) }
@@ -776,6 +774,20 @@ internal fun AppShell(
                                         shrinkVertically(animationSpec = snap()) + fadeOut(snap())
                                     }
                                 ) {
+                                    // A protected folder may be known from the current authorized listing
+                                    // even though the app process cannot stat its path. Never elevate for icons.
+                                    var resumeRevision by remember { mutableIntStateOf(0) }
+                                    if (drawerVisible) {
+                                        LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { resumeRevision++ }
+                                    }
+                                    val visibleItems = if (drawerVisible && !demoFavorites) browserState.items else emptyList()
+                                    val listedFolders by produceState(emptySet<String>(), visibleItems, displayedFavorites) {
+                                        value = withContext(Dispatchers.Default) {
+                                            val wanted = displayedFavorites.toHashSet()
+                                            visibleItems.asSequence().filter { it.isDirectory }
+                                                .map { it.file.absolutePath }.filter { it in wanted }.take(wanted.size).toSet()
+                                        }
+                                    }
                                     Column {
                                         Spacer(Modifier.height(4.dp))
                                         ReorderableColumn(
@@ -798,8 +810,17 @@ internal fun AppShell(
                                             CustomNavigationDrawerItem(
                                                 selected = false,
                                                 onSelected = { if (!showDrawerGuideOverlay) openFavorite(path) },
-                                                icon = if (demoFavorites || favDirs[path] == true) AppSymbols.Folder
-                                                else AppSymbols.InsertDriveFile,
+                                                icon = AppSymbols.InsertDriveFile,
+                                                leadingContent = { tint ->
+                                                    CompositionLocalProvider(LocalApkSvgPreviews provides (settings?.apkSvgPreviews != false)) {
+                                                        FavoriteDrawerIcon(
+                                                            path = path, tint = tint, demoFolder = demoFavorites,
+                                                            visible = drawerVisible, revision = browserState.opRevision,
+                                                            resumeRevision = resumeRevision, knownDirectory = path in listedFolders ||
+                                                                (path == browserState.currentDir.absolutePath && browserState.accessIssue == null)
+                                                        )
+                                                    }
+                                                },
                                                 text = name,
                                                 modifier = Modifier.onGloballyPositioned { coords ->
                                                     val root = drawerRootCoords
@@ -1076,6 +1097,8 @@ internal fun AppShell(
                 onBack = { navController.popBackStack() },
                 recentFolders = recents,
                 appVolumes = storageVolumes,
+                hideMissingHomeFolders = settings?.hideMissingHomeFolders,
+                onHideMissingHomeFolders = { drawerScope.launch { settingsRepo.hideMissingHomeFolderPrompts() } },
                 historyEnabled = settings?.historyEnabled != false,
                 onOpenHistory = { navController.navigate(RootRoute.HISTORY) },
                 barLifted = currentBarLifted,
@@ -1347,7 +1370,7 @@ internal fun AppShell(
                     drawerContentColor = MaterialTheme.colorScheme.onSurface,
                     windowInsets = WindowInsets(0, 0, 0, 0)
                 ) {
-                    drawerInnerContent()
+                    drawerInnerContent(true)
                 }
             },
             content = { mainScaffoldContent(adaptive.isExpanded) }
@@ -1364,7 +1387,7 @@ internal fun AppShell(
                     drawerContentColor = MaterialTheme.colorScheme.onSurface,
                     windowInsets = WindowInsets(0, 0, 0, 0)
                 ) {
-                    drawerInnerContent()
+                    drawerInnerContent(drawerState.currentValue == DrawerValue.Open || drawerState.targetValue == DrawerValue.Open)
                 }
             },
             content = { mainScaffoldContent(adaptive.isExpanded) }

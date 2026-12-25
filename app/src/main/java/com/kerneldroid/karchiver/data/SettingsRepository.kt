@@ -113,7 +113,8 @@ data class AppSettings(
     val useKarchiverTextDefault: Boolean = false,
     val saveIncomingArchives: Boolean = false,
     val lowSpaceZipEnabled: Boolean = false,
-    val searchHistory: List<String> = emptyList()
+    val searchHistory: List<String> = emptyList(),
+    val hideMissingHomeFolders: Boolean = false
 ) {
     val trashEnabled: Boolean get() = drawerTabs.contains(DRAWER_TAB_TRASH)
     val historyEnabled: Boolean get() = drawerTabs.contains(DRAWER_TAB_HISTORY)
@@ -175,6 +176,7 @@ class SettingsRepository(private val appContext: Context) {
         val DRAWER_GUIDE_COMPLETED = booleanPreferencesKey("drawer_guide_completed")
         val BETA_DISCLAIMER_ACCEPTED = booleanPreferencesKey("beta_disclaimer_accepted")
         val FAVORITES_COLLAPSED = booleanPreferencesKey("favorites_collapsed")
+        val HIDE_MISSING_HOME_FOLDERS = booleanPreferencesKey("hide_missing_home_folders")
         val SEARCH_IN_CONTENT = booleanPreferencesKey("search_in_content")
         val SEARCH_IN_ARCHIVES = booleanPreferencesKey("search_in_archives")
         val SEARCH_CASE_SENSITIVE = booleanPreferencesKey("search_case_sensitive")
@@ -336,6 +338,7 @@ class SettingsRepository(private val appContext: Context) {
             drawerGuideCompleted = p[Keys.DRAWER_GUIDE_COMPLETED] ?: false,
             betaDisclaimerAccepted = p[Keys.BETA_DISCLAIMER_ACCEPTED] ?: false,
             favoritesCollapsed = p[Keys.FAVORITES_COLLAPSED] ?: false,
+            hideMissingHomeFolders = p[Keys.HIDE_MISSING_HOME_FOLDERS] ?: false,
             defaultCompressFormat = p[Keys.DEFAULT_COMPRESS_FORMAT] ?: CompressFormat.ZIP.name,
             zipCompressionLevel = p[Keys.ZIP_COMPRESSION_LEVEL] ?: 6,
             sevenZCompressionLevel = p[Keys.SEVENZ_COMPRESSION_LEVEL] ?: 5,
@@ -485,6 +488,10 @@ class SettingsRepository(private val appContext: Context) {
         }
         val clamped = CompressionLevels.clamp(format, level)
         appContext.dataStore.edit { it[key] = clamped }
+    }
+
+    suspend fun hideMissingHomeFolderPrompts() {
+        appContext.dataStore.edit { it[Keys.HIDE_MISSING_HOME_FOLDERS] = true }
     }
 
     suspend fun setFavoritesCollapsed(value: Boolean) =

@@ -6,6 +6,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.view.KeyEvent
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
@@ -135,6 +136,21 @@ class ExternalFileSheetInstrumentedTest {
         }
     }
 
+    private fun awaitText(text: String) {
+        compose.waitUntil(15_000) { compose.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
+    }
+
+    private fun pressBack() =
+        InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+
+    private fun archiveFixture(): File = File(workDir, "sheet_archive.zip").also { archive ->
+        ZipOutputStream(FileOutputStream(archive)).use { zos ->
+            zos.putNextEntry(ZipEntry("inside.txt"))
+            zos.write("zip entry".toByteArray(Charsets.UTF_8))
+            zos.closeEntry()
+        }
+    }
+
     @Test
     fun externalTextSheetShowsOpenAboveOpenWith() {
         assumeStorageGranted()
@@ -160,13 +176,7 @@ class ExternalFileSheetInstrumentedTest {
     @Test
     fun externalArchiveSheetKeepsArchiveActionsWithoutOpen() {
         assumeStorageGranted()
-        val archive = File(workDir, "sheet_archive.zip")
-        ZipOutputStream(FileOutputStream(archive)).use { zos ->
-            zos.putNextEntry(ZipEntry("inside.txt"))
-            zos.write("zip entry".toByteArray(Charsets.UTF_8))
-            zos.closeEntry()
-        }
-        launchWithSheet(archive, "application/zip")
+        launchWithSheet(archiveFixture(), "application/zip")
         listOf(
             R.string.browser_preview,
             R.string.action_extract,
@@ -176,6 +186,41 @@ class ExternalFileSheetInstrumentedTest {
             assertEquals(1, compose.onAllNodesWithText(context.getString(id)).fetchSemanticsNodes().size)
         }
         assertTrue(compose.onAllNodesWithText(context.getString(R.string.action_open)).fetchSemanticsNodes().isEmpty())
+    }
+
+    @Test
+    fun completedVerifyReturnsToIncomingActionsOnBack() {
+        assumeStorageGranted()
+        launchWithSheet(archiveFixture(), "application/zip")
+        compose.onNodeWithText(context.getString(R.string.browser_verify)).performClick()
+        awaitText(context.resources.getQuantityString(R.plurals.browser_archive_ok, 1, 1))
+        assertTrue(compose.onAllNodesWithText(context.getString(R.string.action_open_with)).fetchSemanticsNodes().isEmpty())
+        pressBack()
+        awaitText(context.getString(R.string.action_open_with))
+        compose.onNodeWithText(context.getString(R.string.browser_verify)).assertExists()
+        pressBack()
+        compose.waitUntil(5_000) {
+            compose.onAllNodesWithText(context.getString(R.string.action_open_with)).fetchSemanticsNodes().isEmpty()
+        }
+    }
+
+    @Test
+    fun verifyAndPreviewReturnToExtractOptionsBeforeIncomingActions() {
+        assumeStorageGranted()
+        launchWithSheet(archiveFixture(), "application/zip")
+        compose.onNodeWithText(context.getString(R.string.action_extract)).performClick()
+        val destination = context.getString(R.string.browser_destination)
+        awaitText(destination)
+        compose.onNodeWithText(context.getString(R.string.browser_verify)).performClick()
+        awaitText(context.resources.getQuantityString(R.plurals.browser_archive_ok, 1, 1))
+        pressBack()
+        awaitText(destination)
+        compose.onNodeWithText(context.getString(R.string.browser_preview)).performClick()
+        awaitText("inside.txt")
+        pressBack()
+        awaitText(destination)
+        pressBack()
+        awaitText(context.getString(R.string.action_open_with))
     }
 
     @Test
@@ -194,11 +239,7 @@ class ExternalFileSheetInstrumentedTest {
                     .isNotEmpty()
             }
             assertEquals(1, textActivities().size)
-            assertTrue(
-                compose.onAllNodesWithText(context.getString(R.string.action_open_with))
-                    .fetchSemanticsNodes()
-                    .isEmpty()
-            )
+            assertTrue(!mainActivityResumed())
             compose.onNode(hasSetTextAction()).performTextReplacement("edited through Open action")
             compose.waitUntil(5_000) {
                 compose.onAllNodesWithContentDescription(saveDesc).fetchSemanticsNodes().isNotEmpty()
@@ -234,11 +275,7 @@ class ExternalFileSheetInstrumentedTest {
             mainActivityResumed()
         }
         assertTrue(textActivities().isEmpty())
-        assertTrue(
-            compose.onAllNodesWithText(context.getString(R.string.action_open_with))
-                .fetchSemanticsNodes()
-                .isEmpty()
-        )
+        awaitText(context.getString(R.string.action_open_with))
         assertEquals("chooser payload", file.readText(Charsets.UTF_8))
     }
 

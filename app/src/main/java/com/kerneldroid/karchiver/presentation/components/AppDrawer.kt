@@ -39,7 +39,8 @@ fun CustomNavigationDrawerItem(
     modifier: Modifier = Modifier,
     onLongClick: (() -> Unit)? = null,
     onTouchBounds: ((LayoutCoordinates) -> Unit)? = null,
-    onLabelBounds: ((LayoutCoordinates) -> Unit)? = null
+    onLabelBounds: ((LayoutCoordinates) -> Unit)? = null,
+    leadingContent: (@Composable (Color) -> Unit)? = null
 ) {
     val microAnimations = LocalMicroAnimationsEnabled.current
     val containerColor by animateColorAsState(
@@ -77,7 +78,7 @@ fun CustomNavigationDrawerItem(
                     .padding(horizontal = 16.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                SymbolIcon(
+                if (leadingContent != null) leadingContent(contentColor) else SymbolIcon(
                     symbol = icon,
                     contentDescription = null,
                     tint = contentColor,

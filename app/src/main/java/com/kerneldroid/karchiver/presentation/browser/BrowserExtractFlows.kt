@@ -145,9 +145,11 @@ internal fun BrowserExtractFlows(
     vm: BrowserViewModel,
     currentDir: File,
     pendingExtract: File?,
+    previewVisible: Boolean,
     onPendingExtractChange: (File?) -> Unit,
     verify: VerifyUiState = VerifyUiState(),
     onInlineVerifyChange: (Boolean) -> Unit = {},
+    onExtractionSubmitted: (File) -> Unit = {},
     snackbar: SnackbarHostState,
     scope: CoroutineScope,
     spaceCheckEnabled: Boolean = BuildConfig.BRIDGE_SPACE_CHECK,
@@ -565,7 +567,9 @@ internal fun BrowserExtractFlows(
             ((verifyReport?.passwordRequired == true) ||
                 verifyError == R.string.browser_password_required || verifyError == R.string.browser_wrong_password)
 
-        AlertDialog(
+        // Preview is a child of these options. Retain destination and other draft choices
+        // without stacking a second dialog window above the preview.
+        if (!previewVisible) AlertDialog(
             onDismissRequest = {
                 when (mode) {
                     ExtractDialogMode.SPACE_CHECK -> mode = ExtractDialogMode.OPTIONS
@@ -573,7 +577,7 @@ internal fun BrowserExtractFlows(
                         if (!isVerifyBusy) {
                             vm.closeVerify()
                             onInlineVerifyChange(false)
-                            onPendingExtractChange(null)
+                            mode = ExtractDialogMode.OPTIONS
                         }
                     }
                     ExtractDialogMode.LOW_SPACE_RUN -> {
@@ -877,7 +881,7 @@ internal fun BrowserExtractFlows(
                             else -> TextButton(onClick = {
                                 vm.closeVerify()
                                 onInlineVerifyChange(false)
-                                onPendingExtractChange(null)
+                                mode = ExtractDialogMode.OPTIONS
                             }) { Text(stringResource(R.string.action_ok)) }
                         }
                     }
@@ -923,6 +927,7 @@ internal fun BrowserExtractFlows(
                                 val isNewFolder = extractDest == ExtractDest.NEW_FOLDER
                                 val deleteAfter = deletionPlan?.takeIf { extractDeleteAfter && access?.route == LowSpaceRoute.DIRECT }
                                 onPendingExtractChange(null)
+                                onExtractionSubmitted(file)
                                 vm.startExtractTo(context, file, dest, chosenPassword) { r, resolvedDest ->
                                     val effectiveNewFolder = isNewFolder || resolvedDest.absolutePath != dest.absolutePath
                                     val err = r.exceptionOrNull()
@@ -983,10 +988,7 @@ internal fun BrowserExtractFlows(
                     }
                     ExtractDialogMode.OPTIONS -> {
                         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            TextButton(onClick = {
-                                onPendingExtractChange(null)
-                                vm.openPreview(file)
-                            }) { Text(stringResource(R.string.browser_preview)) }
+                            TextButton(onClick = { vm.openPreview(file) }) { Text(stringResource(R.string.browser_preview)) }
                             TextButton(onClick = {
                                 onInlineVerifyChange(true)
                                 mode = ExtractDialogMode.VERIFY

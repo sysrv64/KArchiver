@@ -64,6 +64,12 @@
     <string name="library_home_storage">Storage</string>
     <string name="library_home_recent_folders">Recent folders</string>
     <string name="library_home_quick_access">Quick access</string>
+    <string name="library_home_missing_folders">Missing folders</string>
+    <string name="library_home_missing_folders_prompt">These quick-access folders are missing from internal storage:\n\n%1$s\n\nCreate them, or hide their shortcuts until the folders exist.</string>
+    <string name="library_home_create_folders">Create folders</string>
+    <string name="library_home_hide_missing">Hide missing</string>
+    <string name="library_home_manage_missing">Manage missing folders</string>
+    <string name="library_home_create_failed">Could not create: %1$s</string>
     <string name="library_home_recents_empty">Folders you open will appear here</string>
     <string name="library_home_internal_storage">Internal storage</string>
     <string name="library_home_downloads">Downloads</string>

@@ -1024,7 +1024,12 @@ fun BrowserScreen(
             sortAscending = state.ascending,
             foldersFirst = state.foldersFirst,
             onDismiss = vm::closePreview,
-            onExitToFolder = { vm.closePreview(); vm.navigateTo(it) },
+            onExitToFolder = {
+                vm.closePreview()
+                if (pendingExtract == file) pendingExtract = null
+                if (externalFile == file) onExternalHandled()
+                vm.navigateTo(it)
+            },
             onUnlock = { password -> vm.openPreview(file, password) }
         )
     }
@@ -1058,6 +1063,7 @@ fun BrowserScreen(
         onDismissDeleteConfirm = { showDeleteConfirm = false },
         saveIncomingArchives = saveIncomingArchives,
         externalFile = externalFile,
+        archiveChildOpen = preview.file != null || pendingExtract != null,
         onExternalHandled = onExternalHandled,
         onPendingExtractChange = { pendingExtract = it },
         verify = verify,
@@ -1086,12 +1092,14 @@ fun BrowserScreen(
         vm = vm,
         currentDir = state.currentDir,
         pendingExtract = pendingExtract,
+        previewVisible = preview.file != null,
         onPendingExtractChange = {
             pendingExtract = it
             if (it == null) extractVerifyInline = false
         },
         verify = verify,
         onInlineVerifyChange = { extractVerifyInline = it },
+        onExtractionSubmitted = { file -> if (externalFile == file) onExternalHandled() },
         snackbar = snackbar,
         scope = scope
     )

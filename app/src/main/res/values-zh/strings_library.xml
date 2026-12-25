@@ -64,6 +64,12 @@
     <string name="library_home_storage">存储空间</string>
     <string name="library_home_recent_folders">最近的文件夹</string>
     <string name="library_home_quick_access">快速访问</string>
+    <string name="library_home_missing_folders">缺少文件夹</string>
+    <string name="library_home_missing_folders_prompt">内部存储中缺少以下快捷访问文件夹：\n\n%1$s\n\n要创建这些文件夹，还是在它们出现前隐藏对应的快捷方式？</string>
+    <string name="library_home_create_folders">创建文件夹</string>
+    <string name="library_home_hide_missing">隐藏缺少的文件夹</string>
+    <string name="library_home_manage_missing">管理缺少的文件夹</string>
+    <string name="library_home_create_failed">无法创建：%1$s</string>
     <string name="library_home_recents_empty">您打开的文件夹将显示在这里</string>
     <string name="library_home_internal_storage">内部存储</string>
     <string name="library_home_downloads">下载</string>

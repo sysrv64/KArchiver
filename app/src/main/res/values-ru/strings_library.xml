@@ -64,6 +64,12 @@
     <string name="library_home_storage">Хранилище</string>
     <string name="library_home_recent_folders">Недавние папки</string>
     <string name="library_home_quick_access">Быстрый доступ</string>
+    <string name="library_home_missing_folders">Отсутствующие папки</string>
+    <string name="library_home_missing_folders_prompt">Во внутреннем хранилище нет этих папок быстрого доступа:\n\n%1$s\n\nСоздать их или скрыть ярлыки, пока папки не появятся?</string>
+    <string name="library_home_create_folders">Создать папки</string>
+    <string name="library_home_hide_missing">Скрыть отсутствующие</string>
+    <string name="library_home_manage_missing">Управление отсутствующими папками</string>
+    <string name="library_home_create_failed">Не удалось создать: %1$s</string>
     <string name="library_home_recents_empty">Открытые папки появятся здесь</string>
     <string name="library_home_internal_storage">Внутреннее хранилище</string>
     <string name="library_home_downloads">Загрузки</string>

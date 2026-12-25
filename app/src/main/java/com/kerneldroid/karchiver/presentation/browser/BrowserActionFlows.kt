@@ -39,9 +39,12 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -98,6 +101,7 @@ internal fun BrowserActionFlows(
     onDismissDeleteConfirm: () -> Unit,
     saveIncomingArchives: Boolean,
     externalFile: File?,
+    archiveChildOpen: Boolean,
     onExternalHandled: () -> Unit,
     onPendingExtractChange: (File?) -> Unit,
     verify: VerifyUiState,
@@ -113,6 +117,7 @@ internal fun BrowserActionFlows(
     val context = LocalContext.current
     val resources = LocalResources.current
     val quoteCopyPath = LocalQuoteCopyPath.current
+    val currentExternalFile by rememberUpdatedState(externalFile)
 
     propsFile?.let { file ->
         val target = remember(file, state.elevationMode) {
@@ -131,7 +136,10 @@ internal fun BrowserActionFlows(
                                 )
                             )
                         }
-                        if (r.isSuccess) onPropsFileChange(null)
+                        if (r.isSuccess) {
+                            if (currentExternalFile == file) onExternalHandled() // The old name no longer exists.
+                            onPropsFileChange(null)
+                        }
                         onDone(r.map { })
                     }
                 },
@@ -383,7 +391,16 @@ internal fun BrowserActionFlows(
             }
         }
     }
-    externalFile?.let { file ->
+    val verifyFile = verify.file
+    val showStandaloneVerify = !suppressVerifyDialog && verifyFile != null &&
+        (verify.isLoading || verifyActive || verify.report != null || verify.error != null)
+    // The incoming file owns the action surface. Opening a child hides the surface, it does
+    // not consume the file. The child owns Back until it is actually dismissed.
+    val childOpen = archiveChildOpen || propsFile != null || openWithFile != null || showStandaloneVerify ||
+        (savePicker != null && saveIncomingArchives) || conflict != null || (activeOp != null && dialogVisible)
+    if (externalFile != null && !childOpen) key(externalFile) {
+        val file = externalFile
+        val sheetScope = rememberCoroutineScope()
         AdaptiveActionSurface(onDismiss = onExternalHandled, skipPartiallyExpanded = true) {
             Column(
                 modifier = Modifier
@@ -409,12 +426,10 @@ internal fun BrowserActionFlows(
                 Spacer(Modifier.height(8.dp))
                 if (FormatRegistry.isArchiveFile(file.name)) {
                     SheetActionRow(AppSymbols.Visibility, stringResource(R.string.browser_preview)) {
-                        onExternalHandled()
                         vm.openPreview(file)
                     }
                     SheetActionRow(AppSymbols.FolderOpen, stringResource(R.string.action_extract)) {
                         onPendingExtractChange(file)
-                        onExternalHandled()
                     }
                     if (saveIncomingArchives) {
                         SheetActionRow(AppSymbols.Download, stringResource(R.string.browser_save_incoming)) {
@@ -422,17 +437,15 @@ internal fun BrowserActionFlows(
                         }
                     }
                     SheetActionRow(AppSymbols.Verified, stringResource(R.string.browser_verify)) {
-                        onExternalHandled()
                         vm.verifyArchive(file)
                     }
                 } else {
                     SheetActionRow(AppSymbols.Description, stringResource(R.string.action_open)) {
-                        onExternalHandled()
                         vm.openFile(context, file)
                     }
                 }
                 SheetActionRow(AppSymbols.OpenInNew, stringResource(R.string.action_open_with)) {
-                    scope.launch {
+                    sheetScope.launch {
                         val resolved = prepareFileForExternal(context, file, vm::stageFileForExternal).getOrNull()
                         if (resolved == null) {
                             snackbar.showSnackbar(context.getString(R.string.browser_cannot_open_with))
@@ -441,23 +454,19 @@ internal fun BrowserActionFlows(
                             onOpenWithReady(resolved, queryOpenWith(context, resolved, mime))
                         }
                     }
-                    onExternalHandled()
                 }
                 SheetActionRow(AppSymbols.Share, stringResource(R.string.action_share)) {
-                    scope.launch {
+                    sheetScope.launch {
                         shareFiles(context, listOf(file), vm::stageFileForExternal).onFailure {
                             snackbar.showSnackbar(context.getString(R.string.browser_cannot_share))
                         }
                     }
-                    onExternalHandled()
                 }
                 SheetActionRow(AppSymbols.Info, stringResource(R.string.action_properties)) {
                     onPropsFileChange(file)
-                    onExternalHandled()
                 }
                 SheetActionRow(AppSymbols.ContentCopy, stringResource(R.string.browser_copy_path)) {
                     copyPaths(context, listOf(file), quoteCopyPath)
-                    onExternalHandled()
                 }
             }
         }
@@ -478,9 +487,6 @@ internal fun BrowserActionFlows(
         )
     }
 
-    val verifyFile = verify.file
-    val showStandaloneVerify = !suppressVerifyDialog && verifyFile != null &&
-        (verify.isLoading || verifyActive || verify.report != null || verify.error != null)
     if (showStandaloneVerify && verifyFile != null) {
         var verifyPassword by remember(verifyFile.absolutePath, verify.passwordUsed) { mutableStateOf("") }
         val isBusy = verify.isLoading || verifyActive

@@ -6,6 +6,7 @@ import com.kerneldroid.karchiver.presentation.components.Icon
 
 import android.os.Environment
 import android.os.StatFs
+import android.widget.Toast
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
@@ -29,6 +30,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularWavyProgressIndicator
@@ -41,12 +43,17 @@ import androidx.compose.material3.ProgressIndicatorDefaults
 import androidx.compose.material3.SegmentedListItem
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.carousel.HorizontalUncontainedCarousel
 import androidx.compose.material3.carousel.rememberCarouselState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -60,6 +67,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import com.kerneldroid.karchiver.R
 import com.kerneldroid.karchiver.data.VolumeStats
 import com.kerneldroid.karchiver.data.formatBytes
@@ -69,6 +78,7 @@ import com.kerneldroid.karchiver.data.storage.AppVolume
 import com.kerneldroid.karchiver.data.storage.VolumeKind
 import java.io.File
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private data class HomeEntry(val titleRes: Int, val path: String)
@@ -87,10 +97,65 @@ fun HomeScreen(
     onOpenHistory: () -> Unit = {},
     barLifted: Boolean = false,
 
-    showMenuButton: Boolean = true
+    showMenuButton: Boolean = true,
+    hideMissingHomeFolders: Boolean? = false,
+    onHideMissingHomeFolders: () -> Unit = {}
 ) {
     val context = LocalContext.current
-    val entries = remember { homeEntries() }
+    val root = remember { Environment.getExternalStorageDirectory() }
+    val entries = remember(root) { homeEntries(root) }
+    val scope = rememberCoroutineScope()
+    var refresh by remember { mutableIntStateOf(0) }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { refresh++ }
+    val states by produceState(initialValue = emptyMap<HomeEntry, QuickFolderState>(), entries, refresh, appVolumes) {
+        value = withContext(Dispatchers.IO) { entries.associateWith { quickFolderState(root, File(it.path)) } }
+    }
+    val available = entries.filter { states[it] == QuickFolderState.AVAILABLE }
+    val missing = entries.filter { states[it] == QuickFolderState.MISSING }
+    var offerHandled by rememberSaveable { mutableStateOf(false) }
+    var openOffer by rememberSaveable { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+
+    if (missing.isNotEmpty() && !busy && (openOffer || (hideMissingHomeFolders == false && !offerHandled))) {
+        fun dismissOffer() {
+            offerHandled = true
+            openOffer = false
+        }
+        AlertDialog(
+            onDismissRequest = ::dismissOffer,
+            title = { Text(stringResource(R.string.library_home_missing_folders)) },
+            text = { Text(stringResource(
+                R.string.library_home_missing_folders_prompt,
+                missing.joinToString(", ") { File(it.path).name }
+            )) },
+            confirmButton = {
+                TextButton(onClick = {
+                    // Freeze the exact set the user saw; a rescan must not expand consent.
+                    val confirmed = missing.toList()
+                    dismissOffer()
+                    busy = true
+                    scope.launch {
+                        try {
+                            val failed = withContext(Dispatchers.IO) {
+                                confirmed.filterNot { createQuickFolder(root, File(it.path)) }
+                            }
+                            if (failed.isNotEmpty()) Toast.makeText(context, context.getString(
+                                R.string.library_home_create_failed, failed.joinToString(", ") { File(it.path).name }
+                            ), Toast.LENGTH_LONG).show()
+                        } finally {
+                            busy = false
+                            refresh++
+                        }
+                    }
+                }) { Text(stringResource(R.string.library_home_create_folders)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { dismissOffer(); onHideMissingHomeFolders() }) {
+                    Text(stringResource(R.string.library_home_hide_missing))
+                }
+            }
+        )
+    }
     val recents by produceState(initialValue = emptyList<String>(), recentFolders, historyEnabled) {
         value = withContext(Dispatchers.IO) {
             recentFolders.filter { File(it).isDirectory }.take(if (historyEnabled) 3 else 5)
@@ -212,10 +277,22 @@ fun HomeScreen(
             }
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
-                    entries.forEachIndexed { index, entry ->
+                    available.forEachIndexed { index, entry ->
                         SegmentedListItem(
-                            onClick = { onOpenPath(entry.path) },
-                            shapes = ListItemDefaults.segmentedShapes(index = index, count = entries.size),
+                            onClick = {
+                                scope.launch {
+                                    // A folder may have been moved or deleted since the Home snapshot.
+                                    when (withContext(Dispatchers.IO) { quickFolderState(root, File(entry.path)) }) {
+                                        QuickFolderState.AVAILABLE -> onOpenPath(entry.path)
+                                        QuickFolderState.MISSING -> { openOffer = true; refresh++ }
+                                        QuickFolderState.UNAVAILABLE -> {
+                                            refresh++
+                                            Toast.makeText(context, R.string.library_history_unavailable, Toast.LENGTH_SHORT).show()
+                                        }
+                                    }
+                                }
+                            },
+                            shapes = ListItemDefaults.segmentedShapes(index = index, count = available.size),
                             colors = ListItemDefaults.segmentedColors(
                                 containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
                             ),
@@ -223,6 +300,11 @@ fun HomeScreen(
                             trailingContent = { Icon(AppSymbols.ChevronRight, null) }
                         ) {
                             Text(stringResource(entry.titleRes))
+                        }
+                    }
+                    if (missing.isNotEmpty() && !busy) {
+                        TextButton(onClick = { openOffer = true }) {
+                            Text(stringResource(R.string.library_home_manage_missing))
                         }
                     }
                 }
@@ -495,12 +577,12 @@ private fun SectionHeader(title: String) {
     )
 }
 
-private fun homeEntries(): List<HomeEntry> {
+private fun homeEntries(root: File): List<HomeEntry> {
     fun publicDir(type: String, titleRes: Int): HomeEntry =
         HomeEntry(titleRes, Environment.getExternalStoragePublicDirectory(type).absolutePath)
 
     return listOf(
-        HomeEntry(R.string.library_home_internal_storage, Environment.getExternalStorageDirectory().absolutePath),
+        HomeEntry(R.string.library_home_internal_storage, root.absolutePath),
         publicDir(Environment.DIRECTORY_DOWNLOADS, R.string.library_home_downloads),
         publicDir(Environment.DIRECTORY_DOCUMENTS, R.string.library_home_documents),
         publicDir(Environment.DIRECTORY_PICTURES, R.string.library_home_pictures),

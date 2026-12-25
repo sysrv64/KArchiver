@@ -1,6 +1,6 @@
 # Glimpse
 
-Glimpse controls APK package icons, installed app icons on `Android/data`, `Android/obb`, and `Android/media` folders, and SVG thumbnails in the file browser and library. Disabling it does not disable ordinary photo and video thumbnails.
+Glimpse controls APK package icons, installed app icons on `Android/data`, `Android/obb`, and `Android/media` folders, and SVG thumbnails in the file browser, library, and Favorites drawer. Disabling it does not disable ordinary photo and video thumbnails.
 
 An SVG thumbnail is a raster preview, not a full SVG viewer. The decoder reads at most 512 KiB of UTF-8 SVG input, limits the number of elements, nesting depth and path/geometry data, and caps the raster at 192 × 192 pixels. It accepts basic shapes, text, simple local gradients and clip definitions; files requiring embedded images, document types/entities, scripts, linked resources, recursive symbols, unsupported CSS or more complex features show the regular file icon instead. These limits affect thumbnails only, not the underlying file or opening it in another app.
 
