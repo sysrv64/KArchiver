@@ -241,15 +241,27 @@ fn validate_molt_member(
 /// RAR5/7 supports streaming both the packed input and the decoded output. The
 /// virtual source consists of canonical single-volume framing around one original
 /// member on the pinned descriptor. Reading to EOF is mandatory for verification.
-pub(crate) fn stream_molt_rar5_source(
+pub(crate) struct MoltRarRecord {
+    pub legacy: bool,
+    pub span: (u64, u64),
+    pub index: usize,
+    pub replay_bytes: u64,
+    pub size: u64,
+}
+
+pub(crate) fn stream_molt_rar_source(
     reader: impl std::io::Read + std::io::Seek + Send + 'static,
-    span: (u64, u64),
-    index: usize,
-    replay_bytes: u64,
-    size: u64,
+    record: MoltRarRecord,
     password: &[u8],
     consume: impl FnMut(&[u8]) -> Option<()>,
 ) -> Option<()> {
+    let MoltRarRecord {
+        legacy,
+        span,
+        index,
+        replay_bytes,
+        size,
+    } = record;
     let options = || {
         molt_options(password, replay_bytes)
             .with_max_total_output_bytes(replay_bytes)
@@ -258,12 +270,12 @@ pub(crate) fn stream_molt_rar5_source(
     };
     let archive = ArchiveReader::read_reader_with_options(reader, options()).ok()?;
     if index == 0 {
-        validate_molt_member(&archive, false, size, span.0, span.1, password)?;
+        validate_molt_member(&archive, legacy, size, span.0, span.1, password)?;
     } else {
         // Match independently parsed physical boundaries and ordinal, and bound
         // the cost of replaying predecessors at every reverse cut.
         const BUDGET: u64 = 256 * 1024 * 1024;
-        if index >= 64 || replay_bytes > BUDGET || span.1 > BUDGET {
+        if legacy || index >= 64 || replay_bytes > BUDGET || span.1 > BUDGET {
             return None;
         }
         let mut total = 0u64;
@@ -384,6 +396,74 @@ fn molt_accepts_only_verifiable_rar5_hashes() {
         *corrupt.last_mut().unwrap() ^= 0x80;
         assert!(decode_molt_rar(&corrupt, payload.len(), &[], false).is_none());
     }
+}
+
+#[test]
+fn molt_streams_large_salted_legacy_records_from_seekable_sources() {
+    let mut payload = vec![0; 9 * 1024 * 1024];
+    // Deterministic non-musical binary fixture, relatively incompressible.
+    let mut state = 0x6534_ad17u32;
+    for b in &mut payload {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        *b = state as u8;
+    }
+    let key = b"fixture password";
+    let mut writer = Builder::new(ArchiveVersion::Rar40)
+        .compression_level(Some(0))
+        .password(Some(key.to_vec()));
+    writer
+        .add_bytes(b"large.bin".to_vec(), payload.clone(), None, None)
+        .unwrap();
+    let mut bytes = Vec::new();
+    writer
+        .write_to(&mut bytes, &WriterResources::default(), None)
+        .unwrap();
+    let archive = ArchiveReader::read(&bytes).unwrap();
+    let reference = archive.member_refs().next().unwrap();
+    let span = (
+        reference.header_offset().unwrap(),
+        reference.packed_range().end,
+    );
+    assert!(reference.to_owned().meta.is_encrypted);
+    assert!(reference.packed_range().end - reference.packed_range().start > 8 * 1024 * 1024);
+    let mut frame =
+        b"Rar!\x1a\x07\x00\xcf\x90\x73\x00\x00\x0d\x00\x00\x00\x00\x00\x00\x00".to_vec();
+    frame.extend_from_slice(&bytes[span.0 as usize..span.1 as usize]);
+    let end = frame.len() as u64;
+    frame.extend_from_slice(&[0xc4, 0x3d, 0x7b, 0, 0x40, 7, 0]);
+    let record = || MoltRarRecord {
+        legacy: true,
+        span: (20, end),
+        index: 0,
+        replay_bytes: payload.len() as u64,
+        size: payload.len() as u64,
+    };
+    let mut offset = 0usize;
+    stream_molt_rar_source(
+        std::io::Cursor::new(frame.clone()),
+        record(),
+        key,
+        |chunk| {
+            assert!(chunk.len() <= 64 * 1024);
+            assert_eq!(chunk, &payload[offset..offset + chunk.len()]);
+            offset += chunk.len();
+            Some(())
+        },
+    )
+    .unwrap();
+    assert_eq!(offset, payload.len());
+    assert!(
+        stream_molt_rar_source(
+            std::io::Cursor::new(frame.clone()),
+            record(),
+            b"wrong",
+            |_| Some(())
+        )
+        .is_none()
+    );
+    assert!(stream_molt_rar_source(std::io::Cursor::new(frame), record(), key, |_| None).is_none());
 }
 
 #[test]

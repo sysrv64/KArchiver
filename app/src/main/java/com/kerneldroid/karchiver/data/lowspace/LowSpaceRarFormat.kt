@@ -7,7 +7,6 @@ import java.util.zip.CRC32
  * can move without invalidating a volume checksum or an auxiliary block. */
 internal object LowSpaceRarFormat {
     const val MAX_CODEC_BYTES = 8L * 1024 * 1024
-    const val MAX_STREAM_OUTPUT = 256L * 1024 * 1024
     private val marker = byteArrayOf(0x52, 0x61, 0x72, 0x21, 0x1a, 7, 0)
     val endHeader get() = byteArrayOf(0xc4.toByte(), 0x3d, 0x7b, 0, 0x40, 7, 0)
     const val PREFIX_SIZE = 20L
@@ -170,8 +169,8 @@ internal object LowSpaceRarFormat {
             val size = block.memberSize(11, 36, large)
             if (directory && (packed != 0L || size != 0L || block.u32(16) != 0L)) unsupported()
             if (packed > length - data) invalid("Truncated RAR payload")
-            if (encrypted && (directory || block.u8(24) != 29 || packed !in 16L..MAX_CODEC_BYTES ||
-                    packed % 16 != 0L || size !in 1L..MAX_CODEC_BYTES || !RustBridge.isLoaded())
+            if (encrypted && (directory || block.u8(24) != 29 || packed < 16 ||
+                    packed % 16 != 0L || size <= 0L || size > Long.MAX_VALUE - 15 || !RustBridge.isLoaded())
             ) unsupported()
             val compressed = when (block.u8(25)) {
                 0x30 -> {
@@ -180,8 +179,8 @@ internal object LowSpaceRarFormat {
                 }
                 in 0x31..0x35 -> {
                     val version = block.u8(24)
-                    if ((version != 20 && version != 26 && version != 29) || packed !in 1L..MAX_CODEC_BYTES ||
-                        size !in 1L..MAX_STREAM_OUTPUT || !RustBridge.isLoaded()
+                    if ((version != 20 && version != 26 && version != 29) || packed <= 0L ||
+                        size <= 0L || !RustBridge.isLoaded()
                     ) unsupported()
                     true
                 }
@@ -204,10 +203,11 @@ internal object LowSpaceRarFormat {
     }
 
     fun needsSeekableStream(entry: StoredMember): Boolean =
-        entry.rar5Encoded && !entry.isDirectory &&
+        !entry.isDirectory && entry.sevenZ == null &&
+            (entry.rar5Encoded || entry.rar29Compressed || entry.encrypted) &&
             (entry.rar5ReplayIndex >= 0 || entry.memberEndOffset - entry.dataOffset > MAX_CODEC_BYTES || entry.size > MAX_CODEC_BYTES)
 
-    /** Virtual RAR5 archive over the original member on the pinned source; never
+    /** Virtual RAR archive over the original member on the pinned source; never
      * duplicate packed bytes or allocate the complete decoded member. The Rust
      * reader can seek, but its native sink must consume/verify through EOF. */
     fun streamSeekable(source: RandomAccessSource, entry: StoredMember, password: ByteArray?,
@@ -217,8 +217,13 @@ internal object LowSpaceRarFormat {
         }
         val key = password ?: byteArrayOf()
         val replay = entry.rar5ReplayIndex >= 0
-        val prefix = if (replay) byteArrayOf() else byteArrayOf(82, 97, 114, 33, 26, 7, 1, 0, -59, 26, 51, 50, 3, 1, 0, 0)
-        val trailer = LowSpaceRar5.endHeader
+        val legacy = !entry.rar5Encoded
+        val prefix = when {
+            replay -> byteArrayOf()
+            legacy -> marker + byteArrayOf(-49, -112, 115, 0, 0, 13, 0, 0, 0, 0, 0, 0, 0)
+            else -> byteArrayOf(82, 97, 114, 33, 26, 7, 1, 0, -59, 26, 51, 50, 3, 1, 0, 0)
+        }
+        val trailer = if (legacy) endHeader else LowSpaceRar5.endHeader
         val originalStart = if (replay) 0L else entry.memberStartOffset
         val blockLength = entry.memberEndOffset - originalStart
         if (blockLength <= 0 || blockLength > Long.MAX_VALUE - prefix.size - trailer.size) invalid("Invalid RAR block length")
@@ -275,7 +280,7 @@ internal object LowSpaceRarFormat {
                 written += len
             }
         }
-        val verified = RustBridge.lowspaceStreamRar5Source(input, dataEnd,
+        val verified = RustBridge.lowspaceStreamRarSource(input, legacy, dataEnd,
             if (replay) entry.memberStartOffset else prefix.size.toLong(),
             if (replay) entry.rar5ReplayIndex else 0,
             if (replay) entry.rar5ReplayBytes else entry.size,
@@ -284,37 +289,6 @@ internal object LowSpaceRarFormat {
         if (!verified || written != entry.size || crc?.value != entry.crc32) {
             throw LowSpaceException(if (entry.encrypted) LowSpaceFailure.WRONG_PASSWORD else LowSpaceFailure.VERIFY_FAILED,
                 "RAR streamed member verification failed")
-        }
-    }
-
-    fun streamLarge(source: RandomAccessSource, entry: StoredMember, checkCancelled: () -> Unit,
-                    consume: (ByteArray, Int, Int) -> Unit) {
-        check(!entry.encrypted && entry.size in MAX_CODEC_BYTES + 1..MAX_STREAM_OUTPUT)
-        val length = entry.memberEndOffset - entry.memberStartOffset
-        if (length !in 1..(MAX_CODEC_BYTES + 65536)) invalid("Invalid bounded RAR record size")
-        val block = ByteArray(length.toInt())
-        var read = 0
-        while (read < block.size) {
-            checkCancelled()
-            val count = minOf(64 * 1024, block.size - read)
-            source.readFully(entry.memberStartOffset + read, block, read, count)
-            read += count
-        }
-        val crc = entry.crc32?.let { CRC32() }
-        var written = 0L
-        val sink = object : java.io.OutputStream() {
-            override fun write(value: Int) = write(byteArrayOf(value.toByte()), 0, 1)
-            override fun write(bytes: ByteArray, offset: Int, len: Int) {
-                checkCancelled()
-                if (len > entry.size - written) invalid("RAR output exceeds declared size")
-                crc?.update(bytes, offset, len)
-                consume(bytes, offset, len)
-                written += len
-            }
-        }
-        if (!RustBridge.lowspaceStreamRar(block, entry.size, !entry.rar5Encoded, sink) ||
-            written != entry.size || crc?.value != entry.crc32) {
-            throw LowSpaceException(LowSpaceFailure.VERIFY_FAILED, "RAR streamed member verification failed")
         }
     }
 

@@ -1175,6 +1175,95 @@ class LowSpaceZipEngineTest {
     }
 
     @Test
+    fun solidRarReplayRetainsProofOfHistoryBeforeAndAfterJournaling() {
+        org.junit.Assume.assumeTrue(LowSpaceRustBridge.isAvailable())
+        // rars 0.13.3 solid RAR5, two 17 MiB zero files. The oversized outputs
+        // force two physical batches while keeping the fixture compact. The
+        // test explicitly enables this expansion; production ratio defaults stay.
+        val original = (
+            "526172211a070100dcde5e35030100044abab3581103061c041c00278cc66900000452415253726172732f302e31332e330a" +
+            "6d61726b65722d736368656d613d310a8b3c5d5b180202f205048080c008200b09778f802b000666302e62696e80f52f0233" +
+            "fd1efed7723d4870fdaff0000000000000000000000000000000000000000000000000000000000000000ffe8081f22901ff" +
+            "1ffec520efff80000000000000000000000000000000000000000000000000000000000000000081f22901ff1ffec520efff" +
+            "80000000000000000000000000000000000000000000000000000000000000000081f22901ff1ffec520efff800000000000" +
+            "00000000000000000000000000000000000000000000000000000081f22901ff1ffec520efff800000000000000000000000" +
+            "00000000000000000000000000000000000000000081f22901ff1ffec520efff800000000000000000000000000000000000" +
+            "00000000000000000000000000000081f22901ff1ffec520efff800000000000000000000000000000000000000000000000" +
+            "00000000000000000081f22901ff1ffec520efff800000000000000000000000000000000000000000000000000000000000" +
+            "00000081f22901ff1ffec520efff80000000000000000000000000000000000000000000000000000000000000000081f229" +
+            "01ff1ffec520efff80000000000000000000000000000000000000000000000000000000000000000081f22901ff1ffec520" +
+            "efff80000000000000000000000000000000000000000000000000000000000000000081f22901ff1ffec520efff80000000" +
+            "000000000000000000000000000000000000000000000000000000000081f22901ff1ffec520efff80000000000000000000" +
+            "000000000000000000000000000000000000000000000081f22901ff1ffec520efff80000000000000000000000000000000" +
+            "000000000000000000000000000000000081f22901ff1ffec520efff80000000000000000000000000000000000000000000" +
+            "000000000000000000000081f22901ff1ffec520efff80000000000000000000000000000000000000000000000000000000" +
+            "0000000000c1b22901ff1ffec520efff8000000000000000000000000000000000000000000000000000000000000000005a" +
+            "24c29a180202ec05048080c008200b09778fc02b000666312e62696e81f22901ff1ffec520efff8000000000000000000000" +
+            "0000000000000000000000000000000000000000000081f22901ff1ffec520efff8000000000000000000000000000000000" +
+            "0000000000000000000000000000000081f22901ff1ffec520efff8000000000000000000000000000000000000000000000" +
+            "0000000000000000000081f22901ff1ffec520efff8000000000000000000000000000000000000000000000000000000000" +
+            "0000000081f22901ff1ffec520efff80000000000000000000000000000000000000000000000000000000000000000081f2" +
+            "2901ff1ffec520efff80000000000000000000000000000000000000000000000000000000000000000081f22901ff1ffec5" +
+            "20efff80000000000000000000000000000000000000000000000000000000000000000081f22901ff1ffec520efff800000" +
+            "00000000000000000000000000000000000000000000000000000000000081f22901ff1ffec520efff800000000000000000" +
+            "00000000000000000000000000000000000000000000000081f22901ff1ffec520efff800000000000000000000000000000" +
+            "00000000000000000000000000000000000081f22901ff1ffec520efff800000000000000000000000000000000000000000" +
+            "00000000000000000000000081f22901ff1ffec520efff800000000000000000000000000000000000000000000000000000" +
+            "00000000000081f22901ff1ffec520efff800000000000000000000000000000000000000000000000000000000000000000" +
+            "81f22901ff1ffec520efff80000000000000000000000000000000000000000000000000000000000000000081f22901ff1f" +
+            "fec520efff80000000000000000000000000000000000000000000000000000000000000000081f22901ff1ffec520efff80" +
+            "0000000000000000000000000000000000000000000000000000000000000000c1b22901ff1ffec520efff80000000000000" +
+            "000000000000000000000000000000000000000000000000000019b23a3503050000"
+        ).chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+        val relaxed = LowSpaceLimits(maxCompressionRatio = 100000.0)
+        for (afterJournal in listOf(false, true)) {
+            val dest = tmp.newFolder()
+            val journal = tmp.newFolder()
+            val selected = File(tmp.root, "pinned/solid-$afterJournal.rar")
+            val access = MemoryArchiveAccess(selected, original, testDevice(dest))
+            val entries = LowSpaceRar5.parse(access, relaxed).entries
+            assertEquals(listOf(-1, 1), entries.map { it.rar5ReplayIndex })
+            val history = entries.first().dataOffset.toInt()
+            val tail = entries.last().memberStartOffset.toInt()
+            val engine = LowSpaceZipEngine(journal, relaxed, archiveAccess = access)
+            var changed = false
+            fun mutateHistory() {
+                access.bytes[history] = (access.bytes[history].toInt() xor 1).toByte()
+                changed = true
+            }
+            access.syncAction = {
+                if (afterJournal && access.writes > 0 && !changed) mutateHistory()
+            }
+            val result = engine.run(selected, dest, false, onProgress = {
+                if (!afterJournal && !changed && it.phase == LowSpacePhase.SHRINKING) mutateHistory()
+            })
+            assertTrue("Expected retained-history mutation", changed)
+            assertTrue(result.toString(), result is LowSpaceRunResult.Failed)
+            assertEquals(LowSpaceFailure.SOURCE_CHANGED, (result as LowSpaceRunResult.Failed).failure)
+            assertEquals(original.size.toLong(), access.length)
+            assertEquals((17L * 1024 * 1024), File(dest, "f1.bin").length())
+            assertFalse(File(dest, "f0.bin").exists())
+            if (afterJournal) {
+                // Trailer write was durable; the journal must still bind the
+                // exact original retained prefix during recovery after failure.
+                val saved = checkNotNull(LowSpaceZipJournal(journal).loadIntent())
+                assertEquals(sha256Hex(original.copyOf(tail)), saved.historySha)
+                assertTrue(access.writes > 0)
+                val writes = access.writes
+                val recovery = engine.resumePendingJob(expectedArchive = selected, expectedDestination = dest)
+                assertTrue(recovery.toString(), recovery is LowSpaceRunResult.Failed)
+                assertEquals(LowSpaceFailure.SOURCE_CHANGED, (recovery as LowSpaceRunResult.Failed).failure)
+                assertEquals(writes, access.writes)
+                assertEquals(original.size.toLong(), access.length)
+            } else {
+                assertFalse(LowSpaceZipJournal(journal).hasPending())
+                assertEquals(0, access.writes)
+                assertArrayEquals(original.copyOf().apply { this[history] = (this[history].toInt() xor 1).toByte() }, access.bytes)
+            }
+        }
+    }
+
+    @Test
     fun doesNotReuseASevenZSolidPlaintextCacheAcrossTheSourceSnapshot() {
         org.junit.Assume.assumeTrue(LowSpaceRustBridge.isAvailable())
         // Three-file solid LZMA2 fixture used by LowSpaceSevenZTest.

@@ -193,6 +193,27 @@ class LowSpaceRarFormatTest {
         assertEquals("world", File(dest, "b.txt").readText())
     }
 
+    @Test fun seekableLegacyRarSourceKeepsOriginalEncryptedMetadata() {
+        org.junit.Assume.assumeTrue(LowSpaceRustBridge.isAvailable())
+        val bytes = (
+            "526172211a0700cf907300000d0000000000000069757a00c024001c0000001c00000000278cc669000000001d30" +
+            "04000000000052415253726172732f302e31332e330a6d61726b65722d736368656d613d310a1cfb742484320010" +
+            "0000000b0000000085114a0d000000001d300a00200000007365637265742e747874af0709daa22c6c0e7f058464" +
+            "03916e7498368a7e3fd20133c43d7b00400700"
+        ).chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+        val source = object : RandomAccessSource {
+            override val length = bytes.size.toLong()
+            override fun readFully(offset: Long, buffer: ByteArray, dstOffset: Int, count: Int) {
+                bytes.copyInto(buffer, dstOffset, offset.toInt(), offset.toInt() + count)
+            }
+            override fun close() = Unit
+        }
+        val entry = LowSpaceRarFormat.parse(source, LowSpaceLimits()).entries.single()
+        val output = java.io.ByteArrayOutputStream()
+        LowSpaceRarFormat.streamSeekable(source, entry, "molt-test".toByteArray(), {}, output::write)
+        assertEquals("hello world", output.toString(Charsets.UTF_8.name()))
+    }
+
     @Test fun rejectsSolidUnsaltedSplitAndMalformedLayoutsBeforeAnyCut() {
         val engine = LowSpaceZipEngine(tmp.newFolder())
         val source = tmp.newFile("test.rar")

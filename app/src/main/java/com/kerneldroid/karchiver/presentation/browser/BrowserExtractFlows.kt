@@ -104,6 +104,8 @@ import com.kerneldroid.karchiver.ui.theme.KArchiverMotion
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -275,6 +277,7 @@ internal fun BrowserExtractFlows(
                 return@produceState
             }
             value = withContext(Dispatchers.IO) {
+                val inspectionContext = currentCoroutineContext()
                 val current = classifyExtractStorage(
                     grants, file, dest, vm.volumes.value, vm.forcedSaf.value, vm.state.value.elevationMode
                 )
@@ -282,7 +285,7 @@ internal fun BrowserExtractFlows(
                 var inspectedIdentity: String? = null
                 val plan = withBrowserLowSpaceEngine(resolver, current, lowSpaceJournalDir, writable = false) { engine, source, identity ->
                     inspectedIdentity = identity
-                    engine.inspect(source, dest).copy(archive = file)
+                    engine.inspect(source, dest, isCancelled = { !inspectionContext.isActive }).copy(archive = file)
                 } ?: LowSpacePlan(
                     archive = file, destDir = dest, eligible = false, failure = LowSpaceFailure.IO_ERROR
                 )

@@ -2385,12 +2385,13 @@ impl std::io::Read for MoltRarSource {
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceStreamRar5Source<
+pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceStreamRarSource<
     'local,
 >(
     env: EnvUnowned<'local>,
     _class: JClass<'local>,
     source: jni::objects::JObject<'local>,
+    legacy: jboolean,
     frame_len: jlong,
     header: jlong,
     index: jint,
@@ -2415,17 +2416,22 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceSt
                 array: env.new_global_ref(&read_array).ok()?,
                 position: 0,
                 java_position: 0,
-                length: frame_len.checked_add(8).filter(|n| *n <= i64::MAX as u64)?,
+                length: frame_len
+                    .checked_add(if legacy { 7 } else { 8 })
+                    .filter(|n| *n <= i64::MAX as u64)?,
                 scratch: vec![0; MOLT_CHUNK],
             };
             let array = env.new_byte_array(MOLT_CHUNK).ok()?;
             let mut scratch = vec![0i8; MOLT_CHUNK];
-            backend::rar::stream_molt_rar5_source(
+            backend::rar::stream_molt_rar_source(
                 source,
-                (header, frame_len),
-                index,
-                replay_bytes,
-                size,
+                backend::rar::MoltRarRecord {
+                    legacy,
+                    span: (header, frame_len),
+                    index,
+                    replay_bytes,
+                    size,
+                },
                 &password.0,
                 |bytes| {
                     let chunk = scratch.get_mut(..bytes.len())?;

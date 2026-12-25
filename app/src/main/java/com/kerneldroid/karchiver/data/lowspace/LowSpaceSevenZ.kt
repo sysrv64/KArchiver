@@ -338,6 +338,8 @@ private class SevenZAesSource(
     private val checkCancelled: () -> Unit
 ) : RandomAccessSource {
     private var delivered = 0L
+    private val paddedLength = end - position
+    private var produced = 0L
     private val ciphertext = ByteArray(65536)
     private val plaintext = ByteArray(65536 + 16)
     private var loaded = 0
@@ -370,8 +372,15 @@ private class SevenZAesSource(
                 position += n
                 loaded = if (position == end) cipher.doFinal(ciphertext, 0, n, plaintext, 0)
                     else cipher.update(ciphertext, 0, n, plaintext, 0)
-                if (loaded != n) {
+                // JCA providers may buffer a complete block until doFinal().
+                // Validate cumulative output instead of requiring update() to
+                // return exactly as many bytes as it received on every call.
+                if (loaded !in 0..plaintext.size || loaded.toLong() > paddedLength - produced) {
                     throw LowSpaceException(LowSpaceFailure.VERIFY_FAILED, "Unexpected 7z AES buffer length")
+                }
+                produced += loaded
+                if (position == end && produced != paddedLength) {
+                    throw LowSpaceException(LowSpaceFailure.VERIFY_FAILED, "Incomplete 7z AES output")
                 }
                 at = 0
             }
@@ -385,7 +394,7 @@ private class SevenZAesSource(
     }
 
     fun verifyComplete() {
-        if (delivered != length || position != end) {
+        if (delivered != length || position != end || produced != paddedLength) {
             throw LowSpaceException(LowSpaceFailure.VERIFY_FAILED, "Incomplete 7z AES stream")
         }
     }

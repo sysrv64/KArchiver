@@ -38,7 +38,9 @@ internal data class CutIntent(
     val formatKind: LowSpaceFormatKind = LowSpaceFormatKind.ZIP,
     val outputs: List<CutOutput>? = null,
     val prefix: ByteArray = byteArrayOf(),
-    val oldPrefix: ByteArray = byteArrayOf()
+    val oldPrefix: ByteArray = byteArrayOf(),
+    /** Digest of the retained history read while replaying a solid RAR5/7 member. */
+    val historySha: String = ""
 )
 
 /**
@@ -59,7 +61,11 @@ internal class LowSpaceZipJournal(private val dir: File) {
         if (hasPending()) throw LowSpaceException(LowSpaceFailure.JOB_PENDING, "An active cut already exists")
         intent.outputs?.let { requireAtomicOutputBudget(it.asSequence().map(CutOutput::relativePath)) }
         val props = Properties().apply {
-            setProperty("version", if (intent.outputs == null) "2" else "3")
+            setProperty("version", when {
+                intent.historySha.isNotEmpty() -> "4"
+                intent.outputs == null -> "2"
+                else -> "3"
+            })
             setProperty("format", intent.formatKind.name)
             if (intent.prefix.isNotEmpty()) {
                 setProperty("prefix", intent.prefix.toHex())
@@ -76,6 +82,7 @@ internal class LowSpaceZipJournal(private val dir: File) {
             setProperty("oldSha", intent.oldFileSha)
             setProperty("newSha", intent.newFileSha)
             setProperty("suffixSha", intent.suffixSha)
+            if (intent.historySha.isNotEmpty()) setProperty("historySha", intent.historySha)
             setProperty("remaining", intent.remainingEntries.toString())
             setProperty("filesDone", intent.filesDone.toString())
             setProperty("filesTotal", intent.filesTotal.toString())
@@ -128,7 +135,7 @@ internal class LowSpaceZipJournal(private val dir: File) {
                 runCatching {
                     val folder = quarantineDirectory(id)
                     val props = readState(File(folder, stateFile.name)) ?: return@runCatching null
-                    if (props.getProperty("version") != "3" || props.getProperty("archive") != archivePath ||
+                    if (props.getProperty("version") !in setOf("3", "4") || props.getProperty("archive") != archivePath ||
                         props.getProperty("suffixSha")?.isSha256() != true
                     ) return@runCatching null
                     val kind = readFormat(props)
@@ -169,7 +176,7 @@ internal class LowSpaceZipJournal(private val dir: File) {
         val body = bytes.copyOfRange(65, bytes.size)
         if (sha256Hex(body) != expectedHash) throw corrupt("journal checksum")
         val props = Properties().apply { load(ByteArrayInputStream(body)) }
-        if (props.getProperty("version") !in setOf("1", "2", "3") ||
+        if (props.getProperty("version") !in setOf("1", "2", "3", "4") ||
             props.getProperty("phase") != "CUT_INTENT"
         ) throw corrupt("journal version or phase")
         return props
@@ -237,7 +244,7 @@ internal class LowSpaceZipJournal(private val dir: File) {
         if (boundary < 0 || newSize < boundary || newSize - boundary != patchLen.toLong() ||
             oldSize <= newSize
         ) throw corrupt("cut dimensions")
-        val outputs = if (version == "3") {
+        val outputs = if (version in setOf("3", "4")) {
             val count = props.getProperty("outputs")?.toIntOrNull()
                 ?.takeIf { it in 0..MAX_ATOMIC_OUTPUTS } ?: throw corrupt("outputs")
             List(count) { index ->
@@ -258,6 +265,16 @@ internal class LowSpaceZipJournal(private val dir: File) {
         val prefix = readPrefix(props, "prefix", formatKind)
         val oldPrefix = readPrefix(props, "oldPrefix", formatKind)
         if (prefix.isNotEmpty() && (boundary < prefix.size || outputs == null)) throw corrupt("prefix dimensions")
+        // Older journals did not admit solid RAR replay; absent evidence is
+        // therefore valid for them. New histories are bounded by the RAR parser.
+        val historySha = if (version == "4") {
+            props.getProperty("historySha")?.takeIf {
+                formatKind == LowSpaceFormatKind.RAR && boundary in 1L..(256L * 1024 * 1024) && outputs != null && it.isSha256()
+            } ?: throw corrupt("historySha")
+        } else {
+            if (props.containsKey("historySha")) throw corrupt("Unexpected historySha")
+            ""
+        }
         return CutIntent(
             archivePath = job.archivePath,
             destDir = job.destDir,
@@ -278,7 +295,8 @@ internal class LowSpaceZipJournal(private val dir: File) {
             formatKind = formatKind,
             outputs = outputs,
             prefix = prefix,
-            oldPrefix = oldPrefix
+            oldPrefix = oldPrefix,
+            historySha = historySha
         )
     }
 

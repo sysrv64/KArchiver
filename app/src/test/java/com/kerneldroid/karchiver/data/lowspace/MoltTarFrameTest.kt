@@ -305,6 +305,27 @@ class MoltTarFrameTest {
         assertTrue(dest.listFiles()!!.isEmpty())
     }
 
+    @Test fun cancelledWrappedTarInspectionLeavesNoScratchOrOutput() {
+        org.junit.Assume.assumeTrue(LowSpaceRustBridge.isAvailable())
+        val raw = ByteArray(10 * 1024 * 1024).also { java.util.Random(7).nextBytes(it) }
+        val tar = java.io.ByteArrayOutputStream().apply {
+            appendTar(this, "nested/data.dat", raw)
+            write(ByteArray(1024))
+        }.toByteArray()
+        val frames = gzip(tar)
+        val src = tmp.newFile("cancel.tar.gz").apply { writeBytes(frames) }
+        val journal = tmp.newFolder()
+        val dest = tmp.newFolder()
+        val engine = LowSpaceZipEngine(journal)
+        var checks = 0
+        val plan = engine.inspect(src, dest, isCancelled = { ++checks > 280 })
+        assertFalse(plan.eligible)
+        assertEquals(LowSpaceFailure.CANCELLED, plan.failure)
+        assertArrayEquals(frames, src.readBytes())
+        assertTrue(dest.listFiles()!!.isEmpty())
+        assertTrue(journal.listFiles()!!.isEmpty())
+    }
+
     @Test fun largeWrappedTarCountsScratchAndAcceptsSplitGzipFrames() {
         org.junit.Assume.assumeTrue(LowSpaceRustBridge.isAvailable())
         val raw = ByteArray(9 * 1024 * 1024).also { java.util.Random(2).nextBytes(it) }
