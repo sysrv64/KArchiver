@@ -7,6 +7,8 @@
 # AIDL Binder interface and Shizuku/Nightzuku privileged service
 -keep interface com.kerneldroid.karchiver.data.elevation.IPrivilegedFS { *; }
 -keep class com.kerneldroid.karchiver.data.elevation.IPrivilegedFS$* { *; }
+-keep interface com.kerneldroid.karchiver.data.elevation.IDirectoryCursor { *; }
+-keep class com.kerneldroid.karchiver.data.elevation.IDirectoryCursor$* { *; }
 -keep class com.kerneldroid.karchiver.data.elevation.PrivilegedFSService { *; }
 -keep class rikka.shizuku.ShizukuProvider { *; }
 -keep class kerneldroid.nightzuku.api.NightProvider { *; }

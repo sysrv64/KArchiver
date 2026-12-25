@@ -133,7 +133,7 @@ fun SettingsElevationScreen(
             ShizukuEngine.refresh()
         }
         if (settings.elevationMode == "root") {
-            RootEngine.refresh()
+            RootEngine.refreshIfRunning()
         }
     }
 
@@ -144,7 +144,7 @@ fun SettingsElevationScreen(
                     when (settings.elevationMode) {
                         "nightzuku" -> NightzukuEngine.refresh()
                         "shizuku" -> ShizukuEngine.refresh()
-                        "root" -> RootEngine.refresh()
+                        "root" -> RootEngine.refreshIfRunning()
                     }
                 }
             }
@@ -349,7 +349,7 @@ private fun rootStatusLabel(status: RootStatus): String = when (status) {
     RootStatus.Available -> stringResource(R.string.settings_root_available)
     RootStatus.Denied -> stringResource(R.string.settings_root_denied)
     RootStatus.Unavailable -> stringResource(R.string.settings_root_none)
-    RootStatus.Unknown -> stringResource(R.string.settings_status_checking)
+    RootStatus.Unknown -> stringResource(R.string.settings_root_not_checked)
 }
 
 @Composable
@@ -366,6 +366,7 @@ private fun nightzukuStatusLabel(status: NightzukuStatus): String = when (status
     NightzukuStatus.PermissionRequired -> stringResource(R.string.settings_status_permission_required)
     NightzukuStatus.NotInstalled -> stringResource(R.string.settings_nightzuku_not_installed)
     NightzukuStatus.NotRunning -> stringResource(R.string.settings_nightzuku_not_running)
+    NightzukuStatus.UserServiceDisabled -> stringResource(R.string.settings_nightzuku_user_service_disabled)
     NightzukuStatus.Unavailable -> stringResource(R.string.settings_status_unavailable)
 }
 

@@ -86,7 +86,8 @@
     <string name="settings_browse_system_paths">Просмотр системных путей</string>
     <string name="settings_browse_system_paths_subtitle">По умолчанию выключено. Позволяет выйти за пределы внутреннего хранилища в /, /data, /data/data, /vendor и к другим пользователям. /data и данные приложений требуют Root; Shizuku может читать только некоторые системные пути.</string>
 
-    <string name="settings_status_checking">Проверка</string>
+    <string name="settings_root_not_checked">Не проверено</string>
+    <string name="settings_nightzuku_user_service_disabled">Разрешите KArchiver использовать UserService в настройках Nightzuku</string>
     <string name="settings_status_ready">Готово</string>
     <string name="settings_status_permission_required">Требуется разрешение</string>
     <string name="settings_status_unavailable">Недоступно</string>

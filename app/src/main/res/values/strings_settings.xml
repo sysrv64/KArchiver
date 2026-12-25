@@ -86,7 +86,8 @@
     <string name="settings_browse_system_paths">Browse system paths</string>
     <string name="settings_browse_system_paths_subtitle">Off by default. Lets you go above internal storage to /, /data, /data/data, /vendor and other users. /data and app data need Root; Shizuku can only read some system paths.</string>
 
-    <string name="settings_status_checking">Checking</string>
+    <string name="settings_root_not_checked">Not checked</string>
+    <string name="settings_nightzuku_user_service_disabled">Allow Privileged UserService for KArchiver in Nightzuku</string>
     <string name="settings_status_ready">Ready</string>
     <string name="settings_status_permission_required">Permission required</string>
     <string name="settings_status_unavailable">Unavailable</string>

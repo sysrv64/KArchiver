@@ -24,7 +24,7 @@ class PrivilegedFSService @JvmOverloads constructor(owner: Context? = null) : IP
     private val ownerUid = owner?.applicationInfo?.uid
 
     companion object {
-        const val VERSION: Int = 7
+        const val VERSION: Int = 8
 
         const val OPEN_MODE_READ = 0
         const val OPEN_MODE_WRITE_TRUNCATE = 1
@@ -58,6 +58,27 @@ class PrivilegedFSService @JvmOverloads constructor(owner: Context? = null) : IP
             System.exit(0)
         } catch (e: Exception) {
             android.util.Log.w(TAG, "destroy() System.exit failed", e)
+        }
+    }
+
+    override fun serviceUid(): Int = Os.getuid()
+
+    override fun statPath(path: String?): String? {
+        if (path == null || !path.startsWith('/')) return null
+        return encodeEntry(File(path), requireStat = true)
+    }
+
+    override fun openDirectory(path: String?, namesOnly: Boolean): IDirectoryCursor? {
+        if (path == null || !path.startsWith('/')) return null
+        val dir = File(path)
+        val names = dir.list() ?: return null
+        val cursor = DirectoryListing(names, PAGE_SIZE) { name ->
+            if (namesOnly) name else encodeEntry(File(dir, name))
+        }
+        val caller = Binder.getCallingUid()
+        return object : IDirectoryCursor.Stub() {
+            override fun nextPage(): List<String>? =
+                if (Binder.getCallingUid() == caller) cursor.nextPage() else null
         }
     }
 
@@ -128,9 +149,8 @@ class PrivilegedFSService @JvmOverloads constructor(owner: Context? = null) : IP
 
     override fun deleteAll(paths: List<String>?): Int {
         try {
-            if (paths == null) return FAILURE
+            if (paths == null || paths.any { !isDeletablePath(it) }) return FAILURE
             for (raw in paths) {
-                if (raw.isNullOrEmpty()) return FAILURE
                 if (!removeRecursively(File(raw))) return FAILURE
                 invalidateSnapshotsFor(raw)
             }
@@ -411,7 +431,7 @@ class PrivilegedFSService @JvmOverloads constructor(owner: Context? = null) : IP
     private fun copyRecursively(src: File, dst: File, isRoot: Boolean = true): Boolean =
         copyRecursivelySafe(src, dst, isRoot)
 
-    private fun encodeEntry(file: File): String? {
+    private fun encodeEntry(file: File, requireStat: Boolean = false): String? {
         try {
             val name = file.name
             if (name.isEmpty()) return null
@@ -424,6 +444,7 @@ class PrivilegedFSService @JvmOverloads constructor(owner: Context? = null) : IP
                     null
                 }
             }
+            if (st == null && requireStat) return null
             val isDir = if (st != null) OsConstants.S_ISDIR(st.st_mode) else file.isDirectory
             val dirFlag = if (isDir) "1" else "0"
             val size = if (isDir) 0L else (st?.st_size ?: file.length())

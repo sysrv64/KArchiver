@@ -86,7 +86,8 @@
     <string name="settings_browse_system_paths">浏览系统路径</string>
     <string name="settings_browse_system_paths_subtitle">默认关闭。允许你越过内部存储访问 /、/data、/data/data、/vendor 和其他用户。/data 和应用数据需要 Root；Shizuku 只能读取部分系统路径。</string>
 
-    <string name="settings_status_checking">检查中</string>
+    <string name="settings_root_not_checked">尚未检查</string>
+    <string name="settings_nightzuku_user_service_disabled">请在 Nightzuku 中为 KArchiver 启用特权 UserService</string>
     <string name="settings_status_ready">就绪</string>
     <string name="settings_status_permission_required">需要授权</string>
     <string name="settings_status_unavailable">不可用</string>

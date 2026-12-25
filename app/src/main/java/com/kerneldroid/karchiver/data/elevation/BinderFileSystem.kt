@@ -1,0 +1,266 @@
+package com.kerneldroid.karchiver.data.elevation
+
+import android.content.ComponentName
+import android.content.Context
+import android.content.ServiceConnection
+import android.os.IBinder
+import android.os.ParcelFileDescriptor
+import android.os.RemoteException
+import com.kerneldroid.karchiver.data.log.KLog
+import java.io.File
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import rikka.shizuku.Shizuku
+
+internal data class Broker(val binder: IBinder, val uid: Int, val sessionId: Long? = null)
+
+/** Each bind owns its callbacks. A late reply cannot install or clear another service. */
+internal class FsConnection : ServiceConnection {
+    private val ready = CompletableDeferred<IBinder?>()
+    @Volatile private var lost = false
+
+    override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
+        ready.complete(binder)
+    }
+
+    override fun onServiceDisconnected(name: ComponentName?) {
+        lost = true
+        ready.complete(null)
+    }
+
+    override fun onBindingDied(name: ComponentName?) = onServiceDisconnected(name)
+    override fun onNullBinding(name: ComponentName?) = onServiceDisconnected(name)
+
+    suspend fun awaitBinder(): IBinder? = ready.await()?.takeIf { isLive(it) }
+    fun isLive(binder: IBinder): Boolean = !lost && binder.isBinderAlive
+}
+
+internal class BinderFileSystem(
+    private val tag: String,
+    private val suffix: String,
+    private val authorize: suspend () -> Broker?,
+    private val bind: (Shizuku.UserServiceArgs, ServiceConnection) -> Unit,
+    private val unbind: (Shizuku.UserServiceArgs, ServiceConnection) -> Unit
+) : ElevatedFS {
+    private data class Binding(
+        val owner: Broker,
+        val args: Shizuku.UserServiceArgs,
+        val connection: FsConnection,
+        val service: IPrivilegedFS
+    )
+
+    @Volatile private var component: ComponentName? = null
+
+    fun attachContext(context: Context) {
+        component = ComponentName(context, PrivilegedFSService::class.java)
+    }
+
+    private val mutex = Mutex()
+    @Volatile private var active: Binding? = null
+
+    fun isCurrent(binder: IBinder): Boolean {
+        val current = active ?: return false
+        return current.service.asBinder() === binder && current.connection.isLive(binder) &&
+            current.owner.binder.isBinderAlive
+    }
+
+    suspend fun disconnect() = withContext(Dispatchers.IO) {
+        mutex.withLock { releaseLocked() }
+    }
+
+    // Death notifications can be queued behind a new connection on the main thread.
+    suspend fun dropDeadBroker() = mutex.withLock {
+        if (active?.owner?.binder?.isBinderAlive == false) releaseLocked()
+    }
+
+    private fun releaseLocked() {
+        val previous = active ?: return
+        active = null
+        runCatching { unbind(previous.args, previous.connection) }
+    }
+
+    private suspend fun acquire(expected: Broker?): Binding? = mutex.withLock {
+        val owner = authorize() ?: run {
+            releaseLocked()
+            return@withLock null
+        }
+        if (expected != null && owner != expected) return@withLock null
+        val name = component ?: return@withLock null
+        active?.let {
+            if (it.owner == owner && isCurrent(it.service.asBinder())) return@withLock it
+        }
+        releaseLocked()
+        val args = Shizuku.UserServiceArgs(name)
+            .daemon(false)
+            .tag(tag)
+            .version(PrivilegedFSService.VERSION)
+            .processNameSuffix(suffix)
+        val connection = FsConnection()
+        try {
+            bind(args, connection)
+            val binder = withTimeoutOrNull(8_000L) { connection.awaitBinder() } ?: return@withLock null
+            val service = IPrivilegedFS.Stub.asInterface(binder) ?: return@withLock null
+            // The manager can restart or change UID while the UserService is starting.
+            if (service.serviceUid() != owner.uid || authorize() != owner || !connection.isLive(binder)) {
+                return@withLock null
+            }
+            Binding(owner, args, connection, service).also { active = it }
+        } finally {
+            if (active?.connection !== connection) runCatching { unbind(args, connection) }
+        }
+    }
+
+    // A failed reply does not tell us whether the service already committed a write.
+    suspend fun <T> call(name: String, readOnly: Boolean = false, block: (IPrivilegedFS) -> T): T? {
+        try {
+            var owner: Broker? = null
+            for (attempt in fsAttempts(readOnly)) {
+                val binding = acquire(owner) ?: return null
+                owner = binding.owner
+                try {
+                    return block(binding.service)
+                } catch (e: RemoteException) {
+                    mutex.withLock { if (active === binding) releaseLocked() }
+                    KLog.w(tag, "$name lost service on attempt $attempt")
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            KLog.e(tag, "$name failed (${e.javaClass.simpleName})")
+        }
+        return null
+    }
+
+    override suspend fun listFiles(dir: File): List<File>? =
+        list(dir, namesOnly = true) { name -> if (validChildName(name)) File(dir, name) else null }
+
+    override suspend fun listDetailed(dir: File): List<ElevatedEntry>? =
+        list(dir, namesOnly = false) { decodeEntry(dir, it) }
+
+    private suspend fun <T : Any> list(dir: File, namesOnly: Boolean, decode: (String) -> T?): List<T>? =
+        withContext(Dispatchers.IO) {
+            val job = currentCoroutineContext()
+            call("openDirectory", readOnly = true) { service ->
+                val cursor = service.openDirectory(dir.absolutePath, namesOnly) ?: return@call null
+                val result = ArrayList<T>()
+                do {
+                    job.ensureActive()
+                    val page = cursor.nextPage() ?: return@call null
+                    for (raw in page) result.add(decode(raw) ?: return@call null)
+                } while (page.size == PrivilegedFSService.PAGE_SIZE)
+                result
+            }
+        }
+
+    override suspend fun stat(path: String): ElevatedEntry? = withContext(Dispatchers.IO) {
+        val file = File(path).absoluteFile
+        val parent = file.parentFile ?: return@withContext null
+        call("stat", readOnly = true) { service ->
+            service.statPath(file.path)?.let { decodeEntry(parent, it) }?.takeIf { it.file == file }
+        }
+    }
+
+    override suspend fun deleteRecursively(targets: List<File>): Boolean = withContext(Dispatchers.IO) {
+        targets.isEmpty() || call("deleteRecursively") { it.deleteAll(targets.map(File::getAbsolutePath)) == 0 } == true
+    }
+
+    override suspend fun mkdirs(dir: File): Boolean = withContext(Dispatchers.IO) {
+        call("mkdirs") { it.makeDirs(dir.absolutePath) == 0 } == true
+    }
+
+    override suspend fun chmod(path: File, mode: Int): Boolean = withContext(Dispatchers.IO) {
+        mode >= 0 && call("chmod") { it.setMode(path.absolutePath, mode) == 0 } == true
+    }
+
+    override suspend fun rename(src: File, dst: File): Boolean = withContext(Dispatchers.IO) {
+        call("rename") { it.renamePath(src.absolutePath, dst.absolutePath) == 0 } == true
+    }
+
+    override suspend fun replaceFile(src: File, dst: File): Boolean = withContext(Dispatchers.IO) {
+        call("replaceFile") { it.replacePath(src.absolutePath, dst.absolutePath) == 0 } == true
+    }
+
+    override suspend fun copyInto(src: File, dst: File): Boolean = withContext(Dispatchers.IO) {
+        copyWithFdFallback(src, dst) { s, d ->
+            call("copyInto") { it.copyPath(s.absolutePath, d.absolutePath) == 0 } == true
+        }
+    }
+
+    override suspend fun setLastModified(path: File, millis: Long): Boolean = withContext(Dispatchers.IO) {
+        millis >= 0 && call("setLastModified") { it.setLastModified(path.absolutePath, millis) == 0 } == true
+    }
+
+    override suspend fun openReadFd(path: String) = open(path, PrivilegedFSService.OPEN_MODE_READ)
+    override suspend fun openWriteFd(path: String) = open(path, PrivilegedFSService.OPEN_MODE_WRITE_TRUNCATE)
+    override suspend fun openCreateExclusiveFd(path: String) = open(path, PrivilegedFSService.OPEN_MODE_CREATE_EXCLUSIVE)
+
+    private suspend fun open(path: String, mode: Int): ParcelFileDescriptor? {
+        var opened: ParcelFileDescriptor? = null
+        try {
+            return withContext(Dispatchers.IO) {
+                call("openFile", readOnly = mode == PrivilegedFSService.OPEN_MODE_READ) {
+                    validateFd(it.openFile(path, mode)).also { fd -> opened = fd }
+                }
+            }
+        } catch (e: CancellationException) {
+            runCatching { opened?.close() }
+            throw e
+        }
+    }
+}
+
+// Only the list of names is frozen. Metadata is read lazily for each requested page.
+internal class DirectoryListing(
+    private val names: Array<String>,
+    private val pageSize: Int,
+    private val encode: (String) -> String?
+) {
+    private var offset = 0
+
+    init {
+        names.sort()
+    }
+
+    @Synchronized
+    fun nextPage(): List<String>? {
+        val page = ArrayList<String>(minOf(pageSize, names.size - offset))
+        while (offset < names.size && page.size < pageSize) {
+            val row = encode(names[offset]) ?: return null
+            page.add(row)
+            offset++
+        }
+        return page
+    }
+}
+
+internal fun validateFd(pfd: ParcelFileDescriptor?): ParcelFileDescriptor? {
+    if (pfd == null || pfd.fd > 0) return pfd
+    runCatching { pfd.close() }
+    return null
+}
+
+private fun validChildName(name: String): Boolean =
+    name.isNotEmpty() && name != "." && name != ".." && '/' !in name && '\u0000' !in name
+
+internal fun decodeEntry(dir: File, encoded: String): ElevatedEntry? {
+    val parts = encoded.split('\u0000')
+    if (parts.size != 5) return null
+    val name = parts[0]
+    if (!validChildName(name)) return null
+    if (parts[1] != "0" && parts[1] != "1") return null
+    return ElevatedEntry(
+        file = File(dir, name),
+        isDirectory = parts[1] == "1",
+        size = parts[2].toLongOrNull() ?: return null,
+        modified = parts[3].toLongOrNull() ?: return null,
+        mode = parts[4].toIntOrNull() ?: return null
+    )
+}

@@ -97,17 +97,27 @@ object RootEngine : ElevatedFS {
         return runProbe(force = true)
     }
 
+    // A passive settings refresh must never launch su or trigger a permission prompt.
+    suspend fun refreshIfRunning() {
+        shellLock.withLock {
+            if (shellProcess?.isAlive != true) {
+                _status.compareAndSet(RootStatus.Available, RootStatus.Unknown)
+            }
+        }
+    }
+
     suspend fun closeShell() {
         withContext(Dispatchers.IO) {
             shellLock.withLock {
                 destroyShellLocked()
+                _status.value = RootStatus.Unknown
             }
         }
     }
 
     private suspend fun runShellBool(script: String, timeoutMs: Long = CALL_TIMEOUT_MS): Boolean {
         if (isFreshNegative()) return false
-        return when (val outcome = runInteractive(script, timeoutMs)) {
+        return when (val outcome = runInteractive(script, timeoutMs, readOnly = false)) {
             is ExecOutcome.Done -> {
                 noteSuccess()
                 outcome.exitCode == 0
@@ -126,7 +136,7 @@ object RootEngine : ElevatedFS {
     override suspend fun listFiles(dir: File): List<File>? {
         return try {
             if (isFreshNegative()) return null
-            when (val outcome = runInteractive("ls -A1 -p -- ${shellQuote(dir.absolutePath)} 2>/dev/null")) {
+            when (val outcome = runInteractive("ls -A1 -p -- ${shellQuote(dir.absolutePath)} 2>/dev/null", readOnly = true)) {
                 is ExecOutcome.Done -> {
                     noteSuccess()
                     if (outcome.exitCode != 0 && outcome.stdout.isEmpty()) {
@@ -153,6 +163,7 @@ object RootEngine : ElevatedFS {
     override suspend fun deleteRecursively(targets: List<File>): Boolean {
         if (targets.isEmpty()) return true
         return try {
+            if (targets.any { !isDeletablePath(it.absolutePath) }) return false
             for (chunk in targets.chunked(200)) {
                 val quoted = chunk.joinToString(" ") { shellQuote(it.absolutePath) }
                 if (!runShellBool("rm -rf -- $quoted", timeoutMs = 60_000L)) return false
@@ -352,6 +363,7 @@ object RootEngine : ElevatedFS {
         probeLock.withLock {
             cachedAvailable = null
             lastProbeMs = 0L
+            _status.value = RootStatus.Unknown
         }
     }
 
@@ -373,7 +385,7 @@ object RootEngine : ElevatedFS {
 
     private suspend fun probeRootUnderLock(): RootStatus {
         return try {
-            when (val outcome = runInteractive(PROBE_COMMAND)) {
+            when (val outcome = runInteractive(PROBE_COMMAND, readOnly = true)) {
                 is ExecOutcome.Done ->
                     if (outcome.exitCode == 0 && outcome.stdout.trim() == EXPECTED_ROOT_UID) {
                         RootStatus.Available
@@ -389,27 +401,26 @@ object RootEngine : ElevatedFS {
         }
     }
 
-    private suspend fun runInteractive(script: String, timeoutMs: Long = CALL_TIMEOUT_MS): ExecOutcome {
+    private suspend fun runInteractive(
+        script: String,
+        timeoutMs: Long = CALL_TIMEOUT_MS,
+        readOnly: Boolean
+    ): ExecOutcome {
         return withContext(Dispatchers.IO) {
             shellLock.withLock {
                 try {
-                    when (ensureShellLocked()) {
-                        SpawnResult.Missing -> ExecOutcome.Missing
-                        SpawnResult.Failed, SpawnResult.UnsupportedFlag -> ExecOutcome.Failed
-                        SpawnResult.Ready -> {
-                            val first = sendLocked(script, timeoutMs)
-                            if (first !is ExecOutcome.Failed) {
-                                first
-                            } else {
+                    for (attempt in fsAttempts(readOnly)) {
+                        when (ensureShellLocked()) {
+                            SpawnResult.Missing -> return@withLock ExecOutcome.Missing
+                            SpawnResult.Failed, SpawnResult.UnsupportedFlag -> return@withLock ExecOutcome.Failed
+                            SpawnResult.Ready -> {
+                                val result = sendLocked(script, timeoutMs)
+                                if (result !is ExecOutcome.Failed) return@withLock result
                                 destroyShellLocked()
-                                when (ensureShellLocked()) {
-                                    SpawnResult.Ready -> sendLocked(script, timeoutMs)
-                                    SpawnResult.Missing -> ExecOutcome.Missing
-                                    SpawnResult.Failed, SpawnResult.UnsupportedFlag -> ExecOutcome.Failed
-                                }
                             }
                         }
                     }
+                    ExecOutcome.Failed
                 } catch (_: Exception) {
                     destroyShellLocked()
                     ExecOutcome.Failed
@@ -520,7 +531,7 @@ object RootEngine : ElevatedFS {
         val token = HELLO_PREFIX + UUID.randomUUID().toString().replace("-", "")
         val handshakeStdout = StringBuilder()
         try {
-            writer.write("printf '\n%s\n' '$token'")
+            writer.write("printf '\n%s %s\n' '$token' \"\$(id -u)\"")
             writer.newLine()
             writer.flush()
         } catch (_: Exception) {
@@ -554,7 +565,11 @@ object RootEngine : ElevatedFS {
                         SpawnResult.Failed
                     }
                 }
-                if (line.contains(token)) {
+                if (line.startsWith("$token ")) {
+                    if (!isRootHandshake(line, token)) {
+                        destroyShellLocked()
+                        return SpawnResult.Failed
+                    }
                     suBinarySeen = true
                     return SpawnResult.Ready
                 }
@@ -596,6 +611,7 @@ object RootEngine : ElevatedFS {
             return ExecOutcome.Failed
         }
         val output = StringBuilder()
+        var overflow = false
         val deadline = SystemClock.elapsedRealtime() + timeoutMs.coerceIn(CALL_MIN_TIMEOUT_MS, CALL_MAX_TIMEOUT_MS)
         try {
             while (true) {
@@ -610,16 +626,17 @@ object RootEngine : ElevatedFS {
                     return ExecOutcome.Failed
                 }
                 if (line.contains(mark)) {
+                    // Drain through the marker to preserve framing, but never expose a partial listing.
+                    if (overflow) {
+                        KLog.w(TAG, "Shell output exceeded the capture limit")
+                        return ExecOutcome.Done(1, "")
+                    }
                     val code = parseMarkedExitCode(line, mark)
                     return ExecOutcome.Done(code ?: 1, output.toString())
                 }
-                if (output.length < MAX_OUTPUT_CHARS) {
-                    val room = MAX_OUTPUT_CHARS - output.length
-                    if (line.length <= room) {
-                        output.append(line).append('\n')
-                    } else {
-                        output.append(line, 0, room)
-                    }
+                if (!overflow) {
+                    overflow = line.length >= MAX_OUTPUT_CHARS - output.length
+                    if (!overflow) output.append(line).append('\n')
                 }
             }
         } catch (_: InterruptedException) {
@@ -692,20 +709,13 @@ object RootEngine : ElevatedFS {
             if (isFreshNegative()) return null
             val file = File(path)
             val qPath = shellQuote(file.absolutePath)
-            when (val outcome = runInteractive("ls -ld -- $qPath 2>/dev/null")) {
+            // Numeric mode, length and seconds are independent of locale and filename.
+            // Follow valid links for browsing, but retain metadata for dangling links.
+            val cmd = "stat -L -c '%f %s %Y' -- $qPath 2>/dev/null || stat -c '%f %s %Y' -- $qPath 2>/dev/null"
+            when (val outcome = runInteractive(cmd, readOnly = true)) {
                 is ExecOutcome.Done -> {
                     noteSuccess()
-                    if (outcome.exitCode != 0 || outcome.stdout.isBlank()) return null
-                    val symlinks = extractLsSymlinkNames(outcome.stdout)
-                    val symlinkDirs = if (symlinks.isNotEmpty() && runShellBool("[ -d $qPath ]")) {
-                        symlinks.toSet()
-                    } else {
-                        emptySet()
-                    }
-                    val parent = file.parentFile ?: File("/")
-                    parseLsLong(parent, outcome.stdout, symlinkDirs = symlinkDirs)
-                        .firstOrNull()
-                        ?.copy(file = file)
+                    if (outcome.exitCode == 0) parseRootStat(file, outcome.stdout) else null
                 }
                 is ExecOutcome.Missing -> {
                     noteMissing()
@@ -725,7 +735,7 @@ object RootEngine : ElevatedFS {
     override suspend fun listDetailed(dir: File): List<ElevatedEntry>? {
         return try {
             if (isFreshNegative()) return null
-            when (val outcome = runInteractive("ls -lA -- ${shellQuote(dir.absolutePath)} 2>/dev/null")) {
+            when (val outcome = runInteractive("ls -lA -- ${shellQuote(dir.absolutePath)} 2>/dev/null", readOnly = true)) {
                 is ExecOutcome.Done -> {
                     noteSuccess()
                     if (outcome.exitCode != 0 && outcome.stdout.isBlank()) {
@@ -764,7 +774,7 @@ object RootEngine : ElevatedFS {
         for (chunk in names.chunked(200)) {
             val quotedNames = chunk.joinToString(" ") { shellQuote(it) }
             val cmd = "cd -- $qDir && for n in $quotedNames; do [ -d \"\$n\" ] && printf \'%s\\n\' \"\$n\"; done"
-            when (val outcome = runInteractive(cmd)) {
+            when (val outcome = runInteractive(cmd, readOnly = true)) {
                 is ExecOutcome.Done -> {
                     for (raw in outcome.stdout.split('\n')) {
                         val line = raw.trimEnd('\r')
@@ -779,7 +789,7 @@ object RootEngine : ElevatedFS {
 
     private suspend fun listNamesDetailed(dir: File): List<ElevatedEntry> {
         return try {
-            when (val outcome = runInteractive("ls -A1 -p -- ${shellQuote(dir.absolutePath)} 2>/dev/null")) {
+            when (val outcome = runInteractive("ls -A1 -p -- ${shellQuote(dir.absolutePath)} 2>/dev/null", readOnly = true)) {
                 is ExecOutcome.Done ->
                     if (outcome.exitCode == 0 || outcome.stdout.isNotBlank()) parseLsDetailed(dir, outcome.stdout) else emptyList()
                 else -> emptyList()
@@ -891,4 +901,17 @@ internal fun splitLsLines(output: String): List<String> {
     if (output.isEmpty()) return emptyList()
     val lines = output.split('\n')
     return if (lines.last().isEmpty()) lines.dropLast(1) else lines
+}
+
+internal fun isRootHandshake(line: String, token: String): Boolean = line == "$token 0"
+
+internal fun parseRootStat(file: File, output: String): ElevatedEntry? {
+    val fields = output.trim().split(' ')
+    if (fields.size != 3) return null
+    val mode = fields[0].toIntOrNull(16)?.takeIf { it in 0..0xffff } ?: return null
+    val size = fields[1].toLongOrNull() ?: return null
+    val seconds = fields[2].toLongOrNull() ?: return null
+    if (seconds !in Long.MIN_VALUE / 1000L..Long.MAX_VALUE / 1000L) return null
+    val directory = mode and 0xf000 == 0x4000
+    return ElevatedEntry(file, directory, if (directory) 0L else size, seconds * 1000L, mode and 0xfff)
 }
