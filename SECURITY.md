@@ -23,7 +23,7 @@ All archive extraction, compression, verification, and in-place editing strictly
 ### Privileged Access Boundaries (Nightzuku, Shizuku & Root)
 - Elevated access is disabled by default (`elevationMode = "off"`).
 - System path browsing above external storage is disabled by default (`systemBrowsing = false`).
-- Nightzuku and Shizuku (`IPrivilegedFS` v9) require permission and a UserService running as the expected shell (2000) or root (0) UID. Nightzuku also checks the UserService capability. Each new Root shell must report UID 0 before it receives file operations.
+- Nightzuku and Shizuku (`IPrivilegedFS` v10) require permission and a UserService running as the expected shell (2000) or root (0) UID. Nightzuku also checks the UserService capability. Each new Root shell must report UID 0 before it receives file operations.
 - After a lost reply, the transports may retry a read once. Binder retries require the same manager and UID, plus the same session ID for Nightzuku. Writes are never automatically replayed by the transport. Check the destination before retrying a failed write manually.
 
 ## Release Integrity & Verification

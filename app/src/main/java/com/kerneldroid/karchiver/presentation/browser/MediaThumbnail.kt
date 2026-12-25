@@ -158,9 +158,13 @@ internal fun LibraryPreview(item: FileItem, available: Boolean = true) {
         // History and Trash carry event timestamps rather than actual file
         // mtimes. Resolve the real file metadata off Main before using a
         // shared thumbnail cache; Recents uses the same preview path.
-        key(item.file, item.size, item.lastModified, canPreview, isAppFolder) {
+        val readAccess = LocalGlimpseReadAccess.current
+        key(item.file, item.size, item.lastModified, canPreview, isAppFolder, readAccess) {
             val source by produceState<FileItem?>(initialValue = null) {
                 if (canPreview) value = withContext(Dispatchers.IO) {
+                    if (readAccess?.handles(item.file) == true) {
+                        return@withContext readAccess.itemFor(item.file)?.takeUnless { it.isDirectory }
+                    }
                     try {
                         val attrs = Files.readAttributes(item.file.toPath(), BasicFileAttributes::class.java)
                         if (attrs.isRegularFile) item.copy(
@@ -236,6 +240,29 @@ internal fun FileLeadingContent(
     if (!enableThumbnails) return fallback()
     val context = LocalContext.current
     val path = item.file.absolutePath
+    val readAccess = LocalGlimpseReadAccess.current
+    val svg = item.extension.equals("svg", ignoreCase = true)
+    val isPackage = apkSvgEnabled && item.isApkBundle
+    if (readAccess?.handles(item.file) == true &&
+        (isPackage || (item.canShowThumbnail && (!svg || apkSvgEnabled)))
+    ) {
+        // The file was listed through another authorized actor. Do not ask Coil or the
+        // package parser to reopen an inaccessible path as the app UID.
+        val configuration = Configuration(LocalConfiguration.current)
+        key(path, item.lastModified, item.size, readAccess, configuration, context) {
+            val bitmap by produceState<Bitmap?>(initialValue = null) {
+                value = readAccess.load(context, item)
+            }
+            val image = bitmap
+            if (image == null) fallback() else Image(
+                bitmap = image.asImageBitmap(), contentDescription = null,
+                contentScale = if (isPackage) ContentScale.Fit else ContentScale.Crop,
+                modifier = if (isPackage) Modifier.fillMaxSize().padding(3.dp).clip(RoundedCornerShape(8.dp))
+                    else Modifier.fillMaxSize()
+            )
+        }
+        return
+    }
     if (apkSvgEnabled && item.isApkBundle) {
         // produceState retains its value across producer-key changes. Key the
         // whole subtree so an old file's bitmap cannot survive a new identity.

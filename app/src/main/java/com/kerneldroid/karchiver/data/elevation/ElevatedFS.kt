@@ -125,6 +125,7 @@ interface ElevatedFS {
         return listDetailed(parent)?.firstOrNull { it.file.name == name }
     }
     suspend fun openReadFd(path: String): ParcelFileDescriptor? = null
+    suspend fun openPreviewFd(path: String): ParcelFileDescriptor? = null
     suspend fun openWriteFd(path: String): ParcelFileDescriptor? = null
     suspend fun openCreateExclusiveFd(path: String): ParcelFileDescriptor? = null
     suspend fun createEmptyFileExclusive(path: File): Boolean = false

@@ -41,18 +41,18 @@ internal object ApkIconLoader {
     private val fileLocks = Array(16) { Mutex() }
     private val stageLock = Mutex()
 
-    suspend fun load(context: Context, file: File): Bitmap? = withContext(Dispatchers.IO) {
+    suspend fun load(context: Context, file: File, cacheResult: Boolean = true): Bitmap? = withContext(Dispatchers.IO) {
         val ctx = currentCoroutineContext()
         val config = Configuration(context.resources.configuration)
         fun key(): Key? = ApkPreviewStamp.read(file)?.let { Key(it, config) }
         val initial = key() ?: return@withContext null
-        cache.get(initial)?.let { return@withContext it.bitmap }
+        if (cacheResult) cache.get(initial)?.let { return@withContext it.bitmap }
         fileLocks[(file.absolutePath.hashCode() and Int.MAX_VALUE) % fileLocks.size].withLock {
             gate.withPermit {
                 // A file or access grant may have changed while waiting for a decoder.
                 ctx.ensureActive()
                 val current = key() ?: return@withPermit null
-                cache.get(current)?.let { return@withPermit it.bitmap }
+                if (cacheResult) cache.get(current)?.let { return@withPermit it.bitmap }
                 val bitmap = try {
                     decodeIcon(context, file, current.file) { ctx.ensureActive() }
                 } catch (e: CancellationException) {
@@ -73,7 +73,7 @@ internal object ApkIconLoader {
                     bitmap?.recycle()
                     return@withPermit null
                 }
-                cache.put(current, bitmap)
+                if (cacheResult) cache.put(current, bitmap)
                 bitmap
             }
         }

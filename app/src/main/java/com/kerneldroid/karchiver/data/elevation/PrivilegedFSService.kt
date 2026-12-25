@@ -24,12 +24,13 @@ class PrivilegedFSService @JvmOverloads constructor(owner: Context? = null) : IP
     private val ownerUid = owner?.applicationInfo?.uid
 
     companion object {
-        // Rebind after source allowlist changes even when the AIDL contract is unchanged.
-        const val VERSION: Int = 9
+        // Rebind after the Molt allowlist and protected preview mode changes.
+        const val VERSION: Int = 10
 
         const val OPEN_MODE_READ = 0
         const val OPEN_MODE_WRITE_TRUNCATE = 1
         const val OPEN_MODE_CREATE_EXCLUSIVE = 2
+        const val OPEN_MODE_PREVIEW_READ = 3
         const val PAGE_SIZE = 200
 
         private const val FAILURE = 1
@@ -199,6 +200,32 @@ class PrivilegedFSService @JvmOverloads constructor(owner: Context? = null) : IP
             if (path.isNullOrEmpty()) return null
             val file = File(path)
             if (!file.isAbsolute) return null
+            if (mode == OPEN_MODE_PREVIEW_READ) {
+                val uid = ownerUid ?: return null
+                if (Binder.getCallingUid() != uid || !protectedPreviewPath(path, uid) || file.canonicalFile != file) return null
+                // Resolve each component through an already pinned directory. A symlink
+                // in a parent cannot redirect this passive preview into a different scope.
+                val flags = OsConstants.O_RDONLY or OsConstants.O_NOFOLLOW or OsConstants.O_NONBLOCK
+                val names = path.removePrefix("/").split('/')
+                var directory = ParcelFileDescriptor.open(File("/"), ParcelFileDescriptor.MODE_READ_ONLY)
+                try {
+                    for (name in names.dropLast(1)) {
+                        val fd = Os.open("/proc/self/fd/${directory.fd}/$name", flags, 0)
+                        val child = try {
+                            if (!OsConstants.S_ISDIR(Os.fstat(fd).st_mode)) return null
+                            ParcelFileDescriptor.dup(fd)
+                        } finally { Os.close(fd) }
+                        val previous = directory
+                        directory = child
+                        previous.close()
+                    }
+                    val fd = Os.open("/proc/self/fd/${directory.fd}/${names.last()}", flags, 0)
+                    try {
+                        if (!OsConstants.S_ISREG(Os.fstat(fd).st_mode)) return null
+                        return ParcelFileDescriptor.dup(fd)
+                    } finally { Os.close(fd) }
+                } finally { directory.close() }
+            }
             if (mode == OPEN_MODE_WRITE_TRUNCATE || mode == OPEN_MODE_CREATE_EXCLUSIVE) {
                 file.parentFile?.let { parent ->
                     if (!parent.exists()) parent.mkdirs()

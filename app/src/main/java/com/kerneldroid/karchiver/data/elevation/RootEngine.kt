@@ -236,6 +236,27 @@ object RootEngine : ElevatedFS {
         }
     }
 
+    /** Existing authorized Root shell, one named regular file, bounded before and during copy. */
+    internal suspend fun stageGlimpseFile(src: File, dst: File, limit: Long): Boolean {
+        if (status.value != RootStatus.Available || limit !in 1..(128L * 1024 * 1024)) return false
+        val uid = android.os.Process.myUid()
+        val gid = android.system.Os.getgid()
+        if (gid <= 0 || !protectedPreviewPath(src.absolutePath, uid) ||
+            !canUseElevatedForPath(src.absolutePath, write = false)
+        ) return false
+        val source = shellQuote(src.absolutePath)
+        val target = shellQuote(dst.absolutePath)
+        val command = "( [ -f $source ] && [ ! -L $source ] && " +
+            "[ \"\$(readlink -f -- $source)\" = $source ] && exec 3< $source && " +
+            "[ -f /proc/self/fd/3 ] && [ \"\$(readlink /proc/self/fd/3)\" = $source ] && " +
+            "sz=\$(stat -L -c %s /proc/self/fd/3) && [ \"\$sz\" -gt 0 ] && [ \"\$sz\" -le $limit ] && " +
+            "(set -C; head -c \"\$((sz + 1))\" <&3 > $target) && " +
+            "[ \"\$(stat -c %s $target)\" = \"\$sz\" ] && " +
+            "[ \"\$(stat -L -c %s /proc/self/fd/3)\" = \"\$sz\" ] && " +
+            "chown $uid:$gid -- $target && chmod 0600 -- $target )"
+        return runShellBool(command, timeoutMs = 10_000)
+    }
+
     override suspend fun copyInto(src: File, dst: File): Boolean {
         return try {
             if (isSameOrDescendantPath(src, dst)) {

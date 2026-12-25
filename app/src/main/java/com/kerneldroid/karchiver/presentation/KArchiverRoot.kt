@@ -89,6 +89,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.movableContentOf
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -125,6 +126,7 @@ import com.kerneldroid.karchiver.data.IncomingUriResolver
 import com.kerneldroid.karchiver.data.elevation.ElevatedPolicy
 import com.kerneldroid.karchiver.data.elevation.NightzukuEngine
 import com.kerneldroid.karchiver.data.elevation.RootEngine
+import com.kerneldroid.karchiver.data.elevation.RootStatus
 import com.kerneldroid.karchiver.data.elevation.ShizukuEngine
 import com.kerneldroid.karchiver.data.VolumeStats
 import com.kerneldroid.karchiver.data.formatBytes
@@ -137,6 +139,8 @@ import com.kerneldroid.karchiver.presentation.browser.BrowserScreen
 import com.kerneldroid.karchiver.presentation.browser.FavoriteDrawerIcon
 import com.kerneldroid.karchiver.presentation.browser.LocalOpenElevation
 import com.kerneldroid.karchiver.presentation.browser.LocalApkSvgPreviews
+import com.kerneldroid.karchiver.presentation.browser.GlimpseReadAccess
+import com.kerneldroid.karchiver.presentation.browser.LocalGlimpseReadAccess
 import com.kerneldroid.karchiver.presentation.browser.LocalQuickIconSelect
 import com.kerneldroid.karchiver.presentation.browser.BrowserViewModel
 import com.kerneldroid.karchiver.presentation.browser.SearchSettings
@@ -301,6 +305,23 @@ internal fun AppShell(
     val safGrants by vm.safGrants.collectAsStateWithLifecycle()
     val forcedSaf by vm.forcedSaf.collectAsStateWithLifecycle()
     val safAutoFallback by vm.safAutoFallback.collectAsStateWithLifecycle()
+    val previewScopes = settings?.elevatedScopes ?: ElevatedPolicy.currentScopes()
+    val previewShizuku by ShizukuEngine.status.collectAsStateWithLifecycle()
+    val previewNightzuku by NightzukuEngine.status.collectAsStateWithLifecycle()
+    val previewRoot by RootEngine.status.collectAsStateWithLifecycle()
+    val previewBrokerReady = when (browserState.elevationMode) {
+        "shizuku" -> previewShizuku == ShizukuEngine.ShizukuStatus.Ready
+        "nightzuku" -> previewNightzuku == NightzukuEngine.NightzukuStatus.Ready
+        "root" -> previewRoot == RootStatus.Available
+        else -> false
+    }
+    // Both main and drawer are remembered movable content. Keep their capture
+    // current when elevation, grants, or the listing revision changes.
+    val glimpseAccess by rememberUpdatedState(remember(vm, browserState.elevationMode, previewScopes, safGrants,
+        storageVolumes, forcedSaf, safAutoFallback, previewBrokerReady, browserState.opRevision) {
+        GlimpseReadAccess(vm, browserState.elevationMode, previewScopes, safGrants,
+            storageVolumes, forcedSaf, safAutoFallback, previewBrokerReady, browserState.opRevision)
+    })
     val favoriteOrder by settingsRepo.favoriteOrder.collectAsStateWithLifecycle(initialValue = emptyList())
     // Match the main drawer's synchronous visual list: persisting a favorite
     // move must not briefly restore the old row positions after release.
@@ -834,7 +855,10 @@ internal fun AppShell(
                                                 onSelected = { if (!showDrawerGuideOverlay) openFavorite(path) },
                                                 icon = AppSymbols.InsertDriveFile,
                                                 leadingContent = { tint ->
-                                                    CompositionLocalProvider(LocalApkSvgPreviews provides (settings?.apkSvgPreviews != false)) {
+                                                    CompositionLocalProvider(
+                                                        LocalApkSvgPreviews provides (settings?.apkSvgPreviews != false),
+                                                        LocalGlimpseReadAccess provides glimpseAccess
+                                                    ) {
                                                         FavoriteDrawerIcon(
                                                             path = path, tint = tint, demoFolder = demoFavorites,
                                                             visible = drawerVisible, revision = browserState.opRevision,
@@ -1033,6 +1057,7 @@ internal fun AppShell(
         },
         LocalQuoteCopyPath provides (settings?.copyPathQuotes == true),
         LocalApkSvgPreviews provides (settings?.apkSvgPreviews != false),
+        LocalGlimpseReadAccess provides glimpseAccess,
         LocalQuickIconSelect provides (settings?.quickIconSelect == true),
         com.kerneldroid.karchiver.presentation.components.LocalTranslucentFab provides (settings?.translucentFab == true)
     ) {

@@ -19,7 +19,7 @@ Android file manager and archive utility built with Jetpack Compose (Material 3 
 - **File management:** Multi-volume storage browser (Internal, SD card, USB OTG, and legacy Chromebook `My files` at `/mnt/chromeos/MyFiles`), list and adaptive grid views, global sorting and type filter for Browser and Trash, with newest-first chronological defaults in Recents and History, multi-select with drag-select, copy/cut/paste with conflict resolution, Undo/Redo, bulk Favorites, Trash, and MediaStore scanning after extraction.
 - **Search:** Filter files by name, extension, date, size, or type. [Sift](docs/SIFT.md) searches archive members by path, glob, and eligible text contents.
 - **Space & low-space check:** Check required vs. available space directly inside the Extract dialog using `LowSpaceZipEngine.inspect()` for supported ZIP, ZIP64, CBZ, TAR, 7z and eligible RAR 4/5/7 and CBR archives (including folders, encrypted entries, and Shizuku sources), showing normal and low-space requirements side by side without writing files or modifying the archive.
-- **Privileged access:** Optional Nightzuku and Shizuku (`IPrivilegedFS` v9) and persistent-shell Root (Magisk / KernelSU / APatch) engines for restricted paths, with automatic SAF fallback.
+- **Privileged access:** Optional Nightzuku and Shizuku (`IPrivilegedFS` v10) and persistent-shell Root (Magisk / KernelSU / APatch) engines for restricted paths, with automatic SAF fallback.
 - **Input and large screens:** Permanent navigation drawer and two-pane Settings on screens `>= 840 dp`, two-column file list on tablets, Android Desktop / Googlebook OS, and Chromebooks, and hardware keyboard shortcuts (`Ctrl+F`, `Ctrl+A`, `Ctrl+C/X/V`, `Ctrl+Z`, `Alt+Left`, `Esc`).
 
 ## Privileged access

@@ -200,6 +200,7 @@ internal class BinderFileSystem(
     }
 
     override suspend fun openReadFd(path: String) = open(path, PrivilegedFSService.OPEN_MODE_READ)
+    override suspend fun openPreviewFd(path: String) = open(path, PrivilegedFSService.OPEN_MODE_PREVIEW_READ)
     override suspend fun openWriteFd(path: String) = open(path, PrivilegedFSService.OPEN_MODE_WRITE_TRUNCATE)
     override suspend fun openCreateExclusiveFd(path: String) = open(path, PrivilegedFSService.OPEN_MODE_CREATE_EXCLUSIVE)
 
@@ -207,7 +208,8 @@ internal class BinderFileSystem(
         var opened: ParcelFileDescriptor? = null
         try {
             return withContext(Dispatchers.IO) {
-                call("openFile", readOnly = mode == PrivilegedFSService.OPEN_MODE_READ) {
+                call("openFile", readOnly = mode == PrivilegedFSService.OPEN_MODE_READ ||
+                    mode == PrivilegedFSService.OPEN_MODE_PREVIEW_READ) {
                     validateFd(it.openFile(path, mode)).also { fd -> opened = fd }
                 }
             }

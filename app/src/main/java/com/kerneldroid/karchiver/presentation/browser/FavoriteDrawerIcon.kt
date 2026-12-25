@@ -55,9 +55,13 @@ internal fun FavoriteDrawerIcon(
         if (demoFolder) {
             FolderIcon(path, tint)
         } else if (visible) {
-            key(path, revision, resumeRevision) {
+            val readAccess = LocalGlimpseReadAccess.current
+            key(path, revision, resumeRevision, readAccess) {
                 val item by produceState<FileItem?>(null) {
-                    value = withContext(Dispatchers.IO) { favoriteIconItem(File(path)) }
+                    value = withContext(Dispatchers.IO) {
+                        val file = File(path)
+                        if (readAccess?.handles(file) == true) readAccess.itemFor(file) else favoriteIconItem(file)
+                    }
                 }
                 val source = item
                 if (source != null) FileLeadingContent(source, tint, Modifier, enableThumbnails = true)
