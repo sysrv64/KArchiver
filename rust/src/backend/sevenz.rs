@@ -3322,6 +3322,7 @@ mod edit_tests {
 
     #[test]
     fn edit_preserves_strong_kdf_and_upgrades_weak_kdf_with_notices() {
+        let _task = crate::io_util::TaskGuard::ephemeral();
         let dir = tempdir().unwrap();
         let pw = "StrongKdfPass!2026";
 
