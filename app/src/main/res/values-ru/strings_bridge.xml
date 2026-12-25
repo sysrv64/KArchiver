@@ -40,7 +40,7 @@
     <string name="low_space_zip_err_unsupported_encryption">Неподдерживаемый тип шифрования. Используйте обычную распаковку.</string>
     <string name="low_space_zip_err_ratio_limit">Превышены лимиты безопасности (размер, число файлов или коэффициент сжатия).</string>
     <string name="low_space_zip_err_punch_hole">Этот сжатый формат требует поддержки hole-punching ФС (ext4/F2FS). Используйте обычную распаковку.</string>
-    <string name="low_space_zip_err_solid">Непрерывные архивы (7z/RAR) нельзя обрезать с конца на месте. Используйте обычную распаковку.</string>
+    <string name="low_space_zip_err_solid">Molt не может безопасно уменьшить архив с такой структурой. Используйте обычную распаковку.</string>
     <string name="low_space_zip_err_multi_volume">Многотомные архивы не поддерживаются в этом режиме.</string>
     <string name="low_space_zip_err_method">Неподдерживаемый метод сжатия. Используйте обычную распаковку.</string>
     <string name="low_space_zip_err_non_contiguous">Нестандартная структура архива (лишние байты/зазоры). Используйте обычную распаковку.</string>

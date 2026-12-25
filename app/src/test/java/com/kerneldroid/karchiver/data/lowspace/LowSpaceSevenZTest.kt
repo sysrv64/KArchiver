@@ -67,7 +67,11 @@ class LowSpaceSevenZTest {
         val src = source(plain)
         val first = LowSpaceSevenZ.parse(src, LowSpaceLimits()).entries.first()
         val packed = plain.copyOfRange(first.dataOffset.toInt(), first.memberEndOffset.toInt())
-        val entries = List(MoltBatchWindow.MAX_FILES + 1) { first.copy(relativePath = "item-$it.txt") }
+        val time = 133485408000000001L
+        val metadata = SevenZMetadata(time - 10, time + 10, time, 0x20)
+        val entries = List(MoltBatchWindow.MAX_FILES + 2) {
+            first.copy(relativePath = "item-$it.txt", sevenZMetadata = if (it == 0) metadata else null)
+        }
         val index = LowSpaceSevenZ.index(entries)
         val archive = tmp.newFile("many.7z")
         archive.outputStream().use { out ->
@@ -82,7 +86,11 @@ class LowSpaceSevenZTest {
             if (it.phase == LowSpacePhase.SHRINKING) pause = true
         }, isCancelled = { pause })
         assertTrue(result.toString(), result is LowSpaceRunResult.Paused)
-        assertEquals(1, engine.inspect(archive, dest).entryCount)
+        assertEquals(2, engine.inspect(archive, dest).entryCount)
+        val remainder = LowSpaceSevenZ.parse(source(archive.readBytes()), LowSpaceLimits()).entries
+        assertEquals(metadata, remainder.first().sevenZMetadata)
+        assertNull(remainder.last().sevenZMetadata?.modified)
+        assertEquals(0x80L, remainder.last().sevenZMetadata?.attributes)
         assertFalse(File(dest, "item-0.txt").exists())
         assertTrue(engine.run(archive, dest) is LowSpaceRunResult.Completed)
         entries.forEach { assertEquals(contents, File(dest, it.relativePath).readText()) }

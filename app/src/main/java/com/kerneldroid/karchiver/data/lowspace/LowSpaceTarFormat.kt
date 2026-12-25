@@ -19,7 +19,8 @@ internal data class StoredMember(
     val rar5Encoded: Boolean = false,
     val encrypted: Boolean = false,
     val sevenZ: SevenZFolder? = null,
-    val substream: Int = 0
+    val substream: Int = 0,
+    val sevenZMetadata: SevenZMetadata? = null
 )
 
 internal class StoredArchive(

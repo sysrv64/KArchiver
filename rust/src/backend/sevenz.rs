@@ -632,8 +632,29 @@ impl Seek for MoltHeaderView<'_> {
     }
 }
 
+// Preserve all FILETIME bits through Android JSON, whose integer type is signed.
+#[derive(serde::Serialize)]
+struct MoltMetadata {
+    created: Option<i64>,
+    accessed: Option<i64>,
+    modified: Option<i64>,
+    attributes: Option<u32>,
+}
+
+impl From<&zesven::format::files::ArchiveEntry> for MoltMetadata {
+    fn from(entry: &zesven::format::files::ArchiveEntry) -> Self {
+        Self {
+            created: entry.ctime.map(|t| t as i64),
+            accessed: entry.atime.map(|t| t as i64),
+            modified: entry.mtime.map(|t| t as i64),
+            attributes: entry.attributes,
+        }
+    }
+}
+
 #[derive(serde::Serialize)]
 struct MoltSubstream<'a> {
+    metadata: MoltMetadata,
     name: &'a str,
     size: u64,
     crc: u32,
@@ -641,6 +662,7 @@ struct MoltSubstream<'a> {
 
 #[derive(serde::Serialize)]
 struct MoltFolder<'a> {
+    metadata: MoltMetadata,
     members: Vec<MoltSubstream<'a>>,
     directory: bool,
     direct: bool,
@@ -760,6 +782,7 @@ pub(crate) fn molt_sevenz_layout(start: &[u8], tail: &[u8], boundary: u64) -> Op
             }
             remaining = &remaining[1..];
             layout.push(MoltFolder {
+                metadata: file.into(),
                 members: Vec::new(),
                 name: &file.name,
                 directory: file.is_directory,
@@ -793,6 +816,7 @@ pub(crate) fn molt_sevenz_layout(start: &[u8], tail: &[u8], boundary: u64) -> Op
             aggregate.combine(&crc32fast::Hasher::new_with_initial_len(crc, member.size));
             if count > 1 {
                 members.push(MoltSubstream {
+                    metadata: member.into(),
                     name: &member.name,
                     size: member.size,
                     crc,
@@ -824,6 +848,7 @@ pub(crate) fn molt_sevenz_layout(start: &[u8], tail: &[u8], boundary: u64) -> Op
         let mut unpack_sizes = Vec::new();
         encode_molt_folder(folder, &mut definition, &mut unpack_sizes).ok()?;
         layout.push(MoltFolder {
+            metadata: file.into(),
             name: &file.name,
             directory: false,
             direct,

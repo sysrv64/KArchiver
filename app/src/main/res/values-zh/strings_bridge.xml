@@ -40,7 +40,7 @@
     <string name="low_space_zip_err_unsupported_encryption">不支持的加密方案，请使用常规解压。</string>
     <string name="low_space_zip_err_ratio_limit">归档超出安全限制（大小、文件数或压缩率）。</string>
     <string name="low_space_zip_err_punch_hole">此压缩格式需要文件系统支持孔洞回收（ext4/F2FS），请使用常规解压。</string>
-    <string name="low_space_zip_err_solid">固实归档（7z/RAR）无法原地从尾部截断，请使用常规解压。</string>
+    <string name="low_space_zip_err_solid">Molt 无法安全地缩减此结构的归档，请使用常规解压。</string>
     <string name="low_space_zip_err_multi_volume">低空间模式暂不支持分卷归档。</string>
     <string name="low_space_zip_err_method">不支持的压缩方法，请使用常规解压。</string>
     <string name="low_space_zip_err_non_contiguous">归档结构包含额外数据或间隙，请使用常规解压。</string>

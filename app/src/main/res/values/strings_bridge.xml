@@ -40,7 +40,7 @@
     <string name="low_space_zip_err_unsupported_encryption">Unsupported encryption scheme. Use normal Extract.</string>
     <string name="low_space_zip_err_ratio_limit">Archive exceeds safety limits (size, entry count, or compression ratio).</string>
     <string name="low_space_zip_err_punch_hole">This compressed format requires filesystem hole-punching (ext4/F2FS). Use normal Extract.</string>
-    <string name="low_space_zip_err_solid">Solid archives (7z/RAR) cannot be tail-truncated in place. Use normal Extract.</string>
+    <string name="low_space_zip_err_solid">Molt cannot safely shrink this archive layout. Use normal Extract.</string>
     <string name="low_space_zip_err_multi_volume">Multi-volume or split archives are not supported in low-space mode.</string>
     <string name="low_space_zip_err_method">Unsupported archive layout or compression method. Use normal Extract.</string>
     <string name="low_space_zip_err_non_contiguous">Archive layout has gaps or extra data. Use normal Extract.</string>

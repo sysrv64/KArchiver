@@ -2,10 +2,18 @@ package com.kerneldroid.karchiver.data.lowspace
 
 import com.kerneldroid.karchiver.data.RustBridge
 import org.json.JSONArray
+import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.zip.CRC32
+
+internal data class SevenZMetadata(
+    val created: Long?,
+    val accessed: Long?,
+    val modified: Long?,
+    val attributes: Long?
+)
 
 internal data class SevenZFolder(
     val definition: ByteArray,
@@ -23,7 +31,7 @@ internal object LowSpaceSevenZ {
     val emptyIndex get() = byteArrayOf(1, 0)
 
     private fun unsupported(): Nothing = throw LowSpaceException(
-        LowSpaceFailure.SOLID_ARCHIVE_UNSUPPORTED, "7z layout does not have independently reclaimable file streams"
+        LowSpaceFailure.SOLID_ARCHIVE_UNSUPPORTED, "7z block layout or size is unsupported for in-place extraction"
     )
 
     fun parse(source: RandomAccessSource, limits: LowSpaceLimits): StoredArchive {
@@ -59,14 +67,21 @@ internal object LowSpaceSevenZ {
                 if (!names.add(LowSpaceZipFormat.collisionKey(name))) {
                     throw LowSpaceException(LowSpaceFailure.DUPLICATE_PATH, "Duplicate 7z path")
                 }
-                entries += StoredMember(name, directory, at, at, size, at + packed, member.getLong("crc"),
-                    encrypted = row.getBoolean("encrypted"), sevenZ = folder, substream = part)
+                val metadata = with(member.getJSONObject("metadata")) {
+                    SevenZMetadata(optionalLong("created"), optionalLong("accessed"), optionalLong("modified"), optionalLong("attributes"))
+                }
+                entries += StoredMember(
+                    name, directory, at, at, size, at + packed, member.getLong("crc"),
+                    encrypted = row.getBoolean("encrypted"), sevenZ = folder, substream = part, sevenZMetadata = metadata
+                )
                 total += size
             }
             at += packed
         }
         return StoredArchive(entries, source.length)
     }
+
+    private fun JSONObject.optionalLong(key: String) = if (isNull(key)) null else getLong(key)
 
     private fun JSONArray.bytes() = ByteArray(length()) { getInt(it).toByte() }
 
@@ -90,21 +105,53 @@ internal object LowSpaceSevenZ {
         entries.forEach { names.write((it.relativePath + '\u0000').toByteArray(Charsets.UTF_16LE)) }
         out.number(names.size().toLong())
         names.writeTo(out)
+        out.timestamp(0x12, entries) { it.created }
+        out.timestamp(0x13, entries) { it.accessed }
+        out.timestamp(0x14, entries) { it.modified }
+        // libarchive rejects sparse WinAttributes. Supply standard DOS defaults
+        // only when a retained entry has explicit attributes.
+        if (entries.any { it.sevenZMetadata?.attributes != null }) {
+            out.write(0x15)
+            out.number(2L + 4L * entries.size)
+            out.write(byteArrayOf(1, 0)) // all defined, inline
+            entries.forEach { entry ->
+                val attrs = entry.sevenZMetadata?.attributes ?: if (entry.isDirectory) 0x10L else 0x80L
+                repeat(4) { out.write((attrs ushr (it * 8)).toInt()) }
+            }
+        }
         out.write(byteArrayOf(0, 0))
         if (out.size() > MAX_INDEX) unsupported()
         return out.toByteArray()
     }
 
+    private fun ByteArrayOutputStream.timestamp(
+        id: Int, entries: List<StoredMember>, value: (SevenZMetadata) -> Long?
+    ) {
+        val values = entries.map { it.sevenZMetadata?.let(value) }
+        val defined = values.filterNotNull()
+        if (defined.isEmpty()) return
+        val mask = if (defined.size == entries.size) byteArrayOf() else bitmap(values) { it != null }
+        write(id)
+        number(2L + mask.size + 8 * defined.size)
+        write(if (mask.isEmpty()) 1 else 0)
+        write(mask)
+        write(0) // inline data
+        for (number in defined) repeat(8) { write((number ushr (it * 8)).toInt()) }
+    }
+
     private fun ByteArrayOutputStream.flags(id: Int, entries: List<StoredMember>, selected: (StoredMember) -> Boolean) {
-        val bits = ByteArray((entries.size + 7) / 8)
-        entries.forEachIndexed { i, entry ->
-            if (selected(entry)) {
-                bits[i / 8] = (bits[i / 8].toInt() or (0x80 ushr (i % 8))).toByte()
-            }
-        }
+        val bits = bitmap(entries, selected)
         write(id)
         number(bits.size.toLong())
         write(bits)
+    }
+
+    private fun <T> bitmap(entries: List<T>, selected: (T) -> Boolean): ByteArray {
+        val bits = ByteArray((entries.size + 7) / 8)
+        entries.forEachIndexed { i, entry ->
+            if (selected(entry)) bits[i / 8] = (bits[i / 8].toInt() or (0x80 ushr (i % 8))).toByte()
+        }
+        return bits
     }
 
     private fun writeStreams(out: ByteArrayOutputStream, entries: List<StoredMember>) {
