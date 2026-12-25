@@ -1694,6 +1694,116 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceSe
     })
 }
 
+const MOLT_CHUNK: usize = 64 * 1024;
+
+struct MoltInput<'env, 'local> {
+    env: &'env mut Env<'local>,
+    source: jni::objects::JObject<'local>,
+    array: JByteArray<'local>,
+    scratch: Vec<i8>,
+}
+
+impl std::io::Read for MoltInput<'_, '_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        use jni::{JValue, jni_sig, jni_str};
+        let len = buf.len().min(MOLT_CHUNK);
+        let count = self
+            .env
+            .call_method(
+                &self.source,
+                jni_str!("read"),
+                jni_sig!("([BII)I"),
+                &[
+                    JValue::Object(&self.array),
+                    JValue::Int(0),
+                    JValue::Int(len as i32),
+                ],
+            )
+            .and_then(|value| value.i())
+            .map_err(std::io::Error::other)?;
+        if count == -1 {
+            return Ok(0);
+        }
+        if count <= 0 || count as usize > len {
+            return Err(std::io::ErrorKind::InvalidData.into());
+        }
+        let bytes = &mut self.scratch[..count as usize];
+        self.array
+            .get_region(self.env, 0, bytes)
+            .map_err(std::io::Error::other)?;
+        for (dst, src) in buf.iter_mut().zip(bytes) {
+            *dst = *src as u8;
+        }
+        Ok(count as usize)
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceStreamLzma2<
+    'local,
+>(
+    env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    source: jni::objects::JObject<'local>,
+    sink: jni::objects::JObject<'local>,
+    dictionary: jint,
+    size: jlong,
+) -> jboolean {
+    use jni::{JValue, jni_sig, jni_str};
+    use std::io::{BufReader, Read};
+    with_safe_env(env, |env| {
+        catch_unwind(AssertUnwindSafe(|| {
+            if !(4096..=32 * 1024 * 1024).contains(&dictionary) || size < 0 {
+                return None;
+            }
+            let input = MoltInput {
+                array: env.new_byte_array(MOLT_CHUNK).ok()?,
+                source,
+                env,
+                scratch: vec![0; MOLT_CHUNK],
+            };
+            let mut decoder = lzma_rust2::Lzma2Reader::new(
+                BufReader::with_capacity(MOLT_CHUNK, input),
+                dictionary as u32,
+                None,
+            );
+            let mut output = vec![0; MOLT_CHUNK];
+            let mut remaining = size;
+            loop {
+                let count = decoder.read(&mut output).ok()?;
+                if count == 0 {
+                    return (remaining == 0 && decoder.inner().buffer().is_empty()).then_some(());
+                }
+                remaining -= count as i64;
+                if remaining < 0 {
+                    return None;
+                }
+                let io = decoder.inner_mut().get_mut();
+                let bytes = &mut io.scratch[..count];
+                for (dst, src) in bytes.iter_mut().zip(&output) {
+                    *dst = *src as i8;
+                }
+                io.array.set_region(io.env, 0, bytes).ok()?;
+                io.env
+                    .call_method(
+                        &sink,
+                        jni_str!("write"),
+                        jni_sig!("([BII)V"),
+                        &[
+                            JValue::Object(&io.array),
+                            JValue::Int(0),
+                            JValue::Int(count as i32),
+                        ],
+                    )
+                    .ok()?;
+            }
+        }))
+        .ok()
+        .flatten()
+        .is_some()
+    })
+}
+
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceDecodeSevenZ<
     'local,

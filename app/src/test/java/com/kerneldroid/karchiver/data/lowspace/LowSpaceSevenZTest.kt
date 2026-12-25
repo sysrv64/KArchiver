@@ -154,6 +154,60 @@ class LowSpaceSevenZTest {
             "01e79047975fd19adcb1c8039b00000503111d006f006e0065000000740077006f000000740068007200650065000000" +
             "0000").hex()
 
+    @Test fun streamsLargeLzma2AndDiscardsPartialOutputOnPauseOrBadCrc() {
+        if (!LowSpaceRustBridge.isAvailable()) return
+        // 144 literal LZMA2 chunks exercise both sides of the old 8 MiB limit.
+        val chunk = ByteArray(65536) { it.toByte() }
+        val size = 144L * chunk.size
+        val packed = size + 144 * 3 + 1
+        val crc = java.util.zip.CRC32().apply { repeat(144) { update(chunk) } }.value
+        val folder = SevenZFolder("0121210100".hex(), "e0000090".hex(), false)
+        val entry = StoredMember("large.bin", false, 32, 32, size, 32 + packed, crc, sevenZ = folder)
+        val index = LowSpaceSevenZ.index(listOf(entry))
+        val archive = tmp.newFile("large-lzma2.7z")
+        archive.outputStream().buffered().use { out ->
+            out.write(LowSpaceSevenZ.prefix(32 + packed, index))
+            repeat(144) {
+                out.write(if (it == 0) 1 else 2)
+                out.write(255)
+                out.write(255)
+                out.write(chunk)
+            }
+            out.write(0)
+            out.write(index)
+        }
+        val dest = tmp.newFolder()
+        val engine = LowSpaceZipEngine(tmp.newFolder())
+        val original = archive.readBytes()
+        var pause = false
+        val paused = engine.run(archive, dest, onProgress = {
+            if (it.phase == LowSpacePhase.EXTRACTING && it.bytesDone > 0) pause = true
+        }, isCancelled = { pause })
+        assertTrue(paused.toString(), paused is LowSpaceRunResult.Paused)
+        assertArrayEquals(original, archive.readBytes())
+        assertTrue(dest.listFiles()!!.isEmpty())
+
+        val damaged = original.clone().apply { this[35] = 1 }
+        archive.writeBytes(damaged)
+        val failed = engine.run(archive, dest)
+        assertEquals(failed.toString(), LowSpaceFailure.VERIFY_FAILED, (failed as LowSpaceRunResult.Failed).failure)
+        assertArrayEquals(damaged, archive.readBytes())
+        assertTrue(dest.listFiles()!!.isEmpty())
+
+        archive.writeBytes(original)
+        val completed = engine.run(archive, dest)
+        assertTrue(completed.toString(), completed is LowSpaceRunResult.Completed)
+        val output = File(dest, "large.bin")
+        assertEquals(size, output.length())
+        java.io.DataInputStream(output.inputStream()).use { input ->
+            val buffer = ByteArray(chunk.size)
+            repeat(144) {
+                input.readFully(buffer)
+                assertArrayEquals(chunk, buffer)
+            }
+        }
+    }
+
     @Test fun cutsInsideLargeCopyFolderAndReopensRemainingSlices() {
         if (!LowSpaceRustBridge.isAvailable()) return
         val sizes = List(129) { 65537L }

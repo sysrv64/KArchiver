@@ -20,7 +20,8 @@ internal data class SevenZFolder(
     val unpackSizes: ByteArray,
     val direct: Boolean,
     val sizes: List<Long> = emptyList(),
-    val blockCrc: Long = 0
+    val blockCrc: Long = 0,
+    val lzma2Dictionary: Int? = null
 )
 
 /** Rewrites the 7z index around untouched, independently decoded packed streams. */
@@ -53,7 +54,7 @@ internal object LowSpaceSevenZ {
             val parts = List(members.length()) { members.getJSONObject(it) }
             val folder = if (packed == 0L) null else SevenZFolder(
                 row.getJSONArray("folder").bytes(), row.getJSONArray("unpack_sizes").bytes(), row.getBoolean("direct"),
-                parts.map { it.getLong("size") }, row.getLong("crc")
+                parts.map { it.getLong("size") }, row.getLong("crc"), row.optionalLong("lzma2_dictionary")?.toInt()
             )
             LowSpaceZipFormat.checkCompressionRatio(row.getString("name"), packed, row.getLong("size"), limits)
             val directory = row.getBoolean("directory")
@@ -202,6 +203,53 @@ internal object LowSpaceSevenZ {
         }
         write(255)
         repeat(8) { write((value ushr (8 * it)).toInt()) }
+    }
+
+    /** Keep reads on the pinned descriptor, including SAF and Shizuku sources. */
+    fun streamLzma2(
+        source: RandomAccessSource,
+        entry: StoredMember,
+        dictionary: Int,
+        checkCancelled: () -> Unit,
+        consume: (ByteArray, Int, Int) -> Unit
+    ) {
+        var position = entry.dataOffset
+        var written = 0L
+        val crc = CRC32()
+        val input = object : java.io.InputStream() {
+            override fun read(): Int {
+                val single = ByteArray(1)
+                return if (read(single, 0, 1) < 0) -1 else single[0].toInt() and 255
+            }
+
+            override fun read(bytes: ByteArray, off: Int, len: Int): Int {
+                checkCancelled()
+                if (len == 0) return 0
+                if (position == entry.memberEndOffset) return -1
+                val count = minOf(len.toLong(), entry.memberEndOffset - position).toInt()
+                source.readFully(position, bytes, off, count)
+                position += count
+                return count
+            }
+        }
+        val output = object : java.io.OutputStream() {
+            override fun write(value: Int) = write(byteArrayOf(value.toByte()), 0, 1)
+
+            override fun write(bytes: ByteArray, off: Int, len: Int) {
+                checkCancelled()
+                if (len > entry.size - written) {
+                    throw LowSpaceException(LowSpaceFailure.VERIFY_FAILED, "7z output exceeds declared size")
+                }
+                crc.update(bytes, off, len)
+                consume(bytes, off, len)
+                written += len
+            }
+        }
+        if (!RustBridge.lowspaceStreamLzma2(input, output, dictionary, entry.size) ||
+            position != entry.memberEndOffset || written != entry.size || crc.value != entry.crc32
+        ) {
+            throw LowSpaceException(LowSpaceFailure.VERIFY_FAILED, "7z LZMA2 stream verification failed")
+        }
     }
 
     fun decode(source: RandomAccessSource, entry: StoredMember, password: ByteArray?): ByteArray {

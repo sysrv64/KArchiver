@@ -662,6 +662,7 @@ struct MoltSubstream<'a> {
 
 #[derive(serde::Serialize)]
 struct MoltFolder<'a> {
+    lzma2_dictionary: Option<u32>,
     metadata: MoltMetadata,
     members: Vec<MoltSubstream<'a>>,
     directory: bool,
@@ -782,6 +783,7 @@ pub(crate) fn molt_sevenz_layout(start: &[u8], tail: &[u8], boundary: u64) -> Op
             }
             remaining = &remaining[1..];
             layout.push(MoltFolder {
+                lzma2_dictionary: None,
                 metadata: file.into(),
                 members: Vec::new(),
                 name: &file.name,
@@ -834,7 +836,27 @@ pub(crate) fn molt_sevenz_layout(start: &[u8], tail: &[u8], boundary: u64) -> Op
         if folder.unpack_crc.is_some_and(|crc| crc != block_crc) || (direct && packed != total) {
             return None;
         }
+        // Independent raw LZMA2 streams can be decoded incrementally from the
+        // pinned descriptor. Filters, AES and shared dictionaries need the frame path.
+        let lzma2_dictionary = match folder.coders.as_slice() {
+            [coder]
+                if count == 1
+                    && coder.method_id.as_slice() == zesven::codec::method::LZMA2
+                    && coder.num_in_streams == 1
+                    && coder.num_out_streams == 1
+                    && folder.bind_pairs.is_empty() =>
+            {
+                match coder.properties.as_deref() {
+                    Some([property @ 0..=26]) => {
+                        Some((2u32 | u32::from(property & 1)) << (11 + property / 2))
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        };
         if !direct
+            && lzma2_dictionary.is_none()
             && (packed > MOLT_SEVENZ_MAX_BLOCK
                 || total > MOLT_SEVENZ_MAX_BLOCK
                 || folder
@@ -861,6 +883,7 @@ pub(crate) fn molt_sevenz_layout(start: &[u8], tail: &[u8], boundary: u64) -> Op
                     return None;
                 }
                 layout.push(MoltFolder {
+                    lzma2_dictionary: None,
                     metadata: member.metadata,
                     members: Vec::new(),
                     directory: false,
@@ -877,6 +900,7 @@ pub(crate) fn molt_sevenz_layout(start: &[u8], tail: &[u8], boundary: u64) -> Op
             continue;
         }
         layout.push(MoltFolder {
+            lzma2_dictionary,
             metadata: file.into(),
             name: &file.name,
             directory: false,

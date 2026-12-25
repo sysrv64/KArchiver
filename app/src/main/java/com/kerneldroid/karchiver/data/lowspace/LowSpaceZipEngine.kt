@@ -1019,7 +1019,7 @@ class LowSpaceZipEngine(
             // Verify all encrypted members before reclaiming even a plaintext tail.
             if (entry.encrypted) checkNotNull(decodeMember(src, entry, password, decoder)).fill(0)
             preflight.check(entry.relativePath, entry.isDirectory, entry.size) {
-                hashMember(src, entry, password, decoder)
+                hashMember(src, entry, password, decoder, isCancelled)
             }
         }
         val totalFiles = if (initialFilesTotal >= 0) initialFilesTotal else parsed.entries.count { !it.isDirectory }
@@ -1104,7 +1104,7 @@ class LowSpaceZipEngine(
                         ) {
                             throw LowSpaceException(LowSpaceFailure.OVERWRITE_CONFLICT, "File already exists: ${entry.relativePath}")
                         }
-                        val digest = hashMember(src, entry, password, decoder)
+                        val digest = hashMember(src, entry, password, decoder, isCancelled)
                         if (hashFile(target) != digest) {
                             throw LowSpaceException(LowSpaceFailure.OVERWRITE_CONFLICT, "File already exists: ${entry.relativePath}")
                         }
@@ -1129,47 +1129,31 @@ class LowSpaceZipEngine(
                         var offset = 0L
                         var lastReport = 0L
                         val digest = sha256Digest()
-                        val crc = entry.crc32?.let { CRC32() }
-                        val decoded = decodeMember(src, entry, password, decoder)
-                        try {
-                            FileOutputStream(tmpFile).use { out ->
-                                while (offset < entry.size) {
-                                    checkCancellation(isCancelled)
-                                    val toRead = minOf(inBuf.size.toLong(), entry.size - offset).toInt()
-                                    if (decoded == null) {
-                                        src.readFully(entry.dataOffset + offset, inBuf, 0, toRead)
-                                    } else {
-                                        decoded.copyInto(inBuf, 0, offset.toInt(), offset.toInt() + toRead)
-                                    }
-                                    digest.update(inBuf, 0, toRead)
-                                    crc?.update(inBuf, 0, toRead)
-                                    out.write(inBuf, 0, toRead)
-                                    offset += toRead
-                                    if (offset - lastReport >= PROGRESS_INTERVAL_BYTES) {
-                                        lastReport = offset
-                                        onProgress(
-                                            LowSpaceProgress(
-                                                phase = LowSpacePhase.EXTRACTING,
-                                                currentEntry = entry.relativePath,
-                                                filesDone = filesDone,
-                                                filesTotal = totalFiles,
-                                                bytesDone = bytesExtractedTotal + offset,
-                                                bytesTotal = totalUncompressed,
-                                                currentArchiveSize = src.length,
-                                                reclaimedBytes = reclaimed,
-                                                availableBytes = freeNow
-                                            )
+                        FileOutputStream(tmpFile).use { out ->
+                            readMember(src, entry, password, decoder, inBuf, isCancelled) { bytes, start, count ->
+                                digest.update(bytes, start, count)
+                                out.write(bytes, start, count)
+                                offset += count
+                                if (offset - lastReport >= PROGRESS_INTERVAL_BYTES) {
+                                    lastReport = offset
+                                    onProgress(
+                                        LowSpaceProgress(
+                                            phase = LowSpacePhase.EXTRACTING,
+                                            currentEntry = entry.relativePath,
+                                            filesDone = filesDone,
+                                            filesTotal = totalFiles,
+                                            bytesDone = bytesExtractedTotal + offset,
+                                            bytesTotal = totalUncompressed,
+                                            currentArchiveSize = src.length,
+                                            reclaimedBytes = reclaimed,
+                                            availableBytes = freeNow
                                         )
-                                    }
+                                    )
                                 }
-                                out.flush()
-                                out.fd.sync()
                             }
-                        } finally {
-                            decoded?.fill(0)
-                            if (entry.encrypted) inBuf.fill(0)
+                            out.flush()
+                            out.fd.sync()
                         }
-                        verifyStoredCrc(crc, entry.crc32)
                         val output = CutOutput(entry.relativePath, false, entry.size, digest.digest().toHex())
                         pendingMoves += StagedOutput(tmpFile, target, output)
                         evidence[entry.relativePath] = output
@@ -1866,15 +1850,49 @@ class LowSpaceZipEngine(
         else -> null
     }
 
-    private fun hashMember(source: RandomAccessSource, entry: StoredMember, password: ByteArray?, decoder: SevenZDecoder): String {
-        decodeMember(source, entry, password, decoder)?.let { decoded ->
-            try {
-                return sha256Digest().digest(decoded).toHex()
-            } finally {
-                decoded.fill(0)
-            }
+    private fun readMember(
+        source: RandomAccessSource,
+        entry: StoredMember,
+        password: ByteArray?,
+        decoder: SevenZDecoder,
+        buffer: ByteArray,
+        isCancelled: () -> Boolean,
+        consume: (ByteArray, Int, Int) -> Unit
+    ) {
+        entry.sevenZ?.lzma2Dictionary?.let { dictionary ->
+            LowSpaceSevenZ.streamLzma2(source, entry, dictionary, { checkCancellation(isCancelled) }, consume)
+            return
         }
-        return hashSourceRange(source, entry.dataOffset, entry.dataOffset + entry.size, entry.crc32)
+        val decoded = decodeMember(source, entry, password, decoder)
+        val crc = entry.crc32?.let { CRC32() }
+        try {
+            var offset = 0L
+            while (offset < entry.size) {
+                checkCancellation(isCancelled)
+                val count = minOf(buffer.size.toLong(), entry.size - offset).toInt()
+                if (decoded == null) source.readFully(entry.dataOffset + offset, buffer, 0, count)
+                val bytes = decoded ?: buffer
+                val start = if (decoded == null) 0 else offset.toInt()
+                crc?.update(bytes, start, count)
+                consume(bytes, start, count)
+                offset += count
+            }
+            verifyStoredCrc(crc, entry.crc32)
+        } finally {
+            decoded?.fill(0)
+        }
+    }
+
+    private fun hashMember(
+        source: RandomAccessSource,
+        entry: StoredMember,
+        password: ByteArray?,
+        decoder: SevenZDecoder,
+        isCancelled: () -> Boolean
+    ): String {
+        val hash = sha256Digest()
+        readMember(source, entry, password, decoder, ByteArray(IO_BUFFER_SIZE), isCancelled, hash::update)
+        return hash.digest().toHex()
     }
 
     private fun verifyStoredCrc(crc: CRC32?, expected: Long?) {
