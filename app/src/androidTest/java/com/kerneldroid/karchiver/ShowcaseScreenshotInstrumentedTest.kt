@@ -111,6 +111,14 @@ class ShowcaseScreenshotInstrumentedTest {
         val settingsLabel = context.getString(R.string.library_drawer_settings)
         val appearanceLabel = context.getString(R.string.settings_category_appearance)
 
+        val viewDesc = context.getString(R.string.browser_sort_and_view)
+        val extractTitle = context.getString(R.string.browser_destination)
+        val homeLabel = context.getString(R.string.library_drawer_home)
+        val recentsLabel = context.getString(R.string.library_drawer_recents)
+        val backDesc = context.getString(R.string.library_desc_back)
+        val gridLabel = context.getString(R.string.settings_view_grid)
+        val listLabel = context.getString(R.string.settings_view_list)
+
         ActivityScenario.launch(MainActivity::class.java).use {
             compose.waitUntil(20_000) {
                 compose.onAllNodesWithText("KArchiver.apk").fetchSemanticsNodes().isNotEmpty() &&
@@ -121,6 +129,44 @@ class ShowcaseScreenshotInstrumentedTest {
             compose.waitForIdle()
             saveScreenshot(instrumentation, File(outDir, "01_browser.webp"))
 
+            // 05: Switch to Grid view via Sort & View sheet
+            if (compose.onAllNodesWithContentDescription(viewDesc).fetchSemanticsNodes().isNotEmpty()) {
+                compose.onNodeWithContentDescription(viewDesc).performClick()
+                compose.waitUntil(5_000) {
+                    compose.onAllNodesWithText(gridLabel).fetchSemanticsNodes().isNotEmpty()
+                }
+                compose.onNodeWithText(gridLabel).performClick()
+                compose.waitForIdle()
+                // Dismiss sort sheet with Back
+                instrumentation.uiAutomation.executeShellCommand("input keyevent KEYCODE_BACK").close()
+                compose.waitForIdle()
+                SystemClock.sleep(1_200L)
+                saveScreenshot(instrumentation, File(outDir, "05_browser_grid.webp"))
+
+                // Restore List view before continuing
+                compose.onNodeWithContentDescription(viewDesc).performClick()
+                compose.waitUntil(5_000) {
+                    compose.onAllNodesWithText(listLabel).fetchSemanticsNodes().isNotEmpty()
+                }
+                compose.onNodeWithText(listLabel).performClick()
+                compose.waitForIdle()
+                instrumentation.uiAutomation.executeShellCommand("input keyevent KEYCODE_BACK").close()
+                compose.waitForIdle()
+                SystemClock.sleep(600L)
+            }
+
+            // 06: Extract Archive Dialog
+            compose.onNodeWithText("release_archive.zip").performClick()
+            compose.waitUntil(5_000) {
+                compose.onAllNodesWithText(extractTitle).fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.waitForIdle()
+            SystemClock.sleep(800L)
+            saveScreenshot(instrumentation, File(outDir, "06_extract_dialog.webp"))
+            compose.onNodeWithText(cancelLabel).performClick()
+            compose.waitForIdle()
+
+            // 04: Compress Dialog (multi-select)
             compose.onNodeWithText("wallpaper_preview.png").performTouchInput { longClick() }
             compose.waitUntil(5_000) {
                 compose.onAllNodesWithContentDescription(compressDesc).fetchSemanticsNodes().isNotEmpty()
@@ -141,6 +187,8 @@ class ShowcaseScreenshotInstrumentedTest {
             compose.waitUntil(10_000) {
                 compose.onAllNodesWithContentDescription(menuDesc).fetchSemanticsNodes().isNotEmpty()
             }
+
+            // 03: Navigation Drawer
             compose.onNodeWithContentDescription(menuDesc).performClick()
             compose.waitUntil(5_000) {
                 compose.onAllNodesWithText(settingsLabel).fetchSemanticsNodes().isNotEmpty()
@@ -149,6 +197,32 @@ class ShowcaseScreenshotInstrumentedTest {
             SystemClock.sleep(800L)
             saveScreenshot(instrumentation, File(outDir, "03_drawer.webp"))
 
+            // 07: Home Screen
+            compose.onNodeWithText(homeLabel).performClick()
+            compose.waitForIdle()
+            SystemClock.sleep(1_200L)
+            saveScreenshot(instrumentation, File(outDir, "07_home.webp"))
+
+            // 08: Recents Screen
+            compose.onNodeWithContentDescription(menuDesc).performClick()
+            compose.waitUntil(5_000) {
+                compose.onAllNodesWithText(recentsLabel).fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNodeWithText(recentsLabel).performClick()
+            compose.waitForIdle()
+            SystemClock.sleep(1_500L)
+            saveScreenshot(instrumentation, File(outDir, "08_recents.webp"))
+
+            // Return from Recents to Browser/Home, open drawer, go to Settings
+            compose.onNodeWithContentDescription(backDesc).performClick()
+            compose.waitForIdle()
+            compose.waitUntil(5_000) {
+                compose.onAllNodesWithContentDescription(menuDesc).fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNodeWithContentDescription(menuDesc).performClick()
+            compose.waitUntil(5_000) {
+                compose.onAllNodesWithText(settingsLabel).fetchSemanticsNodes().isNotEmpty()
+            }
             compose.onNodeWithText(settingsLabel).performClick()
             compose.waitUntil(5_000) {
                 compose.onAllNodesWithText(appearanceLabel).fetchSemanticsNodes().isNotEmpty()
@@ -162,7 +236,11 @@ class ShowcaseScreenshotInstrumentedTest {
             "01_browser.webp",
             "02_settings.webp",
             "03_drawer.webp",
-            "04_compress_dialog.webp"
+            "04_compress_dialog.webp",
+            "05_browser_grid.webp",
+            "06_extract_dialog.webp",
+            "07_home.webp",
+            "08_recents.webp"
         )
         expected.forEach { name ->
             val f = File(outDir, name)

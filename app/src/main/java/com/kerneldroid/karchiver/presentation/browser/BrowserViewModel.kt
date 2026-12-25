@@ -58,8 +58,10 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 private const val SEARCH_DEBOUNCE_MILLIS = 300L
+private const val FOLDER_SIZE_TIMEOUT_MS = 10_000L
 
 class BrowserViewModel(
     private val repo: FileSystemRepository = FileSystemRepository()
@@ -94,6 +96,7 @@ class BrowserViewModel(
     private var selectedSizeJob: Job? = null
     @Volatile private var folderSizeRefreshNonce: Long = 0L
     private val folderSizeCache = LinkedHashMap<Pair<String, Long>, Long>(16, 0.75f, true)
+    private val folderSizeUnknown = HashSet<Pair<String, Long>>()
 
     private var cachedDirPath: String? = null
     private var cachedDirItems: List<FileItem>? = null
@@ -317,10 +320,12 @@ class BrowserViewModel(
         val nonce: Long
         val cacheKey: Pair<String, Long>
         val cached: Long?
+        val knownUnknown: Boolean
         synchronized(folderSizeCache) {
             nonce = folderSizeRefreshNonce
             cacheKey = path to nonce
             cached = folderSizeCache[cacheKey]
+            knownUnknown = cacheKey in folderSizeUnknown
         }
         if (cached != null) {
             folderSizeJob?.cancel()
@@ -328,18 +333,32 @@ class BrowserViewModel(
             _folderSize.value = FolderSizeState(path = path, bytes = cached, isCalculating = false)
             return
         }
+        if (!forceRecompute && knownUnknown) {
+            folderSizeJob?.cancel()
+            folderSizeJob = null
+            _folderSize.value = FolderSizeState(path = path, bytes = null, isCalculating = false)
+            return
+        }
         if (!forceRecompute && folderSizeJob?.isActive == true && _folderSize.value.path == path) return
         folderSizeJob?.cancel()
         _folderSize.value = FolderSizeState(path = path, bytes = null, isCalculating = true)
         folderSizeJob = viewModelScope.launch(Dispatchers.IO) {
-            val totalBytes = calculateRecursiveFolderSize(dir)
+            val totalBytes = withTimeoutOrNull(FOLDER_SIZE_TIMEOUT_MS) {
+                calculateRecursiveFolderSize(dir)
+            }
             withContext(Dispatchers.Main.immediate) {
                 if (nonce == folderSizeRefreshNonce && _state.value.currentDir.absolutePath == path) {
-                    if (totalBytes != null) {
-                        synchronized(folderSizeCache) {
+                    synchronized(folderSizeCache) {
+                        if (totalBytes != null) {
+                            folderSizeUnknown.remove(cacheKey)
                             folderSizeCache[cacheKey] = totalBytes
                             if (folderSizeCache.size > 32) {
                                 folderSizeCache.entries.firstOrNull()?.key?.let { folderSizeCache.remove(it) }
+                            }
+                        } else {
+                            folderSizeUnknown.add(cacheKey)
+                            if (folderSizeUnknown.size > 64) {
+                                folderSizeUnknown.clear()
                             }
                         }
                     }
@@ -403,6 +422,7 @@ class BrowserViewModel(
         synchronized(folderSizeCache) {
             folderSizeRefreshNonce++
             folderSizeCache.clear()
+            folderSizeUnknown.clear()
         }
         folderSizeJob?.cancel()
         folderSizeJob = null

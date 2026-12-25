@@ -84,4 +84,21 @@ class BrowserFolderSizeTest {
         val dir = tmp.newFolder("Android", "data")
         measureBrowserFolder(dir, { true }, { throw CancellationException("cancel") })
     }
+
+    @Test fun expiredTimeBudgetReturnsNullWithoutHanging() = runBlocking {
+        val dir = tmp.newFolder("huge").canonicalFile
+        val result = measureBrowserFolder(
+            root = dir,
+            isScoped = { true },
+            readGranted = {
+                Thread.sleep(25L)
+                sequenceOf(
+                    FolderSizeChild(File(it, "sub"), null),
+                    FolderSizeChild(File(it, "file"), 10L)
+                )
+            },
+            timeoutMs = 10L
+        )
+        assertNull(result)
+    }
 }

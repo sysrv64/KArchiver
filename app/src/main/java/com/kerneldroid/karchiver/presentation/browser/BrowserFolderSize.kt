@@ -21,9 +21,11 @@ internal suspend fun measureBrowserFolder(
     root: File,
     isScoped: (File) -> Boolean,
     readGranted: suspend (File) -> Sequence<FolderSizeChild>?,
-    maxEntries: Int = 50_000
+    maxEntries: Int = 50_000,
+    timeoutMs: Long = 10_000L
 ): Long? {
     val context = currentCoroutineContext()
+    val deadlineNanos = if (timeoutMs > 0L) System.nanoTime() + timeoutMs * 1_000_000L else Long.MAX_VALUE
     try {
         val stack = ArrayDeque<File>()
         stack.addLast(root.canonicalFile)
@@ -31,6 +33,7 @@ internal suspend fun measureBrowserFolder(
         var count = 0
         while (stack.isNotEmpty()) {
             context.ensureActive()
+            if (System.nanoTime() >= deadlineNanos) return null
             val dir = stack.removeLast()
             val scoped = isScoped(dir)
             // A successful FUSE listing of Android/data can contain only our package and
@@ -48,6 +51,7 @@ internal suspend fun measureBrowserFolder(
             }
             for ((file, bytes) in children) {
                 context.ensureActive()
+                if (System.nanoTime() >= deadlineNanos) return null
                 if (++count > maxEntries || file.parentFile != dir || file.name == "." || file.name == "..") return null
                 if (Files.isSymbolicLink(file.toPath())) continue
                 if (bytes == null) {

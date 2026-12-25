@@ -15,11 +15,12 @@ Android file manager and archive utility built with Jetpack Compose (Material 3 
 
 ## Capabilities
 
-- **Archive formats:** Create, extract, browse, and test `ZIP` (including split `.z01`/`.zip.001`), `7Z` (via `zesven` with `7zAES:19` and optional header encryption), `RAR` (native read and write via `rars`), and `TAR` (`tar`, `tar.gz`, `tar.bz2`, `tar.xz`, `tar.zst`). Read, extract, browse, test, and edit `tar.lz4`; read, extract, browse, and test single-stream compressed files (`gz`, `bz2`, `xz`, `zst`, `lz4`). In-place add, rename, and delete for `ZIP`, `7Z`, and the full `TAR` family (including `tar.lz4`).
-- **File management:** Multi-volume storage browser (Internal, SD card, USB OTG, and legacy Chromebook `My files` at `/mnt/chromeos/MyFiles`), list and adaptive grid views, global sorting and type filter for Browser and Trash, with newest-first chronological defaults in Recents and History, multi-select with drag-select, copy/cut/paste with conflict resolution, Undo/Redo, bulk Favorites, Trash, and MediaStore scanning after extraction.
-- **Search:** Filter files by name, extension, date, size, or type. [Sift](docs/SIFT.md) searches archive members by path, glob, and eligible text contents.
-- **Space & low-space check:** Check required vs. available space directly inside the Extract dialog using `LowSpaceZipEngine.inspect()` for supported ZIP, ZIP64, CBZ, TAR, 7z and eligible RAR 4/5/7 and CBR archives (including folders, encrypted entries, and Shizuku sources), showing normal and low-space requirements side by side without writing files or modifying the archive.
-- **Privileged access:** Optional Nightzuku and Shizuku (`IPrivilegedFS` v10) and persistent-shell Root (Magisk / KernelSU / APatch) engines for restricted paths, with automatic SAF fallback.
+- **Archive formats:** Create, extract, browse, and test `ZIP` (including split `.z01`/`.zip.001`), `7Z` (via `zesven` with `7zAES:19` and optional header encryption), `RAR` (native read and write via `rars`), and `TAR` (`tar`, `tar.gz`, `tar.bz2`, `tar.xz`, `tar.zst`). Read, extract, browse, test, and edit `tar.lz4`; read, extract, browse, and test single-stream compressed files (`gz`, `bz2`, `xz`, `zst`, `lz4`). In-place add, rename, and delete for `ZIP`, `7Z`, and the full `TAR` family (including `tar.lz4`). Batch extraction for multiple selected archives with shared/per-archive password handling.
+- **File management:** Multi-volume storage browser (Internal, SD card, USB OTG, and legacy Chromebook `My files` at `/mnt/chromeos/MyFiles`), list and adaptive grid views with uniform tiles and marquee scrolling, global sorting and type/hidden filters synchronized across Browser, Recents, History, and Trash, multi-select with Google Photos-style drag-select and optional quick icon select, copy/cut/paste with conflict resolution, Undo/Redo, bulk Favorites, disk-synced Trash, Reveal in folder, and bounded pull-to-refresh folder size calculation (with timeout and unknown-size caching for large trees like `/` and `Android/`).
+- **Previews & text editor:** **Glimpse** loads image, video frame, SVG, APK/APKS/APKM/XAPK icon, and `Android/data` / `Android/obb` app folder icon previews safely through authorized SAF, Shizuku, Nightzuku, or Root routes. Built-in `karchiver-text` editor handles large files efficiently with palette-harmonized syntax status notifications.
+- **Search:** Filter files by name, extension, date, size, or type. [Sift](docs/SIFT.md) searches archive members by path, glob, and eligible text contents while honoring hidden-entry and trash visibility boundaries.
+- **Space & low-space check:** Check required vs. available space directly inside the Extract dialog using `LowSpaceZipEngine.inspect()` for supported ZIP, ZIP64, CBZ, TAR, 7z and eligible RAR 4/5/7 and CBR archives (including folders, encrypted entries, and authorized descriptor sources), showing normal and low-space requirements side by side without writing files or modifying the archive.
+- **Privileged access:** Optional Nightzuku and Shizuku (`IPrivilegedFS` v10) and persistent-shell Root (Magisk / KernelSU / APatch) engines for restricted paths, with automatic SAF fallback and independent directory cursors.
 - **Input and large screens:** Permanent navigation drawer and two-pane Settings on screens `>= 840 dp`, two-column file list on tablets, Android Desktop / Googlebook OS, and Chromebooks, and hardware keyboard shortcuts (`Ctrl+F`, `Ctrl+A`, `Ctrl+C/X/V`, `Ctrl+Z`, `Alt+Left`, `Esc`).
 
 ## Privileged access
@@ -54,6 +55,7 @@ On Android 11+, Molt can also open supported regular single-link archive sources
   <img src="screenshots/04_compress_dialog.webp" width="23%" alt="Compress Dialog">
   <img src="screenshots/02_settings.webp" width="23%" alt="Settings">
 </p>
+<p align="center"><sub>All 8 distinct emulator showcase screenshots (Browser list/grid, Drawer, Home, Recents, Extract dialog, Compress dialog, Settings) are published in the <code>karchiver-screenshots-*</code> workflow artifact.</sub></p>
 
 ## Documentation
 
