@@ -23,6 +23,7 @@ enum class LowSpaceFormatKind {
     TAR_BZ2,
     TAR_XZ,
     TAR_ZST,
+    ZSTD,
     TAR_LZ4,
     SEVEN_Z,
     RAR,
@@ -268,6 +269,8 @@ internal object LowSpaceFormatDetector {
         val byExt = fromExtension(lower)
         return when {
             byMagic == LowSpaceFormatKind.ZIP || byMagic == LowSpaceFormatKind.SEVEN_Z || byMagic == LowSpaceFormatKind.RAR -> byMagic
+            // TAR.ZST and a standalone Zstandard file share the frame signature.
+            byExt == LowSpaceFormatKind.ZSTD && byMagic == LowSpaceFormatKind.TAR_ZST -> byExt
             byExt == LowSpaceFormatKind.TAR_GZ || byExt == LowSpaceFormatKind.TAR_BZ2 ||
                 byExt == LowSpaceFormatKind.TAR_XZ || byExt == LowSpaceFormatKind.TAR_ZST ||
                 byExt == LowSpaceFormatKind.TAR_LZ4 -> byExt
@@ -317,6 +320,7 @@ internal object LowSpaceFormatDetector {
         lower.endsWith(".tar.bz2") || lower.endsWith(".tbz2") || lower.endsWith(".tbz") -> LowSpaceFormatKind.TAR_BZ2
         lower.endsWith(".tar.xz") || lower.endsWith(".txz") -> LowSpaceFormatKind.TAR_XZ
         lower.endsWith(".tar.zst") || lower.endsWith(".tzst") -> LowSpaceFormatKind.TAR_ZST
+        lower.endsWith(".zst") -> LowSpaceFormatKind.ZSTD
         lower.endsWith(".tar.lz4") || lower.endsWith(".tlz4") -> LowSpaceFormatKind.TAR_LZ4
         lower.endsWith(".zip") || lower.endsWith(".cbz") -> LowSpaceFormatKind.ZIP
         lower.endsWith(".tar") -> LowSpaceFormatKind.TAR

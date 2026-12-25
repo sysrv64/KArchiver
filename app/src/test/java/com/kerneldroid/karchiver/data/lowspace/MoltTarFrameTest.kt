@@ -18,6 +18,41 @@ class MoltTarFrameTest {
         LowSpaceFormatKind.TAR_LZ4 to "04224d186440a7970000004f6f6e650001004d713030303036343408003c30303008004430303035140000010011002e004f3400203099004d0001007f757374617200306c00520f0100805f68656c6c6f9800800f9200ff566f6469722f747702024b00d5030f00041b4f373235320004ffffff560f6705ff550f6601ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff9f50000000000000000000670ed540"
     )
 
+    @Test fun standaloneZstdChecksChecksumLimitsAndDestinationBeforeCut() {
+        val bytes = "28b52ffd0458b100004d6f6c74205a7374616e64617264207061796c6f616449bfe860"
+            .chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+        val file = tmp.newFile("отчёт.txt.ZST").apply { writeBytes(bytes) }
+        val dest = tmp.newFolder()
+        val engine = LowSpaceZipEngine(tmp.newFolder())
+        val plan = engine.inspect(file, dest)
+        assertTrue(LowSpaceFormatDetector.supportsName(file.name))
+        assertEquals(LowSpaceFormatKind.ZSTD, plan.formatKind)
+        if (!LowSpaceRustBridge.isAvailable()) {
+            assertFalse(plan.eligible)
+            return
+        }
+        assertEquals(1, plan.fileCount)
+        val limited = LowSpaceZipEngine(tmp.newFolder(), LowSpaceLimits(maxEntryBytes = 5))
+        assertEquals(LowSpaceFailure.RATIO_LIMIT_EXCEEDED, limited.inspect(file, dest).failure)
+        for (bad in listOf(bytes + bytes, bytes.clone().apply { this[lastIndex] = 0 })) {
+            file.writeBytes(bad)
+            assertTrue(engine.run(file, dest) is LowSpaceRunResult.Failed)
+            assertArrayEquals(bad, file.readBytes())
+            assertTrue(dest.listFiles()!!.isEmpty())
+        }
+        file.writeBytes(bytes)
+        val conflict = File(dest, "отчёт.txt").apply { writeText("existing") }
+        assertTrue(engine.run(file, dest) is LowSpaceRunResult.Failed)
+        assertArrayEquals(bytes, file.readBytes())
+        assertEquals("existing", conflict.readText())
+        val output = tmp.newFolder()
+        val result = engine.run(file, output, deleteEmptyZip = false)
+        assertTrue(result.toString(), result is LowSpaceRunResult.Completed)
+        assertEquals("Molt Zstandard payload", File(output, "отчёт.txt").readText())
+        assertArrayEquals(MoltFrame.trailer(LowSpaceFormatKind.ZSTD), file.readBytes())
+        assertEquals(LowSpaceFailure.EMPTY, engine.inspect(file, output).failure)
+    }
+
     @Test fun validatesEntireFrameAndLeavesAReadableEmptyTar() {
         for ((kind, hex) in samples) {
             val bytes = hex.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
@@ -43,7 +78,7 @@ class MoltTarFrameTest {
             assertTrue("$kind $result", result is LowSpaceRunResult.Completed)
             assertEquals("hello", File(dest, "one").readText())
             assertEquals("hello", File(dest, "dir/two").readText())
-            assertArrayEquals(MoltTarFrame.trailer(kind), source.readBytes())
+            assertArrayEquals(MoltFrame.trailer(kind), source.readBytes())
             assertEquals(LowSpaceFailure.EMPTY, engine.inspect(source, dest).failure)
             assertArrayEquals(ByteArray(1024), com.kerneldroid.karchiver.data.RustBridge.lowspaceDecodeTar(
                 source.readBytes(), samples.keys.indexOf(kind) + 1

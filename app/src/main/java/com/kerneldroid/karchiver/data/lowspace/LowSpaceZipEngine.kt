@@ -354,7 +354,8 @@ class LowSpaceZipEngine(
                     LowSpaceFormatKind.TAR_BZ2,
                     LowSpaceFormatKind.TAR_XZ,
                     LowSpaceFormatKind.TAR_ZST,
-                    LowSpaceFormatKind.TAR_LZ4 -> MoltTarFrame.open(kind, src, limits).use { frame ->
+                    LowSpaceFormatKind.ZSTD,
+                    LowSpaceFormatKind.TAR_LZ4 -> MoltFrame.open(kind, src, limits).use { frame ->
                         inspectStored(archive, destDir, src, freeBytes, kind, frame)
                     }
                     LowSpaceFormatKind.UNKNOWN -> LowSpacePlan(
@@ -444,9 +445,20 @@ class LowSpaceZipEngine(
     }
 
     private fun storedLayout(
-        src: RandomAccessSource, kind: LowSpaceFormatKind, frame: MoltTarFrame? = null
+        src: RandomAccessSource, kind: LowSpaceFormatKind, frame: MoltFrame? = null, archiveName: String = ""
     ): StoredArchive {
         if (frame != null) {
+            if (kind == LowSpaceFormatKind.ZSTD) {
+                val name = archiveName.substringBeforeLast('.', "")
+                if (LowSpaceZipFormat.sanitizeRelativePath(name, false) != name) {
+                    throw LowSpaceException(LowSpaceFailure.UNSAFE_PATH, "Invalid Zstandard output name")
+                }
+                if (limits.maxEntries < 1 || frame.length > minOf(limits.maxEntryBytes, limits.maxTotalBytes)) {
+                    throw LowSpaceException(LowSpaceFailure.RATIO_LIMIT_EXCEEDED, "Zstandard output exceeds limits")
+                }
+                val file = StoredMember(name, false, 0, 0, frame.length, frame.length)
+                return StoredArchive(listOf(file), src.length)
+            }
             val bounded = limits.copy(maxEntries = minOf(limits.maxEntries, MoltBatchWindow.MAX_FILES.toLong()))
             val tar = LowSpaceTarFormat.parse(frame, bounded)
             return StoredArchive(tar.entries, src.length)
@@ -461,9 +473,9 @@ class LowSpaceZipEngine(
 
     private fun inspectStored(
         archive: File, destDir: File, src: MutableSource, freeBytes: Long, kind: LowSpaceFormatKind,
-        frame: MoltTarFrame? = null
+        frame: MoltFrame? = null
     ): LowSpacePlan {
-        val parsed = storedLayout(src, kind, frame)
+        val parsed = storedLayout(src, kind, frame, archive.name)
         var files = 0
         var dirs = 0
         var totalOut = 0L
@@ -684,7 +696,8 @@ class LowSpaceZipEngine(
                     LowSpaceFormatKind.TAR_BZ2,
                     LowSpaceFormatKind.TAR_XZ,
                     LowSpaceFormatKind.TAR_ZST,
-                    LowSpaceFormatKind.TAR_LZ4 -> MoltTarFrame.open(kind, src, limits).use { frame ->
+                    LowSpaceFormatKind.ZSTD,
+                    LowSpaceFormatKind.TAR_LZ4 -> MoltFrame.open(kind, src, limits).use { frame ->
                         runStored(
                             kind, null, archiveCanonical, destCanonical, src, deleteEmptyZip,
                             initialReclaimed, initialFilesDone, initialFilesTotal, onProgress, isCancelled, frame
@@ -1042,13 +1055,13 @@ class LowSpaceZipEngine(
         initialFilesTotal: Int,
         onProgress: (LowSpaceProgress) -> Unit,
         isCancelled: () -> Boolean,
-        frame: MoltTarFrame? = null
+        frame: MoltFrame? = null
     ): LowSpaceRunResult = SevenZDecoder().use { decoder ->
         var filesDone = initialFilesDone
         var bytesExtractedTotal = 0L
         var reclaimed = initialReclaimed
         val sourceId = src.identity()
-        val parsed = storedLayout(src, kind, frame)
+        val parsed = storedLayout(src, kind, frame, archiveCanonical.name)
         val payload = frame ?: src
         val preflight = OutputPreflight(destCanonical, archiveCanonical, isCancelled)
         for (entry in parsed.entries) {
@@ -1075,7 +1088,7 @@ class LowSpaceZipEngine(
             val batch = ArrayList<StoredMember>()
             var end = retained
             if (frame != null) {
-                // A sequential wrapper is one transaction, including its TAR terminator.
+                // A sequential wrapper is one transaction.
                 batch.addAll(parsed.entries.asReversed())
                 end = 0
             }
@@ -1105,7 +1118,7 @@ class LowSpaceZipEngine(
                 else -> 0L
             }
             val trailer = when {
-                frame != null -> checkNotNull(MoltTarFrame.trailer(kind))
+                frame != null -> checkNotNull(MoltFrame.trailer(kind))
                 sevenZ -> LowSpaceSevenZ.index(parsed.entries.subList(0, newRetained))
                 parsed.rar5 -> LowSpaceRar5.endHeader
                 rar -> LowSpaceRarFormat.endHeader
@@ -1262,7 +1275,7 @@ class LowSpaceZipEngine(
                 )
                 requireUnchangedFile(archiveCanonical, sourceId, src, oldSize)
                 if (frame != null && hashSourceRange(src, 0, oldSize) != frame.packedDigest) {
-                    throw LowSpaceException(LowSpaceFailure.SOURCE_CHANGED, "Compressed TAR changed during extraction")
+                    throw LowSpaceException(LowSpaceFailure.SOURCE_CHANGED, "Compressed stream changed during extraction")
                 }
                 if (sevenZ || frame != null) {
                     verifyRecoveryCut(archiveCanonical, destCanonical, src, intent, strict = true)
@@ -1321,7 +1334,7 @@ class LowSpaceZipEngine(
                 LowSpaceSevenZ.PREFIX_SIZE.toLong() + LowSpaceSevenZ.emptyIndex.size
             LowSpaceFormatKind.TAR -> archiveSizeForProgress(archive) == TAR_TRAILER_BYTES.toLong()
             LowSpaceFormatKind.ZIP -> archiveSizeForProgress(archive) == 22L
-            else -> archiveSizeForProgress(archive) == MoltTarFrame.trailer(formatKind)?.size?.toLong()
+            else -> archiveSizeForProgress(archive) == MoltFrame.trailer(formatKind)?.size?.toLong()
         }
         if (archiveAccess == null && deleteEmptyZip && isRemovableEmpty && archive.isFile && fileIdentity(archive) == sourceId) {
             val size = archive.length()
@@ -1402,7 +1415,7 @@ class LowSpaceZipEngine(
                         intent.patch[2] == 0x05.toByte() && intent.patch[3] == 0x06.toByte() &&
                         (4 until 22).all { intent.patch[it] == 0.toByte() }
                     LowSpaceFormatKind.TAR -> intent.boundary == 0L && intent.patch.size == TAR_TRAILER_BYTES && intent.patch.all { it == 0.toByte() }
-                    else -> intent.boundary == 0L && intent.patch.contentEquals(MoltTarFrame.trailer(intent.formatKind))
+                    else -> intent.boundary == 0L && intent.patch.contentEquals(MoltFrame.trailer(intent.formatKind))
                 }
                 if (!exactlyEmpty) {
                     throw LowSpaceException(LowSpaceFailure.VERIFY_FAILED, "Recorded empty archive trailer is invalid")
