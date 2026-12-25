@@ -1,0 +1,24 @@
+KArchiver
+Copyright (C) 2026 kerneldroid / sysrv64 contributors
+
+Android application licensed under GPL-3.0-only (see LICENSE).
+Rust core (rust/) licensed under Apache-2.0.
+
+Acknowledgements & Design Inspirations
+--------------------------------------
+
+The following projects inspired ideas or parts of KArchiver's design and
+workflows. KArchiver implements these features independently:
+
+- Tomato (https://github.com/nsh07/Tomato)
+  Inspiration for parts of the Material 3 Expressive UI.
+
+- Voyager (https://github.com/AlanHuang99/Voyager)
+  General design inspiration.
+
+- HatchZip (https://github.com/xevrion/hatchzip)
+  Inspiration for the in-place low-space archive extraction workflow (Molt).
+
+- XFiles (https://github.com/Local1stDotApp/XFiles) (GPL-3.0)
+  Informed passive Root checks, numeric file metadata, and Binder lifecycle
+  handling.
