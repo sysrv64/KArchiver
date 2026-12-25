@@ -9,8 +9,16 @@ package com.kerneldroid.karchiver.presentation.browser
 import android.content.ClipData
 import android.net.Uri
 import android.view.View
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.draganddrop.dragAndDropSource
 import androidx.compose.foundation.draganddrop.dragAndDropTarget
+import com.kerneldroid.karchiver.ui.theme.KArchiverMotion
 import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
@@ -1007,16 +1015,25 @@ internal fun FileRow(
                             modifier = Modifier.size(18.dp)
                         )
                     }
-                when {
-                    selected -> Icon(
-                        AppSymbols.CheckCircle, stringResource(R.string.browser_selected),
-                        tint = MaterialTheme.colorScheme.primary
-                    )
-                    item.isDirectory -> Icon(
-                        AppSymbols.ChevronRight, null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
+                    AnimatedContent(
+                        targetState = selected,
+                        transitionSpec = {
+                            (fadeIn(KArchiverMotion.fastFade) + scaleIn(KArchiverMotion.fastFade, initialScale = 0.72f)) togetherWith
+                                (fadeOut(KArchiverMotion.fastFade) + scaleOut(KArchiverMotion.fastFade, targetScale = 0.72f))
+                        },
+                        label = "browserRowTrailing"
+                    ) { isSelected ->
+                        when {
+                            isSelected -> Icon(
+                                AppSymbols.CheckCircle, stringResource(R.string.browser_selected),
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                            item.isDirectory -> Icon(
+                                AppSymbols.ChevronRight, null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
                 }
             }
         ) {
@@ -1148,12 +1165,17 @@ private fun FileGridCard(
             )
         }
     }
-    if (selected) {
+    AnimatedVisibility(
+        visible = selected,
+        enter = fadeIn(KArchiverMotion.fastFade) + scaleIn(KArchiverMotion.fastFade, initialScale = 0.6f),
+        exit = fadeOut(KArchiverMotion.fastFade) + scaleOut(KArchiverMotion.fastFade, targetScale = 0.6f),
+        modifier = Modifier.align(Alignment.TopStart).padding(8.dp)
+    ) {
         Icon(
             AppSymbols.CheckCircle,
             stringResource(R.string.browser_selected),
             tint = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.align(Alignment.TopStart).padding(8.dp).size(18.dp)
+            modifier = Modifier.size(18.dp)
         )
     }
     if (favorite) {
