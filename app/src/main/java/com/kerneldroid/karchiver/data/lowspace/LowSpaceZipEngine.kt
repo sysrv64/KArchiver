@@ -1848,7 +1848,7 @@ class LowSpaceZipEngine(
     }
 
     private fun decodeMember(source: RandomAccessSource, entry: StoredMember, password: ByteArray?): ByteArray? = when {
-        entry.sevenZ != null -> LowSpaceSevenZ.decode(source, entry, password)
+        entry.sevenZ?.direct == false -> LowSpaceSevenZ.decode(source, entry, password)
         entry.rar5Encoded -> LowSpaceRar5.decode(source, entry, password)
         entry.rar29Compressed -> LowSpaceRarFormat.decode(source, entry)
         else -> null
@@ -1866,7 +1866,7 @@ class LowSpaceZipEngine(
     }
 
     private fun verifyStoredCrc(crc: CRC32?, expected: Long?) {
-        if (crc?.value != expected) throw LowSpaceException(LowSpaceFailure.VERIFY_FAILED, "RAR data CRC mismatch")
+        if (crc?.value != expected) throw LowSpaceException(LowSpaceFailure.VERIFY_FAILED, "Member data CRC mismatch")
     }
 
     private fun hashSourceRange(source: RandomAccessSource, start: Long, end: Long, expectedCrc: Long? = null): String {

@@ -634,6 +634,8 @@ impl Seek for MoltHeaderView<'_> {
 
 #[derive(serde::Serialize)]
 struct MoltFolder<'a> {
+    directory: bool,
+    direct: bool,
     name: &'a str,
     size: u64,
     packed: u64,
@@ -717,12 +719,14 @@ pub(crate) fn molt_sevenz_layout(start: &[u8], tail: &[u8], boundary: u64) -> Op
     if files.is_empty() {
         return Some("[]".into());
     }
-    let pack = header.pack_info.as_ref()?;
+    let pack = header.pack_info.as_ref();
+    let packed_sizes = pack.map(|p| p.pack_sizes.as_slice()).unwrap_or_default();
     let folders = header.folders();
+    let stream_count = files.iter().filter(|file| file.has_stream).count();
     if header.header_encrypted
-        || pack.pack_pos != 0
-        || pack.pack_sizes.len() != files.len()
-        || folders.len() != files.len()
+        || pack.is_some_and(|p| p.pack_pos != 0)
+        || packed_sizes.len() != stream_count
+        || folders.len() != stream_count
         || header.substreams_info.as_ref().is_some_and(|s| {
             s.num_unpack_streams_in_folders
                 .iter()
@@ -733,22 +737,50 @@ pub(crate) fn molt_sevenz_layout(start: &[u8], tail: &[u8], boundary: u64) -> Op
     }
     let mut position = 32u64;
     let mut layout = Vec::with_capacity(files.len());
-    for ((file, folder), &packed) in files.iter().zip(folders).zip(&pack.pack_sizes) {
-        if !file.has_stream
-            || file.is_anti
-            || file.is_directory
-            || packed == 0
+    let mut streams = folders.iter().zip(packed_sizes);
+    for file in files {
+        if file.is_anti
             || file
                 .attributes
                 .is_some_and(|attrs| attrs & 0x440 != 0 || attrs & 0xf000_0000 == 0xa000_0000)
+        {
+            return None;
+        }
+        if !file.has_stream {
+            if file.size != 0 {
+                return None;
+            }
+            layout.push(MoltFolder {
+                name: &file.name,
+                directory: file.is_directory,
+                direct: false,
+                size: 0,
+                packed: 0,
+                crc: 0,
+                folder: Vec::new(),
+                unpack_sizes: Vec::new(),
+                encrypted: false,
+            });
+            continue;
+        }
+        let (folder, &packed) = streams.next()?;
+        if file.is_directory
+            || packed == 0
             || folder.packed_streams.len() != 1
-            || packed > MOLT_SEVENZ_MAX_BLOCK
-            || file.size > MOLT_SEVENZ_MAX_BLOCK
             || folder.final_unpack_size()? != file.size
-            || folder
-                .unpack_sizes
-                .iter()
-                .any(|&n| n > MOLT_SEVENZ_MAX_BLOCK + 16)
+        {
+            return None;
+        }
+        // Only a single unfiltered Copy coder is byte-for-byte identical on disk.
+        let direct = matches!(folder.coders.as_slice(), [coder] if coder.method_id.as_slice() == zesven::codec::method::COPY
+            && coder.num_in_streams == 1 && coder.num_out_streams == 1 && coder.properties.is_none() && packed == file.size);
+        if !direct
+            && (packed > MOLT_SEVENZ_MAX_BLOCK
+                || file.size > MOLT_SEVENZ_MAX_BLOCK
+                || folder
+                    .unpack_sizes
+                    .iter()
+                    .any(|&n| n > MOLT_SEVENZ_MAX_BLOCK + 16))
         {
             return None;
         }
@@ -761,6 +793,8 @@ pub(crate) fn molt_sevenz_layout(start: &[u8], tail: &[u8], boundary: u64) -> Op
         encode_molt_folder(folder, &mut definition, &mut unpack_sizes).ok()?;
         layout.push(MoltFolder {
             name: &file.name,
+            directory: false,
+            direct,
             size: file.size,
             packed,
             crc: file.crc?,

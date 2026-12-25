@@ -86,6 +86,59 @@ class LowSpaceSevenZTest {
         entries.forEach { assertEquals(contents, File(dest, it.relativePath).readText()) }
     }
 
+    @Test fun extractsExplicitDirectoryAndEmptyFileAlongsideCompressedData() {
+        if (!LowSpaceRustBridge.isAvailable()) return
+        val bytes = ("377abcaf271c0004105609670f0000000000000062000000000000006e8ffc7c01000a73616d706c6520646174610001" +
+            "04060001090f00070b010001212101000c0b00080a0130a6476a000005030e01c00f014011390066006f006c00640065" +
+            "007200000066006f006c006400650072002f0065006d0070007400790000007000610079006c006f0061006400000000" +
+            "00").hex()
+        val archive = tmp.newFile("mixed.7z").apply { writeBytes(bytes) }
+        val dest = tmp.newFolder()
+        val engine = LowSpaceZipEngine(tmp.newFolder())
+        val plan = engine.inspect(archive, dest)
+        assertEquals(plan.toString(), 1, plan.dirCount)
+        assertEquals(2, plan.fileCount)
+        val result = engine.run(archive, dest)
+        assertTrue(result.toString(), result is LowSpaceRunResult.Completed)
+        assertTrue(File(dest, "folder").isDirectory)
+        assertArrayEquals(byteArrayOf(), File(dest, "folder/empty").readBytes())
+        assertEquals("sample data", File(dest, "payload").readText())
+    }
+
+    @Test fun streamsLargeCopyAndRetainsEmptyRecordsAcrossBatchBoundary() {
+        if (!LowSpaceRustBridge.isAvailable()) return
+        val bytes = ByteArray(8 * 1024 * 1024 + 1) { it.toByte() }
+        val size = bytes.size.toLong()
+        val crc = java.util.zip.CRC32().apply { update(bytes) }.value
+        val copy = SevenZFolder(byteArrayOf(1, 1, 0), byteArrayOf(0xe0.toByte(), 1, 0, 0x80.toByte()), true)
+        val streams = List(MoltBatchWindow.MAX_FILES) { i ->
+            StoredMember("folder/$i", false, 32, 32, 0, 32)
+        }
+        val records = listOf(StoredMember("folder", true, 32, 32, 0, 32)) + streams +
+            StoredMember("large", false, 32, 32, size, 32 + size, crc, sevenZ = copy)
+        val index = LowSpaceSevenZ.index(records)
+        val archive = tmp.newFile("copy.7z")
+        archive.outputStream().use { out ->
+            out.write(LowSpaceSevenZ.prefix(32 + size, index))
+            out.write(bytes)
+            out.write(index)
+        }
+        val dest = tmp.newFolder()
+        val engine = LowSpaceZipEngine(tmp.newFolder())
+        var pause = false
+        val result = engine.run(archive, dest, onProgress = {
+            if (it.phase == LowSpacePhase.SHRINKING) pause = true
+        }, isCancelled = { pause })
+        assertTrue(result.toString(), result is LowSpaceRunResult.Paused)
+        assertArrayEquals(bytes, File(dest, "large").readBytes())
+        val plan = engine.inspect(archive, dest)
+        assertEquals(plan.toString(), 1, plan.dirCount)
+        assertTrue(plan.fileCount >= 1)
+        val resumed = engine.run(archive, dest)
+        assertTrue(resumed.toString(), resumed is LowSpaceRunResult.Completed)
+        streams.forEach { assertArrayEquals(byteArrayOf(), File(dest, it.relativePath).readBytes()) }
+    }
+
     @Test fun recoversFromAnInterruptedStartHeaderWriteOrRollsBack() {
         if (!LowSpaceRustBridge.isAvailable()) return
         for (rollback in listOf(false, true)) {

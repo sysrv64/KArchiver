@@ -7,7 +7,7 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.zip.CRC32
 
-internal data class SevenZFolder(val definition: ByteArray, val unpackSizes: ByteArray)
+internal data class SevenZFolder(val definition: ByteArray, val unpackSizes: ByteArray, val direct: Boolean)
 
 /** Rewrites the 7z index around untouched, independently decoded packed streams. */
 internal object LowSpaceSevenZ {
@@ -39,14 +39,17 @@ internal object LowSpaceSevenZ {
             if (entries.size >= limits.maxEntries || size > limits.maxEntryBytes || size > limits.maxTotalBytes - total) {
                 throw LowSpaceException(LowSpaceFailure.RATIO_LIMIT_EXCEEDED, "7z exceeds extraction limits")
             }
-            val name = LowSpaceZipFormat.sanitizeRelativePath(row.getString("name"), false)
+            val directory = row.getBoolean("directory")
+            val name = LowSpaceZipFormat.sanitizeRelativePath(row.getString("name"), directory)
                 ?: throw LowSpaceException(LowSpaceFailure.UNSAFE_PATH, "Unsafe 7z path")
             if (!names.add(LowSpaceZipFormat.collisionKey(name))) {
                 throw LowSpaceException(LowSpaceFailure.DUPLICATE_PATH, "Duplicate 7z path")
             }
             LowSpaceZipFormat.checkCompressionRatio(name, packed, size, limits)
-            val folder = SevenZFolder(row.getJSONArray("folder").bytes(), row.getJSONArray("unpack_sizes").bytes())
-            entries += StoredMember(name, false, at, at, size, at + packed, row.getLong("crc"),
+            val folder = if (packed == 0L) null else SevenZFolder(
+                row.getJSONArray("folder").bytes(), row.getJSONArray("unpack_sizes").bytes(), row.getBoolean("direct")
+            )
+            entries += StoredMember(name, directory, at, at, size, at + packed, row.getLong("crc"),
                 encrypted = row.getBoolean("encrypted"), sevenZ = folder)
             at += packed
             total += size
@@ -59,7 +62,42 @@ internal object LowSpaceSevenZ {
     fun index(entries: List<StoredMember>): ByteArray {
         if (entries.isEmpty()) return emptyIndex
         val out = ByteArrayOutputStream()
-        out.write(byteArrayOf(1, 4, 6, 0)) // Header, streams, PackInfo at offset zero
+        out.write(1) // Header
+        val streams = entries.filter { it.sevenZ != null }
+        if (streams.isNotEmpty()) writeStreams(out, streams)
+        out.write(5) // FilesInfo
+        out.number(entries.size.toLong())
+        // EmptyFile indexes only the entries selected by EmptyStream.
+        val empty = entries.filter { it.sevenZ == null }
+        if (empty.isNotEmpty()) {
+            out.flags(14, entries) { it.sevenZ == null }
+            out.flags(15, empty) { !it.isDirectory }
+        }
+        out.write(17) // inline UTF-16 names
+        val names = ByteArrayOutputStream()
+        names.write(0)
+        entries.forEach { names.write((it.relativePath + '\u0000').toByteArray(Charsets.UTF_16LE)) }
+        out.number(names.size().toLong())
+        names.writeTo(out)
+        out.write(byteArrayOf(0, 0))
+        if (out.size() > MAX_INDEX) unsupported()
+        return out.toByteArray()
+    }
+
+    private fun ByteArrayOutputStream.flags(id: Int, entries: List<StoredMember>, selected: (StoredMember) -> Boolean) {
+        val bits = ByteArray((entries.size + 7) / 8)
+        entries.forEachIndexed { i, entry ->
+            if (selected(entry)) {
+                bits[i / 8] = (bits[i / 8].toInt() or (0x80 ushr (i % 8))).toByte()
+            }
+        }
+        write(id)
+        number(bits.size.toLong())
+        write(bits)
+    }
+
+    private fun writeStreams(out: ByteArrayOutputStream, entries: List<StoredMember>) {
+        out.write(byteArrayOf(4, 6, 0)) // Header, streams, PackInfo at offset zero
         out.number(entries.size.toLong())
         out.write(9) // packed sizes
         entries.forEach { out.number(it.memberEndOffset - it.dataOffset) }
@@ -74,17 +112,7 @@ internal object LowSpaceSevenZ {
             val crc = checkNotNull(entry.crc32)
             repeat(4) { out.write((crc ushr (it * 8)).toInt() and 255) }
         }
-        out.write(byteArrayOf(0, 0, 5)) // end SubStreamsInfo, end streams, FilesInfo
-        out.number(entries.size.toLong())
-        out.write(17) // inline UTF-16 names
-        val names = ByteArrayOutputStream()
-        names.write(0)
-        entries.forEach { names.write((it.relativePath + '\u0000').toByteArray(Charsets.UTF_16LE)) }
-        out.number(names.size().toLong())
-        names.writeTo(out)
-        out.write(byteArrayOf(0, 0))
-        if (out.size() > MAX_INDEX) unsupported()
-        return out.toByteArray()
+        out.write(byteArrayOf(0, 0)) // end SubStreamsInfo, end streams
     }
 
     fun prefix(indexOffset: Long, index: ByteArray): ByteArray {
