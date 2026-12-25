@@ -1749,11 +1749,37 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceSt
     dictionary: jint,
     size: jlong,
 ) -> jboolean {
-    use jni::{JValue, jni_sig, jni_str};
-    use std::io::{BufReader, Read};
+    if !(4096..=32 * 1024 * 1024).contains(&dictionary) {
+        return false;
+    }
+    stream_codec(env, source, sink, dictionary, size)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceStreamCodec<
+    'local,
+>(
+    env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    source: jni::objects::JObject<'local>,
+    sink: jni::objects::JObject<'local>,
+    codec: jint,
+    size: jlong,
+) -> jboolean {
+    stream_codec(env, source, sink, codec, size)
+}
+
+fn stream_codec<'local>(
+    env: EnvUnowned<'local>,
+    source: jni::objects::JObject<'local>,
+    sink: jni::objects::JObject<'local>,
+    codec: jint,
+    size: jlong,
+) -> jboolean {
+    use std::io::BufReader;
     with_safe_env(env, |env| {
         catch_unwind(AssertUnwindSafe(|| {
-            if !(4096..=32 * 1024 * 1024).contains(&dictionary) || size < 0 {
+            if size < 0 {
                 return None;
             }
             let input = MoltInput {
@@ -1762,46 +1788,66 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceSt
                 env,
                 scratch: vec![0; MOLT_CHUNK],
             };
-            let mut decoder = lzma_rust2::Lzma2Reader::new(
-                BufReader::with_capacity(MOLT_CHUNK, input),
-                dictionary as u32,
-                None,
-            );
-            let mut output = vec![0; MOLT_CHUNK];
-            let mut remaining = size;
-            loop {
-                let count = decoder.read(&mut output).ok()?;
-                if count == 0 {
-                    return (remaining == 0 && decoder.inner().buffer().is_empty()).then_some(());
+            let reader = BufReader::with_capacity(MOLT_CHUNK, input);
+            match codec {
+                -1 => pump_decoder(flate2::bufread::DeflateDecoder::new(reader), |d| d.get_mut(), sink, size),
+                -2 => pump_decoder(bzip2::bufread::BzDecoder::new(reader), |d| d.get_mut(), sink, size),
+                -3 => {
+                    let mut decoder = zstd::stream::read::Decoder::with_buffer(reader).ok()?.single_frame();
+                    decoder.window_log_max(25).ok()?;
+                    pump_decoder(decoder, |d| d.get_mut(), sink, size)
                 }
-                remaining -= count as i64;
-                if remaining < 0 {
-                    return None;
-                }
-                let io = decoder.inner_mut().get_mut();
-                let bytes = &mut io.scratch[..count];
-                for (dst, src) in bytes.iter_mut().zip(&output) {
-                    *dst = *src as i8;
-                }
-                io.array.set_region(io.env, 0, bytes).ok()?;
-                io.env
-                    .call_method(
-                        &sink,
-                        jni_str!("write"),
-                        jni_sig!("([BII)V"),
-                        &[
-                            JValue::Object(&io.array),
-                            JValue::Int(0),
-                            JValue::Int(count as i32),
-                        ],
-                    )
-                    .ok()?;
+                4096..=33_554_432 => pump_decoder(
+                    lzma_rust2::Lzma2Reader::new(reader, codec as u32, None),
+                    |d| d.inner_mut(),
+                    sink,
+                    size,
+                ),
+                _ => None,
             }
         }))
         .ok()
         .flatten()
         .is_some()
     })
+}
+
+fn pump_decoder<'env, 'local: 'env, D: std::io::Read>(
+    mut decoder: D,
+    reader: impl Fn(&mut D) -> &mut std::io::BufReader<MoltInput<'env, 'local>>,
+    sink: jni::objects::JObject<'local>,
+    mut remaining: i64,
+) -> Option<()> {
+    use jni::{JValue, jni_sig, jni_str};
+    let mut output = WipedBytes(vec![0; MOLT_CHUNK]);
+    loop {
+        let count = decoder.read(&mut output.0).ok()?;
+        if count == 0 {
+            return (remaining == 0 && reader(&mut decoder).buffer().is_empty()).then_some(());
+        }
+        remaining -= count as i64;
+        if remaining < 0 {
+            return None;
+        }
+        let io = reader(&mut decoder).get_mut();
+        let bytes = &mut io.scratch[..count];
+        for (dst, src) in bytes.iter_mut().zip(&output.0) {
+            *dst = *src as i8;
+        }
+        io.array.set_region(io.env, 0, bytes).ok()?;
+        io.env
+            .call_method(
+                &sink,
+                jni_str!("write"),
+                jni_sig!("([BII)V"),
+                &[
+                    JValue::Object(&io.array),
+                    JValue::Int(0),
+                    JValue::Int(count as i32),
+                ],
+            )
+            .ok()?;
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -1832,6 +1878,25 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceDe
 }
 
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceDecodeTar<'local>(
+    env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    block: JByteArray<'local>,
+    codec: jint,
+) -> JByteArray<'local> {
+    with_safe_env(env, |env| {
+        catch_unwind(AssertUnwindSafe(|| {
+            let input = read_content_bytes(env, &block).ok()?;
+            let output = WipedBytes(backend::tar::decode_molt_tar(&input.0, codec)?);
+            env.byte_array_from_slice(&output.0).ok()
+        }))
+        .ok()
+        .flatten()
+        .unwrap_or_default()
+    })
+}
+
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceDecodeRar5<'local>(
     env: EnvUnowned<'local>,
     _class: JClass<'local>,
@@ -1839,14 +1904,36 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceDe
     size: jint,
     password: JByteArray<'local>,
 ) -> JByteArray<'local> {
+    decode_rar_block(env, block, size, password, false)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceDecodeRar4<'local>(
+    env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    block: JByteArray<'local>,
+    size: jint,
+    password: JByteArray<'local>,
+) -> JByteArray<'local> {
+    decode_rar_block(env, block, size, password, true)
+}
+
+fn decode_rar_block<'local>(
+    env: EnvUnowned<'local>,
+    block: JByteArray<'local>,
+    size: jint,
+    password: JByteArray<'local>,
+    legacy: bool,
+) -> JByteArray<'local> {
     with_safe_env(env, |env| {
         catch_unwind(AssertUnwindSafe(|| {
             let input = read_content_bytes(env, &block).ok()?;
             let password = read_password(env, &password).ok()?;
-            let output = WipedBytes(crate::backend::rar::decode_molt_rar5(
+            let output = WipedBytes(crate::backend::rar::decode_molt_rar(
                 &input.0,
                 size.try_into().ok()?,
                 &password.0,
+                legacy,
             )?);
             env.byte_array_from_slice(&output.0).ok()
         }))

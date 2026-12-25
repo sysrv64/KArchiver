@@ -152,18 +152,4 @@ internal object LowSpaceRar5 {
         if (entries.isEmpty()) throw LowSpaceException(LowSpaceFailure.EMPTY, "Empty RAR5")
         return StoredArchive(entries, source.length, rar5 = true)
     }
-
-    fun decode(source: RandomAccessSource, entry: StoredMember, password: ByteArray?): ByteArray {
-        if (entry.encrypted && (password == null || password.isEmpty())) {
-            throw LowSpaceException(LowSpaceFailure.PASSWORD_REQUIRED, "RAR5 password required")
-        }
-        val count = (entry.memberEndOffset - entry.memberStartOffset).toInt()
-        val block = LowSpaceZipFormat.readBytes(source, entry.memberStartOffset, count)
-        return RustBridge.lowspaceDecodeRar5(block, entry.size.toInt(), password ?: byteArrayOf())
-            ?.takeIf { it.size.toLong() == entry.size }
-            ?: throw LowSpaceException(
-                if (entry.encrypted) LowSpaceFailure.WRONG_PASSWORD else LowSpaceFailure.VERIFY_FAILED,
-                "RAR5 member verification failed"
-            )
-    }
 }

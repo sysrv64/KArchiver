@@ -73,7 +73,8 @@ data class LowSpaceLimits(
     val maxEntryBytes: Long = 64L * 1024L * 1024L * 1024L, // 64 GiB per file
     val maxTotalBytes: Long = 256L * 1024L * 1024L * 1024L, // 256 GiB total
     val maxCompressionRatio: Double = 200.0,
-    val ratioCheckMinBytes: Long = 1024L * 1024L // skip ratio check for tiny files < 1 MiB
+    val ratioCheckMinBytes: Long = 1024L * 1024L, // skip ratio check for tiny files < 1 MiB
+    val workerThreads: Int = Runtime.getRuntime().availableProcessors().coerceIn(1, 4)
 )
 
 class LowSpaceException(val failure: LowSpaceFailure, message: String, cause: Throwable? = null) :
@@ -253,6 +254,8 @@ private val WINDOWS_RESERVED = Regex("^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$")
  * Clean-room archive format detector combining magic bytes and extension.
  */
 internal object LowSpaceFormatDetector {
+    fun supportsName(name: String) = fromExtension(name.lowercase(Locale.ROOT)) != LowSpaceFormatKind.UNKNOWN
+
     fun detect(name: String, source: RandomAccessSource): LowSpaceFormatKind {
         val headLen = minOf(source.length, 512L).toInt()
         val head = if (headLen > 0) LowSpaceZipFormat.readBytes(source, 0L, headLen) else ByteArray(0)
@@ -622,7 +625,9 @@ internal object LowSpaceZipFormat {
                     actualMethod = method
                 }
             }
-            if (actualMethod != METHOD_STORE && actualMethod != METHOD_DEFLATE) {
+            if (actualMethod != METHOD_STORE && actualMethod != METHOD_DEFLATE &&
+                (MoltStream.zipCodec(actualMethod) == null || !LowSpaceRustBridge.isAvailable())
+            ) {
                 throw LowSpaceException(LowSpaceFailure.UNSUPPORTED_METHOD, "Unsupported compression method: $actualMethod")
             }
             if (encryption == ZipEncryptionKind.NONE && actualMethod == METHOD_STORE && packed != raw) {

@@ -98,6 +98,22 @@ internal object LowSpaceRarFormat {
             ?: throw LowSpaceException(LowSpaceFailure.VERIFY_FAILED, "RAR decode failed: ${entry.relativePath}")
     }
 
+    // EXTTIME follows the name and optional salt. Modification time reuses
+    // the DOS timestamp in the fixed header. Other present times add four bytes.
+    private fun validateTimes(block: ByteArray, start: Int) {
+        if (start > block.size - 2) invalid("Missing RAR extended time flags")
+        val flags = block.u16(start)
+        var end = start + 2
+        for (shift in 12 downTo 0 step 4) {
+            val mode = (flags ushr shift) and 15
+            if (mode and 8 != 0) {
+                if (shift != 12) end += 4
+                end += mode and 3
+            }
+        }
+        if (end != block.size) invalid("Invalid RAR extended time size")
+    }
+
     fun parse(source: RandomAccessSource, limits: LowSpaceLimits): StoredArchive {
         if (LowSpaceRar5.matches(source)) return LowSpaceRar5.parse(source, limits)
         val length = source.length
@@ -115,14 +131,34 @@ internal object LowSpaceRarFormat {
                 if (data != length) invalid("Trailing RAR data")
                 break
             }
+            // The optional creator marker is a single stored service record.
+            if (offset == PREFIX_SIZE && block.u8(2) == 0x7a && block.size == 36 &&
+                block.u16(3) == 0xc000 && block.u16(26) == 4 && block.u8(25) == 0x30 &&
+                block.copyOfRange(32, 36).contentEquals("RARS".toByteArray())
+            ) {
+                val count = block.u32(7)
+                if (count !in 5L..4096L || count != block.u32(11) || count > length - data) invalid("Invalid RARS marker")
+                val payload = LowSpaceZipFormat.readBytes(source, data, count.toInt())
+                if (CRC32().apply { update(payload) }.value != block.u32(16) ||
+                    !payload.decodeToString().startsWith("rars/")
+                ) invalid("Invalid RARS marker")
+                offset = data + count
+                continue
+            }
             if (block.u8(2) != 0x74 || block.size < 33) unsupported()
             val flags = block.u16(3)
-            // LONG_BLOCK, dictionary/directory bits, LARGE and UNICODE only.
-            if ((flags and 0xfc1f) != 0x8000) unsupported()
+            // Accept only salted RAR 3+ encryption with visible file headers.
+            if ((flags and 0xe81b) != 0x8000) unsupported()
+            val encrypted = flags and 4 != 0
+            if (encrypted != (flags and 0x400 != 0)) unsupported()
             val directory = (flags and 0xe0) == 0xe0
             val large = (flags and 0x100) != 0
             val nameOffset = if (large) 40 else 32
-            if (block.size <= nameOffset || block.u16(26) != block.size - nameOffset) unsupported()
+            val nameEnd = nameOffset + block.u16(26)
+            val fieldsEnd = nameEnd + if (encrypted) 8 else 0
+            if (nameEnd <= nameOffset || fieldsEnd > block.size) unsupported()
+            if (flags and 0x1000 != 0) validateTimes(block, fieldsEnd)
+            else if (fieldsEnd != block.size) unsupported()
             val attrs = block.u32(28).toInt()
             when (block.u8(15)) {
                 0, 1, 2 -> if ((attrs and 0x408) != 0 || ((attrs and 0x10) != 0) != directory) unsupported()
@@ -136,9 +172,12 @@ internal object LowSpaceRarFormat {
             val size = block.memberSize(11, 36, large)
             if (directory && (packed != 0L || size != 0L || block.u32(16) != 0L)) unsupported()
             if (packed > length - data) invalid("Truncated RAR payload")
+            if (encrypted && (directory || block.u8(24) != 29 || packed !in 16L..MAX_CODEC_BYTES ||
+                    packed % 16 != 0L || size !in 1L..MAX_CODEC_BYTES || !RustBridge.isLoaded())
+            ) unsupported()
             val compressed = when (block.u8(25)) {
                 0x30 -> {
-                    if (packed != size) invalid("Invalid stored RAR size")
+                    if (packed != (if (encrypted) (size + 15) and -16L else size)) invalid("Invalid stored RAR size")
                     false
                 }
                 in 0x31..0x35 -> {
@@ -152,16 +191,35 @@ internal object LowSpaceRarFormat {
             if (entries.size >= limits.maxEntries || size > limits.maxEntryBytes || size > limits.maxTotalBytes - total) {
                 throw LowSpaceException(LowSpaceFailure.RATIO_LIMIT_EXCEEDED, "RAR exceeds extraction limits")
             }
-            val relative = memberPath(block.copyOfRange(nameOffset, block.size), (flags and 0x200) != 0, directory)
+            val relative = memberPath(block.copyOfRange(nameOffset, nameEnd), (flags and 0x200) != 0, directory)
             if (!names.add(LowSpaceZipFormat.collisionKey(relative))) {
                 throw LowSpaceException(LowSpaceFailure.DUPLICATE_PATH, "Duplicate RAR member")
             }
             if (compressed) LowSpaceZipFormat.checkCompressionRatio(relative, packed, size, limits)
-            entries += StoredMember(relative, directory, offset, data, size, data + packed, block.u32(16), compressed)
+            entries += StoredMember(relative, directory, offset, data, size, data + packed, block.u32(16), compressed, encrypted = encrypted)
             total += size
             offset = data + packed
         }
         if (entries.isEmpty()) throw LowSpaceException(LowSpaceFailure.EMPTY, "Empty RAR")
         return StoredArchive(entries, length)
+    }
+
+    fun decodeBlock(source: RandomAccessSource, entry: StoredMember, password: ByteArray?, legacy: Boolean): ByteArray {
+        if (entry.encrypted && (password == null || password.isEmpty())) {
+            throw LowSpaceException(LowSpaceFailure.PASSWORD_REQUIRED, "RAR password required")
+        }
+        val count = (entry.memberEndOffset - entry.memberStartOffset).toInt()
+        val block = LowSpaceZipFormat.readBytes(source, entry.memberStartOffset, count)
+        val key = password ?: byteArrayOf()
+        val output = if (legacy) {
+            RustBridge.lowspaceDecodeRar4(block, entry.size.toInt(), key)
+        } else {
+            RustBridge.lowspaceDecodeRar5(block, entry.size.toInt(), key)
+        }
+        return output?.takeIf { it.size.toLong() == entry.size }
+            ?: throw LowSpaceException(
+                if (entry.encrypted) LowSpaceFailure.WRONG_PASSWORD else LowSpaceFailure.VERIFY_FAILED,
+                "RAR member verification failed"
+            )
     }
 }

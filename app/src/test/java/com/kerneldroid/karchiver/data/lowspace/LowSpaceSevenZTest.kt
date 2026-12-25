@@ -154,6 +154,49 @@ class LowSpaceSevenZTest {
             "01e79047975fd19adcb1c8039b00000503111d006f006e0065000000740077006f000000740068007200650065000000" +
             "0000").hex()
 
+    @Test fun streamsIndependentDeflateBzip2AndZstdAndRejectsTrailingInput() {
+        if (!LowSpaceRustBridge.isAvailable()) return
+        val payload = ByteArray(9 * 1024 * 1024).also { java.util.Random(71).nextBytes(it) }
+        val deflater = java.util.zip.Deflater(1, true)
+        val packed = java.io.ByteArrayOutputStream()
+        try {
+            java.util.zip.DeflaterOutputStream(packed, deflater).use { it.write(payload) }
+        } finally {
+            deflater.end()
+        }
+        for ((coder, encoded, expected) in listOf(
+            Triple("0103040108", packed.toByteArray(), payload),
+            Triple("0103040202", "425a68393141592653591931653d00000081000244a000219a68334d07338bb9229c28480c98b29e80".hex(), "hello".toByteArray()),
+            Triple("010404f71101", "28b52ffd045829000068656c6c6fa36d9f88".hex(), "hello".toByteArray())
+        )) {
+            val folder = SevenZFolder(coder.hex(), if (expected.size == 5) "05".hex() else "e0000090".hex(), false)
+            val crc = java.util.zip.CRC32().apply { update(expected) }.value
+            val file = tmp.newFile()
+            val dest = tmp.newFolder()
+            val engine = LowSpaceZipEngine(tmp.newFolder())
+            for (extra in listOf(1, 0)) {
+                val end = 32L + encoded.size + extra
+                val entry = StoredMember("file", false, 32, 32, expected.size.toLong(), end, crc, sevenZ = folder)
+                val index = LowSpaceSevenZ.index(listOf(entry))
+                file.outputStream().use {
+                    it.write(LowSpaceSevenZ.prefix(end, index))
+                    it.write(encoded)
+                    if (extra != 0) it.write(0)
+                    it.write(index)
+                }
+                val result = engine.run(file, dest)
+                if (extra != 0) {
+                    assertTrue("$coder $result", result is LowSpaceRunResult.Failed)
+                    assertEquals(end + index.size, file.length())
+                    assertTrue(dest.listFiles()!!.isEmpty())
+                } else {
+                    assertTrue("$coder $result", result is LowSpaceRunResult.Completed)
+                    assertArrayEquals(expected, File(dest, "file").readBytes())
+                }
+            }
+        }
+    }
+
     @Test fun streamsLargeLzma2AndDiscardsPartialOutputOnPauseOrBadCrc() {
         if (!LowSpaceRustBridge.isAvailable()) return
         // 144 literal LZMA2 chunks exercise both sides of the old 8 MiB limit.

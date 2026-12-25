@@ -105,17 +105,31 @@ fn molt_member_checks_size_and_crc() {
     assert!(decode_molt_member(&packed[..2], data.len(), crc).is_none());
 }
 
-/// Decode a single original RAR5 file block, including its encryption, hash
+/// Decode a single original RAR 4 or 5 file block, including its encryption, hash
 /// and compression metadata. Molt retains the original archive descriptor.
-pub(crate) fn decode_molt_rar5(block: &[u8], size: usize, password: &[u8]) -> Option<Vec<u8>> {
+pub(crate) fn decode_molt_rar(
+    block: &[u8],
+    size: usize,
+    password: &[u8],
+    legacy: bool,
+) -> Option<Vec<u8>> {
     const MAX_BYTES: usize = 8 * 1024 * 1024;
     if block.len() > MAX_BYTES + 64 * 1024 || size > MAX_BYTES {
         return None;
     }
-    let mut frame = Vec::with_capacity(24 + block.len());
-    frame.extend_from_slice(b"Rar!\x1a\x07\x01\x00\xc5\x1a\x33\x32\x03\x01\x00\x00");
-    frame.extend_from_slice(block);
-    frame.extend_from_slice(&[0x19, 0xb2, 0x3a, 0x35, 3, 5, 0, 0]);
+    // Each frame has a plain single-volume main header and a relocatable ENDARC.
+    let (prefix, end): (&[u8], &[u8]) = if legacy {
+        (
+            b"Rar!\x1a\x07\x00\xcf\x90\x73\x00\x00\x0d\x00\x00\x00\x00\x00\x00\x00",
+            b"\xc4\x3d\x7b\x00\x40\x07\x00",
+        )
+    } else {
+        (
+            b"Rar!\x1a\x07\x01\x00\xc5\x1a\x33\x32\x03\x01\x00\x00",
+            b"\x19\xb2\x3a\x35\x03\x05\x00\x00",
+        )
+    };
+    let frame = [prefix, block, end].concat();
     let options = || {
         read_options(
             (!password.is_empty()).then_some(password),

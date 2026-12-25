@@ -31,6 +31,134 @@ class LowSpaceZipEngineTest {
     private fun makeEngine(limits: LowSpaceLimits = LowSpaceLimits()) =
         LowSpaceZipEngine(tmp.newFolder("journal-${System.nanoTime()}"), limits = limits)
 
+    @Test fun protectedZipPrefixMustVerifyBeforeAnyPlaintextBatch() {
+        // Info-ZIP -X -0, two independent ZipCrypto entries.
+        val protected = (
+            "504b03040a00090000000000215c86a610361100000005000000030000006f6e6507f5b1729538f7233f8b5cfce4" +
+            "7ee4c815504b070886a610361100000005000000504b03040a00090000000000215c4311773a1100000005000000" +
+            "0300000074776f79f8a3388ab5929e3dd9211258b0335bef504b07084311773a1100000005000000504b01021e03" +
+            "0a00090000000000215c86a610361100000005000000030000000000000000000000a481000000006f6e65504b01" +
+            "021e030a00090000000000215c4311773a1100000005000000030000000000000000000000a4814200000074776f" +
+            "504b0506000000000200020062000000840000000000"
+        ).chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+        val archive = tmp.newFile("mixed.zip")
+        val dest = tmp.newFolder()
+        val engine = makeEngine(LowSpaceLimits(workerThreads = 2))
+        val count = MoltBatchWindow.MAX_FILES
+        ZipOutputStream(FileOutputStream(archive)).use { zip ->
+            repeat(count) {
+                zip.putNextEntry(ZipEntry("plain-$it"))
+                zip.write(it)
+                zip.closeEntry()
+            }
+        }
+        // Insert both local records before the plaintext files and merge the indexes.
+        val tail = archive.readBytes()
+        val buffer = ByteBuffer.wrap(tail).order(ByteOrder.LITTLE_ENDIAN)
+        val end = tail.size - 22
+        val central = buffer.getInt(end + 16)
+        var at = central
+        repeat(count) {
+            buffer.putInt(at + 42, buffer.getInt(at + 42) + 132)
+            at += 46 + buffer.getShort(at + 28) + buffer.getShort(at + 30) + buffer.getShort(at + 32)
+        }
+        assertEquals(end, at)
+        buffer.putShort(end + 8, (count + 2).toShort())
+        buffer.putShort(end + 10, (count + 2).toShort())
+        buffer.putInt(end + 12, end - central + 98)
+        buffer.putInt(end + 16, central + 132)
+        val bytes = protected.copyOf(132) + tail.copyOf(central) +
+            protected.copyOfRange(132, 230) + tail.copyOfRange(central, tail.size)
+        archive.writeBytes(bytes)
+        assertTrue(engine.inspect(archive, dest).requiresPassword)
+        val failed = engine.run(archive, dest, password = "bad".toCharArray())
+        assertEquals(LowSpaceFailure.WRONG_PASSWORD, (failed as LowSpaceRunResult.Failed).failure)
+        assertArrayEquals(bytes, archive.readBytes())
+        assertTrue(dest.listFiles()!!.isEmpty())
+        val result = engine.run(archive, dest, password = "molt-test".toCharArray())
+        assertTrue(result.toString(), result is LowSpaceRunResult.Completed)
+        assertEquals("hello", File(dest, "one").readText())
+        assertEquals("world", File(dest, "two").readText())
+        assertEquals(count + 2, dest.listFiles()!!.size)
+    }
+
+    @Test fun streamsBzip2AndZstdZipEntriesWithCrcVerification() {
+        for (hex in listOf(
+            "504b03043f0000000c000000000086a610362900000005000000030000006f6e65425a68393141592653591931653d00000081000244a000219a68334d07338bb9229c28480c98b29e80504b01023f003f0000000c000000000086a6103629000000050000000300000000000000000000000000000000006f6e65504b05060000000001000100310000004a0000000000",
+            "504b03043f0000005d000000000086a610361200000005000000030000006f6e6528b52ffd045829000068656c6c6fa36d9f88504b01023f003f0000005d000000000086a6103612000000050000000300000000000000000000000000000000006f6e65504b0506000000000100010031000000330000000000"
+        )) {
+            val bytes = hex.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+            val archive = tmp.newFile().apply { writeBytes(bytes) }
+            val dest = tmp.newFolder()
+            val engine = makeEngine()
+            if (!LowSpaceRustBridge.isAvailable()) {
+                assertFalse(engine.inspect(archive, dest).eligible)
+                continue
+            }
+            val bad = bytes.clone().apply { this[33] = 0 }
+            archive.writeBytes(bad)
+            assertTrue(engine.run(archive, dest) is LowSpaceRunResult.Failed)
+            assertArrayEquals(bad, archive.readBytes())
+            assertTrue(dest.listFiles()!!.isEmpty())
+            archive.writeBytes(bytes)
+            val result = engine.run(archive, dest)
+            assertTrue(result.toString(), result is LowSpaceRunResult.Completed)
+            assertEquals("hello", File(dest, "one").readText())
+        }
+    }
+
+    @Test fun parallelStagingJoinsAndRemovesEveryTempOnCrcFailure() {
+        val entries = linkedMapOf<String, ByteArray?>()
+        val random = Random(925)
+        repeat(8) { entries["file-$it"] = ByteArray(128 * 1024).also(random::nextBytes) }
+        val archive = tmp.newFile("parallel.zip")
+        writeNestedZip(archive, entries)
+        val original = archive.readBytes()
+        val damaged = original.clone().apply { this[128] = (this[128].toInt() xor 1).toByte() }
+        val engine = makeEngine(LowSpaceLimits(workerThreads = 4))
+        val dest = tmp.newFolder()
+        archive.writeBytes(damaged)
+        val result = engine.run(archive, dest)
+        assertEquals(LowSpaceFailure.VERIFY_FAILED, (result as LowSpaceRunResult.Failed).failure)
+        assertArrayEquals(damaged, archive.readBytes())
+        assertTrue(dest.listFiles()!!.isEmpty())
+        archive.writeBytes(original)
+        val progress = mutableListOf<Long>()
+        val completed = engine.run(archive, dest, onProgress = {
+            if (it.phase == LowSpacePhase.EXTRACTING) progress.add(it.bytesDone)
+        })
+        assertTrue(completed.toString(), completed is LowSpaceRunResult.Completed)
+        assertEquals((1L..8L).map { it * 128 * 1024 }, progress)
+        for ((name, bytes) in entries) assertArrayEquals(bytes, File(dest, name).readBytes())
+    }
+
+    @Test fun verifiesUnicodeAesPasswordAndAuthenticationTagBeforePublishing() {
+        // zip 9.10, DEFLATE and WinZip AES-256 AE-2.
+        val bytes = (
+            "504b03043300010063000000210000000000230000000500000008000b0066696c652e747874019907000200" +
+            "4145030800b80860c28b13ef858f05861534cd3227b34b1a92bd26e22bda8af40ece72b5801098f2504b0102" +
+            "33033300010063000000210000000000230000000500000008000b000000000000000000a481000000006669" +
+            "6c652e7478740199070002004145030800504b0506000000000100010041000000540000000000"
+        ).chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+        val archive = tmp.newFile("protected.zip").apply { writeBytes(bytes) }
+        val dest = tmp.newFolder()
+        val engine = makeEngine()
+        val password = "βета 🔑".toCharArray()
+        assertTrue(engine.inspect(archive, dest).requiresPassword)
+        val corrupt = bytes.clone().apply { this[83] = (this[83].toInt() xor 1).toByte() }
+        for ((input, key) in listOf(bytes to "wrong".toCharArray(), corrupt to password)) {
+            archive.writeBytes(input)
+            val result = engine.run(archive, dest, password = key)
+            assertEquals(LowSpaceFailure.WRONG_PASSWORD, (result as LowSpaceRunResult.Failed).failure)
+            assertArrayEquals(input, archive.readBytes())
+            assertTrue(dest.listFiles()!!.isEmpty())
+        }
+        archive.writeBytes(bytes)
+        val result = engine.run(archive, dest, password = password)
+        assertTrue(result.toString(), result is LowSpaceRunResult.Completed)
+        assertEquals("hello", File(dest, "file.txt").readText())
+    }
+
     private fun writeNestedZip(
         target: File,
         entries: LinkedHashMap<String, ByteArray?>,

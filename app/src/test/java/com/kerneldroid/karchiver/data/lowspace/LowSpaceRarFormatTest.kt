@@ -120,7 +120,55 @@ class LowSpaceRarFormatTest {
         }
     }
 
-    @Test fun rejectsSolidEncryptedCompressedSplitAndMalformedLayoutsBeforeAnyCut() {
+    @Test fun checksRar4ExtendedTimesBeforeReadingThePayload() {
+        val source = tmp.newFile("time.rar")
+        val dest = tmp.newFolder()
+        val engine = LowSpaceZipEngine(tmp.newFolder())
+        fun archive(mode: Int) = (sample.copyOf(57) + byteArrayOf(0, mode.toByte(), 1, 2, 3) +
+            sample.copyOfRange(57, sample.size)).apply {
+            this[24] = 0x90.toByte()
+            this[25] = 42
+            updateFileHeaderCrc()
+        }
+        val truncated = archive(0xb8)
+        source.writeBytes(truncated)
+        assertFalse(engine.inspect(source, dest).eligible)
+        assertArrayEquals(truncated, source.readBytes())
+        source.writeBytes(archive(0xb0))
+        assertTrue(engine.run(source, dest) is LowSpaceRunResult.Completed)
+        assertEquals("hello", File(dest, "a.txt").readText())
+    }
+
+    @Test fun verifiesSaltedRar4BeforePublishingPlaintextSuffix() {
+        // rars 0.13.3 Rar40, stored, with creator marker.
+        val protected = (
+            "526172211a0700cf907300000d0000000000000069757a00c024001c0000001c00000000278cc669000000001d30" +
+            "04000000000052415253726172732f302e31332e330a6d61726b65722d736368656d613d310a1cfb742484320010" +
+            "0000000b0000000085114a0d000000001d300a00200000007365637265742e747874af0709daa22c6c0e7f058464" +
+            "03916e7498368a7e3fd20133c43d7b00400700"
+        ).chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+        val bytes = protected.copyOf(protected.size - 7) + sample.copyOfRange(20, sample.size)
+        val file = tmp.newFile("mixed.rar").apply { writeBytes(bytes) }
+        val dest = tmp.newFolder()
+        val engine = LowSpaceZipEngine(tmp.newFolder())
+        if (!LowSpaceRustBridge.isAvailable()) {
+            assertFalse(engine.inspect(file, dest).eligible)
+            return
+        }
+        assertTrue(engine.inspect(file, dest).requiresPassword)
+        for (pw in listOf(null, "invalid")) {
+            val result = engine.run(file, dest, password = pw?.toCharArray()) as LowSpaceRunResult.Failed
+            assertEquals(if (pw == null) LowSpaceFailure.PASSWORD_REQUIRED else LowSpaceFailure.WRONG_PASSWORD, result.failure)
+            assertArrayEquals(bytes, file.readBytes())
+            assertTrue(dest.listFiles()!!.isEmpty())
+        }
+        val result = engine.run(file, dest, password = "molt-test".toCharArray())
+        assertTrue(result.toString(), result is LowSpaceRunResult.Completed)
+        assertEquals("hello world", File(dest, "secret.txt").readText())
+        assertEquals("world", File(dest, "b.txt").readText())
+    }
+
+    @Test fun rejectsSolidUnsaltedSplitAndMalformedLayoutsBeforeAnyCut() {
         val engine = LowSpaceZipEngine(tmp.newFolder())
         val source = tmp.newFile("test.rar")
         val dest = tmp.newFolder()
@@ -141,6 +189,28 @@ class LowSpaceRarFormatTest {
             assertArrayEquals(bytes, source.readBytes())
             assertTrue(dest.listFiles()!!.isEmpty())
         }
+    }
+
+    @Test fun extractsEncryptedRar70WithVisibleNames() {
+        // Generated using rars::Builder with ArchiveVersion::Rar70.
+        val bytes = (
+            "526172211a070100c51a3332030100004abab3581103061c041c00278cc66900000452415253726172732f302e31" +
+            "332e330a6d61726b65722d736368656d613d310ab0670c5d4b0203312004800b203ccbf85d8003000a7365637265" +
+            "742e747874300100030f3267d745f0fe5e1cde75c30e394a54068e7afc8d9a0c70af475904a4fb8c03664994236f" +
+            "bb28445282c559ffce0dc97faba5da542cc4853431b9d797c5c754e529ac088873b9f160396f016619b23a350305" +
+            "0000"
+        ).chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+        val file = tmp.newFile("v7.rar").apply { writeBytes(bytes) }
+        val dest = tmp.newFolder()
+        val engine = LowSpaceZipEngine(tmp.newFolder())
+        if (!LowSpaceRustBridge.isAvailable()) {
+            assertFalse(engine.inspect(file, dest).eligible)
+            return
+        }
+        assertTrue(engine.inspect(file, dest).requiresPassword)
+        val result = engine.run(file, dest, password = "molt-test".toCharArray())
+        assertTrue(result.toString(), result is LowSpaceRunResult.Completed)
+        assertEquals("hello world".repeat(128), File(dest, "secret.txt").readText())
     }
 
     // Generated with rars 0.13.3, level 3, visible UTF-8 names and optional file encryption.
@@ -232,7 +302,7 @@ class LowSpaceRarFormatTest {
     }
 
     private fun ByteArray.updateFileHeaderCrc() {
-        val checksum = CRC32().apply { update(this@updateFileHeaderCrc, 22, 35) }.value
+        val checksum = CRC32().apply { update(this@updateFileHeaderCrc, 22, this@updateFileHeaderCrc[25].toInt() - 2) }.value
         this[20] = checksum.toByte()
         this[21] = (checksum shr 8).toByte()
     }
