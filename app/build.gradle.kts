@@ -58,8 +58,8 @@ android {
         applicationId = "com.kerneldroid.karchiver"
         minSdk = 26
         targetSdk = 37
-        versionCode = 20261203
-        versionName = "2026.12.3-beta"
+        versionCode = 20261204
+        versionName = "2026.12.4-beta"
         buildConfigField("boolean", "BRIDGE_SPACE_CHECK", bridgeSpaceCheck.get().toString())
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"

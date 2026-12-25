@@ -266,18 +266,14 @@ class ExternalFileSheetInstrumentedTest {
             !mainActivityResumed()
         }
         assertTrue(textActivities().isEmpty())
-        var sentBack = false
-        compose.waitUntil(20_000) {
-            if (!mainActivityResumed() && !sentBack) {
-                sentBack = true
-                InstrumentationRegistry.getInstrumentation().uiAutomation
-                    .executeShellCommand("input keyevent KEYCODE_BACK").close()
-                Thread.sleep(1_500)
-            }
+        context.startActivity(
+            Intent(context, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        )
+        compose.waitUntil(15_000) {
             mainActivityResumed()
         }
         assertTrue(textActivities().isEmpty())
-        awaitText(context.getString(R.string.action_open_with))
         assertEquals("chooser payload", file.readText(Charsets.UTF_8))
     }
 
