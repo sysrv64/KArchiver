@@ -218,7 +218,7 @@ object ShizukuEngine : ElevatedFS by shizukuFs {
                             device = st.st_dev, inode = st.st_ino, writable = writable
                         ) {
                             runCatching {
-                                if (!shizukuFs.isCurrent(binder) ||
+                                if (!shizukuFs.isCurrent(binder, Shizuku.getBinder()) ||
                                     !Shizuku.pingBinder() ||
                                     Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED ||
                                     Shizuku.getUid() != uid ||

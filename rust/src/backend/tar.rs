@@ -202,8 +202,8 @@ pub fn compress(
     af.commit()
 }
 
-/// A sequential TAR wrapper is one indivisible unit. Decode exactly one frame
-/// and refuse trailing bytes, including a second frame which may hold more files.
+/// A sequential wrapper is one indivisible unit. Decode exactly one data frame
+/// and refuse trailing bytes, including a second frame which may hold more data.
 pub(crate) fn decode_molt_tar(input: &[u8], codec: i32) -> Option<Vec<u8>> {
     const MAX: usize = 8 * 1024 * 1024;
     if input.is_empty() || input.len() > MAX {
@@ -241,7 +241,7 @@ pub(crate) fn decode_molt_tar(input: &[u8], codec: i32) -> Option<Vec<u8>> {
             let mut reader = XzReader::new_mem_limit(input, false, 32 * 1024);
             (bounded(&mut reader)?, reader.into_inner())
         }
-        4 => {
+        4 if input.starts_with(&[0x28, 0xb5, 0x2f, 0xfd]) => {
             let mut reader = ZstdDecoder::with_buffer(input).ok()?.single_frame();
             reader.window_log_max(25).ok()?;
             (bounded(&mut reader)?, reader.into_inner())

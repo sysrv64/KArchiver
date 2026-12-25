@@ -6,7 +6,6 @@ import java.util.zip.CRC32
 /** Physical boundaries for independent RAR5 files. rars owns decompression and decryption. */
 internal object LowSpaceRar5 {
     private const val MAX_HEADER = 65536
-    private const val MAX_CODEC = 8L * 1024 * 1024
     private val signature = byteArrayOf(82, 97, 114, 33, 26, 7, 1, 0)
     val endHeader get() = byteArrayOf(25, -78, 58, 53, 3, 5, 0, 0)
     const val PREFIX_SIZE = 16L
@@ -115,26 +114,42 @@ internal object LowSpaceRar5 {
             } catch (_: java.nio.charset.CharacterCodingException) { invalid() }
             if (extra != h.bytes.size - h.pos) invalid()
             var encrypted = false
+            var hasPasswordCheck = false
             var hash = false
             while (h.pos < h.bytes.size) {
                 val field = Cursor(h.take(h.small()))
                 when (field.small()) {
                     1 -> {
-                        if (encrypted || field.number() != 0L || field.small() !in 0..3 ||
-                            (field.take(1)[0].toInt() and 255) > 20
-                        ) unsupported()
+                        if (encrypted || field.number() != 0L) unsupported()
+                        val encryptionFlags = field.small()
+                        if (encryptionFlags !in 0..3 || (field.take(1)[0].toInt() and 255) > 20) unsupported()
+                        // Salt + IV, then an optional password check and its checksum.
+                        hasPasswordCheck = encryptionFlags and 1 != 0
+                        val expected = 32 + if (hasPasswordCheck) 12 else 0
+                        if (field.bytes.size - field.pos != expected) invalid()
                         encrypted = true
                     }
-                    2 -> hash = true
+                    2 -> {
+                        // A hash can replace CRC32 only when rars can verify this exact record.
+                        if (hash || field.number() != 0L) unsupported()
+                        if (field.bytes.size - field.pos != 32) invalid()
+                        hash = true
+                    }
                     3 -> Unit // timestamps
                     else -> unsupported() // redirects, versioned files and unknown dependencies
                 }
             }
-            if (directory && (size != 0L || packed != 0L || encrypted || method != 0)) invalid()
-            if (!directory && crc == null) unsupported()
-            val native = !directory && (method != 0 || encrypted || hash)
+            if (directory && (size != 0L || packed != 0L || method != 0)) invalid()
+            // Our native writer annotates visible, empty directory records with encryption
+            // metadata too. They have no ciphertext: require a verifiable password check.
+            if (directory && encrypted && (!hasPasswordCheck || crc == null || hash)) unsupported()
+            if (!directory && crc == null && !hash) unsupported()
+            val native = encrypted || (!directory && (method != 0 || hash))
             if (!native && size != packed) invalid()
-            if (native && (size > MAX_CODEC || packed > MAX_CODEC || !RustBridge.isLoaded())) unsupported()
+            if (native) {
+                val maxOutput = if (encrypted) LowSpaceRarFormat.MAX_CODEC_BYTES else LowSpaceRarFormat.MAX_STREAM_OUTPUT
+                if (size > maxOutput || packed > LowSpaceRarFormat.MAX_CODEC_BYTES || !RustBridge.isLoaded()) unsupported()
+            }
             if (entries.size >= limits.maxEntries || size > limits.maxEntryBytes || size > limits.maxTotalBytes - total) {
                 throw LowSpaceException(LowSpaceFailure.RATIO_LIMIT_EXCEEDED, "RAR5 exceeds extraction limits")
             }

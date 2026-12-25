@@ -92,6 +92,31 @@ class LowSpaceRarFormatTest {
         assertTrue(engine.run(source, dest, false) is LowSpaceRunResult.Completed)
     }
 
+    @Test fun acceptsIndependent20And26CodecsWithoutGuessingTheirHeader() {
+        // unpack20_encode_literals("hello"), inside an independently terminated RAR4 container.
+        val packed = "0808000000000000008bb483041fffc52b".chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+        for (version in listOf(20, 26)) {
+            val bytes = (sample.copyOf(57) + packed + sample.copyOfRange(62, sample.size)).apply {
+                this[27] = packed.size.toByte()
+                this[44] = version.toByte()
+                this[45] = 0x33
+                updateFileHeaderCrc()
+            }
+            val source = tmp.newFile("v$version.cbr").apply { writeBytes(bytes) }
+            val engine = LowSpaceZipEngine(tmp.newFolder())
+            val dest = tmp.newFolder()
+            if (!LowSpaceRustBridge.isAvailable()) {
+                assertFalse(engine.inspect(source, dest).eligible)
+                continue
+            }
+            val result = engine.run(source, dest, false)
+            assertTrue(result.toString(), result is LowSpaceRunResult.Completed)
+            assertEquals("hello", File(dest, "a.txt").readText())
+            assertEquals("world", File(dest, "b.txt").readText())
+            assertArrayEquals(sample.copyOf(20) + LowSpaceRarFormat.endHeader, source.readBytes())
+        }
+    }
+
     @Test fun storesVerifiedMembersAndLeavesAValidEmptyArchive() {
         val engine = LowSpaceZipEngine(tmp.newFolder())
         val source = tmp.newFile("test.rar").apply { writeBytes(sample) }
@@ -179,6 +204,7 @@ class LowSpaceRarFormatTest {
                 updateFileHeaderCrc()
             }
         } + listOf(sample + 0.toByte(), sample.copyOf(95), sample.clone().apply {
+            this[44] = 14 // unsupported unpacker version, not the now-supported 2.0
             this[45] = 0x33
             updateFileHeaderCrc()
         }, sample.clone().apply { this[20] = 0 })
@@ -258,6 +284,85 @@ class LowSpaceRarFormatTest {
             assertEquals("abc", File(dest, "a.txt").readText())
             assertArrayEquals(bytes.copyOf(16) + LowSpaceRar5.endHeader, source.readBytes())
         }
+    }
+
+    @Test fun verifiesRar5HashOnlyMembersAndRejectsBadExtrasBeforeWriting() {
+        // Uncompressed "abc", BLAKE2sp from the public reference vector. No file CRC32.
+        val digest = "70f75b58f1fecab821db43c88ad84edde5a52600616cd22517b7bb14d440a7d5"
+            .chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+        val hashField = byteArrayOf(34, 2, 0) + digest
+        fun archive(extra: ByteArray, text: String = "abc"): ByteArray {
+            val fields = byteArrayOf(2, 3, extra.size.toByte(), 3, 0, 3, 32, 0, 0, 1, 120) + extra
+            val header = byteArrayOf(fields.size.toByte()) + fields
+            val crc = CRC32().apply { update(header) }.value
+            return rar5.copyOf(16) + ByteArray(4) { (crc ushr (it * 8)).toByte() } +
+                header + text.toByteArray() + LowSpaceRar5.endHeader
+        }
+        val engine = LowSpaceZipEngine(tmp.newFolder())
+        val source = tmp.newFile("hash.cbr")
+        val dest = tmp.newFolder()
+        val bad = listOf(
+            archive(byteArrayOf()), archive(byteArrayOf(2, 2, 0)),
+            archive(hashField + hashField), archive(hashField.clone().apply { this[2] = 1 }),
+            archive(hashField + byteArrayOf(4, 1, 0, 0, 15)), archive(hashField, "abd")
+        )
+        for (bytes in bad) {
+            source.writeBytes(bytes)
+            val result = engine.run(source, dest)
+            assertTrue(result.toString(), result is LowSpaceRunResult.Failed)
+            assertArrayEquals(bytes, source.readBytes())
+            assertTrue(dest.listFiles()!!.isEmpty())
+        }
+        source.writeBytes(archive(hashField))
+        if (!LowSpaceRustBridge.isAvailable()) {
+            assertFalse(engine.inspect(source, dest).eligible)
+            return
+        }
+        val result = engine.run(source, dest, false)
+        assertTrue(result.toString(), result is LowSpaceRunResult.Completed)
+        assertEquals("abc", File(dest, "x").readText())
+        assertArrayEquals(rar5.copyOf(16) + LowSpaceRar5.endHeader, source.readBytes())
+    }
+
+    @Test fun streamsLargeRarOutputThroughStagingAndKeepsSourceOnCancellationOrCorruption() {
+        org.junit.Assume.assumeTrue(LowSpaceRustBridge.isAvailable())
+        val payload = tmp.newFile("bulk.bin")
+        val rng = java.util.Random(41)
+        payload.outputStream().use { out ->
+            val chunk = ByteArray(4096)
+            repeat(288) { rng.nextBytes(chunk); repeat(8) { out.write(chunk) } }
+        }
+        val archive = File(tmp.root, "bulk.rar")
+        assertEquals(0, com.kerneldroid.karchiver.data.RustBridge.compress(7711, arrayOf(payload.path), archive.path, 3))
+        val original = archive.readBytes()
+        assertTrue(original.size.toLong() < LowSpaceRarFormat.MAX_CODEC_BYTES)
+        val engine = LowSpaceZipEngine(tmp.newFolder())
+        val dest = tmp.newFolder()
+        val entry = LowSpaceRar5.parse(object : RandomAccessSource {
+            override val length = original.size.toLong()
+            override fun readFully(offset: Long, buffer: ByteArray, dstOffset: Int, count: Int) {
+                original.copyInto(buffer, dstOffset, offset.toInt(), offset.toInt() + count)
+            }
+            override fun close() = Unit
+        }, LowSpaceLimits()).entries.single()
+        assertTrue(entry.rar5Encoded && !entry.encrypted && entry.size > LowSpaceRarFormat.MAX_CODEC_BYTES)
+        var pause = false
+        val interrupted = engine.run(archive, dest, false, onProgress = {
+            if (it.phase == LowSpacePhase.EXTRACTING && it.bytesDone > 0) pause = true
+        }, isCancelled = { pause })
+        assertTrue(interrupted.toString(), interrupted is LowSpaceRunResult.Paused)
+        assertArrayEquals(original, archive.readBytes())
+        assertTrue(dest.listFiles()!!.isEmpty())
+        val bad = original.clone().apply { this[entry.dataOffset.toInt()] = (this[entry.dataOffset.toInt()].toInt() xor 0xff).toByte() }
+        archive.writeBytes(bad)
+        assertTrue(engine.run(archive, dest) is LowSpaceRunResult.Failed)
+        assertArrayEquals(bad, archive.readBytes())
+        assertTrue(dest.listFiles()!!.isEmpty())
+        archive.writeBytes(original)
+        val result = engine.run(archive, dest, false)
+        assertTrue(result.toString(), result is LowSpaceRunResult.Completed)
+        assertArrayEquals(payload.readBytes(), File(dest, payload.name).readBytes())
+        assertArrayEquals(rar5.copyOf(16) + LowSpaceRar5.endHeader, archive.readBytes())
     }
 
     @Test fun storedRar5UsesCrcAndRejectsBrokenHeadersOrTrailingData() {

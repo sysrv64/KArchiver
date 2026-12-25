@@ -197,6 +197,137 @@ class LowSpaceSevenZTest {
         }
     }
 
+    @Test fun rejectsUnindexedBytesBeforeTheNextHeaderWithoutChangingTheSource() {
+        if (!LowSpaceRustBridge.isAvailable()) return
+        val dataEnd = LowSpaceSevenZ.parse(source(plain), LowSpaceLimits()).entries.last().memberEndOffset.toInt()
+        val index = plain.copyOfRange(dataEnd, plain.size)
+        val extra = "unclaimed".toByteArray()
+        val bytes = LowSpaceSevenZ.prefix(dataEnd.toLong() + extra.size, index) +
+            plain.copyOfRange(32, dataEnd) + extra + index
+        val archive = tmp.newFile().apply { writeBytes(bytes) }
+        val dest = tmp.newFolder()
+        val engine = LowSpaceZipEngine(tmp.newFolder())
+        assertFalse(engine.inspect(archive, dest).eligible)
+        assertTrue(engine.run(archive, dest) is LowSpaceRunResult.Failed)
+        assertArrayEquals(bytes, archive.readBytes())
+        assertTrue(dest.listFiles()!!.isEmpty())
+    }
+
+    @Test fun accountsForThePackedEncodedIndexButNotAnUnclaimedGap() {
+        if (!LowSpaceRustBridge.isAvailable()) return
+        val payload = plain.copyOfRange(32, 144)
+        val packedHeader = plain.copyOfRange(144, plain.size)
+        for (gap in listOf(1, 0)) {
+            // EncodedHeader; its one Copy stream holds the ordinary next header.
+            val descriptor = byteArrayOf(23, 6, (payload.size + gap).toByte(), 1, 9, packedHeader.size.toByte(),
+                0, 7, 11, 1, 0, 1, 1, 0, 12, packedHeader.size.toByte(), 0, 0)
+            val bytes = LowSpaceSevenZ.prefix(32L + payload.size + gap + packedHeader.size, descriptor) +
+                payload + ByteArray(gap) + packedHeader + descriptor
+            val archive = tmp.newFile().apply { writeBytes(bytes) }
+            val dest = tmp.newFolder()
+            val engine = LowSpaceZipEngine(tmp.newFolder())
+            val result = engine.run(archive, dest)
+            if (gap == 1) {
+                assertTrue(result.toString(), result is LowSpaceRunResult.Failed)
+                assertArrayEquals(bytes, archive.readBytes())
+                assertTrue(dest.listFiles()!!.isEmpty())
+            } else {
+                assertTrue(result.toString(), result is LowSpaceRunResult.Completed)
+                assertEquals(contents, File(dest, "alpha.txt").readText())
+                assertEquals(contents, File(dest, "dir/бета.txt").readText())
+            }
+        }
+    }
+
+    @Test fun streamsLargeDeltaWithExactCrcCancellationAndNoSourceLoss() {
+        if (!LowSpaceRustBridge.isAvailable()) return
+        // Put Delta first in the declarations but last in data flow.
+        val size = 8 * 1024 * 1024 + 1
+        val expected = ByteArray(size).also { java.util.Random(8).nextBytes(it) }
+        val deltas = ByteArray(size) { i ->
+            (expected[i] - (if (i >= 256) expected[i - 256].toInt() else 0)).toByte()
+        }
+        val sink = java.io.ByteArrayOutputStream()
+        val deflater = java.util.zip.Deflater(1, true)
+        try { java.util.zip.DeflaterOutputStream(sink, deflater).use { it.write(deltas) } }
+        finally { deflater.end() }
+        val packed = sink.toByteArray()
+        val end = 32L + packed.size
+        val folder = SevenZFolder("02210301ff030401080001".hex(), "e0010080e0010080".hex(), false)
+        val crc = java.util.zip.CRC32().apply { update(expected) }.value
+        val entry = StoredMember("delta", false, 32, 32, size.toLong(), end, crc, sevenZ = folder)
+        val file = tmp.newFile()
+        val dest = tmp.newFolder()
+        val engine = LowSpaceZipEngine(tmp.newFolder())
+        fun install(member: StoredMember): ByteArray {
+            val index = LowSpaceSevenZ.index(listOf(member))
+            return (LowSpaceSevenZ.prefix(end, index) + packed + index).also(file::writeBytes)
+        }
+        val wrongIntermediate = folder.copy(unpackSizes = "e0010080e0000080".hex())
+        val wrong = install(entry.copy(sevenZ = wrongIntermediate))
+        assertFalse(engine.inspect(file, dest).eligible)
+        assertArrayEquals(wrong, file.readBytes())
+        val damaged = install(entry.copy(crc32 = crc xor 1))
+        val error = engine.run(file, dest) as LowSpaceRunResult.Failed
+        assertEquals(error.toString(), LowSpaceFailure.VERIFY_FAILED, error.failure)
+        assertArrayEquals(damaged, file.readBytes())
+        assertTrue(dest.listFiles()!!.isEmpty())
+        val original = install(entry)
+        var pause = false
+        val stopped = engine.run(file, dest, onProgress = {
+            if (it.phase == LowSpacePhase.EXTRACTING && it.bytesDone > 0) pause = true
+        }, isCancelled = { pause })
+        assertTrue(stopped.toString(), stopped is LowSpaceRunResult.Paused)
+        assertArrayEquals(original, file.readBytes())
+        assertTrue(dest.listFiles()!!.isEmpty())
+        val done = engine.run(file, dest)
+        assertTrue(done.toString(), done is LowSpaceRunResult.Completed)
+        assertArrayEquals(expected, File(dest, "delta").readBytes())
+    }
+
+    @Test fun retainsExecutableFilterChainsAcrossCutAndResumes() {
+        if (!LowSpaceRustBridge.isAvailable()) return
+        // Independent raw payloads from XZ Utils 5.8.1:
+        // xz --format=raw --{x86,arm,armthumb,arm64} --lzma2=dict=4KiB.
+        val fixtures = listOf(
+            Triple("0403030103", "e80b000000", "e0006600315d007403fc193df5226628fd22758605648731778bad1108af0aa29b6248b4db07c9f7366c6e89122cdced8af69d071e0a214600"),
+            Triple("0403030501", "0b0000eb", "e00052002c5d00068032997c3763012062d92a1947835d0a5672e5a1697d4b1ff09fea78a8d8aa678e6d5ba009e5814c3fd40000"),
+            Triple("0403030701", "00f00bf8", "e00052002d5d00003c20adfde13b50b06139416c9da7e515edd95075bf4581d7a001369b7feff0efe21c8ba8e3e564f4122f3bc700"),
+            Triple("010a", "0b000094", "e00052002b5d00058031dad87672ef98d90118055c5597f37504c74e5e78a4a0806827be26566a800ed674283f029ecdbdee00")
+        )
+        val archive = tmp.newFile()
+        val dest = tmp.newFolder()
+        val engine = LowSpaceZipEngine(tmp.newFolder())
+        var pos = 32L
+        val files = fixtures.mapIndexed { i, (method, instruction, packed) ->
+            val output = instruction.repeat(20).hex() + "010203".hex()
+            val size = output.size.toByte()
+            val folder = SevenZFolder(("0221210100" + method + "0100").hex(), byteArrayOf(size, size), false)
+            val start = pos
+            pos += packed.hex().size
+            StoredMember("bin-$i", false, start, start, output.size.toLong(), pos,
+                java.util.zip.CRC32().apply { update(output) }.value, sevenZ = folder)
+        }
+        val tail = List(MoltBatchWindow.MAX_FILES) { i -> StoredMember("empty-$i", false, pos, pos, 0, pos) }
+        val index = LowSpaceSevenZ.index(files + tail)
+        archive.outputStream().use { out ->
+            out.write(LowSpaceSevenZ.prefix(pos, index))
+            fixtures.forEach { out.write(it.third.hex()) }
+            out.write(index)
+        }
+        var pause = false
+        assertTrue(engine.run(archive, dest, onProgress = {
+            if (it.phase == LowSpacePhase.SHRINKING) pause = true
+        }, isCancelled = { pause }) is LowSpaceRunResult.Paused)
+        val remaining = LowSpaceSevenZ.parse(source(archive.readBytes()), LowSpaceLimits()).entries
+        assertEquals(listOf(-1, -2, -3, -4), remaining.map { it.sevenZ?.streamFilter })
+        val done = engine.run(archive, dest)
+        assertTrue(done.toString(), done is LowSpaceRunResult.Completed)
+        fixtures.forEachIndexed { i, (_, instruction, _) ->
+            assertArrayEquals(instruction.repeat(20).hex() + "010203".hex(), File(dest, "bin-$i").readBytes())
+        }
+    }
+
     @Test fun streamsLargeLzma2AndDiscardsPartialOutputOnPauseOrBadCrc() {
         if (!LowSpaceRustBridge.isAvailable()) return
         // 144 literal LZMA2 chunks exercise both sides of the old 8 MiB limit.

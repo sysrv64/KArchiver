@@ -2,13 +2,13 @@
 <resources>
     <string name="low_space_zip_title">Molt</string>
     <string name="low_space_zip_section">Beta</string>
-    <string name="low_space_zip_subtitle">Extract ZIP/ZIP64/CBZ (incl. subfolders and ZipCrypto/AES), Zstandard (.zst), TAR (including small compressed archives) and selected RAR 4/5/7, CBR, 7z archives directly from the Extract dialog with verified batch shrinking, Shizuku or SAF source access, and Pause/Resume in Processes (off by default).</string>
+    <string name="low_space_zip_subtitle">Extract ZIP/ZIP64/CBZ (incl. subfolders and ZipCrypto/AES), single-file GZIP, BZIP2, XZ, Zstandard and LZ4, TAR (including small compressed archives) and selected RAR 4/5/7, CBR, 7z archives directly from the Extract dialog with verified batch shrinking, Shizuku or SAF source access, and Pause/Resume in Processes (off by default).</string>
     <string name="low_space_zip_api_note">Requires Android 9 or newer.</string>
     <string name="low_space_zip_beta_title">Enable Molt (Beta)?</string>
-    <string name="low_space_zip_beta_message">This feature is still in beta. When turned on in the Extract dialog, extracted files are verified before the source archive (ZIP/ZIP64/CBZ, Zstandard (.zst), TAR (including small compressed archives) or supported RAR 4/5/7, CBR, 7z) is permanently shrunk in place so freed space can be reused.\n\nAlways keep a backup of important archives, close other apps that may modify the archive or output folder, and do not clear app data until extraction finishes.</string>
+    <string name="low_space_zip_beta_message">This feature is still in beta. When turned on in the Extract dialog, extracted files are verified before the source archive (ZIP/ZIP64/CBZ, single-file GZIP, BZIP2, XZ, Zstandard and LZ4, TAR (including small compressed archives) or supported RAR 4/5/7, CBR, 7z) is permanently shrunk in place so freed space can be reused.\n\nAlways keep a backup of important archives, close other apps that may modify the archive or output folder, and do not clear app data until extraction finishes.</string>
     <string name="low_space_zip_beta_enable">I understand, enable</string>
     <string name="low_space_zip_toggle_title">Molt · Low-space mode</string>
-    <string name="low_space_zip_toggle_subtitle">Shrink archive as files extract (no extra copy)</string>
+    <string name="low_space_zip_toggle_subtitle">Reclaim space after each verified batch</string>
     <string name="low_space_zip_beta_badge">Beta</string>
     <string name="low_space_zip_delete_empty">Delete empty archive when finished</string>
     <string name="low_space_zip_confirm_hint">Source archive will be permanently shrunk after each verified batch. Keep a backup of important archives.</string>

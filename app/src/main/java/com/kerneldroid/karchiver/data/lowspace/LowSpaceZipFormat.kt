@@ -16,18 +16,22 @@ import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.PBEKeySpec
 import javax.crypto.spec.SecretKeySpec
 
-enum class LowSpaceFormatKind {
+enum class LowSpaceFormatKind(internal val standaloneFrame: Boolean = false) {
     ZIP,
     TAR,
     TAR_GZ,
     TAR_BZ2,
     TAR_XZ,
     TAR_ZST,
-    ZSTD,
+    ZSTD(true),
     TAR_LZ4,
     SEVEN_Z,
     RAR,
-    UNKNOWN
+    UNKNOWN,
+    GZIP(true),
+    BZIP2(true),
+    XZ(true),
+    LZ4(true)
 }
 
 enum class LowSpaceStrategy {
@@ -269,8 +273,9 @@ internal object LowSpaceFormatDetector {
         val byExt = fromExtension(lower)
         return when {
             byMagic == LowSpaceFormatKind.ZIP || byMagic == LowSpaceFormatKind.SEVEN_Z || byMagic == LowSpaceFormatKind.RAR -> byMagic
-            // TAR.ZST and a standalone Zstandard file share the frame signature.
-            byExt == LowSpaceFormatKind.ZSTD && byMagic == LowSpaceFormatKind.TAR_ZST -> byExt
+            // A plain stream and its TAR wrapper share magic. A known single-file suffix
+            // selects the strict decoder for that codec; never probe alternative payloads.
+            byExt.standaloneFrame -> byExt
             byExt == LowSpaceFormatKind.TAR_GZ || byExt == LowSpaceFormatKind.TAR_BZ2 ||
                 byExt == LowSpaceFormatKind.TAR_XZ || byExt == LowSpaceFormatKind.TAR_ZST ||
                 byExt == LowSpaceFormatKind.TAR_LZ4 -> byExt
@@ -320,8 +325,12 @@ internal object LowSpaceFormatDetector {
         lower.endsWith(".tar.bz2") || lower.endsWith(".tbz2") || lower.endsWith(".tbz") -> LowSpaceFormatKind.TAR_BZ2
         lower.endsWith(".tar.xz") || lower.endsWith(".txz") -> LowSpaceFormatKind.TAR_XZ
         lower.endsWith(".tar.zst") || lower.endsWith(".tzst") -> LowSpaceFormatKind.TAR_ZST
-        lower.endsWith(".zst") -> LowSpaceFormatKind.ZSTD
         lower.endsWith(".tar.lz4") || lower.endsWith(".tlz4") -> LowSpaceFormatKind.TAR_LZ4
+        lower.endsWith(".gz") -> LowSpaceFormatKind.GZIP
+        lower.endsWith(".bz2") -> LowSpaceFormatKind.BZIP2
+        lower.endsWith(".xz") -> LowSpaceFormatKind.XZ
+        lower.endsWith(".zst") -> LowSpaceFormatKind.ZSTD
+        lower.endsWith(".lz4") -> LowSpaceFormatKind.LZ4
         lower.endsWith(".zip") || lower.endsWith(".cbz") -> LowSpaceFormatKind.ZIP
         lower.endsWith(".tar") -> LowSpaceFormatKind.TAR
         lower.endsWith(".7z") -> LowSpaceFormatKind.SEVEN_Z

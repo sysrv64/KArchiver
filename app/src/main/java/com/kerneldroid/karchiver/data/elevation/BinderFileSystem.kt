@@ -65,10 +65,11 @@ internal class BinderFileSystem(
     private val mutex = Mutex()
     @Volatile private var active: Binding? = null
 
-    fun isCurrent(binder: IBinder): Boolean {
+    // A replacement manager can have the same UID while the old Binder is still alive.
+    fun isCurrent(service: IBinder, manager: IBinder?): Boolean {
         val current = active ?: return false
-        return current.service.asBinder() === binder && current.connection.isLive(binder) &&
-            current.owner.binder.isBinderAlive
+        return current.owner.binder === manager && current.service.asBinder() === service &&
+            current.connection.isLive(service) && current.owner.binder.isBinderAlive
     }
 
     suspend fun disconnect() = withContext(Dispatchers.IO) {
@@ -94,7 +95,7 @@ internal class BinderFileSystem(
         if (expected != null && owner != expected) return@withLock null
         val name = component ?: return@withLock null
         active?.let {
-            if (it.owner == owner && isCurrent(it.service.asBinder())) return@withLock it
+            if (it.owner == owner && isCurrent(it.service.asBinder(), owner.binder)) return@withLock it
         }
         releaseLocked()
         val args = Shizuku.UserServiceArgs(name)

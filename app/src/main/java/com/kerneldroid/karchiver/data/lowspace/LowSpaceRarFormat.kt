@@ -3,10 +3,11 @@ package com.kerneldroid.karchiver.data.lowspace
 import com.kerneldroid.karchiver.data.RustBridge
 import java.util.zip.CRC32
 
-/** RAR 4.x with independent Store or RAR 2.9 members. Only accept layouts whose ENDARC
+/** RAR 4-family framing with independent stored, RAR 2.0/2.6 or RAR 2.9 members. Only accept layouts whose ENDARC
  * can move without invalidating a volume checksum or an auxiliary block. */
 internal object LowSpaceRarFormat {
-    private const val MAX_CODEC_BYTES = 8L * 1024 * 1024
+    const val MAX_CODEC_BYTES = 8L * 1024 * 1024
+    const val MAX_STREAM_OUTPUT = 256L * 1024 * 1024
     private val marker = byteArrayOf(0x52, 0x61, 0x72, 0x21, 0x1a, 7, 0)
     val endHeader get() = byteArrayOf(0xc4.toByte(), 0x3d, 0x7b, 0, 0x40, 7, 0)
     const val PREFIX_SIZE = 20L
@@ -90,13 +91,10 @@ internal object LowSpaceRarFormat {
         return safe(name.toString())
     }
 
-    fun decode(source: RandomAccessSource, entry: StoredMember): ByteArray {
-        val count = (entry.memberEndOffset - entry.dataOffset).toInt()
-        val packed = LowSpaceZipFormat.readBytes(source, entry.dataOffset, count)
-        return RustBridge.lowspaceDecodeRar29(packed, entry.size.toInt(), checkNotNull(entry.crc32))
-            ?.takeIf { it.size.toLong() == entry.size }
-            ?: throw LowSpaceException(LowSpaceFailure.VERIFY_FAILED, "RAR decode failed: ${entry.relativePath}")
-    }
+    // Keep the original codec version, dictionary flags and checksums. A fabricated
+    // RAR 2.9 header cannot describe older independent streams.
+    fun decode(source: RandomAccessSource, entry: StoredMember): ByteArray =
+        decodeBlock(source, entry, null, legacy = true)
 
     // EXTTIME follows the name and optional salt. Modification time reuses
     // the DOS timestamp in the fixed header. Other present times add four bytes.
@@ -181,8 +179,9 @@ internal object LowSpaceRarFormat {
                     false
                 }
                 in 0x31..0x35 -> {
-                    if (block.u8(24) != 29 || packed !in 1L..MAX_CODEC_BYTES ||
-                        size !in 1L..MAX_CODEC_BYTES || !RustBridge.isLoaded()
+                    val version = block.u8(24)
+                    if ((version != 20 && version != 26 && version != 29) || packed !in 1L..MAX_CODEC_BYTES ||
+                        size !in 1L..MAX_STREAM_OUTPUT || !RustBridge.isLoaded()
                     ) unsupported()
                     true
                 }
@@ -202,6 +201,37 @@ internal object LowSpaceRarFormat {
         }
         if (entries.isEmpty()) throw LowSpaceException(LowSpaceFailure.EMPTY, "Empty RAR")
         return StoredArchive(entries, length)
+    }
+
+    fun streamLarge(source: RandomAccessSource, entry: StoredMember, checkCancelled: () -> Unit,
+                    consume: (ByteArray, Int, Int) -> Unit) {
+        check(!entry.encrypted && entry.size in MAX_CODEC_BYTES + 1..MAX_STREAM_OUTPUT)
+        val length = entry.memberEndOffset - entry.memberStartOffset
+        if (length !in 1..(MAX_CODEC_BYTES + 65536)) invalid("Invalid bounded RAR record size")
+        val block = ByteArray(length.toInt())
+        var read = 0
+        while (read < block.size) {
+            checkCancelled()
+            val count = minOf(64 * 1024, block.size - read)
+            source.readFully(entry.memberStartOffset + read, block, read, count)
+            read += count
+        }
+        val crc = entry.crc32?.let { CRC32() }
+        var written = 0L
+        val sink = object : java.io.OutputStream() {
+            override fun write(value: Int) = write(byteArrayOf(value.toByte()), 0, 1)
+            override fun write(bytes: ByteArray, offset: Int, len: Int) {
+                checkCancelled()
+                if (len > entry.size - written) invalid("RAR output exceeds declared size")
+                crc?.update(bytes, offset, len)
+                consume(bytes, offset, len)
+                written += len
+            }
+        }
+        if (!RustBridge.lowspaceStreamRar(block, entry.size, !entry.rar5Encoded, sink) ||
+            written != entry.size || crc?.value != entry.crc32) {
+            throw LowSpaceException(LowSpaceFailure.VERIFY_FAILED, "RAR streamed member verification failed")
+        }
     }
 
     fun decodeBlock(source: RandomAccessSource, entry: StoredMember, password: ByteArray?, legacy: Boolean): ByteArray {

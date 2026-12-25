@@ -23,6 +23,7 @@ class LowSpaceProcessRunnerTest {
             "Low-space: fixture.zip", "/output",
             LowSpaceProgress(LowSpacePhase.SCANNING), "Extraction failed",
             cleanup = { cleaned = true },
+            attachForeground = {},
         ) { progress, shouldPause ->
             progress(LowSpaceProgress(LowSpacePhase.EXTRACTING, bytesDone = 128, bytesTotal = 256))
             staged.complete(Unit)
@@ -51,6 +52,29 @@ class LowSpaceProcessRunnerTest {
             letBatchFinish.complete(Unit)
             TaskManager.onCancelTask = previousHook
             if (!TaskManager.isActive(entry.id)) TaskManager.remove(entry.id)
+        }
+    }
+
+    @Test
+    fun rejectedForegroundNeverOpensSourceAndWipesWorkerState() = runBlocking {
+        var ran = false
+        var wiped = false
+        val entry = LowSpaceProcessRunner.start(
+            "Molt", "/output", LowSpaceProgress(LowSpacePhase.SCANNING), "Unavailable",
+            cleanup = { wiped = true },
+            attachForeground = { error("Not allowed to start foreground service") },
+        ) { _, _ ->
+            ran = true
+            error("Must not enter the archive engine")
+        }
+        try {
+            assertTrue(withTimeout(2_000) { entry.outcome.await() }.result is LowSpaceRunResult.Failed)
+            assertEquals(TaskStatus.FAILED, TaskManager.await(entry.id).status)
+            assertEquals("Unavailable", TaskManager.await(entry.id).message)
+            assertFalse(ran)
+            assertTrue(wiped)
+        } finally {
+            TaskManager.remove(entry.id)
         }
     }
 }

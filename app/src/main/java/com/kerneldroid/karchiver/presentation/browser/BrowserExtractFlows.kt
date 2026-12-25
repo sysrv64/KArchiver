@@ -84,6 +84,7 @@ import com.kerneldroid.karchiver.data.lowspace.LowSpacePlan
 import com.kerneldroid.karchiver.data.lowspace.LowSpaceProgress
 import com.kerneldroid.karchiver.data.lowspace.LowSpaceProcessOutcome
 import com.kerneldroid.karchiver.data.lowspace.LowSpaceFormatDetector
+import com.kerneldroid.karchiver.data.archive.ArchiveService
 import com.kerneldroid.karchiver.data.lowspace.LowSpaceProcessRunner
 import com.kerneldroid.karchiver.data.lowspace.LowSpaceRecoveryResult
 import com.kerneldroid.karchiver.data.lowspace.LowSpaceRunResult
@@ -465,7 +466,9 @@ internal fun BrowserExtractFlows(
                 else -> inspectedLowSpacePlan?.takeIf { it.access == access }?.identity
             }
             activeLowSpaceDestination = dest
-            if (!resumeOnly && !continuePaused) activeSourceIdentity = null
+            // Retain the inspected/journalled actor even if pause is requested before
+            // the worker opens its FD. A direct run has no descriptor identity.
+            activeSourceIdentity = resumeIdentity
             val chosenPassword = password.toCharArray()
             val shouldDeleteEmpty = deleteEmptyZip
             val chosenElevation = elevationMode
@@ -475,13 +478,14 @@ internal fun BrowserExtractFlows(
             val initial = LowSpaceProgress(
                 phase = if (resumeOnly) LowSpacePhase.RECOVERING else LowSpacePhase.SCANNING
             )
+            val appContext = context.applicationContext
             val process = LowSpaceProcessRunner.start(
                 title = "${context.getString(R.string.low_space_zip_toggle_title)}: ${file.name}",
                 destination = dest.absolutePath,
                 initial = initial,
                 genericError = context.getString(R.string.low_space_zip_phase_failed),
                 cleanup = { chosenPassword.fill('\u0000') },
-                context = context.applicationContext,
+                attachForeground = { id -> ArchiveService.attachCooperativeTask(appContext, id) },
             ) { onProgress, shouldPause ->
                 var operationIdentity: String? = null
                 val current = classifyExtractStorage(
@@ -491,7 +495,7 @@ internal fun BrowserExtractFlows(
                     LowSpaceRunResult.Paused(0, 0, 0L)
                 } else if (current.elevationMode != chosenElevation ||
                     (!resumeOnly && !continuePaused && current != access) ||
-                    (current.route == LowSpaceRoute.SAF_SOURCE && resumeIdentity == null)
+                    (current.route != LowSpaceRoute.DIRECT && resumeIdentity == null)
                 ) {
                     LowSpaceRunResult.Failed(LowSpaceFailure.IO_ERROR, "Storage actor changed")
                 } else withBrowserLowSpaceEngine(

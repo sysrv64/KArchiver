@@ -182,6 +182,10 @@ internal class LowSpaceZipJournal(private val dir: File) {
                 "TAR_GZ" -> LowSpaceFormatKind.TAR_GZ
                 "TAR_BZ2" -> LowSpaceFormatKind.TAR_BZ2
                 "TAR_XZ" -> LowSpaceFormatKind.TAR_XZ
+                "GZIP" -> LowSpaceFormatKind.GZIP
+                "BZIP2" -> LowSpaceFormatKind.BZIP2
+                "XZ" -> LowSpaceFormatKind.XZ
+                "LZ4" -> LowSpaceFormatKind.LZ4
                 "ZSTD" -> LowSpaceFormatKind.ZSTD
                 "TAR_ZST" -> LowSpaceFormatKind.TAR_ZST
                 "TAR_LZ4" -> LowSpaceFormatKind.TAR_LZ4

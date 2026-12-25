@@ -2,13 +2,13 @@
 <resources>
     <string name="low_space_zip_title">Molt</string>
     <string name="low_space_zip_section">Бета</string>
-    <string name="low_space_zip_subtitle">Распаковывает ZIP/ZIP64/CBZ (подпапки, ZipCrypto/AES), Zstandard (.zst), TAR (включая небольшие сжатые архивы) и некоторые архивы RAR 4/5/7, CBR, 7z прямо из диалога «Распаковать» с проверенным уменьшением архива, доступом через Shizuku или SAF и паузой/продолжением в «Процессах» (выключено по умолчанию).</string>
+    <string name="low_space_zip_subtitle">Распаковывает ZIP/ZIP64/CBZ (подпапки, ZipCrypto/AES), однофайловые GZIP, BZIP2, XZ, Zstandard и LZ4, TAR (включая небольшие сжатые архивы) и некоторые архивы RAR 4/5/7, CBR, 7z прямо из диалога «Распаковать» с проверенным уменьшением архива, доступом через Shizuku или SAF и паузой/продолжением в «Процессах» (выключено по умолчанию).</string>
     <string name="low_space_zip_api_note">Требуется Android 9 или новее.</string>
     <string name="low_space_zip_beta_title">Включить Molt (бета)?</string>
-    <string name="low_space_zip_beta_message">Функция ещё находится в бета-версии. При включении в диалоге распаковки извлечённые файлы проверяются, а исходный архив (ZIP/ZIP64/CBZ, Zstandard (.zst), TAR (включая небольшие сжатые архивы) или поддерживаемый RAR 4/5/7, CBR, 7z) безвозвратно уменьшается, освобождая место для следующих файлов.\n\nСохраняйте резервную копию важных архивов, закрывайте другие приложения, которые могут менять архив или папку результатов, и не удаляйте данные приложения до завершения.</string>
+    <string name="low_space_zip_beta_message">Функция ещё находится в бета-версии. При включении в диалоге распаковки извлечённые файлы проверяются, а исходный архив (ZIP/ZIP64/CBZ, однофайловые GZIP, BZIP2, XZ, Zstandard и LZ4, TAR (включая небольшие сжатые архивы) или поддерживаемый RAR 4/5/7, CBR, 7z) безвозвратно уменьшается, освобождая место для следующих файлов.\n\nСохраняйте резервную копию важных архивов, закрывайте другие приложения, которые могут менять архив или папку результатов, и не удаляйте данные приложения до завершения.</string>
     <string name="low_space_zip_beta_enable">Понятно, включить</string>
     <string name="low_space_zip_toggle_title">Molt · Режим нехватки места</string>
-    <string name="low_space_zip_toggle_subtitle">Уменьшать архив по мере распаковки</string>
+    <string name="low_space_zip_toggle_subtitle">Освобождать место после каждой проверенной группы</string>
     <string name="low_space_zip_beta_badge">Бета</string>
     <string name="low_space_zip_delete_empty">Удалить пустой архив после завершения</string>
     <string name="low_space_zip_confirm_hint">Исходный архив будет безвозвратно уменьшен после каждой проверенной пачки файлов. Сохраняйте копию важных архивов.</string>

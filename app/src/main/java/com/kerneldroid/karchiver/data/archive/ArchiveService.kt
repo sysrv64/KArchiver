@@ -54,11 +54,13 @@ class ArchiveService : Service() {
         private const val STALL_TIMEOUT_MS = 5L * 60L * 1000L
         private const val WAKELOCK_TIMEOUT_MS = 60L * 60L * 1000L
 
-        fun attachCooperativeTask(context: Context, taskId: Long) {
+        suspend fun attachCooperativeTask(context: Context, taskId: Long) {
             val intent = Intent(context, ArchiveService::class.java)
                 .setAction(ACTION_ATTACH_COOPERATIVE)
                 .putExtra(EXTRA_TASK_ID, taskId)
-            context.startForegroundService(intent)
+            check(CooperativeForeground.awaitPromotion(taskId) {
+                checkNotNull(context.startForegroundService(intent)) { "Archive service unavailable" }
+            }) { "Archive service did not enter the foreground" }
         }
 
         fun startExtractTask(
@@ -202,9 +204,14 @@ class ArchiveService : Service() {
             }
             ACTION_ATTACH_COOPERATIVE -> {
                 val id = intent.getLongExtra(EXTRA_TASK_ID, 0L)
-                ensureForeground()
-                val shouldTrack = id > 0L && TaskManager.isActive(id) && TaskManager.isCooperative(id)
-                if (shouldTrack) {
+                val promoted = try {
+                    ensureForeground()
+                    true
+                } catch (_: RuntimeException) {
+                    false
+                }
+                val ready = promoted && id > 0L && TaskManager.isActive(id) && TaskManager.isCooperative(id)
+                if (CooperativeForeground.acknowledge(id, ready)) {
                     synchronized(lock) { cooperativeIds.add(id) }
                     startPolling()
                     acquireWakeLock()

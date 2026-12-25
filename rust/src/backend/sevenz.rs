@@ -736,6 +736,7 @@ struct MoltSubstream<'a> {
 #[derive(serde::Serialize)]
 struct MoltFolder<'a> {
     stream_codec: Option<i32>,
+    stream_filter: i32,
     metadata: MoltMetadata,
     members: Vec<MoltSubstream<'a>>,
     directory: bool,
@@ -786,6 +787,63 @@ fn encode_molt_folder(
 const MOLT_SEVENZ_MAX_BLOCK: u64 = 8 * 1024 * 1024;
 const MOLT_SEVENZ_MAX_HEADER: u64 = 1024 * 1024;
 
+/// Only promote an independent stream to the chunked decoder when its whole
+/// coder graph is understood. Coder declaration order need not match data flow.
+/// The filter tag is passed unchanged to JNI: 0 = none, 1..=256 = Delta
+/// distance, and -1/-2/-3/-4 = x86/ARM/Thumb/ARM64 BCJ.
+fn molt_stream_plan(folder: &Folder, count: u64) -> Option<(i32, i32)> {
+    use zesven::codec::method;
+
+    if count != 1
+        || folder
+            .coders
+            .iter()
+            .any(|c| c.num_in_streams != 1 || c.num_out_streams != 1)
+    {
+        return None;
+    }
+    let (codec, filter) = match (
+        folder.coders.as_slice(),
+        folder.bind_pairs.as_slice(),
+        folder.packed_streams.as_slice(),
+        folder.unpack_sizes.as_slice(),
+    ) {
+        ([codec], [], [0], [_]) => (codec, 0),
+        ([_, _], [bind], [input @ 0..=1], [a, b])
+            if a == b && bind.out_index == *input && bind.in_index == (1 - input) =>
+        {
+            let filter = &folder.coders[bind.in_index as usize];
+            // Accept only default start offsets for executable filters.
+            let filter = match (
+                filter.method_id.as_slice(),
+                filter.properties.as_deref().unwrap_or_default(),
+            ) {
+                (method::DELTA, [d]) => 1 + i32::from(*d),
+                (method::BCJ_X86, []) => -1,
+                (method::BCJ_ARM, []) => -2,
+                (method::BCJ_ARM_THUMB, []) => -3,
+                (method::BCJ_ARM64, []) => -4,
+                _ => return None,
+            };
+            (&folder.coders[*input as usize], filter)
+        }
+        _ => return None,
+    };
+    let codec = match (
+        codec.method_id.as_slice(),
+        codec.properties.as_deref().unwrap_or_default(),
+    ) {
+        (method::LZMA2, [property @ 0..=26]) => {
+            (2 | i32::from(property & 1)) << (11 + property / 2)
+        }
+        (method::DEFLATE, []) => -1,
+        (method::BZIP2, []) => -2,
+        (method::ZSTD, []) => -3,
+        _ => return None,
+    };
+    Some((codec, filter))
+}
+
 pub(crate) fn molt_sevenz_layout(start: &[u8], tail: &[u8], boundary: u64) -> Option<String> {
     use zesven::format::parser::read_archive_header;
     if start.len() != 32
@@ -818,7 +876,7 @@ pub(crate) fn molt_sevenz_layout(start: &[u8], tail: &[u8], boundary: u64) -> Op
     let limits = ResourceLimits::default()
         .max_header_bytes(MOLT_SEVENZ_MAX_HEADER)
         .max_entries(4096);
-    let (_, header) = read_archive_header(&mut reader, Some(limits)).ok()?;
+    let (_, header) = read_archive_header(&mut reader, Some(limits.clone())).ok()?;
     let files = header.entries();
     if files.is_empty() {
         return Some("[]".into());
@@ -857,6 +915,7 @@ pub(crate) fn molt_sevenz_layout(start: &[u8], tail: &[u8], boundary: u64) -> Op
             remaining = &remaining[1..];
             layout.push(MoltFolder {
                 stream_codec: None,
+                stream_filter: 0,
                 metadata: file.into(),
                 members: Vec::new(),
                 name: &file.name,
@@ -909,29 +968,8 @@ pub(crate) fn molt_sevenz_layout(start: &[u8], tail: &[u8], boundary: u64) -> Op
         if folder.unpack_crc.is_some_and(|crc| crc != block_crc) || (direct && packed != total) {
             return None;
         }
-        // Only independent, unfiltered streams may bypass the bounded frame.
-        // LZMA2 passes its dictionary size. Negative tags select other codecs.
-        use zesven::codec::method;
-        let stream_codec = match folder.coders.as_slice() {
-            [coder]
-                if count == 1
-                    && coder.num_in_streams == 1
-                    && coder.num_out_streams == 1
-                    && folder.bind_pairs.is_empty() =>
-            {
-                let properties = coder.properties.as_deref().unwrap_or_default();
-                match (coder.method_id.as_slice(), properties) {
-                    (method::LZMA2, [property @ 0..=26]) => {
-                        Some((2 | i32::from(property & 1)) << (11 + property / 2))
-                    }
-                    (method::DEFLATE, []) => Some(-1),
-                    (method::BZIP2, []) => Some(-2),
-                    (method::ZSTD, []) => Some(-3),
-                    _ => None,
-                }
-            }
-            _ => None,
-        };
+        let plan = molt_stream_plan(folder, count);
+        let stream_codec = plan.map(|p| p.0);
         if !direct
             && stream_codec.is_none()
             && (packed > MOLT_SEVENZ_MAX_BLOCK
@@ -961,6 +999,7 @@ pub(crate) fn molt_sevenz_layout(start: &[u8], tail: &[u8], boundary: u64) -> Op
                 }
                 layout.push(MoltFolder {
                     stream_codec: None,
+                    stream_filter: 0,
                     metadata: member.metadata,
                     members: Vec::new(),
                     directory: false,
@@ -978,6 +1017,7 @@ pub(crate) fn molt_sevenz_layout(start: &[u8], tail: &[u8], boundary: u64) -> Op
         }
         layout.push(MoltFolder {
             stream_codec,
+            stream_filter: plan.map_or(0, |p| p.1),
             metadata: file.into(),
             name: &file.name,
             directory: false,
@@ -991,7 +1031,30 @@ pub(crate) fn molt_sevenz_layout(start: &[u8], tail: &[u8], boundary: u64) -> Op
             encrypted: !powers.is_empty(),
         });
     }
-    if streams.next().is_some() || position > start_header.next_header_position() {
+    // The first cut replaces everything after the last retained pack stream.
+    // A permissive archive reader may ignore arbitrary bytes in this gap;
+    // a destructive extractor must account for them before advertising support.
+    let next = start_header.next_header_position();
+    let next_bytes = tail.get(usize::try_from(next.checked_sub(boundary)?).ok()?..)?;
+    let covered = match next_bytes {
+        [property_id::HEADER, ..] => position == next,
+        [
+            property_id::ENCODED_HEADER,
+            property_id::PACK_INFO,
+            rest @ ..,
+        ] => {
+            let packed_header = PackInfo::parse(&mut Cursor::new(rest), &limits).ok()?;
+            // zesven decodes the first packed header stream; do not count
+            // additional undispatched packs as if they had been verified.
+            let [size] = packed_header.pack_sizes.as_slice() else {
+                return None;
+            };
+            let start = 32u64.checked_add(packed_header.pack_pos)?;
+            start == position && start.checked_add(*size)? == next
+        }
+        _ => false,
+    };
+    if streams.next().is_some() || !covered {
         return None;
     }
     serde_json::to_string(&layout).ok()
@@ -2663,6 +2726,51 @@ mod edit_tests {
     use tempfile::tempdir;
 
     const PASSWORD: &str = "correct-horse-7";
+
+    #[test]
+    fn molt_stream_plan_requires_an_exact_independent_filter_chain() {
+        use zesven::codec::method;
+        use zesven::format::streams::{BindPair, Coder};
+        let mut folder = Folder {
+            coders: vec![
+                Coder {
+                    method_id: method::LZMA2.to_vec(),
+                    num_in_streams: 1,
+                    num_out_streams: 1,
+                    properties: Some(vec![26]),
+                },
+                Coder {
+                    method_id: method::BCJ_ARM64.to_vec(),
+                    num_in_streams: 1,
+                    num_out_streams: 1,
+                    properties: None,
+                },
+            ],
+            bind_pairs: vec![BindPair {
+                in_index: 1,
+                out_index: 0,
+            }],
+            packed_streams: vec![0],
+            unpack_sizes: vec![54321; 2],
+            unpack_crc: None,
+        };
+        assert_eq!(molt_stream_plan(&folder, 1), Some((32 << 20, -4)));
+        assert_eq!(molt_stream_plan(&folder, 2), None); // cannot split a solid decoder
+        folder.coders[0].properties = Some(vec![27]);
+        assert_eq!(molt_stream_plan(&folder, 1), None); // dictionary exceeds budget
+        folder.coders[0].properties = Some(vec![0]);
+        folder.coders[1].properties = Some(vec![4, 0, 0, 0]);
+        assert_eq!(molt_stream_plan(&folder, 1), None); // nondefault BCJ offset
+        folder.coders[1].properties = None;
+        folder.bind_pairs[0].out_index = 1;
+        assert_eq!(molt_stream_plan(&folder, 1), None); // self-loop
+        folder.bind_pairs[0].out_index = 0;
+        folder.unpack_sizes[0] += 1;
+        assert_eq!(molt_stream_plan(&folder, 1), None);
+        folder.unpack_sizes[0] -= 1;
+        folder.packed_streams.push(1);
+        assert_eq!(molt_stream_plan(&folder, 1), None);
+    }
 
     fn make_7z(dir: &Path) -> PathBuf {
         let src = dir.join("src");

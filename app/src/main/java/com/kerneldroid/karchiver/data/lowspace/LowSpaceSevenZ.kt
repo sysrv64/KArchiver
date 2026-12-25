@@ -21,7 +21,8 @@ internal data class SevenZFolder(
     val direct: Boolean,
     val sizes: List<Long> = emptyList(),
     val blockCrc: Long = 0,
-    val streamCodec: Int? = null
+    val streamCodec: Int? = null,
+    val streamFilter: Int = 0
 )
 
 /** Rewrites the 7z index around untouched, independently decoded packed streams. */
@@ -54,7 +55,8 @@ internal object LowSpaceSevenZ {
             val parts = List(members.length()) { members.getJSONObject(it) }
             val folder = if (packed == 0L) null else SevenZFolder(
                 row.getJSONArray("folder").bytes(), row.getJSONArray("unpack_sizes").bytes(), row.getBoolean("direct"),
-                parts.map { it.getLong("size") }, row.getLong("crc"), row.optionalLong("stream_codec")?.toInt()
+                parts.map { it.getLong("size") }, row.getLong("crc"), row.optionalLong("stream_codec")?.toInt(),
+                row.optInt("stream_filter", 0)
             )
             LowSpaceZipFormat.checkCompressionRatio(row.getString("name"), packed, row.getLong("size"), limits)
             val directory = row.getBoolean("directory")

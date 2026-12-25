@@ -83,7 +83,11 @@ object RustBridge {
     @JvmStatic external fun lowspaceStreamCodec(
         source: java.io.InputStream, sink: java.io.OutputStream, codec: Int, size: Long
     ): Boolean
+    @JvmStatic external fun lowspaceStreamFilteredCodec(
+        source: java.io.InputStream, sink: java.io.OutputStream, codec: Int, filter: Int, size: Long
+    ): Boolean
     @JvmStatic external fun lowspaceDecodeSevenZ(frame: ByteArray, size: Int, password: ByteArray): ByteArray?
+    @JvmStatic external fun lowspaceStreamRar(block: ByteArray, size: Long, legacy: Boolean, sink: java.io.OutputStream): Boolean
     @JvmStatic external fun lowspaceDecodeRar5(block: ByteArray, size: Int, password: ByteArray): ByteArray?
     @JvmStatic external fun lowspaceDecodeTar(block: ByteArray, codec: Int): ByteArray?
     @JvmStatic external fun lowspaceDecodeRar4(block: ByteArray, size: Int, password: ByteArray): ByteArray?

@@ -23,6 +23,7 @@ class SafLowSpaceArchiveAccess private constructor(
     override val archive: File,
     val uri: Uri,
     private val resolver: ContentResolver,
+    private val persistedGrant: Uri,
     private val descriptor: ParcelFileDescriptor,
     override val device: Long,
     override val inode: Long,
@@ -34,6 +35,9 @@ class SafLowSpaceArchiveAccess private constructor(
     override val length: Long get() = pinnedStat().st_size
 
     override fun verifyNamedSource(): Boolean = try {
+        // A still-open RW FD and a successful read reopen do not prove the write grant
+        // survived. The engine calls this again before destructive transaction boundaries.
+        if (!resolver.hasMoltGrant(persistedGrant, writable)) return false
         val pinned = pinnedStat()
         val reopened = resolver.openFileDescriptor(uri, "r") ?: return false
         reopened.use { pfd ->
@@ -145,8 +149,8 @@ class SafLowSpaceArchiveAccess private constructor(
         ): SafLowSpaceArchiveAccess? {
             if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.R) return null
             if (uri.scheme != "content") return null
-            val pfd = try {
-                val grant = if (DocumentsContract.isTreeUri(uri)) {
+            val grant = try {
+                if (DocumentsContract.isTreeUri(uri)) {
                     if (uri.authority != SafGrants.EXTERNAL_STORAGE_AUTHORITY) return null
                     val tree = DocumentsContract.getTreeDocumentId(uri)
                     val document = DocumentsContract.getDocumentId(uri)
@@ -154,9 +158,11 @@ class SafLowSpaceArchiveAccess private constructor(
                     if (archiveDocumentId(tree, volume, path) != document) return null
                     DocumentsContract.buildTreeDocumentUri(SafGrants.EXTERNAL_STORAGE_AUTHORITY, tree)
                 } else uri
-                if (resolver.persistedUriPermissions.none { perm ->
-                        perm.uri == grant && perm.isReadPermission && (!writable || perm.isWritePermission)
-                    }) return null
+            } catch (_: Exception) {
+                return null
+            }
+            val pfd = try {
+                if (!resolver.hasMoltGrant(grant, writable)) return null
                 resolver.openFileDescriptor(uri, if (writable) "rw" else "r") ?: return null
             } catch (_: Exception) {
                 return null
@@ -181,6 +187,7 @@ class SafLowSpaceArchiveAccess private constructor(
                     archive = syntheticArchivePath,
                     uri = uri,
                     resolver = resolver,
+                    persistedGrant = grant,
                     descriptor = pfd,
                     device = stat.st_dev,
                     inode = stat.st_ino,
@@ -201,3 +208,8 @@ internal fun archiveDocumentId(tree: String, volume: String, relative: String): 
     if (base.isNotEmpty() && !relative.startsWith("$base/")) return null
     return "$root:$relative"
 }
+
+private fun ContentResolver.hasMoltGrant(grant: Uri, writable: Boolean): Boolean =
+    persistedUriPermissions.any { perm ->
+        perm.uri == grant && perm.isReadPermission && (!writable || perm.isWritePermission)
+    }

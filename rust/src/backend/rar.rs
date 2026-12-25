@@ -87,8 +87,12 @@ pub(crate) fn decode_molt_member(packed: &[u8], size: usize, crc: u32) -> Option
     frame.extend_from_slice(&header);
     frame.extend_from_slice(packed);
     frame.extend_from_slice(&[0xc4, 0x3d, 0x7b, 0, 0x40, 7, 0]);
-    let options =
-        || read_options(None, &Limits::default()).with_max_reader_workspace_bytes(64 * 1024 * 1024);
+    let options = || {
+        read_options(None, &Limits::default())
+            .with_max_reader_workspace_bytes(64 * 1024 * 1024)
+            .with_max_member_output_bytes(size as u64)
+            .with_strict_member_sizes(true)
+    };
     let archive = ArchiveReader::read_owned_with_options(frame, options()).ok()?;
     let output = archive.read_member_at_with_options(0, options()).ok()??;
     (output.len() == size).then_some(output)
@@ -113,8 +117,60 @@ pub(crate) fn decode_molt_rar(
     password: &[u8],
     legacy: bool,
 ) -> Option<Vec<u8>> {
-    const MAX_BYTES: usize = 8 * 1024 * 1024;
-    if block.len() > MAX_BYTES + 64 * 1024 || size > MAX_BYTES {
+    if size > 8 * 1024 * 1024 {
+        return None;
+    }
+    let archive = molt_rar_frame(block, size as u64, password, legacy)?;
+    if let rars::ArchiveMemberRef::Rar50Plus(file) = archive.member_refs().next()?
+        && file.is_directory()
+    {
+        // Directory records have no payload for open_member/read_member_at to verify.
+        // Authenticate the writer's password record and its checksum of the empty file.
+        let enc = file.encryption.as_ref()?;
+        if password.is_empty()
+            || size != 0
+            || file.packed_size() != 0
+            || !file.is_stored()
+            || enc.version != 0
+            || !matches!(enc.flags, 1 | 3)
+            || enc.kdf_count > 20
+            || file.hash.is_some()
+        {
+            return None;
+        }
+        let check = enc.check_value.as_ref()?;
+        if check[..8] == [0; 8] {
+            return None;
+        } // Format sentinel for an absent verifier.
+        let keys =
+            rars::crypto::rar50::Rar50Keys::derive(password, enc.salt, enc.kdf_count).ok()?;
+        keys.check_password(check).ok()?;
+        let empty_crc = if enc.flags & 2 != 0 {
+            keys.mac_crc32(0)
+        } else {
+            0
+        };
+        return (file.data_crc32 == Some(empty_crc)).then(Vec::new);
+    }
+    let output = archive
+        .read_member_at_with_options(0, molt_options(password, size as u64))
+        .ok()??;
+    (output.len() == size).then_some(output)
+}
+
+fn molt_options(password: &[u8], size: u64) -> ArchiveReadOptions<'_> {
+    read_options(
+        (!password.is_empty()).then_some(password),
+        &Limits::default(),
+    )
+    .with_max_reader_workspace_bytes(64 * 1024 * 1024)
+    .with_max_member_output_bytes(size)
+    .with_strict_member_sizes(true)
+    .with_threads(1)
+}
+
+fn molt_rar_frame(block: &[u8], size: u64, password: &[u8], legacy: bool) -> Option<rars::Archive> {
+    if block.len() > 8 * 1024 * 1024 + 64 * 1024 {
         return None;
     }
     // Each frame has a plain single-volume main header and a relocatable ENDARC.
@@ -130,23 +186,159 @@ pub(crate) fn decode_molt_rar(
         )
     };
     let frame = [prefix, block, end].concat();
-    let options = || {
-        read_options(
-            (!password.is_empty()).then_some(password),
-            &Limits::default(),
-        )
-        .with_max_reader_workspace_bytes(64 * 1024 * 1024)
-        .with_max_member_output_bytes(size as u64)
-        .with_strict_member_sizes(true)
-    };
-    let archive = ArchiveReader::read_owned_with_options(frame, options()).ok()?;
-    let mut members = archive.members();
-    let member = members.next()?;
-    if member.is_solid() || member.crc32().is_none() || members.next().is_some() {
+    let archive =
+        ArchiveReader::read_owned_with_options(frame, molt_options(password, size)).ok()?;
+    let mut members = archive.member_refs();
+    let record = members.next()?;
+    // Independently confirm that the block Kotlin pinned contains this one whole record.
+    if record.header_offset()? != prefix.len() as u64
+        || record.packed_range().end != (prefix.len() + block.len()) as u64
+        || members.next().is_some()
+    {
         return None;
     }
-    let output = archive.read_member_at_with_options(0, options()).ok()??;
-    (output.len() == size).then_some(output)
+    let member = record.to_owned();
+    let verified_hash = matches!(
+        member.detail,
+        rars::ArchiveMemberDetail::Rar50Plus {
+            hash: Some(rars::ArchiveMemberHash::Blake2sp(_)),
+            ..
+        }
+    );
+    if member.is_solid()
+        || (member.meta.is_directory
+            && (legacy || password.is_empty() || !member.meta.is_encrypted))
+        || member.meta.is_redirection
+        || member.meta.is_split_before
+        || member.meta.is_split_after
+        || member.meta.unpacked_size != size
+        || (member.crc32().is_none() && !verified_hash)
+    {
+        return None;
+    }
+    Some(archive)
+}
+
+/// Independently verified, bounded output. Sink bytes are provisional until reading
+/// through EOF succeeds: a CRC/hash error may be reported after the last payload byte.
+pub(crate) fn stream_molt_rar(
+    block: &[u8],
+    size: u64,
+    legacy: bool,
+    mut consume: impl FnMut(&[u8]) -> Option<()>,
+) -> Option<()> {
+    use std::io::Read;
+    if size > 256 * 1024 * 1024 {
+        return None;
+    }
+    let archive = molt_rar_frame(block, size, &[], legacy)?;
+    if archive.members().next()?.meta.is_encrypted {
+        return None;
+    }
+    let mut reader = archive.open_member(0, molt_options(&[], size)).ok()?;
+    let mut buf = vec![0; 64 * 1024];
+    let mut left = size;
+    loop {
+        let n = reader.read(&mut buf).ok()?;
+        if n == 0 {
+            return (left == 0).then_some(());
+        }
+        left = left.checked_sub(n as u64)?;
+        consume(&buf[..n])?;
+    }
+}
+
+#[test]
+fn molt_accepts_only_verifiable_rar5_hashes() {
+    for version in [ArchiveVersion::Rar50, ArchiveVersion::Rar70] {
+        let mut writer = Builder::new(version)
+            .compression_level(Some(0))
+            .blake2sp(true);
+        let payload = b"independent member with a RAR5 file hash".repeat(10);
+        writer
+            .add_bytes(b"file".to_vec(), payload.clone(), None, None)
+            .unwrap();
+        let mut data = Vec::new();
+        writer
+            .write_to(&mut data, &WriterResources::default(), None)
+            .unwrap();
+        let archive =
+            ArchiveReader::read_with_options(&data, ArchiveReadOptions::default()).unwrap();
+        let member = archive.member_refs().next().unwrap();
+        assert!(matches!(
+            member.to_owned().detail,
+            rars::ArchiveMemberDetail::Rar50Plus {
+                hash: Some(rars::ArchiveMemberHash::Blake2sp(_)),
+                ..
+            }
+        ));
+        let start = member.header_offset().unwrap() as usize;
+        let end = member.packed_range().end as usize;
+        let member_block = &data[start..end];
+        assert_eq!(
+            decode_molt_rar(member_block, payload.len(), &[], false),
+            Some(payload.clone())
+        );
+        let mut corrupt = member_block.to_vec();
+        *corrupt.last_mut().unwrap() ^= 0x80;
+        assert!(decode_molt_rar(&corrupt, payload.len(), &[], false).is_none());
+    }
+}
+
+#[test]
+fn molt_authenticates_empty_encrypted_rar5_directory_records() {
+    let mut writer = Builder::new(ArchiveVersion::Rar50).password(Some(b"known fixture".to_vec()));
+    writer.add_directory(b"empty".to_vec(), None, None).unwrap();
+    let mut bytes = Vec::new();
+    writer
+        .write_to(&mut bytes, &WriterResources::default(), None)
+        .unwrap();
+    let archive = ArchiveReader::read(&bytes).unwrap();
+    let directory = archive.member_refs().next().unwrap();
+    assert!(directory.to_owned().meta.is_directory);
+    let block =
+        &bytes[directory.header_offset().unwrap() as usize..directory.packed_range().end as usize];
+    assert_eq!(
+        decode_molt_rar(block, 0, b"known fixture", false),
+        Some(Vec::new())
+    );
+    assert!(decode_molt_rar(block, 0, b"wrong", false).is_none());
+    assert!(decode_molt_rar(block, 0, b"", false).is_none());
+}
+
+#[test]
+fn molt_streams_verified_output_in_bounded_chunks_and_stops_on_sink_failure() {
+    let payload = b"0123456789abcdef".repeat(1 << 14);
+    for version in [
+        ArchiveVersion::Rar40,
+        ArchiveVersion::Rar50,
+        ArchiveVersion::Rar70,
+    ] {
+        let mut writer = Builder::new(version).compression_level(Some(3));
+        writer
+            .add_bytes(b"x".to_vec(), payload.clone(), None, None)
+            .unwrap();
+        let mut bytes = Vec::new();
+        writer
+            .write_to(&mut bytes, &WriterResources::default(), None)
+            .unwrap();
+        let archive = ArchiveReader::read(&bytes).unwrap();
+        let member = archive.member_refs().next().unwrap();
+        let block =
+            &bytes[member.header_offset().unwrap() as usize..member.packed_range().end as usize];
+        let legacy = version == ArchiveVersion::Rar40;
+        let mut offset = 0;
+        stream_molt_rar(block, payload.len() as u64, legacy, |chunk| {
+            assert!(chunk.len() <= 64 * 1024);
+            assert_eq!(chunk, &payload[offset..offset + chunk.len()]);
+            offset += chunk.len();
+            Some(())
+        })
+        .unwrap();
+        assert_eq!(offset, payload.len());
+        assert!(stream_molt_rar(block, payload.len() as u64, legacy, |_| None).is_none());
+        assert!(stream_molt_rar(block, u64::MAX, legacy, |_| Some(())).is_none());
+    }
 }
 
 fn rar50_scratch_cap(limits: &Limits) -> u64 {

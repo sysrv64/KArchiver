@@ -1752,7 +1752,7 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceSt
     if !(4096..=32 * 1024 * 1024).contains(&dictionary) {
         return false;
     }
-    stream_codec(env, source, sink, dictionary, size)
+    stream_codec(env, source, sink, dictionary, 0, size)
 }
 
 #[unsafe(no_mangle)]
@@ -1766,7 +1766,22 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceSt
     codec: jint,
     size: jlong,
 ) -> jboolean {
-    stream_codec(env, source, sink, codec, size)
+    stream_codec(env, source, sink, codec, 0, size)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceStreamFilteredCodec<
+    'local,
+>(
+    env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    source: jni::objects::JObject<'local>,
+    sink: jni::objects::JObject<'local>,
+    codec: jint,
+    filter: jint,
+    size: jlong,
+) -> jboolean {
+    stream_codec(env, source, sink, codec, filter, size)
 }
 
 fn stream_codec<'local>(
@@ -1774,6 +1789,7 @@ fn stream_codec<'local>(
     source: jni::objects::JObject<'local>,
     sink: jni::objects::JObject<'local>,
     codec: jint,
+    filter: jint,
     size: jlong,
 ) -> jboolean {
     use std::io::BufReader;
@@ -1790,18 +1806,33 @@ fn stream_codec<'local>(
             };
             let reader = BufReader::with_capacity(MOLT_CHUNK, input);
             match codec {
-                -1 => pump_decoder(flate2::bufread::DeflateDecoder::new(reader), |d| d.get_mut(), sink, size),
-                -2 => pump_decoder(bzip2::bufread::BzDecoder::new(reader), |d| d.get_mut(), sink, size),
+                -1 => pump_filtered(
+                    flate2::bufread::DeflateDecoder::new(reader),
+                    |d| d.get_mut(),
+                    sink,
+                    size,
+                    filter,
+                ),
+                -2 => pump_filtered(
+                    bzip2::bufread::BzDecoder::new(reader),
+                    |d| d.get_mut(),
+                    sink,
+                    size,
+                    filter,
+                ),
                 -3 => {
-                    let mut decoder = zstd::stream::read::Decoder::with_buffer(reader).ok()?.single_frame();
+                    let mut decoder = zstd::stream::read::Decoder::with_buffer(reader)
+                        .ok()?
+                        .single_frame();
                     decoder.window_log_max(25).ok()?;
-                    pump_decoder(decoder, |d| d.get_mut(), sink, size)
+                    pump_filtered(decoder, |d| d.get_mut(), sink, size, filter)
                 }
-                4096..=33_554_432 => pump_decoder(
+                4096..=33_554_432 => pump_filtered(
                     lzma_rust2::Lzma2Reader::new(reader, codec as u32, None),
                     |d| d.inner_mut(),
                     sink,
                     size,
+                    filter,
                 ),
                 _ => None,
             }
@@ -1810,6 +1841,35 @@ fn stream_codec<'local>(
         .flatten()
         .is_some()
     })
+}
+
+fn pump_filtered<'env, 'local: 'env, D: std::io::Read>(
+    decoder: D,
+    reader: impl Fn(&mut D) -> &mut std::io::BufReader<MoltInput<'env, 'local>>,
+    sink: jni::objects::JObject<'local>,
+    size: i64,
+    filter: i32,
+) -> Option<()> {
+    use lzma_rust2::filter::{bcj::BcjReader, delta::DeltaReader};
+    match filter {
+        0 => pump_decoder(decoder, reader, sink, size),
+        1..=256 => pump_decoder(
+            DeltaReader::new(decoder, filter as usize),
+            |d| reader(d.inner_mut()),
+            sink,
+            size,
+        ),
+        -4..=-1 => {
+            let filtered = match filter {
+                -1 => BcjReader::new_x86(decoder, 0),
+                -2 => BcjReader::new_arm(decoder, 0),
+                -3 => BcjReader::new_arm_thumb(decoder, 0),
+                _ => BcjReader::new_arm64(decoder, 0),
+            };
+            pump_decoder(filtered, |d| reader(d.inner_mut()), sink, size)
+        }
+        _ => None,
+    }
 }
 
 fn pump_decoder<'env, 'local: 'env, D: std::io::Read>(
@@ -1893,6 +1953,48 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceDe
         .ok()
         .flatten()
         .unwrap_or_default()
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceStreamRar<'local>(
+    env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    block: JByteArray<'local>,
+    size: jlong,
+    legacy: jboolean,
+    sink: jni::objects::JObject<'local>,
+) -> jboolean {
+    use jni::{JValue, jni_sig, jni_str};
+    with_safe_env(env, |env| {
+        catch_unwind(AssertUnwindSafe(|| {
+            let size = u64::try_from(size).ok()?;
+            let input = read_content_bytes(env, &block).ok()?;
+            let array = env.new_byte_array(MOLT_CHUNK).ok()?;
+            let mut scratch = vec![0i8; MOLT_CHUNK];
+            crate::backend::rar::stream_molt_rar(&input.0, size, legacy, |bytes| {
+                let chunk = scratch.get_mut(..bytes.len())?;
+                for (out, b) in chunk.iter_mut().zip(bytes) {
+                    *out = *b as i8;
+                }
+                array.set_region(env, 0, chunk).ok()?;
+                env.call_method(
+                    &sink,
+                    jni_str!("write"),
+                    jni_sig!("([BII)V"),
+                    &[
+                        JValue::Object(&array),
+                        JValue::Int(0),
+                        JValue::Int(chunk.len() as i32),
+                    ],
+                )
+                .ok()?;
+                Some(())
+            })
+        }))
+        .ok()
+        .flatten()
+        .is_some()
     })
 }
 

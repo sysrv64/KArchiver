@@ -22,6 +22,7 @@ internal object MoltStream {
         codec: Int,
         checkCancelled: () -> Unit,
         decrypt: ((ByteArray, Int, Int) -> Unit)? = null,
+        filter: Int = 0,
         consume: (ByteArray, Int, Int) -> Unit
     ) {
         var position = offset
@@ -57,7 +58,12 @@ internal object MoltStream {
                 written += len
             }
         }
-        if (!RustBridge.lowspaceStreamCodec(input, output, codec, size) ||
+        val decoded = if (filter == 0) {
+            RustBridge.lowspaceStreamCodec(input, output, codec, size)
+        } else {
+            RustBridge.lowspaceStreamFilteredCodec(input, output, codec, filter, size)
+        }
+        if (!decoded ||
             position != end || written != size || (expectedCrc != null && crc.value != expectedCrc)
         ) {
             throw LowSpaceException(LowSpaceFailure.VERIFY_FAILED, "Compressed stream verification failed")

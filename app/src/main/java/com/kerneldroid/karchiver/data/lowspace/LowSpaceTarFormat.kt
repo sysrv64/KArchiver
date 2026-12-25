@@ -138,8 +138,14 @@ internal object LowSpaceTarFormat {
             if (isDir && effectiveSize != 0L) {
                 throw LowSpaceException(LowSpaceFailure.BAD_FORMAT, "TAR directory has a data payload")
             }
-            val normalized = LowSpaceZipFormat.sanitizeRelativePath(rawName, isDir)
-                ?: throw LowSpaceException(LowSpaceFailure.UNSAFE_PATH, "Unsafe TAR entry path: $rawName")
+            // GNU/bsdtar archiving "." stores a root directory and "./" before each child.
+            // Strip just that POSIX spelling, then run the same path and collision checks.
+            val normalized = if (typeFlag == '5' && (rawName == "." || rawName == "./")) {
+                "" // The destination already represents this directory.
+            } else {
+                LowSpaceZipFormat.sanitizeRelativePath(rawName.removePrefix("./"), isDir)
+                    ?: throw LowSpaceException(LowSpaceFailure.UNSAFE_PATH, "Unsafe TAR entry path: $rawName")
+            }
 
             if (!isDir && normalized.isNotEmpty()) {
                 val key = LowSpaceZipFormat.collisionKey(normalized)
