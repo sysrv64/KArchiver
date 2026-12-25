@@ -902,26 +902,30 @@ fun ArchiveExplorerRoute(
                 }
             }
         }
-        if (!writable && !state.isLoading) {
-            Surface(
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+        val readOnlyBanner: (@Composable () -> Unit)? = if (!writable && !state.isLoading) {
+            {
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
                 ) {
-                    Icon(AppSymbols.Lock, null, Modifier.size(20.dp))
-                    Text(
-                        text = stringResource(R.string.archive_read_only),
-                        style = MaterialTheme.typography.bodyMedium,
-                        modifier = Modifier.weight(1f)
-                    )
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(AppSymbols.Lock, null, Modifier.size(20.dp))
+                        Text(
+                            text = stringResource(R.string.archive_read_only),
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
                 }
             }
+        } else {
+            null
         }
         Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
             ArchiveFolderContent(insidePath = state.insidePath) {
@@ -934,21 +938,28 @@ fun ArchiveExplorerRoute(
                         }
                     }
                     state.rows.isEmpty() -> {
-                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Icon(
-                                    AppSymbols.FolderOpen, null,
-                                    modifier = Modifier.size(56.dp),
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                Text(
-                                    stringResource(R.string.archive_empty_folder),
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
+                        Column(Modifier.fillMaxSize()) {
+                            if (readOnlyBanner != null) {
+                                Box(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+                                    readOnlyBanner()
+                                }
+                            }
+                            Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        AppSymbols.FolderOpen, null,
+                                        modifier = Modifier.size(56.dp),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Text(
+                                        stringResource(R.string.archive_empty_folder),
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
                             }
                         }
                     }
@@ -965,6 +976,7 @@ fun ArchiveExplorerRoute(
                             }
                             vm.setSelection(rels)
                         },
+                        headerContent = readOnlyBanner,
                         enableThumbnails = false
                     )
                     else -> FileGrid(
@@ -979,6 +991,7 @@ fun ArchiveExplorerRoute(
                             }
                             vm.setSelection(rels)
                         },
+                        headerContent = readOnlyBanner,
                         enableThumbnails = false
                     )
                 }

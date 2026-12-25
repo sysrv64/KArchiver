@@ -1,0 +1,389 @@
+package com.kerneldroid.karchiver.presentation.browser
+
+import android.content.Context
+import androidx.compose.animation.animateContentSize
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.kerneldroid.karchiver.KArchiverApp
+import com.kerneldroid.karchiver.R
+import com.kerneldroid.karchiver.data.log.KLog
+import com.kerneldroid.karchiver.presentation.components.AppSymbols
+import com.kerneldroid.karchiver.presentation.components.Icon
+import com.kerneldroid.karchiver.presentation.components.PasswordErrorKind
+import com.kerneldroid.karchiver.presentation.components.classifyPasswordError
+import com.kerneldroid.karchiver.ui.theme.KArchiverMotion
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.Locale
+import kotlin.coroutines.resume
+
+private val splitNumberedRegex = Regex("""^(.+\.(?:zip|7z)\.)([0-9]+)$""")
+private val splitRarPartRegex = Regex("""^(.+\.part)([0-9]+)\.rar$""")
+private val splitClassicRegex = Regex("""^(.+)\.([zr])([0-9]{2,})$""")
+
+private data class SplitSelectionKey(
+    val parent: String,
+    val family: String,
+    val priority: Int,
+    val index: Int
+)
+
+private fun splitSelectionKey(file: File): SplitSelectionKey? {
+    val parent = file.parent.orEmpty()
+    val name = file.name.lowercase(Locale.ROOT)
+    splitNumberedRegex.matchEntire(name)?.destructured?.let { (prefix, digits) ->
+        return SplitSelectionKey(parent, "num:$prefix", 1, digits.toIntOrNull() ?: Int.MAX_VALUE)
+    }
+    splitRarPartRegex.matchEntire(name)?.destructured?.let { (prefix, digits) ->
+        return SplitSelectionKey(parent, "part:$prefix", 1, digits.toIntOrNull() ?: Int.MAX_VALUE)
+    }
+    splitClassicRegex.matchEntire(name)?.destructured?.let { (stem, letter, digits) ->
+        val ext = if (letter == "r") "rar" else "zip"
+        return SplitSelectionKey(parent, "classic:$stem.$ext", 1, digits.toIntOrNull() ?: Int.MAX_VALUE)
+    }
+    if (name.endsWith(".zip") || name.endsWith(".rar")) {
+        return SplitSelectionKey(parent, "classic:$name", 0, 0)
+    }
+    return null
+}
+
+/**
+ * Collapses multiple selected volumes of the same split archive into a single primary volume
+ * (preferring the `.zip`/`.rar` anchor or the lowest numbered part) while preserving order.
+ */
+internal fun dedupeSplitArchiveSelections(files: List<File>): List<File> {
+    if (files.size <= 1) return files
+    val winners = LinkedHashMap<String, Pair<SplitSelectionKey, File>>()
+    val order = ArrayList<Any>(files.size)
+    for (file in files) {
+        val key = splitSelectionKey(file)
+        if (key == null) {
+            order += file
+            continue
+        }
+        val groupKey = "${key.parent}\u0000${key.family}"
+        val existing = winners[groupKey]
+        if (existing == null) {
+            winners[groupKey] = key to file
+            order += groupKey
+        } else if (key.priority < existing.first.priority ||
+            (key.priority == existing.first.priority && key.index < existing.first.index)
+        ) {
+            winners[groupKey] = key to file
+        }
+    }
+    return order.map { slot ->
+        if (slot is String) winners.getValue(slot).second else slot as File
+    }
+}
+
+@Composable
+internal fun BatchExtractDialog(
+    vm: BrowserViewModel,
+    currentDir: File,
+    archives: List<File>,
+    onDismiss: () -> Unit,
+    onStarted: () -> Unit,
+    snackbar: SnackbarHostState,
+    scope: CoroutineScope
+) {
+    if (archives.isEmpty()) return
+    val context = LocalContext.current
+    val haptics = LocalHapticFeedback.current
+    val uniqueArchives = remember(archives) { dedupeSplitArchiveSelections(archives) }
+    val splitGrouped = uniqueArchives.size < archives.size
+    val selectionKey = remember(uniqueArchives) { uniqueArchives.joinToString("\n") { it.absolutePath } }
+
+    var extractDest by remember(selectionKey) { mutableStateOf(ExtractDest.NEW_FOLDER) }
+    var customDir by remember(selectionKey) { mutableStateOf<File?>(null) }
+    var customSubfolders by remember(selectionKey) { mutableStateOf(true) }
+    var password by remember(selectionKey) { mutableStateOf("") }
+    var showFolderPicker by remember(selectionKey) { mutableStateOf(false) }
+
+    val baseDir by produceState(
+        initialValue = safeExtractBaseDirFast(context, uniqueArchives.first(), currentDir),
+        selectionKey,
+        currentDir.absolutePath
+    ) {
+        value = withContext(Dispatchers.IO) {
+            safeExtractBaseDir(context, uniqueArchives.first(), currentDir)
+        }
+    }
+
+    if (showFolderPicker) {
+        FolderPickerDialog(
+            startDir = customDir ?: baseDir,
+            vm = vm,
+            onPick = {
+                customDir = it
+                extractDest = ExtractDest.CUSTOM
+                showFolderPicker = false
+            },
+            onDismiss = { showFolderPicker = false }
+        )
+        return
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = { Icon(AppSymbols.FolderOpen, null) },
+        title = {
+            Text(
+                text = pluralStringResource(
+                    R.plurals.browser_batch_extract_title,
+                    uniqueArchives.size,
+                    uniqueArchives.size
+                ),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState())
+                    .animateContentSize(animationSpec = KArchiverMotion.snappySize),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        val previewCount = 4
+                        uniqueArchives.take(previewCount).forEach { archive ->
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    AppSymbols.Archive,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = archive.name,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        if (uniqueArchives.size > previewCount) {
+                            Text(
+                                text = stringResource(
+                                    R.string.browser_batch_extract_more,
+                                    uniqueArchives.size - previewCount
+                                ),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+                if (splitGrouped) {
+                    Text(
+                        text = stringResource(R.string.browser_batch_extract_split_note),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Text(stringResource(R.string.browser_destination), style = MaterialTheme.typography.labelLarge)
+                ExtractDestRow(
+                    selected = extractDest == ExtractDest.NEW_FOLDER,
+                    title = stringResource(R.string.browser_batch_extract_separate_folders),
+                    subtitle = stringResource(R.string.browser_batch_extract_separate_folders_sub, baseDir.absolutePath),
+                    onSelect = { extractDest = ExtractDest.NEW_FOLDER }
+                )
+                ExtractDestRow(
+                    selected = extractDest == ExtractDest.HERE,
+                    title = stringResource(R.string.browser_extract_here),
+                    subtitle = baseDir.absolutePath,
+                    onSelect = { extractDest = ExtractDest.HERE }
+                )
+                ExtractDestRow(
+                    selected = extractDest == ExtractDest.CUSTOM,
+                    title = stringResource(R.string.browser_choose_folder),
+                    subtitle = customDir?.absolutePath ?: stringResource(R.string.browser_tap_to_pick_folder),
+                    onSelect = {
+                        extractDest = ExtractDest.CUSTOM
+                        showFolderPicker = true
+                    }
+                )
+                if (extractDest == ExtractDest.CUSTOM) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable {
+                                haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
+                                customSubfolders = !customSubfolders
+                            }
+                            .padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Checkbox(checked = customSubfolders, onCheckedChange = { customSubfolders = it })
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            stringResource(R.string.browser_batch_extract_subfolder_toggle),
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                    }
+                }
+                Spacer(Modifier.height(2.dp))
+                PasswordField(
+                    value = password,
+                    onValueChange = { password = it },
+                    label = stringResource(R.string.browser_batch_extract_password_hint)
+                )
+            }
+        },
+        confirmButton = {
+            val destReady = extractDest != ExtractDest.CUSTOM || customDir != null
+            Button(
+                enabled = destReady,
+                onClick = {
+                    val chosenMode = extractDest
+                    val chosenCustom = customDir
+                    val chosenSubfolders = customSubfolders
+                    val chosenPassword = password
+                    val targetBase = baseDir
+                    val appContext = context.applicationContext
+                    val runnerScope = (appContext as? KArchiverApp)?.appScope ?: scope
+                    val batch = uniqueArchives.toList()
+                    onDismiss()
+                    onStarted()
+                    runBatchExtraction(
+                        appContext = appContext,
+                        vm = vm,
+                        runnerScope = runnerScope,
+                        uiScope = scope,
+                        snackbar = snackbar,
+                        archives = batch,
+                        mode = chosenMode,
+                        baseDir = targetBase,
+                        customDir = chosenCustom,
+                        customSubfolders = chosenSubfolders,
+                        password = chosenPassword
+                    )
+                }
+            ) {
+                Text(stringResource(R.string.action_extract))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.action_cancel))
+            }
+        }
+    )
+}
+
+/**
+ * Runs batch extraction sequentially so BrowserViewModel's single conflict-resolution slot
+ * is never overwritten when multiple archives report filename collisions.
+ */
+private fun runBatchExtraction(
+    appContext: Context,
+    vm: BrowserViewModel,
+    runnerScope: CoroutineScope,
+    uiScope: CoroutineScope,
+    snackbar: SnackbarHostState,
+    archives: List<File>,
+    mode: ExtractDest,
+    baseDir: File,
+    customDir: File?,
+    customSubfolders: Boolean,
+    password: String
+) {
+    runnerScope.launch {
+        var succeeded = 0
+        var failed = 0
+        var passwordErrors = 0
+        for (archive in archives) {
+            val rootDir = when (mode) {
+                ExtractDest.HERE, ExtractDest.NEW_FOLDER -> baseDir
+                ExtractDest.CUSTOM -> customDir ?: baseDir
+            }
+            val useSubfolder = mode == ExtractDest.NEW_FOLDER ||
+                (mode == ExtractDest.CUSTOM && customSubfolders)
+            val dest = if (useSubfolder) File(rootDir, safeExtractionFolderName(archive.name)) else rootDir
+            val result = suspendCancellableCoroutine<Result<Unit>> { cont ->
+                vm.startExtractTo(appContext, archive, dest, password) { res, _ ->
+                    if (cont.isActive) cont.resume(res)
+                }
+            }
+            if (result.isSuccess) {
+                succeeded++
+            } else {
+                failed++
+                val err = result.exceptionOrNull()
+                if (classifyPasswordError(err) != PasswordErrorKind.NONE) {
+                    passwordErrors++
+                }
+                KLog.w("BatchExtract", "Failed extracting ${archive.name}", err)
+            }
+        }
+        val total = archives.size
+        val message = when {
+            failed == 0 -> appContext.resources.getQuantityString(
+                R.plurals.browser_batch_extract_done, succeeded, succeeded
+            )
+            succeeded == 0 -> appContext.getString(R.string.browser_batch_extract_failed_all, total)
+            passwordErrors > 0 -> appContext.getString(
+                R.string.browser_batch_extract_partial_pw, succeeded, total, passwordErrors
+            )
+            else -> appContext.getString(
+                R.string.browser_batch_extract_partial, succeeded, total, failed
+            )
+        }
+        uiScope.launch {
+            snackbar.showSnackbar(message)
+        }
+    }
+}

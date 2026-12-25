@@ -11,6 +11,7 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
@@ -677,7 +678,9 @@ internal fun BrowserExtractFlows(
 
                         ExtractDialogMode.OPTIONS -> {
                             Column(
-                                modifier = Modifier.verticalScroll(rememberScrollState()),
+                                modifier = Modifier
+                                    .verticalScroll(rememberScrollState())
+                                    .animateContentSize(animationSpec = KArchiverMotion.snappySize),
                                 verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 Text(stringResource(R.string.browser_destination), style = MaterialTheme.typography.labelLarge)
@@ -814,7 +817,7 @@ internal fun BrowserExtractFlows(
                                         modifier = Modifier.padding(horizontal = 4.dp)
                                     )
                                 } else {
-                                    if (deletionPlan != null && access?.route == LowSpaceRoute.DIRECT) {
+                                    if (deletionPlan != null && displayAccess?.route == LowSpaceRoute.DIRECT) {
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
@@ -905,7 +908,7 @@ internal fun BrowserExtractFlows(
                                 (!lowSpacePlan.requiresPassword || password.isNotEmpty())
                             )
                         Button(
-                            enabled = destReady && lowReady && access != null,
+                            enabled = destReady && lowReady && displayAccess != null,
                             onClick = {
                                 val dest = when (extractDest) {
                                     ExtractDest.HERE -> extractBaseDir
@@ -913,7 +916,7 @@ internal fun BrowserExtractFlows(
                                     ExtractDest.CUSTOM -> extractCustomDir
                                 } ?: return@Button
                                 if (useLowSpaceMode) {
-                                    if (!lowReady) return@Button
+                                    if (!lowReady || access == null) return@Button
                                     launchLowSpace(dest, resumeOnly = false)
                                     return@Button
                                 }

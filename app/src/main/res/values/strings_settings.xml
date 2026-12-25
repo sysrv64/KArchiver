@@ -67,7 +67,7 @@
     <string name="settings_search_in_content">Search inside file contents</string>
     <string name="settings_search_in_content_subtitle">Plain queries also match text inside files, not only names.</string>
     <string name="settings_search_in_archives">Sift · Search inside archives</string>
-    <string name="settings_search_in_archives_subtitle">Search entry names and eligible text inside supported archives.</string>
+    <string name="settings_search_in_archives_subtitle">Enables Sift for archive:/entry:/content: filters (and plain queries when Search inside file contents is on).</string>
     <string name="settings_search_case_sensitive">Case-sensitive content search</string>
     <string name="settings_search_case_sensitive_subtitle">Match the exact letter case when scanning file and entry contents.</string>
     <string name="settings_scan_limit">Per-file content scan limit</string>

@@ -284,4 +284,25 @@
     <string name="browser_incoming_retry">Выбрать папку</string>
     <string name="browser_incoming_save_title">Сохранить %1$s</string>
     <string name="browser_incoming_save_here">Сохранить здесь</string>
+    <plurals name="browser_batch_extract_title">
+        <item quantity="one">Распаковать %1$d архив</item>
+        <item quantity="few">Распаковать %1$d архива</item>
+        <item quantity="many">Распаковать %1$d архивов</item>
+        <item quantity="other">Распаковать %1$d архивов</item>
+    </plurals>
+    <string name="browser_batch_extract_separate_folders">Отдельные папки</string>
+    <string name="browser_batch_extract_separate_folders_sub">Подпапка для каждого архива в %1$s</string>
+    <string name="browser_batch_extract_more">и ещё %1$d</string>
+    <string name="browser_batch_extract_subfolder_toggle">Создавать подпапку для каждого архива</string>
+    <string name="browser_batch_extract_password_hint">Пароль (если общий для архивов)</string>
+    <string name="browser_batch_extract_split_note">Дублирующиеся тома многотомных архивов объединены автоматически.</string>
+    <plurals name="browser_batch_extract_done">
+        <item quantity="one">Распакован %1$d архив</item>
+        <item quantity="few">Распакованы %1$d архива</item>
+        <item quantity="many">Распаковано %1$d архивов</item>
+        <item quantity="other">Распаковано %1$d архивов</item>
+    </plurals>
+    <string name="browser_batch_extract_partial">Распаковано %1$d из %2$d архивов (ошибок: %3$d)</string>
+    <string name="browser_batch_extract_partial_pw">Распаковано %1$d из %2$d архивов (нужен пароль: %3$d)</string>
+    <string name="browser_batch_extract_failed_all">Не удалось распаковать архивов: %1$d</string>
 </resources>

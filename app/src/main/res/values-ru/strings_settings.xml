@@ -67,7 +67,7 @@
     <string name="settings_search_in_content">Искать в содержимом файлов</string>
     <string name="settings_search_in_content_subtitle">Обычные запросы также совпадают с текстом внутри файлов, а не только с именами.</string>
     <string name="settings_search_in_archives">Sift · Искать в архивах</string>
-    <string name="settings_search_in_archives_subtitle">Поиск по именам записей и тексту внутри поддерживаемых архивов.</string>
+    <string name="settings_search_in_archives_subtitle">Включает Sift для фильтров archive:/entry:/content: (и обычных запросов, если включён поиск в содержимом файлов).</string>
     <string name="settings_search_case_sensitive">Поиск по содержимому с учётом регистра</string>
     <string name="settings_search_case_sensitive_subtitle">Учитывать точный регистр букв при сканировании содержимого файлов и записей.</string>
     <string name="settings_scan_limit">Лимит сканирования содержимого на файл</string>

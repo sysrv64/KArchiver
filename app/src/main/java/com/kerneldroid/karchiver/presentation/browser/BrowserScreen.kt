@@ -202,6 +202,7 @@ fun BrowserScreen(
     var openWithOriginalFile by remember { mutableStateOf<File?>(null) }
     var openWithApps by remember { mutableStateOf<List<ResolveInfo>>(emptyList()) }
     var pendingExtract by remember { mutableStateOf<File?>(null) }
+    var pendingBatchExtract by remember { mutableStateOf<List<File>>(emptyList()) }
     var createKind by remember { mutableStateOf<CreateKind?>(null) }
     var fabMenuExpanded by rememberSaveable { mutableStateOf(false) }
     val canCreate = !searchActive && !state.isSelectionMode && vm.clipboard == null && state.accessIssue == null
@@ -236,7 +237,10 @@ fun BrowserScreen(
         vm.updateSelectedSize(selectedItems)
     }
     val selectedSizeBytes = selectedSize.bytes
-    val singleArchive = selectedItems.singleOrNull()?.takeIf { FormatRegistry.isArchiveFile(it.name) }
+    val selectedArchives = remember(selectedItems) {
+        selectedItems.filter { FormatRegistry.isArchiveFile(it.name) }
+    }
+    val allSelectedAreArchives = selectedItems.isNotEmpty() && selectedArchives.size == selectedItems.size
 
     fun openItem(item: FileItem) {
         when {
@@ -385,7 +389,7 @@ fun BrowserScreen(
                 !(searchActive || state.isSelectionMode || fabMenuExpanded || showSortSheet ||
                     showVolumePicker || showCompressDialog || showDeleteConfirm || showBatchRename ||
                     propsFile != null || renameFile != null || openWithFile != null ||
-                    pendingExtract != null || createKind != null || externalFile != null ||
+                    pendingExtract != null || pendingBatchExtract.isNotEmpty() || createKind != null || externalFile != null ||
                     preview.file != null || verifyActive || conflict != null || dialogVisible) &&
                     isBrowserRefreshShortcut(
                         event.nativeKeyEvent.keyCode,
@@ -716,7 +720,10 @@ fun BrowserScreen(
             if (showLoadingUi) {
                 LinearWavyProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 6.dp))
             }
-            if (state.searchDeep && state.query.isNotBlank()) {
+            val hasSearchStatus = state.searchDeep && state.query.isNotBlank()
+            val accessBannerIssue = state.accessIssue
+            val hasAccessBanner = accessBannerIssue != null && state.items.isNotEmpty()
+            val searchStatusBanner: @Composable () -> Unit = {
                 val scanned = pluralStringResource(
                     if (state.searchCapped) R.plurals.browser_scanned_files_limit else R.plurals.browser_scanned_files,
                     state.searchScanned, state.searchScanned
@@ -729,17 +736,27 @@ fun BrowserScreen(
                     ),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)
                 )
             }
-            val accessBannerIssue = state.accessIssue
-            if (accessBannerIssue != null && state.items.isNotEmpty()) {
-                AccessIssueBanner(
-                    issue = accessBannerIssue,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 6.dp)
-                )
+            val listHeaderContent: (@Composable () -> Unit)? = when {
+                chipMode != 2 || hasSearchStatus || hasAccessBanner -> {
+                    {
+                        Column(Modifier.fillMaxWidth()) {
+                            if (chipMode != 2) browserChipsHeader()
+                            if (hasSearchStatus) searchStatusBanner()
+                            if (hasAccessBanner && accessBannerIssue != null) {
+                                AccessIssueBanner(
+                                    issue = accessBannerIssue,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 4.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+                else -> null
             }
             val showPullInfo = state.accessIssue == null &&
                 (pullRefreshState.distanceFraction > 0.08f || refreshing)
@@ -789,12 +806,20 @@ fun BrowserScreen(
                         val upAction: (() -> Unit)? = if (vm.canGoUp()) { { vm.navigateUp() } } else null
                         val accessIssue = state.accessIssue
                         when {
-                            state.items.isEmpty() && (showLoadingUi || (state.isLoading && state.searchDeep)) -> Unit
+                            state.items.isEmpty() && (showLoadingUi || (state.isLoading && state.searchDeep)) -> {
+                                if (hasSearchStatus) {
+                                    Box(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
+                                        searchStatusBanner()
+                                    }
+                                }
+                            }
                             state.items.isEmpty() && upAction == null && accessIssue != null ->
                                 AccessBlockedState(issue = accessIssue)
                             state.items.isEmpty() && upAction == null -> Column(Modifier.fillMaxSize()) {
-                                Box(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)) {
-                                    browserChipsHeader()
+                                if (listHeaderContent != null) {
+                                    Box(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)) {
+                                        listHeaderContent()
+                                    }
                                 }
                                 Box(Modifier.fillMaxWidth().weight(1f)) {
                                     EmptyState(query = state.query)
@@ -809,7 +834,7 @@ fun BrowserScreen(
                                 equalShapes = equalShapes,
                                 onSelectionChange = vm::setSelection,
                                 tabletGridState = tabletGridState,
-                                headerContent = if (chipMode == 2) null else browserChipsHeader,
+                                headerContent = listHeaderContent,
                                 contextActions = itemContextActions,
                                 onDropUris = handleDropUris
                             )
@@ -821,7 +846,7 @@ fun BrowserScreen(
                                 onNavigateUp = upAction,
                                 equalShapes = equalShapes,
                                 onSelectionChange = vm::setSelection,
-                                headerContent = if (chipMode == 2) null else browserChipsHeader,
+                                headerContent = listHeaderContent,
                                 contextActions = itemContextActions,
                                 onDropUris = handleDropUris
                             )
@@ -833,7 +858,7 @@ fun BrowserScreen(
                         .align(Alignment.BottomCenter)
                         .navigationBarsPadding(),
                     visible = state.isSelectionMode,
-                    canExtract = singleArchive != null,
+                    canExtract = allSelectedAreArchives,
                     onCopy = {
                         haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
                         vm.copySelection()
@@ -850,7 +875,13 @@ fun BrowserScreen(
                         }
                     },
                     onCompress = { showCompressDialog = true },
-                    onExtract = { pendingExtract = singleArchive?.file },
+                    onExtract = {
+                        if (selectedArchives.size == 1) {
+                            pendingExtract = selectedArchives.first().file
+                        } else if (selectedArchives.size > 1) {
+                            pendingBatchExtract = selectedArchives.map { it.file }
+                        }
+                    },
                     onShare = null,
                     onOpenOverflow = { showOverflow = true },
                     overflowContent = {
@@ -1058,6 +1089,18 @@ fun BrowserScreen(
         snackbar = snackbar,
         scope = scope
     )
+
+    if (pendingBatchExtract.isNotEmpty()) {
+        BatchExtractDialog(
+            vm = vm,
+            currentDir = state.currentDir,
+            archives = pendingBatchExtract,
+            onDismiss = { pendingBatchExtract = emptyList() },
+            onStarted = { vm.clearSelection() },
+            snackbar = snackbar,
+            scope = scope
+        )
+    }
 }
 
 internal fun resolveSingleVolumeTarget(volumes: List<AppVolume>): AppVolume? =

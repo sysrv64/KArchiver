@@ -254,4 +254,19 @@
     <string name="browser_incoming_retry">选择文件夹</string>
     <string name="browser_incoming_save_title">保存 %1$s</string>
     <string name="browser_incoming_save_here">保存到此处</string>
+    <plurals name="browser_batch_extract_title">
+        <item quantity="other">解压 %1$d 个压缩包</item>
+    </plurals>
+    <string name="browser_batch_extract_separate_folders">分别解压到子文件夹</string>
+    <string name="browser_batch_extract_separate_folders_sub">在 %1$s 中为每个压缩包创建子文件夹</string>
+    <string name="browser_batch_extract_more">另有 %1$d 个</string>
+    <string name="browser_batch_extract_subfolder_toggle">为每个压缩包创建子文件夹</string>
+    <string name="browser_batch_extract_password_hint">密码（若压缩包共用同一密码）</string>
+    <string name="browser_batch_extract_split_note">已自动合并分卷压缩包的重复选择。</string>
+    <plurals name="browser_batch_extract_done">
+        <item quantity="other">已解压 %1$d 个压缩包</item>
+    </plurals>
+    <string name="browser_batch_extract_partial">已解压 %1$d / %2$d 个压缩包（失败 %3$d 个）</string>
+    <string name="browser_batch_extract_partial_pw">已解压 %1$d / %2$d 个压缩包（%3$d 个需要密码）</string>
+    <string name="browser_batch_extract_failed_all">无法解压 %1$d 个压缩包</string>
 </resources>

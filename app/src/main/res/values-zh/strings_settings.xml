@@ -67,7 +67,7 @@
     <string name="settings_search_in_content">搜索文件内容</string>
     <string name="settings_search_in_content_subtitle">普通查询也会匹配文件内的文本，而不仅是名称。</string>
     <string name="settings_search_in_archives">Sift · 搜索压缩包内部</string>
-    <string name="settings_search_in_archives_subtitle">在支持的压缩包内搜索条目名和可读取的文本。</string>
+    <string name="settings_search_in_archives_subtitle">启用 Sift 以支持 archive:/entry:/content: 筛选（开启“搜索文件内容”后也用于普通查询）。</string>
     <string name="settings_search_case_sensitive">区分大小写的内容搜索</string>
     <string name="settings_search_case_sensitive_subtitle">扫描文件和条目内容时严格匹配字母大小写。</string>
     <string name="settings_scan_limit">单文件内容扫描上限</string>

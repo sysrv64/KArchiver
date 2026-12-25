@@ -264,4 +264,21 @@
     <string name="browser_incoming_retry">Choose folder</string>
     <string name="browser_incoming_save_title">Save %1$s</string>
     <string name="browser_incoming_save_here">Save here</string>
+    <plurals name="browser_batch_extract_title">
+        <item quantity="one">Extract %1$d archive</item>
+        <item quantity="other">Extract %1$d archives</item>
+    </plurals>
+    <string name="browser_batch_extract_separate_folders">Separate folders</string>
+    <string name="browser_batch_extract_separate_folders_sub">One subfolder per archive in %1$s</string>
+    <string name="browser_batch_extract_more">+%1$d more</string>
+    <string name="browser_batch_extract_subfolder_toggle">Create a subfolder for each archive</string>
+    <string name="browser_batch_extract_password_hint">Password (if archives share one)</string>
+    <string name="browser_batch_extract_split_note">Duplicate split volumes were grouped automatically.</string>
+    <plurals name="browser_batch_extract_done">
+        <item quantity="one">Extracted %1$d archive</item>
+        <item quantity="other">Extracted %1$d archives</item>
+    </plurals>
+    <string name="browser_batch_extract_partial">Extracted %1$d of %2$d archives (%3$d failed)</string>
+    <string name="browser_batch_extract_partial_pw">Extracted %1$d of %2$d archives (%3$d need a password)</string>
+    <string name="browser_batch_extract_failed_all">Could not extract %1$d archives</string>
 </resources>
