@@ -139,4 +139,24 @@
     <string name="library_filter_large">Large</string>
     <string name="library_trash_filter_missing">Missing</string>
     <string name="library_history_filter_frequent">Frequent</string>
+    <plurals name="library_history_paths_copied">
+        <item quantity="one">Path copied</item>
+        <item quantity="other">%1$d paths copied</item>
+    </plurals>
+    <plurals name="library_history_removed_count">
+        <item quantity="one">Removed %1$d entry</item>
+        <item quantity="other">Removed %1$d entries</item>
+    </plurals>
+    <plurals name="library_trash_restored_count">
+        <item quantity="one">Restored %1$d item</item>
+        <item quantity="other">Restored %1$d items</item>
+    </plurals>
+    <plurals name="library_trash_deleted_count">
+        <item quantity="one">Deleted %1$d item permanently</item>
+        <item quantity="other">Deleted %1$d items permanently</item>
+    </plurals>
+    <plurals name="library_trash_delete_selected_text">
+        <item quantity="one">Permanently delete %1$d selected item? This cannot be undone.</item>
+        <item quantity="other">Permanently delete %1$d selected items? This cannot be undone.</item>
+    </plurals>
 </resources>

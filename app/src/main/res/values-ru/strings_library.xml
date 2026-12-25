@@ -151,4 +151,34 @@
     <string name="library_filter_large">Крупные</string>
     <string name="library_trash_filter_missing">Потерянные</string>
     <string name="library_history_filter_frequent">Частые</string>
+    <plurals name="library_history_paths_copied">
+        <item quantity="one">Путь скопирован</item>
+        <item quantity="few">Скопировано %1$d пути</item>
+        <item quantity="many">Скопировано %1$d путей</item>
+        <item quantity="other">Скопировано %1$d путей</item>
+    </plurals>
+    <plurals name="library_history_removed_count">
+        <item quantity="one">Удалена %1$d запись</item>
+        <item quantity="few">Удалено %1$d записи</item>
+        <item quantity="many">Удалено %1$d записей</item>
+        <item quantity="other">Удалено %1$d записей</item>
+    </plurals>
+    <plurals name="library_trash_restored_count">
+        <item quantity="one">Восстановлен %1$d элемент</item>
+        <item quantity="few">Восстановлено %1$d элемента</item>
+        <item quantity="many">Восстановлено %1$d элементов</item>
+        <item quantity="other">Восстановлено %1$d элементов</item>
+    </plurals>
+    <plurals name="library_trash_deleted_count">
+        <item quantity="one">Удалён навсегда %1$d элемент</item>
+        <item quantity="few">Удалено навсегда %1$d элемента</item>
+        <item quantity="many">Удалено навсегда %1$d элементов</item>
+        <item quantity="other">Удалено навсегда %1$d элементов</item>
+    </plurals>
+    <plurals name="library_trash_delete_selected_text">
+        <item quantity="one">Безвозвратно удалить %1$d выбранный элемент? Это действие нельзя отменить.</item>
+        <item quantity="few">Безвозвратно удалить %1$d выбранных элемента? Это действие нельзя отменить.</item>
+        <item quantity="many">Безвозвратно удалить %1$d выбранных элементов? Это действие нельзя отменить.</item>
+        <item quantity="other">Безвозвратно удалить %1$d выбранных элементов? Это действие нельзя отменить.</item>
+    </plurals>
 </resources>

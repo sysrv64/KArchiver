@@ -543,10 +543,6 @@ internal fun BrowserExtractFlows(
             }
         }
 
-        if (showFolderPicker) {
-            return@let
-        }
-
         val showSpaceCheck = mode == ExtractDialogMode.SPACE_CHECK && canCheck && checkDestination != null
         val spaceRequest = if (showSpaceCheck) {
             val roots by vm.volumes.collectAsStateWithLifecycle()

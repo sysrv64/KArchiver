@@ -487,77 +487,86 @@ fun SettingsArchivesScreen(
         )
     }
 
-    if (showLevelFormatPicker) {
+    if (showLevelFormatPicker || levelFormat != null) {
+        val activeFormat = levelFormat
+        val spec = activeFormat?.let(CompressionLevels::spec)
         AlertDialog(
-            onDismissRequest = { showLevelFormatPicker = false },
-            icon = { Icon(AppSymbols.Compress, null) },
-            title = { Text(stringResource(R.string.settings_archives_choose_format_title)) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        stringResource(R.string.settings_archives_level_hint),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    formats.forEach { format ->
-                        val level = settings.compressionLevel(format)
-                        ChoiceRow(
-                            selected = false,
-                            title = format.label,
-                            subtitle = stringResource(R.string.settings_archives_current_level, "$level"),
-                            showSelection = false,
-                            onSelect = {
-                                showLevelFormatPicker = false
-                                levelFormat = format
-                            }
-                        )
-                    }
+            onDismissRequest = {
+                if (activeFormat != null) {
+                    levelFormat = null
+                } else {
+                    showLevelFormatPicker = false
                 }
             },
-            confirmButton = {
-                TextButton(onClick = { showLevelFormatPicker = false }) {
-                    Text(stringResource(R.string.action_close))
-                }
-            }
-        )
-    }
-
-    levelFormat?.let { format ->
-        val spec = CompressionLevels.spec(format)
-        if (spec != null) {
-            val current = settings.compressionLevel(format)
-            AlertDialog(
-                onDismissRequest = { levelFormat = null },
-                icon = { Icon(AppSymbols.Compress, null) },
-                title = {
-                    Text(stringResource(R.string.settings_archives_choose_level_title, format.label))
-                },
-                text = {
+            icon = { Icon(AppSymbols.Compress, null) },
+            title = {
+                Text(
+                    if (activeFormat != null && spec != null) {
+                        stringResource(R.string.settings_archives_choose_level_title, activeFormat.label)
+                    } else {
+                        stringResource(R.string.settings_archives_choose_format_title)
+                    }
+                )
+            },
+            text = {
+                if (activeFormat != null && spec != null) {
+                    val current = settings.compressionLevel(activeFormat)
                     LazyColumn(
                         modifier = Modifier.heightIn(max = 320.dp),
                         verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
                         items((spec.min..spec.max).toList(), key = { it }) { level ->
-                            val marker = compressionMarkerLabel(CompressionLevels.marker(format, level))
+                            val marker = compressionMarkerLabel(CompressionLevels.marker(activeFormat, level))
                             ChoiceRow(
                                 selected = level == current,
                                 title = "$level",
                                 subtitle = marker.takeIf { it.isNotEmpty() },
                                 onSelect = {
-                                    scope.launch { repo.setCompressionLevel(format, level) }
+                                    scope.launch { repo.setCompressionLevel(activeFormat, level) }
                                     levelFormat = null
+                                    showLevelFormatPicker = false
                                 }
                             )
                         }
                     }
-                },
-                confirmButton = {
-                    TextButton(onClick = { levelFormat = null }) {
-                        Text(stringResource(R.string.action_close))
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            stringResource(R.string.settings_archives_level_hint),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        formats.forEach { format ->
+                            val level = settings.compressionLevel(format)
+                            ChoiceRow(
+                                selected = false,
+                                title = format.label,
+                                subtitle = stringResource(R.string.settings_archives_current_level, "$level"),
+                                showSelection = false,
+                                onSelect = { levelFormat = format }
+                            )
+                        }
                     }
                 }
-            )
-        }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        levelFormat = null
+                        showLevelFormatPicker = false
+                    }
+                ) {
+                    Text(stringResource(R.string.action_close))
+                }
+            },
+            dismissButton = if (activeFormat != null && showLevelFormatPicker) {
+                {
+                    TextButton(onClick = { levelFormat = null }) {
+                        Text(stringResource(R.string.library_desc_back))
+                    }
+                }
+            } else null
+        )
     }
 }
 

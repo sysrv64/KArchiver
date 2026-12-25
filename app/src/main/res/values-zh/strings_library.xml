@@ -133,4 +133,19 @@
     <string name="library_filter_large">大文件</string>
     <string name="library_trash_filter_missing">已缺失</string>
     <string name="library_history_filter_frequent">常用</string>
+    <plurals name="library_history_paths_copied">
+        <item quantity="other">已复制 %1$d 个路径</item>
+    </plurals>
+    <plurals name="library_history_removed_count">
+        <item quantity="other">已移除 %1$d 条记录</item>
+    </plurals>
+    <plurals name="library_trash_restored_count">
+        <item quantity="other">已恢复 %1$d 个项目</item>
+    </plurals>
+    <plurals name="library_trash_deleted_count">
+        <item quantity="other">已永久删除 %1$d 个项目</item>
+    </plurals>
+    <plurals name="library_trash_delete_selected_text">
+        <item quantity="other">要永久删除所选的 %1$d 个项目吗？此操作无法撤销。</item>
+    </plurals>
 </resources>

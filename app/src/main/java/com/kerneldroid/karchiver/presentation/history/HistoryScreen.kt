@@ -10,7 +10,14 @@ import com.kerneldroid.karchiver.presentation.components.AppSymbols
 import com.kerneldroid.karchiver.presentation.components.Icon
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -50,6 +57,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -80,13 +88,16 @@ import com.kerneldroid.karchiver.data.history.groupHistory
 import com.kerneldroid.karchiver.data.history.relativeTime
 import com.kerneldroid.karchiver.data.history.sectionFor
 import com.kerneldroid.karchiver.presentation.browser.copyPath
+import com.kerneldroid.karchiver.presentation.browser.copyPaths
 import com.kerneldroid.karchiver.presentation.browser.LibraryPreview
+import com.kerneldroid.karchiver.presentation.browser.LocalQuickIconSelect
 import com.kerneldroid.karchiver.presentation.components.EmptyStateView
 import com.kerneldroid.karchiver.presentation.components.SearchOffVector
 import com.kerneldroid.karchiver.presentation.components.SearchableTopBar
 import com.kerneldroid.karchiver.presentation.components.RoundedTopScaffold
 import com.kerneldroid.karchiver.presentation.components.ScrollTopButton
 import com.kerneldroid.karchiver.presentation.components.horizontalEdgeFade
+import com.kerneldroid.karchiver.ui.theme.KArchiverMotion
 import java.io.File
 import kotlinx.coroutines.launch
 
@@ -125,6 +136,7 @@ fun HistoryScreen(
 
 ) {
     val quoteCopyPath = LocalQuoteCopyPath.current
+    val quickIconSelect = LocalQuickIconSelect.current
     val context = LocalContext.current
     val resources = LocalResources.current
     val haptics = LocalHapticFeedback.current
@@ -141,8 +153,21 @@ fun HistoryScreen(
     var openMenu by remember { mutableStateOf<String?>(null) }
     var selectedChip by rememberSaveable { mutableStateOf<HistoryChipFilter?>(null) }
     var todayOnly by rememberSaveable { mutableStateOf(false) }
+    var selectedPaths by remember { mutableStateOf<Set<String>>(emptySet()) }
+    val selectionMode = selectedPaths.isNotEmpty()
 
-    BackHandler(enabled = searchActive) {
+    LaunchedEffect(entries) {
+        if (selectedPaths.isNotEmpty()) {
+            val valid = entries.mapTo(HashSet(entries.size)) { it.path }
+            val pruned = selectedPaths.filterTo(LinkedHashSet()) { it in valid }
+            if (pruned.size != selectedPaths.size) selectedPaths = pruned
+        }
+    }
+
+    BackHandler(enabled = selectionMode) {
+        selectedPaths = emptySet()
+    }
+    BackHandler(enabled = searchActive && !selectionMode) {
         searchActive = false
         vm.setQuery("")
     }
@@ -161,6 +186,12 @@ fun HistoryScreen(
         }
     }
     val rows = remember(filteredEntries, now) { buildRows(groupHistory(filteredEntries, now)) }
+    val allVisibleSelected = filteredEntries.isNotEmpty() && filteredEntries.all { it.path in selectedPaths }
+
+    fun toggleSelection(path: String) {
+        openMenu = null
+        selectedPaths = if (path in selectedPaths) selectedPaths - path else selectedPaths + path
+    }
 
     fun open(entry: HistoryEntry) {
         haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
@@ -191,19 +222,99 @@ fun HistoryScreen(
             }
         },
         topBar = {
-            SearchableTopBar(
-                searchActive = searchActive,
-                query = query,
-                onQueryChange = vm::setQuery,
-                onCloseSearch = {
-                    searchActive = false
-                    vm.setQuery("")
-                },
-                placeholder = stringResource(R.string.library_history_search_hint),
-                label = "historySearchBar"
-            ) {
+            if (selectionMode) {
+                TopAppBar(
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = Color.Transparent,
+                        scrolledContainerColor = Color.Transparent
+                    ),
+                    navigationIcon = {
+                        IconButton(onClick = { selectedPaths = emptySet() }) {
+                            Icon(AppSymbols.Close, stringResource(R.string.action_cancel))
+                        }
+                    },
+                    title = {
+                        AnimatedContent(
+                            targetState = selectedPaths.size,
+                            transitionSpec = {
+                                val dir = if (targetState > initialState) 1 else -1
+                                (fadeIn(KArchiverMotion.fastFade) + slideInVertically(KArchiverMotion.snappySpatial) { dir * it / 2 }) togetherWith
+                                    (fadeOut(KArchiverMotion.fastFade) + slideOutVertically(KArchiverMotion.snappySpatial) { -dir * it / 2 })
+                            },
+                            label = "historySelectedCount"
+                        ) { n ->
+                            Text(stringResource(R.string.browser_selected_count, n), style = MaterialTheme.typography.titleLarge)
+                        }
+                    },
+                    actions = {
+                        IconButton(
+                            onClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
+                                selectedPaths = if (allVisibleSelected) {
+                                    emptySet()
+                                } else {
+                                    filteredEntries.mapTo(LinkedHashSet(filteredEntries.size)) { it.path }
+                                }
+                            }
+                        ) {
+                            if (allVisibleSelected) {
+                                Icon(AppSymbols.Deselect, stringResource(R.string.browser_deselect_all))
+                            } else {
+                                Icon(AppSymbols.SelectAll, stringResource(R.string.action_select_all))
+                            }
+                        }
+                        IconButton(
+                            onClick = {
+                                val chosen = filteredEntries.filter { it.path in selectedPaths }
+                                    .ifEmpty { entries.filter { it.path in selectedPaths } }
+                                if (chosen.isNotEmpty()) {
+                                    copyPaths(context, chosen.map { File(it.path) }, quoteCopyPath)
+                                    val msg = resources.getQuantityString(
+                                        R.plurals.library_history_paths_copied,
+                                        chosen.size,
+                                        chosen.size
+                                    )
+                                    selectedPaths = emptySet()
+                                    scope.launch { snackbar.showSnackbar(msg) }
+                                }
+                            }
+                        ) {
+                            Icon(AppSymbols.ContentCopy, stringResource(R.string.library_history_copy_path))
+                        }
+                        IconButton(
+                            onClick = {
+                                val toRemove = selectedPaths.toList()
+                                selectedPaths = emptySet()
+                                vm.removeAll(toRemove)
+                                val msg = resources.getQuantityString(
+                                    R.plurals.library_history_removed_count,
+                                    toRemove.size,
+                                    toRemove.size
+                                )
+                                scope.launch { snackbar.showSnackbar(msg) }
+                            }
+                        ) {
+                            Icon(
+                                AppSymbols.Delete,
+                                stringResource(R.string.library_history_remove_entry),
+                                tint = MaterialTheme.colorScheme.error
+                            )
+                        }
+                    }
+                )
+            } else {
+                SearchableTopBar(
+                    searchActive = searchActive,
+                    query = query,
+                    onQueryChange = vm::setQuery,
+                    onCloseSearch = {
+                        searchActive = false
+                        vm.setQuery("")
+                    },
+                    placeholder = stringResource(R.string.library_history_search_hint),
+                    label = "historySearchBar"
+                ) {
                     TopAppBar(
-
                         colors = TopAppBarDefaults.topAppBarColors(
                             containerColor = Color.Transparent,
                             scrolledContainerColor = Color.Transparent
@@ -223,6 +334,7 @@ fun HistoryScreen(
                             }
                         }
                     )
+                }
             }
         }
     ) { padding ->
@@ -302,26 +414,41 @@ fun HistoryScreen(
                                     SectionLabel(sectionLabel(row.section), row.count)
                                 }
                                 is HistoryRow.Entry -> item(key = row.entry.path) {
-                                HistoryItemRow(
-                                    entry = row.entry,
-                                    index = row.index,
-                                    count = row.count,
-                                    now = now,
-                                    menuOpen = openMenu == row.entry.path,
-                                    onMenuOpenChange = { open ->
-                                        openMenu = if (open) row.entry.path else null
-                                    },
-                                    onClick = { open(row.entry) },
-                                    onCopyPath = {
-                                        copyPath(context, File(row.entry.path), quoteCopyPath)
-                                        val copiedMessage = resources.getString(R.string.library_history_path_copied)
-                                        scope.launch { snackbar.showSnackbar(copiedMessage) }
-                                    },
-                                    onRemove = { vm.remove(row.entry.path) }
-                                )
+                                    val isSelected = row.entry.path in selectedPaths
+                                    HistoryItemRow(
+                                        entry = row.entry,
+                                        index = row.index,
+                                        count = row.count,
+                                        now = now,
+                                        selected = isSelected,
+                                        selectionMode = selectionMode,
+                                        quickIconSelect = quickIconSelect,
+                                        menuOpen = !selectionMode && openMenu == row.entry.path,
+                                        onMenuOpenChange = { open ->
+                                            openMenu = if (open && !selectionMode) row.entry.path else null
+                                        },
+                                        onClick = {
+                                            if (selectionMode) {
+                                                haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
+                                                toggleSelection(row.entry.path)
+                                            } else {
+                                                open(row.entry)
+                                            }
+                                        },
+                                        onLongClick = {
+                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            toggleSelection(row.entry.path)
+                                        },
+                                        onCopyPath = {
+                                            copyPath(context, File(row.entry.path), quoteCopyPath)
+                                            val copiedMessage = resources.getString(R.string.library_history_path_copied)
+                                            scope.launch { snackbar.showSnackbar(copiedMessage) }
+                                        },
+                                        onRemove = { vm.remove(row.entry.path) }
+                                    )
+                                }
                             }
                         }
-                    }
                     }
                     item {
                         Spacer(Modifier.navigationBarsPadding())
@@ -389,9 +516,13 @@ private fun HistoryItemRow(
     index: Int,
     count: Int,
     now: Long,
+    selected: Boolean,
+    selectionMode: Boolean,
+    quickIconSelect: Boolean,
     menuOpen: Boolean,
     onMenuOpenChange: (Boolean) -> Unit,
     onClick: () -> Unit,
+    onLongClick: () -> Unit,
     onCopyPath: () -> Unit,
     onRemove: () -> Unit
 ) {
@@ -402,23 +533,33 @@ private fun HistoryItemRow(
     } else null
     SegmentedListItem(
         onClick = onClick,
+        onLongClick = onLongClick,
         shapes = ListItemDefaults.segmentedShapes(index = index, count = count),
         colors = ListItemDefaults.segmentedColors(
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+            containerColor = if (selected) MaterialTheme.colorScheme.secondaryContainer
+            else MaterialTheme.colorScheme.surfaceContainerHigh
         ),
         leadingContent = {
-            LibraryPreview(
-                remember(entry) {
-                    com.kerneldroid.karchiver.data.FileItem(
-                        file = java.io.File(entry.path),
-                        name = entry.name,
-                        isDirectory = entry.isDirectory,
-                        extension = entry.name.substringAfterLast('.', "").lowercase(),
-                        size = entry.size,
-                        lastModified = entry.lastVisitedAt
-                    )
+            Box(
+                modifier = if (quickIconSelect && !selectionMode) {
+                    Modifier.clickable(onClick = onLongClick)
+                } else {
+                    Modifier
                 }
-            )
+            ) {
+                LibraryPreview(
+                    remember(entry) {
+                        com.kerneldroid.karchiver.data.FileItem(
+                            file = java.io.File(entry.path),
+                            name = entry.name,
+                            isDirectory = entry.isDirectory,
+                            extension = entry.name.substringAfterLast('.', "").lowercase(),
+                            size = entry.size,
+                            lastModified = entry.lastVisitedAt
+                        )
+                    }
+                )
+            }
         },
         supportingContent = {
             Text(
@@ -428,45 +569,56 @@ private fun HistoryItemRow(
             )
         },
         trailingContent = {
-            Box {
-                IconButton(onClick = { onMenuOpenChange(true) }) {
-                    Icon(AppSymbols.MoreVert, stringResource(R.string.library_desc_more_options))
+            if (selectionMode) {
+                if (selected) {
+                    Icon(
+                        AppSymbols.CheckCircle,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(22.dp)
+                    )
                 }
-                DropdownMenuPopup(
-                    expanded = menuOpen,
-                    onDismissRequest = { onMenuOpenChange(false) }
-                ) {
-                    DropdownMenuGroup(
-                        shapes = MenuDefaults.groupShape(index = 0, count = 1)
+            } else {
+                Box {
+                    IconButton(onClick = { onMenuOpenChange(true) }) {
+                        Icon(AppSymbols.MoreVert, stringResource(R.string.library_desc_more_options))
+                    }
+                    DropdownMenuPopup(
+                        expanded = menuOpen,
+                        onDismissRequest = { onMenuOpenChange(false) }
                     ) {
-                        DropdownMenuItem(
-                            text = { Text(stringResource(R.string.library_history_copy_path)) },
-                            leadingIcon = { Icon(AppSymbols.ContentCopy, null, Modifier.size(20.dp)) },
-                            onClick = {
-                                onMenuOpenChange(false)
-                                onCopyPath()
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    stringResource(R.string.library_history_remove_entry),
-                                    color = MaterialTheme.colorScheme.error
-                                )
-                            },
-                            leadingIcon = {
-                                Icon(
-                                    AppSymbols.Delete,
-                                    null,
-                                    Modifier.size(20.dp),
-                                    tint = MaterialTheme.colorScheme.error
-                                )
-                            },
-                            onClick = {
-                                onMenuOpenChange(false)
-                                onRemove()
-                            }
-                        )
+                        DropdownMenuGroup(
+                            shapes = MenuDefaults.groupShape(index = 0, count = 1)
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.library_history_copy_path)) },
+                                leadingIcon = { Icon(AppSymbols.ContentCopy, null, Modifier.size(20.dp)) },
+                                onClick = {
+                                    onMenuOpenChange(false)
+                                    onCopyPath()
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        stringResource(R.string.library_history_remove_entry),
+                                        color = MaterialTheme.colorScheme.error
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        AppSymbols.Delete,
+                                        null,
+                                        Modifier.size(20.dp),
+                                        tint = MaterialTheme.colorScheme.error
+                                    )
+                                },
+                                onClick = {
+                                    onMenuOpenChange(false)
+                                    onRemove()
+                                }
+                            )
+                        }
                     }
                 }
             }

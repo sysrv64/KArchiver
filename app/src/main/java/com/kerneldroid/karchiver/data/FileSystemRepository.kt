@@ -10,7 +10,6 @@ import com.kerneldroid.karchiver.data.elevation.isAndroidSystemPath
 import com.kerneldroid.karchiver.data.elevation.preferredActiveEngine
 import com.kerneldroid.karchiver.data.storage.AppVolume
 import com.kerneldroid.karchiver.data.storage.SafBridge
-import com.kerneldroid.karchiver.data.trash.TRASH_DIR_NAME
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.attribute.PosixFilePermissions
@@ -142,7 +141,7 @@ class FileSystemRepository {
         }
         val direction = if (ascending) key else key.reversed()
         val comparator = if (foldersFirst) compareBy<FileItem> { !it.isDirectory }.then(direction) else direction
-        val sorted = (raw ?: emptyList()).filter { it.name != TRASH_DIR_NAME }.sortedWith(comparator)
+        val sorted = (raw ?: emptyList()).sortedWith(comparator)
         DirectoryListingResult(items = sorted, accessIssue = accessIssue)
     }
 

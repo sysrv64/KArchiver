@@ -65,7 +65,7 @@ internal fun thematicFolderSymbol(folderName: String): FolderGlyph? =
         "movies", "video", "videos" -> FolderGlyph.PLAY
         "documents", "docs" -> FolderGlyph.TEXT
         "android" -> FolderGlyph.ANDROID
-        ".trash-storage", "trash" -> FolderGlyph.TRASH
+        ".trash-storage", ".karchiver-trash", "trash" -> FolderGlyph.TRASH
         else -> null
     }
 

@@ -383,20 +383,7 @@ internal fun BrowserActionFlows(
             }
         }
     }
-    val picking = savePicker
-    if (picking != null && saveIncomingArchives) {
-        FolderPickerDialog(
-            startDir = safeExtractBaseDirFast(context, picking, state.currentDir),
-            saveName = picking.name,
-            vm = vm,
-            onPick = { destination ->
-                savePicker = null
-                if (externalFile == picking) onExternalHandled()
-                vm.saveIncomingArchive(picking, destination)
-            },
-            onDismiss = { savePicker = null }
-        )
-    } else externalFile?.let { file ->
+    externalFile?.let { file ->
         AdaptiveActionSurface(onDismiss = onExternalHandled, skipPartiallyExpanded = true) {
             Column(
                 modifier = Modifier
@@ -474,6 +461,21 @@ internal fun BrowserActionFlows(
                 }
             }
         }
+    }
+
+    val picking = savePicker
+    if (picking != null && saveIncomingArchives) {
+        FolderPickerDialog(
+            startDir = safeExtractBaseDirFast(context, picking, state.currentDir),
+            saveName = picking.name,
+            vm = vm,
+            onPick = { destination ->
+                savePicker = null
+                if (externalFile == picking) onExternalHandled()
+                vm.saveIncomingArchive(picking, destination)
+            },
+            onDismiss = { savePicker = null }
+        )
     }
 
     val verifyFile = verify.file

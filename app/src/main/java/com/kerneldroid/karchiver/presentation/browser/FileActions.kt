@@ -1043,7 +1043,6 @@ fun PropertiesSheet(
                     enabled = dateState.selectedDateMillis != null,
                     onClick = {
                         selectedDate = dateState.selectedDateMillis
-                        showDatePicker = false
                     }
                 ) { Text(stringResource(R.string.browser_set_time)) }
             },
@@ -1075,6 +1074,7 @@ fun PropertiesSheet(
                     val time = if (timeState.hour == oldTime.hour && timeState.minute == oldTime.minute) oldTime
                     else LocalTime.of(timeState.hour, timeState.minute)
                     selectedDate = null
+                    showDatePicker = false
                     savingMetadata = true
                     target.setModified(date.atTime(time).atZone(zone).toInstant().toEpochMilli()) { result ->
                         savingMetadata = false

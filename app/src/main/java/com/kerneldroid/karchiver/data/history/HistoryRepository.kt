@@ -50,6 +50,15 @@ class HistoryRepository private constructor(private val db: HistoryDatabase) {
 
     suspend fun remove(path: String) = dao.remove(path)
 
+    suspend fun removeAll(paths: Collection<String>) {
+        if (paths.isEmpty()) return
+        db.withTransaction {
+            for (path in paths) {
+                dao.remove(path)
+            }
+        }
+    }
+
     suspend fun clear() = dao.clear()
 
     suspend fun count(): Int = dao.count()

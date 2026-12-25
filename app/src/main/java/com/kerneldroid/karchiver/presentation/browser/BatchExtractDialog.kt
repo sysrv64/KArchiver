@@ -213,20 +213,6 @@ internal fun BatchExtractDialog(
         }
     }
 
-    if (showFolderPicker) {
-        FolderPickerDialog(
-            startDir = customDir ?: baseDir,
-            vm = vm,
-            onPick = {
-                customDir = it
-                extractDest = ExtractDest.CUSTOM
-                showFolderPicker = false
-            },
-            onDismiss = { showFolderPicker = false }
-        )
-        return
-    }
-
     AlertDialog(
         onDismissRequest = onDismiss,
         icon = { Icon(AppSymbols.FolderOpen, null) },
@@ -420,6 +406,19 @@ internal fun BatchExtractDialog(
             }
         }
     )
+
+    if (showFolderPicker) {
+        FolderPickerDialog(
+            startDir = customDir ?: baseDir,
+            vm = vm,
+            onPick = {
+                customDir = it
+                extractDest = ExtractDest.CUSTOM
+                showFolderPicker = false
+            },
+            onDismiss = { showFolderPicker = false }
+        )
+    }
 }
 
 /**

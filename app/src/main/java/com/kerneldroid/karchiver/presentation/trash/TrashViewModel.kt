@@ -77,6 +77,16 @@ class TrashViewModel(application: Application) : AndroidViewModel(application) {
     private val _busy = MutableStateFlow(false)
     val busy: StateFlow<Boolean> = _busy
 
+    init {
+        syncFromDisk("off")
+    }
+
+    fun syncFromDisk(elevationMode: String) {
+        viewModelScope.launch {
+            runCatching { repo.reconcileFromDisk(elevationEngineFor(elevationMode)) }
+        }
+    }
+
     fun setQuery(value: String) {
         query.value = value
     }
@@ -92,11 +102,37 @@ class TrashViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun restoreAll(entries: List<TrashEntry>, elevationMode: String, onDone: (Int, List<String>) -> Unit) {
+        if (entries.isEmpty()) return
+        viewModelScope.launch {
+            _busy.value = true
+            try {
+                val (restored, failures) = repo.restoreAll(entries, elevationEngineFor(elevationMode))
+                onDone(restored, failures)
+            } finally {
+                _busy.value = false
+            }
+        }
+    }
+
     fun deleteForever(entry: TrashEntry, elevationMode: String, onDone: (Result<Unit>) -> Unit) {
         viewModelScope.launch {
             _busy.value = true
             try {
                 onDone(repo.deletePermanently(entry, elevationEngineFor(elevationMode)))
+            } finally {
+                _busy.value = false
+            }
+        }
+    }
+
+    fun deleteForeverAll(entries: List<TrashEntry>, elevationMode: String, onDone: (Int, List<String>) -> Unit) {
+        if (entries.isEmpty()) return
+        viewModelScope.launch {
+            _busy.value = true
+            try {
+                val (deleted, failures) = repo.deletePermanentlyAll(entries, elevationEngineFor(elevationMode))
+                onDone(deleted, failures)
             } finally {
                 _busy.value = false
             }
