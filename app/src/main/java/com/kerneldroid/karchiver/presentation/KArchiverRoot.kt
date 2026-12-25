@@ -990,7 +990,8 @@ internal fun AppShell(
         },
         LocalQuoteCopyPath provides (settings?.copyPathQuotes == true),
         LocalApkSvgPreviews provides (settings?.apkSvgPreviews != false),
-        LocalQuickIconSelect provides (settings?.quickIconSelect == true)
+        LocalQuickIconSelect provides (settings?.quickIconSelect == true),
+        com.kerneldroid.karchiver.presentation.components.LocalTranslucentFab provides (settings?.translucentFab == true)
     ) {
     Surface(
         modifier = Modifier.fillMaxSize(),

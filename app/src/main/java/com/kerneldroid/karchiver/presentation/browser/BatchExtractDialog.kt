@@ -5,19 +5,24 @@ import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -47,8 +52,10 @@ import com.kerneldroid.karchiver.presentation.components.Icon
 import com.kerneldroid.karchiver.presentation.components.PasswordErrorKind
 import com.kerneldroid.karchiver.presentation.components.classifyPasswordError
 import com.kerneldroid.karchiver.ui.theme.KArchiverMotion
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -65,6 +72,13 @@ private data class SplitSelectionKey(
     val family: String,
     val priority: Int,
     val index: Int
+)
+
+private data class BatchPasswordPrompt(
+    val archive: File,
+    val errorRes: Int,
+    val isWrong: Boolean,
+    val deferred: CompletableDeferred<String?>
 )
 
 private fun splitSelectionKey(file: File): SplitSelectionKey? {
@@ -126,9 +140,59 @@ internal fun BatchExtractDialog(
     snackbar: SnackbarHostState,
     scope: CoroutineScope
 ) {
-    if (archives.isEmpty()) return
     val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
+    var passwordPrompt by remember { mutableStateOf<BatchPasswordPrompt?>(null) }
+
+    // Always render any active per-archive password prompt even after the options dialog closes.
+    passwordPrompt?.let { prompt ->
+        var enteredPassword by remember(prompt) { mutableStateOf("") }
+        fun submit() {
+            val value = enteredPassword
+            passwordPrompt = null
+            prompt.deferred.complete(value)
+        }
+        fun skip() {
+            passwordPrompt = null
+            prompt.deferred.complete(null)
+        }
+        AlertDialog(
+            onDismissRequest = ::skip,
+            icon = { Icon(AppSymbols.Lock, null) },
+            title = { Text(prompt.archive.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(
+                        text = stringResource(prompt.errorRes),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = if (prompt.isWrong) MaterialTheme.colorScheme.error
+                        else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    PasswordField(
+                        value = enteredPassword,
+                        onValueChange = { enteredPassword = it },
+                        label = stringResource(R.string.word_password),
+                        isError = prompt.isWrong,
+                        onDone = { if (enteredPassword.isNotEmpty()) submit() }
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = enteredPassword.isNotEmpty(),
+                    onClick = ::submit
+                ) { Text(stringResource(R.string.action_extract)) }
+            },
+            dismissButton = {
+                TextButton(onClick = ::skip) {
+                    Text(stringResource(R.string.browser_batch_extract_skip))
+                }
+            }
+        )
+    }
+
+    if (archives.isEmpty()) return
+
     val uniqueArchives = remember(archives) { dedupeSplitArchiveSelections(archives) }
     val splitGrouped = uniqueArchives.size < archives.size
     val selectionKey = remember(uniqueArchives) { uniqueArchives.joinToString("\n") { it.absolutePath } }
@@ -184,55 +248,6 @@ internal fun BatchExtractDialog(
                     .animateContentSize(animationSpec = KArchiverMotion.snappySize),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerHighest,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        val previewCount = 4
-                        uniqueArchives.take(previewCount).forEach { archive ->
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Icon(
-                                    AppSymbols.Archive,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Text(
-                                    text = archive.name,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-                        if (uniqueArchives.size > previewCount) {
-                            Text(
-                                text = stringResource(
-                                    R.string.browser_batch_extract_more,
-                                    uniqueArchives.size - previewCount
-                                ),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                }
-                if (splitGrouped) {
-                    Text(
-                        text = stringResource(R.string.browser_batch_extract_split_note),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
                 Text(stringResource(R.string.browser_destination), style = MaterialTheme.typography.labelLarge)
                 ExtractDestRow(
                     selected = extractDest == ExtractDest.NEW_FOLDER,
@@ -279,8 +294,77 @@ internal fun BatchExtractDialog(
                 PasswordField(
                     value = password,
                     onValueChange = { password = it },
-                    label = stringResource(R.string.browser_batch_extract_password_hint)
+                    label = stringResource(R.string.word_password)
                 )
+                if (splitGrouped) {
+                    Text(
+                        text = stringResource(R.string.browser_batch_extract_split_note),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = stringResource(R.string.browser_batch_extract_archives),
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                    Text(
+                        text = uniqueArchives.size.toString(),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 136.dp),
+                        contentPadding = PaddingValues(vertical = 4.dp)
+                    ) {
+                        itemsIndexed(
+                            items = uniqueArchives,
+                            key = { _, file -> file.absolutePath }
+                        ) { index, archive ->
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        AppSymbols.Archive,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = archive.name,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                if (index < uniqueArchives.lastIndex) {
+                                    HorizontalDivider(
+                                        modifier = Modifier.padding(horizontal = 12.dp),
+                                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
             }
         },
         confirmButton = {
@@ -309,7 +393,21 @@ internal fun BatchExtractDialog(
                         baseDir = targetBase,
                         customDir = chosenCustom,
                         customSubfolders = chosenSubfolders,
-                        password = chosenPassword
+                        initialPassword = chosenPassword,
+                        requestPassword = { archive, errRes, isWrong ->
+                            if (!scope.isActive) {
+                                null
+                            } else {
+                                val deferred = CompletableDeferred<String?>()
+                                val job = scope.launch {
+                                    passwordPrompt = BatchPasswordPrompt(archive, errRes, isWrong, deferred)
+                                }
+                                job.invokeOnCompletion { err ->
+                                    if (err != null && !deferred.isCompleted) deferred.complete(null)
+                                }
+                                deferred.await()
+                            }
+                        }
                     )
                 }
             ) {
@@ -326,7 +424,8 @@ internal fun BatchExtractDialog(
 
 /**
  * Runs batch extraction sequentially so BrowserViewModel's single conflict-resolution slot
- * is never overwritten when multiple archives report filename collisions.
+ * is never overwritten. Reuses the last working password automatically and prompts per archive
+ * only when a different or missing password is required.
  */
 private fun runBatchExtraction(
     appContext: Context,
@@ -339,12 +438,14 @@ private fun runBatchExtraction(
     baseDir: File,
     customDir: File?,
     customSubfolders: Boolean,
-    password: String
+    initialPassword: String,
+    requestPassword: suspend (File, Int, Boolean) -> String?
 ) {
     runnerScope.launch {
         var succeeded = 0
         var failed = 0
-        var passwordErrors = 0
+        var passwordSkipped = 0
+        var lastWorkingPassword: String? = null
         for (archive in archives) {
             val rootDir = when (mode) {
                 ExtractDest.HERE, ExtractDest.NEW_FOLDER -> baseDir
@@ -353,20 +454,49 @@ private fun runBatchExtraction(
             val useSubfolder = mode == ExtractDest.NEW_FOLDER ||
                 (mode == ExtractDest.CUSTOM && customSubfolders)
             val dest = if (useSubfolder) File(rootDir, safeExtractionFolderName(archive.name)) else rootDir
-            val result = suspendCancellableCoroutine<Result<Unit>> { cont ->
-                vm.startExtractTo(appContext, archive, dest, password) { res, _ ->
-                    if (cont.isActive) cont.resume(res)
+
+            suspend fun attempt(pw: String): Result<Unit> =
+                suspendCancellableCoroutine { cont ->
+                    vm.startExtractTo(appContext, archive, dest, pw) { res, _ ->
+                        if (cont.isActive) cont.resume(res)
+                    }
                 }
+
+            var currentPw = initialPassword
+            var result = attempt(currentPw)
+            var pwKind = classifyPasswordError(result.exceptionOrNull())
+            if (pwKind != PasswordErrorKind.NONE &&
+                !lastWorkingPassword.isNullOrEmpty() &&
+                lastWorkingPassword != initialPassword
+            ) {
+                currentPw = lastWorkingPassword
+                result = attempt(currentPw)
+                pwKind = classifyPasswordError(result.exceptionOrNull())
+            }
+            while (pwKind != PasswordErrorKind.NONE) {
+                val errRes = if (pwKind == PasswordErrorKind.WRONG) {
+                    R.string.browser_wrong_password
+                } else {
+                    R.string.browser_password_required
+                }
+                val entered = requestPassword(archive, errRes, pwKind == PasswordErrorKind.WRONG)
+                if (entered == null) {
+                    passwordSkipped++
+                    failed++
+                    break
+                }
+                currentPw = entered
+                result = attempt(currentPw)
+                pwKind = classifyPasswordError(result.exceptionOrNull())
             }
             if (result.isSuccess) {
                 succeeded++
-            } else {
-                failed++
-                val err = result.exceptionOrNull()
-                if (classifyPasswordError(err) != PasswordErrorKind.NONE) {
-                    passwordErrors++
+                if (currentPw.isNotEmpty()) {
+                    lastWorkingPassword = currentPw
                 }
-                KLog.w("BatchExtract", "Failed extracting ${archive.name}", err)
+            } else if (pwKind == PasswordErrorKind.NONE) {
+                failed++
+                KLog.w("BatchExtract", "Failed extracting ${archive.name}", result.exceptionOrNull())
             }
         }
         val total = archives.size
@@ -375,8 +505,8 @@ private fun runBatchExtraction(
                 R.plurals.browser_batch_extract_done, succeeded, succeeded
             )
             succeeded == 0 -> appContext.getString(R.string.browser_batch_extract_failed_all, total)
-            passwordErrors > 0 -> appContext.getString(
-                R.string.browser_batch_extract_partial_pw, succeeded, total, passwordErrors
+            passwordSkipped > 0 && passwordSkipped == failed -> appContext.getString(
+                R.string.browser_batch_extract_partial_pw, succeeded, total, passwordSkipped
             )
             else -> appContext.getString(
                 R.string.browser_batch_extract_partial, succeeded, total, failed

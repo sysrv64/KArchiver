@@ -415,9 +415,7 @@ fun BrowserScreen(
                     slideOutVertically(KArchiverMotion.snappySpatial) { it / 3 }
             ) {
                 Column(
-                    modifier = Modifier
-                        .navigationBarsPadding()
-                        .padding(start = 16.dp, top = 16.dp),
+                    modifier = Modifier.navigationBarsPadding(),
                     horizontalAlignment = Alignment.End,
                     verticalArrangement = Arrangement.spacedBy(0.dp)
                 ) {
@@ -1090,17 +1088,15 @@ fun BrowserScreen(
         scope = scope
     )
 
-    if (pendingBatchExtract.isNotEmpty()) {
-        BatchExtractDialog(
-            vm = vm,
-            currentDir = state.currentDir,
-            archives = pendingBatchExtract,
-            onDismiss = { pendingBatchExtract = emptyList() },
-            onStarted = { vm.clearSelection() },
-            snackbar = snackbar,
-            scope = scope
-        )
-    }
+    BatchExtractDialog(
+        vm = vm,
+        currentDir = state.currentDir,
+        archives = pendingBatchExtract,
+        onDismiss = { pendingBatchExtract = emptyList() },
+        onStarted = { vm.clearSelection() },
+        snackbar = snackbar,
+        scope = scope
+    )
 }
 
 internal fun resolveSingleVolumeTarget(volumes: List<AppVolume>): AppVolume? =

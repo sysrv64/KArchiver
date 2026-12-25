@@ -8,6 +8,7 @@ package com.kerneldroid.karchiver.presentation.components
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -20,33 +21,46 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.ToggleFloatingActionButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
 import com.kerneldroid.karchiver.R
+import com.kerneldroid.karchiver.ui.theme.KArchiverMotion
+
+val LocalTranslucentFab = compositionLocalOf { false }
 
 enum class CreateKind { FOLDER, FILE }
 
 @Composable
 fun CreateFabMenu(
     expanded: Boolean,
-    translucent: Boolean = false,
+    translucent: Boolean = LocalTranslucentFab.current,
     onExpandedChange: (Boolean) -> Unit,
     onCreateFolder: () -> Unit,
     onCreateFile: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    // Keep expanded actions fully opaque over the scrim for maximum legibility, and apply
+    // alpha outside shadow-bleed padding so the offscreen buffer never clips the FAB shadow.
+    val fabAlpha by animateFloatAsState(
+        targetValue = if (translucent && !expanded) 0.72f else 1f,
+        animationSpec = KArchiverMotion.fastFade,
+        label = "createFabAlpha"
+    )
     FloatingActionButtonMenu(
         expanded = expanded,
-        modifier = modifier,
+        modifier = modifier
+            .graphicsLayer { alpha = fabAlpha }
+            .padding(start = 16.dp, top = 12.dp),
         button = {
             ToggleFloatingActionButton(
-                modifier = Modifier.alpha(if (translucent && !expanded) 0.72f else 1f),
                 checked = expanded,
                 onCheckedChange = onExpandedChange
             ) {

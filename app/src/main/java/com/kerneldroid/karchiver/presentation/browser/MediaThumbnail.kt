@@ -76,16 +76,18 @@ internal fun FolderIcon(
 ) {
     val glyph = thematicFolderSymbol(name)
     if (glyph == null) Icon(AppSymbols.Folder, null, iconModifier, tint = tint)
-    else CategoryFolder(glyph, tint)
+    else CategoryFolder(glyph, tint, iconModifier)
 }
 
 @Composable
-private fun CategoryFolder(glyph: FolderGlyph, tint: Color) {
+private fun CategoryFolder(glyph: FolderGlyph, tint: Color, iconModifier: Modifier = Modifier) {
     val ink = if (tint == MaterialTheme.colorScheme.onPrimary) MaterialTheme.colorScheme.primary
         else MaterialTheme.colorScheme.surfaceContainerHighest
-    Box(Modifier.size(32.dp), contentAlignment = Alignment.Center) {
+    // Match the default 24.dp Material icon size so thematic folders align with plain folders
+    // while still honoring larger explicit sizes (e.g. 26.dp in grid view).
+    Box(iconModifier.size(24.dp), contentAlignment = Alignment.Center) {
         Icon(AppSymbols.Folder, null, Modifier.fillMaxSize(), tint = tint)
-        val badge = Modifier.offset(y = 1.5.dp).size(14.dp)
+        val badge = Modifier.offset(y = 1.dp).size(11.dp)
         val symbol = when (glyph) {
             FolderGlyph.DOWNLOAD -> AppSymbols.Download
             FolderGlyph.IMAGE -> AppSymbols.Image

@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="low_space_zip_title">Molt · 低空间解压</string>
+    <string name="low_space_zip_title">Molt</string>
     <string name="low_space_zip_section">测试版</string>
     <string name="low_space_zip_subtitle">直接在解压对话框中逐批解压 ZIP/ZIP64/CBZ（支持子文件夹和 ZipCrypto/AES）、未压缩 TAR 和部分 RAR 4/5, CBR, 7z 归档，支持校验缩减、Shizuku 或 SAF 源文件访问和在“进程”中暂停/继续（默认关闭）。</string>
     <string name="low_space_zip_api_note">需要 Android 9 或更高版本。</string>

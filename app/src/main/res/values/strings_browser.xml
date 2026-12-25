@@ -272,7 +272,8 @@
     <string name="browser_batch_extract_separate_folders_sub">One subfolder per archive in %1$s</string>
     <string name="browser_batch_extract_more">+%1$d more</string>
     <string name="browser_batch_extract_subfolder_toggle">Create a subfolder for each archive</string>
-    <string name="browser_batch_extract_password_hint">Password (if archives share one)</string>
+    <string name="browser_batch_extract_archives">Archives</string>
+    <string name="browser_batch_extract_skip">Skip</string>
     <string name="browser_batch_extract_split_note">Duplicate split volumes were grouped automatically.</string>
     <plurals name="browser_batch_extract_done">
         <item quantity="one">Extracted %1$d archive</item>

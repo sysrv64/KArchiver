@@ -9,6 +9,7 @@ package com.kerneldroid.karchiver.presentation.browser
 import com.kerneldroid.karchiver.presentation.components.AppSymbols
 import com.kerneldroid.karchiver.presentation.components.Icon
 import com.kerneldroid.karchiver.presentation.components.SymbolIcon
+import com.kerneldroid.karchiver.presentation.components.horizontalEdgeFade
 
 import android.os.Environment
 import androidx.compose.animation.AnimatedVisibility
@@ -298,12 +299,10 @@ internal fun Breadcrumbs(
             .padding(start = 16.dp, end = 8.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-    if (scroll.canScrollBackward) {
-        Text("…", style = MaterialTheme.typography.labelMedium)
-    }
     Row(
         modifier = Modifier
             .weight(1f)
+            .horizontalEdgeFade(scroll)
             .horizontalScroll(scroll),
         verticalAlignment = Alignment.CenterVertically
     ) {

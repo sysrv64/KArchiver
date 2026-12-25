@@ -294,7 +294,8 @@
     <string name="browser_batch_extract_separate_folders_sub">Подпапка для каждого архива в %1$s</string>
     <string name="browser_batch_extract_more">и ещё %1$d</string>
     <string name="browser_batch_extract_subfolder_toggle">Создавать подпапку для каждого архива</string>
-    <string name="browser_batch_extract_password_hint">Пароль (если общий для архивов)</string>
+    <string name="browser_batch_extract_archives">Архивы</string>
+    <string name="browser_batch_extract_skip">Пропустить</string>
     <string name="browser_batch_extract_split_note">Дублирующиеся тома многотомных архивов объединены автоматически.</string>
     <plurals name="browser_batch_extract_done">
         <item quantity="one">Распакован %1$d архив</item>

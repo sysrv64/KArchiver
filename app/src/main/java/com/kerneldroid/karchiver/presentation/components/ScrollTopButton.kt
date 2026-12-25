@@ -6,6 +6,7 @@
 package com.kerneldroid.karchiver.presentation.components
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
@@ -20,10 +21,13 @@ import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.kerneldroid.karchiver.R
+import com.kerneldroid.karchiver.ui.theme.KArchiverMotion
 
 @Composable
 fun ScrollTopButton(
@@ -33,6 +37,12 @@ fun ScrollTopButton(
     standalone: Boolean = false
 ) {
     val motionScheme = MaterialTheme.motionScheme
+    val translucent = LocalTranslucentFab.current
+    val fabAlpha by animateFloatAsState(
+        targetValue = if (translucent) 0.72f else 1f,
+        animationSpec = KArchiverMotion.fastFade,
+        label = "scrollTopFabAlpha"
+    )
     AnimatedVisibility(
         visible = visible,
         modifier = modifier,
@@ -56,9 +66,13 @@ fun ScrollTopButton(
         )
     ) {
         if (standalone) {
-            // Keep 16.dp padding on all sides inside AnimatedVisibility so the offscreen alpha layer
-            // during fade/scale never clips the FAB shadow halo, while end/bottom match CreateFabMenu.
-            Box(modifier = Modifier.padding(16.dp)) {
+            // Keep 16.dp padding inside the alpha graphicsLayer so the offscreen buffer
+            // never clips the FAB shadow halo, while end/bottom match CreateFabMenu.
+            Box(
+                modifier = Modifier
+                    .graphicsLayer { alpha = fabAlpha }
+                    .padding(16.dp)
+            ) {
                 FloatingActionButton(
                     onClick = onClick,
                     containerColor = MaterialTheme.colorScheme.tertiaryContainer,
@@ -68,8 +82,12 @@ fun ScrollTopButton(
                 }
             }
         } else {
-            // All-side shadow-bleed buffer prevents left/top/bottom clipping during fade/scale.
-            Box(modifier = Modifier.padding(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 12.dp)) {
+            // All-side shadow-bleed buffer inside alpha graphicsLayer prevents clipped halos.
+            Box(
+                modifier = Modifier
+                    .graphicsLayer { alpha = fabAlpha }
+                    .padding(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 10.dp)
+            ) {
                 SmallFloatingActionButton(
                     onClick = onClick,
                     containerColor = MaterialTheme.colorScheme.tertiaryContainer,

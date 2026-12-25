@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="low_space_zip_title">Molt · Low-space extraction</string>
+    <string name="low_space_zip_title">Molt</string>
     <string name="low_space_zip_section">Beta</string>
     <string name="low_space_zip_subtitle">Extract ZIP/ZIP64/CBZ (incl. subfolders and ZipCrypto/AES), uncompressed TAR and selected RAR 4/5, CBR, 7z archives directly from the Extract dialog with verified batch shrinking, Shizuku or SAF source access, and Pause/Resume in Processes (off by default).</string>
     <string name="low_space_zip_api_note">Requires Android 9 or newer.</string>
