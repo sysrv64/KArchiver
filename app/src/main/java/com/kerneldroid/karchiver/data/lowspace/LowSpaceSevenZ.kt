@@ -1,0 +1,130 @@
+package com.kerneldroid.karchiver.data.lowspace
+
+import com.kerneldroid.karchiver.data.RustBridge
+import org.json.JSONArray
+import java.io.ByteArrayOutputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.zip.CRC32
+
+internal data class SevenZFolder(val definition: ByteArray, val unpackSizes: ByteArray)
+
+/** Rewrites the 7z index around untouched, independently decoded packed streams. */
+internal object LowSpaceSevenZ {
+    const val PREFIX_SIZE = 32
+    private const val MAX_INDEX = 1024 * 1024
+    private val signature = byteArrayOf(0x37, 0x7a, 0xbc.toByte(), 0xaf.toByte(), 0x27, 0x1c, 0, 4)
+    val emptyIndex get() = byteArrayOf(1, 0)
+
+    private fun unsupported(): Nothing = throw LowSpaceException(
+        LowSpaceFailure.SOLID_ARCHIVE_UNSUPPORTED, "7z layout does not have independently reclaimable file streams"
+    )
+
+    fun parse(source: RandomAccessSource, limits: LowSpaceLimits): StoredArchive {
+        if (source.length < PREFIX_SIZE || !RustBridge.isLoaded()) unsupported()
+        val start = LowSpaceZipFormat.readBytes(source, 0, PREFIX_SIZE)
+        val offset = maxOf(PREFIX_SIZE.toLong(), source.length - MAX_INDEX)
+        val tail = LowSpaceZipFormat.readBytes(source, offset, (source.length - offset).toInt())
+        val plan = RustBridge.lowspaceSevenZLayout(start, tail, offset) ?: unsupported()
+        val rows = JSONArray(plan)
+        if (rows.length() == 0) throw LowSpaceException(LowSpaceFailure.EMPTY, "Empty 7z archive")
+        val entries = ArrayList<StoredMember>(rows.length())
+        val names = HashSet<String>()
+        var at = PREFIX_SIZE.toLong()
+        var total = 0L
+        for (i in 0 until rows.length()) {
+            val row = rows.getJSONObject(i)
+            val packed = row.getLong("packed")
+            val size = row.getLong("size")
+            if (entries.size >= limits.maxEntries || size > limits.maxEntryBytes || size > limits.maxTotalBytes - total) {
+                throw LowSpaceException(LowSpaceFailure.RATIO_LIMIT_EXCEEDED, "7z exceeds extraction limits")
+            }
+            val name = LowSpaceZipFormat.sanitizeRelativePath(row.getString("name"), false)
+                ?: throw LowSpaceException(LowSpaceFailure.UNSAFE_PATH, "Unsafe 7z path")
+            if (!names.add(LowSpaceZipFormat.collisionKey(name))) {
+                throw LowSpaceException(LowSpaceFailure.DUPLICATE_PATH, "Duplicate 7z path")
+            }
+            LowSpaceZipFormat.checkCompressionRatio(name, packed, size, limits)
+            val folder = SevenZFolder(row.getJSONArray("folder").bytes(), row.getJSONArray("unpack_sizes").bytes())
+            entries += StoredMember(name, false, at, at, size, at + packed, row.getLong("crc"),
+                encrypted = row.getBoolean("encrypted"), sevenZ = folder)
+            at += packed
+            total += size
+        }
+        return StoredArchive(entries, source.length)
+    }
+
+    private fun JSONArray.bytes() = ByteArray(length()) { getInt(it).toByte() }
+
+    fun index(entries: List<StoredMember>): ByteArray {
+        if (entries.isEmpty()) return emptyIndex
+        val out = ByteArrayOutputStream()
+        out.write(byteArrayOf(1, 4, 6, 0)) // Header, streams, PackInfo at offset zero
+        out.number(entries.size.toLong())
+        out.write(9) // packed sizes
+        entries.forEach { out.number(it.memberEndOffset - it.dataOffset) }
+        out.write(byteArrayOf(0, 7, 11)) // end PackInfo, UnpackInfo and Folder
+        out.number(entries.size.toLong())
+        out.write(0) // inline definitions
+        entries.forEach { out.write(checkNotNull(it.sevenZ).definition) }
+        out.write(12) // each coder's unpacked size
+        entries.forEach { out.write(checkNotNull(it.sevenZ).unpackSizes) }
+        out.write(byteArrayOf(0, 8, 10, 1)) // end UnpackInfo, SubStreamsInfo, CRC for every file
+        entries.forEach { entry ->
+            val crc = checkNotNull(entry.crc32)
+            repeat(4) { out.write((crc ushr (it * 8)).toInt() and 255) }
+        }
+        out.write(byteArrayOf(0, 0, 5)) // end SubStreamsInfo, end streams, FilesInfo
+        out.number(entries.size.toLong())
+        out.write(17) // inline UTF-16 names
+        val names = ByteArrayOutputStream()
+        names.write(0)
+        entries.forEach { names.write((it.relativePath + '\u0000').toByteArray(Charsets.UTF_16LE)) }
+        out.number(names.size().toLong())
+        names.writeTo(out)
+        out.write(byteArrayOf(0, 0))
+        if (out.size() > MAX_INDEX) unsupported()
+        return out.toByteArray()
+    }
+
+    fun prefix(indexOffset: Long, index: ByteArray): ByteArray {
+        val buffer = ByteBuffer.allocate(PREFIX_SIZE).order(ByteOrder.LITTLE_ENDIAN)
+        buffer.put(signature).putInt(0).putLong(indexOffset - PREFIX_SIZE).putLong(index.size.toLong())
+        buffer.putInt(CRC32().apply { update(index) }.value.toInt())
+        val bytes = buffer.array()
+        buffer.putInt(8, CRC32().apply { update(bytes, 12, 20) }.value.toInt())
+        return bytes
+    }
+
+    private fun ByteArrayOutputStream.number(value: Long) {
+        var marker = 0
+        for (extra in 0..7) {
+            if (value ushr (7 * (extra + 1)) == 0L) {
+                write(marker or (value ushr (8 * extra)).toInt())
+                repeat(extra) { write((value ushr (8 * it)).toInt()) }
+                return
+            }
+            marker = marker or (0x80 ushr extra)
+        }
+        write(255)
+        repeat(8) { write((value ushr (8 * it)).toInt()) }
+    }
+
+    fun decode(source: RandomAccessSource, entry: StoredMember, password: ByteArray?): ByteArray {
+        if (entry.encrypted && (password == null || password.isEmpty())) {
+            throw LowSpaceException(LowSpaceFailure.PASSWORD_REQUIRED, "7z password required")
+        }
+        val length = (entry.memberEndOffset - entry.dataOffset).toInt()
+        val index = index(listOf(entry))
+        val frame = ByteArray(PREFIX_SIZE + length + index.size)
+        prefix(PREFIX_SIZE.toLong() + length, index).copyInto(frame)
+        source.readFully(entry.dataOffset, frame, PREFIX_SIZE, length)
+        index.copyInto(frame, PREFIX_SIZE + length)
+        return RustBridge.lowspaceDecodeSevenZ(frame, entry.size.toInt(), password ?: byteArrayOf())
+            ?.takeIf { it.size.toLong() == entry.size }
+            ?: throw LowSpaceException(
+                if (entry.encrypted) LowSpaceFailure.WRONG_PASSWORD else LowSpaceFailure.VERIFY_FAILED,
+                "7z member verification failed"
+            )
+    }
+}

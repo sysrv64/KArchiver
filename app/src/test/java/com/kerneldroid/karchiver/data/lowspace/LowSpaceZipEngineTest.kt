@@ -204,7 +204,7 @@ class LowSpaceZipEngineTest {
         val plan = makeEngine().inspect(sevenZFile, tmp.newFolder("7z-out"))
         assertFalse(plan.eligible)
         assertEquals(LowSpaceFormatKind.SEVEN_Z, plan.formatKind)
-        assertEquals(LowSpaceStrategy.FRONT_PUNCH_HOLE, plan.strategy)
+        assertEquals(LowSpaceStrategy.UNSUPPORTED, plan.strategy)
         assertEquals(LowSpaceFailure.SOLID_ARCHIVE_UNSUPPORTED, plan.failure)
     }
 

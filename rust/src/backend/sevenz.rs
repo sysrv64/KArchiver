@@ -593,6 +593,218 @@ fn validate_kdf_powers_for_open(powers: &[u8]) -> Result<()> {
     Ok(())
 }
 
+/// Sparse view of the start header and the bounded suffix read by Molt from a
+/// pinned source. Reads of missing bytes fail, including malformed metadata
+/// that points into packed file data instead of the captured suffix.
+struct MoltHeaderView<'a> {
+    start: &'a [u8],
+    tail: &'a [u8],
+    boundary: u64,
+    pos: u64,
+}
+
+impl Read for MoltHeaderView<'_> {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        if self.pos >= self.boundary {
+            let offset = (self.pos - self.boundary).min(self.tail.len() as u64) as usize;
+            let n = (&self.tail[offset..]).read(out)?;
+            self.pos += n as u64;
+            Ok(n)
+        } else if self.pos < self.start.len() as u64 {
+            let n = (&self.start[self.pos as usize..]).read(out)?;
+            self.pos += n as u64;
+            Ok(n)
+        } else {
+            Err(io::Error::from(io::ErrorKind::UnexpectedEof))
+        }
+    }
+}
+
+impl Seek for MoltHeaderView<'_> {
+    fn seek(&mut self, from: SeekFrom) -> io::Result<u64> {
+        self.pos = match from {
+            SeekFrom::Start(n) => Some(n),
+            SeekFrom::Current(n) => self.pos.checked_add_signed(n),
+            SeekFrom::End(n) => (self.boundary + self.tail.len() as u64).checked_add_signed(n),
+        }
+        .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
+        Ok(self.pos)
+    }
+}
+
+#[derive(serde::Serialize)]
+struct MoltFolder<'a> {
+    name: &'a str,
+    size: u64,
+    packed: u64,
+    crc: u32,
+    folder: Vec<u8>,
+    unpack_sizes: Vec<u8>,
+    encrypted: bool,
+}
+
+fn encode_molt_folder(
+    folder: &Folder,
+    definition: &mut Vec<u8>,
+    sizes: &mut Vec<u8>,
+) -> io::Result<()> {
+    use zesven::format::reader::write_variable_u64 as number;
+    number(definition, folder.coders.len() as u64)?;
+    for coder in &folder.coders {
+        let complex = coder.num_in_streams != 1 || coder.num_out_streams != 1;
+        definition.push(
+            coder.method_id.len() as u8
+                | (u8::from(complex) << 4)
+                | (u8::from(coder.properties.is_some()) << 5),
+        );
+        definition.extend_from_slice(&coder.method_id);
+        if complex {
+            number(definition, coder.num_in_streams)?;
+            number(definition, coder.num_out_streams)?;
+        }
+        if let Some(properties) = &coder.properties {
+            number(definition, properties.len() as u64)?;
+            definition.extend_from_slice(properties);
+        }
+    }
+    for bind in &folder.bind_pairs {
+        number(definition, bind.in_index)?;
+        number(definition, bind.out_index)?;
+    }
+    for &size in &folder.unpack_sizes {
+        number(sizes, size)?;
+    }
+    Ok(())
+}
+
+const MOLT_SEVENZ_MAX_BLOCK: u64 = 8 * 1024 * 1024;
+const MOLT_SEVENZ_MAX_HEADER: u64 = 1024 * 1024;
+
+pub(crate) fn molt_sevenz_layout(start: &[u8], tail: &[u8], boundary: u64) -> Option<String> {
+    use zesven::format::parser::read_archive_header;
+    if start.len() != 32
+        || tail.len() as u64 > MOLT_SEVENZ_MAX_HEADER
+        || boundary.checked_add(tail.len() as u64).is_none()
+    {
+        return None;
+    }
+    let mut reader = MoltHeaderView {
+        start,
+        tail,
+        boundary,
+        pos: 0,
+    };
+    let start_header = StartHeader::parse(&mut reader).ok()?;
+    if 32u64
+        .checked_add(start_header.next_header_offset)?
+        .checked_add(start_header.next_header_size)?
+        != boundary + tail.len() as u64
+    {
+        return None;
+    }
+    let mut powers = Vec::new();
+    inspect_encoded_header_kdf_powers_reader(&mut reader, &mut powers);
+    if !powers.is_empty() {
+        // Rewriting encrypted filenames as plaintext would expose metadata.
+        return None;
+    }
+    reader.seek(SeekFrom::Start(0)).ok()?;
+    let limits = ResourceLimits::default()
+        .max_header_bytes(MOLT_SEVENZ_MAX_HEADER)
+        .max_entries(4096);
+    let (_, header) = read_archive_header(&mut reader, Some(limits)).ok()?;
+    let files = header.entries();
+    if files.is_empty() {
+        return Some("[]".into());
+    }
+    let pack = header.pack_info.as_ref()?;
+    let folders = header.folders();
+    if header.header_encrypted
+        || pack.pack_pos != 0
+        || pack.pack_sizes.len() != files.len()
+        || folders.len() != files.len()
+        || header.substreams_info.as_ref().is_some_and(|s| {
+            s.num_unpack_streams_in_folders
+                .iter()
+                .any(|&count| count != 1)
+        })
+    {
+        return None;
+    }
+    let mut position = 32u64;
+    let mut layout = Vec::with_capacity(files.len());
+    for ((file, folder), &packed) in files.iter().zip(folders).zip(&pack.pack_sizes) {
+        if !file.has_stream
+            || file.is_anti
+            || file.is_directory
+            || packed == 0
+            || file
+                .attributes
+                .is_some_and(|attrs| attrs & 0x440 != 0 || attrs & 0xf000_0000 == 0xa000_0000)
+            || folder.packed_streams.len() != 1
+            || packed > MOLT_SEVENZ_MAX_BLOCK
+            || file.size > MOLT_SEVENZ_MAX_BLOCK
+            || folder.final_unpack_size()? != file.size
+            || folder
+                .unpack_sizes
+                .iter()
+                .any(|&n| n > MOLT_SEVENZ_MAX_BLOCK + 16)
+        {
+            return None;
+        }
+        position = position.checked_add(packed)?;
+        let mut powers = Vec::new();
+        collect_aes_powers_from_folders(std::slice::from_ref(folder), &mut powers);
+        validate_kdf_powers_for_open(&powers).ok()?;
+        let mut definition = Vec::new();
+        let mut unpack_sizes = Vec::new();
+        encode_molt_folder(folder, &mut definition, &mut unpack_sizes).ok()?;
+        layout.push(MoltFolder {
+            name: &file.name,
+            size: file.size,
+            packed,
+            crc: file.crc?,
+            folder: definition,
+            unpack_sizes,
+            encrypted: !powers.is_empty(),
+        });
+    }
+    if position > start_header.next_header_position() {
+        return None;
+    }
+    serde_json::to_string(&layout).ok()
+}
+
+pub(crate) fn decode_molt_sevenz(frame: Vec<u8>, size: usize, password: &str) -> Option<Vec<u8>> {
+    if frame.len() as u64 > MOLT_SEVENZ_MAX_BLOCK + MOLT_SEVENZ_MAX_HEADER
+        || size as u64 > MOLT_SEVENZ_MAX_BLOCK
+    {
+        return None;
+    }
+    let mut reader = Cursor::new(frame);
+    let limits = resource_limits_for(Some(&Limits::default()))
+        .max_header_bytes(MOLT_SEVENZ_MAX_HEADER)
+        .max_entries(32) // Also bounds coder streams and bind pairs inside zesven.
+        .max_total_unpacked(size as u64)
+        .max_entry_unpacked(size as u64);
+    let (_, header) =
+        zesven::format::parser::read_archive_header(&mut reader, Some(limits.clone())).ok()?;
+    let mut powers = Vec::new();
+    collect_aes_powers_from_folders(header.folders(), &mut powers);
+    validate_kdf_powers_for_open(&powers).ok()?;
+    if header.entries().len() != 1 {
+        return None;
+    }
+    let expected_crc = header.entries().first()?.crc?;
+    reader.set_position(0);
+    let mut archive =
+        zesven::Archive::open_with_password_and_limits(reader, Password::new(password), limits)
+            .ok()?;
+    let output = archive.extract_entry_to_vec_by_index(0).ok()?;
+    (output.len() == size && crate::lowspace::crc32_digest(&output) == expected_crc)
+        .then_some(output)
+}
+
 fn detect_weak_kdf_notice(powers: &[u8]) -> Option<String> {
     let min_weak = powers
         .iter()

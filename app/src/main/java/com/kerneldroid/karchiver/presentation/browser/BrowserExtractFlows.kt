@@ -228,6 +228,7 @@ internal fun BrowserExtractFlows(
             file.name.endsWith(".cbz", ignoreCase = true) ||
             file.name.endsWith(".rar", ignoreCase = true) ||
             file.name.endsWith(".cbr", ignoreCase = true) ||
+            file.name.endsWith(".7z", ignoreCase = true) ||
             file.name.endsWith(".tar", ignoreCase = true)
         val storageAccess by produceState<ExtractStorageAccess?>(
             null, file, checkDestination, storageVolumes, forcedProviderVolumes, elevationMode, grantedTrees

@@ -36,7 +36,9 @@ internal data class CutIntent(
     val patch: ByteArray,
     val oldPatch: ByteArray,
     val formatKind: LowSpaceFormatKind = LowSpaceFormatKind.ZIP,
-    val outputs: List<CutOutput>? = null
+    val outputs: List<CutOutput>? = null,
+    val prefix: ByteArray = byteArrayOf(),
+    val oldPrefix: ByteArray = byteArrayOf()
 )
 
 /**
@@ -63,6 +65,10 @@ internal class LowSpaceZipJournal(private val dir: File) {
         val props = Properties().apply {
             setProperty("version", if (intent.outputs == null) "2" else "3")
             setProperty("format", intent.formatKind.name)
+            if (intent.prefix.isNotEmpty()) {
+                setProperty("prefix", intent.prefix.toHex())
+                setProperty("oldPrefix", intent.oldPrefix.toHex())
+            }
             setProperty("phase", "CUT_INTENT")
             setProperty("archive", intent.archivePath)
             setProperty("dest", intent.destDir)
@@ -174,6 +180,7 @@ internal class LowSpaceZipJournal(private val dir: File) {
                 "ZIP" -> LowSpaceFormatKind.ZIP
                 "TAR" -> LowSpaceFormatKind.TAR
                 "RAR" -> LowSpaceFormatKind.RAR
+                "SEVEN_Z" -> LowSpaceFormatKind.SEVEN_Z
                 else -> throw corrupt("format")
             }
         }
@@ -237,6 +244,9 @@ internal class LowSpaceZipJournal(private val dir: File) {
                 CutOutput(path, directory, length, digest)
             }
         } else null
+        val prefix = readPrefix(props, "prefix", formatKind)
+        val oldPrefix = readPrefix(props, "oldPrefix", formatKind)
+        if (prefix.isNotEmpty() && (boundary < prefix.size || outputs == null)) throw corrupt("prefix dimensions")
         return CutIntent(
             archivePath = job.archivePath,
             destDir = job.destDir,
@@ -255,8 +265,21 @@ internal class LowSpaceZipJournal(private val dir: File) {
             patch = patch,
             oldPatch = oldPatch,
             formatKind = formatKind,
-            outputs = outputs
+            outputs = outputs,
+            prefix = prefix,
+            oldPrefix = oldPrefix
         )
+    }
+
+    private fun readPrefix(props: Properties, key: String, kind: LowSpaceFormatKind): ByteArray {
+        val value = props.getProperty(key)
+        if (kind != LowSpaceFormatKind.SEVEN_Z && value == null) return byteArrayOf()
+        if (kind != LowSpaceFormatKind.SEVEN_Z || value?.length != LowSpaceSevenZ.PREFIX_SIZE * 2) {
+            throw corrupt("prefix field")
+        }
+        return ByteArray(LowSpaceSevenZ.PREFIX_SIZE) { i ->
+            value.substring(i * 2, i * 2 + 2).toIntOrNull(16)?.toByte() ?: throw corrupt("prefix byte")
+        }
     }
 
     private fun readPatch(file: File, length: Int): ByteArray {

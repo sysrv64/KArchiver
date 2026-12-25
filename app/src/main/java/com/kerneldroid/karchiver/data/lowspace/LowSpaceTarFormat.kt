@@ -17,7 +17,8 @@ internal data class StoredMember(
     val crc32: Long? = null,
     val rar29Compressed: Boolean = false,
     val rar5Encoded: Boolean = false,
-    val encrypted: Boolean = false
+    val encrypted: Boolean = false,
+    val sevenZ: SevenZFolder? = null
 )
 
 internal class StoredArchive(

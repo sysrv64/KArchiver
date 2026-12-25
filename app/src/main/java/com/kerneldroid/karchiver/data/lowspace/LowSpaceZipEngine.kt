@@ -134,10 +134,10 @@ sealed interface LowSpaceRunResult {
  *
  * Supported in-place tail-truncating formats:
  * - ZIP / ZIP64 (STORE & DEFLATE, unencrypted, ZipCrypto, and WinZip AE-1/AE-2 AES-128/192/256)
- * - Single-volume RAR 4 with Store or independent RAR 2.9 members
+ * - Single-volume RAR 4/5 and 7z with independent streams
  * - Uncompressed POSIX/GNU TAR (grouping GNU 'L'/'K' and POSIX 'x' prefix headers with their member)
  *
- * Compressed sequential and solid formats (TAR.GZ/BZ2/XZ/ZST/LZ4, 7z, solid RAR) are explicitly detected
+ * Compressed sequential and solid formats (TAR.GZ/BZ2/XZ/ZST/LZ4, solid 7z, solid RAR) are explicitly detected
  * and refused by this engine without changing the source.
  */
 class LowSpaceZipEngine(
@@ -195,7 +195,8 @@ class LowSpaceZipEngine(
         }
         openArchive(archive, writable = false).use { src ->
             requireUnchangedFile(archive, intent.sourceId, src, intent.oldSize)
-            if (!LowSpaceZipFormat.readBytes(src, intent.boundary, intent.oldPatch.size).contentEquals(intent.oldPatch) ||
+            if (!prefixMatches(src, intent.oldPrefix) ||
+                !LowSpaceZipFormat.readBytes(src, intent.boundary, intent.oldPatch.size).contentEquals(intent.oldPatch) ||
                 hashSourceRange(src, intent.newSize, intent.oldSize) != intent.suffixSha
             ) {
                 throw LowSpaceException(LowSpaceFailure.SOURCE_CHANGED, "Archive was changed; recovery evidence is still required")
@@ -242,7 +243,7 @@ class LowSpaceZipEngine(
     }
 
     /**
-     * Restores only the original trailer window, before any truncation. On interruption the
+     * Restores the original header and trailer windows, before any truncation. On interruption the
      * same active record remains available. Published output is retained, even if now missing
      * or edited, because restoring the complete source does not rely on it.
      */
@@ -259,15 +260,16 @@ class LowSpaceZipEngine(
         openArchive(archive, writable = true).use { src ->
             requireUnchangedFile(archive, intent.sourceId, src, intent.oldSize)
             val current = verifyOldTrailerAndSuffix(src, intent)
-            val original = TrailerView(src, intent.boundary, intent.oldPatch, intent.oldSize)
+            val original = TrailerView(src, intent.boundary, intent.oldPatch, intent.oldSize, intent.oldPrefix)
             parseRecoveredArchive(original, intent.formatKind)
             requireUnchangedFile(archive, intent.sourceId, src, intent.oldSize)
             if (!current.contentEquals(intent.oldPatch)) {
                 src.writeFully(intent.boundary, intent.oldPatch, 0, intent.oldPatch.size)
             }
+            if (intent.oldPrefix.isNotEmpty()) src.writeFully(0, intent.oldPrefix, 0, intent.oldPrefix.size)
             src.sync()
             val restored = LowSpaceZipFormat.readBytes(src, intent.boundary, intent.oldPatch.size)
-            if (!restored.contentEquals(intent.oldPatch)) {
+            if (!restored.contentEquals(intent.oldPatch) || !prefixMatches(src, intent.oldPrefix)) {
                 throw LowSpaceException(LowSpaceFailure.VERIFY_FAILED, "Original trailer could not be verified")
             }
             requireUnchangedFile(archive, intent.sourceId, src, intent.oldSize)
@@ -343,13 +345,14 @@ class LowSpaceZipEngine(
                 strategy = LowSpaceStrategy.UNSUPPORTED
             )
         }
+        var kind = LowSpaceFormatKind.UNKNOWN
         return try {
             requireReclaimVolume(archive, destDir)
             openArchive(archive, writable = false).use { src ->
-                val kind = LowSpaceFormatDetector.detect(archive.name, src)
+                kind = LowSpaceFormatDetector.detect(archive.name, src)
                 when (kind) {
                     LowSpaceFormatKind.ZIP -> inspectZip(archive, destDir, src, freeBytes)
-                    LowSpaceFormatKind.TAR, LowSpaceFormatKind.RAR -> inspectStored(archive, destDir, src, freeBytes, kind)
+                    LowSpaceFormatKind.TAR, LowSpaceFormatKind.RAR, LowSpaceFormatKind.SEVEN_Z -> inspectStored(archive, destDir, src, freeBytes, kind)
                     LowSpaceFormatKind.TAR_GZ,
                     LowSpaceFormatKind.TAR_BZ2,
                     LowSpaceFormatKind.TAR_XZ,
@@ -360,17 +363,6 @@ class LowSpaceZipEngine(
                         eligible = false,
                         failure = LowSpaceFailure.PUNCH_HOLE_UNSUPPORTED,
                         failureDetail = "Compressed TAR requires native front hole-punching (ext4/F2FS)",
-                        archiveSizeBytes = src.length,
-                        availableBytes = freeBytes,
-                        formatKind = kind,
-                        strategy = LowSpaceStrategy.FRONT_PUNCH_HOLE
-                    )
-                    LowSpaceFormatKind.SEVEN_Z -> LowSpacePlan(
-                        archive = archive,
-                        destDir = destDir,
-                        eligible = false,
-                        failure = LowSpaceFailure.SOLID_ARCHIVE_UNSUPPORTED,
-                        failureDetail = "${kind.name} archives cannot be tail-truncated in place",
                         archiveSizeBytes = src.length,
                         availableBytes = freeBytes,
                         formatKind = kind,
@@ -398,6 +390,7 @@ class LowSpaceZipEngine(
                 failureDetail = e.message,
                 archiveSizeBytes = archiveSizeForProgress(archive),
                 availableBytes = freeBytes,
+                formatKind = kind,
                 strategy = LowSpaceStrategy.UNSUPPORTED
             )
         } catch (e: Exception) {
@@ -409,6 +402,7 @@ class LowSpaceZipEngine(
                 failureDetail = e.message,
                 archiveSizeBytes = archiveSizeForProgress(archive),
                 availableBytes = freeBytes,
+                formatKind = kind,
                 strategy = LowSpaceStrategy.UNSUPPORTED
             )
         }
@@ -463,6 +457,7 @@ class LowSpaceZipEngine(
     private fun storedLayout(src: RandomAccessSource, kind: LowSpaceFormatKind): StoredArchive = when (kind) {
         LowSpaceFormatKind.TAR -> LowSpaceTarFormat.parse(src, limits)
         LowSpaceFormatKind.RAR -> LowSpaceRarFormat.parse(src, limits)
+        LowSpaceFormatKind.SEVEN_Z -> LowSpaceSevenZ.parse(src, limits)
         else -> throw LowSpaceException(LowSpaceFailure.BAD_FORMAT, "Unsupported stored archive")
     }
 
@@ -675,7 +670,7 @@ class LowSpaceZipEngine(
                         pwChars, pwBytes, initialReclaimed, initialFilesDone, initialFilesTotal,
                         onProgress, isCancelled
                     )
-                    LowSpaceFormatKind.TAR, LowSpaceFormatKind.RAR -> runStored(
+                    LowSpaceFormatKind.TAR, LowSpaceFormatKind.RAR, LowSpaceFormatKind.SEVEN_Z -> runStored(
                         kind, pwBytes,
                         archiveCanonical, destCanonical, src, deleteEmptyZip,
                         initialReclaimed, initialFilesDone, initialFilesTotal,
@@ -688,10 +683,6 @@ class LowSpaceZipEngine(
                     LowSpaceFormatKind.TAR_LZ4 -> throw LowSpaceException(
                         LowSpaceFailure.PUNCH_HOLE_UNSUPPORTED,
                         "Compressed TAR requires native front hole-punching"
-                    )
-                    LowSpaceFormatKind.SEVEN_Z -> throw LowSpaceException(
-                        LowSpaceFailure.SOLID_ARCHIVE_UNSUPPORTED,
-                        "${kind.name} archives cannot be tail-truncated in place"
                     )
                     LowSpaceFormatKind.UNKNOWN -> throw LowSpaceException(
                         LowSpaceFailure.NOT_ZIP,
@@ -1025,7 +1016,7 @@ class LowSpaceZipEngine(
         for (entry in parsed.entries) {
             checkCancellation(isCancelled)
             // Verify all encrypted members before reclaiming even a plaintext tail.
-            if (entry.encrypted) LowSpaceRar5.decode(src, entry, password).fill(0)
+            if (entry.encrypted) checkNotNull(decodeMember(src, entry, password)).fill(0)
             preflight.check(entry.relativePath, entry.isDirectory, entry.size) {
                 hashMember(src, entry, password)
             }
@@ -1051,13 +1042,16 @@ class LowSpaceZipEngine(
             }
             val newRetained = retained - batch.size
             val rar = kind == LowSpaceFormatKind.RAR
+            val sevenZ = kind == LowSpaceFormatKind.SEVEN_Z
             val boundary = when {
+                sevenZ -> batch.last().memberStartOffset
                 newRetained > 0 -> batch.last().memberStartOffset
                 parsed.rar5 -> LowSpaceRar5.PREFIX_SIZE
                 rar -> LowSpaceRarFormat.PREFIX_SIZE
                 else -> 0L
             }
             val trailer = when {
+                sevenZ -> LowSpaceSevenZ.index(parsed.entries.subList(0, newRetained))
                 parsed.rar5 -> LowSpaceRar5.endHeader
                 rar -> LowSpaceRarFormat.endHeader
                 else -> ByteArray(TAR_TRAILER_BYTES)
@@ -1210,7 +1204,9 @@ class LowSpaceZipEngine(
                     patch = trailer,
                     oldPatch = oldPatch,
                     formatKind = kind,
-                    outputs = evidence.values.toList()
+                    outputs = evidence.values.toList(),
+                    prefix = if (sevenZ) LowSpaceSevenZ.prefix(boundary, trailer) else byteArrayOf(),
+                    oldPrefix = if (sevenZ) LowSpaceZipFormat.readBytes(src, 0, LowSpaceSevenZ.PREFIX_SIZE) else byteArrayOf()
                 )
                 onProgress(
                     LowSpaceProgress(
@@ -1226,7 +1222,11 @@ class LowSpaceZipEngine(
                     )
                 )
                 requireUnchangedFile(archiveCanonical, sourceId, src, oldSize)
-                verifyCutOutputs(destCanonical, intent)
+                if (intent.formatKind == LowSpaceFormatKind.SEVEN_Z) {
+                    verifyRecoveryCut(archiveCanonical, destCanonical, src, intent, strict = true)
+                } else {
+                    verifyCutOutputs(destCanonical, intent)
+                }
                 journal.saveIntent(intent)
                 applyCut(src, intent)
                 journal.clear()
@@ -1275,6 +1275,8 @@ class LowSpaceZipEngine(
                 LowSpaceRarFormat.PREFIX_SIZE + LowSpaceRarFormat.endHeader.size,
                 LowSpaceRar5.PREFIX_SIZE + LowSpaceRar5.endHeader.size
             )
+            LowSpaceFormatKind.SEVEN_Z -> archiveSizeForProgress(archive) ==
+                LowSpaceSevenZ.PREFIX_SIZE.toLong() + LowSpaceSevenZ.emptyIndex.size
             LowSpaceFormatKind.TAR -> archiveSizeForProgress(archive) == TAR_TRAILER_BYTES.toLong()
             else -> archiveSizeForProgress(archive) == 22L
         }
@@ -1334,14 +1336,14 @@ class LowSpaceZipEngine(
             }
             intent.newSize -> {
                 val actual = LowSpaceZipFormat.readBytes(src, intent.boundary, intent.patch.size)
-                if (!actual.contentEquals(intent.patch)) {
+                if (!actual.contentEquals(intent.patch) || !prefixMatches(src, intent.prefix)) {
                     throw LowSpaceException(LowSpaceFailure.SOURCE_CHANGED, "Truncated archive trailer mismatch")
                 }
             }
             else -> throw LowSpaceException(LowSpaceFailure.SOURCE_CHANGED, "Archive size no longer matches the recorded cut")
         }
         if (strict || intent.suffixSha.isNotEmpty()) {
-            val projected = TrailerView(src, intent.boundary, intent.patch, intent.newSize)
+            val projected = TrailerView(src, intent.boundary, intent.patch, intent.newSize, intent.prefix)
             val expectedCount = intent.remainingEntries
             val actualCount = if (expectedCount == 0) {
                 val exactlyEmpty = when (intent.formatKind) {
@@ -1349,6 +1351,9 @@ class LowSpaceZipEngine(
                         intent.patch.contentEquals(LowSpaceRarFormat.endHeader)) ||
                         (intent.boundary == LowSpaceRar5.PREFIX_SIZE && LowSpaceRar5.matches(projected) &&
                             intent.patch.contentEquals(LowSpaceRar5.endHeader))
+                    LowSpaceFormatKind.SEVEN_Z -> intent.boundary == LowSpaceSevenZ.PREFIX_SIZE.toLong() &&
+                        intent.patch.contentEquals(LowSpaceSevenZ.emptyIndex) &&
+                        intent.prefix.contentEquals(LowSpaceSevenZ.prefix(intent.boundary, intent.patch))
                     LowSpaceFormatKind.ZIP -> intent.boundary == 0L && intent.patch.size == 22 &&
                         intent.patch[0] == 0x50.toByte() && intent.patch[1] == 0x4b.toByte() &&
                         intent.patch[2] == 0x05.toByte() && intent.patch[3] == 0x06.toByte() &&
@@ -1371,7 +1376,19 @@ class LowSpaceZipEngine(
         requireUnchangedFile(archive, intent.sourceId, src, size)
     }
 
+    private fun prefixMatches(src: MutableSource, expected: ByteArray): Boolean = expected.isEmpty() ||
+        LowSpaceZipFormat.readBytes(src, 0, expected.size).contentEquals(expected)
+
+    private fun verifyPrefixTransition(src: MutableSource, intent: CutIntent) {
+        if (intent.prefix.isEmpty()) return
+        val actual = LowSpaceZipFormat.readBytes(src, 0, intent.prefix.size)
+        if (actual.indices.any { actual[it] != intent.prefix[it] && actual[it] != intent.oldPrefix[it] }) {
+            throw LowSpaceException(LowSpaceFailure.SOURCE_CHANGED, "Unexpected start header bytes")
+        }
+    }
+
     private fun verifyOldTrailerAndSuffix(src: MutableSource, intent: CutIntent): ByteArray {
+        verifyPrefixTransition(src, intent)
         val current = LowSpaceZipFormat.readBytes(src, intent.boundary, intent.patch.size)
         for (i in current.indices) {
             if (current[i] != intent.oldPatch[i] && current[i] != intent.patch[i]) {
@@ -1386,7 +1403,7 @@ class LowSpaceZipEngine(
 
     private fun parseRecoveredArchive(src: RandomAccessSource, kind: LowSpaceFormatKind): Int = when (kind) {
         LowSpaceFormatKind.ZIP -> LowSpaceZipFormat.parse(src, verifyLocalHeaders = true, limits = limits).physicalEntries.size
-        LowSpaceFormatKind.TAR, LowSpaceFormatKind.RAR -> storedLayout(src, kind).entries.size
+        LowSpaceFormatKind.TAR, LowSpaceFormatKind.RAR, LowSpaceFormatKind.SEVEN_Z -> storedLayout(src, kind).entries.size
         else -> throw LowSpaceException(LowSpaceFailure.BAD_FORMAT, "Recovery format does not support a backward cut")
     }
 
@@ -1395,13 +1412,21 @@ class LowSpaceZipEngine(
         private val original: RandomAccessSource,
         private val boundary: Long,
         private val trailer: ByteArray,
-        override val length: Long
+        override val length: Long,
+        private val startHeader: ByteArray = byteArrayOf()
     ) : RandomAccessSource {
         override fun readFully(offset: Long, buffer: ByteArray, dstOffset: Int, count: Int) {
             if (offset < 0 || count < 0 || offset > length - count) throw java.io.EOFException("Outside trailer view")
             var at = offset
             var out = dstOffset
             var left = count
+            val start = minOf((startHeader.size - at).coerceAtLeast(0), left.toLong()).toInt()
+            if (start != 0) {
+                startHeader.copyInto(buffer, out, at.toInt(), at.toInt() + start)
+                at += start
+                out += start
+                left -= start
+            }
             val prefix = minOf((boundary - at).coerceAtLeast(0), left.toLong()).toInt()
             if (prefix != 0) {
                 original.readFully(at, buffer, out, prefix)
@@ -1429,6 +1454,7 @@ class LowSpaceZipEngine(
         requireUnchangedFile(archive, intent.sourceId, src, currentLen)
         when (currentLen) {
             intent.oldSize -> {
+                verifyPrefixTransition(src, intent)
                 if (intent.patch.isNotEmpty()) {
                     val now = LowSpaceZipFormat.readBytes(src, intent.boundary, intent.patch.size)
                     var firstDiff = 0
@@ -1452,10 +1478,20 @@ class LowSpaceZipEngine(
                     }
                 }
                 requireUnchangedFile(archive, intent.sourceId, src, intent.oldSize)
+                if (!prefixMatches(src, intent.prefix)) {
+                    src.writeFully(0, intent.prefix, 0, intent.prefix.size)
+                    src.sync()
+                    if (!prefixMatches(src, intent.prefix)) {
+                        throw LowSpaceException(LowSpaceFailure.VERIFY_FAILED, "Start header verification failed")
+                    }
+                }
                 src.truncate(intent.newSize)
                 src.sync()
             }
             intent.newSize -> {
+                if (!prefixMatches(src, intent.prefix)) {
+                    throw LowSpaceException(LowSpaceFailure.SOURCE_CHANGED, "Truncated archive start header mismatch")
+                }
                 if (intent.patch.isNotEmpty()) {
                     val tail = LowSpaceZipFormat.readBytes(src, intent.boundary, intent.patch.size)
                     if (sha256Hex(tail) != intent.newFileSha) {
@@ -1812,6 +1848,7 @@ class LowSpaceZipEngine(
     }
 
     private fun decodeMember(source: RandomAccessSource, entry: StoredMember, password: ByteArray?): ByteArray? = when {
+        entry.sevenZ != null -> LowSpaceSevenZ.decode(source, entry, password)
         entry.rar5Encoded -> LowSpaceRar5.decode(source, entry, password)
         entry.rar29Compressed -> LowSpaceRarFormat.decode(source, entry)
         else -> null

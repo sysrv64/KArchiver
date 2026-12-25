@@ -1668,6 +1668,60 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceEx
 }
 
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceSevenZLayout<
+    'local,
+>(
+    env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    start: JByteArray<'local>,
+    tail: JByteArray<'local>,
+    offset: jlong,
+) -> JString<'local> {
+    with_safe_env(env, |env| {
+        catch_unwind(AssertUnwindSafe(|| {
+            let start = read_content_bytes(env, &start).ok()?;
+            let tail = read_content_bytes(env, &tail).ok()?;
+            let layout = crate::backend::sevenz::molt_sevenz_layout(
+                &start.0,
+                &tail.0,
+                offset.try_into().ok()?,
+            )?;
+            env.new_string(layout).ok()
+        }))
+        .ok()
+        .flatten()
+        .unwrap_or_default()
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceDecodeSevenZ<
+    'local,
+>(
+    env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    frame: JByteArray<'local>,
+    size: jint,
+    password: JByteArray<'local>,
+) -> JByteArray<'local> {
+    with_safe_env(env, |env| {
+        catch_unwind(AssertUnwindSafe(|| {
+            let frame = read_content_bytes(env, &frame).ok()?;
+            let password = read_password(env, &password).ok()?;
+            let decoded = WipedBytes(crate::backend::sevenz::decode_molt_sevenz(
+                frame.0.clone(),
+                size.try_into().ok()?,
+                password_str(&password).ok()?,
+            )?);
+            env.byte_array_from_slice(&decoded.0).ok()
+        }))
+        .ok()
+        .flatten()
+        .unwrap_or_default()
+    })
+}
+
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceDecodeRar5<'local>(
     env: EnvUnowned<'local>,
     _class: JClass<'local>,
