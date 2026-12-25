@@ -293,4 +293,5 @@ jobs:
             exit 0
           fi
           git commit -m "chore(ci): update UI screenshots from emulator (${EMULATOR_MODE}, API ${API_LEVEL}, ${UI_THEME})"
+          git pull --rebase origin "${GITHUB_REF_NAME}"
           git push origin "HEAD:${GITHUB_REF_NAME}"

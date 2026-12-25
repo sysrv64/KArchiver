@@ -266,8 +266,10 @@ class ExternalFileSheetInstrumentedTest {
             !mainActivityResumed()
         }
         assertTrue(textActivities().isEmpty())
+        var sentBack = false
         compose.waitUntil(20_000) {
-            if (!mainActivityResumed()) {
+            if (!mainActivityResumed() && !sentBack) {
+                sentBack = true
                 InstrumentationRegistry.getInstrumentation().uiAutomation
                     .executeShellCommand("input keyevent KEYCODE_BACK").close()
                 Thread.sleep(1_500)
