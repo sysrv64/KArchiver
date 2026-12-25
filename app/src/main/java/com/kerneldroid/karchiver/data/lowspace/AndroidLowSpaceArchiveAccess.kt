@@ -26,8 +26,11 @@ class AndroidLowSpaceArchiveAccess(
 
     init {
         require(archive.isAbsolute && (actorId == null || actorId.isNotBlank()))
-        if (actorId != null && Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
-            throw IOException("Privileged in-place extraction requires Android 11 or later")
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            throw IOException(
+                if (actorId != null) "Privileged in-place extraction requires Android 11 or later"
+                else "In-place extraction requires Android 11 or later"
+            )
         }
         val flags = retryInterrupted { Os.fcntlInt(descriptor.fileDescriptor, OsConstants.F_GETFL, 0) }
         val mode = flags and OsConstants.O_ACCMODE
