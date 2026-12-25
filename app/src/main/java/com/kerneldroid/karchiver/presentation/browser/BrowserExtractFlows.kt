@@ -626,10 +626,10 @@ internal fun BrowserExtractFlows(
                         if (KArchiverMotion.enabled) {
                             (fadeIn(animationSpec = tween(170, easing = ExtractDialogEasing)) togetherWith
                                 fadeOut(animationSpec = tween(95)))
-                                .using(SizeTransform(clip = true) { _, _ -> tween(210, easing = ExtractDialogEasing) })
+                                .using(SizeTransform(clip = false) { _, _ -> tween(180, easing = ExtractDialogEasing) })
                         } else {
                             (EnterTransition.None togetherWith ExitTransition.None)
-                                .using(SizeTransform(clip = true) { _, _ -> snap() })
+                                .using(SizeTransform(clip = false) { _, _ -> snap() })
                         }
                     },
                     label = "extractDialogMode"
@@ -673,10 +673,10 @@ internal fun BrowserExtractFlows(
                         }
 
                         ExtractDialogMode.OPTIONS -> {
+                            // Keep the scrollable column free of animateContentSize so the dialog
+                            // measures all options immediately on open instead of clamping vertically.
                             Column(
-                                modifier = Modifier
-                                    .verticalScroll(rememberScrollState())
-                                    .animateContentSize(animationSpec = KArchiverMotion.snappySize),
+                                modifier = Modifier.verticalScroll(rememberScrollState()),
                                 verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 Text(stringResource(R.string.browser_destination), style = MaterialTheme.typography.labelLarge)

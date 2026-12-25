@@ -11,8 +11,12 @@ import com.kerneldroid.karchiver.presentation.components.Icon
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
@@ -222,118 +226,155 @@ fun HistoryScreen(
             }
         },
         topBar = {
-            if (selectionMode) {
-                TopAppBar(
-                    colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = Color.Transparent,
-                        scrolledContainerColor = Color.Transparent
-                    ),
-                    navigationIcon = {
-                        IconButton(onClick = { selectedPaths = emptySet() }) {
-                            Icon(AppSymbols.Close, stringResource(R.string.action_cancel))
-                        }
-                    },
-                    title = {
-                        AnimatedContent(
-                            targetState = selectedPaths.size,
-                            transitionSpec = {
-                                val dir = if (targetState > initialState) 1 else -1
-                                (fadeIn(KArchiverMotion.fastFade) + slideInVertically(KArchiverMotion.snappySpatial) { dir * it / 2 }) togetherWith
-                                    (fadeOut(KArchiverMotion.fastFade) + slideOutVertically(KArchiverMotion.snappySpatial) { -dir * it / 2 })
-                            },
-                            label = "historySelectedCount"
-                        ) { n ->
-                            Text(stringResource(R.string.browser_selected_count, n), style = MaterialTheme.typography.titleLarge)
-                        }
-                    },
-                    actions = {
-                        IconButton(
-                            onClick = {
-                                haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
-                                selectedPaths = if (allVisibleSelected) {
-                                    emptySet()
-                                } else {
-                                    filteredEntries.mapTo(LinkedHashSet(filteredEntries.size)) { it.path }
-                                }
-                            }
-                        ) {
-                            if (allVisibleSelected) {
-                                Icon(AppSymbols.Deselect, stringResource(R.string.browser_deselect_all))
-                            } else {
-                                Icon(AppSymbols.SelectAll, stringResource(R.string.action_select_all))
-                            }
-                        }
-                        IconButton(
-                            onClick = {
-                                val chosen = filteredEntries.filter { it.path in selectedPaths }
-                                    .ifEmpty { entries.filter { it.path in selectedPaths } }
-                                if (chosen.isNotEmpty()) {
-                                    copyPaths(context, chosen.map { File(it.path) }, quoteCopyPath)
-                                    val msg = resources.getQuantityString(
-                                        R.plurals.library_history_paths_copied,
-                                        chosen.size,
-                                        chosen.size
-                                    )
-                                    selectedPaths = emptySet()
-                                    scope.launch { snackbar.showSnackbar(msg) }
-                                }
-                            }
-                        ) {
-                            Icon(AppSymbols.ContentCopy, stringResource(R.string.library_history_copy_path))
-                        }
-                        IconButton(
-                            onClick = {
-                                val toRemove = selectedPaths.toList()
-                                selectedPaths = emptySet()
-                                vm.removeAll(toRemove)
-                                val msg = resources.getQuantityString(
-                                    R.plurals.library_history_removed_count,
-                                    toRemove.size,
-                                    toRemove.size
-                                )
-                                scope.launch { snackbar.showSnackbar(msg) }
-                            }
-                        ) {
-                            Icon(
-                                AppSymbols.Delete,
-                                stringResource(R.string.library_history_remove_entry),
-                                tint = MaterialTheme.colorScheme.error
-                            )
-                        }
-                    }
-                )
-            } else {
-                SearchableTopBar(
-                    searchActive = searchActive,
-                    query = query,
-                    onQueryChange = vm::setQuery,
-                    onCloseSearch = {
-                        searchActive = false
-                        vm.setQuery("")
-                    },
-                    placeholder = stringResource(R.string.library_history_search_hint),
-                    label = "historySearchBar"
-                ) {
+            AnimatedContent(
+                targetState = selectionMode,
+                transitionSpec = {
+                    val dir = if (targetState) -1 else 1
+                    (fadeIn(KArchiverMotion.fastFade) +
+                        slideInVertically(KArchiverMotion.snappySpatial) { dir * (it / 5) }) togetherWith
+                        (fadeOut(KArchiverMotion.fastFade) +
+                            slideOutVertically(KArchiverMotion.snappySpatial) { -dir * (it / 5) })
+                },
+                label = "historyTopBarMode"
+            ) { inSelection ->
+                if (inSelection) {
+                    var selectionMenuOpen by remember { mutableStateOf(false) }
                     TopAppBar(
                         colors = TopAppBarDefaults.topAppBarColors(
                             containerColor = Color.Transparent,
                             scrolledContainerColor = Color.Transparent
                         ),
-                        title = { Text(stringResource(R.string.library_history_title)) },
                         navigationIcon = {
-                            IconButton(onClick = onBack) {
-                                Icon(AppSymbols.ArrowBack, stringResource(R.string.library_desc_back))
+                            IconButton(onClick = { selectedPaths = emptySet() }) {
+                                Icon(AppSymbols.Close, stringResource(R.string.action_cancel))
+                            }
+                        },
+                        title = {
+                            AnimatedContent(
+                                targetState = selectedPaths.size,
+                                transitionSpec = {
+                                    val dir = if (targetState > initialState) 1 else -1
+                                    (fadeIn(KArchiverMotion.fastFade) + slideInVertically(KArchiverMotion.snappySpatial) { dir * it / 2 }) togetherWith
+                                        (fadeOut(KArchiverMotion.fastFade) + slideOutVertically(KArchiverMotion.snappySpatial) { -dir * it / 2 })
+                                },
+                                label = "historySelectedCount"
+                            ) { n ->
+                                Text(stringResource(R.string.browser_selected_count, n), style = MaterialTheme.typography.titleLarge)
                             }
                         },
                         actions = {
-                            IconButton(onClick = { searchActive = true }) {
-                                Icon(AppSymbols.Search, stringResource(R.string.library_history_search_hint))
+                            IconButton(
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
+                                    selectedPaths = if (allVisibleSelected) {
+                                        emptySet()
+                                    } else {
+                                        filteredEntries.mapTo(LinkedHashSet(filteredEntries.size)) { it.path }
+                                    }
+                                }
+                            ) {
+                                if (allVisibleSelected) {
+                                    Icon(AppSymbols.Deselect, stringResource(R.string.browser_deselect_all))
+                                } else {
+                                    Icon(AppSymbols.SelectAll, stringResource(R.string.action_select_all))
+                                }
                             }
-                            IconButton(onClick = { confirmClear = true }, enabled = hasAny) {
-                                Icon(AppSymbols.DeleteSweep, stringResource(R.string.library_desc_clear_history))
+                            Box {
+                                IconButton(onClick = { selectionMenuOpen = true }) {
+                                    Icon(AppSymbols.MoreVert, stringResource(R.string.library_desc_more_options))
+                                }
+                                DropdownMenuPopup(
+                                    expanded = selectionMenuOpen,
+                                    onDismissRequest = { selectionMenuOpen = false }
+                                ) {
+                                    DropdownMenuGroup(
+                                        shapes = MenuDefaults.groupShape(index = 0, count = 1)
+                                    ) {
+                                        DropdownMenuItem(
+                                            text = { Text(stringResource(R.string.library_history_copy_path)) },
+                                            leadingIcon = { Icon(AppSymbols.ContentCopy, null, Modifier.size(20.dp)) },
+                                            onClick = {
+                                                selectionMenuOpen = false
+                                                val chosen = filteredEntries.filter { it.path in selectedPaths }
+                                                    .ifEmpty { entries.filter { it.path in selectedPaths } }
+                                                if (chosen.isNotEmpty()) {
+                                                    copyPaths(context, chosen.map { File(it.path) }, quoteCopyPath)
+                                                    val msg = resources.getQuantityString(
+                                                        R.plurals.library_history_paths_copied,
+                                                        chosen.size,
+                                                        chosen.size
+                                                    )
+                                                    selectedPaths = emptySet()
+                                                    scope.launch { snackbar.showSnackbar(msg) }
+                                                }
+                                            }
+                                        )
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    stringResource(R.string.library_history_remove_entry),
+                                                    color = MaterialTheme.colorScheme.error
+                                                )
+                                            },
+                                            leadingIcon = {
+                                                Icon(
+                                                    AppSymbols.Delete,
+                                                    null,
+                                                    Modifier.size(20.dp),
+                                                    tint = MaterialTheme.colorScheme.error
+                                                )
+                                            },
+                                            onClick = {
+                                                selectionMenuOpen = false
+                                                val toRemove = selectedPaths.toList()
+                                                selectedPaths = emptySet()
+                                                vm.removeAll(toRemove)
+                                                val msg = resources.getQuantityString(
+                                                    R.plurals.library_history_removed_count,
+                                                    toRemove.size,
+                                                    toRemove.size
+                                                )
+                                                scope.launch { snackbar.showSnackbar(msg) }
+                                            }
+                                        )
+                                    }
+                                }
                             }
                         }
                     )
+                } else {
+                    SearchableTopBar(
+                        searchActive = searchActive,
+                        query = query,
+                        onQueryChange = vm::setQuery,
+                        onCloseSearch = {
+                            searchActive = false
+                            vm.setQuery("")
+                        },
+                        placeholder = stringResource(R.string.library_history_search_hint),
+                        label = "historySearchBar"
+                    ) {
+                        TopAppBar(
+                            colors = TopAppBarDefaults.topAppBarColors(
+                                containerColor = Color.Transparent,
+                                scrolledContainerColor = Color.Transparent
+                            ),
+                            title = { Text(stringResource(R.string.library_history_title)) },
+                            navigationIcon = {
+                                IconButton(onClick = onBack) {
+                                    Icon(AppSymbols.ArrowBack, stringResource(R.string.library_desc_back))
+                                }
+                            },
+                            actions = {
+                                IconButton(onClick = { searchActive = true }) {
+                                    Icon(AppSymbols.Search, stringResource(R.string.library_history_search_hint))
+                                }
+                                IconButton(onClick = { confirmClear = true }, enabled = hasAny) {
+                                    Icon(AppSymbols.DeleteSweep, stringResource(R.string.library_desc_clear_history))
+                                }
+                            }
+                        )
+                    }
                 }
             }
         }
@@ -531,13 +572,18 @@ private fun HistoryItemRow(
     val visitsLabel = if (entry.visitCount > 1) {
         pluralStringResource(R.plurals.library_history_visits, entry.visitCount, entry.visitCount)
     } else null
+    val containerColor by animateColorAsState(
+        targetValue = if (selected) MaterialTheme.colorScheme.secondaryContainer
+        else MaterialTheme.colorScheme.surfaceContainerHigh,
+        animationSpec = if (KArchiverMotion.enabled) androidx.compose.animation.core.tween(140) else androidx.compose.animation.core.snap(),
+        label = "historyRowColor"
+    )
     SegmentedListItem(
         onClick = onClick,
         onLongClick = onLongClick,
         shapes = ListItemDefaults.segmentedShapes(index = index, count = count),
         colors = ListItemDefaults.segmentedColors(
-            containerColor = if (selected) MaterialTheme.colorScheme.secondaryContainer
-            else MaterialTheme.colorScheme.surfaceContainerHigh
+            containerColor = containerColor
         ),
         leadingContent = {
             Box(
@@ -570,7 +616,11 @@ private fun HistoryItemRow(
         },
         trailingContent = {
             if (selectionMode) {
-                if (selected) {
+                AnimatedVisibility(
+                    visible = selected,
+                    enter = fadeIn(KArchiverMotion.fastFade) + scaleIn(KArchiverMotion.fastFade, initialScale = 0.6f),
+                    exit = fadeOut(KArchiverMotion.fastFade) + scaleOut(KArchiverMotion.fastFade, targetScale = 0.6f)
+                ) {
                     Icon(
                         AppSymbols.CheckCircle,
                         contentDescription = null,

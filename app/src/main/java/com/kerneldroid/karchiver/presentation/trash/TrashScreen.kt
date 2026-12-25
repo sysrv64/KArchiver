@@ -10,8 +10,12 @@ import com.kerneldroid.karchiver.presentation.components.Icon
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
@@ -256,101 +260,145 @@ fun TrashScreen(
             }
         },
         topBar = {
-            if (selectionMode) {
-                TopAppBar(
-                    colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = Color.Transparent,
-                        scrolledContainerColor = Color.Transparent
-                    ),
-                    navigationIcon = {
-                        IconButton(onClick = { selectedIds = emptySet() }) {
-                            Icon(AppSymbols.Close, stringResource(R.string.action_cancel))
-                        }
-                    },
-                    title = {
-                        AnimatedContent(
-                            targetState = selectedIds.size,
-                            transitionSpec = {
-                                val dir = if (targetState > initialState) 1 else -1
-                                (fadeIn(KArchiverMotion.fastFade) + slideInVertically(KArchiverMotion.snappySpatial) { dir * it / 2 }) togetherWith
-                                    (fadeOut(KArchiverMotion.fastFade) + slideOutVertically(KArchiverMotion.snappySpatial) { -dir * it / 2 })
-                            },
-                            label = "trashSelectedCount"
-                        ) { n ->
-                            Text(stringResource(R.string.browser_selected_count, n), style = MaterialTheme.typography.titleLarge)
-                        }
-                    },
-                    actions = {
-                        IconButton(
-                            onClick = {
-                                haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
-                                selectedIds = if (allVisibleSelected) {
-                                    emptySet()
-                                } else {
-                                    filteredEntries.mapTo(LinkedHashSet(filteredEntries.size)) { it.id }
-                                }
-                            },
-                            enabled = !busy
-                        ) {
-                            if (allVisibleSelected) {
-                                Icon(AppSymbols.Deselect, stringResource(R.string.browser_deselect_all))
-                            } else {
-                                Icon(AppSymbols.SelectAll, stringResource(R.string.action_select_all))
-                            }
-                        }
-                        IconButton(
-                            onClick = ::restoreSelected,
-                            enabled = !busy && restorableSelected.isNotEmpty()
-                        ) {
-                            Icon(AppSymbols.Restore, stringResource(R.string.library_desc_restore))
-                        }
-                        IconButton(
-                            onClick = { pendingBatchDelete = selectedEntries },
-                            enabled = !busy && selectedEntries.isNotEmpty()
-                        ) {
-                            Icon(
-                                AppSymbols.Delete,
-                                stringResource(R.string.library_desc_delete_forever),
-                                tint = MaterialTheme.colorScheme.error
-                            )
-                        }
-                    }
-                )
-            } else {
-                SearchableTopBar(
-                    searchActive = searchActive,
-                    query = query,
-                    onQueryChange = vm::setQuery,
-                    onCloseSearch = {
-                        searchActive = false
-                        vm.setQuery("")
-                    },
-                    placeholder = stringResource(R.string.library_trash_search_hint),
-                    label = "trashSearchBar"
-                ) {
+            AnimatedContent(
+                targetState = selectionMode,
+                transitionSpec = {
+                    val dir = if (targetState) -1 else 1
+                    (fadeIn(KArchiverMotion.fastFade) +
+                        slideInVertically(KArchiverMotion.snappySpatial) { dir * (it / 5) }) togetherWith
+                        (fadeOut(KArchiverMotion.fastFade) +
+                            slideOutVertically(KArchiverMotion.snappySpatial) { -dir * (it / 5) })
+                },
+                label = "trashTopBarMode"
+            ) { inSelection ->
+                if (inSelection) {
+                    var selectionMenuOpen by remember { mutableStateOf(false) }
                     TopAppBar(
                         colors = TopAppBarDefaults.topAppBarColors(
                             containerColor = Color.Transparent,
                             scrolledContainerColor = Color.Transparent
                         ),
-                        title = { Text(stringResource(R.string.library_trash_title)) },
                         navigationIcon = {
-                            IconButton(onClick = onBack) {
-                                Icon(AppSymbols.ArrowBack, stringResource(R.string.library_desc_back))
+                            IconButton(onClick = { selectedIds = emptySet() }) {
+                                Icon(AppSymbols.Close, stringResource(R.string.action_cancel))
+                            }
+                        },
+                        title = {
+                            AnimatedContent(
+                                targetState = selectedIds.size,
+                                transitionSpec = {
+                                    val dir = if (targetState > initialState) 1 else -1
+                                    (fadeIn(KArchiverMotion.fastFade) + slideInVertically(KArchiverMotion.snappySpatial) { dir * it / 2 }) togetherWith
+                                        (fadeOut(KArchiverMotion.fastFade) + slideOutVertically(KArchiverMotion.snappySpatial) { -dir * it / 2 })
+                                },
+                                label = "trashSelectedCount"
+                            ) { n ->
+                                Text(stringResource(R.string.browser_selected_count, n), style = MaterialTheme.typography.titleLarge)
                             }
                         },
                         actions = {
-                            IconButton(onClick = { searchActive = true }) {
-                                Icon(AppSymbols.Search, stringResource(R.string.library_trash_search_hint))
-                            }
                             IconButton(
-                                onClick = { confirmEmpty = true },
-                                enabled = entries.isNotEmpty() && !busy
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
+                                    selectedIds = if (allVisibleSelected) {
+                                        emptySet()
+                                    } else {
+                                        filteredEntries.mapTo(LinkedHashSet(filteredEntries.size)) { it.id }
+                                    }
+                                },
+                                enabled = !busy
                             ) {
-                                Icon(AppSymbols.DeleteSweep, stringResource(R.string.library_desc_empty_trash))
+                                if (allVisibleSelected) {
+                                    Icon(AppSymbols.Deselect, stringResource(R.string.browser_deselect_all))
+                                } else {
+                                    Icon(AppSymbols.SelectAll, stringResource(R.string.action_select_all))
+                                }
+                            }
+                            Box {
+                                IconButton(
+                                    onClick = { selectionMenuOpen = true },
+                                    enabled = !busy
+                                ) {
+                                    Icon(AppSymbols.MoreVert, stringResource(R.string.library_desc_more_options))
+                                }
+                                DropdownMenuPopup(
+                                    expanded = selectionMenuOpen,
+                                    onDismissRequest = { selectionMenuOpen = false }
+                                ) {
+                                    DropdownMenuGroup(
+                                        shapes = MenuDefaults.groupShape(index = 0, count = 1)
+                                    ) {
+                                        DropdownMenuItem(
+                                            text = { Text(stringResource(R.string.library_desc_restore)) },
+                                            leadingIcon = { Icon(AppSymbols.Restore, null, Modifier.size(20.dp)) },
+                                            enabled = !busy && restorableSelected.isNotEmpty(),
+                                            onClick = {
+                                                selectionMenuOpen = false
+                                                restoreSelected()
+                                            }
+                                        )
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    stringResource(R.string.library_desc_delete_forever),
+                                                    color = MaterialTheme.colorScheme.error
+                                                )
+                                            },
+                                            leadingIcon = {
+                                                Icon(
+                                                    AppSymbols.Delete,
+                                                    null,
+                                                    Modifier.size(20.dp),
+                                                    tint = MaterialTheme.colorScheme.error
+                                                )
+                                            },
+                                            enabled = !busy && selectedEntries.isNotEmpty(),
+                                            onClick = {
+                                                selectionMenuOpen = false
+                                                pendingBatchDelete = selectedEntries
+                                            }
+                                        )
+                                    }
+                                }
                             }
                         }
                     )
+                } else {
+                    SearchableTopBar(
+                        searchActive = searchActive,
+                        query = query,
+                        onQueryChange = vm::setQuery,
+                        onCloseSearch = {
+                            searchActive = false
+                            vm.setQuery("")
+                        },
+                        placeholder = stringResource(R.string.library_trash_search_hint),
+                        label = "trashSearchBar"
+                    ) {
+                        TopAppBar(
+                            colors = TopAppBarDefaults.topAppBarColors(
+                                containerColor = Color.Transparent,
+                                scrolledContainerColor = Color.Transparent
+                            ),
+                            title = { Text(stringResource(R.string.library_trash_title)) },
+                            navigationIcon = {
+                                IconButton(onClick = onBack) {
+                                    Icon(AppSymbols.ArrowBack, stringResource(R.string.library_desc_back))
+                                }
+                            },
+                            actions = {
+                                IconButton(onClick = { searchActive = true }) {
+                                    Icon(AppSymbols.Search, stringResource(R.string.library_trash_search_hint))
+                                }
+                                IconButton(
+                                    onClick = { confirmEmpty = true },
+                                    enabled = entries.isNotEmpty() && !busy
+                                ) {
+                                    Icon(AppSymbols.DeleteSweep, stringResource(R.string.library_desc_empty_trash))
+                                }
+                            }
+                        )
+                    }
                 }
             }
         }
@@ -589,14 +637,19 @@ private fun TrashItemRow(
     val context = LocalContext.current
     val timeLabel = relativeTime(context, entry.deletedAt, now)
     val missingLabel = stringResource(R.string.library_trash_missing)
+    val containerColor by animateColorAsState(
+        targetValue = if (selected) MaterialTheme.colorScheme.secondaryContainer
+        else MaterialTheme.colorScheme.surfaceContainerHigh,
+        animationSpec = if (KArchiverMotion.enabled) androidx.compose.animation.core.tween(140) else androidx.compose.animation.core.snap(),
+        label = "trashRowColor"
+    )
     SegmentedListItem(
         onClick = onClick,
         onLongClick = onLongClick,
         enabled = enabled,
         shapes = ListItemDefaults.segmentedShapes(index = index, count = count),
         colors = ListItemDefaults.segmentedColors(
-            containerColor = if (selected) MaterialTheme.colorScheme.secondaryContainer
-            else MaterialTheme.colorScheme.surfaceContainerHigh
+            containerColor = containerColor
         ),
         leadingContent = {
             Box(
@@ -630,7 +683,11 @@ private fun TrashItemRow(
         },
         trailingContent = {
             if (selectionMode) {
-                if (selected) {
+                AnimatedVisibility(
+                    visible = selected,
+                    enter = fadeIn(KArchiverMotion.fastFade) + scaleIn(KArchiverMotion.fastFade, initialScale = 0.6f),
+                    exit = fadeOut(KArchiverMotion.fastFade) + scaleOut(KArchiverMotion.fastFade, targetScale = 0.6f)
+                ) {
                     Icon(
                         AppSymbols.CheckCircle,
                         contentDescription = null,

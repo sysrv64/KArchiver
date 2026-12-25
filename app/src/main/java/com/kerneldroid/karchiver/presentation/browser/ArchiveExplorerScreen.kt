@@ -50,8 +50,9 @@ import android.content.ClipboardManager
 import com.kerneldroid.karchiver.data.formatBytes
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuGroup
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.DropdownMenuPopup
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalIconButton
@@ -64,6 +65,7 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.LinearWavyProgressIndicator
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.MenuDefaults
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -986,6 +988,35 @@ fun ArchiveExplorerRoute(
                     )
                 }
             }
+            val extractDestMenu: @Composable () -> Unit = {
+                DropdownMenuPopup(
+                    expanded = showDestMenu,
+                    onDismissRequest = { showDestMenu = false }
+                ) {
+                    DropdownMenuGroup(
+                        shapes = MenuDefaults.groupShape(index = 0, count = 1)
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.archive_extract_here)) },
+                            leadingIcon = { Icon(AppSymbols.FolderOpen, null, Modifier.size(20.dp)) },
+                            onClick = {
+                                showDestMenu = false
+                                extractSelectionHere(destCut)
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.archive_choose_folder)) },
+                            leadingIcon = { Icon(AppSymbols.Folder, null, Modifier.size(20.dp)) },
+                            onClick = {
+                                showDestMenu = false
+                                pendingTreeCut = destCut
+                                pendingTreePaths = state.selected.toList()
+                                treePicker.launch(null)
+                            }
+                        )
+                    }
+                }
+            }
             val archiveOverflow: @Composable () -> Unit = {
                 FileOverflowMenu(
                     expanded = showOverflow && selection.valid && !state.isLoading,
@@ -1001,6 +1032,9 @@ fun ArchiveExplorerRoute(
                     onCopyPath = { copyEntryPaths() },
                     copyPathLabel = stringResource(R.string.archive_copy_paths)
                 )
+                if (canEdit) {
+                    extractDestMenu()
+                }
             }
             Box(
                 modifier = Modifier.align(Alignment.BottomCenter)
@@ -1069,6 +1103,7 @@ fun ArchiveExplorerRoute(
                                                     Icon(AppSymbols.MoreVert, stringResource(R.string.archive_more_actions))
                                                 }
                                                 archiveOverflow()
+                                                extractDestMenu()
                                             }
                                         }
                                     }
@@ -1076,21 +1111,6 @@ fun ArchiveExplorerRoute(
                             }
                         }
                     }
-                }
-                DropdownMenu(expanded = showDestMenu, onDismissRequest = { showDestMenu = false }) {
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.archive_extract_here)) },
-                        onClick = { showDestMenu = false; extractSelectionHere(destCut) }
-                    )
-                    DropdownMenuItem(
-                        text = { Text(stringResource(R.string.archive_choose_folder)) },
-                        onClick = {
-                            showDestMenu = false
-                            pendingTreeCut = destCut
-                            pendingTreePaths = state.selected.toList()
-                            treePicker.launch(null)
-                        }
-                    )
                 }
             }
             DismissibleSnackbarHost(
