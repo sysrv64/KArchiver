@@ -10,6 +10,7 @@ repository = "https://github.com/sysrv64/KArchiver"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+crc32fast = "1.5"
 jni = { version = "0.22.4" }
 zip = { version = "9.9", default-features = false, features = ["deflate-flate2-zlib-rs", "bzip2", "lzma", "zstd", "aes-crypto", "zeroize"] }
 zesven = { version = "3.2", default-features = false, features = ["lzma", "lzma2", "deflate", "bzip2", "ppmd", "aes", "parallel", "zstd", "lz4"] }

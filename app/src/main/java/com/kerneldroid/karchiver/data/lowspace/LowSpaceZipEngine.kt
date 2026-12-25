@@ -134,10 +134,10 @@ sealed interface LowSpaceRunResult {
  *
  * Supported in-place tail-truncating formats:
  * - ZIP / ZIP64 (STORE & DEFLATE, unencrypted, ZipCrypto, and WinZip AE-1/AE-2 AES-128/192/256)
- * - Single-volume RAR 4/5 and 7z with independent streams
+ * - Single-volume RAR 4/5 with independent streams and 7z with bounded folders
  * - Uncompressed POSIX/GNU TAR (grouping GNU 'L'/'K' and POSIX 'x' prefix headers with their member)
  *
- * Compressed sequential and solid formats (TAR.GZ/BZ2/XZ/ZST/LZ4, solid 7z, solid RAR) are explicitly detected
+ * Compressed sequential and solid formats (TAR.GZ/BZ2/XZ/ZST/LZ4, solid RAR) are explicitly detected
  * and refused by this engine without changing the source.
  */
 class LowSpaceZipEngine(
@@ -483,7 +483,8 @@ class LowSpaceZipEngine(
         for (entry in parsed.entries.asReversed()) {
             peak.append(
                 output = if (entry.isDirectory) 0L else entry.size,
-                reclaimed = entry.memberEndOffset - entry.memberStartOffset
+                reclaimed = if (entry.substream == 0) entry.memberEndOffset - entry.memberStartOffset else 0L,
+                copyBytes = if (entry.substream == 0) entry.sevenZ?.sizes?.maxOrNull() ?: entry.size else entry.size
             )
         }
         val normalNeed = safeAdd(peak.outputBytes, reserve)
@@ -1006,7 +1007,7 @@ class LowSpaceZipEngine(
         initialFilesTotal: Int,
         onProgress: (LowSpaceProgress) -> Unit,
         isCancelled: () -> Boolean
-    ): LowSpaceRunResult {
+    ): LowSpaceRunResult = SevenZDecoder().use { decoder ->
         var filesDone = initialFilesDone
         var bytesExtractedTotal = 0L
         var reclaimed = initialReclaimed
@@ -1016,9 +1017,9 @@ class LowSpaceZipEngine(
         for (entry in parsed.entries) {
             checkCancellation(isCancelled)
             // Verify all encrypted members before reclaiming even a plaintext tail.
-            if (entry.encrypted) checkNotNull(decodeMember(src, entry, password)).fill(0)
+            if (entry.encrypted) checkNotNull(decodeMember(src, entry, password, decoder)).fill(0)
             preflight.check(entry.relativePath, entry.isDirectory, entry.size) {
-                hashMember(src, entry, password)
+                hashMember(src, entry, password, decoder)
             }
         }
         val totalFiles = if (initialFilesTotal >= 0) initialFilesTotal else parsed.entries.count { !it.isDirectory }
@@ -1035,10 +1036,21 @@ class LowSpaceZipEngine(
             val reserve = computeReserveBytes(0L, src.length)
             val window = MoltBatchWindow(freeNow, reserve)
             val batch = ArrayList<StoredMember>()
-            for (index in retained - 1 downTo 0) {
-                val entry = parsed.entries[index]
-                if (!window.include(if (entry.isDirectory) 0L else blockBytes(entry.size))) break
-                batch += entry
+            var end = retained
+            while (end > 0) {
+                // Never reclaim a fraction of a solid folder, even at the batch size limit.
+                val count = parsed.entries[end - 1].substream + 1
+                if (count == 1) {
+                    val entry = parsed.entries[end - 1]
+                    if (!window.include(if (entry.isDirectory) 0L else blockBytes(entry.size))) break
+                    batch += entry
+                } else {
+                    val group = parsed.entries.subList(end - count, end)
+                    val costs = group.map { blockBytes(it.size) }
+                    if (!window.include(costs.sum(), count, costs.max())) break
+                    batch.addAll(group.asReversed())
+                }
+                end -= count
             }
             val newRetained = retained - batch.size
             val rar = kind == LowSpaceFormatKind.RAR
@@ -1092,7 +1104,7 @@ class LowSpaceZipEngine(
                         ) {
                             throw LowSpaceException(LowSpaceFailure.OVERWRITE_CONFLICT, "File already exists: ${entry.relativePath}")
                         }
-                        val digest = hashMember(src, entry, password)
+                        val digest = hashMember(src, entry, password, decoder)
                         if (hashFile(target) != digest) {
                             throw LowSpaceException(LowSpaceFailure.OVERWRITE_CONFLICT, "File already exists: ${entry.relativePath}")
                         }
@@ -1118,7 +1130,7 @@ class LowSpaceZipEngine(
                         var lastReport = 0L
                         val digest = sha256Digest()
                         val crc = entry.crc32?.let { CRC32() }
-                        val decoded = decodeMember(src, entry, password)
+                        val decoded = decodeMember(src, entry, password, decoder)
                         try {
                             FileOutputStream(tmpFile).use { out ->
                                 while (offset < entry.size) {
@@ -1847,15 +1859,15 @@ class LowSpaceZipEngine(
         if (isCancelled()) throw LowSpaceException(LowSpaceFailure.CANCELLED, "Extraction paused before shrinking")
     }
 
-    private fun decodeMember(source: RandomAccessSource, entry: StoredMember, password: ByteArray?): ByteArray? = when {
-        entry.sevenZ?.direct == false -> LowSpaceSevenZ.decode(source, entry, password)
+    private fun decodeMember(source: RandomAccessSource, entry: StoredMember, password: ByteArray?, decoder: SevenZDecoder): ByteArray? = when {
+        entry.sevenZ?.direct == false -> decoder.decode(source, entry, password)
         entry.rar5Encoded -> LowSpaceRar5.decode(source, entry, password)
         entry.rar29Compressed -> LowSpaceRarFormat.decode(source, entry)
         else -> null
     }
 
-    private fun hashMember(source: RandomAccessSource, entry: StoredMember, password: ByteArray?): String {
-        decodeMember(source, entry, password)?.let { decoded ->
+    private fun hashMember(source: RandomAccessSource, entry: StoredMember, password: ByteArray?, decoder: SevenZDecoder): String {
+        decodeMember(source, entry, password, decoder)?.let { decoded ->
             try {
                 return sha256Digest().digest(decoded).toHex()
             } finally {
@@ -2036,11 +2048,11 @@ class LowSpaceZipEngine(
             private set
         private var reclaimedBytes = 0L
 
-        fun append(output: Long, reclaimed: Long) {
+        fun append(output: Long, reclaimed: Long, copyBytes: Long = output) {
             val rounded = blockBytes(output)
             outputBytes += rounded
             peakBytes = maxOf(peakBytes, outputBytes - reclaimedBytes)
-            copyPeakBytes = maxOf(copyPeakBytes, outputBytes - reclaimedBytes + rounded)
+            copyPeakBytes = maxOf(copyPeakBytes, outputBytes - reclaimedBytes + blockBytes(copyBytes))
             reclaimedBytes += (reclaimed / STORAGE_BLOCK) * STORAGE_BLOCK
         }
     }

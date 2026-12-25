@@ -11,16 +11,17 @@ internal class MoltBatchWindow(free: Long, reserve: Long) {
     // on roomy volumes and leave room for one copy if rename and link both fail.
     private val budget = (available / 4).coerceIn(128L * 1024, 32L * 1024 * 1024)
 
-    fun include(bytes: Long): Boolean {
+    fun include(bytes: Long, files: Int = 1, largestFile: Long = bytes): Boolean {
         require(bytes >= 0)
-        if (count >= MAX_FILES) return false
-        val copy = maxOf(largest, bytes)
+        require(files in 1..MAX_FILES)
+        if (count + files > MAX_FILES) return false
+        val copy = maxOf(largest, largestFile)
         // Always inspect the first entry: a verified existing file costs nothing,
         // and a single large output may fit with atomic publication.
         if (count > 0 && (bytes > budget - staged || bytes > available - staged - copy)) return false
         staged += bytes
         largest = copy
-        count++
+        count += files
         return true
     }
 

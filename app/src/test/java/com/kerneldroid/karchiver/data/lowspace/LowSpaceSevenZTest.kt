@@ -54,15 +54,17 @@ class LowSpaceSevenZTest {
         }
     }
 
+    private fun source(bytes: ByteArray) = object : RandomAccessSource {
+        override val length = bytes.size.toLong()
+        override fun readFully(offset: Long, buffer: ByteArray, dstOffset: Int, count: Int) {
+            bytes.copyInto(buffer, dstOffset, offset.toInt(), offset.toInt() + count)
+        }
+        override fun close() = Unit
+    }
+
     @Test fun reopensAndDecodesTheRemainingStreamAfterPause() {
         if (!LowSpaceRustBridge.isAvailable()) return
-        val src = object : RandomAccessSource {
-            override val length = plain.size.toLong()
-            override fun readFully(offset: Long, buffer: ByteArray, dstOffset: Int, count: Int) {
-                plain.copyInto(buffer, dstOffset, offset.toInt(), offset.toInt() + count)
-            }
-            override fun close() = Unit
-        }
+        val src = source(plain)
         val first = LowSpaceSevenZ.parse(src, LowSpaceLimits()).entries.first()
         val packed = plain.copyOfRange(first.dataOffset.toInt(), first.memberEndOffset.toInt())
         val entries = List(MoltBatchWindow.MAX_FILES + 1) { first.copy(relativePath = "item-$it.txt") }
@@ -137,6 +139,54 @@ class LowSpaceSevenZTest {
         val resumed = engine.run(archive, dest)
         assertTrue(resumed.toString(), resumed is LowSpaceRunResult.Completed)
         streams.forEach { assertArrayEquals(byteArrayOf(), File(dest, it.relativePath).readBytes()) }
+    }
+
+    private val solid = ("377abcaf271c0004462a326622000000000000005000000000000000b67d0fdae0044b001a5d00379b88e68dcc114a55" +
+            "f2fd56c25f628500097b4dea85aa463c00000104060001092200070b010001212101000c844c00080d0309812c812c0a" +
+            "01e79047975fd19adcb1c8039b00000503111d006f006e0065000000740077006f000000740068007200650065000000" +
+            "0000").hex()
+
+    @Test fun leavesSolidGroupIntactWhenBatchLimitFallsInsideIt() {
+        if (!LowSpaceRustBridge.isAvailable()) return
+        val group = LowSpaceSevenZ.parse(source(solid), LowSpaceLimits()).entries
+        val packed = solid.copyOfRange(32, group.first().memberEndOffset.toInt())
+        val blocks = MoltBatchWindow.MAX_FILES / group.size + 1
+        val entries = (0 until blocks).flatMap { i -> group.map { it.copy(relativePath = "$i/${it.relativePath}") } }
+        val index = LowSpaceSevenZ.index(entries)
+        val archive = tmp.newFile("groups.7z")
+        archive.outputStream().use { out ->
+            out.write(LowSpaceSevenZ.prefix(32L + packed.size * blocks, index))
+            repeat(blocks) { out.write(packed) }
+            out.write(index)
+        }
+        val dest = tmp.newFolder()
+        val engine = LowSpaceZipEngine(tmp.newFolder())
+        var pause = false
+        val result = engine.run(archive, dest, onProgress = {
+            if (it.phase == LowSpacePhase.SHRINKING) pause = true
+        }, isCancelled = { pause })
+        assertTrue(result.toString(), result is LowSpaceRunResult.Paused)
+        assertEquals(group.size, engine.inspect(archive, dest).entryCount)
+        assertFalse(File(dest, "0").exists())
+        assertTrue(engine.run(archive, dest) is LowSpaceRunResult.Completed)
+        entries.forEach { assertEquals(it.relativePath.substringAfter('/').repeat(100), File(dest, it.relativePath).readText()) }
+    }
+
+    @Test fun verifiesEverySolidSubstreamBeforeReclaimingTheBlock() {
+        if (!LowSpaceRustBridge.isAvailable()) return
+        val bytes = solid
+        val archive = tmp.newFile("solid.7z")
+        val dest = tmp.newFolder()
+        val engine = LowSpaceZipEngine(tmp.newFolder())
+        val broken = bytes.clone().apply { this[40] = (this[40].toInt() xor 1).toByte() }
+        archive.writeBytes(broken)
+        assertTrue(engine.run(archive, dest) is LowSpaceRunResult.Failed)
+        assertArrayEquals(broken, archive.readBytes())
+        assertTrue(dest.listFiles()!!.isEmpty())
+        archive.writeBytes(bytes)
+        val result = engine.run(archive, dest)
+        assertTrue(result.toString(), result is LowSpaceRunResult.Completed)
+        for (name in listOf("one", "two", "three")) assertEquals(name.repeat(100), File(dest, name).readText())
     }
 
     @Test fun recoversFromAnInterruptedStartHeaderWriteOrRollsBack() {
