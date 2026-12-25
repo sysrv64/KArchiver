@@ -83,6 +83,7 @@ import com.kerneldroid.karchiver.data.lowspace.LowSpacePhase
 import com.kerneldroid.karchiver.data.lowspace.LowSpacePlan
 import com.kerneldroid.karchiver.data.lowspace.LowSpaceProgress
 import com.kerneldroid.karchiver.data.lowspace.LowSpaceProcessOutcome
+import com.kerneldroid.karchiver.data.lowspace.LowSpaceFormatDetector
 import com.kerneldroid.karchiver.data.lowspace.LowSpaceProcessRunner
 import com.kerneldroid.karchiver.data.lowspace.LowSpaceRecoveryResult
 import com.kerneldroid.karchiver.data.lowspace.LowSpaceRunResult
@@ -224,13 +225,7 @@ internal fun BrowserExtractFlows(
             ExtractDest.NEW_FOLDER -> newFolder
             ExtractDest.CUSTOM -> extractCustomDir
         }
-        val isZip = file.name.endsWith(".zip", ignoreCase = true)
-        val isLowSpaceArchive = isZip ||
-            file.name.endsWith(".cbz", ignoreCase = true) ||
-            file.name.endsWith(".rar", ignoreCase = true) ||
-            file.name.endsWith(".cbr", ignoreCase = true) ||
-            file.name.endsWith(".7z", ignoreCase = true) ||
-            file.name.endsWith(".tar", ignoreCase = true)
+        val isLowSpaceArchive = LowSpaceFormatDetector.supportsName(file.name)
         val storageAccess by produceState<ExtractStorageAccess?>(
             null, file, checkDestination, storageVolumes, forcedProviderVolumes, elevationMode, grantedTrees
         ) {
@@ -532,6 +527,7 @@ internal fun BrowserExtractFlows(
                 try {
                     val finished = process.outcome.await()
                     if (finished.sourceIdentity != null) activeSourceIdentity = finished.sourceIdentity
+                    if (finished.result !is LowSpaceRunResult.Paused) password = ""
                     lowSpaceResult = finished.result
                     if (finished.result is LowSpaceRunResult.Completed || finished.result is LowSpaceRunResult.Paused) {
                         vm.refresh()
@@ -837,11 +833,18 @@ internal fun BrowserExtractFlows(
                                             )
                                         }
                                     }
+                                }
+                                // Pending jobs can require a password even before inspection succeeds.
+                                val needsPassword = useLowSpaceMode && displayLowSpacePlan?.requiresPassword == true
+                                if (!useLowSpaceMode || needsPassword || pendingForThis) {
                                     Spacer(Modifier.height(2.dp))
                                     PasswordField(
                                         value = password,
                                         onValueChange = { password = it },
-                                        label = stringResource(R.string.browser_password_if_required)
+                                        label = stringResource(
+                                            if (needsPassword) R.string.browser_password_required
+                                            else R.string.browser_password_if_required
+                                        )
                                     )
                                 }
                             }
