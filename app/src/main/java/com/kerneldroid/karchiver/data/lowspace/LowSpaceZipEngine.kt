@@ -1755,6 +1755,10 @@ class LowSpaceZipEngine(
                             }
                         }
                     }
+                    // CRC and output length alone cannot detect an unconsumed packed suffix.
+                    if (inflater.bytesRead != payloadLen) {
+                        throw LowSpaceException(LowSpaceFailure.VERIFY_FAILED, "Unexpected data after DEFLATE stream")
+                    }
                 } catch (e: DataFormatException) {
                     val fail = if (entry.encryption == ZipEncryptionKind.ZIP_CRYPTO) {
                         LowSpaceFailure.WRONG_PASSWORD

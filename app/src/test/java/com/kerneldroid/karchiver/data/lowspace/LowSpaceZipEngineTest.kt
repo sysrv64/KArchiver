@@ -190,6 +190,50 @@ class LowSpaceZipEngineTest {
         }
     }
 
+    @Test fun rejectsTrailingBytesInsideDeclaredDeflatePayloadBeforeCut() {
+        val archive = tmp.newFile("suffix.zip")
+        val dest = tmp.newFolder()
+        writeNestedZip(archive, linkedMapOf("one" to "hello".toByteArray()), storeEven = false)
+        val original = archive.readBytes()
+        val end = original.size - 22
+        val central = ByteBuffer.wrap(original).order(ByteOrder.LITTLE_ENDIAN).getInt(end + 16)
+        val descriptor = central - 16
+        val damaged = original.copyOf(descriptor) + byteArrayOf(42) + original.copyOfRange(descriptor, original.size)
+        val view = ByteBuffer.wrap(damaged).order(ByteOrder.LITTLE_ENDIAN)
+        assertEquals(0x08074b50, view.getInt(descriptor + 1))
+        val packed = view.getInt(central + 1 + 20) + 1
+        view.putInt(descriptor + 1 + 8, packed)
+        view.putInt(central + 1 + 20, packed)
+        view.putInt(end + 1 + 16, central + 1)
+        archive.writeBytes(damaged)
+        val engine = makeEngine()
+        assertTrue(engine.inspect(archive, dest).eligible)
+        val result = engine.run(archive, dest)
+        assertEquals(LowSpaceFailure.VERIFY_FAILED, (result as LowSpaceRunResult.Failed).failure)
+        assertArrayEquals(damaged, archive.readBytes())
+        assertTrue(dest.listFiles()!!.isEmpty())
+    }
+
+    @Test fun distinguishesGnuTimesFromPosixPrefixesAndExtractsContiguousFiles() {
+        val archive = tmp.newFile("variants.tar")
+        val dest = tmp.newFolder()
+        val gnu = buildTarHeader("first", 1, '0'.code.toByte()).apply {
+            "ustar  \u0000".toByteArray().copyInto(this, 257)
+            "12345670000\u0000".toByteArray().copyInto(this, 345)
+            updateTarChecksum(this)
+        }
+        val posix = buildTarHeader("second", 1, '7'.code.toByte()).apply {
+            "folder".toByteArray().copyInto(this, 345)
+            updateTarChecksum(this)
+        }
+        archive.writeBytes(gnu + pad512(byteArrayOf(1)) + posix + pad512(byteArrayOf(2)) + ByteArray(1024))
+        val result = makeEngine().run(archive, dest)
+        assertTrue(result.toString(), result is LowSpaceRunResult.Completed)
+        assertArrayEquals(byteArrayOf(1), File(dest, "first").readBytes())
+        assertArrayEquals(byteArrayOf(2), File(dest, "folder/second").readBytes())
+        assertFalse(File(dest, "12345670000").exists())
+    }
+
     private fun buildTarHeader(name: String, size: Long, typeFlag: Byte): ByteArray {
         val h = ByteArray(512)
         val nameBytes = name.toByteArray(StandardCharsets.UTF_8)
@@ -200,14 +244,18 @@ class LowSpaceZipEngineTest {
         val sizeOct = String.format("%011o", size) + "\u0000"
         sizeOct.toByteArray(StandardCharsets.US_ASCII).copyInto(h, 124)
         "00000000000\u0000".toByteArray(StandardCharsets.US_ASCII).copyInto(h, 136)
-        for (i in 148 until 156) h[i] = ' '.code.toByte()
         h[156] = typeFlag
         "ustar\u000000".toByteArray(StandardCharsets.US_ASCII).copyInto(h, 257)
+        updateTarChecksum(h)
+        return h
+    }
+
+    private fun updateTarChecksum(h: ByteArray) {
+        h.fill(' '.code.toByte(), 148, 156)
         var sum = 0L
         for (b in h) sum += (b.toInt() and 0xFF).toLong()
         val cksum = String.format("%06o", sum) + "\u0000 "
         cksum.toByteArray(StandardCharsets.US_ASCII).copyInto(h, 148)
-        return h
     }
 
     private fun pad512(data: ByteArray): ByteArray {

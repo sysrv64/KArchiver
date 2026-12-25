@@ -115,7 +115,7 @@ internal object LowSpaceTarFormat {
                 'K', '1', '2' -> {
                     throw LowSpaceException(LowSpaceFailure.SYMLINK, "Links inside TAR are not supported in low-space mode")
                 }
-                '0', '\u0000', '5' -> Unit
+                '0', '\u0000', '5', '7' -> Unit // POSIX contiguous files have regular inline data
                 else -> {
                     throw LowSpaceException(LowSpaceFailure.UNSUPPORTED_METHOD, "Unsupported TAR entry type")
                 }
@@ -235,7 +235,8 @@ internal object LowSpaceTarFormat {
         val name = cString(header, 0, 100)
         val isUstar = header[257] == 'u'.code.toByte() && header[258] == 's'.code.toByte() &&
             header[259] == 't'.code.toByte() && header[260] == 'a'.code.toByte() && header[261] == 'r'.code.toByte()
-        if (isUstar) {
+        // Old GNU uses "ustar  " and stores atime/ctime at the POSIX prefix offset.
+        if (isUstar && header[262] == 0.toByte()) {
             val prefix = cString(header, 345, 155)
             if (prefix.isNotEmpty()) return "$prefix/$name"
         }
