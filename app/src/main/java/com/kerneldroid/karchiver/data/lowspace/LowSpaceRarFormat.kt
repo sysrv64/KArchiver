@@ -31,6 +31,65 @@ internal object LowSpaceRarFormat {
         return bytes
     }
 
+    private fun ByteArray.memberSize(low: Int, high: Int, large: Boolean): Long {
+        val upper = if (large) u32(high) else 0L
+        if (upper > Int.MAX_VALUE) invalid("RAR size exceeds signed file offsets")
+        return (upper shl 32) or u32(low)
+    }
+
+    private fun memberPath(raw: ByteArray, unicode: Boolean, directory: Boolean): String {
+        fun safe(name: String): String = LowSpaceZipFormat.sanitizeRelativePath(name, directory)
+            ?.takeIf { it.isNotEmpty() }
+            ?: throw LowSpaceException(LowSpaceFailure.UNSAFE_PATH, "Unsafe RAR member")
+
+        if (!unicode) {
+            if (raw.any { it.toInt() !in 32..126 }) unsupported()
+            return safe(String(raw, Charsets.US_ASCII))
+        }
+        val separator = raw.indexOf(0)
+        if (separator < 0) {
+            val name = try {
+                raw.decodeToString(throwOnInvalidSequence = true)
+            } catch (_: java.nio.charset.CharacterCodingException) {
+                invalid("Invalid UTF-8 RAR name")
+            }
+            return safe(name)
+        }
+        // Older readers may select the legacy path. Reject unsafe aliases too.
+        safe(String(raw, 0, separator, Charsets.ISO_8859_1))
+        var cursor = separator + 1
+        fun next(): Int {
+            if (cursor >= raw.size) invalid("Truncated RAR Unicode name")
+            return raw.u8(cursor++)
+        }
+        val high = next() shl 8
+        val name = StringBuilder()
+        while (cursor < raw.size) {
+            val flags = next()
+            for (shift in 6 downTo 0 step 2) {
+                when ((flags ushr shift) and 3) {
+                    0 -> name.append(next().toChar())
+                    1 -> name.append((high or next()).toChar())
+                    2 -> name.append((next() or (next() shl 8)).toChar())
+                    else -> {
+                        val run = next()
+                        val count = (run and 127) + 2
+                        val corrected = run >= 128
+                        val delta = if (corrected) next() else 0
+                        if (count > separator - name.length) invalid("Invalid RAR name reference")
+                        repeat(count) {
+                            val low = (raw.u8(name.length) + delta) and 255
+                            name.append(((if (corrected) high else 0) or low).toChar())
+                        }
+                    }
+                }
+                if (cursor == raw.size) break
+            }
+        }
+        if (name.isEmpty() || !Charsets.UTF_8.newEncoder().canEncode(name)) invalid("Invalid RAR UTF-16 name")
+        return safe(name.toString())
+    }
+
     fun decode(source: RandomAccessSource, entry: StoredMember): ByteArray {
         val count = (entry.memberEndOffset - entry.dataOffset).toInt()
         val packed = LowSpaceZipFormat.readBytes(source, entry.dataOffset, count)
@@ -58,17 +117,24 @@ internal object LowSpaceRarFormat {
             }
             if (block.u8(2) != 0x74 || block.size < 33) unsupported()
             val flags = block.u16(3)
-            // LONG_BLOCK and dictionary bits only. Directory, split, solid, encrypted,
-            // large and extended-name headers require different decoding or recovery.
-            if ((flags and 0xff1f) != 0x8000 || (flags and 0xe0) == 0xe0) unsupported()
+            // LONG_BLOCK, dictionary/directory bits, LARGE and UNICODE only.
+            if ((flags and 0xfc1f) != 0x8000) unsupported()
+            val directory = (flags and 0xe0) == 0xe0
+            val large = (flags and 0x100) != 0
+            val nameOffset = if (large) 40 else 32
+            if (block.size <= nameOffset || block.u16(26) != block.size - nameOffset) unsupported()
             val attrs = block.u32(28).toInt()
             when (block.u8(15)) {
-                0, 1, 2 -> if ((attrs and 0x418) != 0) unsupported()
-                3 -> if ((attrs and 0xf000) != 0x8000) unsupported()
+                0, 1, 2 -> if ((attrs and 0x408) != 0 || ((attrs and 0x10) != 0) != directory) unsupported()
+                3 -> {
+                    val type = if (directory) 0x4000 else 0x8000
+                    if ((attrs and 0xf000) != type) unsupported()
+                }
                 else -> unsupported()
             }
-            val packed = block.u32(7)
-            val size = block.u32(11)
+            val packed = block.memberSize(7, 32, large)
+            val size = block.memberSize(11, 36, large)
+            if (directory && (packed != 0L || size != 0L || block.u32(16) != 0L)) unsupported()
             if (packed > length - data) invalid("Truncated RAR payload")
             val compressed = when (block.u8(25)) {
                 0x30 -> {
@@ -86,15 +152,12 @@ internal object LowSpaceRarFormat {
             if (entries.size >= limits.maxEntries || size > limits.maxEntryBytes || size > limits.maxTotalBytes - total) {
                 throw LowSpaceException(LowSpaceFailure.RATIO_LIMIT_EXCEEDED, "RAR exceeds extraction limits")
             }
-            if (block.u16(26) != block.size - 32 || (32 until block.size).any { block.u8(it) !in 32..126 }) unsupported()
-            val name = String(block, 32, block.size - 32, Charsets.US_ASCII)
-            val relative = LowSpaceZipFormat.sanitizeRelativePath(name, false)
-                ?: throw LowSpaceException(LowSpaceFailure.UNSAFE_PATH, "Unsafe RAR member")
+            val relative = memberPath(block.copyOfRange(nameOffset, block.size), (flags and 0x200) != 0, directory)
             if (!names.add(LowSpaceZipFormat.collisionKey(relative))) {
                 throw LowSpaceException(LowSpaceFailure.DUPLICATE_PATH, "Duplicate RAR member")
             }
             if (compressed) LowSpaceZipFormat.checkCompressionRatio(relative, packed, size, limits)
-            entries += StoredMember(relative, false, offset, data, size, data + packed, block.u32(16), compressed)
+            entries += StoredMember(relative, directory, offset, data, size, data + packed, block.u32(16), compressed)
             total += size
             offset = data + packed
         }

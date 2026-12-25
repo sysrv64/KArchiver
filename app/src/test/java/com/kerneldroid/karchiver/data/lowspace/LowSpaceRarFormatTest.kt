@@ -21,6 +21,46 @@ class LowSpaceRarFormatTest {
             "c43d7b00400700"
         ).chunked(2).map { it.toInt(16).toByte() }.toByteArray()
 
+    // DOS directory, a LARGE header with a legacy/Unicode name pair, then inline UTF-8.
+    private val extended = (
+            "526172211a0700cf907300000d00000000000000ce0474e0802300000000000000000002000000000000000014300300" +
+            "10000000646972801d7400833e0005000000050000000286a61036000000001430160020000000000000000000000064" +
+            "69725c746573742e7478740004d50242354170420268656c6c6f8edd74008228000500000005000000024311773a0000" +
+            "00001430080020000000d184d0b0d0b9d0bb776f726c64c43d7b00400700"
+        ).chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+
+    @Test fun extractsUnicodeNamesAndExplicitDirectories() {
+        val file = tmp.newFile("extended.rar").apply { writeBytes(extended) }
+        val dest = tmp.newFolder()
+        val engine = LowSpaceZipEngine(tmp.newFolder())
+        val plan = engine.inspect(file, dest)
+        assertEquals(plan.toString(), 1, plan.dirCount)
+        assertEquals(2, plan.fileCount)
+        val result = engine.run(file, dest)
+        assertTrue(result.toString(), result is LowSpaceRunResult.Completed)
+        assertEquals("hello", File(dest, "dir/тест.txt").readText())
+        assertEquals("world", File(dest, "файл").readText())
+    }
+
+    @Test fun validatesHighSizeWordsAndBothRarNamesBeforeWriting() {
+        val start = 20 + 35
+        val file = tmp.newFile("invalid.rar")
+        val dest = tmp.newFolder()
+        val engine = LowSpaceZipEngine(tmp.newFolder())
+        val name = start + 40
+        for ((at, value) in listOf(start + 32 to 1, start + 36 to 128, name to 47, name + 15 to 127)) {
+            val bad = extended.clone()
+            bad[at] = value.toByte()
+            val crc = CRC32().apply { update(bad, start + 2, bad[start + 5].toInt() - 2) }.value
+            bad[start] = crc.toByte()
+            bad[start + 1] = (crc shr 8).toByte()
+            file.writeBytes(bad)
+            assertTrue(engine.run(file, dest) is LowSpaceRunResult.Failed)
+            assertArrayEquals(bad, file.readBytes())
+            assertTrue(dest.listFiles()!!.isEmpty())
+        }
+    }
+
     @Test fun decodesIndependentCompressedMembersThroughRars() {
         // Produced by rars unpack29_encode_literals("hello").
         val payload = "08ccc00000000000000c9b5837142bffbadb8a1f8190"
