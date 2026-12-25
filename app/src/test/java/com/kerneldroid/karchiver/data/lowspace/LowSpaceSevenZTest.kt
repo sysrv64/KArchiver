@@ -154,6 +154,42 @@ class LowSpaceSevenZTest {
             "01e79047975fd19adcb1c8039b00000503111d006f006e0065000000740077006f000000740068007200650065000000" +
             "0000").hex()
 
+    @Test fun cutsInsideLargeCopyFolderAndReopensRemainingSlices() {
+        if (!LowSpaceRustBridge.isAvailable()) return
+        val sizes = List(129) { 65537L }
+        val total = sizes.sum()
+        // One Copy coder, one packed stream, unpacked size 0x810081.
+        val folder = SevenZFolder("010100".hex(), "e0810081".hex(), true, sizes)
+        fun payload(i: Int) = ByteArray(sizes[i].toInt()) { (it + i).toByte() }
+        val entries = sizes.mapIndexed { i, size ->
+            val crc = java.util.zip.CRC32().apply { update(payload(i)) }.value
+            StoredMember("part-$i", false, 32, 32, size, 32 + total, crc, sevenZ = folder, substream = i)
+        }
+        val index = LowSpaceSevenZ.index(entries)
+        val archive = tmp.newFile("slices.7z")
+        archive.outputStream().use { out ->
+            out.write(LowSpaceSevenZ.prefix(32 + total, index))
+            entries.indices.forEach { out.write(payload(it)) }
+            out.write(index)
+        }
+        val dest = tmp.newFolder()
+        val engine = LowSpaceZipEngine(tmp.newFolder())
+        var pause = false
+        val result = engine.run(archive, dest, onProgress = {
+            if (it.phase == LowSpacePhase.SHRINKING) pause = true
+        }, isCancelled = { pause })
+        assertTrue(result.toString(), result is LowSpaceRunResult.Paused)
+        val left = LowSpaceSevenZ.parse(source(archive.readBytes()), LowSpaceLimits()).entries
+        assertEquals(entries.size - MoltBatchWindow.MAX_FILES, left.size)
+        assertTrue(archive.length() < total)
+        left.forEachIndexed { i, entry ->
+            assertEquals(32L + i * sizes.first(), entry.dataOffset)
+            assertFalse(File(dest, entry.relativePath).exists())
+        }
+        assertTrue(engine.run(archive, dest) is LowSpaceRunResult.Completed)
+        entries.forEachIndexed { i, entry -> assertArrayEquals(payload(i), File(dest, entry.relativePath).readBytes()) }
+    }
+
     @Test fun leavesSolidGroupIntactWhenBatchLimitFallsInsideIt() {
         if (!LowSpaceRustBridge.isAvailable()) return
         val group = LowSpaceSevenZ.parse(source(solid), LowSpaceLimits()).entries

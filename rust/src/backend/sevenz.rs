@@ -798,8 +798,12 @@ pub(crate) fn molt_sevenz_layout(start: &[u8], tail: &[u8], boundary: u64) -> Op
         }
         let (index, (folder, &packed)) = streams.next()?;
         let count = counts.map_or(1, |c| c[index]);
-        // One cut must be able to publish the entire folder, including its output evidence.
-        if !(1..=64).contains(&count) {
+        // A single unfiltered Copy stream has no dictionary shared across files.
+        let direct = matches!(folder.coders.as_slice(), [coder]
+            if coder.method_id.as_slice() == zesven::codec::method::COPY
+            && coder.num_in_streams == 1 && coder.num_out_streams == 1
+            && coder.properties.is_none() && folder.bind_pairs.is_empty());
+        if count == 0 || (!direct && count > 64) {
             return None;
         }
         let group = remaining.get(..count as usize)?;
@@ -826,10 +830,10 @@ pub(crate) fn molt_sevenz_layout(start: &[u8], tail: &[u8], boundary: u64) -> Op
         if packed == 0 || folder.packed_streams.len() != 1 || folder.final_unpack_size()? != total {
             return None;
         }
-        // Only a single unfiltered Copy coder is byte-for-byte identical on disk.
-        let direct = count == 1
-            && matches!(folder.coders.as_slice(), [coder] if coder.method_id.as_slice() == zesven::codec::method::COPY
-            && coder.num_in_streams == 1 && coder.num_out_streams == 1 && coder.properties.is_none() && packed == file.size);
+        let block_crc = aggregate.finalize();
+        if folder.unpack_crc.is_some_and(|crc| crc != block_crc) || (direct && packed != total) {
+            return None;
+        }
         if !direct
             && (packed > MOLT_SEVENZ_MAX_BLOCK
                 || total > MOLT_SEVENZ_MAX_BLOCK
@@ -847,6 +851,31 @@ pub(crate) fn molt_sevenz_layout(start: &[u8], tail: &[u8], boundary: u64) -> Op
         let mut definition = Vec::new();
         let mut unpack_sizes = Vec::new();
         encode_molt_folder(folder, &mut definition, &mut unpack_sizes).ok()?;
+        if direct && count > 1 {
+            // Each retained slice becomes an independent Copy folder in the new
+            // index. Its bytes stay at their original offset, even after a pause.
+            for member in members {
+                let mut sizes = Vec::new();
+                zesven::format::reader::write_variable_u64(&mut sizes, member.size).ok()?;
+                if member.size == 0 && member.crc != 0 {
+                    return None;
+                }
+                layout.push(MoltFolder {
+                    metadata: member.metadata,
+                    members: Vec::new(),
+                    directory: false,
+                    direct: true,
+                    name: member.name,
+                    size: member.size,
+                    packed: member.size,
+                    crc: member.crc,
+                    folder: definition.clone(),
+                    unpack_sizes: sizes,
+                    encrypted: false,
+                });
+            }
+            continue;
+        }
         layout.push(MoltFolder {
             metadata: file.into(),
             name: &file.name,
@@ -855,7 +884,7 @@ pub(crate) fn molt_sevenz_layout(start: &[u8], tail: &[u8], boundary: u64) -> Op
             size: total,
             members,
             packed,
-            crc: aggregate.finalize(),
+            crc: block_crc,
             folder: definition,
             unpack_sizes,
             encrypted: !powers.is_empty(),
