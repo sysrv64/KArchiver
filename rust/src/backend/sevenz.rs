@@ -13,7 +13,7 @@ use zesven::format::property_id;
 use zesven::format::streams::{Folder, PackInfo, ResourceLimits, UnpackInfo};
 use zesven::streaming::{Crc32Sink, EntryIterator, StreamingArchive, StreamingConfig, TeeSink};
 use zesven::write::{EntryMeta, SolidOptions};
-use zesven::{ArchivePath, Entry, Password, Threads, Timestamp, WriteOptions, Writer};
+use zesven::{ArchivePath, Entry, MemoryLimit, Password, Threads, Timestamp, WriteOptions, Writer};
 
 use crate::backend::collect_sources;
 use crate::backend::{
@@ -30,6 +30,9 @@ use crate::io_util::{
 };
 
 const SEVENZ_MEMORY_LIMIT_BYTES: usize = 256 * 1024 * 1024;
+const SEVENZ_WRITE_MIN_MEMORY_BYTES: u64 = 32 * 1024 * 1024;
+const SEVENZ_WRITE_MAX_MEMORY_BYTES: u64 = SEVENZ_MEMORY_LIMIT_BYTES as u64;
+const SEVENZ_WRITE_FALLBACK_MEMORY_BYTES: u64 = 128 * 1024 * 1024;
 const SOLID_MAX_FILES: usize = 128;
 const SOLID_MAX_BYTES: u64 = 16 * 1024 * 1024;
 const READ_BUF_CAP: usize = 65536;
@@ -445,6 +448,75 @@ pub(crate) fn lzma2_thread_cap(level: i32, available: usize) -> u32 {
     available.clamp(1, max_threads) as u32
 }
 
+pub(crate) fn parse_proc_meminfo(contents: &str) -> (Option<u64>, Option<u64>) {
+    let mut available: Option<u64> = None;
+    let mut total: Option<u64> = None;
+    for line in contents.lines() {
+        let (target, rest) = if let Some(r) = line.strip_prefix("MemAvailable:") {
+            (&mut available, r)
+        } else if let Some(r) = line.strip_prefix("MemTotal:") {
+            (&mut total, r)
+        } else {
+            continue;
+        };
+        if let Some(kib) = rest
+            .split_whitespace()
+            .next()
+            .and_then(|num| num.parse::<u64>().ok())
+            .filter(|&v| v > 0)
+        {
+            *target = Some(kib.saturating_mul(1024));
+        }
+        if available.is_some() && total.is_some() {
+            break;
+        }
+    }
+    (available, total)
+}
+
+fn detect_system_memory() -> (Option<u64>, Option<u64>) {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        let (available, mut total) = std::fs::read_to_string("/proc/meminfo")
+            .ok()
+            .map(|text| parse_proc_meminfo(&text))
+            .unwrap_or((None, None));
+        if total.is_none() {
+            // SAFETY: `sysconf` with `_SC_PHYS_PAGES` / `_SC_PAGESIZE` is thread-safe and has no pointer arguments.
+            let pages = unsafe { libc::sysconf(libc::_SC_PHYS_PAGES) };
+            let page_size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+            if pages > 0 && page_size > 0 {
+                total = (pages as u64).checked_mul(page_size as u64);
+            }
+        }
+        (available, total)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    {
+        (None, None)
+    }
+}
+
+pub(crate) fn compute_write_memory_limit(
+    available_bytes: Option<u64>,
+    total_bytes: Option<u64>,
+) -> u64 {
+    if let Some(avail) = available_bytes.filter(|&v| v > 0) {
+        (avail / 4).clamp(SEVENZ_WRITE_MIN_MEMORY_BYTES, SEVENZ_WRITE_MAX_MEMORY_BYTES)
+    } else if let Some(total) = total_bytes.filter(|&v| v > 0) {
+        (total / 8).clamp(SEVENZ_WRITE_MIN_MEMORY_BYTES, SEVENZ_WRITE_MAX_MEMORY_BYTES)
+    } else {
+        SEVENZ_WRITE_FALLBACK_MEMORY_BYTES
+    }
+}
+
+/// Resolves an explicit write memory budget for `zesven` without pulling in `sysinfo`.
+/// Without `sysinfo`, `MemoryLimit::Auto` falls back to a fixed 512 MiB desktop ceiling on Android.
+fn sevenz_write_memory_limit() -> MemoryLimit {
+    let (avail, total) = detect_system_memory();
+    MemoryLimit::bytes_or_auto(compute_write_memory_limit(avail, total))
+}
+
 fn build_write_options(
     level: Option<i32>,
     password: Option<&str>,
@@ -469,6 +541,7 @@ fn build_write_options_with_cycles(
         .method(CodecMethod::Lzma2)
         .level_clamped(clamped as u32)
         .threads(Threads::count_or_single(threads))
+        .memory_limit(sevenz_write_memory_limit())
         .solid_options(
             SolidOptions::enabled()
                 .block_size(SOLID_MAX_BYTES)
@@ -3101,6 +3174,40 @@ mod edit_tests {
         assert_eq!(lzma2_thread_cap(4, 8), 6);
         assert_eq!(lzma2_thread_cap(1, 16), 6);
         assert_eq!(lzma2_thread_cap(9, 1), 1);
+    }
+
+    #[test]
+    fn proc_meminfo_parsing_extracts_available_and_total() {
+        let sample = "\
+MemTotal:        8192000 kB
+MemFree:         1048576 kB
+MemAvailable:    3145728 kB
+Buffers:          131072 kB
+";
+        let (avail, total) = parse_proc_meminfo(sample);
+        assert_eq!(avail, Some(3145728 * 1024));
+        assert_eq!(total, Some(8192000 * 1024));
+        assert_eq!(parse_proc_meminfo("MemTotal: 0 kB\nGarbage"), (None, None));
+    }
+
+    #[test]
+    fn write_memory_limit_scales_and_clamps_without_sysinfo() {
+        const MIB: u64 = 1024 * 1024;
+        // Tight phone: 80 MiB available -> clamped to 32 MiB floor
+        assert_eq!(compute_write_memory_limit(Some(80 * MIB), Some(2048 * MIB)), 32 * MIB);
+        // Mid-range phone: 600 MiB available -> 150 MiB (25%)
+        assert_eq!(compute_write_memory_limit(Some(600 * MIB), Some(4096 * MIB)), 150 * MIB);
+        // Flagship: 6 GiB available -> clamped to 256 MiB ceiling
+        assert_eq!(compute_write_memory_limit(Some(6144 * MIB), Some(12288 * MIB)), 256 * MIB);
+        // Total-only fallback: 2 GiB total -> 256 MiB / 8 = 256 MiB; 1 GiB total -> 128 MiB
+        assert_eq!(compute_write_memory_limit(None, Some(1024 * MIB)), 128 * MIB);
+        // Missing both -> 128 MiB safe fallback
+        assert_eq!(compute_write_memory_limit(None, None), 128 * MIB);
+
+        let opts = build_write_options(None, None, false);
+        assert!(matches!(opts.memory_limit, MemoryLimit::Bytes(_)));
+        let bytes = opts.memory_limit.bytes();
+        assert!((32 * MIB..=256 * MIB).contains(&bytes));
     }
 
     #[test]
