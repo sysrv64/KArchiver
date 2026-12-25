@@ -741,6 +741,8 @@ struct MoltFolder<'a> {
     codec_properties: Vec<u8>,
     stream_aes: Option<Vec<u8>>,
     compressed_size: Option<u64>,
+    packed_parts: Vec<u64>,
+    bcj2_plan: Vec<i64>,
     metadata: MoltMetadata,
     members: Vec<MoltSubstream<'a>>,
     directory: bool,
@@ -824,6 +826,11 @@ fn encode_molt_folder(
     for bind in &folder.bind_pairs {
         number(definition, bind.in_index)?;
         number(definition, bind.out_index)?;
+    }
+    if folder.packed_streams.len() > 1 {
+        for &stream in &folder.packed_streams {
+            number(definition, stream)?;
+        }
     }
     for &size in &folder.unpack_sizes {
         number(sizes, size)?;
@@ -1010,6 +1017,155 @@ fn molt_stream_plan(folder: &Folder, count: u64, packed: u64) -> Option<MoltStre
     })
 }
 
+/// Maximum estimated concurrent decoder memory for BCJ2's four branches.
+/// The stream buffers and BCJ2 filter have separate small fixed allocations.
+const MOLT_BCJ2_DECODER_MEMORY: u64 = 64 * 1024 * 1024;
+
+fn molt_bcj2_codec(coder: &zesven::format::streams::Coder) -> Option<(i32, Vec<u8>)> {
+    use zesven::codec::method;
+    let props = coder.properties.as_deref().unwrap_or_default();
+    match (coder.method_id.as_slice(), props) {
+        (method::COPY, []) => Some((-4, Vec::new())),
+        (method::LZMA, props) => {
+            molt_lzma1_properties(props)?;
+            Some((-20, props.to_vec()))
+        }
+        (method::LZMA2, [p @ 0..=26]) => Some(((2 | i32::from(p & 1)) << (11 + p / 2), Vec::new())),
+        (method::DEFLATE, []) => Some((-1, Vec::new())),
+        (method::BZIP2, []) => Some((-2, Vec::new())),
+        (method::ZSTD, []) => Some((-3, Vec::new())),
+        _ => None,
+    }
+}
+
+pub(crate) fn molt_bcj2_memory(codec: i32, properties: &[u8]) -> Option<u64> {
+    match codec {
+        -4 if properties.is_empty() => Some(128 * 1024),
+        -1 if properties.is_empty() => Some(1024 * 1024),
+        -2 if properties.is_empty() => Some(4 * 1024 * 1024),
+        -3 if properties.is_empty() => Some(32 * 1024 * 1024),
+        -20 => {
+            let (props, dictionary) = molt_lzma1_properties(properties)?;
+            Some(
+                u64::from(lzma_rust2::lzma_get_memory_usage_by_props(dictionary, props).ok()?)
+                    * 1024,
+            )
+        }
+        4096..=33_554_432 if properties.is_empty() => Some(codec as u64 + 1024 * 1024),
+        _ => None,
+    }
+}
+
+pub(crate) fn molt_bcj2_budget(memory: u64) -> bool {
+    memory <= MOLT_BCJ2_DECODER_MEMORY
+}
+
+/// Four exact BCJ2 input extents, in MAIN/CALL/JUMP/RC order. Each branch
+/// is either a direct extent or one bounded independent decompression coder.
+/// All packed roots and coder outputs must be used exactly once.
+fn molt_bcj2_plan(folder: &Folder, parts: &[u64], total: u64) -> Option<Vec<i64>> {
+    use zesven::codec::method;
+    if parts.len() != 4
+        || folder.packed_streams.len() != 4
+        || !(1..=5).contains(&folder.coders.len())
+        || folder.unpack_sizes.len() != folder.coders.len()
+        || folder.bind_pairs.len() + 1 != folder.coders.len()
+    {
+        return None;
+    }
+    let mut bcj = None;
+    for (i, coder) in folder.coders.iter().enumerate() {
+        if coder.method_id.as_slice() == method::BCJ2 {
+            if bcj.replace(i).is_some()
+                || coder.num_in_streams != 4
+                || coder.num_out_streams != 1
+                || coder.properties.as_ref().is_some_and(|p| !p.is_empty())
+            {
+                return None;
+            }
+        } else if coder.num_in_streams != 1 || coder.num_out_streams != 1 {
+            return None;
+        }
+    }
+    let bcj = bcj?;
+    if folder.unpack_sizes[bcj] != total {
+        return None;
+    }
+    let offsets = folder.coder_stream_offsets();
+    let bcj_input = offsets[bcj].0 as u64;
+    let mut used_coders = HashSet::new();
+    used_coders.insert(bcj);
+    let mut used_packs = HashSet::new();
+    let mut branch_sizes = [0; 4];
+    let mut memory = 0u64;
+    let mut plan = Vec::with_capacity(20);
+    for (i, branch_size) in branch_sizes.iter_mut().enumerate() {
+        let input = bcj_input + i as u64;
+        let mut preceding = folder.bind_pairs.iter().filter(|b| b.in_index == input);
+        let (root, codec, props, decoded_size) = if let Some(bind) = preceding.next() {
+            if preceding.next().is_some() {
+                return None;
+            }
+            let coder_idx = usize::try_from(bind.out_index).ok()?;
+            if !used_coders.insert(coder_idx) {
+                return None;
+            }
+            let coder = folder.coders.get(coder_idx)?;
+            let (codec, props) = molt_bcj2_codec(coder)?;
+            (
+                offsets[coder_idx].0 as u64,
+                codec,
+                props,
+                Some(folder.unpack_sizes[coder_idx]),
+            )
+        } else {
+            (input, -4, Vec::new(), None)
+        };
+        let mut packed = folder
+            .packed_streams
+            .iter()
+            .enumerate()
+            .filter(|(_, v)| **v == root);
+        let (pack, _) = packed.next()?;
+        if packed.next().is_some() || !used_packs.insert(pack) {
+            return None;
+        }
+        let packed_size = parts[pack];
+        let output_size = decoded_size.unwrap_or(packed_size);
+        if codec == -4 && packed_size != output_size {
+            return None;
+        }
+        *branch_size = output_size;
+        let offset = parts[..pack]
+            .iter()
+            .try_fold(0u64, |sum, n| sum.checked_add(*n))?;
+        memory = memory.checked_add(molt_bcj2_memory(codec, &props)?)?;
+        let mut encoded_props = [0u8; 8];
+        encoded_props[..props.len()].copy_from_slice(&props);
+        plan.extend_from_slice(&[
+            i64::try_from(offset).ok()?,
+            i64::try_from(packed_size).ok()?,
+            i64::try_from(output_size).ok()?,
+            i64::from(codec),
+            i64::from_le_bytes(encoded_props),
+        ]);
+    }
+    if used_packs.len() != 4
+        || used_coders.len() != folder.coders.len()
+        || branch_sizes[0]
+            .checked_add(branch_sizes[1])?
+            .checked_add(branch_sizes[2])?
+            != total
+        || !branch_sizes[1].is_multiple_of(4)
+        || !branch_sizes[2].is_multiple_of(4)
+        || !(5..=total.checked_add(64)?).contains(&branch_sizes[3])
+        || !molt_bcj2_budget(memory)
+    {
+        return None;
+    }
+    Some(plan)
+}
+
 pub(crate) fn molt_sevenz_key(properties: &[u8], password: &str) -> Option<[u8; 48]> {
     let properties = AesProperties::parse(properties).ok()?;
     if properties.num_cycles_power > MOLT_STREAM_KDF_MAX || password.is_empty() {
@@ -1042,6 +1198,8 @@ fn molt_empty_record(
         codec_properties: Vec::new(),
         stream_aes: None,
         compressed_size: None,
+        packed_parts: Vec::new(),
+        bcj2_plan: Vec::new(),
         metadata: file.into(),
         members: Vec::new(),
         directory: file.is_directory,
@@ -1156,14 +1314,18 @@ fn molt_layout(
         .map(|info| &info.num_unpack_streams_in_folders);
     if header.header_encrypted
         || pack.is_some_and(|p| p.pack_pos != 0)
-        || packed_sizes.len() != folders.len()
+        || packed_sizes.len()
+            != folders
+                .iter()
+                .try_fold(0usize, |sum, f| sum.checked_add(f.packed_streams.len()))?
         || counts.is_some_and(|c| c.len() != folders.len())
     {
         return None;
     }
     let mut position = 32u64;
     let mut layout = Vec::with_capacity(files.len());
-    let mut streams = folders.iter().zip(packed_sizes).enumerate();
+    let mut streams = folders.iter().enumerate();
+    let mut pack_cursor = 0usize;
     let mut remaining = files;
     while let Some(file) = remaining.first() {
         if !file.has_stream {
@@ -1171,7 +1333,13 @@ fn molt_layout(
             layout.push(molt_empty_record(file, compact)?);
             continue;
         }
-        let (index, (folder, &packed)) = streams.next()?;
+        let (index, folder) = streams.next()?;
+        let pack_end = pack_cursor.checked_add(folder.packed_streams.len())?;
+        let parts = packed_sizes.get(pack_cursor..pack_end)?;
+        pack_cursor = pack_end;
+        let packed = parts
+            .iter()
+            .try_fold(0u64, |sum, size| sum.checked_add(*size))?;
         let count = counts.map_or(1, |c| c[index]);
         // A single unfiltered Copy stream has no dictionary shared across files.
         let direct = matches!(folder.coders.as_slice(), [coder]
@@ -1217,15 +1385,23 @@ fn molt_layout(
                 });
             }
         }
-        if packed == 0 || folder.packed_streams.len() != 1 || folder.final_unpack_size()? != total {
+        if packed == 0 || folder.final_unpack_size()? != total {
             return None;
         }
         let block_crc = aggregate.finalize();
         if folder.unpack_crc.is_some_and(|crc| crc != block_crc) || (direct && packed != total) {
             return None;
         }
+        let bcj2 = if parts.len() == 1 {
+            None
+        } else {
+            Some(molt_bcj2_plan(folder, parts, total)?)
+        };
         let plan = molt_stream_plan(folder, count, packed);
-        let stream_codec = plan.as_ref().map(|p| p.codec);
+        let stream_codec = plan
+            .as_ref()
+            .map(|p| p.codec)
+            .or_else(|| bcj2.as_ref().map(|_| -21));
         if !direct
             && stream_codec.is_none()
             && (count > 64
@@ -1261,6 +1437,8 @@ fn molt_layout(
                     codec_properties: Vec::new(),
                     stream_aes: None,
                     compressed_size: None,
+                    packed_parts: Vec::new(),
+                    bcj2_plan: Vec::new(),
                     metadata: member.metadata,
                     members: Vec::new(),
                     directory: false,
@@ -1287,6 +1465,12 @@ fn molt_layout(
                 .as_ref()
                 .map_or_else(Vec::new, |p| p.codec_properties.clone()),
             compressed_size: plan.as_ref().map(|p| p.compressed_size),
+            packed_parts: if bcj2.is_some() {
+                parts.to_vec()
+            } else {
+                Vec::new()
+            },
+            bcj2_plan: bcj2.unwrap_or_default(),
             stream_aes: plan.and_then(|p| p.aes),
             metadata: file.into(),
             name: &file.name,
@@ -3008,6 +3192,32 @@ mod edit_tests {
     use tempfile::tempdir;
 
     const PASSWORD: &str = "correct-horse-7";
+
+    #[test]
+    fn molt_bcj2_requires_four_unique_bounded_branches() {
+        use zesven::codec::method;
+        let fixture = include_bytes!("../../../app/src/test/resources/molt/bcj2-large.7z");
+        let (_, header) = zesven::format::parser::read_archive_header(
+            &mut Cursor::new(fixture),
+            Some(ResourceLimits::default()),
+        )
+        .unwrap();
+        let mut folder = header.folders()[0].clone();
+        let sizes = &header.pack_info.as_ref().unwrap().pack_sizes[..4];
+        let total = folder.final_unpack_size().unwrap();
+        assert_eq!(molt_bcj2_plan(&folder, sizes, total).unwrap().len(), 20);
+        assert!(molt_bcj2_plan(&folder, sizes, total - 1).is_none());
+        let original = folder.packed_streams.clone();
+        folder.packed_streams[1] = folder.packed_streams[0];
+        assert!(molt_bcj2_plan(&folder, sizes, total).is_none());
+        folder.packed_streams = original;
+        for coder in &mut folder.coders {
+            if coder.method_id.as_slice() == method::LZMA2 {
+                coder.properties = Some(vec![26]); // aggregate budget, not just per-branch cap
+            }
+        }
+        assert!(molt_bcj2_plan(&folder, sizes, total).is_none());
+    }
 
     #[test]
     fn molt_stream_plan_requires_an_exact_bounded_filter_chain() {

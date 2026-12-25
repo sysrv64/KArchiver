@@ -40,7 +40,11 @@ internal data class CutIntent(
     val prefix: ByteArray = byteArrayOf(),
     val oldPrefix: ByteArray = byteArrayOf(),
     /** Digest of the retained history read while replaying a solid RAR member. */
-    val historySha: String = ""
+    val historySha: String = "",
+    // v5 binds the original main header and only the retained range read by
+    // replay. v4 used [0,boundary) and leaves these two fields zero.
+    val historyStart: Long = 0,
+    val historyHeaderBytes: Int = 0
 )
 
 /**
@@ -62,6 +66,7 @@ internal class LowSpaceZipJournal(private val dir: File) {
         intent.outputs?.let { requireAtomicOutputBudget(it.asSequence().map(CutOutput::relativePath)) }
         val props = Properties().apply {
             setProperty("version", when {
+                intent.historySha.isNotEmpty() && intent.historyHeaderBytes > 0 -> "5"
                 intent.historySha.isNotEmpty() -> "4"
                 intent.outputs == null -> "2"
                 else -> "3"
@@ -82,7 +87,13 @@ internal class LowSpaceZipJournal(private val dir: File) {
             setProperty("oldSha", intent.oldFileSha)
             setProperty("newSha", intent.newFileSha)
             setProperty("suffixSha", intent.suffixSha)
-            if (intent.historySha.isNotEmpty()) setProperty("historySha", intent.historySha)
+            if (intent.historySha.isNotEmpty()) {
+                setProperty("historySha", intent.historySha)
+                if (intent.historyHeaderBytes > 0) {
+                    setProperty("historyStart", intent.historyStart.toString())
+                    setProperty("historyHeaderBytes", intent.historyHeaderBytes.toString())
+                }
+            }
             setProperty("remaining", intent.remainingEntries.toString())
             setProperty("filesDone", intent.filesDone.toString())
             setProperty("filesTotal", intent.filesTotal.toString())
@@ -135,7 +146,7 @@ internal class LowSpaceZipJournal(private val dir: File) {
                 runCatching {
                     val folder = quarantineDirectory(id)
                     val props = readState(File(folder, stateFile.name)) ?: return@runCatching null
-                    if (props.getProperty("version") !in setOf("3", "4") || props.getProperty("archive") != archivePath ||
+                    if (props.getProperty("version") !in setOf("3", "4", "5") || props.getProperty("archive") != archivePath ||
                         props.getProperty("suffixSha")?.isSha256() != true
                     ) return@runCatching null
                     val kind = readFormat(props)
@@ -176,7 +187,7 @@ internal class LowSpaceZipJournal(private val dir: File) {
         val body = bytes.copyOfRange(65, bytes.size)
         if (sha256Hex(body) != expectedHash) throw corrupt("journal checksum")
         val props = Properties().apply { load(ByteArrayInputStream(body)) }
-        if (props.getProperty("version") !in setOf("1", "2", "3", "4") ||
+        if (props.getProperty("version") !in setOf("1", "2", "3", "4", "5") ||
             props.getProperty("phase") != "CUT_INTENT"
         ) throw corrupt("journal version or phase")
         return props
@@ -244,7 +255,7 @@ internal class LowSpaceZipJournal(private val dir: File) {
         if (boundary < 0 || newSize < boundary || newSize - boundary != patchLen.toLong() ||
             oldSize <= newSize
         ) throw corrupt("cut dimensions")
-        val outputs = if (version in setOf("3", "4")) {
+        val outputs = if (version in setOf("3", "4", "5")) {
             val count = props.getProperty("outputs")?.toIntOrNull()
                 ?.takeIf { it in 0..MAX_ATOMIC_OUTPUTS } ?: throw corrupt("outputs")
             List(count) { index ->
@@ -267,9 +278,23 @@ internal class LowSpaceZipJournal(private val dir: File) {
         if (prefix.isNotEmpty() && (boundary < prefix.size || outputs == null)) throw corrupt("prefix dimensions")
         // Older journals did not admit solid RAR replay; absent evidence is
         // therefore valid for them. New histories are bounded by the RAR parser.
-        val historySha = if (version == "4") {
+        val historyHeaderBytes = if (version == "5") {
+            props.getProperty("historyHeaderBytes")?.toIntOrNull()?.takeIf {
+                it == LowSpaceRar5.PREFIX_SIZE.toInt() || it == LowSpaceRarFormat.PREFIX_SIZE.toInt()
+            } ?: throw corrupt("historyHeaderBytes")
+        } else {
+            if (props.containsKey("historyStart") || props.containsKey("historyHeaderBytes")) throw corrupt("Unexpected history geometry")
+            0
+        }
+        val historyStart = if (version == "5") {
+            props.getProperty("historyStart")?.toLongOrNull()?.takeIf {
+                it in historyHeaderBytes.toLong()..boundary && boundary - it <= LowSpaceRarFormat.MAX_REPLAY_BYTES
+            } ?: throw corrupt("historyStart")
+        } else 0L
+        val historySha = if (version in setOf("4", "5")) {
             props.getProperty("historySha")?.takeIf {
-                formatKind == LowSpaceFormatKind.RAR && boundary in 1L..LowSpaceRarFormat.MAX_REPLAY_BYTES && outputs != null && it.isSha256()
+                formatKind == LowSpaceFormatKind.RAR && outputs != null && it.isSha256() &&
+                    (version == "5" || boundary in 1L..LowSpaceRarFormat.MAX_REPLAY_BYTES)
             } ?: throw corrupt("historySha")
         } else {
             if (props.containsKey("historySha")) throw corrupt("Unexpected historySha")
@@ -296,7 +321,9 @@ internal class LowSpaceZipJournal(private val dir: File) {
             outputs = outputs,
             prefix = prefix,
             oldPrefix = oldPrefix,
-            historySha = historySha
+            historySha = historySha,
+            historyStart = historyStart,
+            historyHeaderBytes = historyHeaderBytes
         )
     }
 

@@ -1955,19 +1955,19 @@ fn stream_codec<'local>(
 // member, LZMA1 properties are in the 7z index and a folder can include a
 // chain of length-preserving filters. Keep ownership of each decoder so
 // its exact input consumption can be checked at EOF.
-type MoltBuf<'env, 'local> = std::io::BufReader<MoltInput<'env, 'local>>;
-enum MoltSevenZDecoder<'env, 'local> {
-    Copy(Box<MoltBuf<'env, 'local>>),
-    Deflate(Box<flate2::bufread::DeflateDecoder<MoltBuf<'env, 'local>>>),
-    Bzip2(Box<bzip2::bufread::BzDecoder<MoltBuf<'env, 'local>>>),
-    Zstd(Box<zstd::stream::read::Decoder<'static, MoltBuf<'env, 'local>>>),
-    Lzma1(Box<lzma_rust2::LzmaReader<MoltBuf<'env, 'local>>>),
-    Lzma2(Box<lzma_rust2::Lzma2Reader<MoltBuf<'env, 'local>>>),
+type MoltBuf<R> = std::io::BufReader<R>;
+enum MoltSevenZDecoder<R: std::io::Read> {
+    Copy(Box<MoltBuf<R>>),
+    Deflate(Box<flate2::bufread::DeflateDecoder<MoltBuf<R>>>),
+    Bzip2(Box<bzip2::bufread::BzDecoder<MoltBuf<R>>>),
+    Zstd(Box<zstd::stream::read::Decoder<'static, MoltBuf<R>>>),
+    Lzma1(Box<lzma_rust2::LzmaReader<MoltBuf<R>>>),
+    Lzma2(Box<lzma_rust2::Lzma2Reader<MoltBuf<R>>>),
     Bcj(Box<lzma_rust2::filter::bcj::BcjReader<Box<Self>>>),
     Delta(Box<lzma_rust2::filter::delta::DeltaReader<Box<Self>>>),
 }
 
-impl std::io::Read for MoltSevenZDecoder<'_, '_> {
+impl<R: std::io::Read> std::io::Read for MoltSevenZDecoder<R> {
     fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
         match self {
             Self::Copy(reader) => reader.read(out),
@@ -1982,8 +1982,40 @@ impl std::io::Read for MoltSevenZDecoder<'_, '_> {
     }
 }
 
-impl<'env, 'local> MoltSevenZDecoder<'env, 'local> {
-    fn input(&mut self) -> &mut MoltBuf<'env, 'local> {
+impl<R: std::io::Read> MoltSevenZDecoder<R> {
+    fn new(reader: MoltBuf<R>, codec: i32, properties: &[u8], size: u64) -> Option<Self> {
+        if codec != -20 && !properties.is_empty() {
+            return None;
+        }
+        Some(match codec {
+            -4 => Self::Copy(Box::new(reader)),
+            -1 => Self::Deflate(Box::new(flate2::bufread::DeflateDecoder::new(reader))),
+            -2 => Self::Bzip2(Box::new(bzip2::bufread::BzDecoder::new(reader))),
+            -3 => {
+                let mut decoder = zstd::stream::read::Decoder::with_buffer(reader)
+                    .ok()?
+                    .single_frame();
+                decoder.window_log_max(25).ok()?;
+                Self::Zstd(Box::new(decoder))
+            }
+            -20 => {
+                let (props, dictionary) = backend::sevenz::molt_lzma1_properties(properties)?;
+                let mut decoder =
+                    lzma_rust2::LzmaReader::new_with_props(reader, size, props, dictionary, None)
+                        .ok()?;
+                decoder.set_relaxed_end_condition(false);
+                Self::Lzma1(Box::new(decoder))
+            }
+            4096..=33_554_432 => Self::Lzma2(Box::new(lzma_rust2::Lzma2Reader::new(
+                reader,
+                codec as u32,
+                None,
+            ))),
+            _ => return None,
+        })
+    }
+
+    fn input(&mut self) -> &mut MoltBuf<R> {
         match self {
             Self::Copy(reader) => reader,
             Self::Deflate(reader) => reader.get_mut(),
@@ -2067,43 +2099,243 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceSt
                 scratch: vec![0; MOLT_CHUNK],
             };
             let reader = std::io::BufReader::with_capacity(MOLT_CHUNK, input);
-            let mut decoder = match codec {
-                -4 => Decoder::Copy(Box::new(reader)),
-                -1 => Decoder::Deflate(Box::new(flate2::bufread::DeflateDecoder::new(reader))),
-                -2 => Decoder::Bzip2(Box::new(bzip2::bufread::BzDecoder::new(reader))),
-                -3 => {
-                    let mut decoder = zstd::stream::read::Decoder::with_buffer(reader)
-                        .ok()?
-                        .single_frame();
-                    decoder.window_log_max(25).ok()?;
-                    Decoder::Zstd(Box::new(decoder))
-                }
-                -20 => {
-                    let (props, dictionary) = backend::sevenz::molt_lzma1_properties(&properties)?;
-                    let mut decoder = lzma_rust2::LzmaReader::new_with_props(
-                        reader,
-                        size as u64,
-                        props,
-                        dictionary,
-                        None,
-                    )
-                    .ok()?;
-                    // Accept the standard bounded stream with or without its
-                    // optional end marker, but never a relaxed/truncated one.
-                    decoder.set_relaxed_end_condition(false);
-                    Decoder::Lzma1(Box::new(decoder))
-                }
-                4096..=33_554_432 => Decoder::Lzma2(Box::new(lzma_rust2::Lzma2Reader::new(
-                    reader,
-                    codec as u32,
-                    None,
-                ))),
-                _ => return None,
-            };
+            let mut decoder = Decoder::new(reader, codec, &properties, size as u64)?;
             for spec in chain {
                 decoder = decoder.filter(spec)?;
             }
             pump_decoder_checked(decoder, Decoder::input, sink, size)?.verify_finished()
+        }))
+        .ok()
+        .flatten()
+        .is_some()
+    })
+}
+
+// BCJ2 requests four independent packed extents in an interleaved order.
+// The single JNI environment is shared only on this thread; every branch has
+// its own read position, bounded input extent and decoder state.
+type SharedMoltIo<'env, 'local> = std::rc::Rc<std::cell::RefCell<MoltInput<'env, 'local>>>;
+struct MoltExtent<'env, 'local> {
+    io: SharedMoltIo<'env, 'local>,
+    position: u64,
+    end: u64,
+}
+
+impl std::io::Read for MoltExtent<'_, '_> {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        use jni::{JValue, jni_sig, jni_str};
+        let count = out
+            .len()
+            .min(MOLT_CHUNK)
+            .min((self.end - self.position).min(usize::MAX as u64) as usize);
+        if count == 0 {
+            return Ok(0);
+        }
+        let mut io = self.io.borrow_mut();
+        let MoltInput {
+            env,
+            source,
+            array,
+            scratch,
+        } = &mut *io;
+        let read = env
+            .call_method(
+                source,
+                jni_str!("readAt"),
+                jni_sig!("(J[BII)I"),
+                &[
+                    JValue::Long(self.position as i64),
+                    JValue::Object(array),
+                    JValue::Int(0),
+                    JValue::Int(count as i32),
+                ],
+            )
+            .and_then(|value| value.i())
+            .map_err(std::io::Error::other)?;
+        if read <= 0 || read as usize > count {
+            return Err(std::io::ErrorKind::UnexpectedEof.into());
+        }
+        array
+            .get_region(env, 0, &mut scratch[..read as usize])
+            .map_err(std::io::Error::other)?;
+        for (dst, src) in out.iter_mut().zip(&scratch[..read as usize]) {
+            *dst = *src as u8;
+        }
+        self.position += read as u64;
+        Ok(read as usize)
+    }
+}
+
+struct MoltBcj2Branch<'env, 'local> {
+    decoder: MoltSevenZDecoder<MoltExtent<'env, 'local>>,
+    remaining: u64,
+}
+
+impl std::io::Read for MoltBcj2Branch<'_, '_> {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        if out.is_empty() {
+            return Ok(0);
+        }
+        if self.remaining == 0 {
+            return if self.decoder.read(&mut [0])? == 0 {
+                Ok(0)
+            } else {
+                Err(std::io::ErrorKind::InvalidData.into())
+            };
+        }
+        let n = out
+            .len()
+            .min(self.remaining.min(usize::MAX as u64) as usize);
+        let got = self.decoder.read(&mut out[..n])?;
+        if got == 0 {
+            return Err(std::io::ErrorKind::UnexpectedEof.into());
+        }
+        self.remaining -= got as u64;
+        Ok(got)
+    }
+}
+
+impl MoltBcj2Branch<'_, '_> {
+    fn verify_finished(mut self) -> Option<()> {
+        let reader = self.decoder.input();
+        if self.remaining != 0
+            || !reader.buffer().is_empty()
+            || reader.get_ref().position != reader.get_ref().end
+        {
+            return None;
+        }
+        self.decoder.verify_finished()
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceStreamSevenZBcj2<
+    'local,
+>(
+    env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    source: jni::objects::JObject<'local>,
+    sink: jni::objects::JObject<'local>,
+    plan: JLongArray<'local>,
+    packed_length: jlong,
+    size: jlong,
+) -> jboolean {
+    use jni::{JValue, jni_sig, jni_str};
+    use std::io::Read;
+    with_safe_env(env, |env| {
+        catch_unwind(AssertUnwindSafe(|| {
+            if size < 0 || packed_length < 0 || plan.len(env).ok()? != 20 {
+                return None;
+            }
+            let mut descriptors = [0i64; 20];
+            plan.get_region(env, 0, &mut descriptors).ok()?;
+            let mut memory = 0u64;
+            let mut extents = Vec::with_capacity(4);
+            let mut sizes = Vec::with_capacity(4);
+            for branch in descriptors.as_chunks::<5>().0 {
+                let offset = u64::try_from(branch[0]).ok()?;
+                let packed = u64::try_from(branch[1]).ok()?;
+                let decoded = u64::try_from(branch[2]).ok()?;
+                let codec = i32::try_from(branch[3]).ok()?;
+                let props = branch[4].to_le_bytes();
+                let props = if codec == -20 && props[5..] == [0; 3] {
+                    &props[..5]
+                } else if branch[4] == 0 {
+                    &[]
+                } else {
+                    return None;
+                };
+                memory = memory.checked_add(backend::sevenz::molt_bcj2_memory(codec, props)?)?;
+                extents.push((offset, packed));
+                sizes.push(decoded);
+            }
+            if !backend::sevenz::molt_bcj2_budget(memory)
+                || sizes[0].checked_add(sizes[1])?.checked_add(sizes[2])? != size as u64
+                || !sizes[1].is_multiple_of(4)
+                || !sizes[2].is_multiple_of(4)
+                || !(5..=size as u64 + 64).contains(&sizes[3])
+            {
+                return None;
+            }
+            extents.sort_unstable();
+            let mut end = 0u64;
+            for (offset, n) in extents {
+                if offset != end {
+                    return None;
+                }
+                end = end.checked_add(n)?;
+            }
+            if end != packed_length as u64 {
+                return None;
+            }
+            let io = std::rc::Rc::new(std::cell::RefCell::new(MoltInput {
+                array: env.new_byte_array(MOLT_CHUNK).ok()?,
+                source,
+                env,
+                scratch: vec![0; MOLT_CHUNK],
+            }));
+            let mut inputs = Vec::with_capacity(4);
+            for branch in descriptors.as_chunks::<5>().0 {
+                let codec = branch[3] as i32;
+                let props = branch[4].to_le_bytes();
+                let props = if codec == -20 { &props[..5] } else { &[] };
+                let extent = MoltExtent {
+                    io: io.clone(),
+                    position: branch[0] as u64,
+                    end: (branch[0] as u64).checked_add(branch[1] as u64)?,
+                };
+                let remaining = branch[2] as u64;
+                let decoder = MoltSevenZDecoder::new(
+                    std::io::BufReader::with_capacity(MOLT_CHUNK, extent),
+                    codec,
+                    props,
+                    remaining,
+                )?;
+                inputs.push(MoltBcj2Branch { decoder, remaining });
+            }
+            let mut decoder =
+                lzma_rust2::filter::bcj2::Bcj2Reader::try_new(inputs, size as u64).ok()?;
+            let mut produced = 0u64;
+            let mut output = WipedBytes(vec![0; MOLT_CHUNK]);
+            loop {
+                let count = decoder.read(&mut output.0).ok()?;
+                if count == 0 {
+                    break;
+                }
+                produced = produced.checked_add(count as u64)?;
+                if produced > size as u64 {
+                    return None;
+                }
+                let mut io = io.borrow_mut();
+                let MoltInput {
+                    env,
+                    array,
+                    scratch,
+                    ..
+                } = &mut *io;
+                for (dst, src) in scratch[..count].iter_mut().zip(&output.0) {
+                    *dst = *src as i8;
+                }
+                array.set_region(env, 0, &scratch[..count]).ok()?;
+                env.call_method(
+                    &sink,
+                    jni_str!("write"),
+                    jni_sig!("([BII)V"),
+                    &[
+                        JValue::Object(array),
+                        JValue::Int(0),
+                        JValue::Int(count as i32),
+                    ],
+                )
+                .ok()?;
+            }
+            if produced != size as u64 {
+                return None;
+            }
+            for input in decoder.finish().ok()? {
+                input.verify_finished()?;
+            }
+            Some(())
         }))
         .ok()
         .flatten()

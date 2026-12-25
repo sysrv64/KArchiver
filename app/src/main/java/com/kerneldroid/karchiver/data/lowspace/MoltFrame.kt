@@ -84,12 +84,18 @@ internal class MoltFrame private constructor(
                         journalBudget.add(member.relativePath)
                         if (!member.isDirectory) {
                             val digest = sha256Digest()
-                            var offset = 0L
-                            while (offset < member.size) {
-                                val count = minOf(buffer.size.toLong(), member.size - offset).toInt()
-                                input.readFully(member.dataOffset + offset, buffer, 0, count)
-                                digest.update(buffer, 0, count)
-                                offset += count
+                            if (member.tarSparse != null) {
+                                LowSpaceTarFormat.streamSparse(input, member, buffer, {
+                                    if (isCancelled()) throw LowSpaceException(LowSpaceFailure.CANCELLED, "Sparse TAR scan paused")
+                                }, digest::update)
+                            } else {
+                                var offset = 0L
+                                while (offset < member.size) {
+                                    val count = minOf(buffer.size.toLong(), member.size - offset).toInt()
+                                    input.readFully(member.dataOffset + offset, buffer, 0, count)
+                                    digest.update(buffer, 0, count)
+                                    offset += count
+                                }
                             }
                             hashes[member.relativePath] = digest.digest().toHex()
                         }

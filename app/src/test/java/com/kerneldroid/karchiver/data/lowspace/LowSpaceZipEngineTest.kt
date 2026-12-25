@@ -1174,6 +1174,18 @@ class LowSpaceZipEngineTest {
         assertEquals(LowSpacePendingStatus.None, engine.pendingJobStatus())
     }
 
+    private fun legacySolidReplayFixture(): ByteArray {
+        return java.util.zip.GZIPInputStream(java.io.ByteArrayInputStream(
+            java.util.Base64.getDecoder().decode(
+            "H4sIAAAAAAACA+3bTSvEURQH4DsSg8hSoiiNlTHTlJJGIza24wNoiIy3xX9GyktmZaX4DpYSX0BNkvVs+Qh2tiLMkB2y1XPqdn" +
+            "5179Opuz/5QjTY2xomaqV46AwfVdzaCdWh0Pce6ycMH90W670/1dy4z0/l56JCVBpNJdOZZKZ9oxCtLUUjpcWVpY1CNt1eWS1X" +
+            "K4mQGas/7o6Fjrbt44bPtISB976cSi4UN7tPqp/z9l/OyuOn8cPX8HM1nc/GPlI1zN8/PF715J77935BXbWZr3zwdL1+OX16Uf" +
+            "mZxO4RBEEQBEEQBEEQBEEQBEEQBEEQBEEQBEEQBEEQBEEQBEEQBEEQBEGQv5C7+GS5VkmE1LeLZen6Ypl/RRAEQRAEQRAEQRAE" +
+            "QRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAE+Rfk7ia7G3Kt4Q2lf4pvCm0AAA=="
+            )
+        )).use { it.readBytes() }
+    }
+
     @Test
     fun solidRarReplayRetainsProofOfHistoryBeforeAndAfterJournaling() {
         org.junit.Assume.assumeTrue(LowSpaceRustBridge.isAvailable())
@@ -1218,15 +1230,7 @@ class LowSpaceZipEngineTest {
         // rars Rar40 solid writer, the same two 17 MiB zero files. The
         // archive's repeated compressed tables are gzip-wrapped only to keep
         // the fixture source small, and reconstructed before testing.
-        val rar4 = java.util.zip.GZIPInputStream(java.io.ByteArrayInputStream(
-            java.util.Base64.getDecoder().decode(
-            "H4sIAAAAAAACA+3bTSvEURQH4DsSg8hSoiiNlTHTlJJGIza24wNoiIy3xX9GyktmZaX4DpYSX0BNkvVs+Qh2tiLMkB2y1XPqdn" +
-            "5179Opuz/5QjTY2xomaqV46AwfVdzaCdWh0Pce6ycMH90W670/1dy4z0/l56JCVBpNJdOZZKZ9oxCtLUUjpcWVpY1CNt1eWS1X" +
-            "K4mQGas/7o6Fjrbt44bPtISB976cSi4UN7tPqp/z9l/OyuOn8cPX8HM1nc/GPlI1zN8/PF715J77935BXbWZr3zwdL1+OX16Uf" +
-            "mZxO4RBEEQBEEQBEEQBEEQBEEQBEEQBEEQBEEQBEEQBEEQBEEQBEEQBEGQv5C7+GS5VkmE1LeLZen6Ypl/RRAEQRAEQRAEQRAE" +
-            "QRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAE+Rfk7ia7G3Kt4Q2lf4pvCm0AAA=="
-            )
-        )).use { it.readBytes() }
+        val rar4 = legacySolidReplayFixture()
         val relaxed = LowSpaceLimits(maxCompressionRatio = 100000.0)
         for (original in listOf(rar4, rar5)) for (afterJournal in listOf(false, true)) {
             val dest = tmp.newFolder()
@@ -1259,7 +1263,15 @@ class LowSpaceZipEngineTest {
                 // Trailer write was durable; the journal must still bind the
                 // exact original retained prefix during recovery after failure.
                 val saved = checkNotNull(LowSpaceZipJournal(journal).loadIntent())
-                assertEquals(sha256Hex(original.copyOf(tail)), saved.historySha)
+                val headerSize = if (original === rar4) LowSpaceRarFormat.PREFIX_SIZE.toInt() else LowSpaceRar5.PREFIX_SIZE.toInt()
+                val start = entries.first().memberStartOffset.toInt()
+                val mainHash = sha256Hex(original.copyOf(headerSize))
+                val chainHash = sha256Hex(original.copyOfRange(start, tail))
+                assertEquals(start.toLong(), saved.historyStart)
+                assertEquals(headerSize, saved.historyHeaderBytes)
+                val projected = original.copyOf(tail) + if (original === rar4) LowSpaceRarFormat.endHeader else LowSpaceRar5.endHeader
+                val layoutSha = checkNotNull(LowSpaceRarFormat.parse(MemoryArchiveAccess(selected, projected, access.device), relaxed).rarStructureSha)
+                assertEquals(sha256Hex("RAR-history-v5:$headerSize:$start:$tail:$mainHash:$chainHash:$layoutSha".toByteArray(Charsets.US_ASCII)), saved.historySha)
                 assertTrue(access.writes > 0)
                 val writes = access.writes
                 val recovery = engine.resumePendingJob(expectedArchive = selected, expectedDestination = dest)
@@ -1267,6 +1279,16 @@ class LowSpaceZipEngineTest {
                 assertEquals(LowSpaceFailure.SOURCE_CHANGED, (recovery as LowSpaceRunResult.Failed).failure)
                 assertEquals(writes, access.writes)
                 assertEquals(original.size.toLong(), access.length)
+                // Compatibility: an already pending v4 full-prefix proof still
+                // refuses the changed history rather than adopting v5 semantics.
+                val oldJournal = LowSpaceZipJournal(journal)
+                oldJournal.clear()
+                oldJournal.saveIntent(saved.copy(historySha = sha256Hex(original.copyOf(tail)),
+                    historyStart = 0L, historyHeaderBytes = 0))
+                val oldRecovery = engine.resumePendingJob(expectedArchive = selected, expectedDestination = dest)
+                assertTrue(oldRecovery.toString(), oldRecovery is LowSpaceRunResult.Failed)
+                assertEquals(LowSpaceFailure.SOURCE_CHANGED, (oldRecovery as LowSpaceRunResult.Failed).failure)
+                assertEquals(writes, access.writes)
             } else {
                 assertFalse(LowSpaceZipJournal(journal).hasPending())
                 assertEquals(0, access.writes)
@@ -1296,6 +1318,147 @@ class LowSpaceZipEngineTest {
             assertArrayEquals(original.copyOf(prefix.toInt()) + trailer, access.bytes)
         }
 
+    }
+
+    @Test
+    fun solidRarReplaysPastHugeUnrelatedSparseMemberAndRecoversRangeEvidence() {
+        org.junit.Assume.assumeTrue(LowSpaceRustBridge.isAvailable())
+        val fixture = legacySolidReplayFixture()
+        val fixtureAccess = MemoryArchiveAccess(File(tmp.root, "fixture.rar"), fixture, 1)
+        val limits = LowSpaceLimits(maxCompressionRatio = 100000.0)
+        val fixtureEntries = LowSpaceRarFormat.parse(fixtureAccess, limits).entries
+        // A legitimate independent STORE record with a sparse zero payload.
+        // This deliberately moves the later solid chain beyond 256 MiB.
+        val skipSize = LowSpaceRarFormat.MAX_REPLAY_BYTES + 4096
+        val zeroBlock = ByteArray(64 * 1024)
+        val crc = CRC32()
+        var remaining = skipSize
+        while (remaining > 0) {
+            val n = minOf(remaining, zeroBlock.size.toLong()).toInt()
+            crc.update(zeroBlock, 0, n)
+            remaining -= n
+        }
+        val name = "untouched.bin".toByteArray()
+        val header = ByteBuffer.allocate(32 + name.size).order(ByteOrder.LITTLE_ENDIAN).apply {
+            putShort(0); put(0x74); putShort(0x8000.toShort()); putShort(capacity().toShort())
+            putInt(skipSize.toInt()); putInt(skipSize.toInt()); put(2)
+            putInt(crc.value.toInt()); putInt(0); put(29); put(0x30); putShort(name.size.toShort()); putInt(32); put(name)
+        }.array()
+        val headerCrc = CRC32().apply { update(header, 2, header.size - 2) }.value
+        header[0] = headerCrc.toByte()
+        header[1] = (headerCrc ushr 8).toByte()
+        val prefixCount = fixtureEntries.first().memberStartOffset.toInt()
+        val skippedStart = prefixCount.toLong() + header.size
+        val chainStart = skippedStart + skipSize
+        val dependentHeader = chainStart + fixtureEntries.last().memberStartOffset - prefixCount
+        val historyAt = chainStart + fixtureEntries.first().dataOffset - prefixCount
+
+        for (scenario in 0..2) {
+            val afterJournal = scenario == 1
+            val mutateLayout = scenario == 2
+            val selected = tmp.newFile("big-solid-$scenario.rar")
+            val dest = tmp.newFolder()
+            val journalDir = tmp.newFolder()
+            RandomAccessFile(selected, "rw").use { raf ->
+                raf.write(fixture, 0, prefixCount)
+                raf.write(header)
+                raf.seek(chainStart) // Hole: no 256 MiB test allocation or staging.
+                raf.write(fixture, prefixCount, fixture.size - prefixCount)
+            }
+            val originalLength = selected.length()
+            RandomAccessFile(selected, "rw").use { raf ->
+                var changed = false
+                var writes = 0
+                fun mutateHistory() {
+                    if (mutateLayout) {
+                        val edited = header.copyOf()
+                        edited[20] = (edited[20].toInt() xor 1).toByte() // Valid new timestamp.
+                        val crc = CRC32().apply { update(edited, 2, edited.size - 2) }.value
+                        edited[0] = crc.toByte()
+                        edited[1] = (crc ushr 8).toByte()
+                        raf.seek(prefixCount.toLong())
+                        raf.write(edited)
+                    } else {
+                        raf.seek(historyAt)
+                        val byte = raf.readUnsignedByte()
+                        raf.seek(historyAt)
+                        raf.write(byte xor 1)
+                    }
+                    raf.fd.sync()
+                    changed = true
+                }
+                val access = object : LowSpaceArchiveAccess {
+                    override val archive = selected
+                    override val device = testDevice(selected)
+                    override val inode = (Files.getAttribute(selected.toPath(), "unix:ino") as Number).toLong()
+                    override val identity = "shizuku:2000:$device:$inode"
+                    override val length get() = raf.length()
+                    override fun verifyNamedSource() = selected.exists() &&
+                        (Files.getAttribute(selected.toPath(), "unix:ino") as Number).toLong() == inode
+                    override fun readFully(offset: Long, buffer: ByteArray, dstOffset: Int, count: Int) {
+                        assertTrue("Read unrelated 256 MiB stored payload at $offset",
+                            (offset == 0L && count <= 512) || offset + count <= skippedStart || offset >= chainStart)
+                        raf.seek(offset)
+                        raf.readFully(buffer, dstOffset, count)
+                    }
+                    override fun writeFully(offset: Long, buffer: ByteArray, srcOffset: Int, count: Int) {
+                        writes++; raf.seek(offset); raf.write(buffer, srcOffset, count)
+                    }
+                    override fun truncate(newLength: Long) { writes++; raf.setLength(newLength) }
+                    override fun sync() {
+                        raf.fd.sync()
+                        if (afterJournal && writes > 0 && !changed) mutateHistory()
+                    }
+                    override fun close() = Unit
+                }
+                val engine = LowSpaceZipEngine(journalDir, limits, archiveAccess = access)
+                val plan = engine.inspect(selected, dest)
+                assertTrue(plan.toString(), plan.eligible)
+                assertEquals(3, plan.fileCount)
+                val result = engine.run(selected, dest, false, onProgress = {
+                    if (!afterJournal && !changed && it.phase == LowSpacePhase.SHRINKING) mutateHistory()
+                })
+                assertTrue(result.toString(), result is LowSpaceRunResult.Failed)
+                assertEquals(LowSpaceFailure.SOURCE_CHANGED, (result as LowSpaceRunResult.Failed).failure)
+                assertTrue(changed)
+                assertEquals(originalLength, access.length)
+                assertFalse(File(dest, "untouched.bin").exists())
+                assertEquals(17L * 1024 * 1024, File(dest, "f1.bin").length())
+                if (afterJournal) {
+                    val saved = checkNotNull(LowSpaceZipJournal(journalDir).loadIntent())
+                    assertEquals(chainStart, saved.historyStart)
+                    assertEquals(dependentHeader, saved.boundary)
+                    assertEquals(LowSpaceRarFormat.PREFIX_SIZE.toInt(), saved.historyHeaderBytes)
+                    assertTrue(saved.historyStart > LowSpaceRarFormat.MAX_REPLAY_BYTES)
+                    val before = writes
+                    val refused = engine.resumePendingJob(expectedArchive = selected, expectedDestination = dest)
+                    assertTrue(refused.toString(), refused is LowSpaceRunResult.Failed)
+                    assertEquals(LowSpaceFailure.SOURCE_CHANGED, (refused as LowSpaceRunResult.Failed).failure)
+                    assertEquals(before, writes)
+                    assertEquals(originalLength, access.length)
+                } else {
+                    assertEquals(0, writes)
+                    assertFalse(LowSpaceZipJournal(journalDir).hasPending())
+                    if (!mutateLayout) {
+                    // Restore the externally mutated byte, finish two actual
+                    // cuts and pause before extracting the huge unrelated file.
+                    raf.seek(historyAt)
+                    raf.write(fixture[fixtureEntries.first().dataOffset.toInt()].toInt() and 255)
+                    repeat(2) {
+                        var pause = false
+                        val partial = engine.run(selected, dest, false, onProgress = {
+                            if (it.phase == LowSpacePhase.SHRINKING) pause = true
+                        }, isCancelled = { pause })
+                        assertTrue(partial.toString(), partial is LowSpaceRunResult.Paused)
+                    }
+                    assertEquals(1, engine.inspect(selected, dest).fileCount)
+                    assertEquals(chainStart + LowSpaceRarFormat.endHeader.size, access.length)
+                    assertEquals(17L * 1024 * 1024, File(dest, "f0.bin").length())
+                    assertFalse(File(dest, "untouched.bin").exists())
+                    }
+                }
+            }
+        }
     }
 
     @Test

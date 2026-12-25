@@ -26,7 +26,9 @@ internal data class SevenZFolder(
     val streamAes: ByteArray? = null,
     val compressedSize: Long? = null,
     val streamFilters: LongArray = longArrayOf(),
-    val codecProperties: ByteArray = byteArrayOf()
+    val codecProperties: ByteArray = byteArrayOf(),
+    val packedParts: List<Long> = emptyList(),
+    val bcj2Plan: LongArray = longArrayOf()
 )
 
 /** Rewrites the 7z index around untouched, independently decoded packed streams. */
@@ -71,7 +73,9 @@ internal object LowSpaceSevenZ {
                 row.optInt("stream_filter", 0),
                 row.optJSONArray("stream_aes")?.bytes(), row.optionalLong("compressed_size"),
                 row.getJSONArray("stream_filters").let { array -> LongArray(array.length()) { array.getLong(it) } },
-                row.getJSONArray("codec_properties").bytes()
+                row.getJSONArray("codec_properties").bytes(),
+                row.getJSONArray("packed_parts").let { array -> List(array.length()) { array.getLong(it) } },
+                row.getJSONArray("bcj2_plan").let { array -> LongArray(array.length()) { array.getLong(it) } }
             )
             LowSpaceZipFormat.checkCompressionRatio(row.getString("name"), packed, row.getLong("size"), limits)
             val directory = row.getBoolean("directory")
@@ -196,9 +200,12 @@ internal object LowSpaceSevenZ {
     private fun writeStreams(out: ByteArrayOutputStream, entries: List<StoredMember>) {
         val blocks = entries.filter { it.substream == 0 }
         out.write(byteArrayOf(4, 6, 0)) // Header, streams, PackInfo at offset zero
-        out.number(blocks.size.toLong())
-        out.write(9) // packed sizes
-        blocks.forEach { out.number(it.memberEndOffset - it.dataOffset) }
+        val packedSizes = blocks.flatMap { block ->
+            checkNotNull(block.sevenZ).packedParts.ifEmpty { listOf(block.memberEndOffset - block.dataOffset) }
+        }
+        out.number(packedSizes.size.toLong())
+        out.write(9) // one size for each explicitly ordered packed stream
+        packedSizes.forEach { out.number(it) }
         out.write(byteArrayOf(0, 7, 11)) // end PackInfo, UnpackInfo and Folder
         out.number(blocks.size.toLong())
         out.write(0) // inline definitions
@@ -302,7 +309,11 @@ internal object LowSpaceSevenZ {
         }
         val encrypted = folder.streamAes
         try {
-            if (encrypted == null) {
+            if (codec == -21) {
+                if (encrypted != null) unsupported()
+                decodeBcj2(source, first.dataOffset, first.memberEndOffset, size, crc, folder.bcj2Plan,
+                    checkCancelled, ::consume)
+            } else if (encrypted == null) {
                 MoltStream.decode(source, first.dataOffset, first.memberEndOffset, size, crc, codec, checkCancelled,
                     sevenZ = folder, consume = ::consume)
             } else {
@@ -334,6 +345,35 @@ internal object LowSpaceSevenZ {
         }
     }
 
+    private fun decodeBcj2(
+        source: RandomAccessSource,
+        offset: Long,
+        end: Long,
+        size: Long,
+        expectedCrc: Long?,
+        plan: LongArray,
+        checkCancelled: () -> Unit,
+        consume: (ByteArray, Int, Int) -> Unit
+    ) {
+        val packedLength = end - offset
+        val input = SevenZBcj2Source(source, offset, packedLength, checkCancelled)
+        var written = 0L
+        val crc = CRC32()
+        val sink = object : java.io.OutputStream() {
+            override fun write(value: Int) = write(byteArrayOf(value.toByte()), 0, 1)
+            override fun write(bytes: ByteArray, off: Int, len: Int) {
+                checkCancelled()
+                if (len > size - written) throw verificationFailure()
+                crc.update(bytes, off, len)
+                consume(bytes, off, len)
+                written += len
+            }
+        }
+        if (!RustBridge.lowspaceStreamSevenZBcj2(input, sink, plan, packedLength, size) ||
+            written != size || crc.value != expectedCrc
+        ) throw verificationFailure()
+    }
+
     private fun verificationFailure() =
         LowSpaceException(LowSpaceFailure.VERIFY_FAILED, "7z substream length or CRC mismatch")
 
@@ -353,6 +393,24 @@ internal object LowSpaceSevenZ {
                 if (entry.encrypted) LowSpaceFailure.WRONG_PASSWORD else LowSpaceFailure.VERIFY_FAILED,
                 "7z member verification failed"
             )
+    }
+}
+
+/** Each BCJ2 reader uses a distinct relative offset within one already
+ * pinned source extent. JNI is synchronous; these calls never reopen paths. */
+private class SevenZBcj2Source(
+    private val source: RandomAccessSource,
+    private val offset: Long,
+    private val length: Long,
+    private val checkCancelled: () -> Unit
+) {
+    fun readAt(position: Long, bytes: ByteArray, off: Int, count: Int): Int {
+        checkCancelled()
+        if (position < 0 || count < 0 || position > length - count) {
+            throw LowSpaceException(LowSpaceFailure.VERIFY_FAILED, "Invalid BCJ2 packed extent")
+        }
+        source.readFully(offset + position, bytes, off, count)
+        return count
     }
 }
 

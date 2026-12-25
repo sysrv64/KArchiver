@@ -711,10 +711,14 @@ class LowSpaceRarFormatTest {
         assertEquals(-1, planner.member(85, 86, 1L, false, false).index)
         assertEquals(1, planner.member(86, 87, 1L, false, true).index)
         val prefixLimit = LowSpaceRarFormat.MAX_REPLAY_BYTES
-        planner.member(prefixLimit - 2, prefixLimit - 1, 1L, false, false)
+        // Physical position is irrelevant; only actual retained chain size and
+        // total replay work are bounded.
+        planner.member(prefixLimit * 2, prefixLimit * 2 + 1, 1L, false, false)
+        assertEquals(1, planner.member(prefixLimit * 2 + 1, prefixLimit * 2 + 2, 1L, false, true).index)
+        planner.member(20, 21, 1L, false, false)
         try {
-            planner.member(prefixLimit - 1, prefixLimit + 1, 1L, false, true)
-            org.junit.Assert.fail("Admitted replay beyond retained proof bound")
+            planner.member(21, prefixLimit + 21, 1L, false, true)
+            org.junit.Assert.fail("Admitted replay beyond actual packed chain bound")
         } catch (e: LowSpaceException) {
             assertEquals(LowSpaceFailure.UNSUPPORTED_METHOD, e.failure)
         }
@@ -722,12 +726,12 @@ class LowSpaceRarFormatTest {
         // into the preserved aggregate budget; another one must fail.
         val aggregate = LowSpaceRarFormat.ReplayWindow(true)
         repeat(64) {
-            aggregate.member(prefixLimit - 100, prefixLimit - 50, prefixLimit - 1, false, false)
-            aggregate.member(prefixLimit - 50, prefixLimit, 1L, false, true)
+            aggregate.member(20, prefixLimit - 1, prefixLimit - 1, false, false)
+            aggregate.member(prefixLimit - 1, prefixLimit, 1L, false, true)
         }
-        aggregate.member(prefixLimit - 100, prefixLimit - 50, prefixLimit - 1, false, false)
+        aggregate.member(20, prefixLimit - 1, prefixLimit - 1, false, false)
         try {
-            aggregate.member(prefixLimit - 50, prefixLimit, 1L, false, true)
+            aggregate.member(prefixLimit - 1, prefixLimit, 1L, false, true)
             org.junit.Assert.fail("Exceeded aggregate replay budget")
         } catch (e: LowSpaceException) {
             assertEquals(LowSpaceFailure.UNSUPPORTED_METHOD, e.failure)

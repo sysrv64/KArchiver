@@ -59,6 +59,22 @@ class MoltSfxZipTest {
         return prefix + raw
     }
 
+    private fun zip64Archive(prefix: ByteArray, count: Int, absoluteOffsets: Boolean): ByteArray {
+        val classic = prefixedZip(prefix, count, absoluteOffsets)
+        val end = classic.size - 22
+        val b = ByteBuffer.wrap(classic).order(ByteOrder.LITTLE_ENDIAN)
+        val cdSize = b.getInt(end + 12).toLong()
+        val cdOffset = b.getInt(end + 16).toLong()
+        val storedEnd = end.toLong() - if (absoluteOffsets) 0L else prefix.size.toLong()
+        val zip64 = ByteBuffer.allocate(76).order(ByteOrder.LITTLE_ENDIAN)
+            .putInt(0x06064b50).putLong(44L).putShort(45).putShort(45)
+            .putInt(0).putInt(0).putLong(count.toLong()).putLong(count.toLong()).putLong(cdSize).putLong(cdOffset)
+            .putInt(0x07064b50).putInt(0).putLong(storedEnd).putInt(1).array()
+        b.putShort(end + 8, 0xffff.toShort()).putShort(end + 10, 0xffff.toShort())
+        b.putInt(end + 12, -1).putInt(end + 16, -1)
+        return classic.copyOfRange(0, end) + zip64 + classic.copyOfRange(end, classic.size)
+    }
+
     private fun source(bytes: ByteArray) = object : RandomAccessSource {
         override val length = bytes.size.toLong()
         override fun readFully(offset: Long, buffer: ByteArray, dstOffset: Int, count: Int) {
@@ -70,14 +86,19 @@ class MoltSfxZipTest {
     @Test fun preservesTheExactPeStubAndBothZipOffsetConventionsAcrossCuts() {
         val prefix = stub()
         val count = MoltBatchWindow.MAX_FILES + 1
-        for (absolute in listOf(false, true)) {
-            val archive = tmp.newFile("sfx-$absolute.zip").apply { writeBytes(prefixedZip(prefix, count, absolute)) }
+        for (absolute in listOf(false, true)) for (zip64 in listOf(false, true)) {
+            val input = if (zip64) zip64Archive(prefix, count, absolute) else prefixedZip(prefix, count, absolute)
+            val archive = tmp.newFile("sfx-$absolute-$zip64.zip").apply { writeBytes(input) }
             val dest = tmp.newFolder()
             val engine = LowSpaceZipEngine(tmp.newFolder())
-            // Independent JDK reader verifies the input and each residual central directory.
-            ZipFile(archive).use { assertEquals(count, it.size()) }
+            // JDK ZipFile cannot read an original prefixed ZIP64 with relative
+            // locator offsets; the external Python zipfile oracle covers this
+            // convention. For the other cases independently check in JDK.
+            val jdkCompatible = !zip64 || absolute
+            if (jdkCompatible) ZipFile(archive).use { assertEquals(count, it.size()) }
             val parsed = LowSpaceZipFormat.parse(source(archive.readBytes()))
             assertEquals(prefix.size.toLong(), parsed.leadingBytes)
+            assertEquals(zip64, parsed.usesZip64)
             assertEquals(if (absolute) 0L else prefix.size.toLong(), parsed.offsetBase)
             val plan = engine.inspect(archive, dest)
             assertTrue(plan.toString(), plan.eligible)
@@ -87,7 +108,14 @@ class MoltSfxZipTest {
             }, isCancelled = { pause })
             assertTrue(result.toString(), result is LowSpaceRunResult.Paused)
             assertArrayEquals(prefix, archive.readBytes().copyOf(prefix.size))
-            ZipFile(archive).use { zip ->
+            val residual = LowSpaceZipFormat.parse(source(archive.readBytes()))
+            assertEquals(zip64, residual.usesZip64)
+            assertEquals(listOf("part-0.txt"), residual.physicalEntries.map { it.relativePath })
+            assertEquals(parsed.offsetBase, residual.offsetBase)
+            // The exact retained local record, including its descriptor, is never rewritten.
+            val retainedEnd = parsed.physicalEntries[1].localOffset.toInt()
+            assertArrayEquals(input.copyOf(retainedEnd), archive.readBytes().copyOf(retainedEnd))
+            if (jdkCompatible) ZipFile(archive).use { zip ->
                 assertEquals(1, zip.size())
                 assertArrayEquals(payload(0), zip.getInputStream(zip.getEntry("part-0.txt")).readBytes())
             }
@@ -103,10 +131,10 @@ class MoltSfxZipTest {
     }
 
     @Test fun recoversOrRollsBackAnInterruptedFinalSfxCutWithoutDiscardingItsStub() {
-        for (absolute in listOf(false, true)) for (rollback in listOf(false, true)) {
+        for (absolute in listOf(false, true)) for (rollback in listOf(false, true)) for (zip64 in listOf(false, true)) {
             val prefix = stub()
-            val original = prefixedZip(prefix, 1, absolute)
-            val archive = tmp.newFile("sfx-recovery-$absolute-$rollback.zip").apply { writeBytes(original) }
+            val original = if (zip64) zip64Archive(prefix, 1, absolute) else prefixedZip(prefix, 1, absolute)
+            val archive = tmp.newFile("sfx-recovery-$absolute-$rollback-$zip64.zip").apply { writeBytes(original) }
             val dest = tmp.newFolder()
             val data = payload(0)
             val output = File(dest, "part-0.txt").apply { writeBytes(data) }
@@ -162,4 +190,109 @@ class MoltSfxZipTest {
             assertEquals(LowSpacePendingStatus.None, engine.pendingJobStatus())
         }
     }
+    @Test fun refusesAmbiguousPrefixedZip64OffsetBasesAndExtensibleEndRecords() {
+        val prefix = stub()
+        val relative = zip64Archive(prefix, 1, false)
+        // Relative central directory with a locator pointing to a physical offset.
+        val badBase = relative.copyOf().apply {
+            val locator = size - 42
+            ByteBuffer.wrap(this).order(ByteOrder.LITTLE_ENDIAN)
+                .putLong(locator + 8, (locator - 56).toLong())
+        }
+        val absolute = zip64Archive(prefix, 1, true)
+        val locator = absolute.size - 42
+        val extensible = absolute.copyOf().apply {
+            ByteBuffer.wrap(this).order(ByteOrder.LITTLE_ENDIAN).putLong(locator - 56 + 4, 48L)
+        }.let { it.copyOfRange(0, locator) + ByteArray(4) + it.copyOfRange(locator, it.size) }
+        val mismatchedClassic = relative.copyOf().apply {
+            ByteBuffer.wrap(this).order(ByteOrder.LITTLE_ENDIAN).putInt(size - 22 + 16, 1)
+        }
+        for ((index, original) in listOf(badBase, extensible, mismatchedClassic).withIndex()) {
+            val archive = tmp.newFile("bad-zip64-$index.zip").apply { writeBytes(original) }
+            val dest = tmp.newFolder()
+            val engine = LowSpaceZipEngine(tmp.newFolder())
+            assertFalse(engine.inspect(archive, dest).eligible)
+            assertTrue(engine.run(archive, dest) is LowSpaceRunResult.Failed)
+            assertArrayEquals(original, archive.readBytes())
+            assertTrue(dest.listFiles()!!.isEmpty())
+            assertEquals(LowSpacePendingStatus.None, engine.pendingJobStatus())
+        }
+    }
+
+    /** Single central-directory member with all four ZIP64 placeholder fields. */
+    private fun zip64MemberDisk(prefix: ByteArray, disks: List<Int?>): ByteArray {
+        val input = prefixedZip(prefix, 1, false)
+        val oldEnd = input.size - 22
+        val eocd = input.copyOfRange(oldEnd, input.size)
+        val e = ByteBuffer.wrap(eocd).order(ByteOrder.LITTLE_ENDIAN)
+        val cdOffset = e.getInt(16) + prefix.size
+        val cd = input.copyOfRange(cdOffset, oldEnd)
+        val b = ByteBuffer.wrap(cd).order(ByteOrder.LITTLE_ENDIAN)
+        val packed = b.getInt(20).toLong()
+        val raw = b.getInt(24).toLong()
+        val local = b.getInt(42).toLong()
+        val nameEnd = 46 + (b.getShort(28).toInt() and 0xffff)
+        val extraSize = b.getShort(30).toInt() and 0xffff
+        assertEquals(0, extraSize)
+        val extra = ByteArrayOutputStream()
+        for (disk in disks) {
+            val length = if (disk == null) 24 else 28
+            val field = ByteBuffer.allocate(4 + length).order(ByteOrder.LITTLE_ENDIAN)
+                .putShort(1).putShort(length.toShort()).putLong(raw).putLong(packed).putLong(local)
+            if (disk != null) field.putInt(disk)
+            extra.write(field.array())
+        }
+        b.putInt(20, -1).putInt(24, -1).putInt(42, -1)
+        b.putShort(30, extra.size().toShort()).putShort(34, 0xffff.toShort())
+        val updated = cd.copyOfRange(0, nameEnd) + extra.toByteArray() + cd.copyOfRange(nameEnd, cd.size)
+        e.putInt(12, updated.size)
+        return input.copyOfRange(0, cdOffset) + updated + eocd
+    }
+
+    @Test fun acceptsOnlyZip64EntryDiskSentinelsThatExplicitlyResolveToDiskZero() {
+        for ((index, prefix) in listOf(byteArrayOf(), stub()).withIndex()) {
+            val file = tmp.newFile("disk-zero-$index.zip").apply { writeBytes(zip64MemberDisk(prefix, listOf(0))) }
+            val dest = tmp.newFolder()
+            val engine = LowSpaceZipEngine(tmp.newFolder())
+            val plan = engine.inspect(file, dest)
+            assertTrue(plan.toString(), plan.eligible)
+            val result = engine.run(file, dest, deleteEmptyZip = false)
+            assertTrue(result.toString(), result is LowSpaceRunResult.Completed)
+            assertArrayEquals(payload(0), File(dest, "part-0.txt").readBytes())
+            assertArrayEquals(prefix, file.readBytes().copyOf(prefix.size))
+            assertEquals(prefix.size.toLong() + 22, file.length())
+        }
+        for ((index, test) in listOf(
+            listOf(1) to LowSpaceFailure.MULTI_VOLUME,
+            listOf(null) to LowSpaceFailure.NOT_ZIP,
+            listOf(0, 1) to LowSpaceFailure.NOT_ZIP
+        ).withIndex()) {
+            val (disks, failure) = test
+            val original = zip64MemberDisk(stub(), disks)
+            val file = tmp.newFile("invalid-disk-$index.zip").apply { writeBytes(original) }
+            val dest = tmp.newFolder()
+            val engine = LowSpaceZipEngine(tmp.newFolder())
+            assertEquals(failure, engine.inspect(file, dest).failure)
+            val result = engine.run(file, dest)
+            assertTrue(result.toString(), result is LowSpaceRunResult.Failed)
+            assertEquals(failure, (result as LowSpaceRunResult.Failed).failure)
+            assertArrayEquals(original, file.readBytes())
+            assertTrue(dest.listFiles()!!.isEmpty())
+        }
+        val malformed = zip64MemberDisk(stub(), listOf(0)).apply {
+            val b = ByteBuffer.wrap(this).order(ByteOrder.LITTLE_ENDIAN)
+            val end = size - 22
+            val cd = end - b.getInt(end + 12)
+            val nameSize = b.getShort(cd + 28).toInt() and 0xffff
+            b.putShort(cd + 46 + nameSize + 2, 29) // declares more data than the extra field owns
+        }
+        val file = tmp.newFile("truncated-extra.zip").apply { writeBytes(malformed) }
+        val dest = tmp.newFolder()
+        val engine = LowSpaceZipEngine(tmp.newFolder())
+        assertEquals(LowSpaceFailure.NOT_ZIP, engine.inspect(file, dest).failure)
+        assertTrue(engine.run(file, dest) is LowSpaceRunResult.Failed)
+        assertArrayEquals(malformed, file.readBytes())
+        assertTrue(dest.listFiles()!!.isEmpty())
+    }
+
 }

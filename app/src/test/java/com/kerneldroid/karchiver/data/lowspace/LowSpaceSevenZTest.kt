@@ -333,6 +333,107 @@ class LowSpaceSevenZTest {
         }
     }
 
+    @Test fun streamsRealBcj2BranchExtentsAndRetainsTheirIndexAcrossCuts() {
+        if (!LowSpaceRustBridge.isAvailable()) return
+        val original = checkNotNull(javaClass.getResourceAsStream("/molt/bcj2-large.7z")).use { it.readBytes() }
+        val parsed = LowSpaceSevenZ.parse(source(original), LowSpaceLimits()).entries
+        val large = parsed.first { it.relativePath == "nested/large.exe" }
+        val folder = checkNotNull(large.sevenZ)
+        assertEquals(-21, folder.streamCodec)
+        assertEquals(4, folder.packedParts.size)
+        assertEquals(20, folder.bcj2Plan.size)
+        val payload = ByteArray(9 * 1024 * 1024 + 117) { 0x90.toByte() }
+        var x = 0x1af0c95
+        val prefixSize = 96 * 1024
+        for (i in 0 until prefixSize) {
+            x = x xor (x shl 13)
+            x = x xor (x ushr 17)
+            x = x xor (x shl 5)
+            payload[i] = x.toByte()
+        }
+        for ((n, i) in (prefixSize until payload.size - 4 step 5).withIndex()) {
+            payload[i] = (if (n % 2 == 0) 0xe8 else 0xe9).toByte()
+            val operand = 0x123456 - (i + 5)
+            repeat(4) { byte -> payload[i + byte + 1] = (operand ushr (byte * 8)).toByte() }
+        }
+
+        // The fixture is a real archive produced by the independent zesven writer.
+        val real = tmp.newFile().apply { writeBytes(original) }
+        val realOut = tmp.newFolder()
+        val realEngine = LowSpaceZipEngine(tmp.newFolder())
+        assertTrue(realEngine.inspect(real, realOut).toString(), realEngine.inspect(real, realOut).eligible)
+        val realResult = realEngine.run(real, realOut)
+        assertTrue(realResult.toString(), realResult is LowSpaceRunResult.Completed)
+        assertArrayEquals(payload, File(realOut, large.relativePath).readBytes())
+        assertEquals("small retained test tail", File(realOut, "tail.bin").readText())
+
+        val packed = original.copyOfRange(large.dataOffset.toInt(), large.memberEndOffset.toInt())
+        val file = tmp.newFile()
+        val dest = tmp.newFolder()
+        val engine = LowSpaceZipEngine(tmp.newFolder())
+        val branch = folder.bcj2Plan.asList().chunked(5).first { it[3] != -4L && it[1] > 0L }
+        val insertion = (branch[0] + branch[1]).toInt()
+        var position = 0L
+        var changed = false
+        val oversizedParts = folder.packedParts.map { size ->
+            position += size
+            if (!changed && position == insertion.toLong() && size == branch[1]) {
+                changed = true
+                size + 1
+            } else size
+        }
+        assertTrue(changed)
+        val extended = packed.copyOfRange(0, insertion) + byteArrayOf(0) + packed.copyOfRange(insertion, packed.size)
+        fun archive(records: List<StoredMember>, data: ByteArray): ByteArray {
+            val end = 32L + data.size
+            val index = LowSpaceSevenZ.index(records)
+            return (LowSpaceSevenZ.prefix(end, index) + data + index)
+        }
+        val badFolder = folder.copy(packedParts = oversizedParts)
+        val damaged = archive(listOf(large.copy(memberStartOffset = 32, dataOffset = 32,
+            memberEndOffset = 32L + extended.size, sevenZ = badFolder)), extended)
+        file.writeBytes(damaged)
+        val failed = engine.run(file, dest) as LowSpaceRunResult.Failed
+        assertEquals(LowSpaceFailure.VERIFY_FAILED, failed.failure)
+        assertArrayEquals(damaged, file.readBytes())
+        assertFalse(dest.walkTopDown().any { it.isFile })
+
+        // The same stream with two verified logical members forms one solid
+        // transaction. After an unrelated cut, all four packed stream indexes
+        // and their exact sizes must still be present in the rebuilt header.
+        val split = 65539
+        val sizes = listOf(split.toLong(), payload.size.toLong() - split)
+        val grouped = folder.copy(sizes = sizes)
+        val end = 32L + packed.size
+        val members = sizes.mapIndexed { i, size ->
+            StoredMember("nested/part-$i", false, 32, 32, size, end,
+                java.util.zip.CRC32().apply { update(payload, if (i == 0) 0 else split, size.toInt()) }.value,
+                sevenZ = grouped, substream = i)
+        }
+        val empties = List(MoltBatchWindow.MAX_FILES) { i -> StoredMember("empty-$i", false, end, end, 0, end) }
+        file.writeBytes(archive(members + empties, packed))
+        var pause = false
+        val paused = engine.run(file, dest, onProgress = {
+            if (it.phase == LowSpacePhase.SHRINKING) pause = true
+        }, isCancelled = { pause })
+        assertTrue(paused.toString(), paused is LowSpaceRunResult.Paused)
+        val retained = LowSpaceSevenZ.parse(source(file.readBytes()), LowSpaceLimits()).entries
+        assertEquals(2, retained.size)
+        assertEquals(folder.packedParts, retained.first().sevenZ?.packedParts)
+        val beforePause = file.readBytes()
+        pause = false
+        val interrupted = engine.run(file, dest, onProgress = {
+            if (it.phase == LowSpacePhase.EXTRACTING && it.bytesDone > 0) pause = true
+        }, isCancelled = { pause })
+        assertTrue(interrupted.toString(), interrupted is LowSpaceRunResult.Paused)
+        assertArrayEquals(beforePause, file.readBytes())
+        assertFalse(File(dest, "nested").walkTopDown().any { it.isFile })
+        val completed = engine.run(file, dest)
+        assertTrue(completed.toString(), completed is LowSpaceRunResult.Completed)
+        assertArrayEquals(payload.copyOfRange(0, split), File(dest, "nested/part-0").readBytes())
+        assertArrayEquals(payload.copyOfRange(split, payload.size), File(dest, "nested/part-1").readBytes())
+    }
+
     @Test fun streamsRawLzma1WithExactTerminalStateAndChainedFilters() {
         if (!LowSpaceRustBridge.isAvailable()) return
         for (filtered in listOf(false, true)) {

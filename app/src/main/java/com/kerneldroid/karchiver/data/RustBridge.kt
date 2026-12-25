@@ -93,6 +93,9 @@ object RustBridge {
         source: java.io.InputStream, sink: java.io.OutputStream, codec: Int,
         properties: ByteArray, filters: LongArray, size: Long
     ): Boolean
+    @JvmStatic external fun lowspaceStreamSevenZBcj2(
+        source: Any, sink: java.io.OutputStream, plan: LongArray, packedLength: Long, size: Long
+    ): Boolean
     @JvmStatic external fun lowspaceSevenZAesKey(properties: ByteArray, password: ByteArray): ByteArray?
     @JvmStatic external fun lowspaceDecodeSevenZ(frame: ByteArray, size: Int, password: ByteArray): ByteArray?
     @JvmStatic external fun lowspaceStreamRarSource(source: java.io.InputStream, legacy: Boolean, frameLength: Long, headerOffset: Long, memberIndex: Int, replayBytes: Long, size: Long, password: ByteArray, sink: java.io.OutputStream): Boolean

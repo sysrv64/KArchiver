@@ -9,15 +9,37 @@ internal object LowSpaceRarFormat {
     const val MAX_CODEC_BYTES = 8L * 1024 * 1024
     const val MAX_REPLAY_MEMBERS = 64
     const val MAX_REPLAY_BYTES = 256L * 1024 * 1024
-    /** Bound each independently started chain and aggregate replay work. The
-     * journal's retained-prefix digest still caps the physical position of a
-     * dependent member; unrelated independent suffixes need not obey that cap. */
+    /** Capture structural bytes from the parser's own CRC-validated reads.
+     * Physical offsets and lengths are fixed-width domain separators. */
+    class StructureHash(private val limit: Long = Long.MAX_VALUE) {
+        private var bytesSeen = 0L
+        private val hash = sha256Digest()
+        private val geometry = ByteArray(12)
+        fun add(offset: Long, bytes: ByteArray) {
+            if (bytes.size.toLong() > limit - bytesSeen) {
+                throw LowSpaceException(LowSpaceFailure.UNSUPPORTED_METHOD, "RAR retained metadata proof exceeds its byte budget")
+            }
+            bytesSeen += bytes.size
+            repeat(8) { geometry[it] = (offset ushr (8 * it)).toByte() }
+            repeat(4) { geometry[8 + it] = (bytes.size ushr (8 * it)).toByte() }
+            hash.update(geometry)
+            hash.update(bytes)
+        }
+        fun finish(): String = hash.digest().toHex()
+    }
+
+    /** Bound each independently started chain and aggregate replay work by
+     * its actual packed/decoded spans, not its offset in the archive. */
     class ReplayWindow(private val solidArchive: Boolean) {
         data class Selection(val start: Long = -1, val index: Int = -1, val bytes: Long = 0)
         private var chainStart = -1L
         private var count = 0
         private var total = 0L
         private var work = 0L
+        private var metadata = 0L
+        fun metadata(count: Int) {
+            metadata = minOf(MAX_REPLAY_BYTES + 1, metadata + count)
+        }
         private val budget = MAX_REPLAY_BYTES * MAX_REPLAY_MEMBERS * 2
 
         private fun reject(): Nothing = throw LowSpaceException(
@@ -39,13 +61,13 @@ internal object LowSpaceRarFormat {
                 total = size
                 return Selection()
             }
-            if (chainStart < 0 || count >= MAX_REPLAY_MEMBERS || total > MAX_REPLAY_BYTES ||
-                size > MAX_REPLAY_BYTES - total || end > MAX_REPLAY_BYTES ||
+            if (chainStart < 0 || count >= MAX_REPLAY_MEMBERS || metadata > MAX_REPLAY_BYTES || total > MAX_REPLAY_BYTES ||
+                size > MAX_REPLAY_BYTES - total ||
                 end - chainStart > MAX_REPLAY_BYTES - PREFIX_SIZE
             ) reject()
             // Account for both decoder history and repeated retained-prefix
             // verification without increasing the previous worst-case budget.
-            val cost = total + size + end
+            val cost = total + size + (end - chainStart) + PREFIX_SIZE + metadata
             if (cost > budget - work) reject()
             work += cost
             total += size
@@ -157,20 +179,26 @@ internal object LowSpaceRarFormat {
         if (end != block.size) invalid("Invalid RAR extended time size")
     }
 
-    fun parse(source: RandomAccessSource, limits: LowSpaceLimits): StoredArchive {
-        if (LowSpaceRar5.matches(source)) return LowSpaceRar5.parse(source, limits)
+    fun parse(source: RandomAccessSource, limits: LowSpaceLimits, structureLimit: Long = Long.MAX_VALUE): StoredArchive {
+        if (LowSpaceRar5.matches(source)) return LowSpaceRar5.parse(source, limits, structureLimit)
         val length = source.length
         if (length < PREFIX_SIZE || !LowSpaceZipFormat.readBytes(source, 0, 7).contentEquals(marker)) unsupported()
         val main = header(source, 7)
         if (main.size != 13 || main.u8(2) != 0x73 || main.u16(3) !in listOf(0, 8)) unsupported()
         val solidArchive = main.u16(3) == 8
         val replayWindow = ReplayWindow(solidArchive)
+        val structure = StructureHash(structureLimit)
+        structure.add(0, marker)
+        structure.add(7, main)
+        replayWindow.metadata(PREFIX_SIZE.toInt())
         val entries = ArrayList<StoredMember>()
         val names = HashSet<String>()
         var offset = PREFIX_SIZE
         var total = 0L
         while (true) {
             val block = header(source, offset)
+            structure.add(offset, block)
+            replayWindow.metadata(block.size)
             val data = offset + block.size
             if (block.contentEquals(endHeader)) {
                 if (data != length) invalid("Trailing RAR data")
@@ -184,6 +212,8 @@ internal object LowSpaceRarFormat {
                 val count = block.u32(7)
                 if (count !in 5L..4096L || count != block.u32(11) || count > length - data) invalid("Invalid RARS marker")
                 val payload = LowSpaceZipFormat.readBytes(source, data, count.toInt())
+                structure.add(data, payload)
+                replayWindow.metadata(payload.size)
                 if (CRC32().apply { update(payload) }.value != block.u32(16) ||
                     !payload.decodeToString().startsWith("rars/")
                 ) invalid("Invalid RARS marker")
@@ -257,7 +287,7 @@ internal object LowSpaceRarFormat {
             offset = data + packed
         }
         if (entries.isEmpty()) throw LowSpaceException(LowSpaceFailure.EMPTY, "Empty RAR")
-        return StoredArchive(entries, length)
+        return StoredArchive(entries, length, rarStructureSha = structure.finish())
     }
 
     fun needsSeekableStream(entry: StoredMember): Boolean =

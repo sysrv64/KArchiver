@@ -56,7 +56,7 @@ internal object LowSpaceRar5 {
         return cursor
     }
 
-    fun parse(source: RandomAccessSource, limits: LowSpaceLimits): StoredArchive {
+    fun parse(source: RandomAccessSource, limits: LowSpaceLimits, structureLimit: Long = Long.MAX_VALUE): StoredArchive {
         val main = header(source, 8)
         if (main.small() != 1 || main.small() !in listOf(0, 4)) unsupported()
         val mainFlags = main.number()
@@ -65,12 +65,18 @@ internal object LowSpaceRar5 {
         // Replaying preceding history in reverse extraction is bounded. No
         // unbounded quadratic traversal or disk-backed decode workspace.
         val replayWindow = LowSpaceRarFormat.ReplayWindow(solidArchive)
+        val structure = LowSpaceRarFormat.StructureHash(structureLimit)
+        structure.add(0, signature)
+        structure.add(8, main.bytes)
+        replayWindow.metadata(PREFIX_SIZE.toInt())
         var offset = PREFIX_SIZE
         var total = 0L
         val entries = ArrayList<StoredMember>()
         val names = HashSet<String>()
         while (true) {
             val h = header(source, offset)
+            structure.add(offset, h.bytes)
+            replayWindow.metadata(h.bytes.size)
             val data = offset + h.bytes.size
             val kind = h.small()
             val flags = h.small()
@@ -91,6 +97,8 @@ internal object LowSpaceRar5 {
                     !h.take(4).contentEquals("RARS".toByteArray()) || h.pos != h.bytes.size
                 ) unsupported()
                 val marker = LowSpaceZipFormat.readBytes(source, data, packed.toInt())
+                structure.add(data, marker)
+                replayWindow.metadata(marker.size)
                 if (CRC32().apply { update(marker) }.value != markerCrc ||
                     !marker.decodeToString().startsWith("rars/")) invalid()
                 offset = end
@@ -169,6 +177,6 @@ internal object LowSpaceRar5 {
             offset = end
         }
         if (entries.isEmpty()) throw LowSpaceException(LowSpaceFailure.EMPTY, "Empty RAR5")
-        return StoredArchive(entries, source.length, rar5 = true)
+        return StoredArchive(entries, source.length, rar5 = true, rarStructureSha = structure.finish())
     }
 }

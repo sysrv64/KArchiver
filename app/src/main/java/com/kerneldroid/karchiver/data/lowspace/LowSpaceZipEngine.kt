@@ -131,7 +131,7 @@ sealed interface LowSpaceRunResult {
  * Clean-room, hardened, multi-format low-space extraction engine for KArchiver.
  *
  * Supported in-place tail-truncating formats:
- * - ZIP / ZIP64 (STORE, DEFLATE, BZIP2, LZMA1, XZ and Zstandard, unencrypted, ZipCrypto, and WinZip AE-1/AE-2 AES-128/192/256)
+ * - ZIP / ZIP64 (STORE, DEFLATE, BZIP2, LZMA1, XZ, PPMd and Zstandard, unencrypted, ZipCrypto, and WinZip AE-1/AE-2 AES-128/192/256)
  * - Single-volume RAR 4/5/7 with independent streams, bounded RAR5/7 solid replay, and 7z with bounded folders
  * - POSIX/GNU TAR and verified compressed TAR or standalone compressed streams
  */
@@ -197,6 +197,7 @@ class LowSpaceZipEngine(
             ) {
                 throw LowSpaceException(LowSpaceFailure.SOURCE_CHANGED, "Archive was changed; recovery evidence is still required")
             }
+            verifyReplayHistory(src, intent)
             requireUnchangedFile(archive, intent.sourceId, src, intent.oldSize)
         }
         journal.clear()
@@ -1226,8 +1227,14 @@ class LowSpaceZipEngine(
                 throw LowSpaceException(LowSpaceFailure.BAD_FORMAT, "$kind tail has no complete member to reclaim")
             }
             val oldPrefix = if (sevenZ) LowSpaceZipFormat.readBytes(src, 0, LowSpaceSevenZ.PREFIX_SIZE) else byteArrayOf()
+            val replayStart = batch.asSequence().filter { it.rarReplayIndex >= 0 }
+                .map { it.rarReplayStart }.minOrNull()
+            val historyHeaderBytes = if (replayStart != null) {
+                (if (parsed.rar5) LowSpaceRar5.PREFIX_SIZE else LowSpaceRarFormat.PREFIX_SIZE).toInt()
+            } else 0
+            val historyStart = if (replayStart != null) minOf(replayStart, boundary) else 0L
             val snapshot = captureCutSource(src, boundary, newSize, oldSize, isCancelled,
-                includeHistory = batch.any { it.rarReplayIndex >= 0 })
+                historyStart = historyStart, historyHeaderBytes = historyHeaderBytes, historyCount = newRetained)
             val dirtyDirs = LinkedHashSet<File>()
             val pendingMoves = ArrayList<StagedOutput>(batch.size)
             val evidence = LinkedHashMap<String, CutOutput>()
@@ -1405,9 +1412,7 @@ class LowSpaceZipEngine(
                         val digest = sha256Digest()
                         stagedChannel.use { channel ->
                             val out = Channels.newOutputStream(channel)
-                            readMember(replay ?: payload, entry, password, decoder, inBuf, isCancelled) { bytes, start, count ->
-                                digest.update(bytes, start, count)
-                                out.write(bytes, start, count)
+                            fun record(count: Int) {
                                 offset += count
                                 if (offset - lastReport >= PROGRESS_INTERVAL_BYTES) {
                                     lastReport = offset
@@ -1425,6 +1430,42 @@ class LowSpaceZipEngine(
                                         )
                                     )
                                 }
+                            }
+                            val writePayload = { bytes: ByteArray, start: Int, count: Int ->
+                                digest.update(bytes, start, count)
+                                out.write(bytes, start, count)
+                                record(count)
+                            }
+                            if (entry.tarSparse != null) {
+                                LowSpaceTarFormat.streamSparse(
+                                    replay ?: payload, entry, inBuf, { checkCancellation(isCancelled) },
+                                    consume = writePayload,
+                                    hole = { length ->
+                                        // Preserve holes on a supporting filesystem, but charge
+                                        // full logical bytes in planning and live free-space
+                                        // checks (FAT/FUSE may allocate these zero ranges).
+                                        inBuf.fill(0)
+                                        var left = length
+                                        while (left > 0L) {
+                                            checkCancellation(isCancelled)
+                                            val count = minOf(inBuf.size.toLong(), left).toInt()
+                                            digest.update(inBuf, 0, count)
+                                            record(count)
+                                            left -= count
+                                        }
+                                        channel.position(offset)
+                                    }
+                                )
+                                // A seek alone does not extend a trailing hole.
+                                if (entry.size > 0L && channel.size() < entry.size) {
+                                    channel.position(entry.size - 1L)
+                                    out.write(0)
+                                }
+                                if (channel.size() != entry.size) {
+                                    throw LowSpaceException(LowSpaceFailure.VERIFY_FAILED, "Sparse TAR staged length mismatch")
+                                }
+                            } else {
+                                readMember(replay ?: payload, entry, password, decoder, inBuf, isCancelled, writePayload)
                             }
                             out.flush()
                             channel.force(true)
@@ -1488,7 +1529,9 @@ class LowSpaceZipEngine(
                     outputs = evidence.values.toList(),
                     prefix = if (sevenZ) LowSpaceSevenZ.prefix(boundary, trailer) else byteArrayOf(),
                     oldPrefix = oldPrefix,
-                    historySha = snapshot.historySha
+                    historySha = snapshot.historySha,
+                    historyStart = historyStart,
+                    historyHeaderBytes = historyHeaderBytes
                 )
                 onProgress(
                     LowSpaceProgress(
@@ -1682,8 +1725,8 @@ class LowSpaceZipEngine(
     }
 
     // Capture bytes that will be overwritten or removed before decoding.
-    // Solid RAR replay also depends on retained history, so bind that prefix
-    // whenever a batch includes a replay member. The journal stores the original
+    // Solid RAR replay also depends on the main header and its retained chain,
+    // so bind exactly those bytes when a batch uses replay. The journal stores the original
     // trailer, verified against these bounded-memory SHA-256 scans.
     private data class CutSourceSnapshot(val oldPatchSha: String, val suffixSha: String, val historySha: String)
 
@@ -1693,11 +1736,13 @@ class LowSpaceZipEngine(
         newSize: Long,
         oldSize: Long,
         isCancelled: () -> Boolean,
-        includeHistory: Boolean = false
+        historyStart: Long = 0,
+        historyHeaderBytes: Int = 0,
+        historyCount: Int = 0
     ): CutSourceSnapshot = CutSourceSnapshot(
         hashSourceRange(src, boundary, newSize, isCancelled = isCancelled),
         hashSourceRange(src, newSize, oldSize, isCancelled = isCancelled),
-        if (includeHistory) hashSourceRange(src, 0, boundary, isCancelled = isCancelled) else ""
+        if (historyHeaderBytes > 0) hashRarHistory(src, historyStart, boundary, historyHeaderBytes, historyCount, isCancelled) else ""
     )
 
     private fun captureVerifiedOldPatch(
@@ -1723,8 +1768,46 @@ class LowSpaceZipEngine(
         return actual
     }
 
+    private fun hashRarHistory(src: RandomAccessSource, start: Long, end: Long, headerBytes: Int, count: Int,
+                               isCancelled: () -> Boolean = { false }): String {
+        if (headerBytes !in listOf(LowSpaceRarFormat.PREFIX_SIZE.toInt(), LowSpaceRar5.PREFIX_SIZE.toInt()) ||
+            start !in headerBytes.toLong()..end || end > src.length || end - start > LowSpaceRarFormat.MAX_REPLAY_BYTES
+        ) throw LowSpaceException(LowSpaceFailure.BAD_FORMAT, "Invalid retained RAR history range")
+        val header = hashSourceRange(src, 0, headerBytes.toLong(), isCancelled = isCancelled)
+        val history = hashSourceRange(src, start, end, isCancelled = isCancelled)
+        val trailer = if (headerBytes == LowSpaceRar5.PREFIX_SIZE.toInt()) LowSpaceRar5.endHeader else LowSpaceRarFormat.endHeader
+        checkCancellation(isCancelled)
+        val layout = if (count == 0 && end == headerBytes.toLong()) {
+            sha256Hex(trailer)
+        } else {
+            // Unrelated payloads need not be hashed, but no earlier header may
+            // redefine the retained layout or extend a record across the cut.
+            val projected = TrailerView(src, end, trailer, end + trailer.size)
+            val parsed = try {
+                LowSpaceRarFormat.parse(projected, limits, LowSpaceRarFormat.MAX_REPLAY_BYTES)
+            } catch (e: LowSpaceException) {
+                throw LowSpaceException(LowSpaceFailure.SOURCE_CHANGED, "Retained RAR layout changed", e)
+            }
+            if (parsed.entries.size != count || parsed.rar5 != (headerBytes == LowSpaceRar5.PREFIX_SIZE.toInt())) {
+                throw LowSpaceException(LowSpaceFailure.SOURCE_CHANGED, "Retained RAR layout changed")
+            }
+            checkNotNull(parsed.rarStructureSha)
+        }
+        checkCancellation(isCancelled)
+        // Commit exact header geometry as well as both replay-dependent ranges.
+        return sha256Hex("RAR-history-v5:$headerBytes:$start:$end:$header:$history:$layout".toByteArray(Charsets.US_ASCII))
+    }
+
     private fun verifyReplayHistory(src: MutableSource, intent: CutIntent) {
-        if (intent.historySha.isNotEmpty() && hashSourceRange(src, 0, intent.boundary) != intent.historySha) {
+        if (intent.historySha.isEmpty()) return
+        val actual = if (intent.historyHeaderBytes > 0) {
+            val actualHeaderBytes = (if (LowSpaceRar5.matches(src)) LowSpaceRar5.PREFIX_SIZE else LowSpaceRarFormat.PREFIX_SIZE).toInt()
+            if (actualHeaderBytes != intent.historyHeaderBytes) {
+                throw LowSpaceException(LowSpaceFailure.SOURCE_CHANGED, "RAR history header framing changed")
+            }
+            hashRarHistory(src, intent.historyStart, intent.boundary, intent.historyHeaderBytes, intent.remainingEntries)
+        } else hashSourceRange(src, 0, intent.boundary) // Existing v4 journals.
+        if (actual != intent.historySha) {
             throw LowSpaceException(LowSpaceFailure.SOURCE_CHANGED, "Retained solid RAR history changed before cut")
         }
     }
@@ -2276,6 +2359,10 @@ class LowSpaceZipEngine(
         isCancelled: () -> Boolean,
         consume: (ByteArray, Int, Int) -> Unit
     ) {
+        if (entry.tarSparse != null) {
+            LowSpaceTarFormat.streamSparse(source, entry, buffer, { checkCancellation(isCancelled) }, consume)
+            return
+        }
         if (LowSpaceRarFormat.needsSeekableStream(entry)) {
             LowSpaceRarFormat.streamSeekable(source, entry, password, { checkCancellation(isCancelled) }, consume)
             return
