@@ -1,28 +1,39 @@
 @file:OptIn(
+    ExperimentalFoundationApi::class,
     ExperimentalMaterial3Api::class,
     ExperimentalMaterial3ExpressiveApi::class
 )
 
 package com.kerneldroid.karchiver.presentation.recents
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import com.kerneldroid.karchiver.presentation.components.AppSymbols
 import com.kerneldroid.karchiver.presentation.components.Icon
 
+import androidx.compose.foundation.basicMarquee
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItemsIndexed
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilterChip
@@ -30,6 +41,7 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.IconButton
 import androidx.compose.foundation.layout.Box
 import androidx.compose.material3.LinearWavyProgressIndicator
+import androidx.compose.material3.Surface
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
@@ -50,12 +62,14 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -64,6 +78,7 @@ import com.kerneldroid.karchiver.data.FileCategoryFilters
 import com.kerneldroid.karchiver.data.FileItem
 import com.kerneldroid.karchiver.data.FormatRegistry
 import com.kerneldroid.karchiver.data.TypeFilter
+import com.kerneldroid.karchiver.presentation.browser.ViewMode
 import com.kerneldroid.karchiver.data.formatBytes
 import com.kerneldroid.karchiver.data.history.relativeTime
 import com.kerneldroid.karchiver.presentation.browser.BrowserViewModel
@@ -92,15 +107,21 @@ fun RecentsScreen(
     vm: BrowserViewModel,
     onBack: () -> Unit,
     onOpenBrowser: () -> Unit,
+    equalShapes: Boolean = false,
     barLifted: Boolean = false,
-
 ) {
     val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
-    val showScrollTop by remember { derivedStateOf { listState.firstVisibleItemIndex > 4 } }
+    val gridState = rememberLazyGridState()
     val browserState by vm.state.collectAsStateWithLifecycle()
+    val isGrid = browserState.viewMode == ViewMode.GRID
+    val showScrollTop by remember {
+        derivedStateOf {
+            if (isGrid) gridState.firstVisibleItemIndex > 5 else listState.firstVisibleItemIndex > 3
+        }
+    }
     val rawItems by vm.recents.collectAsStateWithLifecycle()
     var selectedCategory by rememberSaveable { mutableStateOf<RecentsCategory?>(null) }
     var todayOnly by rememberSaveable { mutableStateOf(false) }
@@ -163,7 +184,12 @@ fun RecentsScreen(
                 visible = showScrollTop,
                 standalone = true,
                 modifier = Modifier.navigationBarsPadding(),
-                onClick = { scope.launch { listState.animateScrollToItem(0) } }
+                onClick = {
+                    scope.launch {
+                        if (isGrid) gridState.animateScrollToItem(0)
+                        else listState.animateScrollToItem(0)
+                    }
+                }
             )
         },
         topBar = {
@@ -196,121 +222,161 @@ fun RecentsScreen(
                 modifier = Modifier.fillMaxSize(),
                 indicator = {}
             ) {
-                LazyColumn(
-                    state = listState,
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)
-                ) {
-                    item(key = "recents-header") {
-                        Column(
-                            modifier = if (showEmptyState) {
-                                Modifier.fillParentMaxHeight().navigationBarsPadding()
-                            } else {
-                                Modifier.fillMaxWidth()
-                            }
+                val headerContent: @Composable () -> Unit = {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        // Intentional single-line horizontal scroll keeps the filter strip compact
+                        // while edge fades indicate additional quick filters off-screen.
+                        val chipScroll = rememberScrollState()
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalEdgeFade(chipScroll)
+                                .horizontalScroll(chipScroll)
+                                .padding(vertical = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            // Intentional single-line horizontal scroll keeps the filter strip compact
-                            // while edge fades indicate additional quick filters off-screen.
-                            val chipScroll = rememberScrollState()
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalEdgeFade(chipScroll)
-                                    .horizontalScroll(chipScroll)
-                                    .padding(vertical = 4.dp),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                FilterChip(
-                                    shapes = FilterChipDefaults.shapes(),
-                                    selected = selectedCategory == RecentsCategory.ARCHIVES,
-                                    onClick = {
-                                        haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
-                                        selectedCategory = if (selectedCategory == RecentsCategory.ARCHIVES) null else RecentsCategory.ARCHIVES
-                                    },
-                                    label = { Text(stringResource(R.string.library_recents_filter_archives), maxLines = 1) },
-                                    leadingIcon = { Icon(AppSymbols.FolderZip, null, Modifier.size(18.dp)) }
-                                )
-                                FilterChip(
-                                    shapes = FilterChipDefaults.shapes(),
-                                    selected = todayOnly,
-                                    onClick = {
-                                        haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
-                                        todayOnly = !todayOnly
-                                    },
-                                    label = { Text(stringResource(R.string.library_recents_filter_today), maxLines = 1) },
-                                    leadingIcon = { Icon(AppSymbols.Schedule, null, Modifier.size(18.dp)) }
-                                )
-                                FilterChip(
-                                    shapes = FilterChipDefaults.shapes(),
-                                    selected = selectedCategory == RecentsCategory.APKS,
-                                    onClick = {
-                                        haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
-                                        selectedCategory = if (selectedCategory == RecentsCategory.APKS) null else RecentsCategory.APKS
-                                    },
-                                    label = { Text(stringResource(R.string.library_recents_filter_apks), maxLines = 1) },
-                                    leadingIcon = { Icon(AppSymbols.Android, null, Modifier.size(18.dp)) }
-                                )
-                                FilterChip(
-                                    shapes = FilterChipDefaults.shapes(),
-                                    selected = selectedCategory == RecentsCategory.DOCUMENTS,
-                                    onClick = {
-                                        haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
-                                        selectedCategory = if (selectedCategory == RecentsCategory.DOCUMENTS) null else RecentsCategory.DOCUMENTS
-                                    },
-                                    label = { Text(stringResource(R.string.library_recents_filter_documents), maxLines = 1) },
-                                    leadingIcon = { Icon(AppSymbols.Description, null, Modifier.size(18.dp)) }
-                                )
-                                FilterChip(
-                                    shapes = FilterChipDefaults.shapes(),
-                                    selected = selectedCategory == RecentsCategory.MEDIA,
-                                    onClick = {
-                                        haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
-                                        selectedCategory = if (selectedCategory == RecentsCategory.MEDIA) null else RecentsCategory.MEDIA
-                                    },
-                                    label = { Text(stringResource(R.string.library_recents_filter_media), maxLines = 1) },
-                                    leadingIcon = { Icon(AppSymbols.Image, null, Modifier.size(18.dp)) }
-                                )
-                            }
-                            if (scanning) {
-                                LinearWavyProgressIndicator(
-                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp)
-                                )
-                                val scanningText = if (items.isEmpty()) stringResource(R.string.library_recents_scanning_storage)
-                                else pluralStringResource(R.plurals.library_recents_scanning_folders, scanned, scanned)
-                                Text(
-                                    text = scanningText,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp)
-                                )
-                            } else if (items.isNotEmpty()) {
-                                val countText = if (capped) pluralStringResource(R.plurals.library_recents_newest_items, items.size, items.size)
-                                else pluralStringResource(R.plurals.library_recents_count, items.size, items.size)
-                                Text(
-                                    text = countText,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp)
-                                )
-                            }
-                            if (showEmptyState) {
-                                RecentsEmptyState(hasAny = rawItems.isNotEmpty(), modifier = Modifier.weight(1f))
-                            }
+                            FilterChip(
+                                shapes = FilterChipDefaults.shapes(),
+                                selected = selectedCategory == RecentsCategory.ARCHIVES,
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
+                                    selectedCategory = if (selectedCategory == RecentsCategory.ARCHIVES) null else RecentsCategory.ARCHIVES
+                                },
+                                label = { Text(stringResource(R.string.library_recents_filter_archives), maxLines = 1) },
+                                leadingIcon = { Icon(AppSymbols.FolderZip, null, Modifier.size(18.dp)) }
+                            )
+                            FilterChip(
+                                shapes = FilterChipDefaults.shapes(),
+                                selected = todayOnly,
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
+                                    todayOnly = !todayOnly
+                                },
+                                label = { Text(stringResource(R.string.library_recents_filter_today), maxLines = 1) },
+                                leadingIcon = { Icon(AppSymbols.Schedule, null, Modifier.size(18.dp)) }
+                            )
+                            FilterChip(
+                                shapes = FilterChipDefaults.shapes(),
+                                selected = selectedCategory == RecentsCategory.APKS,
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
+                                    selectedCategory = if (selectedCategory == RecentsCategory.APKS) null else RecentsCategory.APKS
+                                },
+                                label = { Text(stringResource(R.string.library_recents_filter_apks), maxLines = 1) },
+                                leadingIcon = { Icon(AppSymbols.Android, null, Modifier.size(18.dp)) }
+                            )
+                            FilterChip(
+                                shapes = FilterChipDefaults.shapes(),
+                                selected = selectedCategory == RecentsCategory.DOCUMENTS,
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
+                                    selectedCategory = if (selectedCategory == RecentsCategory.DOCUMENTS) null else RecentsCategory.DOCUMENTS
+                                },
+                                label = { Text(stringResource(R.string.library_recents_filter_documents), maxLines = 1) },
+                                leadingIcon = { Icon(AppSymbols.Description, null, Modifier.size(18.dp)) }
+                            )
+                            FilterChip(
+                                shapes = FilterChipDefaults.shapes(),
+                                selected = selectedCategory == RecentsCategory.MEDIA,
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
+                                    selectedCategory = if (selectedCategory == RecentsCategory.MEDIA) null else RecentsCategory.MEDIA
+                                },
+                                label = { Text(stringResource(R.string.library_recents_filter_media), maxLines = 1) },
+                                leadingIcon = { Icon(AppSymbols.Image, null, Modifier.size(18.dp)) }
+                            )
+                        }
+                        if (scanning) {
+                            LinearWavyProgressIndicator(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp)
+                            )
+                            val scanningText = if (items.isEmpty()) stringResource(R.string.library_recents_scanning_storage)
+                            else pluralStringResource(R.plurals.library_recents_scanning_folders, scanned, scanned)
+                            Text(
+                                text = scanningText,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp)
+                            )
+                        } else if (items.isNotEmpty()) {
+                            val countText = if (capped) pluralStringResource(R.plurals.library_recents_newest_items, items.size, items.size)
+                            else pluralStringResource(R.plurals.library_recents_count, items.size, items.size)
+                            Text(
+                                text = countText,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp)
+                            )
                         }
                     }
-                    itemsIndexed(items, key = { _, item -> item.file.absolutePath }) { index, item ->
-                        RecentsRow(
-                            item = item,
-                            index = index,
-                            count = items.size,
-                            now = now,
-                            onClick = { open(item) }
-                        )
+                }
+                if (isGrid) {
+                    LazyVerticalGrid(
+                        columns = GridCells.Adaptive(minSize = 112.dp),
+                        state = gridState,
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        item(key = "recents-header", span = { GridItemSpan(maxLineSpan) }) {
+                            headerContent()
+                        }
+                        if (showEmptyState) {
+                            item(key = "recents-empty", span = { GridItemSpan(maxLineSpan) }) {
+                                RecentsEmptyState(
+                                    hasAny = rawItems.isNotEmpty(),
+                                    modifier = Modifier.fillMaxWidth().padding(top = 64.dp)
+                                )
+                            }
+                        } else {
+                            gridItemsIndexed(items, key = { _, item -> item.file.absolutePath }) { _, item ->
+                                RecentsGridCard(
+                                    item = item,
+                                    equalShapes = equalShapes,
+                                    onClick = { open(item) }
+                                )
+                            }
+                        }
+                        item(span = { GridItemSpan(maxLineSpan) }) {
+                            Spacer(Modifier.navigationBarsPadding())
+                        }
                     }
-                    if (!showEmptyState) {
-                        item { Spacer(Modifier.navigationBarsPadding()) }
+                } else {
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)
+                    ) {
+                        item(key = "recents-header") {
+                            Column(
+                                modifier = if (showEmptyState) {
+                                    Modifier.fillParentMaxHeight().navigationBarsPadding()
+                                } else {
+                                    Modifier.fillMaxWidth()
+                                }
+                            ) {
+                                headerContent()
+                                if (showEmptyState) {
+                                    RecentsEmptyState(hasAny = rawItems.isNotEmpty(), modifier = Modifier.weight(1f))
+                                }
+                            }
+                        }
+                        itemsIndexed(items, key = { _, item -> item.file.absolutePath }) { index, item ->
+                            RecentsRow(
+                                item = item,
+                                index = index,
+                                count = items.size,
+                                now = now,
+                                equalShapes = equalShapes,
+                                onClick = { open(item) }
+                            )
+                        }
+                        if (!showEmptyState) {
+                            item { Spacer(Modifier.navigationBarsPadding()) }
+                        }
                     }
                 }
             }
@@ -329,6 +395,7 @@ private fun RecentsRow(
     index: Int,
     count: Int,
     now: Long,
+    equalShapes: Boolean,
     onClick: () -> Unit
 ) {
     val context = LocalContext.current
@@ -353,7 +420,16 @@ private fun RecentsRow(
         }
     ) {
         Column {
-            Text(item.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(
+                text = item.name,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = if (equalShapes) {
+                    Modifier.basicMarquee(initialDelayMillis = 1200, repeatDelayMillis = 2200)
+                } else {
+                    Modifier
+                }
+            )
             Text(
                 text = buildString {
                     append(if (item.isDirectory) folderLabel else item.extension.uppercase().ifEmpty { fileLabel })
@@ -364,6 +440,62 @@ private fun RecentsRow(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun RecentsGridCard(
+    item: FileItem,
+    equalShapes: Boolean,
+    onClick: () -> Unit
+) {
+    val folderLabel = stringResource(R.string.word_folder)
+    val shape = RoundedCornerShape(16.dp)
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        shape = shape,
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(if (equalShapes) Modifier.height(120.dp) else Modifier)
+            .clip(shape)
+            .combinedClickable(onClick = onClick)
+    ) {
+        Column(
+            modifier = if (equalShapes) {
+                Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 10.dp)
+            } else {
+                Modifier.padding(14.dp)
+            },
+            verticalArrangement = if (equalShapes) {
+                Arrangement.spacedBy(6.dp, Alignment.CenterVertically)
+            } else {
+                Arrangement.spacedBy(8.dp)
+            },
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            LibraryPreview(item)
+            Text(
+                text = item.name,
+                style = MaterialTheme.typography.labelMedium,
+                maxLines = if (equalShapes) 1 else 2,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center,
+                modifier = if (equalShapes) {
+                    Modifier.basicMarquee(initialDelayMillis = 1200, repeatDelayMillis = 2200)
+                } else {
+                    Modifier
+                }
+            )
+            Text(
+                text = if (item.isDirectory) folderLabel else item.extension.uppercase(),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = if (equalShapes) 1 else 2,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center
             )
         }
     }

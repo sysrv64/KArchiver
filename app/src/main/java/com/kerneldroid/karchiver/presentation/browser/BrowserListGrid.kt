@@ -127,7 +127,7 @@ private fun LazyGridLayoutInfo.itemIndexAt(x: Float, y: Float): Int? {
         ?.index
 }
 
-private fun Modifier.dragSelectList(
+internal fun Modifier.dragSelectList(
     listState: LazyListState,
     layoutCoords: State<LayoutCoordinates?>,
     longPressTick: State<Int>,
@@ -189,7 +189,7 @@ private fun Modifier.dragSelectList(
     }
 }
 
-private fun Modifier.dragSelectGrid(
+internal fun Modifier.dragSelectGrid(
     gridState: LazyGridState,
     layoutCoords: State<LayoutCoordinates?>,
     longPressTick: State<Int>,

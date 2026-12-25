@@ -405,6 +405,9 @@ fun BrowserScreen(
         },
         barLifted = barLifted,
         snackbarHost = { DismissibleSnackbarHost(snackbar, Modifier.navigationBarsPadding()) },
+        contentOverlay = {
+            if (fabMenuExpanded && canCreate) Box(Modifier.fillMaxSize().then(dismissMenu))
+        },
         floatingActionButton = {
             AnimatedVisibility(
                 visible = canCreate,
@@ -994,7 +997,6 @@ fun BrowserScreen(
                 )
             }
         }
-        if (fabMenuExpanded && canCreate) Box(Modifier.fillMaxSize().then(dismissMenu))
     }
 
     if (showSortSheet) {

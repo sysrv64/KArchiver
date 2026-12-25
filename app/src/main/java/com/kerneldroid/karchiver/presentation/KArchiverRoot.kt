@@ -1087,16 +1087,22 @@ internal fun AppShell(
             HistoryScreen(
                 onBack = { navController.popBackStack() },
                 onOpenEntry = ::openHistoryEntry,
+                viewMode = browserState.viewMode,
+                typeFilter = browserState.typeFilter,
+                hideHidden = browserState.hideHidden,
+                equalShapes = settings?.equalShapes == true,
                 barLifted = currentBarLifted,
-
             )
         }
         composable(RootRoute.TRASH) {
             TrashScreen(
                 onBack = { navController.popBackStack() },
                 elevationMode = settings?.elevationMode ?: "off",
+                viewMode = browserState.viewMode,
+                typeFilter = browserState.typeFilter,
+                hideHidden = browserState.hideHidden,
+                equalShapes = settings?.equalShapes == true,
                 barLifted = currentBarLifted,
-
             )
         }
         composable(RootRoute.RECENTS) {
@@ -1110,8 +1116,8 @@ internal fun AppShell(
                         restoreState = true
                     }
                 },
+                equalShapes = settings?.equalShapes == true,
                 barLifted = currentBarLifted,
-
             )
         }
         composable(RootRoute.PROCESSES) {
