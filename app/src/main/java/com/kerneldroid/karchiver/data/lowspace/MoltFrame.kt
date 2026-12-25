@@ -2,7 +2,7 @@ package com.kerneldroid.karchiver.data.lowspace
 
 import com.kerneldroid.karchiver.data.RustBridge
 
-import java.io.ByteArrayOutputStream
+import java.io.Closeable
 import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
@@ -12,49 +12,36 @@ import java.nio.file.LinkOption
 import java.nio.file.StandardOpenOption
 import java.util.UUID
 
-/** A compressed stream has no safe intermediate cut. Decode with bounded
- * transfers and retain a seekable snapshot until all outputs verify. */
+/** A compressed stream is one indivisible cut. A plain stream stages its
+ * only file directly; a wrapped TAR retains only verified member metadata
+ * and replays into per-file staging before publication. */
 internal class MoltFrame private constructor(
-    private val bytes: ByteArray?,
-    private val spool: FileChannel?,
+    private val stagingChannel: FileChannel?,
     val stagingFile: File?,
-    override val length: Long,
+    val length: Long,
     val packedDigest: String,
-    val decodedDigest: String
-) : RandomAccessSource {
-    val scratchBytes: Long get() = if (spool != null && stagingFile == null) length else 0L
+    val decodedDigest: String,
+    val tarLayout: StoredArchive? = null,
+    private val memberDigests: Map<String, String> = emptyMap()
+) : Closeable {
+    fun memberDigest(entry: StoredMember): String =
+        if (tarLayout == null) decodedDigest else memberDigests.getValue(entry.relativePath)
 
-    override fun readFully(offset: Long, buffer: ByteArray, dstOffset: Int, count: Int) {
-        if (offset < 0 || offset > length - count || count < 0) throw java.io.EOFException()
-        if (bytes != null) {
-            bytes.copyInto(buffer, dstOffset, offset.toInt(), offset.toInt() + count)
-        } else {
-            val file = checkNotNull(spool)
-            val target = ByteBuffer.wrap(buffer, dstOffset, count)
-            var pos = offset
-            while (target.hasRemaining()) {
-                val n = file.read(target, pos)
-                if (n <= 0) throw java.io.EOFException()
-                pos += n
-            }
-        }
+    fun verifyReplay(proof: MoltFrame) {
+        if (proof.packedDigest != packedDigest || proof.decodedDigest != decodedDigest ||
+            proof.length != length
+        ) throw LowSpaceException(LowSpaceFailure.SOURCE_CHANGED, "Compressed TAR changed during staging")
     }
 
     override fun close() {
         try {
-            bytes?.fill(0)
-            spool?.close()
+            stagingChannel?.close()
         } finally {
             stagingFile?.delete()
         }
     }
 
-    private class MemoryBuffer : ByteArrayOutputStream() {
-        fun wipe() { buf.fill(0); reset() }
-    }
-
     companion object {
-        private const val MEMORY_BYTES = 8L * 1024 * 1024
 
         // Stable journal patches, two zero TAR blocks, or a valid frame encoding zero payload bytes.
         private val empty = mapOf(
@@ -79,9 +66,58 @@ internal class MoltFrame private constructor(
             limits: LowSpaceLimits,
             scratchDir: File? = null,
             reserveBytes: Long = 0L,
-            countOnly: Boolean = false,
             stagePlain: Boolean = false,
             isCancelled: () -> Boolean = { false }
+        ): MoltFrame {
+            if (kind.standaloneFrame) {
+                return decode(kind, source, limits, scratchDir, reserveBytes, stagePlain, isCancelled)
+            }
+            // Use the same exact TAR header/path parser as uncompressed TAR.
+            // Digests are taken directly from the bounded forward-only stream.
+            val bounded = limits.copy(maxEntries = minOf(limits.maxEntries, LowSpaceZipJournal.MAX_ATOMIC_OUTPUTS.toLong()))
+            val hashes = HashMap<String, String>()
+            val journalBudget = LowSpaceZipJournal.AtomicOutputBudget()
+            val buffer = ByteArray(64 * 1024)
+            try {
+                MoltTarInput.open(kind, source, limits, limits.maxTotalBytes, isCancelled).use { input ->
+                    val layout = LowSpaceTarFormat.parse(input, bounded) { member ->
+                        journalBudget.add(member.relativePath)
+                        if (!member.isDirectory) {
+                            val digest = sha256Digest()
+                            var offset = 0L
+                            while (offset < member.size) {
+                                val count = minOf(buffer.size.toLong(), member.size - offset).toInt()
+                                input.readFully(member.dataOffset + offset, buffer, 0, count)
+                                digest.update(buffer, 0, count)
+                                offset += count
+                            }
+                            hashes[member.relativePath] = digest.digest().toHex()
+                        }
+                    }
+                    input.finish().use { proof ->
+                        if (layout.archiveSize != proof.length) throw LowSpaceException(
+                            LowSpaceFailure.VERIFY_FAILED, "Decoded TAR size mismatch"
+                        )
+                        return MoltFrame(
+                            null, null, proof.length, proof.packedDigest, proof.decodedDigest, layout, hashes
+                        )
+                    }
+                }
+            } finally {
+                buffer.fill(0)
+            }
+        }
+
+        /** Full native validation, with optional provisional streaming consumer. */
+        fun decode(
+            kind: LowSpaceFormatKind,
+            source: RandomAccessSource,
+            limits: LowSpaceLimits,
+            scratchDir: File? = null,
+            reserveBytes: Long = 0L,
+            stagePlain: Boolean = false,
+            isCancelled: () -> Boolean = { false },
+            consume: ((ByteArray, Int, Int) -> Unit)? = null
         ): MoltFrame {
             val codec = when (kind) {
                 LowSpaceFormatKind.TAR_GZ, LowSpaceFormatKind.GZIP -> 1
@@ -105,7 +141,6 @@ internal class MoltFrame private constructor(
 
             val maxDecoded = if (kind.standaloneFrame) minOf(limits.maxEntryBytes, limits.maxTotalBytes)
                 else limits.maxTotalBytes
-            val memory = MemoryBuffer()
             var spool: FileChannel? = null
             var stage: File? = null
             var length = 0L
@@ -127,7 +162,7 @@ internal class MoltFrame private constructor(
                     if (file.write(buffer) <= 0) throw java.io.IOException("Incomplete stream staging write")
                 }
             }
-            fun spill(initialBytes: Long) {
+            fun startStage(initialBytes: Long) {
                 val dir = scratchDir ?: throw LowSpaceException(
                     LowSpaceFailure.UNSUPPORTED_METHOD, "Compressed stream needs seekable staging"
                 )
@@ -143,16 +178,6 @@ internal class MoltFrame private constructor(
                     StandardOpenOption.READ, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS
                 )
                 stage = file
-                if (!stagePlain) {
-                    // App-private scratch dies with its descriptor, even on process death.
-                    if (!file.delete()) throw LowSpaceException(
-                        LowSpaceFailure.IO_ERROR, "Cannot unlink private compressed stream scratch"
-                    )
-                    stage = null
-                }
-                val existing = memory.toByteArray()
-                try { append(checkNotNull(spool), existing, 0, existing.size) }
-                finally { existing.fill(0); memory.wipe() }
             }
             try {
                 val input = object : InputStream() {
@@ -181,14 +206,11 @@ internal class MoltFrame private constructor(
                         val newLength = length + count
                         LowSpaceZipFormat.checkCompressionRatio(kind.name, packedSize, newLength, limits)
                         decodedHash.update(buffer, offset, count)
-                        if (!countOnly) {
-                            if (spool == null && (stagePlain || newLength > MEMORY_BYTES)) spill(newLength)
-                            val file = spool
-                            if (file == null) memory.write(buffer, offset, count)
-                            else {
-                                checkSpace(count.toLong() + 4095L)
-                                append(file, buffer, offset, count)
-                            }
+                        consume?.invoke(buffer, offset, count)
+                        if (stagePlain) {
+                            if (spool == null) startStage(newLength)
+                            checkSpace(count.toLong() + 4095L)
+                            append(checkNotNull(spool), buffer, offset, count)
                         }
                         length = newLength
                     }
@@ -201,14 +223,12 @@ internal class MoltFrame private constructor(
                 if (!valid || position != packedSize) {
                     throw LowSpaceException(LowSpaceFailure.VERIFY_FAILED, "Invalid or incomplete compressed stream")
                 }
-                if (stagePlain && spool == null) spill(0)
+                if (stagePlain && spool == null) startStage(0)
                 if (stagePlain) spool?.force(true)
-                val retainedBytes = if (spool == null && !countOnly) memory.toByteArray() else null
                 return MoltFrame(
-                    retainedBytes, spool, stage, length, packedHash.digest().toHex(), decodedHash.digest().toHex()
+                    spool, stage, length, packedHash.digest().toHex(), decodedHash.digest().toHex()
                 ).also { spool = null; stage = null }
             } finally {
-                memory.wipe()
                 spool?.close()
                 stage?.delete()
             }

@@ -447,6 +447,109 @@ class LowSpaceRarFormatTest {
         }
     }
 
+    @Test fun solidLegacyRarReplaysDependentRecordsWithVisibleEncryptedDirectories() {
+        org.junit.Assume.assumeTrue(LowSpaceRustBridge.isAvailable())
+        // rars 0.13.3 Rar40 solid, one visible directory, first independent file,
+        // and two real dictionary-dependent streams (also a salted variant).
+        val plain = (
+            "526172211a07003bd07308000d0000000000000069757a00c024001c0000001c00000000278cc669000000001d3004" +
+            "000000000052415253726172732f302e31332e330a6d61726b65722d736368656d613d310ac74c74e0802300000000" +
+            "00000000000000000000000000001d30030010000000646972319d7420802a003900000008160000004c21ea530000" +
+            "00001d330a00200000006469722f66302e747874a71864036b8d23047b244b8b16cb510d326ffaba8dc56a3b8e45fb" +
+            "86e0afae69bcb350c2e6d2a5e5d858479604203889fe2527090086a265304ad77430802a000900000008160000004c" +
+            "21ea53000000001d330a00200000006469722f66312e74787487a8e48c9ee8b201d8ec767430802a00070000000816" +
+            "0000004c21ea53000000001d330a00200000006469722f66322e7478748700022d0a3000c43d7b00400700"
+        ).chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+        val protected = (
+            "526172211a07003bd07308000d0000000000000069757a00c024001c0000001c00000000278cc669000000001d3004" +
+            "000000000052415253726172732f302e31332e330a6d61726b65722d736368656d613d310ae4f474e4842b00000000" +
+            "00000000000000000000000000001d300300100000006469721065ab60808c3bf90d16742484320040000000081600" +
+            "00004c21ea53000000001d330a00200000006469722f66302e7478741065ab60808c3bf9ccdf824337a5622624a699" +
+            "0bc03140e81fabb7ed2fdb2fda5339dc7c32a51d0837966375ec7398c6d67641e1817d06e56d71d21d43ba00d31923" +
+            "17312eda4c8ab0fe74348432001000000008160000004c21ea53000000001d330a00200000006469722f66312e7478" +
+            "741065ab60808c3bf93e9c9d7eacdd6da12383adb2b99ecefc7e9274348432001000000008160000004c21ea530000" +
+            "00001d330a00200000006469722f66322e7478741065ab60808c3bf96c985ab139487760957aa2cb4280566bc43d7b" +
+            "00400700"
+        ).chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+        val expected = "dependent legacy data through solid dictionary\n".repeat(120)
+        for (encrypted in listOf(false, true)) {
+            val bytes = if (encrypted) protected else plain
+            val layout = LowSpaceRarFormat.parse(object : RandomAccessSource {
+                override val length = bytes.size.toLong()
+                override fun readFully(offset: Long, buffer: ByteArray, dstOffset: Int, count: Int) {
+                    bytes.copyInto(buffer, dstOffset, offset.toInt(), offset.toInt() + count)
+                }
+                override fun close() = Unit
+            }, LowSpaceLimits())
+            assertEquals(listOf(-1, -1, 1, 2), layout.entries.map { it.rarReplayIndex })
+            assertTrue(layout.entries.first().isDirectory)
+            assertFalse(layout.entries.first().encrypted) // Visible, zero-length directory metadata.
+            val archive = tmp.newFile("solid4-$encrypted.rar").apply { writeBytes(bytes) }
+            val dest = tmp.newFolder()
+            val engine = LowSpaceZipEngine(tmp.newFolder())
+            val plan = engine.inspect(archive, dest)
+            assertTrue(plan.toString(), plan.eligible)
+            assertEquals(encrypted, plan.requiresPassword)
+            val password = if (encrypted) "legacy-solid".toCharArray() else null
+            if (encrypted) {
+                val failed = engine.run(archive, dest, password = "wrong".toCharArray()) as LowSpaceRunResult.Failed
+                assertEquals(LowSpaceFailure.WRONG_PASSWORD, failed.failure)
+                assertArrayEquals(bytes, archive.readBytes())
+                assertTrue(dest.listFiles()!!.isEmpty())
+            }
+
+            // Same-length mutation of the first packed file must invalidate
+            // dependent suffix decoding, so no member may be reclaimed.
+            val bad = bytes.clone().apply {
+                val at = layout.entries[1].dataOffset.toInt()
+                this[at] = (this[at].toInt() xor 0xff).toByte()
+            }
+            archive.writeBytes(bad)
+            val result = engine.run(archive, dest, password = password?.clone())
+            assertTrue(result.toString(), result is LowSpaceRunResult.Failed)
+            assertArrayEquals(bad, archive.readBytes())
+            assertFalse(File(dest, "dir/f2.txt").exists())
+
+            // A complete prefix of a solid archive is independently valid.
+            val residual = bytes.copyOf(layout.entries.last().memberStartOffset.toInt()) + LowSpaceRarFormat.endHeader
+            archive.writeBytes(residual)
+            assertEquals(2, engine.inspect(archive, dest).fileCount)
+            val resumed = engine.run(archive, dest, false, password = password?.clone())
+            assertTrue(resumed.toString(), resumed is LowSpaceRunResult.Completed)
+            for (i in 0..1) assertEquals(expected, File(dest, "dir/f$i.txt").readText())
+            assertArrayEquals(bytes.copyOf(20) + LowSpaceRarFormat.endHeader, archive.readBytes())
+            if (encrypted) {
+                // If only an already-visible directory header remains after
+                // a previous cut, it has no ciphertext and no password proof.
+                val dirOnly = bytes.copyOf(layout.entries.first().memberEndOffset.toInt()) + LowSpaceRarFormat.endHeader
+                archive.writeBytes(dirOnly)
+                val directoryDest = tmp.newFolder()
+                val directoryEngine = LowSpaceZipEngine(tmp.newFolder())
+                assertTrue(directoryEngine.inspect(archive, directoryDest).eligible)
+                assertFalse(directoryEngine.inspect(archive, directoryDest).requiresPassword)
+                val completed = directoryEngine.run(archive, directoryDest, false)
+                assertTrue(completed.toString(), completed is LowSpaceRunResult.Completed)
+                assertTrue(File(directoryDest, "dir").isDirectory)
+            }
+
+        }
+
+        // Recompute main CRC to prove the admission rejects inconsistent
+        // dependency flags rather than only seeing a corrupt checksum.
+        val badMain = plain.clone()
+        badMain[10] = 0
+        val mainCrc = CRC32().apply { update(badMain, 9, 11) }.value
+        badMain[7] = mainCrc.toByte()
+        badMain[8] = (mainCrc ushr 8).toByte()
+        val rejected = tmp.newFile("solid4-bad-main.rar").apply { writeBytes(badMain) }
+        val untouched = tmp.newFolder()
+        val rejectEngine = LowSpaceZipEngine(tmp.newFolder())
+        assertFalse(rejectEngine.inspect(rejected, untouched).eligible)
+        assertTrue(rejectEngine.run(rejected, untouched) is LowSpaceRunResult.Failed)
+        assertArrayEquals(badMain, rejected.readBytes())
+        assertTrue(untouched.listFiles()!!.isEmpty())
+    }
+
     @Test fun solidRar5ReplaysEarlierHistoryAndKeepsCompleteVerifiedPrefix() {
         // Produced with rars 0.13.3 Builder::solid(true), independent first stream,
         // then two physical members that depend on earlier dictionary history.
@@ -468,7 +571,7 @@ class LowSpaceRarFormatTest {
             override fun close() = Unit
         }
         val entries = LowSpaceRar5.parse(source, LowSpaceLimits()).entries
-        assertEquals(listOf(-1, 1, 2), entries.map { it.rar5ReplayIndex })
+        assertEquals(listOf(-1, 1, 2), entries.map { it.rarReplayIndex })
         val archive = tmp.newFile("solid.rar")
         val dest = tmp.newFolder()
         val engine = LowSpaceZipEngine(tmp.newFolder())
@@ -494,6 +597,142 @@ class LowSpaceRarFormatTest {
         archive.writeBytes(bytes)
         assertTrue(fullEngine.run(archive, fullDest, false) is LowSpaceRunResult.Completed)
         for (i in 0..2) assertEquals(expected, File(fullDest, "f$i.txt").readText())
+    }
+
+    @Test fun replaysOnlyTheNecessarySolidChainAcrossMoreThanSixtyFourTotalMembers() {
+        org.junit.Assume.assumeTrue(LowSpaceRustBridge.isAvailable())
+        // Two independently started rars solid groups, 40 files each, with
+        // distinct names and dictionary content. Gzip wraps fixture bytes only.
+        fun fixture(text: String): ByteArray = java.util.zip.GZIPInputStream(
+            java.io.ByteArrayInputStream(java.util.Base64.getDecoder().decode(text))
+        ).use { it.readBytes() }
+        val rar4A = fixture(
+            "H4sIAAAAAAACA4XMXUhTcRQA8L+5ubna2rLVmtOuzo9Imvfu3t3dpZYrkFSCsSYWFGy0DbUJdTejFDKJOoGm1EOJJdhDuUI" +
+            "wH4qCsoiQoIcyR0IriwwdFjZNCcqguZ7HOXA+4PzOcXrEPL2MlL0JyomS/I/GllbyrIAYEuNqkuKuscbVnkNLknun3XlA9I" +
+            "jBUtrEsCZW0ewRj/nEHcGjDb5mTwWj6KFC1FkjERI0lp4oDYLyavKeTSdUontoelAnxrv5viW/vfPCzuXxy9amIePH+yt9w" +
+            "YW7au5E77eJfIovfdW5q94V6G13VM6+Ha3h3p8pJP0LITrxOjP1awbGY0Ml14+Uf+6oSlpZamsGktamjxNFZ1JmpJYsEM2k" +
+            "3n8nF4MckOraDu9uEwYtQB6dNJDz7RjkIa2BdhNuXxJKU0MrrHFsXbxVhzkB0r3XbrM+zNlAcuOv6d13xDE0SJekTZUfMMe" +
+            "ArM798vclzJlBPp5VFXiCORYUZQOh19swx8HaYY36kA5zFlDWB/ZOV2OOB9XNRaHlNOassP7nbP1XL+YE0NgP7hFdmLPBhr" +
+            "Dqj/Yp4sw0bFTNac71YI4BrVursk1hzgybBiLh4XnMsaDLW3m4rg1zHGxRS6i+WsxZQJ9hO07pMceDfvrwvQfbMWeF7Inl3" +
+            "mIr5gQwzHSpR2SYs0HOTPSxqxtxLA25X0bkz0cxxwAV8UtO/cCcGfIGx2LznzDHQn57ZmR/DeY4MLocrdFWzFmgYHP5RU8J" +
+            "5ngoiMojv7IxZ4XCK1Nz/gzMCVAUTpPHeczZoGgyS/qioo1Uysg/Af6fitgGAAA="
+        )
+        val rar4B = fixture(
+            "H4sIAAAAAAACA4XMW0yScRQA8D9egmhqkjlAMBTCzSZ9Hx9XG0t09pCtB6rNrLWgaFJQAcYsH3KZnKZ223xIe3I5W8JyNi3" +
+            "dcl3GtLItzNQWQ3io5IGKdVu8WEjP7JztXLbzO8dkdpUJ2WRH0M0heeR/2M5dIE9lRJQa15JU9Ezb1rqYyknvTUbTPpfZ5d" +
+            "5OKWhGwXAdZtcpq6vKfazZ6jAbaG5gU4ukXUr0KRrLTpWLI9K96Xsmm0hS3UJRd/muxDVN/88Txm5v9a+5m9qTfmn4YYP/f" +
+            "K3oqDF8vc0zb62fyRLdCHWwIpf6nhm8CfHUsmCJkNmdLVTq9/rMv2mYi/m33Rl3qpaupC07s1UCYXUPtJLD9Wm5LrNkgPBq" +
+            "X0X/BjGoArJ7bvG9LYpBNZDHjiEyP4pBDbDsyTixeNMwNzPUQtaB2P0ftzGng2w757fVhzk95Ax+HW4vRxxNQe7qFk8xD3M" +
+            "0sI+8bfTXYU4JnA+h/Go35hjg7lrh933GnAo2TB5MFCxiTg15FnnHOGBOA/n+e3bpI8xpoWB1OvBgGHM6KGzoeiPrx5weeK" +
+            "O94Ton4pQUFAmENQtGzNGwufnWxJmNmFNCsa8xlpRgjgF+5enBpnHMqUAgmC163Yk5NQjzW+Oed5jTgDD+XRb9iDktlIQUQ" +
+            "WcSczoQfXEcX3mJOT2Ivz3Zn1WDOIaC0tjkWO9ZzNEgCU01Kcowp4SykRnTRCHmGCjvrNhTchlzKpAe4nddHcOcGmSlVZXa" +
+            "T5jTgCwS6BlYwJwWtva38qgXmNOB3NcbGfqDOT3Iw8vPA4Y2UsMm/wB/JjY52QYAAA=="
+        )
+        val rar5A = fixture(
+            "H4sIAAAAAAACA2XQT0hTAQDH8bf3nkk6qaQIbYYKpVLT9/a2qaMlRVJmmW7FSmT0thazlOqtCCqbJzvoIVZbp5gQOrBbBlE" +
+            "H6ZCLLGTQYZcQJjSlPIRkhv2xCLr8fvcP38PXoxtV5YUm4cOc3yGZBPnoi8nTW6QNFtki1IykewVB9hzweA3diDQo9apWrx" +
+            "X168bFkGGNBMOhft2tFrW3dSdLRdElLxZWhptKEoOSIOmKkn7cqMn2lnvWxT2DW70zs6cOTcTqlnMLX7KfVgOJ6bWTffPly" +
+            "Yd3nrVk3ENRNV+yZBszP5Is7ivjXfe31/wNbvoffPkvqKbvmk2/q6Pr3+O+C8ejzs/TO6dY2UANrJS9YaWBmjs74GNlB3Wk" +
+            "80YlKweoZVPkOSsnqHPq1VlWjaBW9r71s2oCFbS8q2PVDGooXtxGSlVAbR4z72eF7ye+FqRY4ft9r8QMK3yf7DrfwQrfb9T" +
+            "1Zlb4flIJj7LC97uES1lW+P5pReYwK3xfbc0qrPB9a3p3gJQN37//VrWNFb7vTdWOsML36w8afrDC9z1ie4gVvp+xHStlhe" +
+            "8vB1uHWeH7vPfgT1b4/nrHrz5W+D53e20HK3wvr7pvktLwfey1y8wK39cmtDgrfD81bp9nhe8rtM5brPD9sOQrZoXvVY8/x" +
+            "grfpwJnPrLC985o/horfD96IieywvdlT1wOqUAQ/gAWTmfLZQYAAA=="
+        )
+        val rar5B = fixture(
+            "H4sIAAAAAAACA2XQXUhTcQCG8f88R5fD5ZSINKtlRIm17ex41DqzsBJCstikElzaLLEVW3Ikikq3AvWiom/KgqRuSu0LJaU" +
+            "uSoqsVl1EXxeN6KIvKSLqwpXRiqCb973/8Vw8voAxM9dsEvHXdZpkEnLljYGaLCktT84Tc/aPBIWQfeW+aiNgtDhdDkV1qJ" +
+            "ZQwNjSaMxv2bCpMRQoUyx3bKkTslNSdPmj2R65MmtlVBJSg8s1fK5UlYucR/VHhVelgj3x9uxJh1e1pyUPtF4eOzZ0YrS6t" +
+            "iG323/Q0Xb2pf3Wju/WyN6ecm90sGRqMLrcb5/+t5j5vzj8r6iMHMow/c6PJBPH126uihR/sxZ0snKD2ljm+MpKBXXvQmWY" +
+            "VREo78mqHFYaqE8PlkVZFYNq/bF0jFUJqM9vfzWxKgW189m4jdUCUN3rPM2kFBeo9JBuZoXvBzzuM6zw/ewMbZQVvu/o8m5" +
+            "nhe9tPWsEK3zfm6jvYoXvPfdrvrDC95eef2hjhe/1d2/SWeF7/8SsWlJufB9bNHkeK3zfvHXGNVb4/n39lNus8H1FbLefFb" +
+            "5/+nNXISt8H+wz+lnh++TpbXdZ4ftwR2w1K3yfGHyczwrfT1tsWUJKxff7Mq0aK3yv1MkXWeH782HpFSt8L483VbDC90cer" +
+            "nezwvdzTwX7WOH7m73hOCt87xx6soIVvr/e+UJnhe9z+hdqUqoQfwBl6dHDZgYAAA=="
+        )
+        fun source(bytes: ByteArray, readAt: (Long, Int) -> Unit = { _, _ -> }) = object : RandomAccessSource {
+            override val length = bytes.size.toLong()
+            override fun readFully(offset: Long, buffer: ByteArray, dstOffset: Int, count: Int) {
+                readAt(offset, count)
+                bytes.copyInto(buffer, dstOffset, offset.toInt(), offset.toInt() + count)
+            }
+            override fun close() = Unit
+        }
+        for ((legacy, groups) in listOf(true to (rar4A to rar4B), false to (rar5A to rar5B))) {
+            val (a, b) = groups
+            val limits = LowSpaceLimits()
+            val aEntries = LowSpaceRarFormat.parse(source(a), limits).entries
+            val bEntries = LowSpaceRarFormat.parse(source(b), limits).entries
+            val trailer = if (legacy) LowSpaceRarFormat.endHeader else LowSpaceRar5.endHeader
+            val prefix = if (legacy) LowSpaceRarFormat.PREFIX_SIZE else LowSpaceRar5.PREFIX_SIZE
+            val merged = a.copyOf(aEntries.last().memberEndOffset.toInt()) +
+                b.copyOfRange(bEntries.first().memberStartOffset.toInt(), bEntries.last().memberEndOffset.toInt()) + trailer
+            val layout = LowSpaceRarFormat.parse(source(merged), limits).entries
+            assertEquals(80, layout.size)
+            assertEquals(-1, layout[40].rarReplayIndex)
+            assertEquals(39, layout.last().rarReplayIndex)
+            assertEquals(layout[40].memberStartOffset, layout.last().rarReplayStart)
+            assertEquals(layout.drop(40).sumOf { it.size }, layout.last().rarReplayBytes)
+
+            // A direct replay of the final member is forbidden from reading
+            // packed bytes in the unrelated first chain.
+            val data = java.io.ByteArrayOutputStream()
+            LowSpaceRarFormat.streamSeekable(source(merged) { offset, count ->
+                assertTrue("Unrelated solid history was read",
+                    offset + count <= prefix || offset >= layout[40].memberStartOffset)
+            }, layout.last(), null, {}, data::write)
+            assertEquals("separate solid group b, dictionary dependent data\n".repeat(20),
+                data.toString(Charsets.UTF_8.name()))
+
+            val archive = tmp.newFile("two-chains-$legacy.rar").apply { writeBytes(merged) }
+            val dest = tmp.newFolder()
+            val engine = LowSpaceZipEngine(tmp.newFolder())
+            assertEquals(80, engine.inspect(archive, dest).fileCount)
+            val result = engine.run(archive, dest, false)
+            assertTrue(result.toString(), result is LowSpaceRunResult.Completed)
+            for (tag in listOf("a", "b")) for (member in 0..39) {
+                val name = tag + member.toString().padStart(2, '0')
+                assertEquals("separate solid group $tag, dictionary dependent data\n".repeat(20), File(dest, name).readText())
+            }
+            assertArrayEquals(merged.copyOf(prefix.toInt()) + trailer, archive.readBytes())
+        }
+    }
+
+    @Test fun retainsPerChainAndAggregateReplayBudgets() {
+        val planner = LowSpaceRarFormat.ReplayWindow(true)
+        // Prefix hashing and chain decoding stay bounded even when the archive
+        // contains many independently started groups.
+        planner.member(20, 21, 1L, false, false)
+        repeat(63) { i -> planner.member(21L + i, 22L + i, 1L, false, true) }
+        try {
+            planner.member(84, 85, 1L, false, true)
+            org.junit.Assert.fail("Admitted a 65-member dependency chain")
+        } catch (e: LowSpaceException) {
+            assertEquals(LowSpaceFailure.UNSUPPORTED_METHOD, e.failure)
+        }
+        assertEquals(-1, planner.member(85, 86, 1L, false, false).index)
+        assertEquals(1, planner.member(86, 87, 1L, false, true).index)
+        val prefixLimit = LowSpaceRarFormat.MAX_REPLAY_BYTES
+        planner.member(prefixLimit - 2, prefixLimit - 1, 1L, false, false)
+        try {
+            planner.member(prefixLimit - 1, prefixLimit + 1, 1L, false, true)
+            org.junit.Assert.fail("Admitted replay beyond retained proof bound")
+        } catch (e: LowSpaceException) {
+            assertEquals(LowSpaceFailure.UNSUPPORTED_METHOD, e.failure)
+        }
+        // 64 deliberately maximal synthetic replay admissions fit exactly
+        // into the preserved aggregate budget; another one must fail.
+        val aggregate = LowSpaceRarFormat.ReplayWindow(true)
+        repeat(64) {
+            aggregate.member(prefixLimit - 100, prefixLimit - 50, prefixLimit - 1, false, false)
+            aggregate.member(prefixLimit - 50, prefixLimit, 1L, false, true)
+        }
+        aggregate.member(prefixLimit - 100, prefixLimit - 50, prefixLimit - 1, false, false)
+        try {
+            aggregate.member(prefixLimit - 50, prefixLimit, 1L, false, true)
+            org.junit.Assert.fail("Exceeded aggregate replay budget")
+        } catch (e: LowSpaceException) {
+            assertEquals(LowSpaceFailure.UNSUPPORTED_METHOD, e.failure)
+        }
+
     }
 
     @Test fun storedRar5UsesCrcAndRejectsBrokenHeadersOrTrailingData() {

@@ -21,6 +21,10 @@ class MoltZipCodecTest {
     private val lzma = hex("090405005d0000800000341949ee8ea9cfaeaf2e3f77ffffde080000")
     // lzma-rust2 0.26.1, raw LZMA1 writer with an explicit known size and no EOS.
     private val lzmaWithoutMarker = hex("090405005d0000040000341949db856919d3449e520000")
+    // ppmd-rust 1.5.2 encoder, PPMdI order 6 / 1 MiB.
+    private val ppmdRestart = hex("050067fb8354d7ad6d6f219f040000")
+    private val ppmdCutoff = hex("051067fb8354d7ad6d6f219f040000")
+    private val ppmdWithoutMarker = hex("050067fb8354d7ad6d27000000")
     private val xz = hex("fd377a585a000004e6d6b4460200210116000000742fe5a3e0013f000d5d00341949ee8ea9cfaeaee6000000000000006b1482b0f585da9f000129c00200000073a0eaa0b1c467fb020000000004595a")
 
     private data class Member(val method: Int, val flags: Int, val packed: ByteArray, val rawSize: Int = 320)
@@ -51,7 +55,8 @@ class MoltZipCodecTest {
 
     @Test fun verifiesEveryAddedZipMethodAndKeepsAUsableRemainderAcrossPause() {
         assumeTrue(LowSpaceRustBridge.isAvailable())
-        val methods = listOf(Member(14, 2, lzma), Member(14, 0, lzmaWithoutMarker), Member(95, 0, xz), Member(20, 0, oldZstd))
+        val methods = listOf(Member(14, 2, lzma), Member(14, 0, lzmaWithoutMarker), Member(95, 0, xz), Member(20, 0, oldZstd),
+            Member(98, 0, ppmdRestart), Member(98, 0, ppmdCutoff))
         val members = List(MoltBatchWindow.MAX_FILES + methods.size) { methods[it % methods.size] }
         val file = tmp.newFile("mixed.zip").apply { archive(this, members) }
         val dest = tmp.newFolder()
@@ -114,7 +119,8 @@ class MoltZipCodecTest {
 
     @Test fun rejectsTrailingTruncatedOversizedAndWrongCrcCompressedMembersBeforeAnyCut() {
         assumeTrue(LowSpaceRustBridge.isAvailable())
-        val good = listOf(Member(14, 2, lzma), Member(14, 0, lzmaWithoutMarker), Member(95, 0, xz), Member(20, 0, oldZstd))
+        val good = listOf(Member(14, 2, lzma), Member(14, 0, lzmaWithoutMarker), Member(95, 0, xz), Member(20, 0, oldZstd),
+            Member(98, 0, ppmdRestart), Member(98, 0, ppmdCutoff))
         // A well-formed XZ block header with a 64 MiB LZMA2 dictionary claim.
         val excessiveXz = xz.copyOf().apply {
             this[16] = 0x1c
@@ -130,7 +136,12 @@ class MoltZipCodecTest {
             Member(14, 2, lzma.copyOf().apply { this[2] = 4 }),
             Member(14, 2, lzma.copyOf().apply { this[8] = 4 }), // dictionary > 32 MiB
             Member(14, 2, lzmaWithoutMarker), // marker promised but absent
-            Member(95, 0, excessiveXz)
+            Member(95, 0, excessiveXz),
+            // PPMd decoder otherwise accepts a physical EOF as successful termination.
+            Member(98, 0, ppmdWithoutMarker),
+            Member(98, 0, ppmdRestart.copyOf().apply { this[0] = 0 }), // invalid order 1
+            Member(98, 0, ppmdRestart.copyOf().apply { this[0] = 0xf5.toByte(); this[1] = 0x0f }),
+            Member(98, 0, ppmdRestart.copyOf().apply { this[1] = 0x20 }) // unsupported freeze restoration
         )
         for ((i, member) in bad.withIndex()) {
             val file = tmp.newFile("bad-$i.zip").apply { archive(this, listOf(member)) }

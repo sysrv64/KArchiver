@@ -12,6 +12,7 @@ internal object MoltStream {
         14 -> if (flags and 0x0002 != 0) -12 else -11 // ZIP LZMA1, with/without required EOS
         20, 93 -> -3 // Historical and current Zstandard method IDs
         95 -> -13 // XZ
+        98 -> -14 // PPMd variant I
         else -> null
     }
 
@@ -25,6 +26,7 @@ internal object MoltStream {
         checkCancelled: () -> Unit,
         decrypt: ((ByteArray, Int, Int) -> Unit)? = null,
         filter: Int = 0,
+        sevenZ: SevenZFolder? = null,
         consume: (ByteArray, Int, Int) -> Unit
     ) {
         var position = offset
@@ -60,7 +62,10 @@ internal object MoltStream {
                 written += len
             }
         }
-        val decoded = if (filter == 0) {
+        val decoded = if (sevenZ != null) {
+            RustBridge.lowspaceStreamSevenZCodec(input, output, codec, sevenZ.codecProperties,
+                sevenZ.streamFilters, size)
+        } else if (filter == 0) {
             RustBridge.lowspaceStreamCodec(input, output, codec, size)
         } else {
             RustBridge.lowspaceStreamFilteredCodec(input, output, codec, filter, size)

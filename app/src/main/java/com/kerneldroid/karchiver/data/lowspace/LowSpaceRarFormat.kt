@@ -7,6 +7,52 @@ import java.util.zip.CRC32
  * can move without invalidating a volume checksum or an auxiliary block. */
 internal object LowSpaceRarFormat {
     const val MAX_CODEC_BYTES = 8L * 1024 * 1024
+    const val MAX_REPLAY_MEMBERS = 64
+    const val MAX_REPLAY_BYTES = 256L * 1024 * 1024
+    /** Bound each independently started chain and aggregate replay work. The
+     * journal's retained-prefix digest still caps the physical position of a
+     * dependent member; unrelated independent suffixes need not obey that cap. */
+    class ReplayWindow(private val solidArchive: Boolean) {
+        data class Selection(val start: Long = -1, val index: Int = -1, val bytes: Long = 0)
+        private var chainStart = -1L
+        private var count = 0
+        private var total = 0L
+        private var work = 0L
+        private val budget = MAX_REPLAY_BYTES * MAX_REPLAY_MEMBERS * 2
+
+        private fun reject(): Nothing = throw LowSpaceException(
+            LowSpaceFailure.UNSUPPORTED_METHOD, "RAR solid replay exceeds the verified dependency or history budget"
+        )
+
+        fun member(start: Long, end: Long, size: Long, directory: Boolean, solid: Boolean): Selection {
+            if (!solidArchive) {
+                if (solid) reject()
+                return Selection()
+            }
+            if (directory) {
+                if (chainStart >= 0) count++
+                return Selection()
+            }
+            if (!solid) {
+                chainStart = start
+                count = 1
+                total = size
+                return Selection()
+            }
+            if (chainStart < 0 || count >= MAX_REPLAY_MEMBERS || total > MAX_REPLAY_BYTES ||
+                size > MAX_REPLAY_BYTES - total || end > MAX_REPLAY_BYTES ||
+                end - chainStart > MAX_REPLAY_BYTES - PREFIX_SIZE
+            ) reject()
+            // Account for both decoder history and repeated retained-prefix
+            // verification without increasing the previous worst-case budget.
+            val cost = total + size + end
+            if (cost > budget - work) reject()
+            work += cost
+            total += size
+            return Selection(chainStart, count++, total)
+        }
+    }
+
     private val marker = byteArrayOf(0x52, 0x61, 0x72, 0x21, 0x1a, 7, 0)
     val endHeader get() = byteArrayOf(0xc4.toByte(), 0x3d, 0x7b, 0, 0x40, 7, 0)
     const val PREFIX_SIZE = 20L
@@ -116,7 +162,9 @@ internal object LowSpaceRarFormat {
         val length = source.length
         if (length < PREFIX_SIZE || !LowSpaceZipFormat.readBytes(source, 0, 7).contentEquals(marker)) unsupported()
         val main = header(source, 7)
-        if (main.size != 13 || main.u8(2) != 0x73 || main.u16(3) != 0) unsupported()
+        if (main.size != 13 || main.u8(2) != 0x73 || main.u16(3) !in listOf(0, 8)) unsupported()
+        val solidArchive = main.u16(3) == 8
+        val replayWindow = ReplayWindow(solidArchive)
         val entries = ArrayList<StoredMember>()
         val names = HashSet<String>()
         var offset = PREFIX_SIZE
@@ -145,7 +193,9 @@ internal object LowSpaceRarFormat {
             if (block.u8(2) != 0x74 || block.size < 33) unsupported()
             val flags = block.u16(3)
             // Accept only salted RAR 3+ encryption with visible file headers.
-            if ((flags and 0xe81b) != 0x8000) unsupported()
+            if ((flags and 0xe80b) != 0x8000) unsupported()
+            val solidMember = flags and 0x10 != 0
+            if (solidMember && !solidArchive) unsupported()
             val encrypted = flags and 4 != 0
             if (encrypted != (flags and 0x400 != 0)) unsupported()
             val directory = (flags and 0xe0) == 0xe0
@@ -167,10 +217,14 @@ internal object LowSpaceRarFormat {
             }
             val packed = block.memberSize(7, 32, large)
             val size = block.memberSize(11, 36, large)
-            if (directory && (packed != 0L || size != 0L || block.u32(16) != 0L)) unsupported()
+            if (directory && (packed != 0L || size != 0L || block.u32(16) != 0L || solidMember || block.u8(25) != 0x30)) unsupported()
             if (packed > length - data) invalid("Truncated RAR payload")
-            if (encrypted && (directory || block.u8(24) != 29 || packed < 16 ||
-                    packed % 16 != 0L || size <= 0L || size > Long.MAX_VALUE - 15 || !RustBridge.isLoaded())
+            // RAR4 writers may flag a visible directory as encrypted despite
+            // an empty payload. Its zero size/CRC are checked above; there is
+            // nothing to decrypt or a password verifier to authenticate.
+            if (encrypted && (block.u8(24) != 29 ||
+                    (!directory && (packed < 16 || packed % 16 != 0L || size <= 0L ||
+                        size > Long.MAX_VALUE - 15 || !RustBridge.isLoaded())))
             ) unsupported()
             val compressed = when (block.u8(25)) {
                 0x30 -> {
@@ -194,7 +248,11 @@ internal object LowSpaceRarFormat {
                 throw LowSpaceException(LowSpaceFailure.DUPLICATE_PATH, "Duplicate RAR member")
             }
             if (compressed) LowSpaceZipFormat.checkCompressionRatio(relative, packed, size, limits)
-            entries += StoredMember(relative, directory, offset, data, size, data + packed, block.u32(16), compressed, encrypted = encrypted)
+            if (solidMember && (block.u8(24) !in listOf(20, 26, 29) || !RustBridge.isLoaded())) unsupported()
+            val replay = replayWindow.member(offset, data + packed, size, directory, solidMember)
+            entries += StoredMember(relative, directory, offset, data, size, data + packed, block.u32(16), compressed,
+                encrypted = encrypted && !directory, rarReplayIndex = replay.index,
+                rarReplayBytes = replay.bytes, rarReplayStart = replay.start)
             total += size
             offset = data + packed
         }
@@ -204,8 +262,27 @@ internal object LowSpaceRarFormat {
 
     fun needsSeekableStream(entry: StoredMember): Boolean =
         !entry.isDirectory && entry.sevenZ == null &&
-            (entry.rar5Encoded || entry.rar29Compressed || entry.encrypted) &&
-            (entry.rar5ReplayIndex >= 0 || entry.memberEndOffset - entry.dataOffset > MAX_CODEC_BYTES || entry.size > MAX_CODEC_BYTES)
+            (entry.rar5Encoded || entry.rar29Compressed || entry.encrypted || entry.rarReplayIndex >= 0) &&
+            (entry.rarReplayIndex >= 0 || entry.memberEndOffset - entry.dataOffset > MAX_CODEC_BYTES || entry.size > MAX_CODEC_BYTES)
+
+    private fun replayPrefix(source: RandomAccessSource, legacy: Boolean): ByteArray {
+        val prefix = LowSpaceZipFormat.readBytes(source, 0,
+            if (legacy) PREFIX_SIZE.toInt() else LowSpaceRar5.PREFIX_SIZE.toInt())
+        // Use the real main header; refuse a change in framing rather than
+        // silently substituting synthesized solid metadata.
+        if (legacy) {
+            if (!prefix.copyOfRange(0, 7).contentEquals(marker) ||
+                prefix.u8(9) != 0x73 || prefix.u16(10) != 8 || prefix.u16(12) != 13 ||
+                prefix.u16(7) != (CRC32().apply { update(prefix, 9, 11) }.value.toInt() and 0xffff)
+            ) invalid("RAR solid main header changed")
+        } else {
+            if (!prefix.copyOfRange(0, 8).contentEquals(byteArrayOf(82, 97, 114, 33, 26, 7, 1, 0)) ||
+                prefix.u8(12) != 3 || prefix.u8(13) != 1 || prefix.u8(14) !in listOf(0, 4) ||
+                prefix.u8(15) != 4 || prefix.u32(8) != CRC32().apply { update(prefix, 12, 4) }.value
+            ) invalid("RAR5 solid main header changed")
+        }
+        return prefix
+    }
 
     /** Virtual RAR archive over the original member on the pinned source; never
      * duplicate packed bytes or allocate the complete decoded member. The Rust
@@ -216,15 +293,17 @@ internal object LowSpaceRarFormat {
             throw LowSpaceException(LowSpaceFailure.PASSWORD_REQUIRED, "RAR password required")
         }
         val key = password ?: byteArrayOf()
-        val replay = entry.rar5ReplayIndex >= 0
+        checkCancelled()
+        val replay = entry.rarReplayIndex >= 0
         val legacy = !entry.rar5Encoded
         val prefix = when {
-            replay -> byteArrayOf()
+            replay -> replayPrefix(source, legacy)
             legacy -> marker + byteArrayOf(-49, -112, 115, 0, 0, 13, 0, 0, 0, 0, 0, 0, 0)
             else -> byteArrayOf(82, 97, 114, 33, 26, 7, 1, 0, -59, 26, 51, 50, 3, 1, 0, 0)
         }
         val trailer = if (legacy) endHeader else LowSpaceRar5.endHeader
-        val originalStart = if (replay) 0L else entry.memberStartOffset
+        val originalStart = if (replay) entry.rarReplayStart else entry.memberStartOffset
+        if (originalStart !in 0..entry.memberStartOffset) invalid("Invalid RAR replay start")
         val blockLength = entry.memberEndOffset - originalStart
         if (blockLength <= 0 || blockLength > Long.MAX_VALUE - prefix.size - trailer.size) invalid("Invalid RAR block length")
         val dataEnd = prefix.size + blockLength
@@ -253,7 +332,7 @@ internal object LowSpaceRarFormat {
                             prefix.copyInto(bytes, offset, position.toInt(), position.toInt() + it)
                         }
                         position < dataEnd -> minOf(len.toLong(), dataEnd - position).toInt().also {
-                            source.readFully(originalStart + position - prefix.size, bytes, offset, it)
+                            source.readFully(originalStart + (position - prefix.size), bytes, offset, it)
                         }
                         else -> minOf(len.toLong(), length - position).toInt().also {
                             val start = (position - dataEnd).toInt()
@@ -281,9 +360,9 @@ internal object LowSpaceRarFormat {
             }
         }
         val verified = RustBridge.lowspaceStreamRarSource(input, legacy, dataEnd,
-            if (replay) entry.memberStartOffset else prefix.size.toLong(),
-            if (replay) entry.rar5ReplayIndex else 0,
-            if (replay) entry.rar5ReplayBytes else entry.size,
+            prefix.size.toLong() + (entry.memberStartOffset - originalStart),
+            if (replay) entry.rarReplayIndex else 0,
+            if (replay) entry.rarReplayBytes else entry.size,
             entry.size, key, sink)
         error.get()?.let { throw it }
         if (!verified || written != entry.size || crc?.value != entry.crc32) {

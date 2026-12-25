@@ -77,6 +77,9 @@ object RustBridge {
     @JvmStatic external fun takeArchiveEditNoticeForTask(taskId: Long): String?
     /** 0 moved, 1 conflict, 2 unavailable with no change, 3 I/O failure. */
     @JvmStatic external fun lowspaceSevenZLayout(start: ByteArray, tail: ByteArray, offset: Long): String?
+    @JvmStatic external fun lowspaceSevenZLayoutBudgeted(
+        start: ByteArray, tail: ByteArray, offset: Long, headerBudget: Int, entryBudget: Int
+    ): String?
     @JvmStatic external fun lowspaceStreamLzma2(
         source: java.io.InputStream, sink: java.io.OutputStream, dictionary: Int, size: Long
     ): Boolean
@@ -85,6 +88,10 @@ object RustBridge {
     ): Boolean
     @JvmStatic external fun lowspaceStreamFilteredCodec(
         source: java.io.InputStream, sink: java.io.OutputStream, codec: Int, filter: Int, size: Long
+    ): Boolean
+    @JvmStatic external fun lowspaceStreamSevenZCodec(
+        source: java.io.InputStream, sink: java.io.OutputStream, codec: Int,
+        properties: ByteArray, filters: LongArray, size: Long
     ): Boolean
     @JvmStatic external fun lowspaceSevenZAesKey(properties: ByteArray, password: ByteArray): ByteArray?
     @JvmStatic external fun lowspaceDecodeSevenZ(frame: ByteArray, size: Int, password: ByteArray): ByteArray?

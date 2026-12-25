@@ -24,13 +24,22 @@ internal data class SevenZFolder(
     val streamCodec: Int? = null,
     val streamFilter: Int = 0,
     val streamAes: ByteArray? = null,
-    val compressedSize: Long? = null
+    val compressedSize: Long? = null,
+    val streamFilters: LongArray = longArrayOf(),
+    val codecProperties: ByteArray = byteArrayOf()
 )
 
 /** Rewrites the 7z index around untouched, independently decoded packed streams. */
 internal object LowSpaceSevenZ {
     const val PREFIX_SIZE = 32
-    private const val MAX_INDEX = 1024 * 1024
+    private const val MIN_INDEX = 1024 * 1024
+    private const val MAX_INDEX = 4 * 1024 * 1024
+
+    // Scale only the plain index/record budget. The native decoder retains
+    // the previous compressed-index bound and enforces a separate transport
+    // limit. Keep metadata a small fraction of the actual Dalvik heap cap.
+    internal fun indexBudget(): Int =
+        (Runtime.getRuntime().maxMemory() / 128L).coerceIn(MIN_INDEX.toLong(), MAX_INDEX.toLong()).toInt()
     private val signature = byteArrayOf(0x37, 0x7a, 0xbc.toByte(), 0xaf.toByte(), 0x27, 0x1c, 0, 4)
     val emptyIndex get() = byteArrayOf(1, 0)
 
@@ -41,9 +50,10 @@ internal object LowSpaceSevenZ {
     fun parse(source: RandomAccessSource, limits: LowSpaceLimits): StoredArchive {
         if (source.length < PREFIX_SIZE || !RustBridge.isLoaded()) unsupported()
         val start = LowSpaceZipFormat.readBytes(source, 0, PREFIX_SIZE)
-        val offset = maxOf(PREFIX_SIZE.toLong(), source.length - MAX_INDEX)
+        val budget = indexBudget()
+        val offset = maxOf(PREFIX_SIZE.toLong(), source.length - budget)
         val tail = LowSpaceZipFormat.readBytes(source, offset, (source.length - offset).toInt())
-        val plan = RustBridge.lowspaceSevenZLayout(start, tail, offset) ?: unsupported()
+        val plan = RustBridge.lowspaceSevenZLayoutBudgeted(start, tail, offset, budget, budget / 256) ?: unsupported()
         val rows = JSONArray(plan)
         if (rows.length() == 0) throw LowSpaceException(LowSpaceFailure.EMPTY, "Empty 7z archive")
         val entries = ArrayList<StoredMember>(rows.length())
@@ -56,10 +66,12 @@ internal object LowSpaceSevenZ {
             val members = row.getJSONArray("members")
             val parts = List(members.length()) { members.getJSONObject(it) }
             val folder = if (packed == 0L) null else SevenZFolder(
-                row.getJSONArray("folder").bytes(), row.getJSONArray("unpack_sizes").bytes(), row.getBoolean("direct"),
+                row.getString("folder").hexBytes(), row.getString("unpack_sizes").hexBytes(), row.getBoolean("direct"),
                 parts.map { it.getLong("size") }, row.getLong("crc"), row.optionalLong("stream_codec")?.toInt(),
                 row.optInt("stream_filter", 0),
-                row.optJSONArray("stream_aes")?.bytes(), row.optionalLong("compressed_size")
+                row.optJSONArray("stream_aes")?.bytes(), row.optionalLong("compressed_size"),
+                row.getJSONArray("stream_filters").let { array -> LongArray(array.length()) { array.getLong(it) } },
+                row.getJSONArray("codec_properties").bytes()
             )
             LowSpaceZipFormat.checkCompressionRatio(row.getString("name"), packed, row.getLong("size"), limits)
             val directory = row.getBoolean("directory")
@@ -94,9 +106,28 @@ internal object LowSpaceSevenZ {
 
     private fun JSONArray.bytes() = ByteArray(length()) { getInt(it).toByte() }
 
+    private fun String.hexBytes(): ByteArray {
+        if (length % 2 != 0) unsupported()
+        return ByteArray(length / 2) { i ->
+            ((this[i * 2].digitToInt(16) shl 4) or this[i * 2 + 1].digitToInt(16)).toByte()
+        }
+    }
+
+    private class IndexOutput(private val limit: Int) : ByteArrayOutputStream() {
+        override fun write(b: Int) {
+            if (size() >= limit) unsupported()
+            super.write(b)
+        }
+        override fun write(b: ByteArray, off: Int, len: Int) {
+            if (len > limit - size()) unsupported()
+            super.write(b, off, len)
+        }
+    }
+
     fun index(entries: List<StoredMember>): ByteArray {
         if (entries.isEmpty()) return emptyIndex
-        val out = ByteArrayOutputStream()
+        val budget = indexBudget()
+        val out = IndexOutput(budget)
         out.write(1) // Header
         val streams = entries.filter { it.sevenZ != null }
         if (streams.isNotEmpty()) writeStreams(out, streams)
@@ -109,7 +140,7 @@ internal object LowSpaceSevenZ {
             out.flags(15, empty) { !it.isDirectory }
         }
         out.write(17) // inline UTF-16 names
-        val names = ByteArrayOutputStream()
+        val names = IndexOutput(budget)
         names.write(0)
         entries.forEach { names.write((it.relativePath + '\u0000').toByteArray(Charsets.UTF_16LE)) }
         out.number(names.size().toLong())
@@ -129,7 +160,6 @@ internal object LowSpaceSevenZ {
             }
         }
         out.write(byteArrayOf(0, 0))
-        if (out.size() > MAX_INDEX) unsupported()
         return out.toByteArray()
     }
 
@@ -274,7 +304,7 @@ internal object LowSpaceSevenZ {
         try {
             if (encrypted == null) {
                 MoltStream.decode(source, first.dataOffset, first.memberEndOffset, size, crc, codec, checkCancelled,
-                    filter = folder.streamFilter, consume = ::consume)
+                    sevenZ = folder, consume = ::consume)
             } else {
                 if (password == null || password.isEmpty()) {
                     throw LowSpaceException(LowSpaceFailure.PASSWORD_REQUIRED, "7z password required")
@@ -289,7 +319,7 @@ internal object LowSpaceSevenZ {
                 }
                 decrypted.use {
                     MoltStream.decode(it, 0, it.length, size, crc, codec, checkCancelled,
-                        filter = folder.streamFilter, consume = ::consume)
+                        sevenZ = folder, consume = ::consume)
                     it.verifyComplete()
                 }
             }

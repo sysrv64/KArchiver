@@ -9,7 +9,7 @@ import java.io.File
 class MoltJournalAtomicBudgetTest {
     @get:Rule val tmp = TemporaryFolder()
 
-    @Test fun roundTripsFiveHundredTwelveEvidenceRecordsWithUnchangedStateFormat() {
+    @Test fun roundTripsFourThousandNinetySixEvidenceRecordsWithinStateBudget() {
         val dir = tmp.newFolder()
         val paths = (0 until LowSpaceZipJournal.MAX_ATOMIC_OUTPUTS).map { "nested/тест-$it.bin" }
         LowSpaceZipJournal.requireAtomicOutputBudget(paths.asSequence())

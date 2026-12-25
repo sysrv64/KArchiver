@@ -64,8 +64,7 @@ internal object LowSpaceRar5 {
         val solidArchive = mainFlags == 4L
         // Replaying preceding history in reverse extraction is bounded. No
         // unbounded quadratic traversal or disk-backed decode workspace.
-        val replayBudget = 256L * 1024 * 1024
-        if (solidArchive && source.length > replayBudget) unsupported()
+        val replayWindow = LowSpaceRarFormat.ReplayWindow(solidArchive)
         var offset = PREFIX_SIZE
         var total = 0L
         val entries = ArrayList<StoredMember>()
@@ -162,12 +161,10 @@ internal object LowSpaceRar5 {
                 throw LowSpaceException(LowSpaceFailure.DUPLICATE_PATH, "Duplicate RAR5 path")
             }
             if (!directory) LowSpaceZipFormat.checkCompressionRatio(relative, packed, size, limits)
-            if (solidArchive && (entries.size >= 64 || size > replayBudget - total)) unsupported()
-            if (solidMember && entries.none { !it.isDirectory }) unsupported()
+            val replay = replayWindow.member(offset, end, size, directory, solidMember)
             entries += StoredMember(relative, directory, offset, data, size, end,
                 crc32 = if (encrypted || directory) null else crc, rar5Encoded = native, encrypted = encrypted,
-                rar5ReplayIndex = if (solidMember) entries.size else -1,
-                rar5ReplayBytes = if (solidMember) total + size else 0)
+                rarReplayIndex = replay.index, rarReplayBytes = replay.bytes, rarReplayStart = replay.start)
             total += size
             offset = end
         }

@@ -21,10 +21,11 @@ internal data class StoredMember(
     val sevenZ: SevenZFolder? = null,
     val substream: Int = 0,
     val sevenZMetadata: SevenZMetadata? = null,
-    /** RAR5/7 solid replay selects this exact original ordinal. Earlier physical
-     * records remain on the pinned source until after this member verifies. */
-    val rar5ReplayIndex: Int = -1,
-    val rar5ReplayBytes: Long = 0
+    /** RAR solid replay index within the most recent independently started
+     * dictionary chain. Earlier chain records remain on the pinned source. */
+    val rarReplayIndex: Int = -1,
+    val rarReplayBytes: Long = 0,
+    val rarReplayStart: Long = -1
 )
 
 internal class StoredArchive(
@@ -47,9 +48,12 @@ internal object LowSpaceTarFormat {
 
     fun parse(
         source: RandomAccessSource,
-        limits: LowSpaceLimits = LowSpaceLimits()
+        limits: LowSpaceLimits = LowSpaceLimits(),
+        onMember: ((StoredMember) -> Unit)? = null
     ): StoredArchive {
+        val forward = source as? MoltTarInput
         val fileSize = source.length
+        var actualSize = fileSize
         if (fileSize < TAR_BLOCK * 2) {
             throw LowSpaceException(LowSpaceFailure.BAD_FORMAT, "File is too small to be a TAR archive")
         }
@@ -67,21 +71,28 @@ internal object LowSpaceTarFormat {
         while (offset + TAR_BLOCK <= fileSize) {
             source.readFully(offset, header, 0, TAR_BLOCK_INT)
             if (isAllZero(header)) {
-                if (fileSize - offset < TAR_BLOCK * 2 || fileSize % TAR_BLOCK != 0L ||
-                    pendingStartOffset != null
-                ) throw LowSpaceException(LowSpaceFailure.BAD_FORMAT, "Incomplete TAR terminator")
-                if (fileSize - offset > MAX_END_PADDING) {
-                    throw LowSpaceException(LowSpaceFailure.UNSUPPORTED_METHOD, "Excessive TAR end padding")
+                if (pendingStartOffset != null) {
+                    throw LowSpaceException(LowSpaceFailure.BAD_FORMAT, "Incomplete TAR terminator")
                 }
-                val padding = ByteArray(8192)
-                var pos = offset
-                while (pos < fileSize) {
-                    val count = minOf(padding.size.toLong(), fileSize - pos).toInt()
-                    source.readFully(pos, padding, 0, count)
-                    if ((0 until count).any { padding[it] != 0.toByte() }) {
-                        throw LowSpaceException(LowSpaceFailure.BAD_FORMAT, "Non-padding data follows the TAR terminator")
+                if (forward != null) {
+                    actualSize = forward.verifyTail(offset, MAX_END_PADDING)
+                } else {
+                    if (fileSize - offset < TAR_BLOCK * 2 || fileSize % TAR_BLOCK != 0L) {
+                        throw LowSpaceException(LowSpaceFailure.BAD_FORMAT, "Incomplete TAR terminator")
                     }
-                    pos += count
+                    if (fileSize - offset > MAX_END_PADDING) {
+                        throw LowSpaceException(LowSpaceFailure.UNSUPPORTED_METHOD, "Excessive TAR end padding")
+                    }
+                    val padding = ByteArray(8192)
+                    var pos = offset
+                    while (pos < fileSize) {
+                        val count = minOf(padding.size.toLong(), fileSize - pos).toInt()
+                        source.readFully(pos, padding, 0, count)
+                        if ((0 until count).any { padding[it] != 0.toByte() }) {
+                            throw LowSpaceException(LowSpaceFailure.BAD_FORMAT, "Non-padding data follows the TAR terminator")
+                        }
+                        pos += count
+                    }
                 }
                 terminated = true
                 break
@@ -178,6 +189,7 @@ internal object LowSpaceTarFormat {
                 size = effectiveSize,
                 memberEndOffset = memberEnd
             )
+            onMember?.invoke(entries.last())
             pendingStartOffset = null
             pendingGnuLongName = null
             pendingPaxLocal = HashMap()
@@ -189,7 +201,7 @@ internal object LowSpaceTarFormat {
             throw LowSpaceException(LowSpaceFailure.EMPTY, "TAR archive is empty")
         }
         LowSpaceZipFormat.requireConsistentOutputPaths(entries.asSequence().map { it.relativePath to it.isDirectory })
-        return StoredArchive(entries = entries, archiveSize = fileSize)
+        return StoredArchive(entries = entries, archiveSize = actualSize)
     }
 
     private fun isAllZero(block: ByteArray): Boolean {

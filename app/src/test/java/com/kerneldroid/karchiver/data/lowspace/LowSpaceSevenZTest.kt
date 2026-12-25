@@ -333,6 +333,96 @@ class LowSpaceSevenZTest {
         }
     }
 
+    @Test fun streamsRawLzma1WithExactTerminalStateAndChainedFilters() {
+        if (!LowSpaceRustBridge.isAvailable()) return
+        for (filtered in listOf(false, true)) {
+            // Both fixtures decode to a deterministic 9 MiB + 123 bytes. The
+            // random prefix keeps the ordinary 200x compression limit enabled.
+            // Unfiltered stream: raw LZMA1 SDK properties, no EOS.
+            // Filtered stream: XZ Utils raw x86(start=8192), Delta(distance=5),
+            // LZMA1(dict=4 KiB), with the normal optional EOS marker.
+            val packed = checkNotNull(javaClass.getResourceAsStream(
+                if (filtered) "/molt/lzma1-chained-eos.bin" else "/molt/lzma1-plain-noeos.bin"
+            )).use { it.readBytes() }
+            val expected = ByteArray(9 * 1024 * 1024 + 123)
+            var state = 0x1af0c95
+            val prefixSize = 96 * 1024
+            for (i in 0 until prefixSize) {
+                state = state xor (state shl 13)
+                state = state xor (state ushr 17)
+                state = state xor (state shl 5)
+                expected[i] = state.toByte()
+            }
+            val instruction = "e80b000000".hex()
+            for (i in prefixSize until expected.size) {
+                expected[i] = instruction[(i - prefixSize) % 5]
+            }
+            if (filtered) {
+                for (i in prefixSize until expected.size - 4 step 5) {
+                    expected[i] = 0xe8.toByte()
+                    val operand = 0x123456 - (8192 + i + 5)
+                    repeat(4) { byte -> expected[i + byte + 1] = (operand ushr (byte * 8)).toByte() }
+                }
+            }
+            val unpack = "e07b0090".hex()
+            val folder = if (filtered) {
+                // Raw LZMA1 -> Delta -> x86. The decoder graph and the
+                // per-file substream boundary are unrelated to chunk boundaries.
+                SevenZFolder("0323030101055d00100000210301042403030103040020000001000201".hex(),
+                    unpack + unpack + unpack, false, listOf(65539L, expected.size.toLong() - 65539))
+            } else {
+                SevenZFolder("0123030101055d00100000".hex(), unpack, false)
+            }
+            val dest = tmp.newFolder()
+            val archive = tmp.newFile()
+            val engine = LowSpaceZipEngine(tmp.newFolder())
+            fun install(extra: Int): ByteArray {
+                val end = 32L + packed.size + extra
+                var at = 0
+                val records = folder.sizes.ifEmpty { listOf(expected.size.toLong()) }.mapIndexed { i, size ->
+                    val crc = java.util.zip.CRC32().apply { update(expected, at, size.toInt()) }.value
+                    at += size.toInt()
+                    StoredMember("lzma-$i", false, 32, 32, size, end, crc, sevenZ = folder, substream = i)
+                }
+                val index = LowSpaceSevenZ.index(records)
+                return (LowSpaceSevenZ.prefix(end, index) + packed + ByteArray(extra) + index).also(archive::writeBytes)
+            }
+            val damaged = install(1)
+            val failure = engine.run(archive, dest) as LowSpaceRunResult.Failed
+            assertEquals(LowSpaceFailure.VERIFY_FAILED, failure.failure)
+            assertArrayEquals(damaged, archive.readBytes())
+            assertTrue(dest.listFiles()!!.isEmpty())
+
+            val original = install(0)
+            assertTrue(engine.inspect(archive, dest).toString(), engine.inspect(archive, dest).eligible)
+            val parsed = LowSpaceSevenZ.parse(source(original), LowSpaceLimits()).entries
+            assertEquals(-20, parsed.first().sevenZ?.streamCodec)
+            assertEquals(if (filtered) 2 else 0, parsed.first().sevenZ?.streamFilters?.size)
+            if (filtered) {
+                val filters = checkNotNull(parsed.first().sevenZ).streamFilters
+                assertEquals(5L, filters[0])
+                assertEquals(8192L, filters[1] ushr 32)
+                assertEquals(-1, filters[1].toInt())
+            }
+
+            var pause = false
+            val stopped = engine.run(archive, dest, onProgress = {
+                if (it.phase == LowSpacePhase.EXTRACTING && it.bytesDone > 0) pause = true
+            }, isCancelled = { pause })
+            assertTrue(stopped.toString(), stopped is LowSpaceRunResult.Paused)
+            assertArrayEquals(original, archive.readBytes())
+            assertTrue(dest.listFiles()!!.isEmpty())
+            val done = engine.run(archive, dest)
+            assertTrue(done.toString(), done is LowSpaceRunResult.Completed)
+            var at = 0
+            parsed.forEach { entry ->
+                val size = entry.size.toInt()
+                assertArrayEquals(expected.copyOfRange(at, at + size), File(dest, entry.relativePath).readBytes())
+                at += size
+            }
+        }
+    }
+
     /** Independent fixture: 145 literal raw LZMA2 chunks, optionally wrapped
      * in standard 7z AES-CBC with a separately calculated KDF result.
      */
@@ -628,14 +718,65 @@ class LowSpaceSevenZTest {
         for (name in listOf("one", "two", "three")) assertEquals(name.repeat(100), File(dest, name).readText())
     }
 
+    @Test fun largerPlainIndexesRemainBoundedAndReopenAfterACut() {
+        if (!LowSpaceRustBridge.isAvailable()) return
+        // Small Android heaps intentionally retain the old 1 MiB index limit.
+        org.junit.Assume.assumeTrue("Requires a heap-scaled metadata budget of 2 MiB",
+            LowSpaceSevenZ.indexBudget() >= 2 * 1024 * 1024)
+        val count = 6000
+        val folder = SevenZFolder("010100".hex(), byteArrayOf(1), true)
+        val data = ByteArray(count) { it.toByte() }
+        val records = data.mapIndexed { i, value ->
+            val offset = 32L + i
+            StoredMember("nested/" + "abc".repeat(32) + "-$i.bin", false, offset, offset, 1, offset + 1,
+                java.util.zip.CRC32().apply { update(value.toInt()) }.value, sevenZ = folder)
+        }
+        val header = LowSpaceSevenZ.index(records)
+        assertTrue(header.size > 1024 * 1024)
+        val archive = tmp.newFile()
+        archive.writeBytes(LowSpaceSevenZ.prefix(32L + data.size, header) + data + header)
+        val dest = tmp.newFolder()
+        val engine = LowSpaceZipEngine(tmp.newFolder())
+        assertEquals(count, engine.inspect(archive, dest).fileCount)
+        val original = archive.readBytes()
+        // Explicit native bounds: the same header is rejected under the old
+        // budget and accepted only with sufficient metadata and record space.
+        val bridge = com.kerneldroid.karchiver.data.RustBridge
+        assertNull(bridge.lowspaceSevenZLayoutBudgeted(original.copyOfRange(0, 32),
+            original.copyOfRange(original.size - 1024 * 1024, original.size),
+            original.size.toLong() - 1024 * 1024, 1024 * 1024, 4096))
+        var pause = false
+        val paused = engine.run(archive, dest, onProgress = {
+            if (it.phase == LowSpacePhase.SHRINKING) pause = true
+        }, isCancelled = { pause })
+        assertTrue(paused.toString(), paused is LowSpaceRunResult.Paused)
+        assertEquals(count - MoltBatchWindow.MAX_FILES, engine.inspect(archive, dest).fileCount)
+        assertEquals(MoltBatchWindow.MAX_FILES, dest.walkTopDown().count { it.isFile })
+        records.takeLast(MoltBatchWindow.MAX_FILES).forEachIndexed { i, entry ->
+            assertArrayEquals(byteArrayOf(data[count - MoltBatchWindow.MAX_FILES + i]),
+                File(dest, entry.relativePath).readBytes())
+        }
+        assertTrue(archive.length() < original.size)
+    }
+
     @Test fun recoversWholeLargeSolidGroupWithInterleavedEmptyRecords() {
         if (!LowSpaceRustBridge.isAvailable()) return
-        val count = 129
+        val count = 1025
         val size = 257L
         val total = count * size
         val payload = ByteArray(total.toInt()).also { java.util.Random(671).nextBytes(it) }
-        val compressed = byteArrayOf(1, ((payload.size - 1) ushr 8).toByte(), (payload.size - 1).toByte()) +
-            payload + byteArrayOf(0)
+        val compression = java.io.ByteArrayOutputStream()
+        var at = 0
+        while (at < payload.size) {
+            val n = minOf(65536, payload.size - at)
+            compression.write(if (at == 0) 1 else 2)
+            compression.write((n - 1) ushr 8)
+            compression.write((n - 1) and 255)
+            compression.write(payload, at, n)
+            at += n
+        }
+        compression.write(0)
+        val compressed = compression.toByteArray()
         val prefix = byteArrayOf(1, 2, 3)
         val beginning = 32L + prefix.size
         val end = beginning + compressed.size

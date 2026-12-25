@@ -143,7 +143,11 @@ internal class ParsedZip64(
     val cdSize: Long,
     val archiveSize: Long,
     val usesZip64: Boolean,
-    val hasEncryptedEntries: Boolean
+    val hasEncryptedEntries: Boolean,
+    /** Opaque PE executable prefix; always retain it. Central offsets may be
+     * relative to this prefix or absolute from the start of the file. */
+    val leadingBytes: Long = 0L,
+    val offsetBase: Long = 0L
 ) {
     fun buildTrailer(retainedPhysicalCount: Int): ByteArray {
         require(retainedPhysicalCount in 0..physicalEntries.size)
@@ -153,7 +157,7 @@ internal class ParsedZip64(
                 .putShort(0).putShort(0)
                 .putShort(0).putShort(0)
                 .putInt(0)
-                .putInt(0)
+                .putInt((leadingBytes - offsetBase).toInt())
                 .putShort(0)
                 .array()
         }
@@ -168,10 +172,11 @@ internal class ParsedZip64(
             }
         }
         require(retainedCount == retainedPhysicalCount) { "Retained count mismatch" }
+        val storedBoundary = boundary - offsetBase
         val needsZip64 = usesZip64 ||
             retainedCount >= 0xFFFF ||
             cdBytes >= SENTINEL_U32 ||
-            boundary >= SENTINEL_U32
+            storedBoundary >= SENTINEL_U32
         val extraSize = if (needsZip64) 56 + 20 else 0
         val out = ByteBuffer.allocate(cdBytes.toInt() + extraSize + 22).order(ByteOrder.LITTLE_ENDIAN)
         for (entry in centralEntries) {
@@ -202,7 +207,7 @@ internal class ParsedZip64(
             .putShort(if (retainedCount >= 0xFFFF) 0xFFFF.toShort() else retainedCount.toShort())
             .putShort(if (retainedCount >= 0xFFFF) 0xFFFF.toShort() else retainedCount.toShort())
             .putInt(if (cdBytes >= SENTINEL_U32) SENTINEL_U32.toInt() else cdBytes.toInt())
-            .putInt(if (boundary >= SENTINEL_U32) SENTINEL_U32.toInt() else boundary.toInt())
+            .putInt(if (storedBoundary >= SENTINEL_U32) SENTINEL_U32.toInt() else storedBoundary.toInt())
             .putShort(0)
         return out.array()
     }
@@ -220,7 +225,9 @@ internal class ParsedZip64(
             cdSize = (newArchiveSize - boundary).coerceAtLeast(0L),
             archiveSize = newArchiveSize,
             usesZip64 = usesZip64,
-            hasEncryptedEntries = keptPhysical.any { it.isEncrypted }
+            hasEncryptedEntries = keptPhysical.any { it.isEncrypted },
+            leadingBytes = leadingBytes,
+            offsetBase = offsetBase
         )
     }
 }
@@ -233,6 +240,7 @@ private const val SIG_LOCAL = 0x04034b50
 private const val SIG_DESC = 0x08074b50
 private const val SENTINEL_U32 = 0xffffffffL
 private const val MAX_COMMENT_LEN = 65535
+private const val MAX_SFX_PREFIX_BYTES = 64L * 1024L * 1024L
 private const val MAX_CD_BYTES = 128L * 1024L * 1024L // 128 MiB central directory sanity bound
 private const val FLAG_ENCRYPTED = 0x0001
 private const val FLAG_DATA_DESCRIPTOR = 0x0008
@@ -280,6 +288,8 @@ internal object LowSpaceFormatDetector {
                 byExt == LowSpaceFormatKind.TAR_XZ || byExt == LowSpaceFormatKind.TAR_ZST ||
                 byExt == LowSpaceFormatKind.TAR_LZ4 -> byExt
             byMagic != LowSpaceFormatKind.UNKNOWN -> byMagic
+            lower.endsWith(".exe") && head.size >= 2 &&
+                head[0] == 'M'.code.toByte() && head[1] == 'Z'.code.toByte() -> LowSpaceFormatKind.ZIP
             else -> byExt
         }
     }
@@ -557,9 +567,17 @@ internal object LowSpaceZipFormat {
         if (totalCount > limits.maxEntries || cdSize < 0L || cdSize > MAX_CD_BYTES) {
             throw LowSpaceException(LowSpaceFailure.RATIO_LIMIT_EXCEEDED, "Central directory exceeds safe bounds")
         }
-        if (cdOffset < 0L || cdOffset > expectedCdEnd || cdOffset + cdSize != expectedCdEnd) {
+        if (cdOffset < 0L || cdSize > expectedCdEnd || cdOffset > expectedCdEnd - cdSize) {
             throw LowSpaceException(LowSpaceFailure.NON_CONTIGUOUS, "Central directory boundary mismatch")
         }
+        // Classic prepended ZIPs may either include the executable in their
+        // offsets or use offsets relative to the beginning of the ZIP records.
+        // A shifted layout is accepted only with a validated contiguous PE prefix.
+        val offsetBase = expectedCdEnd - cdSize - cdOffset
+        if (offsetBase > MAX_SFX_PREFIX_BYTES || (usesZip64 && offsetBase != 0L)) {
+            throw LowSpaceException(LowSpaceFailure.NON_CONTIGUOUS, "Unsupported ZIP offset base")
+        }
+        cdOffset += offsetBase
 
         val cd = readBytes(source, cdOffset, cdSize.toInt())
         val centralEntries = ArrayList<ZipEntryRecord>(totalCount.toInt().coerceAtMost(4096))
@@ -607,9 +625,10 @@ internal object LowSpaceZipFormat {
             if (raw == SENTINEL_U32) raw = parsedExtra.raw
             if (packed == SENTINEL_U32) packed = parsedExtra.packed
             if (localOff == SENTINEL_U32) localOff = parsedExtra.local
-            if (raw < 0L || packed < 0L || localOff < 0L) {
+            if (raw < 0L || packed < 0L || localOff < 0L || localOff > cdOffset - offsetBase) {
                 throw LowSpaceException(LowSpaceFailure.NOT_ZIP, "Missing or invalid ZIP64 size/offset")
             }
+            localOff += offsetBase
 
             val encryptedFlag = (flags and FLAG_ENCRYPTED) != 0
             val encryption: ZipEncryptionKind
@@ -735,8 +754,18 @@ internal object LowSpaceZipFormat {
 
         requireConsistentOutputPaths(centralEntries.asSequence().map { it.relativePath to it.isDirectory })
         val physical = centralEntries.sortedBy { it.localOffset }
+        val leadingBytes = physical.first().localOffset
+        if (leadingBytes != 0L) {
+            if (usesZip64 || totalCount >= 0xFFFF ||
+                (offsetBase != 0L && offsetBase != leadingBytes) || !validPePrefix(source, leadingBytes)
+            ) {
+                throw LowSpaceException(LowSpaceFailure.NON_CONTIGUOUS, "Unsupported prepended ZIP layout")
+            }
+        } else if (offsetBase != 0L) {
+            throw LowSpaceException(LowSpaceFailure.NON_CONTIGUOUS, "Invalid ZIP offset base")
+        }
         if (verifyLocalHeaders) {
-            var expectedLocal = 0L
+            var expectedLocal = leadingBytes
             for (entry in physical) {
                 if (entry.localOffset != expectedLocal) {
                     throw LowSpaceException(
@@ -761,8 +790,52 @@ internal object LowSpaceZipFormat {
             cdSize = cdSize,
             archiveSize = fileSize,
             usesZip64 = usesZip64,
-            hasEncryptedEntries = hasEncrypted
+            hasEncryptedEntries = hasEncrypted,
+            leadingBytes = leadingBytes,
+            offsetBase = offsetBase
         )
+    }
+
+    /**
+     * Accept only an opaque, bounded PE stub whose PE headers and every nonempty
+     * section's raw byte range lie wholly before the ZIP. Never execute it.
+     * This does not claim the self-extractor's own code can understand a remainder.
+     */
+    private fun validPePrefix(source: RandomAccessSource, length: Long): Boolean {
+        if (length !in 64L..MAX_SFX_PREFIX_BYTES || length > source.length) return false
+        val dos = readBytes(source, 0L, 64)
+        if (dos[0] != 'M'.code.toByte() || dos[1] != 'Z'.code.toByte()) return false
+        val peOffset = u32(dos, 60)
+        if (peOffset !in 64L..(length - 24L)) return false
+        val pe = readBytes(source, peOffset, 24)
+        if (u32(pe, 0) != 0x00004550L || u16(pe, 4) == 0) return false
+        val sections = u16(pe, 6)
+        val optionalSize = u16(pe, 20)
+        if (sections !in 1..96 || optionalSize < 96) return false
+        val sectionOffset = peOffset + 24L + optionalSize
+        val sectionEnd = sectionOffset + sections * 40L
+        if (sectionEnd > length) return false
+        val optionalMagic = u16(readBytes(source, peOffset + 24L, 2), 0)
+        if (optionalMagic !in listOf(0x10b, 0x20b) || (optionalMagic == 0x20b && optionalSize < 112)) return false
+        val table = readBytes(source, sectionOffset, sections * 40)
+        for (index in 0 until sections) {
+            val rawSize = u32(table, index * 40 + 16)
+            val rawOffset = u32(table, index * 40 + 20)
+            if (rawSize != 0L && (rawOffset < sectionEnd || rawOffset > length || rawSize > length - rawOffset)) {
+                return false
+            }
+        }
+        return true
+    }
+
+    /** Final classic ZIP trailer, optionally following a preserved PE prefix. */
+    fun isEmptyRemainder(source: RandomAccessSource, boundary: Long, patch: ByteArray, deleteEmpty: Boolean): Boolean {
+        if (patch.size != 22 || u32(patch, 0) != SIG_EOCD.toLong() ||
+            (4 until 16).any { patch[it] != 0.toByte() } || u16(patch, 20) != 0
+        ) return false
+        val cdOffset = u32(patch, 16)
+        if (boundary == 0L) return cdOffset == 0L
+        return !deleteEmpty && (cdOffset == 0L || cdOffset == boundary) && validPePrefix(source, boundary)
     }
 
     internal fun checkCompressionRatio(name: String, packed: Long, uncompressed: Long, limits: LowSpaceLimits) {

@@ -39,7 +39,7 @@ internal data class CutIntent(
     val outputs: List<CutOutput>? = null,
     val prefix: ByteArray = byteArrayOf(),
     val oldPrefix: ByteArray = byteArrayOf(),
-    /** Digest of the retained history read while replaying a solid RAR5/7 member. */
+    /** Digest of the retained history read while replaying a solid RAR member. */
     val historySha: String = ""
 )
 
@@ -269,7 +269,7 @@ internal class LowSpaceZipJournal(private val dir: File) {
         // therefore valid for them. New histories are bounded by the RAR parser.
         val historySha = if (version == "4") {
             props.getProperty("historySha")?.takeIf {
-                formatKind == LowSpaceFormatKind.RAR && boundary in 1L..(256L * 1024 * 1024) && outputs != null && it.isSha256()
+                formatKind == LowSpaceFormatKind.RAR && boundary in 1L..LowSpaceRarFormat.MAX_REPLAY_BYTES && outputs != null && it.isSha256()
             } ?: throw corrupt("historySha")
         } else {
             if (props.containsKey("historySha")) throw corrupt("Unexpected historySha")
@@ -383,7 +383,9 @@ internal class LowSpaceZipJournal(private val dir: File) {
         private const val MAX_PATCH_BYTES = 128 * 1024 * 1024 + 1024
         // Sequential wrappers may require one indivisible transaction. Ordinary
         // ZIP/TAR/RAR batches retain their independent 64-item scheduling window.
-        const val MAX_ATOMIC_OUTPUTS = 512
+        // Short names use more records; long or heavily escaped names hit the
+        // conservative metadata-byte budget earlier.
+        const val MAX_ATOMIC_OUTPUTS = 4096
         private const val ATOMIC_OUTPUT_BUDGET = 1536 * 1024L
 
         /** Upper bound on Properties.store() escaped path bytes, plus record keys,
@@ -391,24 +393,8 @@ internal class LowSpaceZipJournal(private val dir: File) {
          * Call at format planning time for an atomic group, before creating outputs.
          */
         fun requireAtomicOutputBudget(paths: Sequence<String>) {
-            var count = 0
-            var estimated = 0L
-            for (path in paths) {
-                if (++count > MAX_ATOMIC_OUTPUTS) {
-                    throw LowSpaceException(LowSpaceFailure.RATIO_LIMIT_EXCEEDED, "Atomic batch exceeds journal entry limit")
-                }
-                estimated += 256
-                for (c in path) {
-                    estimated += when {
-                        c.code !in 0x20..0x7e -> 6L
-                        c in " \\=:#!" -> 2L
-                        else -> 1L
-                    }
-                    if (estimated > ATOMIC_OUTPUT_BUDGET) {
-                        throw LowSpaceException(LowSpaceFailure.RATIO_LIMIT_EXCEEDED, "Atomic batch exceeds journal metadata budget")
-                    }
-                }
-            }
+            val budget = AtomicOutputBudget()
+            paths.forEach(budget::add)
         }
 
         private const val QUARANTINE_PREFIX = "low-space-quarantine-"
@@ -416,6 +402,32 @@ internal class LowSpaceZipJournal(private val dir: File) {
         private const val MAX_QUARANTINES_SCANNED = 128
         private const val MAX_QUARANTINES_SHOWN = 20
         private const val MAX_QUARANTINE_PAYLOAD_BYTES = 32L * 1024L * 1024L
+    }
+
+    /** Incremental equivalent of [requireAtomicOutputBudget] for forward-only
+     * parsers: reject oversized escaped paths before accumulating a full list.
+     * A fresh budget belongs to one atomic transaction.
+     */
+    class AtomicOutputBudget {
+        private var count = 0
+        private var estimated = 0L
+
+        fun add(path: String) {
+            if (++count > MAX_ATOMIC_OUTPUTS) {
+                throw LowSpaceException(LowSpaceFailure.RATIO_LIMIT_EXCEEDED, "Atomic batch exceeds journal entry limit")
+            }
+            estimated += 256
+            for (c in path) {
+                estimated += when {
+                    c.code !in 0x20..0x7e -> 6L
+                    c in " \\=:#!" -> 2L
+                    else -> 1L
+                }
+                if (estimated > ATOMIC_OUTPUT_BUDGET) {
+                    throw LowSpaceException(LowSpaceFailure.RATIO_LIMIT_EXCEEDED, "Atomic batch exceeds journal metadata budget")
+                }
+            }
+        }
     }
 
     private fun String.isSha256(): Boolean = length == 64 && all { it in '0'..'9' || it in 'a'..'f' }

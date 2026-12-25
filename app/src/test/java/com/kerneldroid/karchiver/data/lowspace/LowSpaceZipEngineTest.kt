@@ -1180,7 +1180,7 @@ class LowSpaceZipEngineTest {
         // rars 0.13.3 solid RAR5, two 17 MiB zero files. The oversized outputs
         // force two physical batches while keeping the fixture compact. The
         // test explicitly enables this expansion; production ratio defaults stay.
-        val original = (
+        val rar5 = (
             "526172211a070100dcde5e35030100044abab3581103061c041c00278cc66900000452415253726172732f302e31332e330a" +
             "6d61726b65722d736368656d613d310a8b3c5d5b180202f205048080c008200b09778f802b000666302e62696e80f52f0233" +
             "fd1efed7723d4870fdaff0000000000000000000000000000000000000000000000000000000000000000ffe8081f22901ff" +
@@ -1215,14 +1215,26 @@ class LowSpaceZipEngineTest {
             "0000000000000000000000000000000000000000000000000000000000000000c1b22901ff1ffec520efff80000000000000" +
             "000000000000000000000000000000000000000000000000000019b23a3503050000"
         ).chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+        // rars Rar40 solid writer, the same two 17 MiB zero files. The
+        // archive's repeated compressed tables are gzip-wrapped only to keep
+        // the fixture source small, and reconstructed before testing.
+        val rar4 = java.util.zip.GZIPInputStream(java.io.ByteArrayInputStream(
+            java.util.Base64.getDecoder().decode(
+            "H4sIAAAAAAACA+3bTSvEURQH4DsSg8hSoiiNlTHTlJJGIza24wNoiIy3xX9GyktmZaX4DpYSX0BNkvVs+Qh2tiLMkB2y1XPqdn" +
+            "5179Opuz/5QjTY2xomaqV46AwfVdzaCdWh0Pce6ycMH90W670/1dy4z0/l56JCVBpNJdOZZKZ9oxCtLUUjpcWVpY1CNt1eWS1X" +
+            "K4mQGas/7o6Fjrbt44bPtISB976cSi4UN7tPqp/z9l/OyuOn8cPX8HM1nc/GPlI1zN8/PF715J77935BXbWZr3zwdL1+OX16Uf" +
+            "mZxO4RBEEQBEEQBEEQBEEQBEEQBEEQBEEQBEEQBEEQBEEQBEEQBEEQBEGQv5C7+GS5VkmE1LeLZen6Ypl/RRAEQRAEQRAEQRAE" +
+            "QRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAEQRAE+Rfk7ia7G3Kt4Q2lf4pvCm0AAA=="
+            )
+        )).use { it.readBytes() }
         val relaxed = LowSpaceLimits(maxCompressionRatio = 100000.0)
-        for (afterJournal in listOf(false, true)) {
+        for (original in listOf(rar4, rar5)) for (afterJournal in listOf(false, true)) {
             val dest = tmp.newFolder()
             val journal = tmp.newFolder()
             val selected = File(tmp.root, "pinned/solid-$afterJournal.rar")
             val access = MemoryArchiveAccess(selected, original, testDevice(dest))
-            val entries = LowSpaceRar5.parse(access, relaxed).entries
-            assertEquals(listOf(-1, 1), entries.map { it.rar5ReplayIndex })
+            val entries = LowSpaceRarFormat.parse(access, relaxed).entries
+            assertEquals(listOf(-1, 1), entries.map { it.rarReplayIndex })
             val history = entries.first().dataOffset.toInt()
             val tail = entries.last().memberStartOffset.toInt()
             val engine = LowSpaceZipEngine(journal, relaxed, archiveAccess = access)
@@ -1261,6 +1273,29 @@ class LowSpaceZipEngineTest {
                 assertArrayEquals(original.copyOf().apply { this[history] = (this[history].toInt() xor 1).toByte() }, access.bytes)
             }
         }
+        for (original in listOf(rar4, rar5)) {
+            val dest = tmp.newFolder()
+            val selected = File(tmp.root, "pinned/solid-resume.rar")
+            val access = MemoryArchiveAccess(selected, original, testDevice(dest))
+            val engine = LowSpaceZipEngine(tmp.newFolder(), relaxed, archiveAccess = access)
+            var pause = false
+            val first = engine.run(selected, dest, false, onProgress = {
+                if (it.phase == LowSpacePhase.SHRINKING) pause = true
+            }, isCancelled = { pause })
+            assertTrue(first.toString(), first is LowSpaceRunResult.Paused)
+            assertEquals(1, engine.inspect(selected, dest).fileCount)
+            assertTrue(access.length < original.size)
+            val expected = ByteArray(17 * 1024 * 1024)
+            assertArrayEquals(expected, File(dest, "f1.bin").readBytes())
+            assertFalse(File(dest, "f0.bin").exists())
+            val resumed = engine.run(selected, dest, false)
+            assertTrue(resumed.toString(), resumed is LowSpaceRunResult.Completed)
+            assertArrayEquals(expected, File(dest, "f0.bin").readBytes())
+            val prefix = if (original === rar4) LowSpaceRarFormat.PREFIX_SIZE else LowSpaceRar5.PREFIX_SIZE
+            val trailer = if (original === rar4) LowSpaceRarFormat.endHeader else LowSpaceRar5.endHeader
+            assertArrayEquals(original.copyOf(prefix.toInt()) + trailer, access.bytes)
+        }
+
     }
 
     @Test

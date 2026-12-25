@@ -238,9 +238,9 @@ fn validate_molt_member(
     Some(())
 }
 
-/// RAR5/7 supports streaming both the packed input and the decoded output. The
-/// virtual source consists of canonical single-volume framing around one original
-/// member on the pinned descriptor. Reading to EOF is mandatory for verification.
+/// RAR4/5/7 can stream both packed input and decoded output. The virtual
+/// source contains a single independent record or one independently started
+/// solid chain on the pinned descriptor. EOF is mandatory for verification.
 pub(crate) struct MoltRarRecord {
     pub legacy: bool,
     pub span: (u64, u64),
@@ -275,13 +275,25 @@ pub(crate) fn stream_molt_rar_source(
         // Match independently parsed physical boundaries and ordinal, and bound
         // the cost of replaying predecessors at every reverse cut.
         const BUDGET: u64 = 256 * 1024 * 1024;
-        if legacy || index >= 64 || replay_bytes > BUDGET || span.1 > BUDGET {
+        if index >= 64 || replay_bytes > BUDGET || span.1 > BUDGET {
             return None;
         }
         let mut total = 0u64;
         let mut selected = false;
         for (i, reference) in archive.member_refs().enumerate() {
+            if !matches!(
+                (legacy, reference),
+                (true, rars::ArchiveMemberRef::Rar15To40(_))
+                    | (false, rars::ArchiveMemberRef::Rar50Plus(_))
+            ) {
+                return None;
+            }
             let member = reference.to_owned();
+            if (i == 0 && (member.is_solid() || member.meta.is_directory))
+                || (i > 0 && !member.meta.is_directory && !member.is_solid())
+            {
+                return None;
+            }
             if i > index
                 || member.meta.is_redirection
                 || member.meta.is_split_before

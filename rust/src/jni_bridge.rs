@@ -1694,7 +1694,58 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceSe
     })
 }
 
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceSevenZLayoutBudgeted<
+    'local,
+>(
+    env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    start: JByteArray<'local>,
+    tail: JByteArray<'local>,
+    offset: jlong,
+    header_budget: jint,
+    entry_budget: jint,
+) -> JString<'local> {
+    with_safe_env(env, |env| {
+        catch_unwind(AssertUnwindSafe(|| {
+            let start = read_content_bytes(env, &start).ok()?;
+            let tail = read_content_bytes(env, &tail).ok()?;
+            let layout = backend::sevenz::molt_sevenz_layout_budgeted(
+                &start.0,
+                &tail.0,
+                offset.try_into().ok()?,
+                header_budget.try_into().ok()?,
+                entry_budget.try_into().ok()?,
+            )?;
+            env.new_string(layout).ok()
+        }))
+        .ok()
+        .flatten()
+        .unwrap_or_default()
+    })
+}
+
 const MOLT_CHUNK: usize = 64 * 1024;
+
+/// ppmd-rust treats UnexpectedEof as successful decoder termination. ZIP
+/// requires a valid range-coder end marker: an attempted non-empty read at
+/// source EOF is corruption, not a permitted way to finish a Molt member.
+struct MoltRequiredMarker<R>(R);
+impl<R: std::io::Read> std::io::Read for MoltRequiredMarker<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let count = self.0.read(buf).map_err(|error| {
+            if error.kind() == std::io::ErrorKind::UnexpectedEof {
+                std::io::ErrorKind::InvalidData.into()
+            } else {
+                error
+            }
+        })?;
+        if count == 0 && !buf.is_empty() {
+            return Err(std::io::ErrorKind::InvalidData.into());
+        }
+        Ok(count)
+    }
+}
 
 struct MoltInput<'env, 'local> {
     env: &'env mut Env<'local>,
@@ -1862,6 +1913,28 @@ fn stream_codec<'local>(
                     sink,
                     size,
                 ),
+                -14 if filter == 0 => {
+                    use std::io::Read;
+                    let mut reader = reader;
+                    let mut properties = [0u8; 2];
+                    reader.read_exact(&mut properties).ok()?;
+                    let properties = u16::from_le_bytes(properties);
+                    let order = u32::from(properties & 0xf) + 1;
+                    let memory_mib = u32::from((properties >> 4) & 0xff) + 1;
+                    let restore = u32::from(properties >> 12);
+                    if !(2..=16).contains(&order) || memory_mib > 32 || restore > 1 {
+                        return None;
+                    }
+                    let decoder = ppmd_rust::Ppmd8Decoder::new(
+                        MoltRequiredMarker(reader),
+                        order,
+                        memory_mib * 1024 * 1024,
+                        restore.into(),
+                    )
+                    .ok()?;
+                    pump_decoder(decoder, |d| &mut d.get_mut().0, sink, size)
+                }
+
                 4096..=33_554_432 => pump_filtered(
                     lzma_rust2::Lzma2Reader::new(reader, codec as u32, None),
                     |d| d.inner_mut(),
@@ -1871,6 +1944,166 @@ fn stream_codec<'local>(
                 ),
                 _ => None,
             }
+        }))
+        .ok()
+        .flatten()
+        .is_some()
+    })
+}
+
+// 7z folder coder graphs need a dedicated bounded decoder: unlike a ZIP
+// member, LZMA1 properties are in the 7z index and a folder can include a
+// chain of length-preserving filters. Keep ownership of each decoder so
+// its exact input consumption can be checked at EOF.
+type MoltBuf<'env, 'local> = std::io::BufReader<MoltInput<'env, 'local>>;
+enum MoltSevenZDecoder<'env, 'local> {
+    Copy(Box<MoltBuf<'env, 'local>>),
+    Deflate(Box<flate2::bufread::DeflateDecoder<MoltBuf<'env, 'local>>>),
+    Bzip2(Box<bzip2::bufread::BzDecoder<MoltBuf<'env, 'local>>>),
+    Zstd(Box<zstd::stream::read::Decoder<'static, MoltBuf<'env, 'local>>>),
+    Lzma1(Box<lzma_rust2::LzmaReader<MoltBuf<'env, 'local>>>),
+    Lzma2(Box<lzma_rust2::Lzma2Reader<MoltBuf<'env, 'local>>>),
+    Bcj(Box<lzma_rust2::filter::bcj::BcjReader<Box<Self>>>),
+    Delta(Box<lzma_rust2::filter::delta::DeltaReader<Box<Self>>>),
+}
+
+impl std::io::Read for MoltSevenZDecoder<'_, '_> {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        match self {
+            Self::Copy(reader) => reader.read(out),
+            Self::Deflate(reader) => reader.read(out),
+            Self::Bzip2(reader) => reader.read(out),
+            Self::Zstd(reader) => reader.read(out),
+            Self::Lzma1(reader) => reader.read(out),
+            Self::Lzma2(reader) => reader.read(out),
+            Self::Bcj(reader) => reader.read(out),
+            Self::Delta(reader) => reader.read(out),
+        }
+    }
+}
+
+impl<'env, 'local> MoltSevenZDecoder<'env, 'local> {
+    fn input(&mut self) -> &mut MoltBuf<'env, 'local> {
+        match self {
+            Self::Copy(reader) => reader,
+            Self::Deflate(reader) => reader.get_mut(),
+            Self::Bzip2(reader) => reader.get_mut(),
+            Self::Zstd(reader) => reader.get_mut(),
+            Self::Lzma1(reader) => reader.inner_mut(),
+            Self::Lzma2(reader) => reader.inner_mut(),
+            Self::Bcj(reader) => reader.inner_mut().input(),
+            Self::Delta(reader) => reader.inner_mut().input(),
+        }
+    }
+
+    fn verify_finished(self) -> Option<()> {
+        match self {
+            // LZMA1 has an additional private read-ahead buffer. Outer EOF
+            // alone does not prove that the packed extent was consumed.
+            Self::Lzma1(reader) => {
+                let (reader, unused) = reader.into_parts();
+                (unused.is_empty() && reader.buffer().is_empty()).then_some(())
+            }
+            Self::Bcj(reader) => reader.into_inner().verify_finished(),
+            Self::Delta(reader) => reader.into_inner().verify_finished(),
+            _ => Some(()), // pump_decoder_checked checked the outer buffer.
+        }
+    }
+
+    fn filter(self, spec: i64) -> Option<Self> {
+        use lzma_rust2::filter::{bcj::BcjReader, delta::DeltaReader};
+        let (tag, offset) = backend::sevenz::molt_filter_descriptor(spec)?;
+        let reader = Box::new(self);
+        let bcj = match tag {
+            1..=256 => {
+                return Some(Self::Delta(Box::new(DeltaReader::new(
+                    reader,
+                    tag as usize,
+                ))));
+            }
+            -1 => BcjReader::new_x86(reader, offset),
+            -2 => BcjReader::new_arm(reader, offset),
+            -3 => BcjReader::new_arm_thumb(reader, offset),
+            -4 => BcjReader::new_arm64(reader, offset),
+            -5 => BcjReader::new_ppc(reader, offset),
+            -6 => BcjReader::new_sparc(reader, offset),
+            -7 => BcjReader::new_ia64(reader, offset),
+            -8 => BcjReader::new_riscv(reader, offset),
+            _ => return None,
+        };
+        Some(Self::Bcj(Box::new(bcj)))
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceStreamSevenZCodec<
+    'local,
+>(
+    env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    source: jni::objects::JObject<'local>,
+    sink: jni::objects::JObject<'local>,
+    codec: jint,
+    properties: JByteArray<'local>,
+    filters: JLongArray<'local>,
+    size: jlong,
+) -> jboolean {
+    use MoltSevenZDecoder as Decoder;
+    with_safe_env(env, |env| {
+        catch_unwind(AssertUnwindSafe(|| {
+            if size < 0 || properties.len(env).ok()? > 5 || filters.len(env).ok()? > 16 {
+                return None;
+            }
+            let properties = env.convert_byte_array(&properties).ok()?;
+            let mut chain = vec![0i64; filters.len(env).ok()?];
+            filters.get_region(env, 0, &mut chain).ok()?;
+            if codec != -20 && !properties.is_empty() {
+                return None;
+            }
+            let input = MoltInput {
+                array: env.new_byte_array(MOLT_CHUNK).ok()?,
+                source,
+                env,
+                scratch: vec![0; MOLT_CHUNK],
+            };
+            let reader = std::io::BufReader::with_capacity(MOLT_CHUNK, input);
+            let mut decoder = match codec {
+                -4 => Decoder::Copy(Box::new(reader)),
+                -1 => Decoder::Deflate(Box::new(flate2::bufread::DeflateDecoder::new(reader))),
+                -2 => Decoder::Bzip2(Box::new(bzip2::bufread::BzDecoder::new(reader))),
+                -3 => {
+                    let mut decoder = zstd::stream::read::Decoder::with_buffer(reader)
+                        .ok()?
+                        .single_frame();
+                    decoder.window_log_max(25).ok()?;
+                    Decoder::Zstd(Box::new(decoder))
+                }
+                -20 => {
+                    let (props, dictionary) = backend::sevenz::molt_lzma1_properties(&properties)?;
+                    let mut decoder = lzma_rust2::LzmaReader::new_with_props(
+                        reader,
+                        size as u64,
+                        props,
+                        dictionary,
+                        None,
+                    )
+                    .ok()?;
+                    // Accept the standard bounded stream with or without its
+                    // optional end marker, but never a relaxed/truncated one.
+                    decoder.set_relaxed_end_condition(false);
+                    Decoder::Lzma1(Box::new(decoder))
+                }
+                4096..=33_554_432 => Decoder::Lzma2(Box::new(lzma_rust2::Lzma2Reader::new(
+                    reader,
+                    codec as u32,
+                    None,
+                ))),
+                _ => return None,
+            };
+            for spec in chain {
+                decoder = decoder.filter(spec)?;
+            }
+            pump_decoder_checked(decoder, Decoder::input, sink, size)?.verify_finished()
         }))
         .ok()
         .flatten()

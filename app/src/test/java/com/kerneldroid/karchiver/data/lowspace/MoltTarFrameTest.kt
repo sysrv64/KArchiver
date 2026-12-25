@@ -326,7 +326,62 @@ class MoltTarFrameTest {
         assertTrue(journal.listFiles()!!.isEmpty())
     }
 
-    @Test fun largeWrappedTarCountsScratchAndAcceptsSplitGzipFrames() {
+    @Test fun wrappedTarReplayRejectsChangedContentBeforePublicationAndCleansStagedFiles() {
+        org.junit.Assume.assumeTrue(LowSpaceRustBridge.isAvailable())
+        val raw = ByteArray(10 * 1024 * 1024).also { java.util.Random(19).nextBytes(it) }
+        val tar = java.io.ByteArrayOutputStream().apply {
+            appendTar(this, "first.txt", "first".toByteArray())
+            appendTar(this, "large.dat", raw)
+            write(ByteArray(1024))
+        }.toByteArray()
+        val packed = gzip(tar)
+        val changed = packed.clone().apply {
+            val late = size - 4000
+            this[late] = (this[late].toInt() xor 1).toByte()
+        }
+        val src = tmp.newFile("replay.tar.gz").apply { writeBytes(packed) }
+        val journal = tmp.newFolder()
+        val dest = tmp.newFolder()
+        val engine = LowSpaceZipEngine(journal)
+        var observedReplay = false
+        val result = engine.run(src, dest, deleteEmptyZip = false, onProgress = {
+            if (!observedReplay && it.phase == LowSpacePhase.EXTRACTING && it.currentEntry == "large.dat") {
+                observedReplay = true
+                src.writeBytes(changed)
+            }
+        })
+        assertTrue(observedReplay)
+        assertTrue(result.toString(), result is LowSpaceRunResult.Failed)
+        assertArrayEquals(changed, src.readBytes())
+        assertTrue(dest.listFiles()!!.isEmpty())
+        assertTrue(journal.listFiles()!!.isEmpty())
+    }
+
+    @Test fun cancellingWrappedTarReplayJoinsDecoderAndRemovesTemporaryFiles() {
+        org.junit.Assume.assumeTrue(LowSpaceRustBridge.isAvailable())
+        val raw = ByteArray(9 * 1024 * 1024).also { java.util.Random(23).nextBytes(it) }
+        val tar = java.io.ByteArrayOutputStream().apply {
+            appendTar(this, "first.txt", "first".toByteArray())
+            appendTar(this, "payload.dat", raw)
+            write(ByteArray(1024))
+        }.toByteArray()
+        val packed = gzip(tar)
+        val src = tmp.newFile("paused.tar.gz").apply { writeBytes(packed) }
+        val journal = tmp.newFolder()
+        val dest = tmp.newFolder()
+        val engine = LowSpaceZipEngine(journal)
+        val cancel = java.util.concurrent.atomic.AtomicBoolean(false)
+        val result = engine.run(src, dest, deleteEmptyZip = false, onProgress = {
+            if (it.phase == LowSpacePhase.EXTRACTING && it.currentEntry == "payload.dat") cancel.set(true)
+        }, isCancelled = cancel::get)
+        assertTrue(result.toString(), result is LowSpaceRunResult.Paused)
+        assertArrayEquals(packed, src.readBytes())
+        assertTrue(dest.listFiles()!!.isEmpty())
+        assertTrue(journal.listFiles()!!.isEmpty())
+        assertTrue(Thread.getAllStackTraces().keys.none { it.name == "Molt-TAR-decoder" && it.isAlive })
+    }
+
+    @Test fun largeWrappedTarStreamsWithoutScratchAndAcceptsSplitGzipFrames() {
         org.junit.Assume.assumeTrue(LowSpaceRustBridge.isAvailable())
         val raw = ByteArray(9 * 1024 * 1024).also { java.util.Random(2).nextBytes(it) }
         val tar = java.io.ByteArrayOutputStream().apply {
@@ -345,7 +400,13 @@ class MoltTarFrameTest {
         val plan = engine.inspect(src, dest)
         assertTrue(plan.toString(), plan.eligible)
         assertEquals(92, plan.fileCount)
-        assertTrue(plan.lowSpaceRequiredBytes >= raw.size.toLong() + tar.size + 16L * 1024 * 1024)
+        assertEquals(plan.normalRequiredBytes, plan.lowSpaceRequiredBytes)
+        assertTrue(plan.lowSpaceRequiredBytes >= raw.size.toLong() + 16L * 1024 * 1024)
+        assertTrue(plan.lowSpaceRequiredBytes < raw.size.toLong() + tar.size + 16L * 1024 * 1024)
+        // The read-only scan does not need a writable journal or a decoded spool.
+        val unwritableScratch = tmp.newFile()
+        val noScratch = LowSpaceZipEngine(unwritableScratch).inspect(src, dest)
+        assertTrue(noScratch.toString(), noScratch.eligible)
         assertTrue(dir.listFiles()!!.isEmpty())
         val result = engine.run(src, dest, deleteEmptyZip = false)
         assertTrue(result.toString(), result is LowSpaceRunResult.Completed)

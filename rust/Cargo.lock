@@ -649,6 +649,7 @@ dependencies = [
  "libc",
  "lz4_flex 0.14.2",
  "lzma-rust2 0.26.1",
+ "ppmd-rust",
  "rars",
  "serde",
  "serde_json",

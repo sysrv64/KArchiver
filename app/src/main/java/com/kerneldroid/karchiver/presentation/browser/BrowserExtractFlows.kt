@@ -76,6 +76,7 @@ import com.kerneldroid.karchiver.data.elevation.isAndroidSystemPath
 import com.kerneldroid.karchiver.data.elevation.lowSpaceSourceComponents
 import com.kerneldroid.karchiver.data.formatBytes
 import com.kerneldroid.karchiver.data.lowspace.AndroidLowSpaceArchiveAccess
+import com.kerneldroid.karchiver.data.lowspace.directNamedIdentity
 import com.kerneldroid.karchiver.data.lowspace.LowSpaceArchiveAccess
 import com.kerneldroid.karchiver.data.lowspace.LowSpaceDiscardResult
 import com.kerneldroid.karchiver.data.lowspace.LowSpaceFailure
@@ -470,8 +471,8 @@ internal fun BrowserExtractFlows(
                 else -> inspectedLowSpacePlan?.takeIf { it.access == access }?.identity
             }
             activeLowSpaceDestination = dest
-            // Retain the inspected/journalled actor even if pause is requested before
-            // the worker opens its FD. A direct run has no descriptor identity.
+            // Retain the inspected/journalled source identity even if pause is
+            // requested before the worker opens its descriptor.
             activeSourceIdentity = resumeIdentity
             val chosenPassword = password.toCharArray()
             val shouldDeleteEmpty = deleteEmptyZip
@@ -499,7 +500,7 @@ internal fun BrowserExtractFlows(
                     LowSpaceRunResult.Paused(0, 0, 0L)
                 } else if (current.elevationMode != chosenElevation ||
                     (!resumeOnly && !continuePaused && current != access) ||
-                    (current.route != LowSpaceRoute.DIRECT && resumeIdentity == null)
+                    resumeIdentity == null
                 ) {
                     LowSpaceRunResult.Failed(LowSpaceFailure.IO_ERROR, "Storage actor changed")
                 } else withBrowserLowSpaceEngine(
@@ -1225,7 +1226,9 @@ private suspend fun classifyExtractStorage(
     return ExtractStorageAccess(archive, destination, elevationMode, route, document)
 }
 
-private fun createBrowserLowSpaceEngine(journalDir: File, source: LowSpaceArchiveAccess? = null): LowSpaceZipEngine =
+private fun createBrowserLowSpaceEngine(
+    journalDir: File, source: LowSpaceArchiveAccess? = null, expectedDirectIdentity: String? = null
+): LowSpaceZipEngine =
     LowSpaceZipEngine(
         journalDir,
         renameNoReplace = { from, to ->
@@ -1235,7 +1238,8 @@ private fun createBrowserLowSpaceEngine(journalDir: File, source: LowSpaceArchiv
                 2
             }
         },
-        archiveAccess = source
+        archiveAccess = source,
+        expectedDirectIdentity = expectedDirectIdentity
     )
 
 private fun savedLowSpaceActor(identity: String): String? = when {
@@ -1260,7 +1264,10 @@ private suspend fun <T : Any> withBrowserLowSpaceEngine(
     val savedActor = expectedIdentity?.let(::savedLowSpaceActor)
     if (route.route == LowSpaceRoute.DIRECT) {
         if (savedActor != null) return null
-        return action(createBrowserLowSpaceEngine(journalDir), route.archive, null)
+        val canonical = route.archive.canonicalPathOrNull()?.let(::File) ?: return null
+        val identity = runCatching { directNamedIdentity(canonical).toString() }.getOrNull() ?: return null
+        if (expectedIdentity != null && identity != expectedIdentity) return null
+        return action(createBrowserLowSpaceEngine(journalDir, expectedDirectIdentity = identity), route.archive, identity)
     }
     if (route.route == LowSpaceRoute.SAF_SOURCE) {
         val document = route.document ?: return null
