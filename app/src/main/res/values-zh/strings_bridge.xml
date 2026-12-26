@@ -42,7 +42,7 @@
     <string name="low_space_zip_err_ratio_limit">归档超出安全限制（大小、文件数或压缩率）。</string>
     <string name="low_space_zip_err_punch_hole">此压缩格式需要文件系统支持孔洞回收（ext4/F2FS），请使用常规解压。</string>
     <string name="low_space_zip_err_solid">Molt 无法安全地缩减此结构的归档，请使用常规解压。</string>
-    <string name="low_space_zip_err_multi_volume">低空间模式暂不支持分卷归档。</string>
+    <string name="low_space_zip_err_multi_volume">Molt 无法验证支持的分卷集。对于 .zNN 分卷，请选择最后的 .zip；对于带编号的归档，请选择第一卷。</string>
     <string name="low_space_zip_err_method">不支持的压缩方法，请使用常规解压。</string>
     <string name="low_space_zip_err_non_contiguous">归档结构包含额外数据或间隙，请使用常规解压。</string>
     <string name="low_space_zip_err_symlink">Molt 不解压归档中的符号链接或硬链接。</string>
@@ -151,10 +151,11 @@
   <string name="low_space_zip_preserve_metadata">将保留归档级元数据和归档剩余部分。</string>
   <string name="low_space_zip_classic_notice">Molt 在解压前验证选定的末尾 .zip 和全部 .z01–.z99 数据分卷，并保留所有分卷名称，包括已释放的空分卷。仅限直接存储访问。</string>
   <string name="low_space_zip_classic_final_only">若要处理受支持的传统分卷 ZIP，请选择末尾的 .zip，而不是编号的 .z 分卷。</string>
-  <string name="low_space_zip_volume_folders_title">选择分卷文件夹</string>
-  <string name="low_space_zip_volume_folders_description">添加包含编号分卷的文件夹。使用 Molt 前请核对准确路径。仅支持可直接写入的存储空间。</string>
+  <string name="low_space_zip_volume_folders_title">查找归档分卷</string>
+  <string name="low_space_zip_volume_folders_description">同一文件夹中的分卷会被自动检测。如果分卷位于不同位置，请添加相应的文件夹并核对路径。Molt 需要对每个分卷具有直接写入权限。</string>
   <string name="low_space_zip_volume_folders_add">添加文件夹</string>
-  <string name="low_space_zip_volume_folders_invalid">所选文件夹中存在缺失、重复、无效或无法访问的分卷。请添加或移除文件夹后重试。</string>
+  <string name="low_space_zip_volume_folders_invalid">无法一起使用这些分卷。请检查是否有重名、多余或无法访问的文件。</string>
+  <string name="low_space_zip_volume_folders_incomplete">这些文件夹中的分卷尚不完整。请添加存放其余分卷的文件夹。</string>
   <string name="low_space_zip_volume_folders_count">已选择 %1$d 个分卷</string>
   <string name="low_space_zip_volume_folders_use">使用所选分卷</string>
   <string name="low_space_zip_volume_folders_auto">自动检测分卷</string>

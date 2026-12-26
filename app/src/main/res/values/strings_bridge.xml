@@ -42,7 +42,7 @@
     <string name="low_space_zip_err_ratio_limit">Archive exceeds safety limits (size, entry count, or compression ratio).</string>
     <string name="low_space_zip_err_punch_hole">This compressed format requires filesystem hole-punching (ext4/F2FS). Use normal Extract.</string>
     <string name="low_space_zip_err_solid">Molt cannot safely shrink this archive layout. Use normal Extract.</string>
-    <string name="low_space_zip_err_multi_volume">Multi-volume or split archives are not supported in low-space mode.</string>
+    <string name="low_space_zip_err_multi_volume">Molt could not verify a supported volume set. For .zNN parts, select the final .zip; for a numbered archive, select the first part.</string>
     <string name="low_space_zip_err_method">Unsupported archive layout or compression method. Use normal Extract.</string>
     <string name="low_space_zip_err_non_contiguous">Archive layout has gaps or extra data. Use normal Extract.</string>
     <string name="low_space_zip_err_symlink">Molt does not extract symbolic or hard links from archives.</string>
@@ -151,10 +151,11 @@
   <string name="low_space_zip_preserve_metadata">Archive-level metadata will be preserved. The final archive is kept.</string>
   <string name="low_space_zip_classic_notice">Molt verifies the selected final .zip and every .z01–.z99 data volume before extraction, keeping all volume names including empty retired parts. Direct storage only.</string>
   <string name="low_space_zip_classic_final_only">For a supported conventional split ZIP, select the final .zip, not a numbered .z volume.</string>
-  <string name="low_space_zip_volume_folders_title">Choose volume folders</string>
-  <string name="low_space_zip_volume_folders_description">Add the folders containing the numbered parts. Review the exact paths before using Molt. Only direct writable storage is supported.</string>
+  <string name="low_space_zip_volume_folders_title">Locate archive parts</string>
+  <string name="low_space_zip_volume_folders_description">Parts in the same folder are detected automatically. If they are stored separately, add their folders and review the paths. Molt needs direct write access to every part.</string>
   <string name="low_space_zip_volume_folders_add">Add folder</string>
-  <string name="low_space_zip_volume_folders_invalid">The selected folders have missing, duplicate, invalid or inaccessible parts. Add or remove folders and check again.</string>
+  <string name="low_space_zip_volume_folders_invalid">These parts cannot be used together. Check for duplicate names, unexpected parts or inaccessible files.</string>
+  <string name="low_space_zip_volume_folders_incomplete">The set is not complete in these folders. Add the folder containing the remaining parts.</string>
   <string name="low_space_zip_volume_folders_count">Selected volumes: %1$d</string>
   <string name="low_space_zip_volume_folders_use">Use selected volumes</string>
   <string name="low_space_zip_volume_folders_auto">Use automatic volume detection</string>

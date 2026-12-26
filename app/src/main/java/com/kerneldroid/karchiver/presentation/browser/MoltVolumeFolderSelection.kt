@@ -1,5 +1,6 @@
 package com.kerneldroid.karchiver.presentation.browser
 
+import com.kerneldroid.karchiver.data.lowspace.LowSpaceFailure
 import com.kerneldroid.karchiver.data.lowspace.MoltClassicZipAccess
 import com.kerneldroid.karchiver.data.lowspace.MoltSplitArchiveAccess
 import java.io.File
@@ -13,17 +14,37 @@ internal object MoltVolumeFolderSelection {
     const val MAX_FOLDERS = 128
     private const val MAX_SCANNED = 250_000
 
+    sealed interface Scan {
+        data class Ready(val paths: List<File>) : Scan
+        data object Incomplete : Scan
+        data object Invalid : Scan
+    }
+
+    /** Standard extraction does not need a folder picker for an autodetected set.
+     * An unresolved real split must remain discoverable even before Molt is selectable. */
+    fun offerFolders(
+        direct: Boolean, firstNumbered: Boolean, classicCandidate: Boolean,
+        selectedMap: Boolean, moltSelected: Boolean, unresolvedSet: Boolean, failure: LowSpaceFailure? = null,
+    ): Boolean {
+        // The available filenames can be contiguous even when the last disk is absent.
+        // A raw ZIP prefix then looks like NOT_ZIP (its end record lives in the missing part).
+        val incomplete = unresolvedSet || failure == LowSpaceFailure.MULTI_VOLUME ||
+            failure == LowSpaceFailure.BAD_FORMAT || failure == LowSpaceFailure.NOT_ZIP ||
+            failure == LowSpaceFailure.IO_ERROR
+        return selectedMap || (direct && (firstNumbered || classicCandidate) && (moltSelected || incomplete))
+    }
+
     fun resolve(
         anchor: File, folders: List<File>, isCancelled: () -> Boolean = { false },
         allowed: (File) -> Boolean
-    ): List<File>? = runCatching {
+    ): Scan = runCatching {
         val first = anchor.canonicalFile
         require(first.isAbsolute && !Files.isSymbolicLink(anchor.toPath()) && allowed(anchor) && allowed(first) &&
             folders.isNotEmpty() && folders.size <= MAX_FOLDERS && folders.all(allowed))
         val directFolders = folders.map { it.canonicalFile }.distinct()
         require(requireNotNull(first.parentFile) in directFolders)
         val raw = MoltSplitArchiveAccess.isFirst(first.name)
-        require(raw || MoltClassicZipAccess.isFinal(first.name))
+        val classicCount = if (raw) null else requireNotNull(MoltClassicZipAccess.declaredDataParts(first))
         val maxData = if (raw) MoltSplitArchiveAccess.MAX_PARTS else MoltClassicZipAccess.MAX_PARTS - 1
         val expected = (1..maxData).associateBy { number ->
             if (raw) MoltSplitArchiveAccess.partName(first, number).name
@@ -70,13 +91,15 @@ internal object MoltVolumeFolderSelection {
                 }
             }
         }
-        require(found.isNotEmpty() && found.keys.toList() == (1..found.size).toList())
         if (raw) {
-            require(found.size >= 2 && found[1] == first)
-            found.values.toList()
+            require(found[1] == first)
+            if (found.size < 2 || found.lastKey() != found.size) return@runCatching Scan.Incomplete
+            Scan.Ready(found.values.toList())
         } else {
-            require(finalFile == first)
-            found.values.toList() + first
+            val count = checkNotNull(classicCount)
+            require(finalFile == first && found.keys.none { it > count })
+            if (found.size != count) return@runCatching Scan.Incomplete
+            Scan.Ready(found.values.toList() + first)
         }
-    }.getOrNull()
+    }.getOrDefault(Scan.Invalid)
 }

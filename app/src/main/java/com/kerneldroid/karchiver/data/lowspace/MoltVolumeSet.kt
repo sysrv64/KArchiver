@@ -107,13 +107,22 @@ internal fun directMoltNamedIdentity(archive: File, recordedIdentity: String?): 
 
 internal fun directMoltNamedIdentity(
     archive: File, recordedIdentity: String?, explicitVolumePaths: List<File>?
+): String = directMoltNamedIdentity(archive, recordedIdentity, explicitVolumePaths, null)
+
+internal fun directMoltNamedIdentity(
+    archive: File, recordedIdentity: String?, explicitVolumePaths: List<File>?,
+    onClassicCandidate: (() -> Unit)?,
 ): String = when {
     MoltSplitArchiveAccess.isFirst(archive.name) ->
         MoltSplitArchiveAccess.boundIdentity(archive, recordedIdentity, explicitVolumePaths).toString()
     recordedIdentity?.let(MoltClassicZipAccess::isClassicIdentity) == true ||
         (MoltClassicZipAccess.isFinal(archive.name) &&
-            (explicitVolumePaths != null || MoltClassicZipAccess.candidate(archive))) ->
+            (explicitVolumePaths != null || MoltClassicZipAccess.candidate(archive))) -> {
+        // The final EOCD may identify a split even when the data parts are elsewhere.
+        // Report the hint before binding: never use it as authority to open or mutate.
+        onClassicCandidate?.invoke()
         MoltClassicZipAccess.boundIdentity(archive, recordedIdentity, explicitVolumePaths).toString()
+    }
     explicitVolumePaths != null -> throw LowSpaceException(LowSpaceFailure.MULTI_VOLUME, "Unsupported explicit volume map anchor")
     else -> directNamedIdentity(archive).toString()
 }

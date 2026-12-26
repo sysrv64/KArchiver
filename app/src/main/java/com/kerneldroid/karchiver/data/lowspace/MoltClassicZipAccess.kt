@@ -591,16 +591,19 @@ internal class MoltClassicZipAccess private constructor(
 
         /** Never infer a volume set from siblings alone. A conventional final
          * EOCD explicitly names a nonzero disk; unknown geometries remain refused. */
-        fun candidate(final: File): Boolean {
-            if (!isFinal(final.name) || Files.isSymbolicLink(final.toPath())) return false
+        fun candidate(final: File): Boolean = declaredDataParts(final) != null
+
+        /** The final disk ordinal is also the number of preceding .zNN files. */
+        fun declaredDataParts(final: File): Int? {
+            if (!isFinal(final.name) || Files.isSymbolicLink(final.toPath())) return null
             return runCatching {
                 openDirectLowSpaceArchive(final, writable = false).use { file ->
                     val size = minOf(file.length, 22L + 65_535 + ZIP64_FIXED_TAIL).toInt()
                     val tail = ByteArray(size)
                     file.readFully(file.length - size, tail, 0, size)
-                    readFooter(tail).disk in 1L..99L
+                    readFooter(tail).disk.takeIf { it in 1L until MAX_PARTS.toLong() }?.toInt()
                 }
-            }.getOrDefault(false)
+            }.getOrNull()
         }
 
         /**

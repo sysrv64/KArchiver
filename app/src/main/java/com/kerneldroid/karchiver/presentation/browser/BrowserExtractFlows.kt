@@ -388,6 +388,7 @@ internal fun BrowserExtractFlows(
                     browserSpaceScanPermit.withPermit {
                         val inspectionContext = currentCoroutineContext()
                         var inspectedIdentity: String? = null
+                        var classicCandidate = false
                         var inspectedGroupBytes: Long? = null
                         var inspectedGroupLengths: List<Long>? = null
                         val beforeBudget = if (checkMoltSpace) probeDirectSpaceBudget(dest, requireEmpty = false, bindContents = true) else null
@@ -399,6 +400,7 @@ internal fun BrowserExtractFlows(
                             resolver, classified, lowSpaceJournalDir, writable = false,
                             expectedIdentity = selectedSfx?.sourceIdentity,
                             onSplitLengths = { inspectedGroupLengths = it },
+                            onClassicCandidate = { classicCandidate = true },
                             onDescriptorSpaceEvidence = if (beforeBudget == null) null else ({ observed -> checkerDescriptor = observed })
                         ) { engine, source, identity ->
                             inspectedIdentity = identity
@@ -439,7 +441,8 @@ internal fun BrowserExtractFlows(
                         }
                         RoutedLowSpacePlan(
                             inspectionRequest, classified, plan, inspectedIdentity,
-                            inspectedGroupBytes, inspectedGroupLengths, checkedBudget, checkerSourceCurrent, checkerDescriptor
+                            inspectedGroupBytes, inspectedGroupLengths, checkedBudget, checkerSourceCurrent, checkerDescriptor,
+                            classicCandidate = classicCandidate,
                         )
                     }
                 }
@@ -458,6 +461,16 @@ internal fun BrowserExtractFlows(
         val displayRetainsMetadata = displayLowSpacePlan?.retainsArchiveMetadata == true
         val activeVolumeGroup = activeMoltInspection?.identity?.let(::parseMoltVolumeIdentity)
         val groupedMolt = activeVolumeGroup != null
+        val offerVolumeFolders = !recoveryOnly && !isSfx && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+            MoltVolumeFolderSelection.offerFolders(
+                direct = access?.route == LowSpaceRoute.DIRECT,
+                firstNumbered = isSplitFirst,
+                classicCandidate = activeMoltInspection?.classicCandidate == true,
+                selectedMap = explicitVolumePaths != null,
+                moltSelected = useLowSpaceMode,
+                unresolvedSet = activeMoltInspection != null && !groupedMolt,
+                failure = lowSpacePlan?.failure,
+            )
         LaunchedEffect(lowSpacePlan?.retainsArchiveMetadata, groupedMolt) {
             if (lowSpacePlan?.retainsArchiveMetadata == true || groupedMolt) deleteEmptyZip = false
         }
@@ -1037,7 +1050,8 @@ internal fun BrowserExtractFlows(
 
         if (draftVolumeFolders != null && !pickingVolumeFolder) {
             val folders = checkNotNull(draftVolumeFolders)
-            val preview = currentVolumePreview
+            val scan = currentVolumePreview?.scan
+            val paths = (scan as? MoltVolumeFolderSelection.Scan.Ready)?.paths
             AlertDialog(
                 onDismissRequest = { draftVolumeFolders = null },
                 title = { Text(stringResource(R.string.low_space_zip_volume_folders_title)) },
@@ -1059,17 +1073,22 @@ internal fun BrowserExtractFlows(
                             enabled = folders.size < MoltVolumeFolderSelection.MAX_FOLDERS,
                             onClick = { pickingVolumeFolder = true }
                         ) { Text(stringResource(R.string.low_space_zip_volume_folders_add)) }
-                        if (preview == null) {
+                        if (scan == null) {
                             LinearProgressIndicator(Modifier.fillMaxWidth())
-                        } else if (preview.paths == null) {
+                        } else if (scan == MoltVolumeFolderSelection.Scan.Incomplete) {
+                            Text(
+                                stringResource(R.string.low_space_zip_volume_folders_incomplete),
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        } else if (paths == null) {
                             Text(
                                 stringResource(R.string.low_space_zip_volume_folders_invalid),
                                 color = MaterialTheme.colorScheme.error,
                                 style = MaterialTheme.typography.bodySmall
                             )
                         } else {
-                            Text(stringResource(R.string.low_space_zip_volume_folders_count, preview.paths.size))
-                            preview.paths.forEach { part ->
+                            Text(stringResource(R.string.low_space_zip_volume_folders_count, paths.size))
+                            paths.forEach { part ->
                                 Text(part.absolutePath, style = MaterialTheme.typography.bodySmall)
                             }
                         }
@@ -1077,10 +1096,10 @@ internal fun BrowserExtractFlows(
                 },
                 confirmButton = {
                     TextButton(
-                        enabled = preview?.paths != null,
+                        enabled = paths != null,
                         onClick = {
-                            val paths = currentVolumePreview?.paths ?: return@TextButton
-                            explicitVolumePaths = paths.toList()
+                            val current = currentVolumePreview?.scan as? MoltVolumeFolderSelection.Scan.Ready ?: return@TextButton
+                            explicitVolumePaths = current.paths.toList()
                             extractDeleteAfter = false
                             deleteEmptyZip = false
                             draftVolumeFolders = null
@@ -1379,26 +1398,6 @@ internal fun BrowserExtractFlows(
                                             )
                                         }
                                     }
-                                    if (!recoveryOnly && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
-                                        !isSfx && (isSplitFirst || MoltClassicZipAccess.isFinal(file.name))
-                                    ) {
-                                        TextButton(onClick = {
-                                            val initial = file.parentFile ?: currentDir
-                                            draftVolumeFolders = (listOf(initial) +
-                                                explicitVolumePaths.orEmpty().mapNotNull { it.parentFile }).distinct()
-                                        }) {
-                                            Text(stringResource(R.string.low_space_zip_volume_folders_title))
-                                        }
-                                        explicitVolumePaths?.let { selected ->
-                                            Text(
-                                                stringResource(R.string.low_space_zip_volume_folders_count, selected.size),
-                                                style = MaterialTheme.typography.bodySmall
-                                            )
-                                            TextButton(onClick = { explicitVolumePaths = null }) {
-                                                Text(stringResource(R.string.low_space_zip_volume_folders_auto))
-                                            }
-                                        }
-                                    }
                                     Text(stringResource(R.string.browser_destination), style = MaterialTheme.typography.labelLarge)
                                     ExtractDestRow(
                                         selected = extractDest == ExtractDest.HERE,
@@ -1497,6 +1496,24 @@ internal fun BrowserExtractFlows(
                                         }
                                     }
 
+                                    if (offerVolumeFolders) {
+                                        TextButton(onClick = {
+                                            val initial = file.parentFile ?: currentDir
+                                            draftVolumeFolders = (listOf(initial) +
+                                                explicitVolumePaths.orEmpty().mapNotNull { it.parentFile }).distinct()
+                                        }) {
+                                            Text(stringResource(R.string.low_space_zip_volume_folders_title))
+                                        }
+                                        explicitVolumePaths?.let { selected ->
+                                            Text(
+                                                stringResource(R.string.low_space_zip_volume_folders_count, selected.size),
+                                                style = MaterialTheme.typography.bodySmall
+                                            )
+                                            TextButton(onClick = { explicitVolumePaths = null }) {
+                                                Text(stringResource(R.string.low_space_zip_volume_folders_auto))
+                                            }
+                                        }
+                                    }
                                 }
 
                                 if (recoverySupported && (
@@ -2103,7 +2120,7 @@ private data class SplitMoltConfirmation(
     val paths: List<String> = emptyList(),
 )
 
-private data class VolumeFolderPreview(val request: Any, val paths: List<File>?)
+private data class VolumeFolderPreview(val request: Any, val scan: MoltVolumeFolderSelection.Scan)
 
 private data class RoutedOrdinarySpace(val request: Any, val result: BrowserOrdinarySpaceResult)
 private data class RoutedMoltSpace(val request: Any, val result: SpaceCheckResult)
@@ -2115,6 +2132,7 @@ private data class RoutedLowSpacePlan(
     val checkerBudget: DirectSpaceBudget? = null,
     val checkerSourceCurrent: (() -> Boolean)? = null,
     val checkerDescriptor: MoltDescriptorSpaceEvidence? = null,
+    val classicCandidate: Boolean = false,
 )
 
 private data class MoltDescriptorSpaceEvidence(val stamp: SpaceStamp, val transportSession: Any)
@@ -2258,6 +2276,7 @@ private suspend fun <T : Any> withBrowserLowSpaceEngine(
     expectedSplitSize: Long? = null,
     expectedSplitLengths: List<Long>? = null,
     onSplitLengths: ((List<Long>?) -> Unit)? = null,
+    onClassicCandidate: (() -> Unit)? = null,
     onCommittedOutputs: ((List<File>) -> Unit)? = null,
     onDescriptorSpaceEvidence: ((MoltDescriptorSpaceEvidence?) -> Unit)? = null,
     action: (LowSpaceZipEngine, File, String?) -> T
@@ -2283,7 +2302,9 @@ private suspend fun <T : Any> withBrowserLowSpaceEngine(
     if (route.route == LowSpaceRoute.DIRECT) {
         if (savedActor != null) return null
         val canonical = route.archive.canonicalPathOrNull()?.let(::File) ?: return null
-        val identity = runCatching { directMoltNamedIdentity(canonical, expectedIdentity, route.explicitVolumePaths) }.getOrNull() ?: return null
+        val identity = runCatching {
+            directMoltNamedIdentity(canonical, expectedIdentity, route.explicitVolumePaths, onClassicCandidate)
+        }.getOrNull() ?: return null
         if (expectedIdentity != null && identity != expectedIdentity) return null
         val vector = parseMoltVolumeIdentity(identity)
         val lengths = if (vector != null) {
