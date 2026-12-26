@@ -41,6 +41,15 @@ internal class AndroidLowSpaceArchiveAccess private constructor(
         false
     }
 
+    override fun denseAllocationUnit(): Long? {
+        // Explicit mixed-volume admission is direct-only. Never use this
+        // optional estimate to infer access rights for a provider/broker.
+        if (identity != "$device:$inode" || !verifyNamedSource()) return null
+        val size = length
+        val unit = LowSpaceRustBridge.denseAllocationFd(descriptor.fd, device, inode, size)
+        return unit.takeIf { verifyNamedSource() && length == size }
+    }
+
     override fun tryExclusiveLock(): LowSpaceAdvisoryLock {
         if (!writable) return LowSpaceAdvisoryLock.UNAVAILABLE
         pinnedStat()

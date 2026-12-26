@@ -523,10 +523,14 @@ class LowSpaceZipEngine(
                 } else null
                 when (kind) {
                     LowSpaceFormatKind.ZIP -> inspectZip(archive, destDir, src, freeBytes, selectedSfx, pinned.classicAccess,
-                        creditReclaim = pinned.splitAccess?.spansDevices != true && pinned.classicAccess?.spansDevices != true)
+                        creditReclaim = pinned.splitAccess?.spansDevices != true && pinned.classicAccess?.spansDevices != true,
+                        anchorForecast = pinned.splitAccess?.anchorReclaimForecast { checkCancellation(isCancelled) }
+                            ?: pinned.classicAccess?.anchorReclaimForecast { checkCancellation(isCancelled) })
                     LowSpaceFormatKind.TAR, LowSpaceFormatKind.RAR, LowSpaceFormatKind.SEVEN_Z -> withRecoveryPassword(password) { pw ->
                         inspectStored(archive, destDir, src, freeBytes, kind, password = pw,
-                            splitCapacity = pinned.splitAccess?.segmentCapacity, creditReclaim = pinned.splitAccess?.spansDevices != true)
+                            splitCapacity = pinned.splitAccess?.segmentCapacity, creditReclaim = pinned.splitAccess?.spansDevices != true,
+                            anchorForecast = if (kind == LowSpaceFormatKind.RAR)
+                                pinned.splitAccess?.anchorReclaimForecast { checkCancellation(isCancelled) } else null)
                     }
                     LowSpaceFormatKind.TAR_GZ,
                     LowSpaceFormatKind.TAR_BZ2,
@@ -585,7 +589,8 @@ class LowSpaceZipEngine(
     private fun inspectZip(
         archive: File, destDir: File, src: RandomAccessSource, freeBytes: Long, selectedSfx: ParsedZip64? = null,
         classic: MoltClassicZipAccess? = null,
-        creditReclaim: Boolean = true
+        creditReclaim: Boolean = true,
+        anchorForecast: MoltAnchorReclaimForecast? = null
     ): LowSpacePlan {
         val parsed = selectedSfx ?: LowSpaceZipFormat.parseForExtraction(src, limits)
         LowSpaceZipFormat.requireUnsignedSfxPrefix(src, parsed.leadingBytes)
@@ -641,10 +646,24 @@ class LowSpaceZipEngine(
         }
         val reserve = computeReserveBytes(parsed.cdSize, parsed.archiveSize)
         val peak = ReversePeak()
-        for (entry in parsed.physicalEntries.asReversed()) {
+        var retainedDirectory = if (anchorForecast == null) 0L else parsed.physicalEntries.sumOf { it.centralRecordLength.toLong() }
+        val anchorPeak = AnchorPeak(parsed.archiveSize)
+        for (index in parsed.physicalEntries.indices.reversed()) {
+            val entry = parsed.physicalEntries[index]
+            val reclaimed = if (creditReclaim) {
+                entry.endOffset - entry.localOffset + entry.centralRecordLength
+            } else if (anchorForecast != null) {
+                retainedDirectory -= entry.centralRecordLength.toLong()
+                val boundary = if (index == 0) parsed.leadingBytes else entry.localOffset
+                val trailerBytes = parsed.projectedTrailerSize(index, boundary, retainedDirectory)
+                val nextSize = Math.addExact(boundary, trailerBytes)
+                val cumulative = if (classic == null) anchorForecast.raw(nextSize)
+                    else anchorForecast.classic(boundary, trailerBytes)
+                anchorPeak.advance(nextSize, cumulative)
+            } else 0L
             peak.append(
                 output = if (entry.isDirectory) 0L else entry.uncompressedSize,
-                reclaimed = if (creditReclaim) entry.endOffset - entry.localOffset + entry.centralRecordLength else 0L
+                reclaimed = reclaimed
             )
         }
         val markedReserve = safeAdd(reserve, markerAllowance(parsed.physicalEntries.asSequence()
@@ -707,7 +726,8 @@ class LowSpaceZipEngine(
         archive: File, destDir: File, src: RandomAccessSource, freeBytes: Long, kind: LowSpaceFormatKind,
         frame: MoltFrame? = null,
         password: ByteArray? = null, splitCapacity: Long? = null,
-        creditReclaim: Boolean = true
+        creditReclaim: Boolean = true,
+        anchorForecast: MoltAnchorReclaimForecast? = null
     ): LowSpacePlan {
         val parsed = storedLayout(src, kind, frame, archive.name, password, splitCapacity)
         var files = 0
@@ -752,10 +772,19 @@ class LowSpaceZipEngine(
                 peak.append(costs.sum(), if (creditReclaim) group.reclaimed else 0L, costs.max())
             }
         } else {
-            for (entry in parsed.entries.asReversed()) {
+            val anchorPeak = AnchorPeak(parsed.archiveSize)
+            for (index in parsed.entries.indices.reversed()) {
+                val entry = parsed.entries[index]
+                val reclaimed = if (creditReclaim && frame == null && entry.substream == 0) {
+                    entry.memberEndOffset - entry.memberStartOffset
+                } else if (!creditReclaim && anchorForecast != null && parsed.rarVolumeSet && frame == null && entry.substream == 0) {
+                    val boundary = if (index == 0) parsed.rarEmptyBoundary else entry.memberStartOffset
+                    val nextSize = Math.addExact(boundary, MoltRar5Volumes.endHeader.size.toLong())
+                    anchorPeak.advance(nextSize, anchorForecast.raw(nextSize))
+                } else 0L
                 peak.append(
                     output = if (entry.isDirectory) 0L else entry.size,
-                    reclaimed = if (creditReclaim && frame == null && entry.substream == 0) entry.memberEndOffset - entry.memberStartOffset else 0L,
+                    reclaimed = reclaimed,
                     copyBytes = when {
                         frame != null -> largest
                         entry.substream == 0 -> entry.sevenZ?.sizes?.maxOrNull() ?: entry.size
@@ -4330,6 +4359,22 @@ class LowSpaceZipEngine(
         val dev = Files.getAttribute(file.toPath(), "unix:dev")
         val ino = Files.getAttribute(file.toPath(), "unix:ino")
         "$dev:$ino"
+    }
+
+    /** Track cumulative allocation evidence across a decreasing sequence of
+     * feasible physical EOF projections. No cut, no credit; each retired
+     * anchor block can be counted at most once. */
+    private class AnchorPeak(initialSize: Long) {
+        private var previousSize = initialSize
+        private var credited = 0L
+
+        fun advance(nextSize: Long, cumulative: Long?): Long {
+            if (cumulative == null || nextSize >= previousSize || cumulative < credited) return 0L
+            val delta = cumulative - credited
+            previousSize = nextSize
+            credited = cumulative
+            return delta
+        }
     }
 
     /**

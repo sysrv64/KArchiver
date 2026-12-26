@@ -285,8 +285,9 @@ class MoltExplicitVolumesTest {
             val plan = e.inspect(parts.first(), dest, availableBytesOverride = 0)
             assertTrue(plan.toString(), plan.eligible)
             assertFalse(plan.fitsLowSpace)
-            assertEquals(plan.normalRequiredBytes, plan.lowSpaceRequiredBytes)
-            assertEquals(0L, plan.savedPeakBytes)
+            // A proved dense anchor member may contribute, but no other
+            // device can ever fund the forecast.
+            assertTrue(plan.savedPeakBytes in 0L..parts.first().length())
             val result = e.run(parts.first(), dest)
             assertTrue(result.toString(), result is LowSpaceRunResult.Completed)
             assertOutput(dest, count)
@@ -363,7 +364,7 @@ class MoltExplicitVolumesTest {
                 expectedVolumeLengths = vector.namedPhysicalLengths(anchor))
             val plan = e.inspect(anchor, dest)
             assertTrue(plan.toString(), plan.eligible)
-            assertEquals(plan.normalRequiredBytes, plan.lowSpaceRequiredBytes)
+            assertTrue(plan.savedPeakBytes in 0L..anchor.length())
             var pause = false
             val stopped = e.run(anchor, dest, onProgress = {
                 if (it.phase == LowSpacePhase.SHRINKING) pause = true

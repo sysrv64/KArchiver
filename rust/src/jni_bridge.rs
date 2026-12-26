@@ -3585,6 +3585,94 @@ mod molt_descriptor_flag_tests {
     }
 }
 
+/// Read-only FIEMAP of an already pinned exact descriptor. A missing,
+/// unsupported, sparse, or ambiguous map returns zero additional credit.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceDenseAllocationFd<
+    'local,
+>(
+    _env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    fd: jint,
+    dev: jlong,
+    ino: jlong,
+    length: jlong,
+) -> jlong {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        use std::os::fd::FromRawFd;
+        if fd < 0 || length <= 0 {
+            return 0;
+        }
+        catch_unwind(AssertUnwindSafe(|| {
+            // SAFETY: dup owns a separate handle to the already pinned file.
+            let copy = unsafe { libc::dup(fd) };
+            if copy < 0 {
+                return 0;
+            }
+            let file = unsafe { std::fs::File::from_raw_fd(copy) };
+            crate::molt_reclaim::dense_allocation_unit(&file, dev as u64, ino as u64, length as u64)
+                .map_or(0, |unit| unit as jlong)
+        }))
+        .unwrap_or(0)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    {
+        let _ = (fd, dev, ino, length);
+        0
+    }
+}
+
+/// Host Java channels cannot expose their FD without reflection. Open only
+/// the exact regular named source, no-follow/no-create/read-only, and verify
+/// its dev/ino/EOF on the native descriptor before FIEMAP.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceDenseAllocationPath<
+    'local,
+>(
+    env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    path: JString<'local>,
+    dev: jlong,
+    ino: jlong,
+    length: jlong,
+) -> jlong {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        if length <= 0 {
+            return 0;
+        }
+        with_safe_env(env, |env| {
+            catch_unwind(AssertUnwindSafe(|| {
+                let Ok(name) = read_string(env, &path) else {
+                    return 0;
+                };
+                let Ok(file) = std::fs::OpenOptions::new()
+                    .read(true)
+                    .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
+                    .open(name)
+                else {
+                    return 0;
+                };
+                crate::molt_reclaim::dense_allocation_unit(
+                    &file,
+                    dev as u64,
+                    ino as u64,
+                    length as u64,
+                )
+                .map_or(0, |unit| unit as jlong)
+            }))
+            .unwrap_or(0)
+        })
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (env, path, dev, ino, length);
+        0
+    }
+}
+
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspacePunchHoleFd<
     'local,

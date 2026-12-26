@@ -19,6 +19,10 @@ interface LowSpaceArchiveAccess : RandomAccessSource {
     fun verifyNamedSource(): Boolean
     /** Best-effort source filesystem timestamp, before any destructive cut. */
     fun sourceModifiedMillis(): Long? = null
+    /** Allocation unit only when the entire exact source descriptor has a
+     * proven dense, aligned, unshared extent map. Null grants no extra
+     * forecast credit; this never authorizes a destructive cut. */
+    fun denseAllocationUnit(): Long? = null
     /** Nonblocking cooperative exclusive lock, held until this pinned source is closed.
      * This is not protection against writers that ignore advisory locking. */
     fun tryExclusiveLock(): LowSpaceAdvisoryLock = LowSpaceAdvisoryLock.UNAVAILABLE

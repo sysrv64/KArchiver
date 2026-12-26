@@ -143,6 +143,9 @@ object RustBridge {
     /** Nonblocking flock on an existing pinned fd: 0 acquired, 1 busy, 2 unavailable. */
     @JvmStatic external fun lowspaceTryLockFd(fd: Int): Int
     @JvmStatic external fun lowspaceDescriptorStatusFlags(fd: Int): Int
+    /** Read-only dense allocation evidence; zero means unsupported or unproven. */
+    @JvmStatic external fun lowspaceDenseAllocationFd(fd: Int, dev: Long, ino: Long, length: Long): Long
+    @JvmStatic external fun lowspaceDenseAllocationPath(path: String, dev: Long, ino: Long, length: Long): Long
     @JvmStatic external fun getTaskProgress(taskId: Long): LongArray
     @JvmStatic external fun cancelTask(taskId: Long)
 

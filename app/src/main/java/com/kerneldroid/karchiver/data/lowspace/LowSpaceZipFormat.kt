@@ -165,10 +165,22 @@ internal class ParsedZip64(
         else physicalEntries[retainedPhysicalCount].localOffset
     }
 
+    private fun needsZip64Footer(retainedCount: Int, boundary: Long, directoryBytes: Long): Boolean =
+        retainedCount != 0 && (usesZip64 || retainedCount >= 0xFFFF ||
+            directoryBytes >= SENTINEL_U32 || boundary - offsetBase >= SENTINEL_U32)
+
+    /** Exact size of the replacement directory/footer without allocating or
+     * rebuilding its records. The caller supplies the sum of retained raw
+     * central record lengths in physical-prefix order. */
+    fun projectedTrailerSize(retainedCount: Int, boundary: Long, directoryBytes: Long): Long {
+        require(retainedCount in 0..physicalEntries.size && directoryBytes >= 0L)
+        val footerBytes = if (needsZip64Footer(retainedCount, boundary, directoryBytes)) 56 + 20 else 0
+        return Math.addExact(directoryBytes, (footerBytes + 22 + archiveComment.size).toLong())
+    }
+
     private fun footer(retainedCount: Int, boundary: Long, directoryBytes: Long): ByteArray {
         val storedBoundary = boundary - offsetBase
-        val needsZip64 = retainedCount != 0 && (usesZip64 || retainedCount >= 0xFFFF ||
-            directoryBytes >= SENTINEL_U32 || storedBoundary >= SENTINEL_U32)
+        val needsZip64 = needsZip64Footer(retainedCount, boundary, directoryBytes)
         val extraSize = if (needsZip64) 56 + 20 else 0
         val out = ByteBuffer.allocate(extraSize + 22 + archiveComment.size)
             .order(ByteOrder.LITTLE_ENDIAN)

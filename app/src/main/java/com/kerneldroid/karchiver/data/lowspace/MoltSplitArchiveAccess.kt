@@ -76,6 +76,14 @@ internal class MoltSplitArchiveAccess private constructor(
     val segmentCapacity: Long get() = capacity
     val spansDevices: Boolean get() = identityVector.devices.size > 1
 
+    fun anchorReclaimForecast(checkCancelled: () -> Unit): MoltAnchorReclaimForecast? {
+        if (!spansDevices) return null
+        assertBindings()
+        val forecast = MoltAnchorReclaimForecast.capture(parts, device, capacity, checkCancelled)
+        assertBindings()
+        return forecast
+    }
+
     internal data class SplitIdentity(
         val device: Long,
         val inodes: List<Long>,

@@ -90,6 +90,13 @@ private class HostDirectSource(
         null
     }
 
+    override fun denseAllocationUnit(): Long? {
+        if (!verifyNamedSource()) return null
+        val size = length
+        val unit = LowSpaceRustBridge.denseAllocationPath(archive, device, inode, size)
+        return unit.takeIf { verifyNamedSource() && length == size }
+    }
+
     private var exclusiveLock: FileLock? = null
     override fun tryExclusiveLock(): LowSpaceAdvisoryLock {
         if (!writable) return LowSpaceAdvisoryLock.UNAVAILABLE
