@@ -234,7 +234,19 @@ internal class MoltStageLedger(private val journalDir: File, private val recordL
         withOwnedFile(ticket, writable = false) { it.verifyNamedSource() }
     }.getOrDefault(false)
 
-    private inline fun <T> withOwnedFile(ticket: Ticket, writable: Boolean, action: (LowSpaceArchiveAccess) -> T): T {
+    /** Partial-output recovery owns its own authoritative WAL. Rebind the
+     * exact private ticket, including destination and parent identity. */
+    fun partialTicket(id: String, scope: Scope, target: File): Ticket {
+        if (!privateDirectory() || UUID.fromString(id).toString() != id) throw LowSpaceException(
+            LowSpaceFailure.JOURNAL_CORRUPT, "Invalid partial staging ticket")
+        val ticket = load(File(directory, "$id.ticket")).copy(target = target)
+        if (ticket.scope != scope || ticket.parentIdentity == null ||
+            !validPaths(scope, ticket.file, target, id) || !parentMatches(ticket, allowLegacy = false))
+            throw LowSpaceException(LowSpaceFailure.SOURCE_CHANGED, "Partial staging scope changed")
+        return ticket
+    }
+
+    fun <T> withOwnedFile(ticket: Ticket, writable: Boolean, action: (LowSpaceArchiveAccess) -> T): T {
         if (!validPaths(ticket.scope, ticket.file, ticket.target, ticket.id) || !parentMatches(ticket, allowLegacy = true)) throw LowSpaceException(
             LowSpaceFailure.UNSAFE_PATH, "Molt staging path changed"
         )

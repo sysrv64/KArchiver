@@ -95,13 +95,17 @@ data class PendingLowSpaceJob(
     val recoveryStage: MoltRecoveryStage = MoltRecoveryStage.CUT_INTENT,
     val bytesDone: Long = 0L,
     val bytesDoneExact: Boolean = false,
-    val finalCleanupAuthorized: Boolean = false
+    val finalCleanupAuthorized: Boolean = false,
+    val partialOutputPath: String? = null,
+    val partialTargetPath: String? = null,
+    val partialOutput: Boolean = false,
+    val partialOutputIdentity: String? = null
 )
 
 sealed interface LowSpacePendingStatus {
     data object None : LowSpacePendingStatus
     data object Busy : LowSpacePendingStatus
-    data class Unreadable(val detail: String?) : LowSpacePendingStatus
+    data class Unreadable(val detail: String?, val partialOutput: Boolean = false) : LowSpacePendingStatus
     /** The definitive discard check (including the recorded tail hash) is made on action. */
     data class Pending(val job: PendingLowSpaceJob, val discardCandidate: Boolean) : LowSpacePendingStatus
 }
@@ -162,6 +166,14 @@ class LowSpaceZipEngine(
     private val expectedVolumeLengths = expectedVolumeLengths?.toList()
     private val journal = LowSpaceZipJournal(journalDir)
     private val stageLedger = MoltStageLedger(journalDir)
+    private val partialJournal = MoltPartialJournal(journalDir)
+    private fun partialPending(): PendingLowSpaceJob {
+        val record = partialJournal.read()
+        val identity = record.ticket?.let { stageLedger.partialTicket(it,record.scope,record.target).identity.toString() }
+        return record.pending().copy(partialOutputIdentity=identity)
+    }
+    private fun partialEngine(progress: (LowSpaceProgress) -> Unit, cancel: () -> Boolean) =
+        MoltPartialGzip(partialJournal, stageLedger, journal, limits, ::queryFreeBytes, progress, cancel, committedOutputObserver)
 
     // A local observer may collect exact files after durable commit. It is
     // never a participant in the cut or recovery proof.
@@ -182,6 +194,7 @@ class LowSpaceZipEngine(
     fun pendingJobStatus(): LowSpacePendingStatus {
         if (operationLock.isHeldByCurrentThread || !operationLock.tryLock()) return LowSpacePendingStatus.Busy
         return try {
+            if (partialJournal.recognizes()) return LowSpacePendingStatus.Pending(partialPending(), false)
             val active = journal.pendingRecord()
             if (active != null) {
                 val job = active.job
@@ -202,7 +215,7 @@ class LowSpaceZipEngine(
                 LowSpacePendingStatus.Pending(job, discardCandidate)
             }
         } catch (e: Exception) {
-            LowSpacePendingStatus.Unreadable(e.message)
+            LowSpacePendingStatus.Unreadable(e.message, runCatching { partialJournal.recognizes() }.getOrDefault(true))
         } finally {
             operationLock.unlock()
         }
@@ -216,10 +229,11 @@ class LowSpaceZipEngine(
     internal fun pendingConflictStatus(): LowSpacePendingStatus {
         if (operationLock.isHeldByCurrentThread || !operationLock.tryLock()) return LowSpacePendingStatus.Busy
         return try {
+            if (partialJournal.recognizes()) return LowSpacePendingStatus.Pending(partialPending(), false)
             journal.conflictJob()?.let { LowSpacePendingStatus.Pending(it, discardCandidate = false) }
                 ?: LowSpacePendingStatus.None
         } catch (e: Exception) {
-            LowSpacePendingStatus.Unreadable(e.message)
+            LowSpacePendingStatus.Unreadable(e.message, runCatching { partialJournal.recognizes() }.getOrDefault(true))
         } finally {
             operationLock.unlock()
         }
@@ -228,6 +242,11 @@ class LowSpaceZipEngine(
     /** Removes only an untouched cut intent, or explicitly forgets a proven
      * committed remainder. Never modifies archive or output bytes. */
     fun discardPendingJob(expectedArchive: File, expectedGeneration: String? = null): LowSpaceDiscardResult = editPendingJob {
+        if (partialJournal.recognizes()) {
+            if (archiveAccess != null) refusePartialAbandon()
+            partialEngine({}, {false}).discardInitial(partialJournal.read(),expectedArchive,expectedGeneration)
+            return@editPendingJob
+        }
         val active = journal.pendingRecord()
         if (active == null) {
             val committed = journal.committedRecord()
@@ -283,6 +302,7 @@ class LowSpaceZipEngine(
 
     /** Explicit opt-out when recovery is blocked; raw recovery evidence remains app-private. */
     fun quarantinePendingJob(): LowSpaceDiscardResult = editPendingJob {
+        refusePartialAbandon()
         journal.quarantine()
     }
 
@@ -367,6 +387,11 @@ class LowSpaceZipEngine(
         expectedGeneration: String? = null,
         password: CharArray? = null
     ): LowSpaceRecoveryResult = recoverExclusive {
+        if(partialJournal.recognizes()) {
+            if (archiveAccess != null) refusePartialAbandon()
+            return@recoverExclusive partialEngine({}, {false}).rollback(partialJournal.read(),expectedArchive,
+                expectedDestination,expectedGeneration)
+        }
         val opened = journal.openIntent() ?: throw LowSpaceException(
             if (journal.committedRecord() != null) LowSpaceFailure.SOURCE_CHANGED else LowSpaceFailure.JOURNAL_CORRUPT,
             "No reversible cut remains"
@@ -413,6 +438,11 @@ class LowSpaceZipEngine(
             journal.abandonActiveCut(checkNotNull(intent.journalGeneration))
             LowSpaceRecoveryResult.RolledBack
         }
+    }
+
+    private fun refusePartialAbandon() {
+        if (partialJournal.recognizes()) throw LowSpaceException(LowSpaceFailure.JOB_PENDING,
+            "Partial output contains retired source bytes; resume the exact recovery instead")
     }
 
     private inline fun recoverExclusive(action: () -> LowSpaceRecoveryResult): LowSpaceRecoveryResult {
@@ -543,7 +573,14 @@ class LowSpaceZipEngine(
                         kind, src, limits, isCancelled = isCancelled
                     ).use { frame ->
                         checkCancellation(isCancelled)
-                        inspectStored(archive, destDir, src, freeBytes, kind, frame)
+                        val ordinary = inspectStored(archive, destDir, src, freeBytes, kind, frame)
+                        if (kind == LowSpaceFormatKind.GZIP && archiveAccess == null &&
+                            MoltPartialGzip.eligible(frame, src.length) &&
+                            MoltPartialGzip.denseSource(archive.canonicalFile,pinned.identity(),src.length) &&
+                            Files.notExists(File(destDir.canonicalFile, archive.name.substringBeforeLast('.')).toPath(), LinkOption.NOFOLLOW_LINKS)) {
+                            val low = minOf(ordinary.lowSpaceRequiredBytes, MoltPartialGzip.estimate(frame, src.length))
+                            ordinary.copy(lowSpaceRequiredBytes=low, copyFallbackRequiredBytes=ordinary.copyFallbackRequiredBytes)
+                        } else ordinary
                     }
                     LowSpaceFormatKind.UNKNOWN -> LowSpacePlan(
                         archive = archive,
@@ -846,6 +883,12 @@ class LowSpaceZipEngine(
         expectedGeneration: String?
     ): LowSpaceRunResult {
         val opened = try {
+            if (partialJournal.recognizes()) {
+                if (archiveAccess != null || explicitVolumePaths != null) throw LowSpaceException(
+                    LowSpaceFailure.SOURCE_CHANGED, "Partial gzip recovery requires the original direct path")
+                return partialEngine(onProgress,isCancelled).resume(partialJournal.read(), expectedArchive,
+                    expectedDestination, expectedGeneration, expectedDirectIdentity)
+            }
             journal.committedRecord()?.let { committed ->
                 requireGeneration(committed.job, expectedGeneration)
                 return resumeCommittedRemainder(committed, onProgress, isCancelled, password, expectedArchive, expectedDestination)
@@ -1286,7 +1329,16 @@ class LowSpaceZipEngine(
                         MoltFrame.open(
                             kind, src, limits, isCancelled = isCancelled
                         ).use { frame ->
-                            runStored(
+                            val direct = (src as? PinnedSource)?.directAccess()
+                            if (kind == LowSpaceFormatKind.GZIP && continuation == null && direct != null &&
+                                archiveAccess == null && MoltPartialGzip.eligible(frame, src.length) &&
+                                MoltPartialGzip.denseSource(archiveCanonical,src.identity(),src.length) &&
+                                Files.notExists(File(destCanonical, archiveCanonical.name.substringBeforeLast('.')).toPath(), LinkOption.NOFOLLOW_LINKS) &&
+                                queryFreeBytes(destCanonical) < inspectStored(archiveCanonical,destCanonical,src,
+                                    queryFreeBytes(destCanonical),kind,frame).normalRequiredBytes &&
+                                queryFreeBytes(destCanonical) >= MoltPartialGzip.estimate(frame,src.length)) {
+                                partialEngine(progressSink,isCancelled).start(direct,destCanonical,frame,deleteSource)
+                            } else runStored(
                                 kind, null, archiveCanonical, destCanonical, src, deleteSource,
                                 checkpoint, progressSink, isCancelled, frame
                             )
@@ -4623,6 +4675,8 @@ class LowSpaceZipEngine(
         private val writable: Boolean,
         private val owned: Boolean = false
     ) : MutableSource {
+        fun directAccess(): LowSpaceArchiveAccess? =
+            access.takeIf { owned && it !is MoltSplitArchiveAccess && it !is MoltClassicZipAccess }
         override val length: Long get() = access.length
         override val splitAccess: MoltSplitArchiveAccess? get() = access as? MoltSplitArchiveAccess
         override val classicAccess: MoltClassicZipAccess? get() = access as? MoltClassicZipAccess

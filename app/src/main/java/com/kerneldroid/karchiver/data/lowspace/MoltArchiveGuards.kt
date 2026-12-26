@@ -30,7 +30,9 @@ internal fun moltJournalAllowsOriginalDeletion(
  * old set: even a now-missing/replaced sibling must remain protected.
  */
 internal fun moltJobContainsArchive(job: PendingLowSpaceJob, selectedCanonicalPath: String): Boolean {
-    if (job.archivePath == selectedCanonicalPath) return true
+    if (job.archivePath == selectedCanonicalPath ||
+        job.partialOutputPath?.equals(selectedCanonicalPath,ignoreCase=true)==true ||
+        job.partialTargetPath?.equals(selectedCanonicalPath,ignoreCase=true)==true) return true
     val anchor = File(job.archivePath)
     if (!anchor.isAbsolute) return false
     val identity = job.sourceIdentity?.let(::parseMoltVolumeIdentity)
@@ -59,10 +61,10 @@ private fun moltReadCandidate(archive: File): Boolean =
         MoltSplitArchiveAccess.isDottedPart(archive.name) || MoltClassicZipAccess.isDataPart(archive.name)
 
 internal fun ordinaryArchiveMayExtract(archive: File, journalDir: File): Boolean =
-    !moltReadCandidate(archive) || ordinaryArchiveMayExtract(archive, LowSpaceZipEngine(journalDir).pendingConflictStatus())
+    ordinaryArchiveMayExtract(archive, LowSpaceZipEngine(journalDir).pendingConflictStatus())
 
 internal fun ordinaryArchiveMayExtract(archive: File, status: LowSpacePendingStatus?): Boolean {
-    if (!moltReadCandidate(archive)) return true
+    if (!moltReadCandidate(archive) && (status as? LowSpacePendingStatus.Pending)?.job?.partialOutput != true) return true
     val selected = runCatching { archive.canonicalPath }.getOrNull()
     return moltJournalAllowsOrdinaryExtract(
         status,

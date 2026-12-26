@@ -60,6 +60,7 @@ private fun conflictIdentity(target: File): DirectSourceIdentity? = runCatching 
 /** Also catch a direct mount/name alias of the recorded single-link source. */
 private fun matchesRecordedIdentity(job: PendingLowSpaceJob, target: File): Boolean {
     val actual = conflictIdentity(target) ?: return false
+    if (job.partialOutputIdentity == actual.toString()) return true
     val saved = job.sourceIdentity ?: return false
     val vector = parseMoltVolumeIdentity(saved)
     if (vector != null) return vector.inodes.indices.any { vector.partIdentity(it) == actual.toString() }
@@ -83,7 +84,8 @@ internal fun moltMutationMayTouch(
     if (status == LowSpacePendingStatus.None) return true
     val job = (status as? LowSpacePendingStatus.Pending)?.job ?: return false
     return runCatching {
-        val recorded = protectedSourceNames(job) + File(job.destDir)
+        val recorded = protectedSourceNames(job) + File(job.destDir) +
+            listOfNotNull(job.partialOutputPath?.let(::File),job.partialTargetPath?.let(::File))
         if (recorded.any { !it.isAbsolute }) return false
         val protected = recorded.map { it.toPath().normalize() }
         val privateRoot = journalDir.canonicalFile.toPath()
@@ -129,7 +131,8 @@ internal fun moltOrdinaryExtractionDestinationAllowed(status: LowSpacePendingSta
         is LowSpacePendingStatus.Pending -> runCatching {
             val target = destination.canonicalFile.toPath()
             !reservesRecordedVolumePath(status.job, target.toFile()) &&
-                (protectedSourceNames(status.job) + File(status.job.destDir)).none { protected ->
+                (protectedSourceNames(status.job) + File(status.job.destDir) +
+                    listOfNotNull(status.job.partialOutputPath?.let(::File),status.job.partialTargetPath?.let(::File))).none { protected ->
                     pathContains(target, protected.toPath().normalize())
                 }
         }.getOrDefault(false)

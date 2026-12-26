@@ -19,7 +19,7 @@ internal class MoltFrame private constructor(
     val tarLayout: StoredArchive? = null,
     private val memberDigests: Map<String, String> = emptyMap(),
     val replacementTrailer: ByteArray? = null,
-    private val gzipRestarts: List<GzipRestart> = emptyList(),
+    internal val gzipRestarts: List<GzipRestart> = emptyList(),
     private val gzipProjections: List<MoltGzipProjection.Candidate> = emptyList()
 ) : Closeable {
     data class GzipRestart(val packedOffset: Long, val decodedOffset: Long)
@@ -272,7 +272,7 @@ internal class MoltFrame private constructor(
             // The native gzip decoder already proves CRC32, ISIZE and exact
             // consumed byte boundaries. Only return restart evidence after the
             // complete stream and the bounded index have been verified.
-            val restartIndex = if (kind == LowSpaceFormatKind.TAR_GZ) LongArray(1 + 4096 * 2) else null
+            val restartIndex = if (kind == LowSpaceFormatKind.TAR_GZ || kind == LowSpaceFormatKind.GZIP) LongArray(1 + 4096 * 2) else null
             val valid = if (restartIndex == null) RustBridge.lowspaceStreamFrame(input, output, codec)
                 else RustBridge.lowspaceStreamFrameRestarts(input, output, codec, restartIndex)
             checkCancelled()

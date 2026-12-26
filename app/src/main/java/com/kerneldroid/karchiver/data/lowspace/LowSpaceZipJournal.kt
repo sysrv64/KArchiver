@@ -87,7 +87,7 @@ internal class LowSpaceZipJournal(private val dir: File) {
     private val privateRoot by lazy { dir.canonicalFile.toPath() }
     private val reservedNames = setOf(
         stateFile.name, tmpStateFile.name, patchFile.name, oldPatchFile.name,
-        progressFile.name, tmpProgressFile.name, MoltStageLedger.DIRECTORY, "${patchFile.name}.tmp", "${oldPatchFile.name}.tmp"
+        progressFile.name, tmpProgressFile.name, MoltStageLedger.DIRECTORY, MoltPartialJournal.PRESENCE, "${MoltPartialJournal.PRESENCE}.tmp", "${patchFile.name}.tmp", "${oldPatchFile.name}.tmp"
     )
 
     fun mayContainJournal(destination: File): Boolean = privateRoot.startsWith(destination.toPath())
@@ -107,7 +107,8 @@ internal class LowSpaceZipJournal(private val dir: File) {
     }
 
     fun hasPending(): Boolean = !Files.notExists(stateFile.toPath(), LinkOption.NOFOLLOW_LINKS) ||
-        !Files.notExists(progressFile.toPath(), LinkOption.NOFOLLOW_LINKS)
+        !Files.notExists(progressFile.toPath(), LinkOption.NOFOLLOW_LINKS) ||
+        !Files.notExists(File(dir,MoltPartialJournal.PRESENCE).toPath(),LinkOption.NOFOLLOW_LINKS)
 
     fun saveIntent(intent: CutIntent): String {
         val previous = authoritativeMetadata(dir)
