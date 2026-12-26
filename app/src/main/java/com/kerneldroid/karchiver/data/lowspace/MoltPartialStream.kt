@@ -169,7 +169,7 @@ internal class MoltPartialStream(
                         requireAbsent(r.target)
                         verifyStage(r,ticket,r.remaining)
                         val part=r.frames[r.remaining-1]
-                        val unit=allocationUnit(r.dest)
+                        val unit=MoltPartialAllocation.forDirectory(r.dest)
                         report(LowSpacePhase.EXTRACTING)
                         ledger.withOwnedFile(ticket,true) { stage ->
                             val existing=ByteArray(256*1024)
@@ -429,7 +429,7 @@ internal class MoltPartialStream(
         }
         private fun reserve(size:Long)=maxOf(16L*1024*1024,(size/100).coerceAtMost(64L*1024*1024))
         fun estimate(frame:MoltFrame,packed:Long,dest:File):Long {
-            val unit=allocationUnit(dest)
+            val unit=MoltPartialAllocation.forDirectory(dest)
             var peak=0L
             for(i in frame.frameRestarts.indices.reversed()) {
                 val a=frame.frameRestarts[i]
@@ -444,24 +444,6 @@ internal class MoltPartialStream(
             return reserve(packed)+peak+2*unit
         }
 
-        // Measure the destination's reported unit each time rather than
-        // persisting an assumed block size in the WAL. This remains an
-        // advisory estimate: on filesystems without exclusive-allocation
-        // proof, shared extents need not actually release the forecast space.
-        private fun allocationUnit(dest:File):Long = runCatching {
-            val existing=generateSequence(dest) { it.parentFile }.first { it.isDirectory }
-            if (Build.VERSION.SDK_INT>0) {
-                val stat=Os.statvfs(existing.path)
-                MoltPartialAllocation.unit(stat.f_frsize,stat.f_bsize)
-            } else {
-                // Host SDK stubs do not provide statvfs; existing GNU stat
-                // dependency supplies the same fundamental/transfer units.
-                val p=ProcessBuilder("/usr/bin/stat","-f","-c","%S %s",existing.path).start()
-                val values=p.inputStream.bufferedReader().use { it.readText().trim().split(' ').map(String::toLong) }
-                if(p.waitFor()!=0 || values.size!=2) refuseSource()
-                MoltPartialAllocation.unit(values[0],values[1])
-            }
-        }.getOrDefault(MoltPartialAllocation.DEFAULT_UNIT)
         private fun parentIdentity(f:File):DirectSourceIdentity {
             if(f.canonicalFile!=f) refuseSource()
             val id=if(Build.VERSION.SDK_INT>0) {

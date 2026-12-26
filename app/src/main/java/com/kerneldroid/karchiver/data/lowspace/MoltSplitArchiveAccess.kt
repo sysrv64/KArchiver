@@ -76,10 +76,10 @@ internal class MoltSplitArchiveAccess private constructor(
     val segmentCapacity: Long get() = capacity
     val spansDevices: Boolean get() = identityVector.devices.size > 1
 
-    fun anchorReclaimForecast(checkCancelled: () -> Unit): MoltAnchorReclaimForecast? {
+    fun destinationReclaimForecast(destinationDevice: Long, checkCancelled: () -> Unit): MoltAnchorReclaimForecast? {
         if (!spansDevices) return null
         assertBindings()
-        val forecast = MoltAnchorReclaimForecast.capture(parts, device, capacity, checkCancelled)
+        val forecast = MoltAnchorReclaimForecast.capture(parts, destinationDevice, capacity, checkCancelled)
         assertBindings()
         return forecast
     }
@@ -403,7 +403,7 @@ internal class MoltSplitArchiveAccess private constructor(
             }
         }
 
-        private fun directoryIdentity(parent: File): DirectSourceIdentity {
+        internal fun directoryIdentity(parent: File): DirectSourceIdentity {
             if (!parent.isAbsolute || parent.canonicalFile != parent ||
                 !Files.isDirectory(parent.toPath(), LinkOption.NOFOLLOW_LINKS)) refuseSource()
             return if (Build.VERSION.SDK_INT > 0) {

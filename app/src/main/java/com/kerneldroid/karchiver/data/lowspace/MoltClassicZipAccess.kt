@@ -112,10 +112,10 @@ internal class MoltClassicZipAccess private constructor(
     override val inode: Long = vector.inodes.last()
     val spansDevices: Boolean get() = vector.devices.size > 1
     override val length: Long get() = view.length
-    fun anchorReclaimForecast(checkCancelled: () -> Unit): MoltAnchorReclaimForecast? {
+    fun destinationReclaimForecast(destinationDevice: Long, checkCancelled: () -> Unit): MoltAnchorReclaimForecast? {
         if (!spansDevices) return null
         assertNamed()
-        val forecast = MoltAnchorReclaimForecast.capture(parts, device, null, checkCancelled)
+        val forecast = MoltAnchorReclaimForecast.capture(parts, destinationDevice, null, checkCancelled)
         assertNamed()
         return forecast
     }

@@ -60,7 +60,8 @@ internal data class CutIntent(
     // loaded recovery uses pinned windows instead of allocating both payloads.
     private val windows: MoltJournalWindows? = null,
     val cumulativeOutputBytesExact: Boolean = cumulativeOutputBytes != null,
-    val parentProgressGeneration: String? = null
+    val parentProgressGeneration: String? = null,
+    val mappedOutputId: String? = null
 ) : Closeable {
     val replacement: MoltCutWindow get() = windows?.replacement ?: HeapCutWindow(patch)
     val before: MoltCutWindow get() = windows?.before ?: HeapCutWindow(oldPatch)
@@ -113,6 +114,8 @@ internal class LowSpaceZipJournal(private val dir: File) {
         !Files.notExists(File(dir,MoltPartialJournal.PRESENCE).toPath(),LinkOption.NOFOLLOW_LINKS)
 
     fun saveIntent(intent: CutIntent): String {
+        if (intent.mappedOutputId != null && mappedOutputRoot(intent.sourceId, intent.mappedOutputId) == null)
+            throw corrupt("mapped output binding")
         val previous = authoritativeMetadata(dir)
         if (previous != null && previous.job.recoveryStage != MoltRecoveryStage.COMMITTED_REMAINDER) {
             throw LowSpaceException(LowSpaceFailure.JOB_PENDING, "An active or unreadable cut already exists")
@@ -167,7 +170,8 @@ internal class LowSpaceZipJournal(private val dir: File) {
     private fun publishActiveIntent(intent: CutIntent, parentGeneration: String?): String {
         val split = intent.split
         val props = Properties().apply {
-            setProperty("version", "6")
+            setProperty("version", if (intent.mappedOutputId == null) "6" else "7")
+            intent.mappedOutputId?.let { setProperty("mappedOutput", it) }
             setProperty("cutVersion", when {
                 intent.historySha.isNotEmpty() && intent.historyHeaderBytes > 0 -> "5"
                 intent.historySha.isNotEmpty() -> "4"
@@ -378,21 +382,23 @@ internal class LowSpaceZipJournal(private val dir: File) {
         if (sha256Hex(body) != expectedHash) throw corrupt("journal checksum")
         val props = Properties().apply { load(ByteArrayInputStream(body)) }
         val wireVersion = props.getProperty("version")
-        if (wireVersion == "6" && props.getProperty("intentNonce")?.let {
+        val checkpoint = wireVersion == "6" || wireVersion == "7"
+        if ((wireVersion == "7") != props.containsKey("mappedOutput")) throw corrupt("mapped output version")
+        if (checkpoint && props.getProperty("intentNonce")?.let {
                 runCatching { UUID.fromString(it).toString() == it }.getOrDefault(false)
             } != true
         ) throw corrupt("missing or invalid state nonce")
-        val cutVersion = if (wireVersion == "6") props.getProperty("cutVersion") else wireVersion
+        val cutVersion = if (checkpoint) props.getProperty("cutVersion") else wireVersion
         if (cutVersion !in setOf("1", "2", "3", "4", "5")) throw corrupt("journal version")
         val stage = when (props.getProperty("phase")) {
             "CUT_INTENT" -> MoltRecoveryStage.CUT_INTENT
-            "COMMITTED_REMAINDER" -> if (wireVersion == "6") MoltRecoveryStage.COMMITTED_REMAINDER
+            "COMMITTED_REMAINDER" -> if (checkpoint) MoltRecoveryStage.COMMITTED_REMAINDER
                 else throw corrupt("legacy committed phase")
             "ACTIVATION_STAGING" -> throw LowSpaceException(LowSpaceFailure.JOURNAL_CORRUPT,
                 "Archived cut activation was interrupted; quarantine staging and reactivate the original backup")
             else -> throw corrupt("journal phase")
         }
-        if (wireVersion != "6" && (props.containsKey("checkpointParent") || props.containsKey("cleanupAuthorized"))) {
+        if (!checkpoint && (props.containsKey("checkpointParent") || props.containsKey("cleanupAuthorized"))) {
             throw corrupt("legacy checkpoint fields")
         }
         return VerifiedState(props, expectedHash, checkNotNull(cutVersion), stage, bytes)
@@ -433,7 +439,10 @@ internal class LowSpaceZipJournal(private val dir: File) {
             formatKind = kind,
             sourceIdentity = props.getProperty("sourceId"),
             journalGeneration = generation,
-            recoveryStage = stage
+            recoveryStage = stage,
+            mappedOutputId = props.getProperty("mappedOutput")?.also {
+                if (mappedOutputRoot(props.getProperty("sourceId"), it) == null) throw corrupt("mapped output binding")
+            }
         )
     }
 
@@ -668,7 +677,7 @@ internal class LowSpaceZipJournal(private val dir: File) {
         } else null
         val classic = if (MoltClassicZipAccess.isClassicIdentity(checkNotNull(job.sourceIdentity)) ||
             props.stringPropertyNames().any { it.startsWith("classic.") }) {
-            if (props.getProperty("version") != "6" || version != "3" || formatKind != LowSpaceFormatKind.ZIP ||
+            if (props.getProperty("version") !in setOf("6", "7") || version != "3" || formatKind != LowSpaceFormatKind.ZIP ||
                 split != null || job.deleteEmptyZip || outputs == null || !suffixSha.isSha256() ||
                 historySha.isNotEmpty() || patchLen !in 22..MoltClassicZipAccess.MAX_TRAILER
             ) throw corrupt("classic ZIP cut proof")
@@ -782,7 +791,7 @@ internal class LowSpaceZipJournal(private val dir: File) {
             historyHeaderBytes = m.historyHeaderBytes,
             cumulativeOutputBytes = m.cumulativeOutputBytes,
             journalGeneration = m.job.journalGeneration,
-            split = m.split, classic = m.classic,
+            split = m.split, classic = m.classic, mappedOutputId = m.job.mappedOutputId,
             windows = windows,
             cumulativeOutputBytesExact = m.cumulativeOutputBytesExact,
             parentProgressGeneration = m.parentProgressGeneration
@@ -821,6 +830,7 @@ internal class LowSpaceZipJournal(private val dir: File) {
     }
 
     private fun requireFollower(prior: Metadata, active: Metadata) {
+        if (prior.job.mappedOutputId != active.job.mappedOutputId) throw corrupt("mapped output changed between cuts")
         if (active.job.formatKind == LowSpaceFormatKind.TAR && !prior.prefix.contentEquals(active.oldPrefix))
             throw corrupt("TAR volume label changed between cuts")
         requireFollower(
@@ -832,6 +842,7 @@ internal class LowSpaceZipJournal(private val dir: File) {
     }
 
     private fun requireFollower(prior: Metadata, intent: CutIntent) {
+        if (prior.job.mappedOutputId != intent.mappedOutputId) throw corrupt("mapped output changed between cuts")
         if (intent.formatKind == LowSpaceFormatKind.TAR && !prior.prefix.contentEquals(intent.oldPrefix))
             throw corrupt("TAR volume label changed between cuts")
         requireFollower(
@@ -879,7 +890,7 @@ internal class LowSpaceZipJournal(private val dir: File) {
     private fun committedProperties(state: VerifiedState): Properties =
         Properties().apply {
             putAll(state.properties)
-            setProperty("version", "6")
+            setProperty("version", if (containsKey("mappedOutput")) "7" else "6")
             setProperty("cutVersion", state.cutVersion)
             setProperty("phase", "COMMITTED_REMAINDER")
             setProperty("intentNonce", UUID.randomUUID().toString())

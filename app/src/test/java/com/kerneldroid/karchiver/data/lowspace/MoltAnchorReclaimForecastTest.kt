@@ -70,6 +70,7 @@ class MoltAnchorReclaimForecastTest {
         assertEquals(0L, wide.outputAllocation(0L))
         assertEquals(65536L, wide.outputAllocation(4096L))
         assertEquals(131072L, wide.outputAllocation(65537L))
+        assertEquals(131072L, wide.outputAllocation(1L, directoryUnit = 131072L))
     }
 
     private val count = 16

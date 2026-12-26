@@ -60,7 +60,7 @@
     <string name="low_space_zip_open_subtitle">直接在归档解压对话框中使用</string>
     <string name="low_space_zip_err_job_pending">请先继续未完成的归档操作。</string>
     <string name="low_space_zip_err_service_busy">请等待其他归档操作结束后重试。</string>
-    <string name="low_space_zip_err_different_volume">请选择同一存储卷上的目标文件夹。</string>
+    <string name="low_space_zip_err_different_volume">请选择归档或所选分卷所在存储卷的文件夹。恢复任务时，请还原原始目标文件夹。</string>
   <string name="low_space_zip_quarantine_title">移出恢复日志</string>
   <string name="low_space_zip_quarantine_detail">在应用私有目录备份日志并解锁其他归档。此操作不会修复部分修改的归档，也不会更改已解压的文件。</string>
   <string name="low_space_zip_pending_blocked">另一个归档的日志或无法读取的日志阻止了新的任务。</string>
@@ -123,7 +123,7 @@
   <string name="low_space_zip_split_first_only">若要对受支持的编号分卷归档使用 Molt，请选择其首个分卷。</string>
   <string name="low_space_zip_split_group">%1$d 个分卷 · 共 %2$s</string>
   <string name="low_space_zip_split_recovery">记录的分卷集：共 %1$d 个分卷；选定的主分卷为 %2$s</string>
-  <string name="low_space_zip_split_direct_only">Molt 要求对每个选定分卷具有直接读写权限，且目标目录位于所选归档的存储设备上并可写入。其他设备释放的空间不会增加目标设备的可用容量。</string>
+  <string name="low_space_zip_split_direct_only">Molt 需要对每个选定分卷拥有直接读写权限。输出可位于任一明确选定分卷的设备上。其他设备释放的空间不计入输出设备的可用容量。</string>
   <string name="low_space_zip_split_confirm_title">缩减整个分卷集？</string>
   <string name="low_space_zip_split_confirm_message">Molt 将在验证每批输出后永久缩减属于 %2$s 的全部 %1$d 个分卷（共 %3$s）。已释放的空分卷将保留。请先备份重要数据，仅在此为完整归档集时继续。</string>
   <string name="low_space_zip_mutation_blocked">此操作与 Molt 已保存的恢复信息冲突。请先在进程页面继续恢复，或移走日志以保留备份。</string>
@@ -138,7 +138,7 @@
   <string name="low_space_zip_recovery_check_access">正在检查记录的归档和目标目录…</string>
   <string name="low_space_zip_recovery_access_unavailable">当前存储访问方式无法访问记录的归档标识或目标目录。请恢复相同的访问方式并重试，或将恢复移走以保留备份。Molt 不会自动切换提供方。</string>
   <string name="low_space_zip_recovery_destination_unavailable">记录的目标目录已无法在原路径写入。请恢复该目录并重新检查；Molt 无法在其他目录中继续。</string>
-  <string name="low_space_zip_recovery_destination_volume_changed">记录的目标目录现在位于不同的存储设备上。请恢复记录的存储卷并重新检查；Molt 无法更改恢复目标。</string>
+  <string name="low_space_zip_recovery_destination_volume_changed">记录的目标目录或存储设备已更改。请还原记录卷上的原始目录并重新检查。</string>
   <string name="low_space_zip_recovery_recheck_access">重新检查记录的访问方式</string>
   <string name="low_space_zip_preserved_pe">将保留可执行文件前缀和归档剩余部分；请勿运行修改后的载荷。</string>
   <string name="low_space_zip_preserve_metadata">将保留归档级元数据和归档剩余部分。</string>

@@ -1,10 +1,13 @@
 package com.kerneldroid.karchiver.data.lowspace
 
 import com.kerneldroid.karchiver.data.RustBridge
+import com.kerneldroid.karchiver.presentation.browser.MoltRecoveryIssue
+import com.kerneldroid.karchiver.presentation.browser.recordedMoltDestinationIssue
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Rule
@@ -297,16 +300,123 @@ class MoltExplicitVolumesTest {
         }
     }
 
-    @Test fun realSevenZFixtureAcrossExplicitDirectoriesPreservesOutputBytes() {
+    @Test fun dottedZipOnNonAnchorDeviceResumesOnlyUnderTheRecordedDirectory() {
+        val shm = File("/dev/shm")
+        assumeTrue(shm.isDirectory && shm.canWrite())
+        val other = Files.createTempDirectory(shm.toPath(), "molt-mapped-wal-").toFile()
+        try {
+            val parts = split(zipBytes(70), other)
+            assumeTrue(directNamedIdentity(parts.first()).device != directNamedIdentity(parts.last()).device)
+            val journal = tmp.newFolder("mapped-journal")
+            val out = File(other, "new/output") // fresh destination does not exist
+            val engine = engine(journal, parts)
+            val plan = engine.inspect(parts.first(), out)
+            assertTrue(plan.toString(), plan.eligible)
+            // If the OS exposes a third device, it cannot be funded by either selected one.
+            val third = File("/proc")
+            if (third.isDirectory && (Files.getAttribute(third.toPath(), "unix:dev") as Number).toLong() !in
+                parts.map { directNamedIdentity(it).device }) {
+                assertEquals(LowSpaceFailure.DIFFERENT_VOLUME, engine.inspect(parts.first(), third).failure)
+            }
+            engine.afterSplitPartSyncObserver = { throw IOException("stop between physical cuts") }
+            assertTrue(engine.run(parts.first(), out) is LowSpaceRunResult.Failed)
+            val recovery = LowSpaceZipEngine(journal)
+            val job = checkNotNull(recovery.loadPendingJob())
+            assertEquals(MoltRecoveryStage.CUT_INTENT, job.recoveryStage)
+            assertEquals(MoltSplitArchiveAccess.directoryIdentity(out).toString(), job.mappedOutputId)
+            assertNull(recordedMoltDestinationIssue(job))
+            val state = File(journal, "low-space-zip.state")
+            val originalState = state.readBytes()
+            val raw = originalState.copyOfRange(65, originalState.size)
+            val props = java.util.Properties().apply { load(raw.inputStream()) }
+            assertEquals("7", props.getProperty("version"))
+            val before = parts.map { sha256Hex(it.readBytes()) }
+            fun refused() {
+                val r = recovery.resumePendingJob(expectedArchive = parts.first(), expectedDestination = out)
+                assertTrue(r.toString(), r is LowSpaceRunResult.Failed)
+                assertEquals(before, parts.map { sha256Hex(it.readBytes()) })
+            }
+            // Legacy WALs did not bind a non-anchor destination. A valid
+            // legacy checksum is not authority to adopt today's mounted disk.
+            props.setProperty("version", "6")
+            props.remove("mappedOutput")
+            val legacy = ByteArrayOutputStream().apply { props.store(this, null) }.toByteArray()
+            state.writeBytes((sha256Hex(legacy) + "\n").toByteArray() + legacy)
+            refused()
+            state.writeBytes(originalState)
+            // Even exact output bytes on the same device in a substituted
+            // directory cannot retire the next physical part.
+            val saved = File(other, "saved-output")
+            Files.move(out.toPath(), saved.toPath())
+            assertTrue(saved.copyRecursively(out))
+            assertEquals(MoltRecoveryIssue.DIFFERENT_VOLUME, recordedMoltDestinationIssue(job))
+            refused()
+            assertArrayEquals(originalState, state.readBytes())
+            check(out.deleteRecursively())
+            Files.move(saved.toPath(), out.toPath())
+            val result = recovery.resumePendingJob()
+            assertTrue(result.toString(), result is LowSpaceRunResult.Completed)
+            assertOutput(out, 70)
+            assertPlaceholders(parts)
+        } finally {
+            other.deleteRecursively()
+        }
+    }
+
+    private fun onNonAnchorDevice(check: (File) -> Unit) {
+        val shm = File("/dev/shm")
+        assumeTrue(shm.isDirectory && shm.canWrite())
+        val other = Files.createTempDirectory(shm.toPath(), "molt-mapped-vendor-").toFile()
+        try {
+            assumeTrue(MoltSplitArchiveAccess.directoryIdentity(tmp.root.canonicalFile).device !=
+                MoltSplitArchiveAccess.directoryIdentity(other).device)
+            check(other)
+        } finally {
+            other.deleteRecursively()
+        }
+    }
+
+    @Test fun finalCleanupRetainsTheMappedJournalIfOutputIsSubstitutedAfterTheLastCut() = onNonAnchorDevice { other ->
+        val parts = split(zipBytes(24), other)
+        val out = File(other, "out")
+        val original = File(other, "original")
+        val journal = tmp.newFolder("final-mapped-wal")
+        val interrupted = engine(journal, parts).run(parts.first(), out, onProgress = { progress ->
+            if (progress.phase == LowSpacePhase.CLEANING && !original.exists()) {
+                Files.move(out.toPath(), original.toPath())
+                assertTrue(original.copyRecursively(out))
+            }
+        })
+        assertTrue(interrupted.toString(), interrupted is LowSpaceRunResult.Failed)
+        assertEquals(LowSpaceFailure.DIFFERENT_VOLUME, (interrupted as LowSpaceRunResult.Failed).failure)
+        val recovery = LowSpaceZipEngine(journal)
+        val job = checkNotNull(recovery.loadPendingJob())
+        assertEquals(0, job.remainingEntries)
+        assertEquals(MoltRecoveryStage.COMMITTED_REMAINDER, job.recoveryStage)
+        assertPlaceholders(parts)
+        assertEquals(22L, parts.first().length())
+        check(out.deleteRecursively())
+        Files.move(original.toPath(), out.toPath())
+        val done = recovery.resumePendingJob()
+        assertTrue(done.toString(), done is LowSpaceRunResult.Completed)
+        assertOutput(out, 24)
+        assertNull(recovery.loadPendingJob())
+    }
+
+    @Test fun realSevenZFixtureAcrossExplicitDirectoriesPreservesOutputBytes() = vendorSevenZ(null)
+
+    @Test fun realSevenZFixtureWritesToANonAnchorDevice() = onNonAnchorDevice(::vendorSevenZ)
+
+    private fun vendorSevenZ(other: File?) {
         assumeTrue(RustBridge.isLoaded())
         val raw = checkNotNull(javaClass.getResourceAsStream("/molt/mtime-filetime.7z")).use { it.readBytes() }
         // Both the start header and final index span source directories.
         val parts = (raw.indices step 13).mapIndexed { i, offset ->
-            File(tmp.newFolder("seven-$i"), "protected.7z." + (i + 1).toString().padStart(3, '0')).also {
+            File(if (other != null && i % 2 != 0) other else tmp.newFolder("seven-$i"), "protected.7z." + (i + 1).toString().padStart(3, '0')).also {
                 it.writeBytes(raw.copyOfRange(offset, minOf(raw.size, offset + 13)))
             }
         }
-        val dest = tmp.newFolder("out")
+        val dest = if (other == null) tmp.newFolder("out") else File(other, "out")
         val journal = tmp.newFolder("journal")
         val e = engine(journal, parts)
         val result = e.run(parts.first(), dest)
@@ -317,17 +427,22 @@ class MoltExplicitVolumesTest {
         assertEquals(listOf(13L, 13L, 8L) + List(parts.size - 3) { 0L }, parts.map(File::length))
     }
 
-    @Test fun realVendorRar5MultipartFixtureAcrossExplicitDirectoriesAndResume() {
+    @Test fun realVendorRar5MultipartFixtureAcrossExplicitDirectoriesAndResume() = vendorRar(null)
+
+    @Test fun realVendorRar5ResumesOnANonAnchorDevice() = onNonAnchorDevice(::vendorRar)
+
+    private fun vendorRar(other: File?) {
         val raw = checkNotNull(javaClass.getResourceAsStream("/molt/native-rar5-store-volumes.bin")).use { it.readBytes() }
         // Existing vendor-created volume fixture; no re-encoding or guessing.
         val parts = (raw.indices step 4096).mapIndexed { i, offset ->
-            File(tmp.newFolder("rar-$i"), "archive.part" + (i + 1).toString().padStart(2, '0') + ".rar").also {
+            File(if (other != null && i % 2 != 0) other else tmp.newFolder("rar-$i"), "archive.part" + (i + 1).toString().padStart(2, '0') + ".rar").also {
                 it.writeBytes(raw.copyOfRange(offset, minOf(raw.size, offset + 4096)))
             }
         }
-        val dest = tmp.newFolder("out")
+        val dest = if (other == null) tmp.newFolder("out") else File(other, "out")
         val journal = tmp.newFolder("journal")
         val e = engine(journal, parts)
+        assertTrue(e.inspect(parts.first(), dest).eligible)
         var pause = false
         val result = e.run(parts.first(), dest, onProgress = {
             if (it.phase == LowSpacePhase.SHRINKING) pause = true
@@ -344,7 +459,11 @@ class MoltExplicitVolumesTest {
         assertPlaceholders(parts)
     }
 
-    @Test fun genuineClassicZipAcrossMountedDevicesKeepsAnchorAccountingAndResumes() {
+    @Test fun genuineClassicZipAcrossMountedDevicesKeepsAnchorAccountingAndResumes() = mixedClassicZip(false)
+
+    @Test fun genuineClassicZipCanResumeOnTheDeviceOfANumberedPart() = mixedClassicZip(true)
+
+    private fun mixedClassicZip(nonAnchor: Boolean) {
         val shm = File("/dev/shm")
         assumeTrue(shm.isDirectory && shm.canWrite())
         val other = Files.createTempDirectory(shm.toPath(), "molt-classic-mount-").toFile()
@@ -358,13 +477,15 @@ class MoltExplicitVolumesTest {
             } + anchor
             val id = directMoltNamedIdentity(anchor, null, parts)
             val vector = checkNotNull(parseMoltVolumeIdentity(id))
-            val dest = tmp.newFolder("out")
+            val dest = if (nonAnchor) File(other, "out") else tmp.newFolder("out")
             val journal = tmp.newFolder("journal")
             val e = LowSpaceZipEngine(journal, expectedDirectIdentity = id, explicitVolumePaths = parts,
                 expectedVolumeLengths = vector.namedPhysicalLengths(anchor))
             val plan = e.inspect(anchor, dest)
             assertTrue(plan.toString(), plan.eligible)
-            assertTrue(plan.savedPeakBytes in 0L..anchor.length())
+            val bound = parts.filter { directNamedIdentity(it).device == directNamedIdentity(if (nonAnchor) parts.first() else anchor).device }
+                .sumOf(File::length)
+            assertTrue(plan.savedPeakBytes in 0L..bound)
             var pause = false
             val stopped = e.run(anchor, dest, onProgress = {
                 if (it.phase == LowSpacePhase.SHRINKING) pause = true
@@ -457,12 +578,12 @@ object MoltExplicitVolumeCrashRunner {
         require(args.size >= 2)
         val root = File(args[1]).canonicalFile
         val journal = File(root, "journal")
-        val dest = File(root, "out")
         when (args[0]) {
-            "cut" -> {
+            "cut", "cut-mapped" -> {
                 require(args.size == 3)
                 val other = File(args[2]).canonicalFile
                 check(root.isDirectory && other.isDirectory && root.listFiles()!!.isEmpty() && other.listFiles()!!.isEmpty())
+                val dest = File(if (args[0] == "cut-mapped") other else root, "out")
                 check(journal.mkdir() && dest.mkdir())
                 val firstDir = File(root, "first").also { check(it.mkdir()) }
                 val raw = ByteArrayOutputStream().apply {
@@ -497,6 +618,8 @@ object MoltExplicitVolumeCrashRunner {
             "recover" -> {
                 val engine = LowSpaceZipEngine(journal)
                 val pending = checkNotNull(engine.loadPendingJob())
+                val dest = File(pending.destDir)
+                if (dest.parentFile != root) check(pending.mappedOutputId == MoltSplitArchiveAccess.directoryIdentity(dest).toString())
                 val vector = checkNotNull(parseMoltVolumeIdentity(checkNotNull(pending.sourceIdentity)))
                 val parts = vector.paths(File(pending.archivePath))
                 check(vector.devices.size > 1)

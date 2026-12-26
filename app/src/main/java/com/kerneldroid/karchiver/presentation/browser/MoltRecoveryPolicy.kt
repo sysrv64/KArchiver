@@ -5,6 +5,8 @@ import android.system.Os
 import com.kerneldroid.karchiver.data.lowspace.LowSpacePendingStatus
 import com.kerneldroid.karchiver.data.lowspace.MoltRecoveryStage
 import com.kerneldroid.karchiver.data.lowspace.PendingLowSpaceJob
+import com.kerneldroid.karchiver.data.lowspace.MoltSplitArchiveAccess
+import com.kerneldroid.karchiver.data.lowspace.mappedOutputRoot
 import com.kerneldroid.karchiver.data.lowspace.parseMoltVolumeIdentity
 import java.io.File
 import java.nio.file.Files
@@ -98,8 +100,8 @@ internal fun recordedMoltDestinationReady(job: PendingLowSpaceJob): Boolean = ru
 }.getOrDefault(false)
 
 
-/** Parse only the authenticated source identities used by the journal. A
- * vector's selected anchor device also bounds the recovery destination. */
+/** Parse the recorded source device. Legacy records and all unmapped jobs
+ * can recover only to this device; an explicit v7 mapping is checked separately. */
 internal fun recordedMoltSourceDevice(identity: String?): Long? {
     if (identity == null) return null
     parseMoltVolumeIdentity(identity)?.let { return it.device }
@@ -119,8 +121,13 @@ internal fun recordedMoltSourceDevice(identity: String?): Long? {
  * The worker repeats the volume, identity and output proofs before writing. */
 internal fun recordedMoltDestinationIssue(job: PendingLowSpaceJob): MoltRecoveryIssue? {
     if (!recordedMoltDestinationReady(job)) return MoltRecoveryIssue.DESTINATION_UNAVAILABLE
-    val expectedDevice = recordedMoltSourceDevice(job.sourceIdentity) ?: return MoltRecoveryIssue.SOURCE_UNAVAILABLE
     val destination = File(job.destDir)
+    job.mappedOutputId?.let { id ->
+        val binding = mappedOutputRoot(job.sourceIdentity, id) ?: return MoltRecoveryIssue.SOURCE_UNAVAILABLE
+        return if (runCatching { MoltSplitArchiveAccess.directoryIdentity(destination) }.getOrNull() == binding) null
+            else MoltRecoveryIssue.DIFFERENT_VOLUME
+    }
+    val expectedDevice = recordedMoltSourceDevice(job.sourceIdentity) ?: return MoltRecoveryIssue.SOURCE_UNAVAILABLE
     val actualDevice = runCatching {
         if (Build.VERSION.SDK_INT > 0) Os.lstat(destination.absolutePath).st_dev
         else (Files.getAttribute(destination.toPath(), "unix:dev", LinkOption.NOFOLLOW_LINKS) as Number).toLong()

@@ -2,9 +2,9 @@ package com.kerneldroid.karchiver.data.lowspace
 
 /**
  * Cumulative conservative reclaim forecast for a mixed-device direct set.
- * Only full blocks of originally dense, unshared anchor-device files can
+ * Only full blocks of originally dense, unshared destination-device files can
  * contribute. Other devices are never probed and never credited. A missing
- * or ambiguous anchor extent proof disables this optional forecast entirely:
+ * or ambiguous destination extent proof disables this optional forecast entirely:
  * writing a replacement trailer into a sparse hole could consume blocks.
  *
  * This is not a reservation or part of the physical cut proof. The existing
@@ -43,10 +43,12 @@ internal class MoltAnchorReclaimForecast private constructor(
     }
 
     // Use the largest unit proved on this device for fresh output allocation;
-    // the executor still uses its own, potentially smaller, batching estimate.
+    // only files on the destination device may lower the estimated peak.
     private val outputUnit = parts.maxOf { it.unit ?: 4096L }
-    fun outputAllocation(bytes: Long): Long =
-        if (bytes == 0L) 0L else Math.multiplyExact((bytes - 1L) / outputUnit + 1L, outputUnit)
+    fun outputAllocation(bytes: Long, directoryUnit: Long = 4096L): Long {
+        val unit = maxOf(outputUnit, directoryUnit)
+        return if (bytes == 0L) 0L else Math.multiplyExact((bytes - 1L) / unit + 1L, unit)
+    }
 
     // Two disjoint writes (start header and retained index) may each straddle
     // allocation units on several physical files. Allow both endpoint blocks

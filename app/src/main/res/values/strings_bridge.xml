@@ -60,7 +60,7 @@
     <string name="low_space_zip_open_subtitle">Available directly in the Extract dialog for archive archives</string>
     <string name="low_space_zip_err_job_pending">Resume the pending archive operation before starting another.</string>
     <string name="low_space_zip_err_service_busy">Wait for other archive operations to finish, then try again.</string>
-    <string name="low_space_zip_err_different_volume">Choose a destination on the same storage volume.</string>
+    <string name="low_space_zip_err_different_volume">Choose a folder on the archive’s storage, or on a selected part’s storage for a mapped set. For recovery, restore the original recorded folder.</string>
   <string name="low_space_zip_quarantine_title">Move recovery journal aside</string>
   <string name="low_space_zip_quarantine_detail">Keep a private backup of the journal and unblock other archives. This does not repair a partly modified archive or change any extracted files.</string>
   <string name="low_space_zip_pending_blocked">Another or unreadable recovery journal is blocking new low-space jobs.</string>
@@ -123,7 +123,7 @@
   <string name="low_space_zip_split_first_only">To use Molt on a supported numbered split archive, select its first volume.</string>
   <string name="low_space_zip_split_group">%1$d volumes · %2$s total</string>
   <string name="low_space_zip_split_recovery">Recorded group: %1$d volumes; selected anchor %2$s</string>
-  <string name="low_space_zip_split_direct_only">Split-volume Molt requires direct read/write access to each selected volume and a writable output on the selected archive’s storage device. Space freed on other devices does not increase capacity on the output device.</string>
+  <string name="low_space_zip_split_direct_only">Split-volume Molt requires direct read/write access to every selected volume. You can write output on the device of any explicitly selected volume. Space freed on other devices does not increase available output space.</string>
   <string name="low_space_zip_split_confirm_title">Shrink the complete volume set?</string>
   <string name="low_space_zip_split_confirm_message">Molt will permanently shrink all %1$d volumes belonging to %2$s (%3$s total) after verifying each batch. Empty retired volumes are kept. Back up important data first. Continue only if this is the entire selected archive set.</string>
   <string name="low_space_zip_mutation_blocked">This operation would overlap saved Molt recovery evidence. Open Processes to resume or move the journal aside first.</string>
@@ -138,7 +138,7 @@
   <string name="low_space_zip_recovery_check_access">Checking the recorded source and destination…</string>
   <string name="low_space_zip_recovery_access_unavailable">The recorded source identity or destination is unavailable under this storage access. Restore the same access and check again, or move recovery aside. Molt will not switch providers automatically.</string>
   <string name="low_space_zip_recovery_destination_unavailable">The recorded destination is no longer a writable directory at its original path. Restore that directory and recheck; Molt cannot continue in a different folder.</string>
-  <string name="low_space_zip_recovery_destination_volume_changed">The recorded destination now belongs to a different storage device. Restore the recorded volume and recheck; Molt cannot change the recovery destination.</string>
+  <string name="low_space_zip_recovery_destination_volume_changed">The recorded destination folder or storage device has changed. Restore the original folder on the recorded volume and recheck.</string>
   <string name="low_space_zip_recovery_recheck_access">Check recorded access again</string>
   <string name="low_space_zip_preserved_pe">An executable prefix will be preserved. The final archive is kept; do not run the modified payload.</string>
   <string name="low_space_zip_preserve_metadata">Archive-level metadata will be preserved. The final archive is kept.</string>

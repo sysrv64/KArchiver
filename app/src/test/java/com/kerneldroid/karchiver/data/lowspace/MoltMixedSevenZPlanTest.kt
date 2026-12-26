@@ -68,7 +68,7 @@ class MoltMixedSevenZPlanTest {
         assertEquals(plan.normalRequiredBytes, plan.lowSpaceRequiredBytes)
     }
 
-    @Test fun rawSevenZPlansOnlyOnAnchorAndRejectsReboundPartBeforeCommittedResume() =
+    @Test fun rawSevenZPlansAgainstTheChosenDeviceAndRejectsReboundPartBeforeCommittedResume() =
         onTwoFilesystems { foreign, anchorDev ->
             val parts = parts(foreign)
             val journal = tmp.newFolder("journal")
@@ -88,7 +88,13 @@ class MoltMixedSevenZPlanTest {
             } else {
                 assertEquals(plan.toString(), 0L, plan.savedPeakBytes)
             }
-            assertEquals(LowSpaceFailure.DIFFERENT_VOLUME, engine.inspect(parts.first(), foreign).failure)
+            val foreignPlan = engine.inspect(parts.first(), foreign)
+            assertTrue(foreignPlan.toString(), foreignPlan.eligible)
+            val foreignProof = parts.filter { directNamedIdentity(it).device != anchorDev }.map { part ->
+                openDirectLowSpaceArchive(part, false).use { src -> src.denseAllocationUnit()?.let { src.length / it * it } }
+            }
+            val foreignBound = if (foreignProof.any { it == null }) 0L else foreignProof.filterNotNull().sum()
+            assertTrue(foreignPlan.toString(), foreignPlan.savedPeakBytes in 0L..foreignBound)
             var pause = false
             assertTrue(engine.run(parts.first(), out, onProgress = {
                 if (it.phase == LowSpacePhase.SHRINKING) pause = true

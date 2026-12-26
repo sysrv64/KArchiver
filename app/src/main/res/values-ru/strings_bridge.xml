@@ -60,7 +60,7 @@
     <string name="low_space_zip_open_subtitle">Доступно прямо в диалоге распаковки архивов</string>
     <string name="low_space_zip_err_job_pending">Сначала возобновите незавершённую операцию с архивом.</string>
     <string name="low_space_zip_err_service_busy">Дождись окончания других операций с архивами и попробуй снова.</string>
-    <string name="low_space_zip_err_different_volume">Выберите папку на том же накопителе.</string>
+    <string name="low_space_zip_err_different_volume">Выберите папку на накопителе архива или одной из выбранных частей. Для продолжения верните исходную папку назначения.</string>
   <string name="low_space_zip_quarantine_title">Отложить журнал восстановления</string>
   <string name="low_space_zip_quarantine_detail">Журнал останется в приватной резервной копии, а другие архивы разблокируются. Это не чинит частично изменённый архив и не меняет извлечённые файлы.</string>
   <string name="low_space_zip_pending_blocked">Журнал другого архива или нечитаемый журнал блокирует новые операции.</string>
@@ -123,7 +123,7 @@
   <string name="low_space_zip_split_first_only">Для Molt выбери первый том поддерживаемого нумерованного архива.</string>
   <string name="low_space_zip_split_group">Томов: %1$d · Всего %2$s</string>
   <string name="low_space_zip_split_recovery">Записанный набор: %1$d томов; выбранный основной том %2$s</string>
-  <string name="low_space_zip_split_direct_only">Molt требует прямой доступ на чтение и запись каждого выбранного тома и доступную папку назначения на устройстве хранения выбранного архива. Освобождение места на других устройствах не увеличивает свободное место назначения.</string>
+  <string name="low_space_zip_split_direct_only">Molt требует прямого доступа на чтение и запись ко всем выбранным томам. Вывод можно разместить на устройстве любого явно выбранного тома. Место, освобождённое на других устройствах, для вывода не учитывается.</string>
   <string name="low_space_zip_split_confirm_title">Уменьшить весь набор томов?</string>
   <string name="low_space_zip_split_confirm_message">Molt необратимо уменьшит все %1$d томов архива %2$s (всего %3$s), после проверки каждой партии. Освобождённые пустые тома останутся. Сначала сделай резервную копию важных данных. Продолжай только если это весь набор выбранного архива.</string>
   <string name="low_space_zip_mutation_blocked">Операция затрагивает сохранённое восстановление Molt. Сначала открой «Процессы» и продолжи восстановление либо перемести журнал в резерв.</string>
@@ -138,7 +138,7 @@
   <string name="low_space_zip_recovery_check_access">Проверяем записанные архив и папку назначения…</string>
   <string name="low_space_zip_recovery_access_unavailable">Записанный архив или папка назначения недоступны с этим доступом к хранилищу. Верни прежний доступ и перепроверь либо перемести восстановление в резерв. Molt не переключится на другой способ доступа автоматически.</string>
   <string name="low_space_zip_recovery_destination_unavailable">Записанная папка назначения больше не доступна для записи по прежнему пути. Восстанови эту папку и перепроверь доступ: Molt не может продолжить в другой папке.</string>
-  <string name="low_space_zip_recovery_destination_volume_changed">Записанная папка назначения теперь находится на другом устройстве хранения. Восстанови записанный том и перепроверь доступ; менять папку восстановления нельзя.</string>
+  <string name="low_space_zip_recovery_destination_volume_changed">Папка назначения или накопитель изменились. Верните исходную папку на записанном томе и проверьте доступ ещё раз.</string>
   <string name="low_space_zip_recovery_recheck_access">Снова проверить записанный доступ</string>
   <string name="low_space_zip_preserved_pe">Исполняемый префикс сохранится. Остаток архива не удаляется; не запускай изменённый файл.</string>
   <string name="low_space_zip_preserve_metadata">Метаданные архива сохранятся. Остаток архива не удаляется.</string>

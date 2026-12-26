@@ -98,7 +98,8 @@ data class PendingLowSpaceJob(
     val partialOutputPath: String? = null,
     val partialTargetPath: String? = null,
     val partialOutput: Boolean = false,
-    val partialOutputIdentity: String? = null
+    val partialOutputIdentity: String? = null,
+    val mappedOutputId: String? = null
 )
 
 sealed interface LowSpacePendingStatus {
@@ -338,7 +339,7 @@ class LowSpaceZipEngine(
                 allowMissingSource = missingCleanup)
             if (missingCleanup) verifyMissingCleanup(archive, destDir, record)
             else {
-                requireReclaimVolume(archive, destDir, record.job.sourceIdentity)
+                requireReclaimVolume(archive, destDir, record.job.sourceIdentity, record.job.mappedOutputId)
                 openArchive(archive, writable = false, recordedIdentity = record.job.sourceIdentity,
                     splitCapacity = record.split?.capacity,
                     classicRecovery = record.classicRecovery()).use { src ->
@@ -350,7 +351,7 @@ class LowSpaceZipEngine(
             LowSpaceRecoveryResult.Activated(journal.activateCommitted(id, generation))
         } else journal.openQuarantinedIntent(id).use { intent ->
             val (archive, destDir) = exactRecoveryPaths(intent, expectedArchive, expectedDestination)
-            requireReclaimVolume(archive, destDir, intent.sourceId)
+            requireReclaimVolume(archive, destDir, intent.sourceId, intent.mappedOutputId)
             val alreadyCommitted = openArchive(archive, writable = false, recordedIdentity = intent.sourceId,
                 splitCapacity = intent.split?.capacity,
                 classicRecovery = intent.classicRecovery()).use { src ->
@@ -491,7 +492,8 @@ class LowSpaceZipEngine(
 
     private fun CutIntent.toPendingJob() = PendingLowSpaceJob(
         archivePath, destDir, filesDone, filesTotal, remainingEntries, reclaimedBytes, deleteEmptyZip,
-        formatKind, sourceId, journalGeneration, MoltRecoveryStage.CUT_INTENT, knownOutputBytes, knownOutputBytesExact
+        formatKind, sourceId, journalGeneration, MoltRecoveryStage.CUT_INTENT, knownOutputBytes, knownOutputBytesExact,
+        mappedOutputId = mappedOutputId
     )
 
     private inline fun editPendingJob(action: () -> Unit): LowSpaceDiscardResult {
@@ -540,7 +542,7 @@ class LowSpaceZipEngine(
         var kind = LowSpaceFormatKind.UNKNOWN
         return try {
             checkCancellation(isCancelled)
-            requireReclaimVolume(archive, destDir)
+            val outputDevice = requireReclaimVolume(archive, destDir)
             openArchive(selectedArchive(archive), writable = false).use { pinned ->
                 val src = cancellableReads(pinned, isCancelled)
                 kind = LowSpaceFormatDetector.detect(archive.name, src)
@@ -555,13 +557,13 @@ class LowSpaceZipEngine(
                 when (kind) {
                     LowSpaceFormatKind.ZIP -> inspectZip(archive, destDir, src, freeBytes, selectedSfx, pinned.classicAccess,
                         creditReclaim = pinned.splitAccess?.spansDevices != true && pinned.classicAccess?.spansDevices != true,
-                        anchorForecast = pinned.splitAccess?.anchorReclaimForecast { checkCancellation(isCancelled) }
-                            ?: pinned.classicAccess?.anchorReclaimForecast { checkCancellation(isCancelled) })
+                        anchorForecast = pinned.splitAccess?.destinationReclaimForecast(outputDevice) { checkCancellation(isCancelled) }
+                            ?: pinned.classicAccess?.destinationReclaimForecast(outputDevice) { checkCancellation(isCancelled) })
                     LowSpaceFormatKind.TAR, LowSpaceFormatKind.RAR, LowSpaceFormatKind.SEVEN_Z -> withRecoveryPassword(password) { pw ->
                         inspectStored(archive, destDir, src, freeBytes, kind, password = pw,
                             splitCapacity = pinned.splitAccess?.segmentCapacity, creditReclaim = pinned.splitAccess?.spansDevices != true,
                             anchorForecast = if (kind == LowSpaceFormatKind.RAR || kind == LowSpaceFormatKind.SEVEN_Z)
-                                pinned.splitAccess?.anchorReclaimForecast { checkCancellation(isCancelled) } else null,
+                                pinned.splitAccess?.destinationReclaimForecast(outputDevice) { checkCancellation(isCancelled) } else null,
                             checkCancelled = { checkCancellation(isCancelled) })
                     }
                     LowSpaceFormatKind.TAR_GZ,
@@ -632,6 +634,7 @@ class LowSpaceZipEngine(
         anchorForecast: MoltAnchorReclaimForecast? = null
     ): LowSpacePlan {
         val parsed = selectedSfx ?: LowSpaceZipFormat.parseForExtraction(src, limits)
+        val outputUnit = if (creditReclaim) STORAGE_BLOCK else MoltPartialAllocation.forDirectory(destDir)
         LowSpaceZipFormat.requireUnsignedSfxPrefix(src, parsed.leadingBytes)
         // A distributed original directory can only enter the existing
         // one-final-window transaction if a bounded first batch can place
@@ -663,7 +666,7 @@ class LowSpaceZipEngine(
             // reclaimed until this whole first batch is durably published.
             for (entry in parsed.physicalEntries.takeLast(lo)) {
                 if (entry.isDirectory) continue
-                val rounded = blockBytes(entry.uncompressedSize)
+                val rounded = blockBytes(entry.uncompressedSize, outputUnit)
                 firstCutOutput = safeAdd(firstCutOutput, rounded)
                 firstCutLargest = maxOf(firstCutLargest, rounded)
             }
@@ -684,7 +687,7 @@ class LowSpaceZipEngine(
             }
         }
         val reserve = computeReserveBytes(parsed.cdSize, parsed.archiveSize)
-        val peak = ReversePeak()
+        val peak = ReversePeak(outputUnit)
         var retainedDirectory = if (anchorForecast == null) 0L else parsed.physicalEntries.sumOf { it.centralRecordLength.toLong() }
         val anchorPeak = AnchorPeak(parsed.archiveSize)
         for (index in parsed.physicalEntries.indices.reversed()) {
@@ -706,7 +709,7 @@ class LowSpaceZipEngine(
             )
         }
         val markedReserve = safeAdd(reserve, markerAllowance(parsed.physicalEntries.asSequence()
-            .filterNot { it.isDirectory }.map { it.uncompressedSize }, MoltBatchWindow.MAX_FILES))
+            .filterNot { it.isDirectory }.map { it.uncompressedSize }, MoltBatchWindow.MAX_FILES, outputUnit))
         val normalNeed = safeAdd(peak.outputBytes, markedReserve)
         val lowNeed = safeAdd(maxOf(peak.peakBytes, firstCutOutput), markedReserve)
         return LowSpacePlan(
@@ -791,7 +794,8 @@ class LowSpaceZipEngine(
             }
         }
         val reserve = computeReserveBytes(0L, parsed.archiveSize)
-        val peak = ReversePeak()
+        val outputUnit = if (creditReclaim) STORAGE_BLOCK else MoltPartialAllocation.forDirectory(destDir)
+        val peak = ReversePeak(outputUnit)
         val recoveryGroups = parsed.rarRecovery?.groups ?: parsed.rarLegacyRecovery?.groups
         if (frame != null && frame.frameCut(parsed.entries.size, parsed.archiveSize) != null) {
             // Each accepted frame restart retires a real compressed suffix.
@@ -805,18 +809,18 @@ class LowSpaceZipEngine(
                 val start = cut?.retained ?: 0
                 val after = (cut?.boundary ?: 0L) + (cut?.marker?.size ?: markerBytes)
                 val costs = parsed.entries.subList(start, retained)
-                    .map { if (it.isDirectory) 0L else blockBytes(it.size) }
+                    .map { if (it.isDirectory) 0L else blockBytes(it.size, outputUnit) }
                 val wal = projectedTarWal(cut)
                 peak.append(costs.sum(), (packedSize - after).coerceAtLeast(0), costs.max(), temporary = wal)
                 packedSize = after
                 retained = start
             }
         } else if (kind == LowSpaceFormatKind.SEVEN_Z && !creditReclaim && anchorForecast != null) {
-            projectMixedSevenZPeak(parsed.entries, anchorForecast, peak, checkCancelled)
+            projectMixedSevenZPeak(parsed.entries, anchorForecast, peak, outputUnit, checkCancelled)
         } else if (recoveryGroups != null) {
             for (group in recoveryGroups.asReversed()) {
                 val costs = parsed.entries.subList(group.start, group.end)
-                    .map { if (it.isDirectory) 0L else blockBytes(it.size) }
+                    .map { if (it.isDirectory) 0L else blockBytes(it.size, outputUnit) }
                 peak.append(costs.sum(), if (creditReclaim) group.reclaimed else 0L, costs.max())
             }
         } else {
@@ -844,10 +848,10 @@ class LowSpaceZipEngine(
         val sizes = parsed.entries.asSequence().filterNot { it.isDirectory }.map { it.size }
         val marks = if (kind == LowSpaceFormatKind.SEVEN_Z && !creditReclaim && anchorForecast != null) {
             val count = sizes.count {
-                anchorForecast.outputAllocation(it + MoltStageLedger.MARKER_BYTES) > anchorForecast.outputAllocation(it)
+                anchorForecast.outputAllocation(it + MoltStageLedger.MARKER_BYTES, outputUnit) > anchorForecast.outputAllocation(it, outputUnit)
             }.coerceAtMost(LowSpaceZipJournal.MAX_ATOMIC_OUTPUTS)
-            count * anchorForecast.outputAllocation(1L)
-        } else markerAllowance(sizes, LowSpaceZipJournal.MAX_ATOMIC_OUTPUTS)
+            count * anchorForecast.outputAllocation(1L, outputUnit)
+        } else markerAllowance(sizes, LowSpaceZipJournal.MAX_ATOMIC_OUTPUTS, outputUnit)
         val markedReserve = safeAdd(reserve, marks)
         val normalNeed = safeAdd(peak.outputBytes, markedReserve)
         val lowNeed = safeAdd(peak.peakBytes, markedReserve)
@@ -878,7 +882,7 @@ class LowSpaceZipEngine(
      * smaller than these hard byte/file ceilings. An oversized solid folder
      * consumes its own batch; its output is never treated as a series of cuts. */
     private fun projectMixedSevenZPeak(
-        entries: List<StoredMember>, forecast: MoltAnchorReclaimForecast, peak: ReversePeak, checkCancelled: () -> Unit
+        entries: List<StoredMember>, forecast: MoltAnchorReclaimForecast, peak: ReversePeak, outputUnit: Long, checkCancelled: () -> Unit
     ) {
         val budget = LowSpaceSevenZ.indexBudget().toLong()
         var credited = 0L
@@ -887,16 +891,16 @@ class LowSpaceZipEngine(
             checkCancelled()
             val first = end - entries[end - 1].substream - 1
             val group = entries.subList(first, end)
-            var staged = group.sumOf { if (it.isDirectory) 0L else stagingBytes(it.size) }
-            val cost = group.sumOf { if (it.isDirectory) 0L else forecast.outputAllocation(it.size) }
-            var largest = group.maxOf { if (it.isDirectory) 0L else forecast.outputAllocation(it.size) }
+            var staged = group.sumOf { if (it.isDirectory) 0L else stagingBytes(it.size, outputUnit) }
+            val cost = group.sumOf { if (it.isDirectory) 0L else forecast.outputAllocation(it.size, outputUnit) }
+            var largest = group.maxOf { if (it.isDirectory) 0L else forecast.outputAllocation(it.size, outputUnit) }
             var prior = end
             while (prior < entries.size && prior - first < MoltBatchWindow.MAX_FILES) {
                 val entry = entries[prior]
-                val extra = if (entry.isDirectory) 0L else stagingBytes(entry.size)
+                val extra = if (entry.isDirectory) 0L else stagingBytes(entry.size, outputUnit)
                 if (extra > MoltBatchWindow.MAX_BYTES - staged) break
                 staged += extra
-                largest = maxOf(largest, if (entry.isDirectory) 0L else forecast.outputAllocation(entry.size))
+                largest = maxOf(largest, if (entry.isDirectory) 0L else forecast.outputAllocation(entry.size, outputUnit))
                 prior++
             }
             // This member cannot still be in the current batch. If the bound
@@ -994,7 +998,7 @@ class LowSpaceZipEngine(
                 report(LowSpacePhase.COMPLETED, size = 0, reclaimed = reclaimed)
                 LowSpaceRunResult.Completed(job.filesDone, job.bytesDone, reclaimed, true, job.bytesDoneExact)
             } else {
-                requireReclaimVolume(archive, destination, job.sourceIdentity)
+                requireReclaimVolume(archive, destination, job.sourceIdentity, job.mappedOutputId)
                 if (job.remainingEntries == 0) {
                     val empty = openArchive(archive, writable = false, recordedIdentity = job.sourceIdentity,
                         splitCapacity = record.split?.capacity,
@@ -1103,7 +1107,7 @@ class LowSpaceZipEngine(
                 throw LowSpaceException(LowSpaceFailure.VERIFY_FAILED, "Remaining archive entries do not match the committed record")
             }
         }
-        if (verifyOutputs) verifyRecordedOutputs(destDir, archive, outputs, src.device, isCancelled, sourceId = sourceId)
+        if (verifyOutputs) verifyRecordedOutputs(destDir, archive, outputs, checkedOutputDevice(destDir, record.job.mappedOutputId, src.device), isCancelled, sourceId = sourceId)
         requireUnchangedFile(archive, sourceId, src, record.newSize)
         return empty
     }
@@ -1178,7 +1182,7 @@ class LowSpaceZipEngine(
         }
         report(LowSpacePhase.RECOVERING)
         return try {
-            requireReclaimVolume(archive, destDir, intent.sourceId)
+            requireReclaimVolume(archive, destDir, intent.sourceId, intent.mappedOutputId)
             val recovered = withRecoveryCredentials(password) { chars, pw ->
                 recoverIntent(archive, destDir, intent, isCancelled, pw, chars)
             }
@@ -1274,6 +1278,7 @@ class LowSpaceZipEngine(
     private class CutProgress(var done: Int, var total: Int, var reclaimed: Long, var bytesDone: Long,
                               val bytesExact: Boolean) {
         var bytesTotal = 0L
+        var mappedRoot: DirectSourceIdentity? = null
 
         fun commit(files: Int, bytes: Long, reclaimedBytes: Long) {
             done = files
@@ -1314,7 +1319,7 @@ class LowSpaceZipEngine(
         val pwBytes = pwChars?.let { encodeUtf8Wiped(it) }
 
         return try {
-            requireReclaimVolume(archive, destDir, continuation?.job?.sourceIdentity)
+            val outputDevice = requireReclaimVolume(archive, destDir, continuation?.job?.sourceIdentity, continuation?.job?.mappedOutputId)
             val archiveCanonical = selectedArchive(archive)
             // The selected source and destination have already passed the private
             // namespace guard. Recover abandoned, never-published temporary WAL
@@ -1358,7 +1363,13 @@ class LowSpaceZipEngine(
                 if (!destCanonical.isDirectory) {
                     throw LowSpaceException(LowSpaceFailure.OVERWRITE_CONFLICT, "Destination is not a directory")
                 }
-                requireDirectOutputVolume(destCanonical, src.device)
+                requireDirectOutputVolume(destCanonical, outputDevice)
+                if (outputDevice != src.device) {
+                    val root = MoltSplitArchiveAccess.directoryIdentity(destCanonical)
+                    if (root.device != outputDevice || mappedOutputRoot(src.identity(), root.toString()) != root ||
+                        (continuation != null && continuation.job.mappedOutputId != root.toString())) differentVolume()
+                    checkpoint.mappedRoot = root
+                }
                 createdDirs.forEach { it.parentFile?.let(::fsyncDir) }
                 stageLedger.reclaim(stagingScope(archiveCanonical, destCanonical, src.identity()))
                 when (kind) {
@@ -1437,6 +1448,9 @@ class LowSpaceZipEngine(
         var bytesExtractedTotal = checkpoint.bytesDone
         var reclaimed = checkpoint.reclaimed
         val sourceId = src.identity()
+        val outputDevice = checkpoint.mappedRoot?.device ?: src.device
+        val outputUnit = if (src.splitAccess?.spansDevices == true || src.classicAccess?.spansDevices == true)
+            MoltPartialAllocation.forDirectory(destCanonical) else STORAGE_BLOCK
         var parsed = selectedSfx ?: LowSpaceZipFormat.parseForExtraction(cancellableReads(src, isCancelled), limits)
         LowSpaceZipFormat.requireUnsignedSfxPrefix(cancellableReads(src, isCancelled), parsed.leadingBytes)
         val mayDeleteEmpty = deleteEmptyZip && src.splitAccess == null && src.classicAccess == null &&
@@ -1444,7 +1458,7 @@ class LowSpaceZipEngine(
         if (parsed.hasEncryptedEntries && (passwordChars == null || passwordChars.isEmpty())) {
             throw LowSpaceException(LowSpaceFailure.PASSWORD_REQUIRED, "Password required for encrypted ZIP")
         }
-        val preflight = OutputPreflight(destCanonical, archiveCanonical, src.device, sourceId, isCancelled)
+        val preflight = OutputPreflight(destCanonical, archiveCanonical, outputDevice, sourceId, isCancelled)
         for (entry in parsed.physicalEntries) {
             preflight.check(entry.relativePath, entry.isDirectory, entry.uncompressedSize) {
                 decodeZipEntry(src, entry, passwordChars, passwordBytes, isCancelled, sink = null)
@@ -1482,7 +1496,7 @@ class LowSpaceZipEngine(
             val batch = ArrayList<ZipEntryRecord>()
             for (index in retained - 1 downTo 0) {
                 val entry = parsed.physicalEntries[index]
-                if (!window.include(if (entry.isDirectory) 0L else stagingBytes(entry.uncompressedSize))) break
+                if (!window.include(if (entry.isDirectory) 0L else stagingBytes(entry.uncompressedSize, outputUnit))) break
                 batch += entry
             }
 
@@ -1541,7 +1555,7 @@ class LowSpaceZipEngine(
             }
 
             val bytesToStage = batch.sumOf {
-                if (it.isDirectory || it.relativePath in preVerifiedFiles) 0L else stagingBytes(it.uncompressedSize)
+                if (it.isDirectory || it.relativePath in preVerifiedFiles) 0L else stagingBytes(it.uncompressedSize, outputUnit)
             }
             if (newSize >= oldSize || bytesToStage > window.available) {
                 throw LowSpaceException(LowSpaceFailure.INSUFFICIENT_SPACE, "Not enough space for a shrinking ZIP batch")
@@ -1573,7 +1587,7 @@ class LowSpaceZipEngine(
                                     "Cannot create directory: ${entry.relativePath}"
                                 )
                             }
-                            requireDirectOutputVolume(dir, src.device)
+                            requireDirectOutputVolume(dir, outputDevice)
                             dir.parentFile?.let { dirtyDirs.add(it) }
                             evidence[entry.relativePath] = CutOutput(entry.relativePath, true, 0, "")
                         }
@@ -1586,7 +1600,7 @@ class LowSpaceZipEngine(
                         if (!parent.exists() && !parent.mkdirs()) {
                             throw LowSpaceException(LowSpaceFailure.IO_ERROR, "Cannot create parent dir")
                         }
-                        requireDirectOutputVolume(parent, src.device)
+                        requireDirectOutputVolume(parent, outputDevice)
                         staging += entry
                         dirtyDirs.add(parent)
                     }
@@ -1598,7 +1612,7 @@ class LowSpaceZipEngine(
                     MoltWorkers.forEach(staging.indices.toList(), workers) { index ->
                         checkCancellation(isCancelled)
                         val entry = staging[index]
-                        if (queryFreeBytes(destCanonical) < safeAdd(reserve, stagingBytes(entry.uncompressedSize))) {
+                        if (queryFreeBytes(destCanonical) < safeAdd(reserve, stagingBytes(entry.uncompressedSize, outputUnit))) {
                             throw LowSpaceException(LowSpaceFailure.INSUFFICIENT_SPACE, "Not enough ZIP staging space")
                         }
                         staged[index] = extractSingleZipEntry(
@@ -1657,7 +1671,7 @@ class LowSpaceZipEngine(
                 checkCancellation(isCancelled)
                 if (src.splitAccess != null || src.classicAccess != null)
                     requireUnchangedFile(archiveCanonical, sourceId, src, oldSize)
-                for (staged in pendingMoves) publishWithoutReplacing(staged, destCanonical, reserve, src.device)
+                for (staged in pendingMoves) publishWithoutReplacing(staged, destCanonical, reserve, outputDevice, outputUnit)
                 pendingMoves.clear()
                 syncOutputDirectories(destCanonical, dirtyDirs)
             } catch (e: Throwable) {
@@ -1673,6 +1687,7 @@ class LowSpaceZipEngine(
                     else HeapCutWindow(captureVerifiedOldPatch(src, boundary, trailer.size, snapshot))
                 val reclaimedNow = reclaimed + (oldSize - newSize)
                 val intent = CutIntent(
+                    mappedOutputId = checkpoint.mappedRoot?.toString(),
                     archivePath = archiveCanonical.absolutePath,
                     destDir = destCanonical.absolutePath,
                     sourceId = sourceId,
@@ -1776,6 +1791,9 @@ class LowSpaceZipEngine(
         var bytesExtractedTotal = checkpoint.bytesDone
         var reclaimed = checkpoint.reclaimed
         val sourceId = src.identity()
+        val outputDevice = checkpoint.mappedRoot?.device ?: src.device
+        val outputUnit = if (src.splitAccess?.spansDevices == true || src.classicAccess?.spansDevices == true)
+            MoltPartialAllocation.forDirectory(destCanonical) else STORAGE_BLOCK
         var parsedSize = src.length
         // Standalone formats do not expose a common internal timestamp. The
         // original source descriptor's filesystem time is optional metadata,
@@ -1802,7 +1820,7 @@ class LowSpaceZipEngine(
         } else null
         var emptyRemainder: ByteArray? = null
         val payload = src
-        val preflight = OutputPreflight(destCanonical, archiveCanonical, src.device, sourceId, isCancelled)
+        val preflight = OutputPreflight(destCanonical, archiveCanonical, outputDevice, sourceId, isCancelled)
         val streamedGroups = java.util.IdentityHashMap<SevenZFolder, List<StoredMember>>()
         val checkCancelled = { checkCancellation(isCancelled) }
         if (kind == LowSpaceFormatKind.SEVEN_Z) LowSpaceSevenZ.verifyPackedCrcs(payload, parsed.entries, checkCancelled)
@@ -1881,6 +1899,7 @@ class LowSpaceZipEngine(
             val oldPatch = captureVerifiedOldPatch(src, boundary, trailer.size, snapshot)
             val nextReclaimed = reclaimed + (parsedSize - newSize)
             val intent = CutIntent(
+                mappedOutputId = checkpoint.mappedRoot?.toString(),
                 archivePath = archiveCanonical.absolutePath, destDir = destCanonical.absolutePath, sourceId = sourceId,
                 deleteEmptyZip = deleteEmptyZip && archiveAccess == null && !parsed.rarUserMetadata,
                 boundary = boundary, oldSize = parsedSize, newSize = newSize,
@@ -1937,7 +1956,7 @@ class LowSpaceZipEngine(
                 } else parsed.entries[end - 1].substream + 1
                 if (count == 1) {
                     val entry = parsed.entries[end - 1]
-                    if (!window.include(if (entry.isDirectory) 0L else stagingBytes(entry.size))) break
+                    if (!window.include(if (entry.isDirectory) 0L else stagingBytes(entry.size, outputUnit))) break
                     batch += entry
                 } else {
                     val group = parsed.entries.subList(end - count, end)
@@ -1953,7 +1972,7 @@ class LowSpaceZipEngine(
                         end -= count
                         break
                     }
-                    val costs = group.map { if (it.isDirectory) 0L else stagingBytes(it.size) }
+                    val costs = group.map { if (it.isDirectory) 0L else stagingBytes(it.size, outputUnit) }
                     if (!window.include(costs.sum(), count, costs.max())) break
                     batch.addAll(group.asReversed())
                 }
@@ -2075,7 +2094,7 @@ class LowSpaceZipEngine(
             val stageScope = stagingScope(archiveCanonical, destCanonical, sourceId)
             val stageNeeded = batch.fold(0L) { total, entry ->
                 if (entry.isDirectory || resolveSafeChild(destCanonical, entry.relativePath).exists()) total
-                else safeAdd(total, stagingBytes(entry.size))
+                else safeAdd(total, stagingBytes(entry.size, outputUnit))
             }
             if (stageNeeded > window.available) throw LowSpaceException(
                 LowSpaceFailure.INSUFFICIENT_SPACE, "Not enough space for the complete marked staging batch"
@@ -2094,7 +2113,7 @@ class LowSpaceZipEngine(
                     target
                 }
                 val needed = targets.entries.filter { !it.value.exists() }
-                    .fold(reserve) { sum, (member, _) -> safeAdd(sum, stagingBytes(member.size)) }
+                    .fold(reserve) { sum, (member, _) -> safeAdd(sum, stagingBytes(member.size, outputUnit)) }
                 if (queryFreeBytes(destCanonical) < needed) {
                     throw LowSpaceException(LowSpaceFailure.INSUFFICIENT_SPACE, "Not enough space for complete 7z folder")
                 }
@@ -2116,8 +2135,8 @@ class LowSpaceZipEngine(
                                 if (!parent.exists() && !parent.mkdirs()) {
                                     throw LowSpaceException(LowSpaceFailure.IO_ERROR, "Cannot create parent dir")
                                 }
-                                requireDirectOutputVolume(parent, src.device)
-                                if (queryFreeBytes(destCanonical) < safeAdd(reserve, stagingBytes(member.size))) {
+                                requireDirectOutputVolume(parent, outputDevice)
+                                if (queryFreeBytes(destCanonical) < safeAdd(reserve, stagingBytes(member.size, outputUnit))) {
                                     throw LowSpaceException(LowSpaceFailure.INSUFFICIENT_SPACE, "Not enough space for ${member.relativePath}")
                                 }
                                 val staged = stageLedger.create(stageScope, target, member.size)
@@ -2198,7 +2217,7 @@ class LowSpaceZipEngine(
                             if (!dir.exists() && !dir.mkdirs()) {
                                 throw LowSpaceException(LowSpaceFailure.IO_ERROR, "Cannot create directory: ${entry.relativePath}")
                             }
-                            requireDirectOutputVolume(dir, src.device)
+                            requireDirectOutputVolume(dir, outputDevice)
                             dir.parentFile?.let { dirtyDirs.add(it) }
                             evidence[entry.relativePath] = CutOutput(entry.relativePath, true, 0, "")
                         }
@@ -2226,8 +2245,8 @@ class LowSpaceZipEngine(
                     if (!parent.exists() && !parent.mkdirs()) {
                         throw LowSpaceException(LowSpaceFailure.IO_ERROR, "Cannot create parent dir")
                     }
-                    requireDirectOutputVolume(parent, src.device)
-                    if (queryFreeBytes(destCanonical) < safeAdd(reserve, stagingBytes(entry.size))) {
+                    requireDirectOutputVolume(parent, outputDevice)
+                    if (queryFreeBytes(destCanonical) < safeAdd(reserve, stagingBytes(entry.size, outputUnit))) {
                         throw LowSpaceException(LowSpaceFailure.INSUFFICIENT_SPACE, "Not enough space for ${entry.relativePath}")
                     }
                     val created = stageLedger.create(stageScope, target, entry.size)
@@ -2328,7 +2347,7 @@ class LowSpaceZipEngine(
                 // checksums and the first pass's compressed/decoded byte identity.
                 replay?.finish()?.use { checkNotNull(frame).verifyReplay(it) }
                 checkCancellation(isCancelled)
-                for (staged in pendingMoves) publishWithoutReplacing(staged, destCanonical, reserve, src.device)
+                for (staged in pendingMoves) publishWithoutReplacing(staged, destCanonical, reserve, outputDevice, outputUnit)
                 pendingMoves.clear()
                 syncOutputDirectories(destCanonical, dirtyDirs)
             } catch (e: Throwable) {
@@ -2344,6 +2363,7 @@ class LowSpaceZipEngine(
                 val oldPatch = captureVerifiedOldPatch(src, boundary, trailer.size, snapshot)
                 val reclaimedNow = reclaimed + (oldSize - newSize)
                 val intent = CutIntent(
+                    mappedOutputId = checkpoint.mappedRoot?.toString(),
                     archivePath = archiveCanonical.absolutePath,
                     destDir = destCanonical.absolutePath,
                     sourceId = sourceId,
@@ -2539,6 +2559,9 @@ class LowSpaceZipEngine(
                 archive.parentFile?.let(::fsyncDir)
             }
         }
+        // A removable mapped output can disappear after its last physical
+        // cut. Keep the final WAL until the recorded directory is back.
+        job.mappedOutputId?.let { requireMappedRoot(File(job.destDir), it) }
         journal.finishCommittedJob(generation)
         onProgress(
             LowSpaceProgress(
@@ -2595,9 +2618,12 @@ class LowSpaceZipEngine(
             LowSpaceFailure.JOURNAL_CORRUPT, "Missing previous committed output proof"
         )
         for (output in outputs) journal.requirePayloadPath(File(destDir, output.relativePath))
-        val published = verifyRecordedOutputs(destDir, archive, outputs, src.device, isCancelled,
+        val published = verifyRecordedOutputs(destDir, archive, outputs, checkedOutputDevice(destDir, intent.mappedOutputId, src.device), isCancelled,
             captureStamps = true, sourceId = intent.sourceId)
-        return { verifyPublishedStamps(destDir, outputs, published) }
+        return {
+            checkedOutputDevice(destDir, intent.mappedOutputId, src.device)
+            verifyPublishedStamps(destDir, outputs, published)
+        }
     }
 
     private fun recoverIntent(
@@ -3499,6 +3525,7 @@ class LowSpaceZipEngine(
 
     private fun applyCut(src: MutableSource, intent: CutIntent, fresh: Boolean = false,
                          verifyPrevious: () -> Unit = {}) {
+        intent.mappedOutputId?.let { requireMappedRoot(File(intent.destDir), it) }
         if (intent.classic != null || src.classicAccess != null) {
             applyClassicCut(src, intent, fresh, verifyPrevious)
             return
@@ -3626,8 +3653,10 @@ class LowSpaceZipEngine(
         requireUnchangedFile(archive, intent.sourceId, src, intent.newSize)
     }
 
-    private fun verifyPublishedStamps(destination: File, intent: CutIntent, published: List<MoltPublishedOutput?>) =
+    private fun verifyPublishedStamps(destination: File, intent: CutIntent, published: List<MoltPublishedOutput?>) {
+        intent.mappedOutputId?.let { requireMappedRoot(destination, it) }
         verifyPublishedStamps(destination, intent.outputs.orEmpty(), published)
+    }
 
     private fun verifyPublishedStamps(destination: File, outputs: List<CutOutput>, published: List<MoltPublishedOutput?>) {
         // Recheck verified output identity/time after potentially long
@@ -3918,7 +3947,7 @@ class LowSpaceZipEngine(
      * Native no-replace rename first, then an exclusive hard link, then CREATE_NEW copy.
      * Runtime errors other than a positive unsupported result must not route to another write.
      */
-    private fun publishWithoutReplacing(staged: StagedOutput, root: File, reserve: Long, sourceDevice: Long) {
+    private fun publishWithoutReplacing(staged: StagedOutput, root: File, reserve: Long, outputDevice: Long, outputUnit: Long) {
         val (src, dst, evidence) = staged
         val relative = evidence.relativePath
         if (src.parentFile != dst.parentFile || resolveSafeChild(root, relative) != dst ||
@@ -3926,7 +3955,7 @@ class LowSpaceZipEngine(
         ) {
             throw LowSpaceException(LowSpaceFailure.UNSAFE_PATH, "Destination changed while extracting")
         }
-        requireDirectOutputVolume(checkNotNull(dst.parentFile), sourceDevice)
+        requireDirectOutputVolume(checkNotNull(dst.parentFile), outputDevice)
         if (!Files.notExists(dst.toPath(), LinkOption.NOFOLLOW_LINKS)) {
             throw LowSpaceException(LowSpaceFailure.OVERWRITE_CONFLICT, "Destination is no longer empty: $relative")
         }
@@ -3975,7 +4004,7 @@ class LowSpaceZipEngine(
             }
         }
 
-        if (queryFreeBytes(checkNotNull(dst.parentFile)) < safeAdd(reserve, blockBytes(evidence.length))) {
+        if (queryFreeBytes(checkNotNull(dst.parentFile)) < safeAdd(reserve, blockBytes(evidence.length, outputUnit))) {
             throw LowSpaceException(LowSpaceFailure.INSUFFICIENT_SPACE, "This storage needs room for a temporary copy of $relative")
         }
         try {
@@ -4032,7 +4061,7 @@ class LowSpaceZipEngine(
         val outputs = intent.outputs ?: return emptyList()
         val archive = File(intent.archivePath)
         val sourceDevice = archiveAccess?.device ?: directNamedIdentity(archive).device
-        val stamps = verifyRecordedOutputs(root, archive, outputs, sourceDevice, isCancelled,
+        val stamps = verifyRecordedOutputs(root, archive, outputs, checkedOutputDevice(root, intent.mappedOutputId, sourceDevice), isCancelled,
             captureStamps = beforeTruncate, syncOutputs = beforeTruncate, sourceId = intent.sourceId)
         if (beforeTruncate) {
             // Recovery accepts a byte-identical restored output. Its directory entry
@@ -4045,7 +4074,7 @@ class LowSpaceZipEngine(
     }
 
     private fun verifyRecordedOutputs(
-        root: File, archive: File, outputs: List<CutOutput>, sourceDevice: Long,
+        root: File, archive: File, outputs: List<CutOutput>, outputDevice: Long,
         isCancelled: () -> Boolean = { false }, captureStamps: Boolean = false, sourceAbsent: Boolean = false,
         syncOutputs: Boolean = false,
         sourceId: String? = null
@@ -4071,7 +4100,7 @@ class LowSpaceZipEngine(
             if (stamps != null) stamps[index] = MoltPublishedOutput.beforeHash(target, recorded.isDirectory)
             val actual = outputEvidence(root, recorded.relativePath, recorded.isDirectory, recorded.length, isCancelled,
                 stamp = stamps?.get(index), syncIfDigest = if (syncOutputs) recorded.digest else null)
-            requireDirectOutputVolume(target, sourceDevice)
+            requireDirectOutputVolume(target, outputDevice)
             if (actual != recorded) {
                 throw LowSpaceException(LowSpaceFailure.VERIFY_FAILED, "Output changed before shrinking: ${recorded.relativePath}")
             }
@@ -4395,7 +4424,7 @@ class LowSpaceZipEngine(
     private inner class OutputPreflight(
         private val root: File,
         private val archive: File,
-        private val sourceDevice: Long,
+        private val outputDevice: Long,
         private val sourceId: String,
         private val isCancelled: () -> Boolean
     ) {
@@ -4434,10 +4463,10 @@ class LowSpaceZipEngine(
             if (!target.exists()) {
                 val ancestor = generateSequence(target.parentFile) { it.parentFile }.firstOrNull { it.exists() }
                 if (ancestor?.isDirectory != true) conflict(path)
-                requireDirectOutputVolume(ancestor, sourceDevice)
+                requireDirectOutputVolume(ancestor, outputDevice)
                 return
             }
-            requireDirectOutputVolume(target, sourceDevice)
+            requireDirectOutputVolume(target, outputDevice)
             if (directory) {
                 if (!target.isDirectory) conflict(path)
             } else if (!target.isFile || target.length() != size || outputAliasesArchive(target, archive, sourceId) ||
@@ -4497,7 +4526,8 @@ class LowSpaceZipEngine(
     // change the established reserve for historic small markers.
     private fun projectedTarWal(cut: MoltFrame.FrameCut?): Long {
         val bytes = cut?.marker?.size ?: return 0L
-        return if (bytes > MoltFrame.maxLabelTrailer) 2L * blockBytes(bytes.toLong()) else 0L
+        return if (bytes > MoltFrame.maxLabelTrailer)
+            2L * blockBytes(bytes.toLong(), MoltPartialAllocation.forDirectory(journalDir)) else 0L
     }
 
     private fun computeReserveBytes(cdSize: Long, archiveSize: Long): Long {
@@ -4505,10 +4535,11 @@ class LowSpaceZipEngine(
         return maxOf(MIN_RESERVE_BYTES, cdSize * 2L + dynamic)
     }
 
-    private fun stagingBytes(payload: Long): Long = blockBytes(safeAdd(payload, MoltStageLedger.MARKER_BYTES.toLong()))
+    private fun stagingBytes(payload: Long, unit: Long = STORAGE_BLOCK): Long =
+        blockBytes(safeAdd(payload, MoltStageLedger.MARKER_BYTES.toLong()), unit)
 
-    private fun markerAllowance(sizes: Sequence<Long>, maximum: Int): Long =
-        sizes.count { stagingBytes(it) > blockBytes(it) }.coerceAtMost(maximum).toLong() * STORAGE_BLOCK
+    private fun markerAllowance(sizes: Sequence<Long>, maximum: Int, unit: Long = STORAGE_BLOCK): Long =
+        sizes.count { stagingBytes(it, unit) > blockBytes(it, unit) }.coerceAtMost(maximum).toLong() * unit
 
     private fun safeAdd(a: Long, b: Long): Long {
         val sum = a + b
@@ -4536,7 +4567,20 @@ class LowSpaceZipEngine(
         return vector?.reserves(archive, output) ?: MoltClassicZipAccess.containsPotentialVolumeName(archive, output)
     }
 
-    private fun requireReclaimVolume(archive: File, destDir: File, sourceId: String? = null) {
+    private fun requireMappedRoot(destination: File, expected: String): DirectSourceIdentity {
+        val current = runCatching { MoltSplitArchiveAccess.directoryIdentity(destination) }.getOrNull()
+        if (current == null || current.toString() != expected) differentVolume()
+        return current
+    }
+
+    private fun checkedOutputDevice(destination: File, mappedId: String?, anchorDevice: Long): Long =
+        mappedId?.let { requireMappedRoot(destination, it).device } ?: anchorDevice
+
+    private fun differentVolume(): Nothing = throw LowSpaceException(LowSpaceFailure.DIFFERENT_VOLUME,
+        "Destination must remain on its authorized source volume")
+
+    private fun requireReclaimVolume(archive: File, destDir: File, sourceId: String? = null,
+                                     mappedId: String? = null): Long {
         val dest = destDir.canonicalFile
         journal.requirePayloadPath(dest)
         if (archiveAccess == null && (
@@ -4555,14 +4599,28 @@ class LowSpaceZipEngine(
             selectedArchive(archive) // Do not stat the source path under the app UID.
             archiveAccess.device
         }
-        if (sourceDevice != deviceNumber(parent)) {
-            throw LowSpaceException(LowSpaceFailure.DIFFERENT_VOLUME, "Destination must share the selected source volume; other source devices cannot fund it")
+        val actual = deviceNumber(parent)
+        if (sourceId != null) {
+            // A v1-v6 WAL never authorized a different output device. A v7
+            // WAL must still name the exact original directory on a selected part.
+            if (mappedId == null) {
+                if (actual != sourceDevice) differentVolume()
+            } else if (archiveAccess != null || mappedOutputRoot(sourceId, mappedId) == null ||
+                requireMappedRoot(dest, mappedId).device != actual) differentVolume()
+        } else if (actual != sourceDevice) {
+            if (archiveAccess != null) differentVolume()
+            val id = expectedDirectIdentity ?: explicitVolumePaths?.let {
+                directMoltNamedIdentity(archive.canonicalFile, null, it)
+            }
+            if (id?.let(::parseMoltVolumeIdentity)?.explicitBindings?.any { it.fileId.device == actual } != true)
+                differentVolume()
         }
+        return actual
     }
 
-    private fun requireDirectOutputVolume(file: File, sourceDevice: Long) {
-        if (deviceNumber(file) != sourceDevice) {
-            throw LowSpaceException(LowSpaceFailure.DIFFERENT_VOLUME, "An output crosses the authorized source volume")
+    private fun requireDirectOutputVolume(file: File, outputDevice: Long) {
+        if (deviceNumber(file) != outputDevice) {
+            throw LowSpaceException(LowSpaceFailure.DIFFERENT_VOLUME, "An output crosses the authorized destination volume")
         }
     }
 
@@ -4601,7 +4659,7 @@ class LowSpaceZipEngine(
      * Estimate sequential high-water use in physical tail order. Credit only whole blocks of
      * source data and charge whole blocks for output; live space remains authoritative.
      */
-    private class ReversePeak {
+    private class ReversePeak(private val outputUnit: Long = STORAGE_BLOCK) {
         var outputBytes = 0L
             private set
         var peakBytes = 0L
@@ -4611,10 +4669,10 @@ class LowSpaceZipEngine(
         private var reclaimedBytes = 0L
 
         fun append(output: Long, reclaimed: Long, copyBytes: Long = output, temporary: Long = 0) {
-            val rounded = blockBytes(output)
+            val rounded = blockBytes(output, outputUnit)
             outputBytes += rounded
             peakBytes = maxOf(peakBytes, outputBytes - reclaimedBytes + temporary)
-            copyPeakBytes = maxOf(copyPeakBytes, outputBytes - reclaimedBytes + temporary + blockBytes(copyBytes))
+            copyPeakBytes = maxOf(copyPeakBytes, outputBytes - reclaimedBytes + temporary + blockBytes(copyBytes, outputUnit))
             credit(reclaimed)
         }
 
@@ -4818,7 +4876,7 @@ class LowSpaceZipEngine(
         const val RENAME_UNAVAILABLE = 2
         const val STORAGE_BLOCK = 4096L
         const val TAR_TRAILER_BYTES = 1024
-        fun blockBytes(bytes: Long): Long = ((bytes + STORAGE_BLOCK - 1) / STORAGE_BLOCK) * STORAGE_BLOCK
+        fun blockBytes(bytes: Long, unit: Long = STORAGE_BLOCK): Long = ((bytes + unit - 1) / unit) * unit
         const val IO_BUFFER_SIZE = 256 * 1024
         const val PROGRESS_INTERVAL_BYTES = 256L * 1024L
         const val MIN_RESERVE_BYTES = 16L * 1024L * 1024L

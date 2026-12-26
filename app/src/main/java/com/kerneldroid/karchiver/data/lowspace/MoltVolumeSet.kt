@@ -80,6 +80,19 @@ internal data class MoltVolumeIdentity(
     }
 }
 
+/** A non-anchor target is legal only for an explicitly mapped set. The WAL
+ * binds the directory itself, not just a device where the same pathname
+ * might later be mounted. Never infer a recovery device from a live path. */
+internal fun mappedOutputRoot(sourceId: String?, encoded: String): DirectSourceIdentity? {
+    if (encoded.length !in 3..41) return null
+    val fields = encoded.split(':')
+    if (fields.size != 2) return null
+    val root = DirectSourceIdentity(fields[0].toLongOrNull() ?: return null, fields[1].toLongOrNull() ?: return null)
+    if (root.toString() != encoded || root.inode == 0L) return null
+    val group = sourceId?.let(::parseMoltVolumeIdentity) ?: return null
+    return root.takeIf { it.device != group.device && group.explicitBindings?.any { part -> part.fileId.device == it.device } == true }
+}
+
 internal fun parseMoltVolumeIdentity(id: String): MoltVolumeIdentity? =
     MoltSplitArchiveAccess.parseIdentity(id)?.let {
         MoltVolumeIdentity(MoltVolumeProfile.DOTTED_RAW, it.device, it.inodes, it.explicit)
