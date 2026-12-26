@@ -31,6 +31,9 @@ internal class AndroidLowSpaceArchiveAccess private constructor(
 
     override val length: Long get() = pinnedStat().st_size
 
+    override fun sourceModifiedMillis(): Long? =
+        runCatching { MoltFileTimes.sourceStatMillis(pinnedStat()) }.getOrNull()
+
     override fun verifyNamedSource(): Boolean = try {
         pinnedStat()
         verifyNamed()

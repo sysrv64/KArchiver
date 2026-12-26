@@ -30,6 +30,18 @@ internal object MoltFileTimes {
         null
     }
 
+    /** Source filesystem timestamp from a verified regular-file descriptor. */
+    fun sourceStatMillis(stat: android.system.StructStat): Long? = try {
+        val stamp = if (android.os.Build.VERSION.SDK_INT >= 27) {
+            java.time.Instant.ofEpochSecond(stat.st_mtim.tv_sec, stat.st_mtim.tv_nsec)
+        } else {
+            java.time.Instant.ofEpochSecond(stat.st_mtime)
+        }
+        bounded(stamp.toEpochMilli())
+    } catch (_: Exception) {
+        null
+    }
+
     /** Windows FILETIME (also 7z timestamps) is an unsigned count of 100 ns
      * ticks since 1601-01-01 UTC. Valid civil dates fit a nonnegative Long;
      * an unsigned value with its top bit set is well outside our date range. */

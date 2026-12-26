@@ -102,9 +102,15 @@ class MoltTarFrameTest {
             assertArrayEquals(bytes, src.readBytes())
             assertEquals("keep", conflict.readText())
             val output = tmp.newFolder()
+            val mtime = java.nio.file.attribute.FileTime.fromMillis(1_704_164_645_123L)
+            java.nio.file.Files.setLastModifiedTime(src.toPath(), mtime)
+            val expectedTime = java.nio.file.Files.getLastModifiedTime(src.toPath()).toMillis()
             val result = engine.run(src, output, deleteEmptyZip = false)
             assertTrue("$kind $result", result is LowSpaceRunResult.Completed)
-            assertEquals("Plain frame payload\n", File(output, "данные.log").readText())
+            val published = File(output, "данные.log")
+            assertEquals("Plain frame payload\n", published.readText())
+            assertEquals("$kind original source mtime", expectedTime,
+                java.nio.file.Files.getLastModifiedTime(published.toPath()).toMillis())
             assertArrayEquals(MoltFrame.trailer(kind), src.readBytes())
             assertArrayEquals(ByteArray(0), com.kerneldroid.karchiver.data.RustBridge.lowspaceDecodeTar(src.readBytes(), codec))
             assertEquals(LowSpaceFailure.EMPTY, engine.inspect(src, output).failure)
@@ -291,6 +297,30 @@ class MoltTarFrameTest {
         assertArrayEquals(MoltFrame.trailer(LowSpaceFormatKind.GZIP), archive.readBytes())
         assertEquals(setOf(legacy.name, "replay"), dest.list()!!.toSet())
         assertTrue(journal.listFiles()!!.isEmpty())
+    }
+
+    @Test fun standaloneZstdMtimeAndReusedGzipArePreserved() {
+        org.junit.Assume.assumeTrue(LowSpaceRustBridge.isAvailable())
+        val mtime = java.nio.file.attribute.FileTime.fromMillis(1_704_164_645_123L)
+        val zstd = tmp.newFile("zstd.txt.zst").canonicalFile.apply {
+            writeBytes("28b52ffd0458b100004d6f6c74205a7374616e64617264207061796c6f616449bfe860"
+                .chunked(2).map { it.toInt(16).toByte() }.toByteArray())
+        }
+        java.nio.file.Files.setLastModifiedTime(zstd.toPath(), mtime)
+        val zdest = tmp.newFolder()
+        assertTrue(LowSpaceZipEngine(tmp.newFolder()).run(zstd, zdest, deleteEmptyZip = false) is LowSpaceRunResult.Completed)
+        assertEquals(mtime.toMillis(), java.nio.file.Files.getLastModifiedTime(File(zdest, "zstd.txt").toPath()).toMillis())
+
+        val raw = "existing output".toByteArray()
+        val src = tmp.newFile("existing.gz").canonicalFile.apply { writeBytes(gzip(raw)) }
+        java.nio.file.Files.setLastModifiedTime(src.toPath(), mtime)
+        val dest = tmp.newFolder()
+        val output = File(dest, "existing").apply { writeBytes(raw) }
+        val existingTime = java.nio.file.attribute.FileTime.fromMillis(1_600_000_000_321L)
+        java.nio.file.Files.setLastModifiedTime(output.toPath(), existingTime)
+        assertTrue(LowSpaceZipEngine(tmp.newFolder()).run(src, dest, deleteEmptyZip = false) is LowSpaceRunResult.Completed)
+        assertEquals(existingTime.toMillis(), java.nio.file.Files.getLastModifiedTime(output.toPath()).toMillis())
+        assertArrayEquals(raw, output.readBytes())
     }
 
     @Test fun standaloneReplayCannotOverwriteItsMarkerWhenDecodedLengthChanges() {

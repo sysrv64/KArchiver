@@ -195,6 +195,9 @@ internal object MoltRar5Volumes {
                     if (!sha256Digest().digest(check).copyOf(4).contentEquals(checkSha)) {
                         invalid("RAR5 volume password verifier checksum mismatch")
                     }
+                    if (size == 0L && check.all { it == 0.toByte() }) {
+                        unsupported("Empty encrypted RAR5 volume has no usable password verifier")
+                    }
                     encryptionPower = power
                 }
                 2 -> {
@@ -212,8 +215,17 @@ internal object MoltRar5Volumes {
                 else -> unsupported("Linked or auxiliary RAR5 volume members are unsupported")
             }
         }
-        if (encryptionPower != null && (directory || size <= 0L || hash != null || crc == null)) {
-            unsupported("Encrypted native RAR5 requires a nonempty regular CRC member")
+        if (encryptionPower != null) {
+            if (directory) unsupported("Encrypted native RAR5 directories remain unsupported")
+            // Actual stock visible encrypted empty records are independent
+            // and never split: Store has no ciphertext, and -m3 has exactly
+            // one encrypted block. The complete nonzero password verifier
+            // and keyed checksum flag were required above. Both the empty
+            // logical result and its credential still go through native EOF.
+            if (size == 0L && (block.flags and 24 != 0 ||
+                    !((method == 0 && block.packed == 0L) || (method == 3 && block.packed == 16L))
+                )
+            ) unsupported("Unsupported empty encrypted RAR5 volume geometry")
         }
         if (directory) {
             if (block.flags and 24 != 0 || size != 0L || block.packed != 0L || method != 0 ||
@@ -230,9 +242,15 @@ internal object MoltRar5Volumes {
         val proof = sha256Digest().apply {
             update(block.raw, start, crcAt - start)
             if (encryptionPower != null) {
-                update(block.raw, crcEnd, cryptFlagsAt - crcEnd)
-                update(byteArrayOf(1)) // normalize only the actual vendor's split checksum bit
-                update(block.raw, cryptFlagsAt + 1, block.raw.size - cryptFlagsAt - 1)
+                // Stock encrypted -htb records use the same encryption
+                // flag transition as CRC records. The nonfinal BLAKE2sp
+                // field authenticates ciphertext, while the final hash is
+                // keyed. Normalize only that flag and the differing hash
+                // value; retain exact salt/IV, verifier, and field framing.
+                val tail = block.raw.copyOfRange(crcEnd, block.raw.size)
+                tail[cryptFlagsAt - crcEnd] = 1
+                if (hash != null) tail.fill(0, hashBegin - crcEnd, hashBegin - crcEnd + hash.size)
+                update(tail)
             } else {
                 update(block.raw, crcEnd, hashBegin - crcEnd)
                 val hashEnd = hashBegin + (hash?.size ?: 0)
@@ -362,14 +380,17 @@ internal object MoltRar5Volumes {
                     pending = member
                 } else {
                     if (record.encryptionPower != null) {
-                        if (member.packed <= 0L || member.packed % 16L != 0L ||
+                        val empty = record.size == 0L
+                        if ((!empty && member.packed <= 0L) || member.packed % 16L != 0L ||
                             (record.method == 0 && (member.packed < record.size || member.packed - record.size > 15L))
                         ) invalid("Invalid native RAR5 encrypted packed extent")
                         passwordWork.member(false, false, MoltRarPasswordWork.rar5Rounds(record.encryptionPower))
                     } else if (record.method == 0 && member.packed != record.size) {
                         invalid("RAR5 stored fragment lengths do not match member size")
                     }
-                    if (record.method != 0 && (member.packed <= 0L || record.size <= 0L)) invalid("Empty compressed RAR5 volume member")
+                    if (record.method != 0 && (member.packed <= 0L ||
+                            (record.size <= 0L && record.encryptionPower == null))
+                    ) invalid("Empty compressed RAR5 volume member")
                     if (entries.size >= limits.maxEntries || record.size > limits.maxEntryBytes || record.size > limits.maxTotalBytes - total) {
                         throw LowSpaceException(LowSpaceFailure.RATIO_LIMIT_EXCEEDED, "RAR5 volume set exceeds extraction limits")
                     }
@@ -583,8 +604,11 @@ internal object MoltRar5Volumes {
         val virtual = JoinedPackedSource(source, header, listOf(part))
         val normalized = entry.copy(memberStartOffset = 0L, dataOffset = header.size.toLong(),
             memberEndOffset = virtual.length, size = part.length, crc32 = null,
-            rar5Encoded = true, rarStoredParts = null, rarVolumeCompressedHeader = null)
+            rar5Encoded = true, encrypted = false, rarStoredParts = null, rarVolumeCompressedHeader = null)
         try {
+            // The projected Store record verifies the actual packed bytes,
+            // including ciphertext. It deliberately has no encryption
+            // metadata; only the complete logical record uses the password.
             LowSpaceRarFormat.streamSeekable(virtual, normalized, null, checkCancelled) { _, _, _ -> }
         } catch (e: LowSpaceException) {
             if (e.failure != LowSpaceFailure.VERIFY_FAILED) throw e

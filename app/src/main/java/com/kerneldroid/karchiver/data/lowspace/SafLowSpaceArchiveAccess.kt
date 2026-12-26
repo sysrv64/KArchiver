@@ -34,6 +34,9 @@ class SafLowSpaceArchiveAccess private constructor(
 
     override val length: Long get() = pinnedStat().st_size
 
+    override fun sourceModifiedMillis(): Long? =
+        runCatching { MoltFileTimes.sourceStatMillis(pinnedStat()) }.getOrNull()
+
     override fun verifyNamedSource(): Boolean = try {
         // A still-open RW FD and a successful read reopen do not prove the write grant
         // survived. The engine calls this again before destructive transaction boundaries.

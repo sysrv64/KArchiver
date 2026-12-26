@@ -83,6 +83,126 @@ class MoltSfxZipTest {
         override fun close() = Unit
     }
 
+    private fun distinctZip(name: String, size: Int): ByteArray {
+        val out = ByteArrayOutputStream()
+        ZipOutputStream(out).use { zip ->
+            val data = ByteArray(size).also { java.util.Random(name.hashCode().toLong()).nextBytes(it) }
+            zip.putNextEntry(ZipEntry(name).apply {
+                method = ZipEntry.STORED
+                this.size = data.size.toLong()
+                crc = java.util.zip.CRC32().apply { update(data) }.value
+            })
+            zip.write(data)
+            zip.closeEntry()
+        }
+        return out.toByteArray()
+    }
+
+    @Test fun refusesCompetingNonemptyZipIndexesInsidePeOverlayBeforeAnyCut() {
+        val largeFirst = distinctZip("first.dat", 80 * 1024)
+        val largeSecond = distinctZip("second.dat", 96 * 1024)
+        val smallSecond = distinctZip("inside-comment", 64)
+        val crossName = "window-crossing"
+        val crossFirst = distinctZip(crossName, 65535 - (distinctZip(crossName, 0).size - 22))
+        assertEquals(65535, crossFirst.size - 22)
+        val commentOuter = prefixedZip(stub(), 1, false).also {
+            ByteBuffer.wrap(it).order(ByteOrder.LITTLE_ENDIAN).putShort(it.size - 2, smallSecond.size.toShort())
+        } + smallSecond
+        val cases = listOf(
+            largeFirst + largeSecond,
+            largeFirst + largeFirst,
+            stub() + largeFirst + largeSecond,
+            stub() + largeFirst + ByteArray(19) + largeSecond,
+            stub() + crossFirst + largeSecond,
+            prefixedZip(stub() + largeFirst, 1, true),
+            zip64Archive(stub(), 1, false) + largeSecond,
+            zip64Archive(stub(), 1, true) + largeSecond,
+            stub() + largeFirst + zip64Archive(byteArrayOf(), 1, false),
+            commentOuter
+        )
+        for ((i, bytes) in cases.withIndex()) {
+            val file = tmp.newFile("joined-$i.zip").apply { writeBytes(bytes) }
+            val dest = tmp.newFolder()
+            val journal = tmp.newFolder()
+            val engine = LowSpaceZipEngine(journal)
+            assertFalse("Joined index $i must not be eligible", engine.inspect(file, dest).eligible)
+            assertTrue("Joined index $i must be refused", engine.run(file, dest) is LowSpaceRunResult.Failed)
+            assertArrayEquals("Joined index $i source", bytes, file.readBytes())
+            assertTrue(dest.listFiles()!!.isEmpty())
+            assertEquals(LowSpacePendingStatus.None, engine.pendingJobStatus())
+        }
+    }
+
+    @Test fun reversibleLegacyJoinedOverlayCutCanOnlyBeRolledBack() {
+        val prefix = stub() + distinctZip("earlier.bin", 80 * 1024)
+        val original = prefixedZip(prefix, 1, false)
+        val archive = tmp.newFile("joined-old-wal.zip").apply { writeBytes(original) }
+        val dest = tmp.newFolder()
+        val output = File(dest, "part-0.txt").apply { writeBytes(payload(0)) }
+        val journal = tmp.newFolder()
+        // The older structural parser admitted the last ZIP with the earlier
+        // archive treated as opaque prefix. Construct exactly its reversible cut.
+        val parsed = LowSpaceZipFormat.parse(source(original))
+        val patch = parsed.buildTrailer(0)
+        val newSize = prefix.size + patch.size
+        val before = original.copyOfRange(prefix.size, newSize)
+        val intent = CutIntent(
+            archive.canonicalPath, dest.canonicalPath, directNamedIdentity(archive.canonicalFile).toString(),
+            false, prefix.size.toLong(), original.size.toLong(), newSize.toLong(), sha256Hex(before),
+            sha256Hex(patch), sha256Hex(original.copyOfRange(newSize, original.size)),
+            0, 1, 1, (original.size - newSize).toLong(), patch, before, LowSpaceFormatKind.ZIP,
+            listOf(CutOutput(output.name, false, output.length(), sha256Hex(payload(0))))
+        )
+        LowSpaceZipJournal(journal).saveIntent(intent)
+        RandomAccessFile(archive, "rw").use {
+            it.seek(prefix.size.toLong())
+            it.write(patch, 0, patch.size / 2)
+            it.fd.sync()
+        }
+        val torn = archive.readBytes()
+        val engine = LowSpaceZipEngine(journal)
+        val failed = engine.resumePendingJob(expectedArchive = archive, expectedDestination = dest)
+        assertTrue(failed.toString(), failed is LowSpaceRunResult.Failed)
+        assertEquals(LowSpaceFailure.NON_CONTIGUOUS, (failed as LowSpaceRunResult.Failed).failure)
+        assertArrayEquals(torn, archive.readBytes())
+        assertEquals(LowSpaceRecoveryResult.RolledBack, engine.rollbackPendingCut(archive, dest))
+        assertArrayEquals(original, archive.readBytes())
+        assertArrayEquals(payload(0), output.readBytes())
+        assertEquals(LowSpacePendingStatus.None, engine.pendingJobStatus())
+    }
+
+    @Test fun peOverlayProbeBudgetFailsClosedWithoutUnboundedCandidateReads() {
+        val opaque = ByteArray(4096 * 2).apply {
+            repeat(1025) { i -> ByteBuffer.wrap(this).order(ByteOrder.LITTLE_ENDIAN).putInt(i * 4, 0x06054b50) }
+        }
+        val original = prefixedZip(stub() + opaque, 1, false)
+        val archive = tmp.newFile("probe-flood.exe").apply { writeBytes(original) }
+        val dest = File(tmp.root, "probe-flood-output")
+        val engine = LowSpaceZipEngine(tmp.newFolder())
+        assertFalse(engine.inspect(archive, dest).eligible)
+        assertTrue(engine.run(archive, dest) is LowSpaceRunResult.Failed)
+        assertFalse(dest.exists())
+        assertArrayEquals(original, archive.readBytes())
+    }
+
+    @Test fun peOverlayWithFalseOrEmptyEndRecordIsNotACompetingArchive() {
+        val fakeEnd = ByteBuffer.allocate(22).order(ByteOrder.LITTLE_ENDIAN).putInt(0x06054b50).array()
+        val fakeNonempty = fakeEnd.clone().also {
+            ByteBuffer.wrap(it).order(ByteOrder.LITTLE_ENDIAN)
+                .putShort(8, 1).putShort(10, 1).putInt(12, 46).putInt(16, 0)
+        }
+        val prefix = stub() + ByteArray(80) { 0x55 } + fakeEnd + fakeNonempty + byteArrayOf(1, 2, 3)
+        val image = prefixedZip(prefix, 1, false)
+        val archive = tmp.newFile("opaque-overlay.exe").apply { writeBytes(image) }
+        val dest = tmp.newFolder()
+        val engine = LowSpaceZipEngine(tmp.newFolder())
+        assertTrue(engine.inspect(archive, dest).eligible)
+        val result = engine.run(archive, dest)
+        assertTrue(result.toString(), result is LowSpaceRunResult.Completed)
+        assertArrayEquals(prefix, archive.readBytes().copyOf(prefix.size))
+        assertArrayEquals(payload(0), File(dest, "part-0.txt").readBytes())
+    }
+
     @Test fun executableSelectionIsReadOnlyAndRequiresARealPeZipPayload() {
         val prefix = stub()
         val original = prefixedZip(prefix, 2, absoluteOffsets = false)

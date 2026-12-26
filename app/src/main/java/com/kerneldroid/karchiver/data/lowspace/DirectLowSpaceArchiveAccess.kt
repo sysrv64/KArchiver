@@ -81,6 +81,15 @@ private class HostDirectSource(
 
     override val length: Long get() = channel.size()
 
+    override fun sourceModifiedMillis(): Long? = try {
+        if (!verifyNamedSource()) null else {
+            val stamp = Files.getLastModifiedTime(archive.toPath(), LinkOption.NOFOLLOW_LINKS).toMillis()
+            stamp.takeIf { verifyNamedSource() }
+        }
+    } catch (_: Exception) {
+        null
+    }
+
     private var exclusiveLock: FileLock? = null
     override fun tryExclusiveLock(): LowSpaceAdvisoryLock {
         if (!writable) return LowSpaceAdvisoryLock.UNAVAILABLE

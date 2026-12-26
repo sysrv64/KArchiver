@@ -17,6 +17,8 @@ interface LowSpaceArchiveAccess : RandomAccessSource {
     val writable: Boolean get() = true
 
     fun verifyNamedSource(): Boolean
+    /** Best-effort source filesystem timestamp, before any destructive cut. */
+    fun sourceModifiedMillis(): Long? = null
     /** Nonblocking cooperative exclusive lock, held until this pinned source is closed.
      * This is not protection against writers that ignore advisory locking. */
     fun tryExclusiveLock(): LowSpaceAdvisoryLock = LowSpaceAdvisoryLock.UNAVAILABLE

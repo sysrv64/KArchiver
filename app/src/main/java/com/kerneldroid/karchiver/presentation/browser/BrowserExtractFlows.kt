@@ -97,6 +97,8 @@ import com.kerneldroid.karchiver.data.lowspace.LowSpaceRunResult
 import com.kerneldroid.karchiver.data.lowspace.LowSpaceZipEngine
 import com.kerneldroid.karchiver.data.lowspace.PendingLowSpaceJob
 import com.kerneldroid.karchiver.data.lowspace.MoltRecoveryStage
+import com.kerneldroid.karchiver.data.lowspace.MoltCommittedMediaCollector
+import com.kerneldroid.karchiver.data.MediaScanHelper
 import com.kerneldroid.karchiver.data.lowspace.MoltSplitArchiveAccess
 import com.kerneldroid.karchiver.data.lowspace.MoltClassicZipAccess
 import com.kerneldroid.karchiver.data.lowspace.MoltVolumeProfile
@@ -754,55 +756,64 @@ internal fun BrowserExtractFlows(
                 formatFailure = { failure -> appContext.getString(lowSpaceFailureRes(failure)) },
             ) { onProgress, shouldPause ->
                 var operationIdentity: String? = null
+                val committedMedia = MoltCommittedMediaCollector(currentVolumes.value.map { it.root })
                 val current = classifyExtractStorage(
                     grants, file, dest, currentVolumes.value, currentForcedProviders.value,
                     currentBrowserState.value.elevationMode, expectedIdentity = resumeIdentity,
                     cleanupJob = recordedResumeJob
                 )
-                val res = if (shouldPause()) {
-                    LowSpaceRunResult.Paused(0, 0, 0L)
-                } else if (current.elevationMode != chosenElevation ||
-                    (!resumeOnly && !continuePaused && current != access) ||
-                    resumeIdentity == null
-                ) {
-                    LowSpaceRunResult.Failed(LowSpaceFailure.IO_ERROR, "Storage actor changed")
-                } else if (current.route == LowSpaceRoute.DIRECT && recordedResumeJob != null &&
-                    isMissingMoltFinalCleanup(recordedResumeJob, file)
-                ) {
-                    // A durable cleanup marker can outlive the already-authorized
-                    // empty-source unlink. The engine verifies the exact missing
-                    // source, generation, volume and output proofs without opening it.
-                    operationIdentity = resumeIdentity
-                    createBrowserLowSpaceEngine(lowSpaceJournalDir, expectedDirectIdentity = resumeIdentity)
-                        .resumePendingJob(
-                            onProgress = onProgress, isCancelled = shouldPause, password = chosenPassword,
-                            expectedArchive = file, expectedDestination = dest, expectedGeneration = resumeGeneration
-                        )
-                } else withBrowserLowSpaceEngine(
-                    resolver, current, lowSpaceJournalDir, writable = true, expectedIdentity = resumeIdentity,
-                    expectedSplitSize = confirmedSplitBytes
-                ) { engine, source, identity ->
-                    operationIdentity = identity
-                    if (resumeOnly) {
-                        engine.resumePendingJob(
-                            onProgress = onProgress,
-                            isCancelled = shouldPause,
-                            password = chosenPassword,
-                            expectedArchive = source,
-                            expectedDestination = dest,
-                            expectedGeneration = resumeGeneration
-                        )
-                    } else {
-                        engine.run(
-                            archive = source,
-                            destDir = dest,
-                            deleteEmptyZip = shouldDeleteEmpty && current.route == LowSpaceRoute.DIRECT,
-                            onProgress = onProgress,
-                            isCancelled = shouldPause,
-                            password = chosenPassword
-                        )
-                    }
-                } ?: LowSpaceRunResult.Failed(LowSpaceFailure.IO_ERROR, "Authorized storage actor is unavailable")
+                val res = try {
+                    if (shouldPause()) {
+                        LowSpaceRunResult.Paused(0, 0, 0L)
+                    } else if (current.elevationMode != chosenElevation ||
+                        (!resumeOnly && !continuePaused && current != access) ||
+                        resumeIdentity == null
+                    ) {
+                        LowSpaceRunResult.Failed(LowSpaceFailure.IO_ERROR, "Storage actor changed")
+                    } else if (current.route == LowSpaceRoute.DIRECT && recordedResumeJob != null &&
+                        isMissingMoltFinalCleanup(recordedResumeJob, file)
+                    ) {
+                        // A durable cleanup marker can outlive the already-authorized
+                        // empty-source unlink. The engine verifies the exact missing
+                        // source, generation, volume and output proofs without opening it.
+                        operationIdentity = resumeIdentity
+                        createBrowserLowSpaceEngine(lowSpaceJournalDir, expectedDirectIdentity = resumeIdentity,
+                            onCommittedOutputs = committedMedia::record)
+                            .resumePendingJob(
+                                onProgress = onProgress, isCancelled = shouldPause, password = chosenPassword,
+                                expectedArchive = file, expectedDestination = dest, expectedGeneration = resumeGeneration
+                            )
+                    } else withBrowserLowSpaceEngine(
+                        resolver, current, lowSpaceJournalDir, writable = true, expectedIdentity = resumeIdentity,
+                        expectedSplitSize = confirmedSplitBytes,
+                        onCommittedOutputs = committedMedia::record
+                    ) { engine, source, identity ->
+                        operationIdentity = identity
+                        if (resumeOnly) {
+                            engine.resumePendingJob(
+                                onProgress = onProgress,
+                                isCancelled = shouldPause,
+                                password = chosenPassword,
+                                expectedArchive = source,
+                                expectedDestination = dest,
+                                expectedGeneration = resumeGeneration
+                            )
+                        } else {
+                            engine.run(
+                                archive = source,
+                                destDir = dest,
+                                deleteEmptyZip = shouldDeleteEmpty && current.route == LowSpaceRoute.DIRECT,
+                                onProgress = onProgress,
+                                isCancelled = shouldPause,
+                                password = chosenPassword
+                            )
+                        }
+                    } ?: LowSpaceRunResult.Failed(LowSpaceFailure.IO_ERROR, "Authorized storage actor is unavailable")
+                } finally {
+                    // Engine has returned/released its mutation lock. Index only
+                    // still-identical committed public files, never a tree.
+                    runCatching { MediaScanHelper.scanPaths(appContext, committedMedia.pathsForScan()) }
+                }
                 LowSpaceProcessOutcome(res, operationIdentity)
             }
 
@@ -1871,7 +1882,8 @@ private suspend fun classifyExtractStorage(
 }
 
 private fun createBrowserLowSpaceEngine(
-    journalDir: File, source: LowSpaceArchiveAccess? = null, expectedDirectIdentity: String? = null
+    journalDir: File, source: LowSpaceArchiveAccess? = null, expectedDirectIdentity: String? = null,
+    onCommittedOutputs: ((List<File>) -> Unit)? = null
 ): LowSpaceZipEngine =
     LowSpaceZipEngine(
         journalDir,
@@ -1884,7 +1896,7 @@ private fun createBrowserLowSpaceEngine(
         },
         archiveAccess = source,
         expectedDirectIdentity = expectedDirectIdentity
-    )
+    ).also { it.committedOutputObserver = onCommittedOutputs }
 
 private fun recoveryUnavailable() = LowSpaceRecoveryResult.Refused(
     LowSpaceFailure.IO_ERROR, "Recorded or authorized archive access is unavailable"
@@ -1897,6 +1909,7 @@ private suspend fun <T : Any> withBrowserLowSpaceEngine(
     writable: Boolean,
     expectedIdentity: String? = null,
     expectedSplitSize: Long? = null,
+    onCommittedOutputs: ((List<File>) -> Unit)? = null,
     action: (LowSpaceZipEngine, File, String?) -> T
 ): T? {
     val savedActor = expectedIdentity?.let(::savedLowSpaceActor)
@@ -1909,7 +1922,7 @@ private suspend fun <T : Any> withBrowserLowSpaceEngine(
             val vector = parseMoltVolumeIdentity(identity) ?: return null
             if (runCatching { vector.namedPhysicalSize(canonical) }.getOrNull() != expectedSplitSize) return null
         }
-        return action(createBrowserLowSpaceEngine(journalDir, expectedDirectIdentity = identity), route.archive, identity)
+        return action(createBrowserLowSpaceEngine(journalDir, expectedDirectIdentity = identity, onCommittedOutputs = onCommittedOutputs), route.archive, identity)
     }
     if (route.route == LowSpaceRoute.SAF_SOURCE) {
         val document = route.document ?: return null
@@ -1917,7 +1930,7 @@ private suspend fun <T : Any> withBrowserLowSpaceEngine(
         val access = SafLowSpaceArchiveAccess.open(resolver, document, route.archive, writable) ?: return null
         return access.use {
             if (expectedIdentity != null && access.identity != expectedIdentity) return null
-            action(createBrowserLowSpaceEngine(journalDir, access), access.archive, access.identity)
+            action(createBrowserLowSpaceEngine(journalDir, access, onCommittedOutputs = onCommittedOutputs), access.archive, access.identity)
         }
     }
     if (savedActor == "saf") return null
@@ -1952,7 +1965,7 @@ private suspend fun <T : Any> withBrowserLowSpaceEngine(
     }
     return access.use {
         if (expectedIdentity != null && access.identity != expectedIdentity) return null
-        action(createBrowserLowSpaceEngine(journalDir, access), access.archive, access.identity)
+        action(createBrowserLowSpaceEngine(journalDir, access, onCommittedOutputs = onCommittedOutputs), access.archive, access.identity)
     }
 }
 

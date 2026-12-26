@@ -33,7 +33,7 @@ internal data class StoredMember(
     val rarStoredParts: List<RarStoredFragment>? = null,
     /** Normalized virtual file header for a verified non-solid compressed volume member. */
     val rarVolumeCompressedHeader: ByteArray? = null,
-    /** Exact earlier ordinary stored RAR5 member, never an output pathname/link. */
+    /** Exact earlier independent RAR5 member, never an output pathname/link. */
     val rarCopySource: RarCopySource? = null
 )
 
@@ -41,7 +41,9 @@ internal data class RarCopySource(
     val memberStartOffset: Long,
     val dataOffset: Long,
     val size: Long,
-    val crc32: Long
+    val crc32: Long,
+    val memberEndOffset: Long,
+    val encoded: Boolean
 )
 
 internal class TarSparseLayout(
@@ -66,7 +68,9 @@ internal class StoredArchive(
     val sevenZIndexProof: SevenZIndexProof? = null,
     val rarHidden: RarHiddenHeader? = null,
     val rarLegacyRecovery: LowSpaceLegacyRarRecovery.Profile? = null,
-    val rarVolumeSet: Boolean = false
+    val rarVolumeSet: Boolean = false,
+    /** Exact immutable leading GNU/PAX volume label, never an output path. */
+    val tarLabelPrefix: ByteArray = byteArrayOf()
 )
 
 private const val TAR_BLOCK = 512L
@@ -86,6 +90,7 @@ internal object LowSpaceTarFormat {
         source: RandomAccessSource,
         limits: LowSpaceLimits = LowSpaceLimits(),
         maxHeapBytes: Long = Runtime.getRuntime().maxMemory(),
+        allowEmptyLabel: Boolean = false,
         onMember: ((StoredMember) -> Unit)? = null
     ): StoredArchive {
         val forward = source as? MoltTarInput
@@ -101,6 +106,7 @@ internal object LowSpaceTarFormat {
         var terminated = false
         var totalUncompressed = 0L
         var totalSparseExtents = 0
+        var labelPrefix = byteArrayOf()
         // Keep room for extraction, journaling, verification and the app.
         // Charge retained entries, names/collision indexes and sparse maps,
         // not just the archive's on-disk byte length.
@@ -158,6 +164,19 @@ internal object LowSpaceTarFormat {
             }
             val dataOffset = offset + TAR_BLOCK
             when (typeFlag) {
+                'V' -> {
+                    // GNU tar's single leading volume label is archive
+                    // metadata, not a file or a path. Preserve its exact
+                    // checksummed header, even after extracting every member.
+                    // A compressed stream cannot retain this physical prefix.
+                    if (forward != null || offset != 0L || headerSize != 0L ||
+                        header[0] == 0.toByte() || (157 until 257).any { header[it] != 0.toByte() } ||
+                        (257 until 265).any { header[it] != 0.toByte() }
+                    ) throw LowSpaceException(LowSpaceFailure.UNSUPPORTED_METHOD, "Unsupported TAR volume label layout")
+                    labelPrefix = header.copyOf()
+                    offset = dataOffset
+                    continue
+                }
                 'L', 'x', 'g' -> {
                     if (pendingStartOffset == null) pendingStartOffset = offset
                     val maxMetadata = if (typeFlag == 'L') 64L * 1024 else 1024L * 1024
@@ -181,7 +200,17 @@ internal object LowSpaceTarFormat {
                     } else {
                         if (typeFlag == 'x') pendingLocalHeaders++
                         val global = typeFlag == 'g'
-                        parsePaxRecords(data, global = global, out = if (global) paxGlobal else pendingPaxLocal, sparse00 = pendingPax00)
+                        val label = parsePaxRecords(data, global = global, out = if (global) paxGlobal else pendingPaxLocal,
+                            sparse00 = pendingPax00, allowLeadingLabel = forward == null && offset == 0L &&
+                                nextOffset <= MAX_LABEL_PREFIX)
+                        if (label) {
+                            // The actual GNU PAX writer emits this one global
+                            // record on its own. Do not group it with a member.
+                            labelPrefix = LowSpaceZipFormat.readBytes(source, 0L, nextOffset.toInt())
+                            pendingStartOffset = null
+                            pendingMetadataHeaders = 0
+                            pendingMetadataBytes = 0L
+                        }
                     }
                     offset = nextOffset
                     continue
@@ -335,11 +364,11 @@ internal object LowSpaceTarFormat {
         }
 
         if (!terminated) throw LowSpaceException(LowSpaceFailure.BAD_FORMAT, "Missing TAR end blocks")
-        if (entries.isEmpty()) {
+        if (entries.isEmpty() && (!allowEmptyLabel || labelPrefix.isEmpty())) {
             throw LowSpaceException(LowSpaceFailure.EMPTY, "TAR archive is empty")
         }
         LowSpaceZipFormat.requireConsistentOutputPaths(entries.asSequence().map { it.relativePath to it.isDirectory })
-        return StoredArchive(entries = entries, archiveSize = actualSize)
+        return StoredArchive(entries = entries, archiveSize = actualSize, tarLabelPrefix = labelPrefix)
     }
 
     private fun decimal(value: String?): Long =
@@ -773,9 +802,11 @@ internal object LowSpaceTarFormat {
         data: ByteArray,
         global: Boolean,
         out: MutableMap<String, String>,
-        sparse00: Pax00Map
-    ) {
+        sparse00: Pax00Map,
+        allowLeadingLabel: Boolean = false
+    ): Boolean {
         var pos = 0
+        var label = false
         while (pos < data.size) {
             var sp = pos
             while (sp < data.size && sp - pos < 8 && data[sp] in '0'.code.toByte()..'9'.code.toByte()) sp++
@@ -788,9 +819,23 @@ internal object LowSpaceTarFormat {
             while (sep < end && data[sep] != '='.code.toByte()) sep++
             if (sep == sp + 1 || sep >= end) throw invalidPax()
             val key = decodeUtf8(data, sp + 1, sep - sp - 1)
-            val value = decodeUtf8(data, sep + 1, end - sep - 1)
             if (key.any { it <= ' ' }) throw invalidPax()
+            // GNU tar and libarchive both emit SCHILY extended-attribute
+            // values as raw binary bytes, including NUL, LF and non-UTF8.
+            // The length-delimited framing was already validated. Attributes
+            // are intentionally not restored; only this established opaque
+            // namespace may bypass strict UTF-8 value decoding. Never skip
+            // layout, path, size, sparse or charset records this way.
+            if (key.startsWith("SCHILY.xattr.") && key.length > "SCHILY.xattr.".length) {
+                pos += recLen
+                continue
+            }
+            val value = decodeUtf8(data, sep + 1, end - sep - 1)
             when {
+                key == "GNU.volume.label" && global && allowLeadingLabel && pos == 0 &&
+                    recLen == data.size && value.isNotEmpty() && '\u0000' !in value -> {
+                    label = true
+                }
                 key == "GNU.sparse.offset" || key == "GNU.sparse.numbytes" -> {
                     if (global || value.isEmpty()) throw invalidSparse("Global or empty sparse PAX field")
                     sparse00.append(key, value, out)
@@ -820,6 +865,7 @@ internal object LowSpaceTarFormat {
             }
             pos += recLen
         }
+        return label
     }
 
     private fun decodeUtf8(data: ByteArray, offset: Int, count: Int): String = try {
@@ -847,6 +893,7 @@ internal object LowSpaceTarFormat {
     private const val MAX_SPARSE_EXTENTS_TOTAL = 65536
     private const val MAX_SPARSE_MAP_BYTES = 512L * 1024
     private const val MAX_END_PADDING = 16L * 1024 * 1024
+    internal const val MAX_LABEL_PREFIX = 4096L
     private const val MAX_TAR_PATH_BYTES = 4095
     private const val MAX_TAR_INDEX_BYTES = 128L * 1024 * 1024
     private const val TAR_INDEX_ENTRY_ESTIMATE = 416L

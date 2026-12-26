@@ -18,6 +18,23 @@ workflows. KArchiver implements these features independently:
 
 - HatchZip (https://github.com/xevrion/hatchzip)
   Inspiration for the in-place low-space archive extraction workflow (Molt).
+  Compatibility research and original KArchiver implementations informed by:
+  - Abhik Rao (AbhikRao), HatchZip PR #844: preserve the original
+    filesystem modification time of a single compressed output.
+  - Xnick417x, HatchZip PRs #861 and #882: Android shared-storage
+    first-read change-time settlement.
+  - xevrion, HatchZip PR #826: reject unowned bytes in an empty 7z index.
+  - Ansh-Vortex, HatchZip PR #885: refuse joined ZIPs before in-place
+    retirement; Molt independently checks competing PE-overlay indexes.
+  - Abhik Rao (AbhikRao), HatchZip PR #835: GNU TAR volume labels;
+    Molt retains the exact original label rather than discarding it.
+  - Related archive diagnostic: xevrion (issue #712) and AbhikRao
+    (PR #739), length-delimited PAX records with embedded newlines.
+    Molt independently admits opaque binary attribute values.
+  - xevrion and Xnick417x, HatchZip PR #388: indexing completed
+    Android extraction outputs in MediaStore.
+  These references identify diagnostic ideas; no HatchZip source code
+  was incorporated in these implementations.
 
 - XFiles (https://github.com/Local1stDotApp/XFiles) (GPL-3.0)
   Informed passive Root checks, numeric file metadata, and Binder lifecycle

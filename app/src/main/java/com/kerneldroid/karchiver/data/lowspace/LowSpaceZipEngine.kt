@@ -159,6 +159,10 @@ class LowSpaceZipEngine(
     private val journal = LowSpaceZipJournal(journalDir)
     private val stageLedger = MoltStageLedger(journalDir)
 
+    // A local observer may collect exact files after durable commit. It is
+    // never a participant in the cut or recovery proof.
+    internal var committedOutputObserver: ((List<File>) -> Unit)? = null
+
     private fun stagingScope(archive: File, destination: File, sourceId: String) =
         MoltStageLedger.Scope(archive, sourceId, destination, journal.committedRecord()?.job?.journalGeneration)
 
@@ -655,7 +659,8 @@ class LowSpaceZipEngine(
 
     private fun storedLayout(
         src: RandomAccessSource, kind: LowSpaceFormatKind, frame: MoltFrame? = null, archiveName: String = "",
-        password: ByteArray? = null, splitCapacity: Long? = null
+        password: ByteArray? = null, splitCapacity: Long? = null,
+        standaloneModifiedMillis: Long? = null
     ): StoredArchive {
         if (frame != null) {
             if (kind.standaloneFrame) {
@@ -666,7 +671,7 @@ class LowSpaceZipEngine(
                 if (limits.maxEntries < 1 || frame.length > minOf(limits.maxEntryBytes, limits.maxTotalBytes)) {
                     throw LowSpaceException(LowSpaceFailure.RATIO_LIMIT_EXCEEDED, "Compressed stream output exceeds limits")
                 }
-                val file = StoredMember(name, false, 0, 0, frame.length, frame.length)
+                val file = StoredMember(name, false, 0, 0, frame.length, frame.length, modifiedMillis = standaloneModifiedMillis)
                 return StoredArchive(listOf(file), src.length)
             }
             return StoredArchive(checkNotNull(frame.tarLayout).entries, src.length)
@@ -746,7 +751,7 @@ class LowSpaceZipEngine(
             strategy = LowSpaceStrategy.TAIL_TRUNCATE,
             requiresPassword = parsed.sevenZHeaderKdf != null || parsed.rarHidden != null || parsed.entries.any { it.encrypted },
             copyFallbackRequiredBytes = safeAdd(peak.copyPeakBytes, markedReserve),
-            retainsArchiveMetadata = parsed.rarUserMetadata
+            retainsArchiveMetadata = parsed.rarUserMetadata || parsed.tarLabelPrefix.isNotEmpty()
         )
     }
 
@@ -812,6 +817,7 @@ class LowSpaceZipEngine(
             checkCancellation(isCancelled)
             if (missingCleanup) {
                 verifyMissingCleanup(archive, destination, record, isCancelled)
+                observeCommittedOutputs(destination, checkNotNull(record.outputs))
                 // The exact authorized final path is already absent. Do not
                 // open/create or delete any other name on this path.
                 archive.parentFile?.let(::fsyncDir)
@@ -829,6 +835,7 @@ class LowSpaceZipEngine(
                             verifyCommittedRemainder(archive, destination, src, record, isCancelled, pw)
                         }
                     }
+                    observeCommittedOutputs(destination, checkNotNull(record.outputs))
                     journal.clearCommittedAuxiliaries()
                     finishEmptyArchive(archive, empty, job.deleteEmptyZip, job.filesDone,
                         checkNotNull(job.sourceIdentity), job.bytesDone, job.reclaimedBytes, onProgress)
@@ -1170,6 +1177,7 @@ class LowSpaceZipEngine(
                     // path/inode replacement in between. No outputs yet exist
                     // from the new batch under this descriptor.
                     verifyCommittedRemainder(archiveCanonical, destCanonical, src, current, isCancelled, pwBytes)
+                    observeCommittedOutputs(destCanonical, checkNotNull(current.outputs))
                     journal.clearCommittedAuxiliaries()
                     checkCancellation(isCancelled)
                 }
@@ -1553,7 +1561,7 @@ class LowSpaceZipEngine(
                     generation
                 }
                 checkpoint.commit(filesDone, bytesExtractedTotal, reclaimedNow)
-                checkpointCommittedCutOrPause(activeGeneration, intent.remainingEntries, isCancelled)
+                checkpointCommittedCutOrPause(activeGeneration, intent, isCancelled)
                 reclaimed = reclaimedNow
             }
 
@@ -1592,8 +1600,13 @@ class LowSpaceZipEngine(
         var reclaimed = checkpoint.reclaimed
         val sourceId = src.identity()
         var parsedSize = src.length
+        // Standalone formats do not expose a common internal timestamp. The
+        // original source descriptor's filesystem time is optional metadata,
+        // captured before publication or any destructive cut. Existing verified
+        // outputs are reused and never retimestamped during redo.
+        val sourceTime = if (kind.standaloneFrame) src.sourceModifiedMillis() else null
         val parsed = storedLayout(cancellableReads(src, isCancelled), kind, frame, archiveCanonical.name, password,
-            src.splitAccess?.segmentCapacity)
+            src.splitAccess?.segmentCapacity, standaloneModifiedMillis = sourceTime)
         requireUnchangedFile(archiveCanonical, sourceId, src, parsedSize)
         var sevenZProof = parsed.sevenZIndexProof
         var retainedHeaderKdf = parsed.sevenZHeaderKdf
@@ -1612,11 +1625,17 @@ class LowSpaceZipEngine(
         val streamedGroups = java.util.IdentityHashMap<SevenZFolder, List<StoredMember>>()
         val checkCancelled = { checkCancellation(isCancelled) }
         if (kind == LowSpaceFormatKind.SEVEN_Z) LowSpaceSevenZ.verifyPackedCrcs(payload, parsed.entries, checkCancelled)
+        val verifiedCopySources = HashSet<Long>()
         var preflightAt = 0
         while (preflightAt < parsed.entries.size) {
             checkCancelled()
             val entry = parsed.entries[preflightAt]
             val folder = entry.sevenZ
+            entry.rarCopySource?.let { target ->
+                if (verifiedCopySources.add(target.memberStartOffset)) {
+                    readMember(src, entry, password, decoder, ByteArray(IO_BUFFER_SIZE), isCancelled) { _, _, _ -> }
+                }
+            }
             if (folder?.streamCodec != null && folder.sizes.isNotEmpty()) {
                 val members = parsed.entries.subList(preflightAt, preflightAt + folder.sizes.size)
                 streamedGroups[folder] = members
@@ -1701,7 +1720,7 @@ class LowSpaceZipEngine(
             val activeGeneration = journal.saveIntent(intent)
             applyCut(src, intent, fresh = true)
             checkpoint.commit(filesDone, bytesExtractedTotal, nextReclaimed)
-            checkpointCommittedCutOrPause(activeGeneration, intent.remainingEntries, isCancelled)
+            checkpointCommittedCutOrPause(activeGeneration, intent, isCancelled)
             reclaimed = nextReclaimed
             parsedSize = newSize
         }
@@ -1761,6 +1780,7 @@ class LowSpaceZipEngine(
                 sevenZ -> batch.last().memberStartOffset
                 newRetained > 0 -> batch.last().memberStartOffset
                 rar -> parsed.rarEmptyBoundary
+                kind == LowSpaceFormatKind.TAR -> parsed.tarLabelPrefix.size.toLong()
                 else -> 0L
             }
             val sevenZTrailer = if (sevenZ) LowSpaceSevenZ.trailer(
@@ -1791,11 +1811,14 @@ class LowSpaceZipEngine(
                 throw LowSpaceException(LowSpaceFailure.BAD_FORMAT, "$kind tail has no complete member to reclaim")
             }
             val oldPrefix = recoveryCut?.original ?:
-                if (sevenZ) LowSpaceZipFormat.readBytes(src, 0, LowSpaceSevenZ.PREFIX_SIZE) else byteArrayOf()
+                if (sevenZ) LowSpaceZipFormat.readBytes(src, 0, LowSpaceSevenZ.PREFIX_SIZE) else parsed.tarLabelPrefix
+            if (parsed.tarLabelPrefix.isNotEmpty() && !prefixMatches(src, parsed.tarLabelPrefix)) {
+                throw LowSpaceException(LowSpaceFailure.SOURCE_CHANGED, "TAR volume label changed")
+            }
             if (hasRecoveryCut && queryFreeBytes(journalDir) < 2L * trailer.size + MIN_RESERVE_BYTES) {
                 throw LowSpaceException(LowSpaceFailure.INSUFFICIENT_SPACE, "Not enough space to journal the replacement recovery record")
             }
-            // A file-copy reference depends on the earlier original stored
+            // A file-copy reference depends on the earlier original packed
             // bytes, not on a potentially mutable destination file. Commit
             // that retained range in the same durable history proof as
             // dictionary replay before publishing/truncating its dependent.
@@ -2120,7 +2143,8 @@ class LowSpaceZipEngine(
                     destDir = destCanonical.absolutePath,
                     sourceId = sourceId,
                     // The retained prefix is the user's only copy of an archive comment or metadata.
-                    deleteEmptyZip = deleteEmptyZip && archiveAccess == null && src.splitAccess == null && !parsed.rarUserMetadata,
+                    deleteEmptyZip = deleteEmptyZip && archiveAccess == null && src.splitAccess == null &&
+                        !parsed.rarUserMetadata && parsed.tarLabelPrefix.isEmpty(),
                     boundary = boundary,
                     oldSize = oldSize,
                     newSize = newSize,
@@ -2137,7 +2161,7 @@ class LowSpaceZipEngine(
                     oldPatch = oldPatch,
                     formatKind = kind,
                     outputs = evidence.values.toList(),
-                    prefix = recoveryCut?.replacement ?: sevenZTrailer?.prefix ?: byteArrayOf(),
+                    prefix = recoveryCut?.replacement ?: sevenZTrailer?.prefix ?: parsed.tarLabelPrefix,
                     oldPrefix = oldPrefix,
                     historySha = snapshot.historySha,
                     historyStart = historyStart,
@@ -2161,7 +2185,8 @@ class LowSpaceZipEngine(
                 if (frame != null && hashSourceRange(src, 0, oldSize) != frame.packedDigest) {
                     throw LowSpaceException(LowSpaceFailure.SOURCE_CHANGED, "Compressed stream changed during extraction")
                 }
-                if (parsed.rarVolumeSet || parsed.rarHidden != null || hasRecoveryCut || sevenZ || frame != null || (rar && newRetained == 0)) {
+                if (parsed.rarVolumeSet || parsed.rarHidden != null || hasRecoveryCut || sevenZ || frame != null ||
+                    parsed.tarLabelPrefix.isNotEmpty() || (rar && newRetained == 0)) {
                     verifyRecoveryCut(
                         archiveCanonical, destCanonical, src, intent, fresh = true,
                         password = password, sourceHeaderKdf = retainedHeaderKdf
@@ -2187,7 +2212,7 @@ class LowSpaceZipEngine(
                     expectedHiddenRarSha = checkNotNull(hiddenSnapshot).nextSha
                 }
                 checkpoint.commit(filesDone, bytesExtractedTotal, reclaimedNow)
-                checkpointCommittedCutOrPause(activeGeneration, intent.remainingEntries, isCancelled)
+                checkpointCommittedCutOrPause(activeGeneration, intent, isCancelled)
                 reclaimed = reclaimedNow
                 parsedSize = newSize
             }
@@ -2221,7 +2246,14 @@ class LowSpaceZipEngine(
             marker.contentEquals(LowSpaceSevenZ.emptyIndex) &&
             prefix.contentEquals(LowSpaceSevenZ.prefix(boundary, marker))
         LowSpaceFormatKind.ZIP -> LowSpaceZipFormat.isEmptyRemainder(source, boundary, marker, deleteEmptyZip)
-        LowSpaceFormatKind.TAR -> boundary == 0L && marker.size == TAR_TRAILER_BYTES && marker.all { it == 0.toByte() }
+        LowSpaceFormatKind.TAR -> marker.size == TAR_TRAILER_BYTES && marker.all { it == 0.toByte() } &&
+            if (boundary == 0L) prefix.isEmpty() else {
+                !deleteEmptyZip && boundary == prefix.size.toLong() &&
+                    source.length == boundary + TAR_TRAILER_BYTES &&
+                    LowSpaceTarFormat.parse(source, limits.copy(maxEntries = 0), allowEmptyLabel = true).let {
+                        it.entries.isEmpty() && it.tarLabelPrefix.contentEquals(prefix)
+                    }
+            }
         else -> boundary == 0L && marker.contentEquals(MoltFrame.trailer(kind))
     }
 
@@ -2307,9 +2339,25 @@ class LowSpaceZipEngine(
 
     /** Persist the committed remainder before any cancellable next-batch work.
      * A failed handoff leaves the already-truncated active WAL recoverable. */
-    private fun checkpointCommittedCutOrPause(generation: String, remaining: Int, isCancelled: () -> Boolean) {
+    private fun checkpointCommittedCutOrPause(generation: String, intent: CutIntent, isCancelled: () -> Boolean) {
         journal.commitProgress(generation)
-        if (remaining > 0) checkCancellation(isCancelled)
+        observeCommittedOutputs(intent)
+        if (intent.remainingEntries > 0) checkCancellation(isCancelled)
+    }
+
+    /** Observation is optional and outside the source mutation. A broken
+     * observer must not turn a durable cut into a reported failure. */
+    private fun observeCommittedOutputs(intent: CutIntent) =
+        observeCommittedOutputs(File(intent.destDir), intent.outputs.orEmpty())
+
+    private fun observeCommittedOutputs(root: File, outputs: List<CutOutput>) {
+        val observer = committedOutputObserver ?: return
+        runCatching {
+            val files = outputs.asSequence().filterNot { it.isDirectory }.mapNotNull { output ->
+                runCatching { resolveSafeChild(root, output.relativePath) }.getOrNull()
+            }.toList()
+            if (files.isNotEmpty()) observer(files)
+        }
     }
 
     private data class RecoveredCut(val emptyRemainder: ByteArray?, val pausedAfterCommit: Boolean)
@@ -2344,6 +2392,7 @@ class LowSpaceZipEngine(
         // The cut has now been fully verified and committed. Publish the
         // compact committed stage even when Pause arrives during the atomic cut.
         journal.commitProgress(checkNotNull(intent.journalGeneration))
+        observeCommittedOutputs(intent)
         val pauseAtCommit = intent.remainingEntries > 0 && isCancelled()
         return RecoveredCut(empty, pauseAtCommit)
     }
@@ -2466,7 +2515,9 @@ class LowSpaceZipEngine(
         val members = layout.entries
         val retained = intent.remainingEntries
         if (retained !in 0 until members.size ||
-            intent.boundary != (if (retained == 0) 0L else members[retained].memberStartOffset)
+            intent.boundary != (if (retained == 0) layout.tarLabelPrefix.size.toLong() else members[retained].memberStartOffset) ||
+            !intent.prefix.contentEquals(layout.tarLabelPrefix) || !intent.oldPrefix.contentEquals(layout.tarLabelPrefix) ||
+            (layout.tarLabelPrefix.isNotEmpty() && intent.deleteEmptyZip)
         ) throw LowSpaceException(LowSpaceFailure.JOURNAL_CORRUPT, "TAR cut boundary or remaining member count")
         val buffer = ByteArray(IO_BUFFER_SIZE)
         try {
@@ -3654,7 +3705,7 @@ class LowSpaceZipEngine(
             if (!sourceAbsent && !recorded.isDirectory && target.isFile && outputAliasesArchive(target, archive, sourceId)) {
                 throw LowSpaceException(LowSpaceFailure.VERIFY_FAILED, "Output aliases the source archive")
             }
-            if (stamps != null) stamps[index] = MoltPublishedOutput.read(target, recorded.isDirectory)
+            if (stamps != null) stamps[index] = MoltPublishedOutput.beforeHash(target, recorded.isDirectory)
             val actual = outputEvidence(root, recorded.relativePath, recorded.isDirectory, recorded.length, isCancelled)
             requireDirectOutputVolume(target, sourceDevice)
             if (actual != recorded) {
@@ -3827,8 +3878,23 @@ class LowSpaceZipEngine(
             // Never follow a filesystem path; the validated earlier archive
             // member supplies every byte of a normal independent output file.
             if (target.size != entry.size || target.dataOffset < target.memberStartOffset ||
-                target.dataOffset > entry.memberStartOffset - target.size) {
+                target.memberEndOffset > entry.memberStartOffset || target.dataOffset > target.memberEndOffset ||
+                (!target.encoded && target.memberEndOffset - target.dataOffset != target.size)) {
                 throw LowSpaceException(LowSpaceFailure.BAD_FORMAT, "Invalid RAR5 file-copy source extent")
+            }
+            if (target.encoded) {
+                // Decode the original independent member in a virtual archive.
+                // Never substitute the materialized destination or a redirect
+                // record for the CRC-bound packed source.
+                val sourceMember = StoredMember(
+                    entry.relativePath, false, target.memberStartOffset,
+                    target.dataOffset, target.size, target.memberEndOffset,
+                    crc32 = target.crc32, rar5Encoded = true
+                )
+                LowSpaceRarFormat.streamSeekable(
+                    source, sourceMember, null, { checkCancellation(isCancelled) }, consume
+                )
+                return
             }
             val crc = CRC32()
             var at = 0L
@@ -4269,6 +4335,7 @@ class LowSpaceZipEngine(
         val classicAccess: MoltClassicZipAccess? get() = null
         val device: Long
         fun identity(): String
+        fun sourceModifiedMillis(): Long? = null
         fun writeFully(offset: Long, buffer: ByteArray, srcOffset: Int, count: Int)
         fun truncate(newLength: Long)
         fun sync()
@@ -4284,6 +4351,7 @@ class LowSpaceZipEngine(
         override val classicAccess: MoltClassicZipAccess? get() = access as? MoltClassicZipAccess
         override val device: Long get() = access.device
         override fun identity(): String = access.identity
+        override fun sourceModifiedMillis(): Long? = access.sourceModifiedMillis()
         override fun readFully(offset: Long, buffer: ByteArray, dstOffset: Int, count: Int) =
             access.readFully(offset, buffer, dstOffset, count)
 

@@ -668,6 +668,10 @@ internal object LowSpaceZipFormat {
     ) {
         val parsed = parseInternal(original, true, limits, Runtime.getRuntime().maxMemory(),
             retainCentralRecords = false)
+        // Older WALs can predate the competing-overlay guard. An old-size
+        // redo can still refuse safely; byte-only rollback uses verifyLayout
+        // instead so it can restore the exact original bytes.
+        requireUnsignedSfxPrefix(original, parsed.leadingBytes, checkCancelled)
         val entries = parsed.physicalEntries
         if (remainingEntries !in 0 until entries.size ||
             entries[remainingEntries].localOffset != boundary
@@ -1291,31 +1295,134 @@ internal object LowSpaceZipFormat {
      * section's raw byte range lie wholly before the ZIP. Never execute it.
      * This does not claim the self-extractor's own code can understand a remainder.
      */
-    private fun validPePrefix(source: RandomAccessSource, length: Long): Boolean {
-        if (length !in 64L..MAX_SFX_PREFIX_BYTES || length > source.length) return false
+    private fun peImageEnd(source: RandomAccessSource, length: Long): Long? {
+        if (length !in 64L..MAX_SFX_PREFIX_BYTES || length > source.length) return null
         val dos = readBytes(source, 0L, 64)
-        if (dos[0] != 'M'.code.toByte() || dos[1] != 'Z'.code.toByte()) return false
+        if (dos[0] != 'M'.code.toByte() || dos[1] != 'Z'.code.toByte()) return null
         val peOffset = u32(dos, 60)
-        if (peOffset !in 64L..(length - 24L)) return false
+        if (peOffset !in 64L..(length - 24L)) return null
         val pe = readBytes(source, peOffset, 24)
-        if (u32(pe, 0) != 0x00004550L || u16(pe, 4) == 0) return false
+        if (u32(pe, 0) != 0x00004550L || u16(pe, 4) == 0) return null
         val sections = u16(pe, 6)
         val optionalSize = u16(pe, 20)
-        if (sections !in 1..96 || optionalSize < 96) return false
+        if (sections !in 1..96 || optionalSize < 96) return null
         val sectionOffset = peOffset + 24L + optionalSize
         val sectionEnd = sectionOffset + sections * 40L
-        if (sectionEnd > length) return false
+        if (sectionEnd > length) return null
         val optionalMagic = u16(readBytes(source, peOffset + 24L, 2), 0)
-        if (optionalMagic !in listOf(0x10b, 0x20b) || (optionalMagic == 0x20b && optionalSize < 112)) return false
+        if (optionalMagic !in listOf(0x10b, 0x20b) || (optionalMagic == 0x20b && optionalSize < 112)) return null
         val table = readBytes(source, sectionOffset, sections * 40)
+        var imageEnd = sectionEnd
         for (index in 0 until sections) {
             val rawSize = u32(table, index * 40 + 16)
             val rawOffset = u32(table, index * 40 + 20)
             if (rawSize != 0L && (rawOffset < sectionEnd || rawOffset > length || rawSize > length - rawOffset)) {
-                return false
+                return null
             }
+            if (rawSize != 0L) imageEnd = maxOf(imageEnd, rawOffset + rawSize)
         }
-        return true
+        return imageEnd
+    }
+
+    private fun validPePrefix(source: RandomAccessSource, length: Long): Boolean =
+        peImageEnd(source, length) != null
+
+    /**
+     * The PE headers prove mapped sections, not arbitrary bytes after them.
+     * Do not treat an earlier independent ZIP index in that overlay as part
+     * of the executable when the last EOCD describes a different archive.
+     * Read at most the existing 64 MiB PE-prefix limit, in 64 KiB windows.
+     *
+     * A bare signature (or an empty end record) is insufficient: a nonempty
+     * candidate must have plausible central directory geometry, a central
+     * record and a corresponding local-header location, or a standard ZIP64
+     * locator with an unambiguous nonempty directory. An overlay's unknown
+     * data can remain opaque, but competing indexes are not rewritten.
+     */
+    private fun requireSinglePeZipOverlay(source: RandomAccessSource, imageEnd: Long, leading: Long,
+                                          checkCancelled: () -> Unit) {
+        if (leading - imageEnd < 22L) return
+        fun refuse(): Nothing = throw LowSpaceException(
+            LowSpaceFailure.NON_CONTIGUOUS, "PE overlay contains a competing or ambiguous ZIP index"
+        )
+        fun plausibleDirectory(cdEnd: Long, count: Long, size: Long, recordedStart: Long): Boolean {
+            if (count <= 0L || size < CD_HEADER_BYTES || count > size / CD_HEADER_BYTES ||
+                recordedStart < 0L || cdEnd < imageEnd || size > cdEnd - imageEnd
+            ) return false
+            val start = cdEnd - size
+            if (recordedStart > start) return false
+            val central = readBytes(source, start, CD_HEADER_BYTES)
+            if (u32(central, 0) != SIG_CD.toLong() ||
+                CD_HEADER_BYTES + u16(central, 28) + u16(central, 30) + u16(central, 32) > size
+            ) return false
+            val local = u32(central, 42)
+            // ZIP64 sentinel selects an offset in the central extra fields.
+            // The independently framed central record is enough to refuse an
+            // ambiguous secondary index rather than interpreting that data.
+            if (local == SENTINEL_U32) return true
+            val shift = start - recordedStart
+            val physical = local + shift
+            return physical >= imageEnd && physical <= start - 30L &&
+                u32(readBytes(source, physical, 4), 0) == SIG_LOCAL.toLong()
+        }
+        fun candidate(end: Long): Boolean {
+            if (end > leading - 22L) return false
+            val footer = readBytes(source, end, 22)
+            if (source.length - end < 22L + u16(footer, 20)) return false
+            val disk = u16(footer, 4)
+            val cdDisk = u16(footer, 6)
+            if (disk != 0 || cdDisk != 0) return false
+            val here = u16(footer, 8).toLong()
+            val count = u16(footer, 10).toLong()
+            if (here != count || count == 0L) return false
+            val size = u32(footer, 12)
+            val offset = u32(footer, 16)
+            if (end >= imageEnd + 76L) {
+                val locator = readBytes(source, end - 20L, 20)
+                if (u32(locator, 0) == SIG_LOC64.toLong() && u32(locator, 4) == 0L &&
+                    u32(locator, 16) == 1L && u64(locator, 8) in 0L..(end - 76L)
+                ) {
+                    val fixedAt = end - 76L
+                    val fixed = readBytes(source, fixedAt, 56)
+                    if (u32(fixed, 0) == SIG_EOCD64.toLong() && u64(fixed, 4) == 44L &&
+                        u32(fixed, 16) == 0L && u32(fixed, 20) == 0L &&
+                        u64(fixed, 24) == u64(fixed, 32)
+                    ) {
+                        val n = u64(fixed, 32)
+                        // EOCD64 and the classic footer may use exact values
+                        // or sentinels. Refuse nonempty coherent alternatives.
+                        if ((count == 0xffffL || count == n) &&
+                            (size == SENTINEL_U32 || size == u64(fixed, 40)) &&
+                            (offset == SENTINEL_U32 || offset == u64(fixed, 48)) &&
+                            plausibleDirectory(fixedAt, n, u64(fixed, 40), u64(fixed, 48))
+                        ) return true
+                    } else if (count == 0xffffL && size == SENTINEL_U32 && offset == SENTINEL_U32) {
+                        // An earlier nonstandard extensible ZIP64 terminator
+                        // with a coherent locator cannot safely be dismissed
+                        // as executable padding.
+                        return true
+                    }
+                }
+            }
+            return plausibleDirectory(end, count, size, offset)
+        }
+
+        val buffer = ByteArray(CD_WINDOW_BYTES + 3)
+        var at = imageEnd
+        var probes = 0
+        while (at <= leading - 4L) {
+            checkCancelled()
+            val read = minOf(buffer.size.toLong(), leading - at).toInt()
+            source.readFully(at, buffer, 0, read)
+            val starts = read - 3
+            for (i in 0 until starts) {
+                if (u32(buffer, i) != SIG_EOCD.toLong()) continue
+                // The overlap lets signatures cross a window boundary. Bound
+                // candidate reads even for an adversarial opaque prefix.
+                if (++probes > 1024 || candidate(at + i)) refuse()
+            }
+            at += starts
+        }
     }
 
     /**
@@ -1325,12 +1432,15 @@ internal object LowSpaceZipFormat {
      * structurally valid PE32/PE32+ optional header with no Security directory.
      * Leave the older structural predicate separate for recovery/rollback.
      */
-    fun requireUnsignedSfxPrefix(source: RandomAccessSource, length: Long) {
+    fun requireUnsignedSfxPrefix(source: RandomAccessSource, length: Long) =
+        requireUnsignedSfxPrefix(source, length, checkCancelled = {})
+
+    private fun requireUnsignedSfxPrefix(source: RandomAccessSource, length: Long, checkCancelled: () -> Unit) {
         if (length == 0L) return
         fun refuse(): Nothing = throw LowSpaceException(
             LowSpaceFailure.UNSUPPORTED_METHOD, "A signed or ambiguous PE executable cannot be shrunk safely"
         )
-        if (!validPePrefix(source, length)) refuse()
+        val imageEnd = peImageEnd(source, length) ?: refuse()
         val dos = readBytes(source, 0L, 64)
         val peOffset = u32(dos, 60)
         val pe = readBytes(source, peOffset, 24)
@@ -1352,6 +1462,7 @@ internal object LowSpaceZipFormat {
         if (optionalSize > security &&
             (security until minOf(optionalSize, security + 8)).any { optional[it] != 0.toByte() }
         ) refuse()
+        requireSinglePeZipOverlay(source, imageEnd, length, checkCancelled)
     }
 
     /** Final classic ZIP trailer, including original opaque comment and optional PE prefix. */

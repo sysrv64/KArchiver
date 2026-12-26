@@ -684,13 +684,15 @@ internal object LowSpaceRar5 {
                     copyCount >= MAX_COPY_REFERENCES || size > MAX_COPY_OUTPUT - copiedBytes ||
                     entries.any { it.encrypted } || targetName !in copyEligiblePaths) unsupported()
                 val target = entries.firstOrNull { it.relativePath == targetName } ?: unsupported()
-                if (target.isDirectory || target.encrypted || target.rar5Encoded || target.rarCopySource != null ||
+                if (target.isDirectory || target.encrypted || target.rarCopySource != null ||
                     target.rarReplayIndex >= 0 || target.size != size || target.memberEndOffset > offset ||
-                    target.memberEndOffset - target.dataOffset != size) unsupported()
+                    target.dataOffset > target.memberEndOffset ||
+                    (!target.rar5Encoded && target.memberEndOffset - target.dataOffset != size)) unsupported()
                 val targetCrc = target.crc32 ?: unsupported()
                 ++copyCount
                 copiedBytes += size
-                RarCopySource(target.memberStartOffset, target.dataOffset, size, targetCrc)
+                RarCopySource(target.memberStartOffset, target.dataOffset, size, targetCrc,
+                    target.memberEndOffset, target.rar5Encoded)
             }
             if (copyCount > 0 && (entries.size >= MAX_COPY_ENTRIES || encrypted)) unsupported()
             val native = encrypted || (!directory && (method != 0 || hash || solidMember))
@@ -718,7 +720,7 @@ internal object LowSpaceRar5 {
                 rarReplayIndex = replay.index, rarReplayBytes = replay.bytes, rarReplayStart = replay.start,
                 modifiedMillis = if (directory) null else MoltFileTimes.rar5ModifiedMillis(mtime, extraTime),
                 rarCopySource = copySource)
-            if (entries.size <= MAX_COPY_ENTRIES && copySource == null && !directory && !native &&
+            if (entries.size <= MAX_COPY_ENTRIES && copySource == null && !directory && !encrypted && !solidMember &&
                 relative == name && size > 0L && crc != null) copyEligiblePaths.add(relative)
             total += size
             offset = end

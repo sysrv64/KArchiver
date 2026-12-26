@@ -12,22 +12,28 @@ class MoltRarCopyReferenceTest {
     @get:Rule val tmp = TemporaryFolder()
     private val payload = ByteArray(10240) { it.toByte() }
 
-    private fun fixture(many: Boolean = false) = checkNotNull(javaClass.getResourceAsStream(
-        if (many) "/molt/rar5-stored-copy-many.rar" else "/molt/rar5-stored-copy.rar"
+    private fun fixture(many: Boolean = false, compressed: Boolean = false) = checkNotNull(javaClass.getResourceAsStream(
+        "/molt/rar5-${if (compressed) "compressed" else "stored"}-copy${if (many) "-many" else ""}.rar"
     )).use { it.readBytes() }
 
     private fun layout(file: File) = openDirectLowSpaceArchive(file, false).use {
         LowSpaceRar5.parse(it, LowSpaceLimits())
     }
 
-    @Test fun stockFileCopiesMaterializeAndKeepTheirSourceUntilTheLastDependentCut() {
-        val archive = tmp.newFile("copies.rar").apply { writeBytes(fixture(many = true)) }
+    @Test fun stockFileCopiesMaterializeAndKeepTheirSourceUntilTheLastDependentCut() = verifyCopies(false)
+
+    @Test fun compressedSourceReferencesMaterializeBeforeTheirIndependentSource() = verifyCopies(true)
+
+    private fun verifyCopies(compressed: Boolean) {
+        if (compressed) org.junit.Assume.assumeTrue(LowSpaceRustBridge.isAvailable())
+        val archive = tmp.newFile("copies.rar").apply { writeBytes(fixture(many = true, compressed = compressed)) }
         val destination = tmp.newFolder()
         val journal = tmp.newFolder()
         val engine = LowSpaceZipEngine(journal)
         val original = archive.readBytes()
         val index = layout(archive)
         assertEquals(64, index.entries.count { it.rarCopySource != null })
+        assertTrue(index.entries.filter { it.rarCopySource != null }.all { it.rarCopySource!!.encoded == compressed })
         val source = index.entries.single { !it.isDirectory && it.rarCopySource == null }
         assertTrue(engine.inspect(archive, destination).eligible)
         var pause = false
@@ -40,6 +46,9 @@ class MoltRarCopyReferenceTest {
         assertTrue(retained.entries.any { it.relativePath == source.relativePath })
         assertTrue(retained.entries.any { it.rarCopySource != null })
         assertFalse(File(destination, source.relativePath).exists())
+        retained.entries.filter { it.rarCopySource != null }.forEach {
+            assertEquals(source.memberStartOffset, it.rarCopySource!!.memberStartOffset)
+        }
         destination.walkTopDown().filter { it.isFile }.forEach { assertArrayEquals(payload, it.readBytes()) }
         val done = LowSpaceZipEngine(journal).resumePendingJob(expectedArchive = archive, expectedDestination = destination)
         assertTrue(done.toString(), done is LowSpaceRunResult.Completed)
@@ -48,8 +57,13 @@ class MoltRarCopyReferenceTest {
         assertNull(engine.loadPendingJob())
     }
 
-    @Test fun targetAliasesChainsAndMutationCannotLeadToATruncate() {
-        val original = fixture()
+    @Test fun targetAliasesChainsAndMutationCannotLeadToATruncate() = verifyUnsafeTargets(false)
+
+    @Test fun compressedTargetsStillRejectAliasesChainsAndMutation() = verifyUnsafeTargets(true)
+
+    private fun verifyUnsafeTargets(compressed: Boolean) {
+        if (compressed) org.junit.Assume.assumeTrue(LowSpaceRustBridge.isAvailable())
+        val original = fixture(compressed = compressed)
         val archive = tmp.newFile("copy.rar").apply { writeBytes(original) }
         val destination = tmp.newFolder()
         val engine = LowSpaceZipEngine(tmp.newFolder())
@@ -79,7 +93,7 @@ class MoltRarCopyReferenceTest {
         // A different real archive forces a partial cut with an earlier
         // source member retained. A same-length mutation after staging
         // must be caught by the retained source-history proof.
-        val many = fixture(true)
+        val many = fixture(many = true, compressed = compressed)
         archive.writeBytes(many)
         val target = checkNotNull(layout(archive).entries.first { it.rarCopySource != null }.rarCopySource)
         var changed = false
@@ -98,21 +112,30 @@ class MoltRarCopyReferenceTest {
         assertArrayEquals(expected, archive.readBytes())
     }
 
-    @Test fun vendorReferencesToCompressedTargetsAreStillRefusedWithoutMutation() {
-        val bytes = checkNotNull(javaClass.getResourceAsStream(
-            "/molt/rar5-copy-compressed-unsupported.rar")).use { it.readBytes() }
+    @Test fun damagedCompressedSourceCannotRemoveUnrelatedTrailingMembers() {
+        org.junit.Assume.assumeTrue(LowSpaceRustBridge.isAvailable())
+        val bytes = fixture(compressed = true)
         val archive = tmp.newFile("compressed-copy.rar").apply { writeBytes(bytes) }
+        val target = checkNotNull(layout(archive).entries.first { it.rarCopySource != null }.rarCopySource)
+        assertTrue(target.encoded)
+        val damaged = bytes.clone().apply { this[target.dataOffset.toInt()] = (this[target.dataOffset.toInt()].toInt() xor 127).toByte() }
+        archive.writeBytes(damaged)
         val destination = tmp.newFolder()
         val engine = LowSpaceZipEngine(tmp.newFolder())
-        assertFalse(engine.inspect(archive, destination).eligible)
+        assertTrue(engine.inspect(archive, destination).eligible)
         assertTrue(engine.run(archive, destination, false) is LowSpaceRunResult.Failed)
-        assertArrayEquals(bytes, archive.readBytes())
+        assertArrayEquals(damaged, archive.readBytes())
         assertTrue(destination.listFiles()!!.isEmpty())
         assertNull(engine.loadPendingJob())
     }
 
-    @Test fun oldSizeRecoveryWithoutRetainedReferenceSourceProofRefusesAndCanUndo() {
-        val original = fixture()
+    @Test fun oldSizeRecoveryWithoutRetainedReferenceSourceProofRefusesAndCanUndo() = verifyMissingHistory(false)
+
+    @Test fun oldSizeRecoveryNeverTrustsUnprovenCompressedReferenceSource() = verifyMissingHistory(true)
+
+    private fun verifyMissingHistory(compressed: Boolean) {
+        if (compressed) org.junit.Assume.assumeTrue(LowSpaceRustBridge.isAvailable())
+        val original = fixture(compressed = compressed)
         val archive = tmp.newFile("unproven-copy.rar").apply { writeBytes(original) }.canonicalFile
         val destination = tmp.newFolder()
         val journal = tmp.newFolder()

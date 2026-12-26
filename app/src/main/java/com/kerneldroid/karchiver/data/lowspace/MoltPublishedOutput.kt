@@ -18,6 +18,45 @@ internal data class MoltPublishedOutput(
     private val changed: Instant?
 ) {
     companion object {
+        /** Android shared storage may settle ctime on the first read after a
+         * write (HatchZip #861/#882). Capture the fence after this read but
+         * BEFORE the mandatory full output digest. Never settle after hashing. */
+        fun beforeHash(file: File, directory: Boolean): MoltPublishedOutput =
+            beforeHash(file, directory, Build.VERSION.SDK_INT > 0)
+
+        internal fun beforeHash(
+            file: File, directory: Boolean, settleFirstRead: Boolean,
+            afterFirstReadForTest: () -> Unit = {}
+        ): MoltPublishedOutput {
+            val initial = read(file, directory)
+            if (!settleFirstRead || directory) return initial
+            fun mismatch(): Nothing = throw LowSpaceException(
+                LowSpaceFailure.VERIFY_FAILED, "Published output changed during the initial read: ${file.name}"
+            )
+            try {
+                val identity = DirectSourceIdentity(initial.device, initial.inode).toString()
+                return openDirectLowSpaceArchive(file, writable = false, expectedIdentity = identity).use { opened ->
+                    if (opened.length != initial.kindAndSize || !opened.verifyNamedSource()) mismatch()
+                    if (initial.kindAndSize > 0L) opened.readFully(0L, ByteArray(1), 0, 1)
+                    afterFirstReadForTest()
+                    if (opened.length != initial.kindAndSize || !opened.verifyNamedSource()) mismatch()
+                    val settled = read(file, directory = false)
+                    // Only ctime may settle here. A stable identity, size and
+                    // mtime are necessary; the subsequent full hash is still
+                    // required to prove even a same-size, same-mtime edit.
+                    if (initial.copy(changed = settled.changed) != settled) mismatch()
+                    settled
+                }
+            } catch (e: LowSpaceException) {
+                if (e.failure == LowSpaceFailure.VERIFY_FAILED) throw e
+                throw LowSpaceException(LowSpaceFailure.VERIFY_FAILED,
+                    "Cannot pin published output before verification: ${file.name}", e)
+            } catch (e: Exception) {
+                throw LowSpaceException(LowSpaceFailure.VERIFY_FAILED,
+                    "Cannot read published output before verification: ${file.name}", e)
+            }
+        }
+
         fun read(file: File, directory: Boolean): MoltPublishedOutput {
             fun mismatch(): Nothing = throw LowSpaceException(
                 LowSpaceFailure.VERIFY_FAILED, "Published output is no longer the verified type: ${file.name}"

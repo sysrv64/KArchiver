@@ -540,6 +540,10 @@ internal class LowSpaceZipJournal(private val dir: File) {
         val prefix = readPrefix(props, "prefix", formatKind)
         val oldPrefix = readPrefix(props, "oldPrefix", formatKind)
         if (prefix.isNotEmpty() && (boundary < prefix.size || outputs == null)) throw corrupt("prefix dimensions")
+        if (formatKind == LowSpaceFormatKind.TAR && (prefix.isNotEmpty() || oldPrefix.isNotEmpty()) &&
+            (version != "3" || !prefix.contentEquals(oldPrefix) || job.deleteEmptyZip ||
+                (job.remainingEntries == 0 && boundary != prefix.size.toLong()))
+        ) throw corrupt("TAR label prefix must remain unchanged")
         // Older journals did not admit solid RAR replay; absent evidence is
         // therefore valid for them. New histories are bounded by the RAR parser.
         val historyHeaderBytes = if (version == "5") {
@@ -768,6 +772,8 @@ internal class LowSpaceZipJournal(private val dir: File) {
     }
 
     private fun requireFollower(prior: Metadata, active: Metadata) {
+        if (active.job.formatKind == LowSpaceFormatKind.TAR && !prior.prefix.contentEquals(active.oldPrefix))
+            throw corrupt("TAR volume label changed between cuts")
         requireFollower(
             prior, active.job.archivePath, active.job.destDir, checkNotNull(active.job.sourceIdentity),
             active.job.formatKind, active.job.deleteEmptyZip, active.oldSize, active.newSize,
@@ -776,11 +782,15 @@ internal class LowSpaceZipJournal(private val dir: File) {
         )
     }
 
-    private fun requireFollower(prior: Metadata, intent: CutIntent) = requireFollower(
-        prior, intent.archivePath, intent.destDir, intent.sourceId, intent.formatKind, intent.deleteEmptyZip,
-        intent.oldSize, intent.newSize, intent.remainingEntries, intent.filesDone, intent.filesTotal,
-        intent.reclaimedBytes, intent.knownOutputBytes, intent.knownOutputBytesExact, intent.outputs, intent.split, intent.classic
-    )
+    private fun requireFollower(prior: Metadata, intent: CutIntent) {
+        if (intent.formatKind == LowSpaceFormatKind.TAR && !prior.prefix.contentEquals(intent.oldPrefix))
+            throw corrupt("TAR volume label changed between cuts")
+        requireFollower(
+            prior, intent.archivePath, intent.destDir, intent.sourceId, intent.formatKind, intent.deleteEmptyZip,
+            intent.oldSize, intent.newSize, intent.remainingEntries, intent.filesDone, intent.filesTotal,
+            intent.reclaimedBytes, intent.knownOutputBytes, intent.knownOutputBytesExact, intent.outputs, intent.split, intent.classic
+        )
+    }
 
     private fun requireFollower(
         prior: Metadata, archive: String, dest: String, sourceId: String,
@@ -983,6 +993,7 @@ internal class LowSpaceZipJournal(private val dir: File) {
         val permitted = when (kind) {
             LowSpaceFormatKind.SEVEN_Z -> size == LowSpaceSevenZ.PREFIX_SIZE * 2
             LowSpaceFormatKind.RAR -> size in 32..(LowSpaceRar5.MAX_QO_PREFIX * 2) && size % 2 == 0
+            LowSpaceFormatKind.TAR -> size in 1024..(LowSpaceTarFormat.MAX_LABEL_PREFIX.toInt() * 2) && size % 1024 == 0
             else -> false
         }
         if (!permitted) throw corrupt("prefix field")
