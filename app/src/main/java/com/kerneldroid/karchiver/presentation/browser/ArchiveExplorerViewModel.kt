@@ -6,6 +6,7 @@ import androidx.annotation.StringRes
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.kerneldroid.karchiver.R
+import com.kerneldroid.karchiver.data.lowspace.moltPrivateJournalDirectory
 import com.kerneldroid.karchiver.data.lowspace.MoltMutationDenied
 import com.kerneldroid.karchiver.data.lowspace.withMoltFileMutation
 import com.kerneldroid.karchiver.data.lowspace.withMoltOrdinaryExtraction
@@ -424,7 +425,7 @@ class ArchiveExplorerViewModel(
             var opTaskId = 0L
             val result = runHeavyOp(withTaskId = true) { taskId ->
                 opTaskId = taskId
-                withMoltFileMutation(appCtx?.noBackupFilesDir, listOf(archive)) {
+                withMoltFileMutation(appCtx?.moltPrivateJournalDirectory(), listOf(archive)) {
                     repo.deleteArchiveEntries(archive, paths, currentPassword.ifEmpty { null }, taskId = taskId)
                 }
             }
@@ -503,7 +504,7 @@ class ArchiveExplorerViewModel(
             var opTaskId = 0L
             val result = runHeavyOp(withTaskId = true) { taskId ->
                 opTaskId = taskId
-                withMoltFileMutation(appCtx?.noBackupFilesDir, listOf(archive)) {
+                withMoltFileMutation(appCtx?.moltPrivateJournalDirectory(), listOf(archive)) {
                     repo.renameArchiveEntry(archive, from, target, currentPassword.ifEmpty { null }, taskId = taskId)
                 }
             }
@@ -544,7 +545,7 @@ class ArchiveExplorerViewModel(
             var opTaskId = 0L
             val result = runHeavyOp(withTaskId = true) { taskId ->
                 opTaskId = taskId
-                withMoltFileMutation(appCtx?.noBackupFilesDir, listOf(archive)) {
+                withMoltFileMutation(appCtx?.moltPrivateJournalDirectory(), listOf(archive)) {
                     repo.setArchiveEntryMeta(archive, path, millis, -1, currentPassword.ifEmpty { null }, taskId = taskId)
                 }
             }
@@ -585,7 +586,7 @@ class ArchiveExplorerViewModel(
             var opTaskId = 0L
             val result = runHeavyOp(withTaskId = true) { taskId ->
                 opTaskId = taskId
-                withMoltFileMutation(appCtx?.noBackupFilesDir, listOf(archive)) {
+                withMoltFileMutation(appCtx?.moltPrivateJournalDirectory(), listOf(archive)) {
                     repo.setArchiveEntryMeta(archive, path, -1L, mode, currentPassword.ifEmpty { null }, taskId = taskId)
                 }
             }
@@ -631,7 +632,7 @@ class ArchiveExplorerViewModel(
             var opTaskId = 0L
             val result = runHeavyOp(withTaskId = true) { taskId ->
                 opTaskId = taskId
-                withMoltFileMutation(appCtx?.noBackupFilesDir, listOf(archive)) {
+                withMoltFileMutation(appCtx?.moltPrivateJournalDirectory(), listOf(archive)) {
                     repo.addFilesToArchive(archive, sources, dest, currentPassword.ifEmpty { null }, taskId = taskId)
                 }
             }
@@ -691,7 +692,7 @@ class ArchiveExplorerViewModel(
         try {
             while (true) {
                 val result = runHeavyOp(withTaskId = true) { taskId ->
-                    withMoltOrdinaryExtraction(appCtx?.noBackupFilesDir, archive, destDir) {
+                    withMoltOrdinaryExtraction(appCtx?.moltPrivateJournalDirectory(), archive, destDir) {
                         repo.extract(
                             archive = archive,
                             destDir = destDir,

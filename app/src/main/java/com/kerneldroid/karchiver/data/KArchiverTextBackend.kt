@@ -16,6 +16,7 @@ import android.system.OsConstants
 import android.system.StructStat
 import com.kerneldroid.karchiver.R
 import com.kerneldroid.karchiver.data.archive.moltMutationMessageRes
+import com.kerneldroid.karchiver.data.lowspace.moltPrivateJournalDirectory
 import com.kerneldroid.karchiver.data.lowspace.MoltMutationDenied
 import com.kerneldroid.karchiver.data.lowspace.withMoltFileMutation
 import com.kerneldroid.karchiver.data.lowspace.withMoltOpaqueFileMutation
@@ -107,9 +108,9 @@ class KArchiverTextBackend internal constructor(
         action: suspend () -> T,
     ): T {
         val guarded = if (target != null) {
-            withMoltFileMutation(appContext.noBackupFilesDir, listOf(target)) { Result.success(action()) }
+            withMoltFileMutation(appContext.moltPrivateJournalDirectory(), listOf(target)) { Result.success(action()) }
         } else {
-            withMoltOpaqueFileMutation(appContext.noBackupFilesDir) { Result.success(action()) }
+            withMoltOpaqueFileMutation(appContext.moltPrivateJournalDirectory()) { Result.success(action()) }
         }
         return guarded.getOrElse { error ->
             if (error is MoltMutationDenied) throw IOException(appContext.getString(moltMutationMessageRes(error)), error)

@@ -83,6 +83,7 @@ import com.kerneldroid.karchiver.data.elevation.lowSpaceSourceComponents
 import com.kerneldroid.karchiver.data.formatBytes
 import com.kerneldroid.karchiver.data.lowspace.AndroidLowSpaceArchiveAccess
 import com.kerneldroid.karchiver.data.lowspace.LowSpaceArchiveAccess
+import com.kerneldroid.karchiver.data.lowspace.moltPrivateJournalDirectory
 import com.kerneldroid.karchiver.data.lowspace.LowSpaceDiscardResult
 import com.kerneldroid.karchiver.data.lowspace.LowSpaceFailure
 import com.kerneldroid.karchiver.data.lowspace.LowSpacePendingStatus
@@ -197,7 +198,7 @@ internal fun BrowserExtractFlows(
     val lowSpaceEnabled by remember(settingsRepo) {
         settingsRepo.settings.map { it.lowSpaceZipEnabled }
     }.collectAsStateWithLifecycle(initialValue = false)
-    val lowSpaceJournalDir = context.applicationContext.noBackupFilesDir
+    val lowSpaceJournalDir = remember(context) { context.applicationContext.moltPrivateJournalDirectory() }
     val lowSpaceEngine = remember(lowSpaceJournalDir) { createBrowserLowSpaceEngine(lowSpaceJournalDir) }
     val elevationMode by remember(vm) { vm.state.map { it.elevationMode } }
         .collectAsStateWithLifecycle(initialValue = "off")

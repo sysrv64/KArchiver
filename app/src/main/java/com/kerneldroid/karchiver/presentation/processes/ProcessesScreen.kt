@@ -70,6 +70,7 @@ import com.kerneldroid.karchiver.data.archive.ArchiveTask
 import com.kerneldroid.karchiver.data.archive.TaskKind
 import com.kerneldroid.karchiver.data.archive.TaskManager
 import com.kerneldroid.karchiver.data.archive.TaskStatus
+import com.kerneldroid.karchiver.data.lowspace.moltPrivateJournalDirectory
 import com.kerneldroid.karchiver.data.lowspace.LowSpaceDiscardResult
 import com.kerneldroid.karchiver.data.lowspace.LowSpaceFailure
 import com.kerneldroid.karchiver.data.lowspace.LowSpacePendingStatus
@@ -127,7 +128,7 @@ internal fun LiveProcesses(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val tasks by TaskManager.tasks.collectAsStateWithLifecycle()
-    val journalDir = context.applicationContext.noBackupFilesDir
+    val journalDir = remember(context) { context.applicationContext.moltPrivateJournalDirectory() }
     val engine = remember(journalDir) { LowSpaceZipEngine(journalDir) }
     val cooperativeActive = tasks.any { it.cooperativePause && it.isActive }
     var revision by remember { mutableIntStateOf(0) }

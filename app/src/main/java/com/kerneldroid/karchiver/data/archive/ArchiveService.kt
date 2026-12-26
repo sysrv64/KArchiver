@@ -20,6 +20,7 @@ import com.kerneldroid.karchiver.data.MediaScanHelper
 import com.kerneldroid.karchiver.data.RustBridge
 import com.kerneldroid.karchiver.data.SettingsRepository
 import com.kerneldroid.karchiver.data.elevation.elevationEngineFor
+import com.kerneldroid.karchiver.data.lowspace.moltPrivateJournalDirectory
 import com.kerneldroid.karchiver.data.lowspace.ordinaryArchiveMayExtract
 import com.kerneldroid.karchiver.data.lowspace.LowSpacePendingStatus
 import com.kerneldroid.karchiver.data.lowspace.LowSpaceZipEngine
@@ -377,7 +378,8 @@ class ArchiveService : Service() {
         // admission/maintenance. Recheck the journal at actual worker start
         // (a queued operation may predate the saved recovery), and bind the
         // exact transfer destination plan passed to the repository.
-        val recovery = LowSpaceZipEngine(noBackupFilesDir).pendingConflictStatus()
+        val journalDir = moltPrivateJournalDirectory()
+        val recovery = LowSpaceZipEngine(journalDir).pendingConflictStatus()
         var transferNames = spec.existingNames
         val permitsOperation = when (spec.kind) {
             OpKind.EXTRACT -> ordinaryArchiveMayExtract(spec.sources.single(), recovery) &&
@@ -387,7 +389,7 @@ class ArchiveService : Service() {
                 val outputPaths = if (spec.splitSizeBytes > 0L) {
                     listOf(normalized, File(normalized.parentFile, normalized.name + ".001"))
                 } else listOf(normalized)
-                moltMutationMayTouch(recovery, outputPaths, noBackupFilesDir)
+                moltMutationMayTouch(recovery, outputPaths, journalDir)
             }
             OpKind.COPY, OpKind.MOVE -> {
                 if (recovery == LowSpacePendingStatus.None) true else {
@@ -396,7 +398,7 @@ class ArchiveService : Service() {
                     val plan = buildCopyPlan(spec.sources, names, spec.policy, spec.dest)
                     val paths = plan.map { File(spec.dest, it.destName) } +
                         if (spec.kind == OpKind.MOVE) plan.map { it.source } else emptyList()
-                    moltMutationMayTouch(recovery, paths, noBackupFilesDir)
+                    moltMutationMayTouch(recovery, paths, journalDir)
                 }
             }
         }

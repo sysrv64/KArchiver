@@ -28,6 +28,7 @@ import com.kerneldroid.karchiver.data.isStillEmptyFile
 import com.kerneldroid.karchiver.data.transferCancellation
 import com.kerneldroid.karchiver.data.verifiedCopyTargets
 import com.kerneldroid.karchiver.data.elevation.ElevatedFS
+import com.kerneldroid.karchiver.data.lowspace.moltPrivateJournalDirectory
 import com.kerneldroid.karchiver.data.lowspace.extractedOriginalsMayBeDeleted
 import com.kerneldroid.karchiver.data.lowspace.LowSpaceZipEngine
 import com.kerneldroid.karchiver.data.lowspace.MoltMutationDenied
@@ -195,7 +196,7 @@ internal fun BrowserViewModel.deleteSelectionImpl(onDone: (Result<Unit>) -> Unit
     val files = selectedFiles()
     if (files.isEmpty()) return
     viewModelScope.launch {
-        val r = withMoltFileMutation(appCtx?.noBackupFilesDir, files) {
+        val r = withMoltFileMutation(appCtx?.moltPrivateJournalDirectory(), files) {
             val trash = trashRepo
             val elevated = elevationEngine()
             if (_state.value.trashEnabled && trash != null) {
@@ -251,7 +252,7 @@ internal fun BrowserViewModel.deleteFilesImpl(files: List<File>, onDone: (Result
         return
     }
     viewModelScope.launch {
-        onDone(withMoltFileMutation(appCtx?.noBackupFilesDir, files) { deleteFilesOnce(files) })
+        onDone(withMoltFileMutation(appCtx?.moltPrivateJournalDirectory(), files) { deleteFilesOnce(files) })
     }
 }
 
@@ -294,7 +295,7 @@ internal fun BrowserViewModel.cleanupExtractedOriginals(
     plan: ArchiveDeletionPlan,
     onDone: (ExtractedOriginalCleanup) -> Unit,
 ) {
-    val journalDir = context.applicationContext.noBackupFilesDir
+    val journalDir = context.applicationContext.moltPrivateJournalDirectory()
     viewModelScope.launch {
         var outcome: ExtractedOriginalCleanup? = null
         // Task completion can be observed before its worker releases the
@@ -331,7 +332,7 @@ internal fun BrowserViewModel.createFolderImpl(name: String, onDone: (Result<Uni
     if (trimmed.isEmpty()) return
     val parent = _state.value.currentDir
     viewModelScope.launch {
-        val r = withMoltFileMutation(appCtx?.noBackupFilesDir, listOf(File(parent, trimmed))) {
+        val r = withMoltFileMutation(appCtx?.moltPrivateJournalDirectory(), listOf(File(parent, trimmed))) {
             repository.createDirectory(parent, trimmed, elevationEngine())
         }
         if (r.isSuccess) recordOp(ReversibleFileOp.CreateFolder(File(parent, trimmed)))
@@ -347,7 +348,7 @@ internal fun BrowserViewModel.createFileImpl(name: String, onDone: (Result<Unit>
     if (trimmed.isEmpty()) return
     val parent = _state.value.currentDir
     viewModelScope.launch {
-        val r = withMoltFileMutation(appCtx?.noBackupFilesDir, listOf(File(parent, trimmed))) {
+        val r = withMoltFileMutation(appCtx?.moltPrivateJournalDirectory(), listOf(File(parent, trimmed))) {
             repository.createFile(parent, trimmed, elevationEngine())
         }
         if (r.isSuccess) {
@@ -364,7 +365,7 @@ internal fun BrowserViewModel.createFileImpl(name: String, onDone: (Result<Unit>
 
 internal fun BrowserViewModel.chmodFileImpl(file: File, mode: Int, onDone: (Result<Unit>) -> Unit) {
     viewModelScope.launch {
-        val r = withMoltFileMutation(appCtx?.noBackupFilesDir, listOf(file)) {
+        val r = withMoltFileMutation(appCtx?.moltPrivateJournalDirectory(), listOf(file)) {
             repository.chmod(file, mode, elevationEngine())
         }
         refresh()
@@ -375,7 +376,7 @@ internal fun BrowserViewModel.chmodFileImpl(file: File, mode: Int, onDone: (Resu
 internal fun BrowserViewModel.renameFileImpl(file: File, newName: String, onDone: (Result<File>) -> Unit) {
     viewModelScope.launch {
         val paths = listOfNotNull(file, file.parentFile?.let { File(it, newName.trim()) })
-        val r = withMoltFileMutation(appCtx?.noBackupFilesDir, paths) {
+        val r = withMoltFileMutation(appCtx?.moltPrivateJournalDirectory(), paths) {
             repository.renameFile(file, newName, elevationEngine())
         }
         r.getOrNull()?.let { renamed ->
@@ -404,7 +405,7 @@ internal fun BrowserViewModel.batchRenameImpl(items: List<BatchRenameItem>, onDo
             val parent = entry.file.parentFile ?: return@mapNotNull null
             entry.file to File(parent, entry.newName.trim())
         }
-        val result = withMoltFileMutation(appCtx?.noBackupFilesDir, pairs.flatMap { listOf(it.first, it.second) }) {
+        val result = withMoltFileMutation(appCtx?.moltPrivateJournalDirectory(), pairs.flatMap { listOf(it.first, it.second) }) {
             repository.twoPhaseBatchRename(pairs, elevated)
         }
         result.getOrNull()?.takeIf { it.isNotEmpty() }?.let { donePairs ->
@@ -419,7 +420,7 @@ internal fun BrowserViewModel.batchRenameImpl(items: List<BatchRenameItem>, onDo
 
 internal fun BrowserViewModel.setFileModifiedImpl(file: File, millis: Long, onDone: (Result<Unit>) -> Unit) {
     viewModelScope.launch {
-        val r = withMoltFileMutation(appCtx?.noBackupFilesDir, listOf(file)) {
+        val r = withMoltFileMutation(appCtx?.moltPrivateJournalDirectory(), listOf(file)) {
             repository.setLastModified(file, millis, elevationEngine())
         }
         if (r.isSuccess) {
@@ -503,7 +504,7 @@ private fun ReversibleFileOp.moltMutationTargets(): List<File> = when (this) {
 }
 
 private suspend fun BrowserViewModel.moltMayMutateHistory(op: ReversibleFileOp): Boolean {
-    val journalDir = appCtx?.noBackupFilesDir ?: return false
+    val journalDir = appCtx?.moltPrivateJournalDirectory() ?: return false
     return withContext(Dispatchers.IO) {
         moltMutationMayTouch(LowSpaceZipEngine(journalDir).pendingConflictStatus(), op.moltMutationTargets(), journalDir)
     }

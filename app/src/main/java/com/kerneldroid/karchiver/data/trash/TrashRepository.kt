@@ -15,6 +15,7 @@ import com.kerneldroid.karchiver.data.tryAtomicMove
 import com.kerneldroid.karchiver.data.elevation.ElevatedFS
 import com.kerneldroid.karchiver.data.elevation.canUseElevatedForPath
 import com.kerneldroid.karchiver.data.log.KLog
+import com.kerneldroid.karchiver.data.lowspace.moltPrivateJournalDirectory
 import com.kerneldroid.karchiver.data.lowspace.withMoltFileMutation
 import com.kerneldroid.karchiver.data.storage.AppVolume
 import com.kerneldroid.karchiver.data.storage.SafBridge
@@ -229,7 +230,7 @@ class TrashRepository private constructor(
 
     suspend fun restore(entry: TrashEntry, elevated: ElevatedFS? = null): Result<File> {
         val stored = File(entry.storedPath)
-        return withMoltFileMutation(appContext.noBackupFilesDir, listOfNotNull(stored, stored.parentFile, File(entry.originalPath))) {
+        return withMoltFileMutation(appContext.moltPrivateJournalDirectory(), listOfNotNull(stored, stored.parentFile, File(entry.originalPath))) {
             mutate {
                 runCatching {
                     val volumes = runCatching { loadAppVolumes(appContext) }.getOrDefault(emptyList())
@@ -253,7 +254,7 @@ class TrashRepository private constructor(
                     } else {
                         original
                     }
-                    val relocated = withMoltFileMutation(appContext.noBackupFilesDir, listOf(dest)) {
+                    val relocated = withMoltFileMutation(appContext.moltPrivateJournalDirectory(), listOf(dest)) {
                         Result.success(relocate(stored, dest, elevated, volumes))
                     }.getOrThrow()
                     if (!relocated) error(appContext.getString(R.string.data_trash_could_not_restore))
@@ -271,7 +272,7 @@ class TrashRepository private constructor(
 
     suspend fun deletePermanently(entry: TrashEntry, elevated: ElevatedFS? = null): Result<Unit> {
         val stored = File(entry.storedPath)
-        return withMoltFileMutation(appContext.noBackupFilesDir, listOfNotNull(stored, stored.parentFile)) {
+        return withMoltFileMutation(appContext.moltPrivateJournalDirectory(), listOfNotNull(stored, stored.parentFile)) {
             mutate {
                 runCatching {
                     val volumes = runCatching { loadAppVolumes(appContext) }.getOrDefault(emptyList())
@@ -320,7 +321,7 @@ class TrashRepository private constructor(
         }
         for (staleDir in scan.staleEntryDirs) {
             // Best-effort metadata cleanup must not race an active cut.
-            withMoltFileMutation(appContext.noBackupFilesDir, listOf(staleDir)) {
+            withMoltFileMutation(appContext.moltPrivateJournalDirectory(), listOf(staleDir)) {
                 runCatching {
                     val meta = File(staleDir, TRASH_META_FILE_NAME)
                     if (meta.isFile) meta.delete()

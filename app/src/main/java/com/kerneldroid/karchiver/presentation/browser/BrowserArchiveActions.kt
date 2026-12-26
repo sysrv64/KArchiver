@@ -11,6 +11,7 @@ import com.kerneldroid.karchiver.data.DirectoryListingResult
 import com.kerneldroid.karchiver.data.FormatRegistry
 import com.kerneldroid.karchiver.data.archive.TaskManager
 import com.kerneldroid.karchiver.data.archive.moltMutationMessageRes
+import com.kerneldroid.karchiver.data.lowspace.moltPrivateJournalDirectory
 import com.kerneldroid.karchiver.data.lowspace.MoltMutationDenied
 import com.kerneldroid.karchiver.data.archive.TaskStatus
 import com.kerneldroid.karchiver.data.lowspace.ordinaryArchiveMayExtract
@@ -242,7 +243,7 @@ internal fun BrowserViewModel.performExtract(
         // Conflict and password dialogs can outlive their first journal snapshot.
         // Recheck at the final submit point, not only when rendering the button.
         val allowed = withContext(Dispatchers.IO) {
-            val status = LowSpaceZipEngine(context.applicationContext.noBackupFilesDir).pendingConflictStatus()
+            val status = LowSpaceZipEngine(context.applicationContext.moltPrivateJournalDirectory()).pendingConflictStatus()
             ordinaryArchiveMayExtract(file, status) && moltOrdinaryExtractionDestinationAllowed(status, destDir)
         }
         if (!allowed) {
@@ -331,7 +332,7 @@ internal fun BrowserViewModel.resolveExtractConflict(
                     // sibling in a saved Molt source set; hold ordinary extraction
                     // admission through creation, then let the worker recheck.
                     val target = File(parent, targetName)
-                    withMoltOrdinaryExtraction(context.applicationContext.noBackupFilesDir, request.archive, target) {
+                    withMoltOrdinaryExtraction(context.applicationContext.moltPrivateJournalDirectory(), request.archive, target) {
                         repository.createDirectory(parent, targetName, elevationEngine())
                     }.getOrThrow()
                     target
