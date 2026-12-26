@@ -48,7 +48,7 @@ internal fun recordedDirectSourceReadable(
             val names = vector.discover(canonical)
             names == vector.paths(canonical) && directMoltNamedIdentity(canonical, expectedIdentity) == expectedIdentity &&
                 names.indices.all { index ->
-                    val expectedPart = "${vector.device}:${vector.inodes[index]}"
+                    val expectedPart = vector.partIdentity(index)
                     canWrite(names[index]) && openDirectLowSpaceArchive(names[index], writable = false, expectedIdentity = expectedPart).use {
                         it.identity == expectedPart && it.verifyNamedSource()
                     }

@@ -27,7 +27,7 @@ internal data class MoltClassicZipCut(
         val selected = File(archive)
         val vector = MoltClassicZipAccess.parseIdentity(identity) ?: corruptClassic("Invalid classic identity")
         if (!selected.isAbsolute || selected.toPath().normalize().toFile() != selected ||
-            !MoltClassicZipAccess.isFinal(selected.name) || vector.inodes.size != parts.size ||
+            !MoltClassicZipAccess.isFinal(selected.name) || !vector.validFor(selected) || vector.inodes.size != parts.size ||
             parts.size !in 2..MoltClassicZipAccess.MAX_PARTS ||
             oldSize !in 23L..MoltClassicZipAccess.MAX_LOGICAL_SIZE ||
             newSize !in 22L until oldSize || boundary !in 0L until newSize ||
@@ -35,9 +35,10 @@ internal data class MoltClassicZipCut(
             replacement.size.toLong() != newSize - boundary
         ) corruptClassic("Invalid classic ZIP cut geometry")
         var kept = boundary + 4
+        val expectedPaths = vector.files(selected)
         for ((i, proof) in parts.withIndex()) {
-            val expected = MoltClassicZipAccess.partName(selected, i, parts.size)
-            if (proof.path != expected.path || proof.identity != "${vector.device}:${vector.inodes[i]}" ||
+            val expected = expectedPaths[i]
+            if (proof.path != expected.path || proof.identity != vector.partIdentity(i) ||
                 proof.oldLength !in 0L..MoltClassicZipAccess.MAX_LOGICAL_SIZE ||
                 proof.newLength !in 0L..proof.oldLength ||
                 proof.discardSha.length != 64 || proof.discardSha.any { it !in '0'..'9' && it !in 'a'..'f' } ||
@@ -76,8 +77,32 @@ internal class MoltClassicZipAccess private constructor(
     private val parts: List<LowSpaceArchiveAccess>,
     override val writable: Boolean
 ) : LowSpaceArchiveAccess {
-    internal data class ClassicIdentity(val device: Long, val inodes: List<Long>) {
-        override fun toString(): String = "classic-v1:$device:${inodes.joinToString(",")}"
+    internal data class ClassicIdentity(
+        val device: Long,
+        val inodes: List<Long>,
+        val explicit: List<MoltSplitArchiveAccess.VolumeBinding>? = null
+    ) {
+        val devices: Set<Long> get() = explicit?.mapTo(linkedSetOf()) { it.fileId.device } ?: setOf(device)
+
+        fun files(final: File): List<File> =
+            explicit?.map { it.path } ?: inodes.indices.map { partName(final, it, inodes.size) }
+
+        fun partIdentity(index: Int): String =
+            explicit?.get(index)?.fileId?.toString() ?: "$device:${inodes[index]}"
+
+        fun validFor(final: File): Boolean = explicit == null || validateExplicitPaths(final, explicit.map { it.path })
+
+        fun matchesNames(final: File): Boolean = explicit?.let { bindings ->
+            validFor(final) && bindings.all { it.verify() }
+        } ?: (discover(final) == files(final))
+
+        fun reserves(final: File, output: File): Boolean =
+            explicit?.map { it.path.parentFile }?.distinct()?.any { parent ->
+                containsPotentialVolumeName(File(parent, final.name), output)
+            } ?: containsPotentialVolumeName(final, output)
+
+        override fun toString(): String = explicit?.joinToString(";", prefix = "classic-v2:") { it.encode() }
+            ?: "classic-v1:$device:${inodes.joinToString(",")}"
     }
     internal enum class State { BEFORE, BETWEEN, AFTER }
     internal data class Recovery(val cut: MoltClassicZipCut, val boundary: Long, val oldSize: Long, val newSize: Long)
@@ -85,6 +110,7 @@ internal class MoltClassicZipAccess private constructor(
     override val identity: String = vector.toString()
     override val device: Long = vector.device
     override val inode: Long = vector.inodes.last()
+    val spansDevices: Boolean get() = vector.devices.size > 1
     override val length: Long get() = view.length
 
     /**
@@ -122,7 +148,8 @@ internal class MoltClassicZipAccess private constructor(
     private fun liveLengths() = parts.map { it.length }
 
     private fun verifyBindings() {
-        if (discover(archive) != parts.map { it.archive } || parts.any { !it.verifyNamedSource() }) refuseSource()
+        if (vector.files(archive) != parts.map { it.archive } || !vector.matchesNames(archive) ||
+            parts.any { !it.verifyNamedSource() }) refuseSource()
         if (parts.first().length < 4 || !readPart(0, 0, 4).contentEquals(MARKER)) refuseSource()
     }
 
@@ -477,9 +504,15 @@ internal class MoltClassicZipAccess private constructor(
 
         fun isFinal(name: String) = finalPattern.matches(name)
         fun isDataPart(name: String) = dataPattern.matches(name)
-        fun isClassicIdentity(id: String) = id.startsWith("classic-v1:")
+        fun isClassicIdentity(id: String) = id.startsWith("classic-v1:") || id.startsWith("classic-v2:")
 
         fun parseIdentity(id: String): ClassicIdentity? {
+            if (id.startsWith("classic-v2:")) {
+                val bindings = MoltSplitArchiveAccess.parseBindings(id, "classic-v2:") ?: return null
+                val files = bindings.map { it.path }
+                if (!validateExplicitPaths(files.last(), files)) return null
+                return ClassicIdentity(bindings.last().fileId.device, bindings.map { it.fileId.inode }, bindings)
+            }
             if (id.length > 40 + MAX_PARTS * 22) return null
             val fields = id.split(':')
             if (fields.size != 3 || fields[0] != "classic-v1") return null
@@ -493,6 +526,34 @@ internal class MoltClassicZipAccess private constructor(
             final.name.dropLast(3) + "z" + String.format(Locale.ROOT, "%02d", index + 1))
         fun partName(final: File, index: Int, count: Int): File =
             if (index == count - 1) final else dataName(final, index)
+
+        private fun validateExplicitPaths(final: File, files: List<File>): Boolean {
+            if (files.size !in 2..MAX_PARTS || files.last() != final || !isFinal(final.name) ||
+                files.toSet().size != files.size) return false
+            return files.withIndex().all { (index, file) ->
+                file.isAbsolute && file.path.length in 1..4095 && file.parentFile != null &&
+                    file.toPath().normalize().toFile() == file && file.name == partName(final, index, files.size).name
+            }
+        }
+
+        fun explicitIdentity(final: File, files: List<File>): ClassicIdentity {
+            if (!validateExplicitPaths(final, files)) refuseClassic("Select exact numbered ZIP data volumes, then the final ZIP")
+            val bindings = MoltSplitArchiveAccess.bindFiles(files)
+            val vector = ClassicIdentity(bindings.last().fileId.device, bindings.map { it.fileId.inode }, bindings)
+            if (parseIdentity(vector.toString()) != vector || !vector.matchesNames(final)) refuseSource()
+            return vector
+        }
+
+        fun boundIdentity(final: File, expected: String?, explicitFiles: List<File>? = null): ClassicIdentity {
+            val previous = expected?.let { parseIdentity(it) ?: refuseSource() }
+            val vector = when {
+                explicitFiles != null -> explicitIdentity(final, explicitFiles)
+                previous?.explicit != null -> previous.also { if (!it.matchesNames(final)) refuseSource() }
+                else -> namedIdentity(final)
+            }
+            if (previous != null && vector != previous) refuseSource()
+            return vector
+        }
 
         fun discover(final: File): List<File> {
             if (!isFinal(final.name) || final.canonicalFile != final || Files.isSymbolicLink(final.toPath())) refuseSource()
@@ -561,11 +622,14 @@ internal class MoltClassicZipAccess private constructor(
             return ClassicIdentity(ids.first().device, ids.map { it.inode })
         }
 
-        fun namedSize(final: File): Long = discover(final).fold(0L) { total, part ->
-            val attrs = Files.readAttributes(part.toPath(), BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
-            if (!attrs.isRegularFile) refuseSource()
-            Math.addExact(total, attrs.size())
-        }
+        fun namedSize(final: File): Long = namedSize(final, null, null)
+
+        fun namedSize(final: File, expected: String?, explicitFiles: List<File>? = null): Long =
+            boundIdentity(final, expected, explicitFiles).files(final).fold(0L) { total, part ->
+                val attrs = Files.readAttributes(part.toPath(), BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+                if (!attrs.isRegularFile) refuseSource()
+                Math.addExact(total, attrs.size())
+            }
 
         fun containsRecordedName(final: File, output: File, count: Int): Boolean {
             val canonical = output.canonicalFile
@@ -590,15 +654,19 @@ internal class MoltClassicZipAccess private constructor(
         }
 
         fun open(final: File, writable: Boolean, expected: String? = null, cut: MoltClassicZipCut? = null,
-                 boundary: Long = 0, oldSize: Long = 0, newSize: Long = 0, checkPath: (File) -> Unit = {}): MoltClassicZipAccess {
-            val files = discover(final)
-            val vector = namedIdentity(final)
-            if (expected != null && expected != vector.toString()) refuseSource()
+                 boundary: Long = 0, oldSize: Long = 0, newSize: Long = 0, checkPath: (File) -> Unit = {}): MoltClassicZipAccess =
+            openMapped(final, writable, expected, cut, boundary, oldSize, newSize, null, null, checkPath)
+
+        fun openMapped(final: File, writable: Boolean, expected: String?, cut: MoltClassicZipCut?,
+                       boundary: Long, oldSize: Long, newSize: Long, explicitFiles: List<File>?,
+                       expectedLengths: List<Long>?, checkPath: (File) -> Unit): MoltClassicZipAccess {
+            val vector = boundIdentity(final, expected, explicitFiles)
+            val files = vector.files(final)
             val opened = ArrayList<LowSpaceArchiveAccess>(files.size)
             try {
                 for ((i, part) in files.withIndex()) {
                     checkPath(part)
-                    opened += openDirectLowSpaceArchive(part, writable, "${vector.device}:${vector.inodes[i]}")
+                    opened += openDirectLowSpaceArchive(part, writable, vector.partIdentity(i))
                 }
                 if (writable) for (part in opened) {
                     when (part.tryExclusiveLock()) {
@@ -613,6 +681,7 @@ internal class MoltClassicZipAccess private constructor(
                     if (cut == null) it.view = it.makeView(opened.map { p -> p.length })
                     else it.selectRecoveryView(cut, boundary, oldSize, newSize)
                     it.assertNamed()
+                    if (expectedLengths != null && it.liveLengths() != expectedLengths) refuseSource()
                 }
             } catch (e: Throwable) {
                 for (part in opened.asReversed()) runCatching { part.close() }

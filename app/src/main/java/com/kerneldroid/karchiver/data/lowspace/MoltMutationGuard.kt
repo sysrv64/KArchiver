@@ -36,11 +36,7 @@ private fun protectedSourceNames(job: PendingLowSpaceJob): List<File> {
  * without overwriting any existing part. Reserve only the source set's exact
  * numbering namespace, not arbitrary neighboring files. */
 private fun reservesRecordedVolumePath(job: PendingLowSpaceJob, target: File): Boolean =
-    when (job.sourceIdentity?.let(::parseMoltVolumeIdentity)?.profile) {
-        MoltVolumeProfile.DOTTED_RAW -> MoltSplitArchiveAccess.reservesNumberedPath(File(job.archivePath), target)
-        MoltVolumeProfile.CLASSIC_ZIP -> MoltClassicZipAccess.containsPotentialVolumeName(File(job.archivePath), target)
-        null -> false
-    }
+    job.sourceIdentity?.let(::parseMoltVolumeIdentity)?.reservesPath(File(job.archivePath), target) ?: false
 
 /**
  * For conflict detection we must recognize even a newly added hard-link alias.
@@ -66,7 +62,7 @@ private fun matchesRecordedIdentity(job: PendingLowSpaceJob, target: File): Bool
     val actual = conflictIdentity(target) ?: return false
     val saved = job.sourceIdentity ?: return false
     val vector = parseMoltVolumeIdentity(saved)
-    if (vector != null) return vector.device == actual.device && actual.inode in vector.inodes
+    if (vector != null) return vector.inodes.indices.any { vector.partIdentity(it) == actual.toString() }
     val pair = saved.substringAfterLast(':', "").toLongOrNull() ?: return false
     val device = saved.substringBeforeLast(':').substringAfterLast(':').toLongOrNull() ?: return false
     return device == actual.device && pair == actual.inode

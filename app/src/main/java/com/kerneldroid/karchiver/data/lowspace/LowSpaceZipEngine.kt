@@ -154,14 +154,24 @@ class LowSpaceZipEngine(
     private val limits: LowSpaceLimits = LowSpaceLimits(),
     private val renameNoReplace: ((File, File) -> Int)? = null,
     private val archiveAccess: LowSpaceArchiveAccess? = null,
-    private val expectedDirectIdentity: String? = null
+    private val expectedDirectIdentity: String? = null,
+    explicitVolumePaths: List<File>? = null,
+    expectedVolumeLengths: List<Long>? = null
 ) {
+    private val explicitVolumePaths = explicitVolumePaths?.toList()
+    private val expectedVolumeLengths = expectedVolumeLengths?.toList()
     private val journal = LowSpaceZipJournal(journalDir)
     private val stageLedger = MoltStageLedger(journalDir)
 
     // A local observer may collect exact files after durable commit. It is
     // never a participant in the cut or recovery proof.
     internal var committedOutputObserver: ((List<File>) -> Unit)? = null
+    // Physical crash tests may halt a child process here, after a real synced
+    // volume truncation but before the next part or WAL finalization.
+    internal var afterSplitPartSyncObserver: (() -> Unit)? = null
+    // Host tests may simulate a constrained destination, but never increase
+    // the verified filesystem's actual available-space value.
+    internal var availableSpaceCeiling: Long? = null
 
     private fun stagingScope(archive: File, destination: File, sourceId: String) =
         MoltStageLedger.Scope(archive, sourceId, destination, journal.committedRecord()?.job?.journalGeneration)
@@ -307,7 +317,7 @@ class LowSpaceZipEngine(
                 allowMissingSource = missingCleanup)
             if (missingCleanup) verifyMissingCleanup(archive, destDir, record)
             else {
-                requireReclaimVolume(archive, destDir)
+                requireReclaimVolume(archive, destDir, record.job.sourceIdentity)
                 openArchive(archive, writable = false, recordedIdentity = record.job.sourceIdentity,
                     splitCapacity = record.split?.capacity,
                     classicRecovery = record.classicRecovery()).use { src ->
@@ -319,7 +329,7 @@ class LowSpaceZipEngine(
             LowSpaceRecoveryResult.Activated(journal.activateCommitted(id, generation))
         } else journal.openQuarantinedIntent(id).use { intent ->
             val (archive, destDir) = exactRecoveryPaths(intent, expectedArchive, expectedDestination)
-            requireReclaimVolume(archive, destDir)
+            requireReclaimVolume(archive, destDir, intent.sourceId)
             val alreadyCommitted = openArchive(archive, writable = false, recordedIdentity = intent.sourceId,
                 splitCapacity = intent.split?.capacity,
                 classicRecovery = intent.classicRecovery()).use { src ->
@@ -512,10 +522,11 @@ class LowSpaceZipEngine(
                     requireMoltSfxLayout(archive.name, kind, src, limits)
                 } else null
                 when (kind) {
-                    LowSpaceFormatKind.ZIP -> inspectZip(archive, destDir, src, freeBytes, selectedSfx, pinned.classicAccess)
+                    LowSpaceFormatKind.ZIP -> inspectZip(archive, destDir, src, freeBytes, selectedSfx, pinned.classicAccess,
+                        creditReclaim = pinned.splitAccess?.spansDevices != true && pinned.classicAccess?.spansDevices != true)
                     LowSpaceFormatKind.TAR, LowSpaceFormatKind.RAR, LowSpaceFormatKind.SEVEN_Z -> withRecoveryPassword(password) { pw ->
                         inspectStored(archive, destDir, src, freeBytes, kind, password = pw,
-                            splitCapacity = pinned.splitAccess?.segmentCapacity)
+                            splitCapacity = pinned.splitAccess?.segmentCapacity, creditReclaim = pinned.splitAccess?.spansDevices != true)
                     }
                     LowSpaceFormatKind.TAR_GZ,
                     LowSpaceFormatKind.TAR_BZ2,
@@ -573,7 +584,8 @@ class LowSpaceZipEngine(
 
     private fun inspectZip(
         archive: File, destDir: File, src: RandomAccessSource, freeBytes: Long, selectedSfx: ParsedZip64? = null,
-        classic: MoltClassicZipAccess? = null
+        classic: MoltClassicZipAccess? = null,
+        creditReclaim: Boolean = true
     ): LowSpacePlan {
         val parsed = selectedSfx ?: LowSpaceZipFormat.parseForExtraction(src, limits)
         LowSpaceZipFormat.requireUnsignedSfxPrefix(src, parsed.leadingBytes)
@@ -632,7 +644,7 @@ class LowSpaceZipEngine(
         for (entry in parsed.physicalEntries.asReversed()) {
             peak.append(
                 output = if (entry.isDirectory) 0L else entry.uncompressedSize,
-                reclaimed = entry.endOffset - entry.localOffset + entry.centralRecordLength
+                reclaimed = if (creditReclaim) entry.endOffset - entry.localOffset + entry.centralRecordLength else 0L
             )
         }
         val markedReserve = safeAdd(reserve, markerAllowance(parsed.physicalEntries.asSequence()
@@ -694,7 +706,8 @@ class LowSpaceZipEngine(
     private fun inspectStored(
         archive: File, destDir: File, src: RandomAccessSource, freeBytes: Long, kind: LowSpaceFormatKind,
         frame: MoltFrame? = null,
-        password: ByteArray? = null, splitCapacity: Long? = null
+        password: ByteArray? = null, splitCapacity: Long? = null,
+        creditReclaim: Boolean = true
     ): LowSpacePlan {
         val parsed = storedLayout(src, kind, frame, archive.name, password, splitCapacity)
         var files = 0
@@ -736,13 +749,13 @@ class LowSpaceZipEngine(
             for (group in recoveryGroups.asReversed()) {
                 val costs = parsed.entries.subList(group.start, group.end)
                     .map { if (it.isDirectory) 0L else blockBytes(it.size) }
-                peak.append(costs.sum(), group.reclaimed, costs.max())
+                peak.append(costs.sum(), if (creditReclaim) group.reclaimed else 0L, costs.max())
             }
         } else {
             for (entry in parsed.entries.asReversed()) {
                 peak.append(
                     output = if (entry.isDirectory) 0L else entry.size,
-                    reclaimed = if (frame == null && entry.substream == 0) entry.memberEndOffset - entry.memberStartOffset else 0L,
+                    reclaimed = if (creditReclaim && frame == null && entry.substream == 0) entry.memberEndOffset - entry.memberStartOffset else 0L,
                     copyBytes = when {
                         frame != null -> largest
                         entry.substream == 0 -> entry.sevenZ?.sizes?.maxOrNull() ?: entry.size
@@ -828,7 +841,7 @@ class LowSpaceZipEngine(
         val job = record.job
         val archive = File(job.archivePath)
         val destination = File(job.destDir)
-        fun report(phase: LowSpacePhase, size: Long = archiveSizeForProgress(archive), reclaimed: Long = job.reclaimedBytes) =
+        fun report(phase: LowSpacePhase, size: Long = recordedArchiveSize(archive, job.sourceIdentity), reclaimed: Long = job.reclaimedBytes) =
             onProgress(LowSpaceProgress(phase = phase, filesDone = job.filesDone, filesTotal = job.filesTotal,
                 bytesDone = job.bytesDone, currentArchiveSize = size, reclaimedBytes = reclaimed,
                 availableBytes = queryFreeBytes(destination), bytesDoneExact = job.bytesDoneExact))
@@ -849,7 +862,7 @@ class LowSpaceZipEngine(
                 report(LowSpacePhase.COMPLETED, size = 0, reclaimed = reclaimed)
                 LowSpaceRunResult.Completed(job.filesDone, job.bytesDone, reclaimed, true, job.bytesDoneExact)
             } else {
-                requireReclaimVolume(archive, destination)
+                requireReclaimVolume(archive, destination, job.sourceIdentity)
                 if (job.remainingEntries == 0) {
                     val empty = openArchive(archive, writable = false, recordedIdentity = job.sourceIdentity,
                         splitCapacity = record.split?.capacity,
@@ -1033,7 +1046,7 @@ class LowSpaceZipEngine(
         }
         report(LowSpacePhase.RECOVERING)
         return try {
-            requireReclaimVolume(archive, destDir)
+            requireReclaimVolume(archive, destDir, intent.sourceId)
             val recovered = withRecoveryCredentials(password) { chars, pw ->
                 recoverIntent(archive, destDir, intent, isCancelled, pw, chars)
             }
@@ -1159,7 +1172,8 @@ class LowSpaceZipEngine(
             LowSpaceProgress(
                 phase = phase, filesDone = checkpoint.done, filesTotal = checkpoint.total.coerceAtLeast(0),
                 bytesDone = checkpoint.bytesDone, bytesTotal = checkpoint.bytesTotal,
-                currentArchiveSize = archiveSizeForProgress(archive), reclaimedBytes = checkpoint.reclaimed,
+                currentArchiveSize = if (continuation == null) archiveSizeForProgress(archive) else recordedArchiveSize(archive, continuation.job.sourceIdentity),
+                reclaimedBytes = checkpoint.reclaimed,
                 availableBytes = queryFreeBytes(destDir)
             )
         )
@@ -1168,7 +1182,7 @@ class LowSpaceZipEngine(
         val pwBytes = pwChars?.let { encodeUtf8Wiped(it) }
 
         return try {
-            requireReclaimVolume(archive, destDir)
+            requireReclaimVolume(archive, destDir, continuation?.job?.sourceIdentity)
             val archiveCanonical = selectedArchive(archive)
             // The selected source and destination have already passed the private
             // namespace guard. Recover abandoned, never-published temporary WAL
@@ -2338,7 +2352,7 @@ class LowSpaceZipEngine(
                 bytesDone = bytesDone,
                 bytesTotal = if (job.bytesDoneExact) bytesDone else 0L,
                 bytesDoneExact = job.bytesDoneExact,
-                currentArchiveSize = archiveSizeForProgress(archive),
+                currentArchiveSize = recordedArchiveSize(archive, sourceId),
                 reclaimedBytes = reclaimed
             )
         )
@@ -3400,7 +3414,7 @@ class LowSpaceZipEngine(
         val cut = checkNotNull(intent.split)
         val archive = File(intent.archivePath)
         val destination = File(intent.destDir)
-        access.truncateVerified(cut, intent.oldSize, intent.newSize) {
+        access.truncateVerified(cut, intent.oldSize, intent.newSize, beforePart = {
             val liveSize = src.length
             requireUnchangedFile(archive, intent.sourceId, src, liveSize)
             if (!prefixMatches(src, intent.prefix) ||
@@ -3408,7 +3422,7 @@ class LowSpaceZipEngine(
             ) throw LowSpaceException(LowSpaceFailure.SOURCE_CHANGED, "Split remainder changed before volume truncation")
             verifyPublishedStamps(destination, intent, published)
             verifyPrevious()
-        }
+        }, afterPart = { afterSplitPartSyncObserver?.invoke() })
         src.sync()
     }
 
@@ -3804,9 +3818,9 @@ class LowSpaceZipEngine(
             }
             if (!sourceAbsent &&
                 ((MoltSplitArchiveAccess.isFirst(archive.name) &&
-                    MoltSplitArchiveAccess.reservesNumberedPath(archive, target)) ||
+                    reservesSplitPath(archive, target, sourceId)) ||
                     (sourceId?.let(MoltClassicZipAccess::isClassicIdentity) == true &&
-                        MoltClassicZipAccess.containsPotentialVolumeName(archive, target)))
+                        reservesClassicPath(archive, target, sourceId)))
             ) throw LowSpaceException(LowSpaceFailure.VERIFY_FAILED, "Output occupies a reserved volume name")
             if (!sourceAbsent && !recorded.isDirectory && target.isFile && outputAliasesArchive(target, archive, sourceId)) {
                 throw LowSpaceException(LowSpaceFailure.VERIFY_FAILED, "Output aliases the source archive")
@@ -4154,8 +4168,8 @@ class LowSpaceZipEngine(
             // Reserve existing and prospective numbered source paths,
             // including an implicit ancestor of an output member.
             if ((MoltSplitArchiveAccess.isFirst(archive.name) &&
-                    MoltSplitArchiveAccess.reservesNumberedPath(archive, reserved)) ||
-                (classicSource && MoltClassicZipAccess.containsPotentialVolumeName(archive, reserved))
+                    reservesSplitPath(archive, reserved, sourceId)) ||
+                (classicSource && reservesClassicPath(archive, reserved, sourceId))
             ) conflict(path)
             val key = LowSpaceZipFormat.collisionKey(path)
             if (directory) {
@@ -4254,14 +4268,31 @@ class LowSpaceZipEngine(
         while (target != null && !target.exists()) {
             target = target.parentFile
         }
-        return runCatching { (target ?: dir).usableSpace }.getOrDefault(0L)
+        val actual = runCatching { (target ?: dir).usableSpace }.getOrDefault(0L)
+        return availableSpaceCeiling?.let { minOf(actual, it.coerceAtLeast(0L)) } ?: actual
     }
 
-    private fun requireReclaimVolume(archive: File, destDir: File) {
+    private fun reservesSplitPath(archive: File, output: File, sourceId: String? = null): Boolean {
+        val vector = (sourceId ?: expectedDirectIdentity)?.let(MoltSplitArchiveAccess::parseIdentity)
+            ?: explicitVolumePaths?.let { MoltSplitArchiveAccess.explicitIdentity(archive, it) }
+        return vector?.reserves(archive, output) ?: MoltSplitArchiveAccess.reservesNumberedPath(archive, output)
+    }
+
+    private fun reservesClassicPath(archive: File, output: File, sourceId: String? = null): Boolean {
+        val vector = (sourceId ?: expectedDirectIdentity)?.let(MoltClassicZipAccess::parseIdentity)
+            ?: explicitVolumePaths?.let { MoltClassicZipAccess.explicitIdentity(archive, it) }
+        return vector?.reserves(archive, output) ?: MoltClassicZipAccess.containsPotentialVolumeName(archive, output)
+    }
+
+    private fun requireReclaimVolume(archive: File, destDir: File, sourceId: String? = null) {
         val dest = destDir.canonicalFile
         journal.requirePayloadPath(dest)
-        if (archiveAccess == null && MoltSplitArchiveAccess.isFirst(archive.name) &&
-            MoltSplitArchiveAccess.reservesNumberedPath(archive.canonicalFile, dest)
+        if (archiveAccess == null && (
+                (MoltSplitArchiveAccess.isFirst(archive.name) && reservesSplitPath(archive.canonicalFile, dest, sourceId)) ||
+                (MoltClassicZipAccess.isFinal(archive.name) &&
+                    ((sourceId ?: expectedDirectIdentity)?.let(MoltClassicZipAccess::isClassicIdentity) == true ||
+                        explicitVolumePaths != null) && reservesClassicPath(archive.canonicalFile, dest, sourceId))
+            )
         ) throw LowSpaceException(LowSpaceFailure.OVERWRITE_CONFLICT, "Destination would be a numbered source volume")
         val parent = generateSequence(dest) { it.parentFile }.firstOrNull { it.exists() }
             ?: throw LowSpaceException(LowSpaceFailure.IO_ERROR, "Destination volume cannot be identified")
@@ -4273,7 +4304,7 @@ class LowSpaceZipEngine(
             archiveAccess.device
         }
         if (sourceDevice != deviceNumber(parent)) {
-            throw LowSpaceException(LowSpaceFailure.DIFFERENT_VOLUME, "Source and destination must share storage to reuse reclaimed space")
+            throw LowSpaceException(LowSpaceFailure.DIFFERENT_VOLUME, "Destination must share the selected source volume; other source devices cannot fund it")
         }
     }
 
@@ -4322,6 +4353,10 @@ class LowSpaceZipEngine(
 
     private fun selectedArchive(file: File): File {
         val access = archiveAccess
+        if (explicitVolumePaths != null && (access != null ||
+            !(MoltSplitArchiveAccess.isFirst(file.name) || MoltClassicZipAccess.isFinal(file.name)))) {
+            throw LowSpaceException(LowSpaceFailure.MULTI_VOLUME, "Explicit volume map requires direct access and a first raw or final classic ZIP source")
+        }
         if (MoltSplitArchiveAccess.isDottedPart(file.name) && !MoltSplitArchiveAccess.isFirst(file.name)) {
             throw LowSpaceException(LowSpaceFailure.MULTI_VOLUME, "Select the first numbered archive volume")
         }
@@ -4343,15 +4378,18 @@ class LowSpaceZipEngine(
 
     private fun recordedArchiveSize(archive: File, sourceId: String?): Long =
         if (sourceId?.let(MoltClassicZipAccess::isClassicIdentity) == true)
-            runCatching { MoltClassicZipAccess.namedSize(archive) - 4 }.getOrDefault(0L)
+            runCatching { MoltClassicZipAccess.namedSize(archive, sourceId) - 4 }.getOrDefault(0L)
+        else if (sourceId?.let(MoltSplitArchiveAccess::isSplitIdentity) == true)
+            runCatching { MoltSplitArchiveAccess.namedSize(archive, sourceId) }.getOrDefault(0L)
         else archiveSizeForProgress(archive)
 
     private fun archiveSizeForProgress(archive: File): Long {
         val access = archiveAccess ?: return if (MoltSplitArchiveAccess.isFirst(archive.name)) {
-            runCatching { MoltSplitArchiveAccess.namedSize(archive.canonicalFile) }.getOrDefault(0L)
+            runCatching { MoltSplitArchiveAccess.namedSize(archive.canonicalFile, expectedDirectIdentity, explicitVolumePaths) }.getOrDefault(0L)
         } else if (expectedDirectIdentity?.let(MoltClassicZipAccess::isClassicIdentity) == true ||
+            (explicitVolumePaths != null && MoltClassicZipAccess.isFinal(archive.name)) ||
             MoltClassicZipAccess.candidate(archive.canonicalFile)) {
-            runCatching { MoltClassicZipAccess.namedSize(archive.canonicalFile) - 4 }.getOrDefault(0L)
+            runCatching { MoltClassicZipAccess.namedSize(archive.canonicalFile, expectedDirectIdentity, explicitVolumePaths) - 4 }.getOrDefault(0L)
         } else archive.length()
         return if (archive.absolutePath == access.archive.path) {
             runCatching { access.length }.getOrDefault(0L)
@@ -4361,10 +4399,10 @@ class LowSpaceZipEngine(
     private fun recordedSourceMatches(archive: File, expectedId: String): Boolean {
         val access = archiveAccess ?: return if (MoltSplitArchiveAccess.isSplitIdentity(expectedId)) {
             runCatching {
-                MoltSplitArchiveAccess.namedIdentity(archive).toString() == expectedId
+                MoltSplitArchiveAccess.boundIdentity(archive, expectedId, explicitVolumePaths).toString() == expectedId
             }.getOrDefault(false)
         } else if (MoltClassicZipAccess.isClassicIdentity(expectedId)) {
-            runCatching { MoltClassicZipAccess.namedIdentity(archive).toString() == expectedId }.getOrDefault(false)
+            runCatching { MoltClassicZipAccess.boundIdentity(archive, expectedId, explicitVolumePaths).toString() == expectedId }.getOrDefault(false)
         } else !MoltSplitArchiveAccess.isDottedPart(archive.name) && !MoltClassicZipAccess.isDataPart(archive.name) && expectedId.count { it == ':' } == 1 &&
             runCatching { directNamedIdentity(archive).toString() == expectedId }.getOrDefault(false)
         return archive == access.archive && access.identity == expectedId && access.verifyNamedSource()
@@ -4376,18 +4414,19 @@ class LowSpaceZipEngine(
             // Source mutation separately checks the complete live sibling
             // census; no expensive directory scan is needed for each output.
             val vector = (sourceId ?: expectedDirectIdentity)?.let(MoltSplitArchiveAccess::parseIdentity)
-                ?: MoltSplitArchiveAccess.namedIdentity(archive)
+                ?: MoltSplitArchiveAccess.boundIdentity(archive, null, explicitVolumePaths)
             // Reserve all recorded source paths even if a name was replaced
             // with another inode. Also reject aliases to any pinned part
             // that an outside writer moved to some other path.
-            MoltSplitArchiveAccess.containsRecordedName(archive, output, vector.inodes.size) ||
-                fileIdentity(output).let { outputId -> vector.inodes.any { outputId == "${vector.device}:$it" } }
+            vector.reserves(archive, output) ||
+                fileIdentity(output).let { outputId -> vector.inodes.indices.any { outputId == vector.partIdentity(it) } }
         } else if ((sourceId ?: expectedDirectIdentity)?.let(MoltClassicZipAccess::isClassicIdentity) == true ||
-            (sourceId == null && expectedDirectIdentity == null && MoltClassicZipAccess.candidate(archive))) {
+            (sourceId == null && expectedDirectIdentity == null &&
+                ((explicitVolumePaths != null && MoltClassicZipAccess.isFinal(archive.name)) || MoltClassicZipAccess.candidate(archive)))) {
             val vector = (sourceId ?: expectedDirectIdentity)?.let(MoltClassicZipAccess::parseIdentity)
-                ?: MoltClassicZipAccess.namedIdentity(archive)
-            MoltClassicZipAccess.containsRecordedName(archive, output, vector.inodes.size) ||
-                fileIdentity(output).let { outputId -> vector.inodes.any { outputId == "${vector.device}:$it" } }
+                ?: MoltClassicZipAccess.boundIdentity(archive, null, explicitVolumePaths)
+            vector.reserves(archive, output) ||
+                fileIdentity(output).let { outputId -> vector.inodes.indices.any { outputId == vector.partIdentity(it) } }
         } else Files.isSameFile(output.toPath(), archive.toPath())
         return fileIdentity(output) == "${access.device}:${access.inode}"
     }
@@ -4411,31 +4450,35 @@ class LowSpaceZipEngine(
                 refuseSource()
             }
             val boundIdentity = recordedIdentity ?: expectedDirectIdentity
+            val initialLengths = if (recordedIdentity == null) expectedVolumeLengths else null
+            if (initialLengths != null && (initialLengths.size !in 2..MoltSplitArchiveAccess.MAX_PARTS ||
+                    initialLengths.any { it < 0L } ||
+                    (explicitVolumePaths == null && boundIdentity?.let(::parseMoltVolumeIdentity) == null))) refuseSource()
             if (classicRecovery != null || boundIdentity?.let(MoltClassicZipAccess::isClassicIdentity) == true ||
-                MoltClassicZipAccess.candidate(file)) {
+                (explicitVolumePaths != null && MoltClassicZipAccess.isFinal(file.name)) || MoltClassicZipAccess.candidate(file)) {
                 if (splitCapacity != null || (boundIdentity != null && !MoltClassicZipAccess.isClassicIdentity(boundIdentity)))
                     refuseSource()
-                return PinnedSource(MoltClassicZipAccess.open(file, writable, boundIdentity,
+                return PinnedSource(MoltClassicZipAccess.openMapped(file, writable, boundIdentity,
                     classicRecovery?.cut, classicRecovery?.boundary ?: 0, classicRecovery?.oldSize ?: 0,
-                    classicRecovery?.newSize ?: 0, journal::requirePayloadPath), writable, owned = true)
+                    classicRecovery?.newSize ?: 0, explicitVolumePaths, initialLengths, journal::requirePayloadPath), writable, owned = true)
             }
             if (MoltClassicZipAccess.hasDataSibling(file)) {
                 throw LowSpaceException(LowSpaceFailure.MULTI_VOLUME, "Ambiguous classic ZIP set; final directory is not the admitted profile")
             }
             if (MoltSplitArchiveAccess.isFirst(file.name)) {
                 if (recordedIdentity != null && !MoltSplitArchiveAccess.isSplitIdentity(recordedIdentity)) refuseSource()
-                return PinnedSource(MoltSplitArchiveAccess.open(file, writable,
-                    recordedIdentity ?: expectedDirectIdentity, splitCapacity, journal::requirePayloadPath),
+                return PinnedSource(MoltSplitArchiveAccess.openMapped(file, writable,
+                    recordedIdentity ?: expectedDirectIdentity, splitCapacity, explicitVolumePaths, initialLengths, journal::requirePayloadPath),
                     writable, owned = true)
             }
-            if (splitCapacity != null || (recordedIdentity != null && MoltSplitArchiveAccess.isSplitIdentity(recordedIdentity))) {
+            if (initialLengths != null || splitCapacity != null || (recordedIdentity != null && MoltSplitArchiveAccess.isSplitIdentity(recordedIdentity))) {
                 refuseSource()
             }
             return PinnedSource(
                 openDirectLowSpaceArchive(file, writable, recordedIdentity ?: expectedDirectIdentity), writable, owned = true
             )
         }
-        if (MoltSplitArchiveAccess.isDottedPart(file.name) || splitCapacity != null || classicRecovery != null ||
+        if (expectedVolumeLengths != null || MoltSplitArchiveAccess.isDottedPart(file.name) || splitCapacity != null || classicRecovery != null ||
             (recordedIdentity != null && (MoltSplitArchiveAccess.isSplitIdentity(recordedIdentity) ||
                 MoltClassicZipAccess.isClassicIdentity(recordedIdentity)))
         ) throw LowSpaceException(LowSpaceFailure.MULTI_VOLUME, "Split archive requires direct access to every volume")
