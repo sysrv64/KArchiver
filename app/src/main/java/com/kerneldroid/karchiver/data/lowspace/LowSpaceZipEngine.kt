@@ -738,7 +738,7 @@ class LowSpaceZipEngine(
             while (retained > 0) {
                 val cut = frame.gzipCut(retained, packedSize)
                 val start = cut?.retained ?: 0
-                val after = (cut?.boundary ?: 0L) + markerBytes
+                val after = (cut?.boundary ?: 0L) + (cut?.marker?.size ?: markerBytes)
                 val costs = parsed.entries.subList(start, retained)
                     .map { if (it.isDirectory) 0L else blockBytes(it.size) }
                 peak.append(costs.sum(), (packedSize - after).coerceAtLeast(0), costs.max())
@@ -1841,7 +1841,7 @@ class LowSpaceZipEngine(
                 protectedRarTrailer != null -> protectedRarTrailer
                 recoveryCut != null -> recoveryCut.trailer
                 legacyRecoveryTrailer != null -> legacyRecoveryTrailer
-                frame != null -> frame.replacementTrailer ?: checkNotNull(MoltFrame.trailer(kind))
+                frame != null -> gzipCut?.marker ?: frame.replacementTrailer ?: checkNotNull(MoltFrame.trailer(kind))
                 sevenZTrailer != null -> sevenZTrailer.bytes
                 parsed.rarVolumeSet -> MoltRar5Volumes.endHeader
                 parsed.rar5 -> LowSpaceRar5.endHeader
@@ -2641,7 +2641,8 @@ class LowSpaceZipEngine(
                 LowSpaceFailure.VERIFY_FAILED, "Compressed TAR label would change; restore the original cut")
             val retained = intent.remainingEntries
             if (retained !in 0 until layout.entries.size ||
-                (retained > 0 && !frame.provesGzipCut(retained, intent.boundary))) {
+                (retained > 0 && !frame.provesGzipCut(retained, intent.boundary,
+                    checkNotNull(intent.replacement.smallBytes(MoltFrame.maxLabelTrailer))))) {
                 throw LowSpaceException(LowSpaceFailure.JOURNAL_CORRUPT, "Compressed frame cut boundary or remaining member count")
             }
             verifyStoredOutputProofs(layout.entries.drop(retained), checkNotNull(intent.outputs), "Compressed frame",
@@ -2715,9 +2716,11 @@ class LowSpaceZipEngine(
             val maximum = if (intent.formatKind == LowSpaceFormatKind.TAR_GZ) MoltFrame.maxLabelTrailer else frameTrailer.size
             val marker = intent.replacement.smallBytes(maximum) ?: throw LowSpaceException(
                 LowSpaceFailure.JOURNAL_CORRUPT, "Oversized compressed frame remainder")
-            if (partialGzipTar && !marker.contentEquals(frameTrailer)) throw LowSpaceException(
-                LowSpaceFailure.JOURNAL_CORRUPT, "Compressed TAR restart requires canonical empty TAR member")
-            MoltFrame.verifiedRemainderLabel(intent.formatKind, marker, intent.deleteEmptyZip, limits, isCancelled)
+            if (partialGzipTar) {
+                if (!marker.contentEquals(frameTrailer) && !MoltGzipProjection.validMarker(marker))
+                    throw LowSpaceException(LowSpaceFailure.JOURNAL_CORRUPT, "Invalid compressed TAR projection marker")
+                byteArrayOf()
+            } else MoltFrame.verifiedRemainderLabel(intent.formatKind, marker, intent.deleteEmptyZip, limits, isCancelled)
         } else null
         val size = src.length
         val splitTransition = splitState(src, intent)

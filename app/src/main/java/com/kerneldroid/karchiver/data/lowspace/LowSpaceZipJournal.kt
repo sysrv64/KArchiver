@@ -592,8 +592,9 @@ internal class LowSpaceZipJournal(private val dir: File) {
             (boundary != 0L || job.remainingEntries != 0) &&
             (version != "4" || boundary <= 0L || job.remainingEntries <= 0 || outputs == null ||
                 historySha.isEmpty() || prefix.isNotEmpty() || oldPrefix.isNotEmpty() ||
-                patchLen != checkNotNull(MoltFrame.trailer(formatKind)).size ||
-                newPatchSha != sha256Hex(checkNotNull(MoltFrame.trailer(formatKind)))))
+                (patchLen != MoltGzipProjection.markerSize &&
+                    (patchLen != checkNotNull(MoltFrame.trailer(formatKind)).size ||
+                        newPatchSha != sha256Hex(checkNotNull(MoltFrame.trailer(formatKind)))))))
             throw corrupt("compressed TAR retained-prefix evidence")
         if (formatKind == LowSpaceFormatKind.RAR && (oldPrefix.isNotEmpty() || prefix.isNotEmpty())) {
             if (version != "5" || outputs == null || historyHeaderBytes != LowSpaceRar5.PREFIX_SIZE.toInt() ||

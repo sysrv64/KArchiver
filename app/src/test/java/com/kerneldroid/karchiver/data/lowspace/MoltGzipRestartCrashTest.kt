@@ -44,49 +44,64 @@ class MoltGzipRestartCrashTest {
         assumeTrue(System.getProperty("os.name") == "Linux")
         val payloads = (0..2).map { i -> ByteArray(256 * 1024).also { Random(201L + i).nextBytes(it) } }
         val frames = payloads.mapIndexed { i, data -> frame(i, data, i == payloads.lastIndex) }
-        val original = frames.reduce(ByteArray::plus)
+        fun unpack(frame: ByteArray) = java.util.zip.GZIPInputStream(frame.inputStream()).use { it.readBytes() }
+        val single = ByteArrayOutputStream().apply {
+            GZIPOutputStream(this, 65536, true).use { gz ->
+                frames.forEachIndexed { i, part ->
+                    gz.write(unpack(part))
+                    if (i < frames.lastIndex) gz.flush()
+                }
+            }
+        }.toByteArray()
         val marker = checkNotNull(MoltFrame.trailer(LowSpaceFormatKind.TAR_GZ))
-        for ((mode, rollback) in listOf(
-            "before-write" to true, "torn" to true, "torn" to false,
-            "synced" to false, "after-truncate" to false
-        )) {
-            val dir = tmp.newFolder()
-            val archive = File(dir, "fixture.tar.gz").apply { writeBytes(original) }
-            val dest = File(dir, "output").apply { mkdir() }
-            val journal = File(dir, "wal").apply { mkdir() }
-            val child = ProcessBuilder(
-                File(System.getProperty("java.home"), "bin/java").path,
-                "-Xmx256m", "-XX:ActiveProcessorCount=2",
-                "-Djava.library.path=" + System.getProperty("java.library.path"),
-                "-cp", System.getProperty("java.class.path"), MoltGzipRestartCrashChild::class.java.name,
-                archive.path, dest.path, journal.path, mode
-            ).redirectErrorStream(true).start()
-            if (!child.waitFor(90, TimeUnit.SECONDS)) {
-                child.destroyForcibly()
-                fail("Timed out at $mode")
+        for (singleMember in listOf(false, true)) {
+            val original = if (singleMember) single else frames.reduce(ByteArray::plus)
+            for ((mode, rollback) in listOf(
+                "before-write" to true, "torn" to true, "torn" to false,
+                "synced" to false, "after-truncate" to false
+            )) {
+                val dir = tmp.newFolder()
+                val archive = File(dir, "fixture.tar.gz").apply { writeBytes(original) }
+                val dest = File(dir, "output").apply { mkdir() }
+                val journal = File(dir, "wal").apply { mkdir() }
+                val child = ProcessBuilder(
+                    File(System.getProperty("java.home"), "bin/java").path,
+                    "-Xmx256m", "-XX:ActiveProcessorCount=2",
+                    "-Djava.library.path=" + System.getProperty("java.library.path"),
+                    "-cp", System.getProperty("java.class.path"), MoltGzipRestartCrashChild::class.java.name,
+                    archive.path, dest.path, journal.path, mode
+                ).redirectErrorStream(true).start()
+                if (!child.waitFor(90, TimeUnit.SECONDS)) {
+                    child.destroyForcibly()
+                    fail("Timed out at $mode")
+                }
+                val output = child.inputStream.bufferedReader().use { it.readText() }
+                assertEquals("$mode: $output", 73, child.exitValue())
+                val engine = LowSpaceZipEngine(journal)
+                val pending = checkNotNull(engine.loadPendingJob())
+                assertEquals(MoltRecoveryStage.CUT_INTENT, pending.recoveryStage)
+                assertEquals(2, pending.remainingEntries)
+                assertArrayEquals(payloads[2], File(dest, "record-2.dat").readBytes())
+                assertEquals(setOf("record-2.dat"), dest.list()!!.toSet())
+                if (mode == "before-write") assertArrayEquals(original, archive.readBytes())
+                if (mode == "after-truncate") {
+                    if (singleMember) {
+                        assertArrayEquals(unpack(frames[0]) + unpack(frames[1]) + ByteArray(1024), unpack(archive.readBytes()))
+                    } else assertArrayEquals(frames[0] + frames[1] + marker, archive.readBytes())
+                }
+                if (rollback) {
+                    assertEquals(LowSpaceRecoveryResult.RolledBack,
+                        engine.rollbackPendingCut(archive, dest, pending.journalGeneration))
+                    assertArrayEquals(original, archive.readBytes())
+                }
+                val result = if (rollback) engine.run(archive, dest, deleteEmptyZip = false)
+                    else engine.resumePendingJob(expectedArchive = archive, expectedDestination = dest,
+                        expectedGeneration = pending.journalGeneration)
+                assertTrue("$mode: $result", result is LowSpaceRunResult.Completed)
+                payloads.forEachIndexed { i, data -> assertArrayEquals(data, File(dest, "record-$i.dat").readBytes()) }
+                assertArrayEquals(marker, archive.readBytes())
+                assertNull(engine.loadPendingJob())
             }
-            val output = child.inputStream.bufferedReader().use { it.readText() }
-            assertEquals("$mode: $output", 73, child.exitValue())
-            val engine = LowSpaceZipEngine(journal)
-            val pending = checkNotNull(engine.loadPendingJob())
-            assertEquals(MoltRecoveryStage.CUT_INTENT, pending.recoveryStage)
-            assertEquals(2, pending.remainingEntries)
-            assertArrayEquals(payloads[2], File(dest, "record-2.dat").readBytes())
-            assertEquals(setOf("record-2.dat"), dest.list()!!.toSet())
-            if (mode == "before-write") assertArrayEquals(original, archive.readBytes())
-            if (mode == "after-truncate") assertArrayEquals(frames[0] + frames[1] + marker, archive.readBytes())
-            if (rollback) {
-                assertEquals(LowSpaceRecoveryResult.RolledBack,
-                    engine.rollbackPendingCut(archive, dest, pending.journalGeneration))
-                assertArrayEquals(original, archive.readBytes())
-            }
-            val result = if (rollback) engine.run(archive, dest, deleteEmptyZip = false)
-                else engine.resumePendingJob(expectedArchive = archive, expectedDestination = dest,
-                    expectedGeneration = pending.journalGeneration)
-            assertTrue("$mode: $result", result is LowSpaceRunResult.Completed)
-            payloads.forEachIndexed { i, data -> assertArrayEquals(data, File(dest, "record-$i.dat").readBytes()) }
-            assertArrayEquals(marker, archive.readBytes())
-            assertNull(engine.loadPendingJob())
         }
     }
 }

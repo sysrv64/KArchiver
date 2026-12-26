@@ -681,4 +681,68 @@ class MoltTarFrameTest {
         assertArrayEquals(MoltFrame.trailer(LowSpaceFormatKind.TAR_GZ), src.readBytes())
         assertNull(resumedEngine.loadPendingJob())
     }
+
+    @Test fun singleGzipMemberFlushProjectionRetiresVerifiedTarSuffix() {
+        org.junit.Assume.assumeTrue(LowSpaceRustBridge.isAvailable())
+        val raw = (0..2).map { i ->
+            ByteArray(1024 * 1024).also { java.util.Random(301L + i).nextBytes(it) }
+        }
+        val buffer = java.io.ByteArrayOutputStream()
+        java.util.zip.GZIPOutputStream(buffer, 65536, true).use { gz ->
+            raw.forEachIndexed { i, bytes ->
+                appendTar(gz, "single-$i.dat", bytes)
+                if (i < raw.lastIndex) gz.flush() // One gzip member; Z_SYNC_FLUSH in its DEFLATE stream.
+            }
+            gz.write(ByteArray(1024))
+        }
+        val original = buffer.toByteArray()
+        val archive = tmp.newFile("single-frame.tar.gz").apply { writeBytes(original) }
+        val dest = tmp.newFolder()
+        val journal = tmp.newFolder()
+        val engine = LowSpaceZipEngine(journal)
+        val plan = engine.inspect(archive, dest)
+        assertTrue(plan.toString(), plan.eligible)
+        assertTrue(plan.toString(), plan.lowSpaceRequiredBytes < plan.normalRequiredBytes)
+        val canceled = java.util.concurrent.atomic.AtomicBoolean()
+        engine.committedOutputObserver = { canceled.set(true) }
+        val paused = engine.run(archive, dest, deleteEmptyZip = false, isCancelled = canceled::get)
+        assertTrue(paused.toString(), paused is LowSpaceRunResult.Paused)
+        assertEquals(setOf("single-2.dat"), dest.list()!!.toSet())
+        assertArrayEquals(raw[2], File(dest, "single-2.dat").readBytes())
+        assertTrue(archive.length() < original.size - 900 * 1024)
+        val marker = archive.readBytes().takeLast(MoltGzipProjection.markerSize).toByteArray()
+        assertTrue(MoltGzipProjection.validMarker(marker))
+        assertEquals(2, engine.inspect(archive, dest).fileCount)
+        val result = LowSpaceZipEngine(journal).resumePendingJob()
+        assertTrue(result.toString(), result is LowSpaceRunResult.Completed)
+        raw.forEachIndexed { i, bytes -> assertArrayEquals(bytes, File(dest, "single-$i.dat").readBytes()) }
+        assertArrayEquals(MoltFrame.trailer(LowSpaceFormatKind.TAR_GZ), archive.readBytes())
+    }
+
+    @Test fun arbitraryFlushMagicInsideStoredPayloadCannotAuthorizeProjection() {
+        org.junit.Assume.assumeTrue(LowSpaceRustBridge.isAvailable())
+        val data = ByteArray(20000) { 7 }.apply { byteArrayOf(0, 0, -1, -1).copyInto(this, 1000) }
+        val tar = java.io.ByteArrayOutputStream().apply {
+            appendTar(this, "first", data)
+            appendTar(this, "second", "small".toByteArray())
+            write(ByteArray(1024))
+        }.toByteArray()
+        val raw = java.io.ByteArrayOutputStream()
+        val deflater = java.util.zip.Deflater(0, true)
+        java.util.zip.DeflaterOutputStream(raw, deflater).use { it.write(tar) }
+        deflater.end()
+        val crc = java.util.zip.CRC32().apply { update(tar) }.value
+        val trailer = ByteArray(8) { i -> if (i < 4) (crc ushr (i * 8)).toByte()
+            else (tar.size ushr ((i - 4) * 8)).toByte() }
+        val bytes = byteArrayOf(0x1f, 0x8b.toByte(), 8, 0, 0, 0, 0, 0, 0, 0) + raw.toByteArray() + trailer
+        val source = tmp.newFile("false-flush.tar.gz").apply { writeBytes(bytes) }
+        val dest = tmp.newFolder()
+        val engine = LowSpaceZipEngine(tmp.newFolder())
+        val plan = engine.inspect(source, dest)
+        assertTrue(plan.toString(), plan.eligible)
+        assertEquals(plan.normalRequiredBytes, plan.lowSpaceRequiredBytes)
+        val result = engine.run(source, dest, deleteEmptyZip = false)
+        assertTrue(result.toString(), result is LowSpaceRunResult.Completed)
+        assertArrayEquals(data, File(dest, "first").readBytes())
+    }
 }

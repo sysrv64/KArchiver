@@ -19,10 +19,11 @@ internal class MoltFrame private constructor(
     val tarLayout: StoredArchive? = null,
     private val memberDigests: Map<String, String> = emptyMap(),
     val replacementTrailer: ByteArray? = null,
-    private val gzipRestarts: List<GzipRestart> = emptyList()
+    private val gzipRestarts: List<GzipRestart> = emptyList(),
+    private val gzipProjections: List<MoltGzipProjection.Candidate> = emptyList()
 ) : Closeable {
     data class GzipRestart(val packedOffset: Long, val decodedOffset: Long)
-    data class GzipCut(val retained: Int, val boundary: Long)
+    data class GzipCut(val retained: Int, val boundary: Long, val marker: ByteArray)
 
     // The original TAR parser includes GNU/PAX prefix records in memberStartOffset.
     // A restart inside an extension, file payload, or padding is never a cut.
@@ -38,17 +39,19 @@ internal class MoltFrame private constructor(
         gzipRestarts.mapNotNull { restart ->
             val index = starts[restart.decodedOffset]
             if (restart.packedOffset > 0 && index != null && index in 1 until layout.entries.size)
-                GzipCut(index, restart.packedOffset) else null
+                GzipCut(index, restart.packedOffset, checkNotNull(trailer(LowSpaceFormatKind.TAR_GZ))) else null
         }
     }
 
     fun gzipCut(retained: Int, currentPackedSize: Long): GzipCut? {
-        val marker = checkNotNull(trailer(LowSpaceFormatKind.TAR_GZ)).size
-        return gzipCuts.lastOrNull { it.retained < retained && it.boundary < currentPackedSize - marker }
+        val projected = gzipProjections.map { GzipCut(it.index, it.packed, it.marker) }
+        return (gzipCuts + projected).filter { it.retained < retained && it.boundary < currentPackedSize - it.marker.size }
+            .maxByOrNull { it.retained }
     }
 
-    fun provesGzipCut(retained: Int, boundary: Long): Boolean =
-        gzipCuts.any { it.retained == retained && it.boundary == boundary }
+    fun provesGzipCut(retained: Int, boundary: Long, marker: ByteArray): Boolean =
+        gzipCuts.any { it.retained == retained && it.boundary == boundary && it.marker.contentEquals(marker) } ||
+            gzipProjections.any { it.index == retained && it.packed == boundary && it.marker.contentEquals(marker) }
 
     fun memberDigest(entry: StoredMember): String =
         if (tarLayout == null) decodedDigest else memberDigests.getValue(entry.relativePath)
@@ -180,9 +183,17 @@ internal class MoltFrame private constructor(
                                     throw LowSpaceException(LowSpaceFailure.VERIFY_FAILED, "Compressed TAR label changed")
                             }
                         } else null
+                        // Single-member gzip may have byte-aligned flush
+                        // boundaries. Accept only independently decoded,
+                        // byte-exact projected TAR prefixes; never marker scans alone.
+                        val candidates = if (kind == LowSpaceFormatKind.TAR_GZ && proof.gzipRestarts.size == 1)
+                            MoltGzipProjection.probe(source, layout, proof.length, isCancelled) else emptyList()
+                        val projections = MoltGzipProjection.verify(candidates) { consumer ->
+                            decode(kind, source, limits, isCancelled, consumer).use { proof.verifyReplay(it) }
+                        }
                         return MoltFrame(
                             proof.length, proof.packedDigest, proof.decodedDigest, layout, hashes, remainder,
-                            proof.gzipRestarts
+                            proof.gzipRestarts, projections
                         )
                     }
                 }
