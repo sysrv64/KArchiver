@@ -354,10 +354,11 @@ internal object LowSpaceSevenZ {
     ): Trailer {
         val raw = index(entries)
         if (entries.firstOrNull()?.sevenZ?.lzma2Restart == true) {
-            if (raw.size >= 65536 || protection != null || raw.size.toLong()+1L > maxPlainBytes) unsupported()
-            // Commit the synthetic EOS together with the new index; the
-            // start header points one byte beyond the physical cut boundary.
-            return Trailer(byteArrayOf(0) + raw, prefix(boundary + 1, raw))
+            val end = checkNotNull(entries.last().sevenZ?.lzma2Replay).tail
+            if (raw.size >= 65536 || protection != null || raw.size.toLong() + end.size > maxPlainBytes) unsupported()
+            // The optional verified raw carry, EOS and index are one WAL
+            // window. Only the index is covered by the start header's CRC.
+            return Trailer(end + raw, prefix(boundary + end.size, raw))
         }
         // A large plain index may turn a successful low-space cut into an
         // allocation regression. For large retained metadata, or where the

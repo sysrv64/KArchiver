@@ -828,7 +828,10 @@ class LowSpaceZipEngine(
             for (index in parsed.entries.indices.reversed()) {
                 val entry = parsed.entries[index]
                 val reclaimed = if (creditReclaim && frame == null && entry.substream == 0) {
-                    entry.memberEndOffset - entry.memberStartOffset
+                    // A bridged LZMA2 cut writes verified decoded bytes back
+                    // as a raw chunk. They are not usable free-space credit.
+                    (entry.memberEndOffset - entry.memberStartOffset -
+                        (entry.sevenZ?.lzma2Replay?.creditDeduction ?: 0)).coerceAtLeast(0L)
                 } else if (!creditReclaim && anchorForecast != null && parsed.rarVolumeSet && frame == null && entry.substream == 0) {
                     val boundary = if (index == 0) parsed.rarEmptyBoundary else entry.memberStartOffset
                     val nextSize = Math.addExact(boundary, MoltRar5Volumes.endHeader.size.toLong())
@@ -3070,6 +3073,16 @@ class LowSpaceZipEngine(
                 sevenZRestarts = intent.historySha.isNotEmpty() && intent.historyHeaderBytes == 0,
                 checkCancelled = { checkCancellation(isCancelled) })
             verifySevenZRecoveryMembers(original, layout, intent, password, isCancelled)
+            if (expectedCount > 0 && layout.entries.first().sevenZ?.lzma2Restart == true) {
+                // Metadata equality alone cannot prove synthesized packed
+                // data. Recreate the complete marker/carry and index from the
+                // still-intact original source before a reversible cut.
+                val expected = LowSpaceSevenZ.trailer(layout.entries.take(expectedCount),
+                    intent.boundary, null, null, { checkCancellation(isCancelled) })
+                if (!intent.replacement.contentEquals(expected.bytes) ||
+                    !expected.prefix.contentEquals(intent.prefix))
+                    throw LowSpaceException(LowSpaceFailure.VERIFY_FAILED, "7z retained LZMA2 bytes differ from the original proof")
+            }
             SevenZRecoveryEvidence(layout.sevenZHeaderKdf, sevenZIndexDigest(layout.entries.take(expectedCount)))
         } else null
         val priorProtection = if (originalSevenZ != null) originalSevenZ.headerKdf else sourceHeaderKdf

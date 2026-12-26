@@ -11,9 +11,24 @@ import java.util.zip.CRC32
 class MoltSevenZLzma2GroupsTest {
     @get:Rule val tmp = TemporaryFolder()
 
-    private fun fixture(kind: String) = checkNotNull(
-        javaClass.getResourceAsStream("/molt/lzma2-groups-$kind.7z")
-    ).use { it.readBytes() }
+    private fun fixture(kind: String): ByteArray {
+        if (kind != "bridge") return checkNotNull(
+            javaClass.getResourceAsStream("/molt/lzma2-groups-$kind.7z")
+        ).use { it.readBytes() }
+        // Change only the file index of a stock continuous LZMA2 stream.
+        // The two useful file ends are 17 and 53 bytes past a chunk start.
+        // Lengths, CRCs and hashes come from the generator's original data.
+        val bytes = fixture("replay")
+        val original = LowSpaceSevenZ.parse(view(bytes), LowSpaceLimits()).entries
+        val first = original.first()
+        val sizes = listOf(100001L, 4089957L, 4189972L, 4202982L)
+        val crcs = listOf(2006350649L, 93614664L, 1906978176L, 4035429462L)
+        val folder = first.sevenZ!!.copy(sizes = sizes)
+        val rows = original.mapIndexed { i, m -> m.copy(size = sizes[i], crc32 = crcs[i], sevenZ = folder) }
+        val end = first.memberEndOffset
+        val trailer = LowSpaceSevenZ.trailer(rows, end, null, null, {})
+        return trailer.prefix + bytes.copyOfRange(first.dataOffset.toInt(), end.toInt()) + trailer.bytes
+    }
 
     private fun view(input: ByteArray) = object : RandomAccessSource {
         override val length = input.size.toLong()
@@ -28,6 +43,10 @@ class MoltSevenZLzma2GroupsTest {
             "f604e53d4cb0d193f3dfa0fddd1e4340ebfaf74a6bb6952cf87ddc949a08b298",
             "a9925c434f6335a3dc9a20770e7ff10c10bb71dc221cba94c64f891bcf3582b5",
             "dc7646381229f64cd7255c4f524edc976fc8d45ab6fa8f071150bf63ed7e7c02"
+        ) else if (kind == "bridge") listOf(
+            "aa1151f95e9828998daa234c39b5ad10ea1e286160aa9e24e1e9723e882acbf9",
+            "f6f791971d27e7deb3130c86d4c030b35e776803cf4682db9648d4238fa47235",
+            "054929be9197b7a58f3051420f637942f804363a654f1a2f58c11a560a91604b"
         ) else listOf(
             "b1b5b69691b5e7752c5762719df63accc59635c6d0841068215be485904995e0",
             "0bdc8dd806533b7340e79d3289a0e063709b9b1bcd520a636df9ab2b3c859ae7",
@@ -69,6 +88,10 @@ class MoltSevenZLzma2GroupsTest {
         val groups = plan.entries.filter { it.substream == 0 }
         assertEquals(3, groups.size)
         assertEquals(2, groups.first().sevenZ!!.sizes.size)
+        if (kind == "bridge") {
+            assertEquals(listOf(21, 57, 1), groups.map { it.sevenZ!!.lzma2Replay!!.tail.size })
+            assertEquals(listOf(0, 20, 56), groups.map { it.sevenZ!!.lzma2Replay!!.creditDeduction })
+        }
         assertTrue(groups.drop(1).all { it.sevenZ!!.lzma2Replay!!.skip > 0 })
         assertEquals(sha256Hex(bytes), MoltSevenZBrotliRestart.bindSource(source, plan) {})
 
@@ -104,6 +127,7 @@ class MoltSevenZLzma2GroupsTest {
     @Test fun sharedDictionaryWithoutAnotherResetCanReclaimThreeGroups() = roundTrip("replay")
     @Test fun deltaStateIsRebuiltFromExactVerifiedInput() = roundTrip("delta")
     @Test fun x86BranchesAndTheirPrefixOffsetsSurviveARealCut() = roundTrip("bcj")
+    @Test fun anUnalignedFileCutSealsTheExactDecodedCarry() = roundTrip("bridge")
 
     @Test fun originalPackCrcMustCoverTheRealEndMarker() {
         assumeTrue("native decoder unavailable", LowSpaceRustBridge.isAvailable())
@@ -126,9 +150,64 @@ class MoltSevenZLzma2GroupsTest {
         }
     }
 
+    @Test fun fourRootBcj2SolidFolderNeverBorrowsOneStreamRestartCredit() {
+        assumeTrue("native decoder unavailable", LowSpaceRustBridge.isAvailable())
+        val original = checkNotNull(javaClass.getResourceAsStream("/molt/bcj2-large.7z")).use { it.readBytes() }
+        val large = LowSpaceSevenZ.parse(view(original), LowSpaceLimits()).entries.single { it.relativePath == "nested/large.exe" }
+        val packed = original.copyOfRange(large.dataOffset.toInt(), large.memberEndOffset.toInt())
+        val sizes = listOf(3145728L, 6291573L)
+        val four = large.sevenZ!!.copy(sizes = sizes)
+        assertEquals(4, four.packedParts.size)
+        assertEquals(-21, four.streamCodec)
+        val end = LowSpaceSevenZ.PREFIX_SIZE.toLong() + packed.size
+        val rows = sizes.mapIndexed { i, n -> large.copy(relativePath = "file$i", size = n,
+            memberStartOffset = 32, dataOffset = 32, memberEndOffset = end, sevenZ = four,
+            substream = i, crc32 = listOf(3803754879L, 604343220L)[i]) }
+        val index = LowSpaceSevenZ.index(rows)
+        val bytes = LowSpaceSevenZ.prefix(end, index) + packed + index
+        val source = view(bytes)
+        val layout = LowSpaceSevenZ.parse(source, LowSpaceLimits())
+        assertSame(layout, MoltSevenZLzma2Restart.project(source, layout, LowSpaceLimits()) {})
+        verifyStandardRemainder(bytes, listOf("398dd50702e2364537a55751b2f065248786b3fbc7205a537c8d013baf154e55",
+            "14eee1f4b555cda90167c449cec428f1f4c9ec1646219fce90d672e487b75c3b"))
+        val archive = tmp.newFile("bcj2.7z").apply { writeBytes(bytes) }
+        val dest = tmp.newFolder()
+        val engine = LowSpaceZipEngine(tmp.newFolder()).also { it.availableSpaceCeiling = 24L shl 20 }
+        val failed = engine.run(archive, dest, false)
+        assertTrue(failed.toString(), failed is LowSpaceRunResult.Failed && failed.failure == LowSpaceFailure.INSUFFICIENT_SPACE)
+        assertArrayEquals(bytes, archive.readBytes())
+        assertTrue(dest.listFiles()!!.isEmpty())
+    }
+
+    @Test fun reversibleCutRejectsAChangedCarryEvenWithMatchingJournalChecksumAndIndex() {
+        assumeTrue("native decoder unavailable", LowSpaceRustBridge.isAvailable())
+        val before = fixture("bridge")
+        val dest = tmp.newFolder()
+        val journal = tmp.newFolder()
+        val archive = File(tmp.root, "not-a-real-path/bridge.7z")
+        val held = MoltSevenZLzma2RestartTest.TornAccess(archive, dest, before)
+        val start = LowSpaceZipEngine(journal, archiveAccess = held).also { it.availableSpaceCeiling = 30L shl 20 }
+        assertTrue(start.run(archive, dest, false) is LowSpaceRunResult.Failed)
+        val intent = checkNotNull(LowSpaceZipJournal(journal).loadIntent())
+        val wrong = intent.patch.clone().apply { this[3] = (this[3].toInt() xor 1).toByte() }
+        assertEquals(1, wrong[0].toInt()) // change only the verified raw carry, not the 7z index
+        // Resume from the reversible, untouched original. A changed transaction
+        // can be internally self-consistent and still not describe those bytes.
+        held.bytes = before.clone()
+        val restart = tmp.newFolder()
+        val generation = LowSpaceZipJournal(restart).saveIntent(intent.copy(
+            patch = wrong, newFileSha = sha256Hex(wrong), journalGeneration = null))
+        val fresh = LowSpaceZipEngine(restart, archiveAccess = held)
+        val failed = fresh.resumePendingJob(expectedArchive = archive, expectedDestination = dest,
+            expectedGeneration = generation)
+        assertTrue(failed.toString(), failed is LowSpaceRunResult.Failed && failed.failure == LowSpaceFailure.VERIFY_FAILED)
+        assertEquals(0, held.truncates)
+        assertArrayEquals(before, held.bytes)
+    }
+
     @Test fun tornFilteredAndContinuousCutsRollbackOrRedoTheExactOriginalSuffix() {
         assumeTrue("native decoder unavailable", LowSpaceRustBridge.isAvailable())
-        for (kind in listOf("bcj", "replay")) for (undo in listOf(true, false)) {
+        for (kind in listOf("bcj", "replay", "bridge")) for (undo in listOf(true, false)) {
             val before = fixture(kind)
             val dest = tmp.newFolder()
             val journal = tmp.newFolder()

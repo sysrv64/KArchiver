@@ -4,8 +4,8 @@ For a single ordinary solid 7z folder, Molt can retire a group of whole files
 when its decoded end also ends an LZMA2 chunk. The next chunk **need not
 reset the dictionary**. Files can share a chunk; a file can span many chunks.
 Boundaries are obtained from the LZMA2 control/length fields and checked by
-the native decoder. If no internal boundary qualifies, the ordinary whole
-folder remains atomic.
+the native decoder. Plain streams also have a small verified tail fallback
+(below). If neither profile qualifies, the ordinary whole folder remains atomic.
 
 * **Independent reset:** decode a group from a proved full dictionary reset.
 * **Continuous dictionary:** replay already retained compressed bytes from a
@@ -21,7 +21,10 @@ folder remains atomic.
 
 An ordinary full decode first verifies all original lengths and CRCs.
 Individual packed intervals are hashed on the very input reads producing
-those outputs. An optional PackInfo CRC includes the real end marker.
+those outputs. If declared, the original PackInfo CRC is checked including
+the real end marker. As in earlier cuts, the rewritten standard index
+omits this optional packed-stream CRC rather than applying it to different
+bytes. Every retained file keeps its original CRC.
 Each candidate truncated decode appends a **virtual** end marker to the
 unchanged compressed prefix. Each extraction replay rechecks the exact
 input interval digests again. The retained archive is still one normal
@@ -52,3 +55,22 @@ Reproduce the stock 7-Zip 26.06 controls with
 [make-lzma2-restart.py](../app/src/test/resources/molt/make-lzma2-restart.py)
 and [make-lzma2-groups.py](../app/src/test/resources/molt/make-lzma2-groups.py).
 No third-party extractor source is used in Molt's recovery implementation.
+
+If the plain (unfiltered) stream has **no exact internal file/chunk
+intersection**, a secondary profile can seal a file end at most 4 KiB
+after a chunk starts. Those exact decoded bytes are read during ordinary
+verification and written as a standard uncompressed LZMA2 chunk, followed
+by EOS and the index. The entire reconstructed prefix is decoded and its
+file hashes compared before use. Carry and framing bytes are subtracted
+from the forecast. On reversible recovery the complete replacement bytes
+must match the regenerated carry, EOS and index, not just their metadata.
+No more than 64 such tails are retained; no large chunk is staged to disk.
+
+BCJ2 has **four** ordered packed inputs (MAIN, CALL, JUMP and a range-coded
+control stream), not one length-preserving postfilter. A MAIN dictionary
+reset does not establish the corresponding positions or the control
+decoder state in the other inputs. Keeping every old side stream while
+truncating MAIN would also change their physical offsets. This path
+never projects such a folder. The regression control verifies its two
+solid members through the existing four-input decoder and confirms that
+insufficient room leaves the source unchanged.

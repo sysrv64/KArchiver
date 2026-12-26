@@ -3,8 +3,9 @@ package com.kerneldroid.karchiver.data.lowspace
 import java.util.zip.CRC32
 
 /**
- * Reclaim a prefix-preserving solid folder only at complete LZMA2 chunk AND
- * file boundaries. A group can contain many files and chunks. A group that
+ * Reclaim a prefix-preserving solid folder at complete file boundaries. An
+ * ordinary chunk boundary is preferred; a bounded verified raw tail may
+ * seal a plain stream. A group can contain many files and chunks. A group that
  * depends on earlier bytes replays the authenticated, still-present prefix;
  * there is no persisted native decoder object and no inferred dictionary.
  */
@@ -16,10 +17,12 @@ internal object MoltSevenZLzma2Restart {
     private const val MAX_MEMBERS = 4096
     private const val MAX_GROUPS = 64
     private const val MAX_CHUNKS = 65536
+    private const val MAX_CARRY = 4096
+    private val eos = byteArrayOf(0)
 
-    private data class Point(val file: Int, val plain: Long, val packed: Long, val reset: Boolean)
+    private data class Point(val file: Int, val plain: Long, val packed: Long, val reset: Boolean, val carry: Int = 0)
     data class Span(val start: Long, val end: Long, val sha: String, val crc: Long)
-    data class Replay(val spans: List<Span>, val skip: Long)
+    data class Replay(val spans: List<Span>, val skip: Long, val tail: ByteArray, val creditDeduction: Int)
 
     fun project(source: RandomAccessSource, archive: StoredArchive, limits: LowSpaceLimits,
                 checkCancelled: () -> Unit): StoredArchive {
@@ -45,8 +48,8 @@ internal object MoltSevenZLzma2Restart {
             end <= start || members.withIndex().any { (i, m) -> m.isDirectory || m.encrypted || m.crc32 == null ||
                 m.size <= 0L || m.sevenZ !== folder || m.substream != i ||
                 m.dataOffset != start || m.memberStartOffset != start || m.memberEndOffset != end }) return archive
-        val points = boundaries(source, start, end, members.map { it.size }, checkCancelled) ?: return archive
         val filtered = folder.streamFilters.isNotEmpty()
+        val points = boundaries(source, start, end, members.map { it.size }, !filtered, checkCancelled) ?: return archive
         val cuts = bounded(points, filtered) ?: return archive
         val count = cuts.lastIndex
 
@@ -57,12 +60,35 @@ internal object MoltSevenZLzma2Restart {
         val original = PackedView(source, ranges, spans, folder.packedCrcs.singleOrNull())
         val memberSha = ArrayList<String>(members.size)
         val groupCrc = LongArray(count)
+        // A cut just inside a chunk cannot preserve that chunk verbatim. Only
+        // for plain LZMA2, cache the first few verified decoded bytes as one
+        // raw LZMA2 chunk. Its total retained storage is bounded by 64 * 4 KiB.
+        val tails = cuts.map { cut ->
+            if (cut.carry == 0) eos else ByteArray(cut.carry + 4).also {
+                it[0] = 1 // uncompressed chunk, reset dictionary
+                it[1] = ((cut.carry - 1) ushr 8).toByte()
+                it[2] = (cut.carry - 1).toByte()
+                // Last byte is the real stream end marker.
+            }
+        }
         var group = 0
+        var logical = 0L
         val crc = CRC32()
         val digest = sha256Digest()
         try {
             SevenZKeys(null).use { keys ->
                 LowSpaceSevenZ.streamMembers(original, members, keys, checkCancelled, {}, { _, bytes, off, len ->
+                    val cut = cuts[group + 1]
+                    if (cut.carry > 0) {
+                        val begin = cut.plain - cut.carry
+                        val from = maxOf(logical, begin)
+                        val to = minOf(logical + len, cut.plain)
+                        if (from < to) {
+                            val at = off + (from - logical).toInt()
+                            bytes.copyInto(tails[group + 1], 3 + (from - begin).toInt(), at, at + (to - from).toInt())
+                        }
+                    }
+                    logical += len
                     digest.update(bytes, off, len)
                     crc.update(bytes, off, len)
                 }, {
@@ -88,9 +114,9 @@ internal object MoltSevenZLzma2Restart {
             val q = cuts[i + 1]
             // Filter state and instruction addresses refer to the original
             // stream; replay from its beginning, even across dictionary resets.
-            if (!filtered && p.reset) restart = i
+            if (!filtered && p.reset && p.carry == 0) restart = i
             val from = cuts[restart]
-            val replay = Replay(spans.subList(restart, i + 1), p.plain - from.plain)
+            val replay = Replay(spans.subList(restart, i + 1), p.plain - from.plain, tails[i + 1], tails[i].size - 1)
             val entries = members.subList(p.file, q.file)
             val size = q.plain - p.plain
             try {
@@ -100,8 +126,8 @@ internal object MoltSevenZLzma2Restart {
                 // CRC equality alone isn't sufficient to accept that boundary.
                 var file = from.file
                 var done = 0L
-                val view = PackedView(source, replay.spans)
-                MoltStream.decode(view, from.packed, q.packed + 1, q.plain - from.plain, null, codec,
+                val view = PackedView(source, replay.spans, tail = replay.tail)
+                MoltStream.decode(view, from.packed, view.length, q.plain - from.plain, null, codec,
                     checkCancelled, sevenZ = folder) { bytes, off, len ->
                     var pos = off
                     while (pos < off + len) {
@@ -144,10 +170,10 @@ internal object MoltSevenZLzma2Restart {
                 if (e.failure != LowSpaceFailure.SOLID_ARCHIVE_UNSUPPORTED) throw e
                 return archive
             }
-            val nextSize = p.packed + 1 + idx.size
+            val nextSize = p.packed + tails[i].size + idx.size
             cutImages += nextSize
             if (idx.size >= 65536 || nextSize >= previousSize || cutImages > MAX_CUT_IMAGES ||
-                previousSize - nextSize < previousBoundary - p.packed) return archive
+                previousSize - nextSize < (previousBoundary - p.packed - (tails[i].size - 1)).coerceAtLeast(0)) return archive
             previousSize = nextSize
             previousBoundary = p.packed
         }
@@ -165,7 +191,7 @@ internal object MoltSevenZLzma2Restart {
                 var from = selected.first()
                 var images = 0L
                 for (i in 0 until selected.lastIndex) {
-                    if (!filtered && selected[i].reset) from = selected[i]
+                    if (!filtered && selected[i].reset && selected[i].carry == 0) from = selected[i]
                     replay += selected[i + 1].plain - from.plain
                     images += selected[i + 1].packed
                 }
@@ -177,10 +203,11 @@ internal object MoltSevenZLzma2Restart {
     }
 
     private fun boundaries(source: RandomAccessSource, start: Long, end: Long,
-                           sizes: List<Long>, checkCancelled: () -> Unit): List<Point>? {
+                           sizes: List<Long>, allowCarry: Boolean, checkCancelled: () -> Unit): List<Point>? {
         val offsets = LongArray(sizes.size + 1)
         for (i in sizes.indices) offsets[i + 1] = offsets[i] + sizes[i]
         val points = ArrayList<Point>()
+        val bridges = ArrayList<Point>()
         var cursor = start
         var decoded = 0L
         var chunks = 0
@@ -191,9 +218,16 @@ internal object MoltSevenZLzma2Restart {
             source.readFully(cursor, buf, 0, 1)
             val c = buf[0].toInt() and 255
             if (c == 0) {
-                if (cursor != end - 1 || decoded != offsets.last() || points.size < 2) return null
-                points += Point(sizes.size, decoded, cursor, false)
-                return points
+                if (cursor != end - 1 || decoded != offsets.last()) return null
+                // Preserve all existing exact profiles, including their WAL
+                // geometry. Bridging is only a fallback for an otherwise
+                // indivisible folder, never extra I/O for an exact profile.
+                val selected = if (points.size >= 2) points else {
+                    if (bridges.isEmpty()) return null
+                    ArrayList<Point>().apply { add(points.first()); addAll(bridges) }
+                }
+                selected += Point(sizes.size, decoded, cursor, false)
+                return selected
             }
             val reset = c == 1 || c >= 224
             if (cursor == start && !reset) return null
@@ -216,6 +250,15 @@ internal object MoltSevenZLzma2Restart {
                 packed = be16(3) + 1L
             } else return null
             if (packed > end - cursor - head || plain > offsets.last() - decoded) return null
+            if (allowCarry && cursor != start && file < 0) {
+                val next = -file - 1
+                if (next < sizes.size) {
+                    val carry = offsets[next] - decoded
+                    if (carry in 1L..MAX_CARRY.toLong() && carry < plain) {
+                        bridges += Point(next, offsets[next], cursor, false, carry.toInt())
+                    }
+                }
+            }
             cursor += head + packed
             decoded += plain
         }
@@ -223,11 +266,11 @@ internal object MoltSevenZLzma2Restart {
     }
 
     /** Capture or verify disjoint SHA-256 spans on the decoder's actual reads.
-     * Only the final byte is virtual on replay. Original preflight checks the
+     * Only the closing tail is virtual on replay. Original preflight checks the
      * real EOS, plus the original PackInfo CRC including that byte if present. */
     private class PackedView(private val source: RandomAccessSource, private val spans: List<Span>,
                              private val capture: MutableList<Span>? = null,
-                             expectedCrc: Long? = null) : RandomAccessSource {
+                             expectedCrc: Long? = null, private val tail: ByteArray = eos) : RandomAccessSource {
         private val whole = expectedCrc?.let { CRC32() }
         private val expected = expectedCrc
         private val hash = sha256Digest()
@@ -235,12 +278,12 @@ internal object MoltSevenZLzma2Restart {
         private var index = 0
         private var at = spans.first().start
         private val end = spans.last().end
-        override val length get() = end + 1
+        override val length get() = end + tail.size
         val finished get() = at == length
 
         override fun readFully(offset: Long, buffer: ByteArray, dstOffset: Int, count: Int) {
             if (offset != at || count <= 0 || count.toLong() > length - at) changed()
-            val physical = minOf(count.toLong(), end - at).toInt()
+            val physical = minOf(count.toLong(), (end - at).coerceAtLeast(0)).toInt()
             if (physical > 0) source.readFully(at, buffer, dstOffset, physical)
             var pos = dstOffset
             while (pos < dstOffset + physical) {
@@ -262,14 +305,18 @@ internal object MoltSevenZLzma2Restart {
                 }
             }
             if (count != physical) {
-                if (at != end || count - physical != 1 || index != spans.size) changed()
+                if (at < end || index != spans.size) changed()
                 if (capture != null) {
+                    if (at != end || count - physical != 1) changed()
                     source.readFully(end, buffer, pos, 1)
                     if (buffer[pos] != 0.toByte()) changed()
                     whole?.update(0)
                     if (whole != null && whole.value != expected) invalid()
-                } else buffer[pos] = 0
-                at++
+                } else {
+                    val off = (at - end).toInt()
+                    tail.copyInto(buffer, pos, off, off + count - physical)
+                }
+                at += count - physical
             }
         }
         override fun close() = Unit
@@ -279,7 +326,7 @@ internal object MoltSevenZLzma2Restart {
                     expectedCrc: Long?, checkCancelled: () -> Unit,
                     consume: (ByteArray, Int, Int) -> Unit) {
         val replay = checkNotNull(folder.lzma2Replay)
-        val view = PackedView(source, replay.spans)
+        val view = PackedView(source, replay.spans, tail = replay.tail)
         var skip = replay.skip
         val crc = CRC32()
         MoltStream.decode(view, replay.spans.first().start, view.length, replay.skip + size,
@@ -305,18 +352,19 @@ internal object MoltSevenZLzma2Restart {
     }
 
     /** The retained physical prefix remains ONE real packed stream, including
-     * the original filter chain. Virtual group terminators never reach disk. */
+     * the original filter chain. Only the last retained group has a physical tail. */
     fun retainedEntries(entries: List<StoredMember>): List<StoredMember> {
         if (entries.firstOrNull()?.sevenZ?.lzma2Restart != true) return entries
         val first = entries.first()
         val last = entries.last()
         val folder = checkNotNull(first.sevenZ)
+        val tail = checkNotNull(last.sevenZ?.lzma2Replay).tail
         val retained = folder.copy(unpackSizes = unpackSizes(folder, entries.sumOf { it.size }),
-            sizes = entries.map { it.size }, compressedSize = last.memberEndOffset - first.dataOffset + 1,
+            sizes = entries.map { it.size }, compressedSize = last.memberEndOffset - first.dataOffset + tail.size,
             packedCrcs = emptyList(), restartPackedSha = null, lzma2Restart = false, lzma2Replay = null)
         return entries.mapIndexed { i, member ->
             member.copy(memberStartOffset = first.dataOffset, dataOffset = first.dataOffset,
-                memberEndOffset = last.memberEndOffset + 1, sevenZ = retained, substream = i)
+                memberEndOffset = last.memberEndOffset + tail.size, sevenZ = retained, substream = i)
         }
     }
 }
