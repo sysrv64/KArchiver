@@ -46,7 +46,8 @@ internal data class SevenZFolder(
     /** Ephemeral SHA-256 of a successfully decoded, exact independent frame. */
     val restartPackedSha: String? = null,
     /** Physical LZMA2 restart range needs a virtual terminal marker for decoding. */
-    val lzma2Restart: Boolean = false
+    val lzma2Restart: Boolean = false,
+    val lzma2Replay: MoltSevenZLzma2Restart.Replay? = null
 )
 
 /** Rewrites the 7z index around untouched, independently decoded packed streams. */
@@ -551,10 +552,7 @@ internal object LowSpaceSevenZ {
                     checkCancelled, ::consume)
             } else if (encrypted == null) {
                 if (folder.lzma2Restart) {
-                    val virtual = MoltSevenZLzma2Restart.TerminalSource(source, first.dataOffset,
-                        first.memberEndOffset, checkNotNull(folder.restartPackedSha))
-                    MoltStream.decode(virtual, first.dataOffset, first.memberEndOffset+1, size, crc, codec,
-                        checkCancelled, sevenZ = folder, consume = ::consume)
+                    MoltSevenZLzma2Restart.decodeGroup(source, folder, size, crc, checkCancelled, ::consume)
                 } else MoltStream.decode(source, first.dataOffset, first.memberEndOffset, size, crc, codec, checkCancelled,
                     sevenZ = folder, consume = ::consume)
             } else {

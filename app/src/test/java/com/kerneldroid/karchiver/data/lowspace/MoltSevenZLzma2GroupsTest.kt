@@ -1,0 +1,157 @@
+package com.kerneldroid.karchiver.data.lowspace
+
+import org.junit.Assert.*
+import org.junit.Assume.assumeTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+import java.util.zip.CRC32
+
+class MoltSevenZLzma2GroupsTest {
+    @get:Rule val tmp = TemporaryFolder()
+
+    private fun fixture(kind: String) = checkNotNull(
+        javaClass.getResourceAsStream("/molt/lzma2-groups-$kind.7z")
+    ).use { it.readBytes() }
+
+    private fun view(input: ByteArray) = object : RandomAccessSource {
+        override val length = input.size.toLong()
+        override fun readFully(offset: Long, buffer: ByteArray, dstOffset: Int, count: Int) {
+            input.copyInto(buffer, dstOffset, offset.toInt(), offset.toInt() + count)
+        }
+        override fun close() = Unit
+    }
+
+    private fun hashes(kind: String): List<String> = listOf("93b345da0da5a0a6c88650d8406094dd38afca257e297d80dcc669a140f9da7d") +
+        if (kind == "replay") listOf(
+            "f604e53d4cb0d193f3dfa0fddd1e4340ebfaf74a6bb6952cf87ddc949a08b298",
+            "a9925c434f6335a3dc9a20770e7ff10c10bb71dc221cba94c64f891bcf3582b5",
+            "dc7646381229f64cd7255c4f524edc976fc8d45ab6fa8f071150bf63ed7e7c02"
+        ) else listOf(
+            "b1b5b69691b5e7752c5762719df63accc59635c6d0841068215be485904995e0",
+            "0bdc8dd806533b7340e79d3289a0e063709b9b1bcd520a636df9ab2b3c859ae7",
+            "a5d024aff262fcee4cb23512a7c7e8b865876ce54bf310e3c49c1107319bf524",
+            "1009000217a255b9f8057ded4b48978dc9cf9e4825d0992a55299af412b80b50"
+        )
+
+    private fun exactOutputs(dir: File, hashes: List<String>) {
+        assertEquals(hashes.size, dir.listFiles()!!.size)
+        hashes.forEachIndexed { n, sha ->
+            assertEquals(sha, sha256Hex(File(dir, "member$n.bin").readBytes()))
+        }
+    }
+
+    // Reopen the new archive as one ordinary solid folder. No projection,
+    // replay metadata, or previous private journal participates in this read.
+    private fun verifyStandardRemainder(remainder: ByteArray, expected: List<String>) {
+        val source = view(remainder)
+        val entries = LowSpaceSevenZ.parse(source, LowSpaceLimits()).entries
+        assertEquals(expected.size, entries.size)
+        assertSame(entries.first().sevenZ, entries.last().sevenZ)
+        assertFalse(checkNotNull(entries.first().sevenZ).lzma2Restart)
+        val actual = mutableListOf<String>()
+        val sha = sha256Digest()
+        SevenZKeys(null).use { keys ->
+            LowSpaceSevenZ.streamMembers(source, entries, keys, {}, {},
+                { _, data, off, n -> sha.update(data, off, n) }, { actual += sha.digest().toHex() })
+        }
+        assertEquals(expected, actual)
+    }
+
+    private fun roundTrip(kind: String) {
+        assumeTrue("native decoder unavailable", LowSpaceRustBridge.isAvailable())
+        val bytes = fixture(kind)
+        val expected = hashes(kind)
+        val source = view(bytes)
+        val original = LowSpaceSevenZ.parse(source, LowSpaceLimits())
+        val plan = MoltSevenZLzma2Restart.project(source, original, LowSpaceLimits()) {}
+        val groups = plan.entries.filter { it.substream == 0 }
+        assertEquals(3, groups.size)
+        assertEquals(2, groups.first().sevenZ!!.sizes.size)
+        assertTrue(groups.drop(1).all { it.sevenZ!!.lzma2Replay!!.skip > 0 })
+        assertEquals(sha256Hex(bytes), MoltSevenZBrotliRestart.bindSource(source, plan) {})
+
+        val archive = tmp.newFile("$kind.7z").apply { writeBytes(bytes) }
+        val dest = tmp.newFolder()
+        val journal = tmp.newFolder()
+        val engine = LowSpaceZipEngine(journal).also { it.availableSpaceCeiling = 30L shl 20 }
+        var pause = false
+        val first = engine.run(archive, dest, false, onProgress = {
+            if (it.phase == LowSpacePhase.SHRINKING) pause = true
+        }, isCancelled = { pause })
+        assertTrue(first.toString(), first is LowSpaceRunResult.Paused && first.filesDone == 1)
+        assertTrue(archive.length() < bytes.size)
+        val remainder = archive.readBytes()
+        verifyStandardRemainder(remainder, expected.dropLast(1))
+        val fresh = LowSpaceZipEngine(journal).also { it.availableSpaceCeiling = 30L shl 20 }
+        val pending = checkNotNull(fresh.loadPendingJob())
+        assertEquals(MoltRecoveryStage.COMMITTED_REMAINDER, pending.recoveryStage)
+        val changed = remainder.clone().also { it[65] = (it[65].toInt() xor 1).toByte() }
+        archive.writeBytes(changed)
+        val refused = fresh.resumePendingJob(expectedArchive = archive, expectedDestination = dest,
+            expectedGeneration = pending.journalGeneration)
+        assertTrue(refused.toString(), refused is LowSpaceRunResult.Failed)
+        assertArrayEquals(changed, archive.readBytes())
+        archive.writeBytes(remainder)
+        val done = fresh.resumePendingJob(expectedArchive = archive, expectedDestination = dest,
+            expectedGeneration = pending.journalGeneration)
+        assertTrue(done.toString(), done is LowSpaceRunResult.Completed)
+        assertEquals(34L, archive.length())
+        exactOutputs(dest, expected)
+    }
+
+    @Test fun sharedDictionaryWithoutAnotherResetCanReclaimThreeGroups() = roundTrip("replay")
+    @Test fun deltaStateIsRebuiltFromExactVerifiedInput() = roundTrip("delta")
+    @Test fun x86BranchesAndTheirPrefixOffsetsSurviveARealCut() = roundTrip("bcj")
+
+    @Test fun originalPackCrcMustCoverTheRealEndMarker() {
+        assumeTrue("native decoder unavailable", LowSpaceRustBridge.isAvailable())
+        val bytes = fixture("replay")
+        val base = LowSpaceSevenZ.parse(view(bytes), LowSpaceLimits())
+        val first = base.entries.first()
+        val start = first.dataOffset.toInt()
+        val end = first.memberEndOffset.toInt()
+        for (n in listOf(end - start, end - start - 1)) {
+            val crc = CRC32().apply { update(bytes, start, n) }.value
+            val folder = first.sevenZ!!.copy(packedCrcs = listOf(crc))
+            val rows = base.entries.map { it.copy(sevenZ = folder) }
+            val trailer = LowSpaceSevenZ.trailer(rows, end.toLong(), null, null, {})
+            val modified = trailer.prefix + bytes.copyOfRange(start, end) + trailer.bytes
+            val source = view(modified)
+            val layout = LowSpaceSevenZ.parse(source, LowSpaceLimits())
+            val projected = MoltSevenZLzma2Restart.project(source, layout, LowSpaceLimits()) {}
+            if (n == end - start) assertEquals(3, projected.entries.count { it.substream == 0 })
+            else assertSame(layout, projected)
+        }
+    }
+
+    @Test fun tornFilteredAndContinuousCutsRollbackOrRedoTheExactOriginalSuffix() {
+        assumeTrue("native decoder unavailable", LowSpaceRustBridge.isAvailable())
+        for (kind in listOf("bcj", "replay")) for (undo in listOf(true, false)) {
+            val before = fixture(kind)
+            val dest = tmp.newFolder()
+            val journal = tmp.newFolder()
+            val archive = File(tmp.root, "not-a-real-path/$kind.7z")
+            val held = MoltSevenZLzma2RestartTest.TornAccess(archive, dest, before)
+            val engine = LowSpaceZipEngine(journal, archiveAccess = held).also { it.availableSpaceCeiling = 30L shl 20 }
+            val failed = engine.run(archive, dest, false)
+            assertTrue(failed.toString(), failed is LowSpaceRunResult.Failed)
+            assertEquals(0, held.truncates)
+            val job = checkNotNull(engine.loadPendingJob())
+            assertEquals(MoltRecoveryStage.CUT_INTENT, job.recoveryStage)
+            val fresh = LowSpaceZipEngine(journal, archiveAccess = held).also { it.availableSpaceCeiling = 30L shl 20 }
+            if (undo) {
+                assertEquals(LowSpaceRecoveryResult.RolledBack, fresh.rollbackPendingCut(archive, dest,
+                    expectedGeneration = job.journalGeneration))
+                assertArrayEquals(before, held.bytes)
+            } else {
+                val done = fresh.resumePendingJob(expectedArchive = archive, expectedDestination = dest,
+                    expectedGeneration = job.journalGeneration)
+                assertTrue(done.toString(), done is LowSpaceRunResult.Completed)
+                assertEquals(34L, held.length)
+                exactOutputs(dest, hashes(kind))
+            }
+        }
+    }
+}

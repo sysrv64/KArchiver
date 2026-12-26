@@ -500,3 +500,12 @@ These are generated archive fixtures, not third-party code. The tests
 prove decoder input consumption and CRC, compare output SHA-256 with the
 original payload, check source-marker tampering, and exercise committed
 continuation as well as still-reversible WAL transitions.
+
+`lzma2-groups-{replay,delta,bcj}.7z` are single-folder, 12-MiB plaintext
+archives independently made and tested by stock 7-Zip 26.06. The replay
+fixture has only one full dictionary reset, but two usable non-reset chunk
+boundaries. The other two have a Delta or x86 BCJ filter (with real CALL
+instructions in the input); the first decoded group covers multiple files.
+See `make-lzma2-groups.py` for the untouched source bytes, per-file
+SHA-256, exact commands and independent chunk census. Tests compare a full
+decode of the committed remainder with those hash values before resuming.

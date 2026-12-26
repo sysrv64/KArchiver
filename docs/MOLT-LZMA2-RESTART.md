@@ -1,41 +1,54 @@
-# Molt: plain LZMA2 solid restart profile
+# Molt: LZMA2 solid recovery groups
 
-Molt can project a single unencrypted, unfiltered LZMA2 solid 7z folder
-when all nonempty regular members begin at verified full dictionary reset
-chunks. The profile admits only one simple LZMA2 coder, no outer packed CRC,
-no split source and no hidden names; limits are 64 MiB packed archive,
-256 MiB decoded output, 64 members, a 32 MiB dictionary and 65,536 chunks.
-Every member must begin at an actual dictionary reset; a range-coder reset
-alone does not suffice. A continuous dictionary, misaligned or unproved
-boundaries, or unsupported metadata retains existing whole-folder behavior.
+For a single ordinary solid 7z folder, Molt can retire a group of whole files
+when its decoded end also ends an LZMA2 chunk. The next chunk **need not
+reset the dictionary**. Files can share a chunk; a file can span many chunks.
+Boundaries are obtained from the LZMA2 control/length fields and checked by
+the native decoder. If no internal boundary qualifies, the ordinary whole
+folder remains atomic.
 
-Molt checks original member lengths and CRCs through the native decoder
-before selecting the restart profile. For each independent decode it
-supplies a virtual LZMA2 end marker without reading or accounting for an
-extra physical byte. The exact compressed bytes consumed are committed
-with SHA-256; the original stream's real terminal marker is authenticated
-separately. Retained files are still represented by one solid folder.
-Each cut writes exactly one new terminal marker and a replacement index,
-with a corrected start header offset and CRC. Intermediate virtual markers
-are not inserted into retained payloads. Reject a projection if any
-retained prefix cannot shrink enough to cover the physical bytes retired.
+* **Independent reset:** decode a group from a proved full dictionary reset.
+* **Continuous dictionary:** replay already retained compressed bytes from a
+  selected earlier reset (or the stream start) and discard the already
+  decoded prefix. No guessed initial dictionary, new external model, or
+  decoder-specific state file is needed.
+* **A single supported length-preserving filter:** replay from the original
+  stream start so the filter sees the original history and instruction
+  addresses. Actual stock Delta and x86 BCJ fixtures are tested. The
+  truncated decode must reproduce the SHA-256 of **every** file through
+  that boundary: a filter that flushes differently at the cut is not
+  admitted. This is not a BCJ2 multi-stream implementation.
 
-The existing Molt recovery journal protects the new marker and index,
-the previous trailer window and unchanged packed history. A pending
-reversible cut must re-prove the original removed member set and
-published bytes. After truncation, the original bytes cannot be recovered
-by undo. Keep a backup and all recovery evidence until completion; don't
-use downgrade as recovery.
+An ordinary full decode first verifies all original lengths and CRCs.
+Individual packed intervals are hashed on the very input reads producing
+those outputs. An optional PackInfo CRC includes the real end marker.
+Each candidate truncated decode appends a **virtual** end marker to the
+unchanged compressed prefix. Each extraction replay rechecks the exact
+input interval digests again. The retained archive is still one normal
+solid folder with its original filter graph, one real end marker and a
+rebuilt index; no private state is needed to extract the remainder.
 
-These rules describe logical archive size, not guaranteed free space
-returned by a particular filesystem. Actual extraction still checks the
-destination's available capacity at runtime. No arbitrary restart inside
-one member, shared-state LZMA2 snapshot, encrypted solid folder reclaim,
-or filtered LZMA2 partial cut is claimed.
+The source must be unsplit, unencrypted and have one LZMA2 coder with at
+most one supported output filter. Limits: 256 MiB packed archive, 1 GiB
+decoded folder, 32 MiB dictionary, 4,096 nonempty file entries, 65,536
+chunk-header probes and 64 groups. A projection pass limits the sum of
+its truncated-decode lengths to 2 GiB and candidate cut images to 4 GiB;
+additional full verification and resumed passes are separate. Too many
+candidates are coalesced; exceeding a hard limit falls back to the
+existing whole-folder path. None of these bounds guarantees a runtime
+or that a filesystem will immediately return space. Live destination
+capacity is still checked.
 
-Format references: [7z format description](https://github.com/ip7z/7zip/blob/26.06/DOC/7zFormat.txt)
-and [LZMA2 control/length semantics](https://github.com/tukaani-project/xz/blob/v5.8.2/src/liblzma/lzma/lzma2_decoder.c).
-Fixture generation uses stock 7-Zip 26.06; see
-[`make-lzma2-restart.py`](../app/src/test/resources/molt/make-lzma2-restart.py)
-and [synthetic fixture documentation](../app/src/test/resources/molt/README.md).
-No Hatch/HatchZip code is used.
+The existing Molt journal protects the new marker and index, overwritten
+bytes and unchanged packed history. Before truncation a still-reversible
+cut must re-prove the removed file set and published bytes on recovery.
+After truncation, the old bytes cannot be undone. Finish or roll back a
+pending job with the same or a compatible newer build before downgrading:
+older builds need not understand a pending cut at a new group boundary.
+
+Format references: [7z format](https://github.com/ip7z/7zip/blob/26.06/DOC/7zFormat.txt)
+and [LZMA2 controls](https://github.com/tukaani-project/xz/blob/v5.8.2/src/liblzma/lzma/lzma2_decoder.c).
+Reproduce the stock 7-Zip 26.06 controls with
+[make-lzma2-restart.py](../app/src/test/resources/molt/make-lzma2-restart.py)
+and [make-lzma2-groups.py](../app/src/test/resources/molt/make-lzma2-groups.py).
+No third-party extractor source is used in Molt's recovery implementation.

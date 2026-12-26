@@ -87,7 +87,7 @@ class MoltSevenZLzma2RestartTest {
         assertNull(fresh.loadPendingJob())
     }
 
-    private class TornAccess(override val archive: File, dest: File, original: ByteArray) : LowSpaceArchiveAccess {
+    internal class TornAccess(override val archive: File, dest: File, original: ByteArray) : LowSpaceArchiveAccess {
         override val inode=834L
         override val device=(Files.getAttribute(dest.toPath(),"unix:dev") as Number).toLong()
         override val identity="test:$device:$inode"
