@@ -812,6 +812,8 @@ fn encode_molt_folder(
 // Stock 7-Zip's Enhanced Deflate method ID is absent from the pinned
 // general-purpose decoder. Molt admits only an exact known stream graph.
 const MOLT_DEFLATE64_ID: &[u8] = &[0x04, 0x01, 0x09];
+// External Brotli codec: raw RFC 7932 and documented 7-Zip ZS frames.
+const MOLT_BROTLI_ID: &[u8] = &[0x04, 0xf7, 0x11, 0x02];
 // Standard 7-Zip byte-order filter IDs, not part of the pinned generic
 // decoder. They only participate in exact length-preserving linear graphs.
 const MOLT_SWAP2_ID: &[u8] = &[0x02, 0x03, 0x02];
@@ -884,6 +886,12 @@ pub(crate) fn molt_ppmd7_properties(properties: &[u8]) -> Option<(u32, u32)> {
         return None;
     }
     Some((order, model))
+}
+
+pub(crate) fn molt_brotli_properties(properties: &[u8]) -> Option<()> {
+    // Version and quality describe the encoder; the actual dictionary/window
+    // is self-describing. Unknown versions and nonstandard framing stay out.
+    matches!(properties, [1, 0..=2, 0..=11]).then_some(())
 }
 
 fn molt_stream_filter(id: &[u8], properties: &[u8]) -> Option<i64> {
@@ -985,6 +993,11 @@ fn molt_stream_plan(folder: &Folder, count: u64, packed: u64) -> Option<MoltStre
             (method::DEFLATE, []) if codec.is_none() => codec = Some(-1),
             (MOLT_DEFLATE64_ID, []) if codec.is_none() => codec = Some(-15),
             (method::BZIP2, []) if codec.is_none() => codec = Some(-2),
+            (MOLT_BROTLI_ID, props) if codec.is_none() => {
+                molt_brotli_properties(props)?;
+                codec = Some(-23);
+                codec_properties = props.to_vec();
+            }
             (method::ZSTD, []) if codec.is_none() => codec = Some(-3),
             (id, props) if size == previous_size => {
                 // A filter-only graph is also a stored stream.
@@ -3364,6 +3377,84 @@ mod edit_tests {
     use tempfile::tempdir;
 
     const PASSWORD: &str = "correct-horse-7";
+
+    #[test]
+    fn molt_vendor_brotli_exact_stream_and_frames() {
+        let fixture = include_bytes!("../../../app/src/test/resources/molt/brotli-independent.7z");
+        let (_, header) = zesven::format::parser::read_archive_header(
+            &mut Cursor::new(fixture),
+            Some(ResourceLimits::default()),
+        )
+        .unwrap();
+        let folder = &header.folders()[0];
+        let packed = header.pack_info.as_ref().unwrap().pack_sizes[0];
+        let size = folder.final_unpack_size().unwrap();
+        let plan = molt_stream_plan(folder, 1, packed).unwrap();
+        assert_eq!(plan.codec, -23);
+        assert!(molt_fallback_workspace(folder).is_none());
+        let payload = &fixture[32..32 + packed as usize];
+        let first_frame_size = u32::from_le_bytes(payload[8..12].try_into().unwrap()) as usize;
+        assert_eq!(
+            &payload[16 + first_frame_size..20 + first_frame_size],
+            &[0x50, 0x2a, 0x4d, 0x18]
+        ); // two genuine vendor frames
+        let decode = |data: &[u8], size: u64, capacity| -> Option<(u32, u64)> {
+            let mut decoder = molt_codec::MoltSevenZDecoder::new(
+                BufReader::with_capacity(capacity, Cursor::new(data)),
+                plan.codec,
+                &plan.codec_properties,
+                size,
+            )?;
+            let mut crc = crc32fast::Hasher::new();
+            let mut total = 0;
+            let mut out = [0; 65536];
+            loop {
+                let count = decoder.read(&mut out).ok()?;
+                if count == 0 {
+                    break;
+                }
+                total += count as u64;
+                crc.update(&out[..count]);
+            }
+            if decoder.input().get_ref().position() != data.len() as u64 {
+                return None;
+            }
+            decoder.verify_finished()?;
+            Some((crc.finalize(), total))
+        };
+        assert_eq!(decode(payload, size, 65536), Some((0x90ff3212, size)));
+        assert_eq!(decode(payload, size, 7), Some((0x90ff3212, size)));
+        // Raw RFC 7932 payload independently obtained from first vendor frame.
+        assert_eq!(
+            decode(&payload[16..16 + first_frame_size], 5 * 1024 * 1024, 7)
+                .unwrap()
+                .1,
+            5 * 1024 * 1024
+        );
+        assert!(decode(&payload[..payload.len() - 1], size, 65536).is_none());
+        assert!(decode(payload, size - 1, 65536).is_none());
+        assert!(decode(payload, size + 1, 65536).is_none());
+        let mut raw_extra = payload[16..16 + first_frame_size].to_vec();
+        raw_extra.push(0);
+        assert!(decode(&raw_extra, 5 * 1024 * 1024, 7).is_none());
+        let mut extra = payload.to_vec();
+        extra.push(0);
+        assert!(decode(&extra, size, 65536).is_none());
+        for index in [4, 8, 12] {
+            let mut damaged = payload.to_vec();
+            damaged[index] ^= 0xff;
+            assert!(decode(&damaged, size, 65536).is_none());
+        }
+        let mut bad_hint = payload.to_vec();
+        bad_hint[14..16].copy_from_slice(&1u16.to_le_bytes());
+        assert!(decode(&bad_hint, size, 65536).is_none());
+        let mut bad_payload = payload.to_vec();
+        bad_payload[97] ^= 0x80;
+        assert_ne!(decode(&bad_payload, size, 65536), Some((0x90ff3212, size)));
+        assert!(molt_brotli_properties(&[1, 3, 5]).is_none());
+        assert!(molt_brotli_properties(&[1, 2, 12]).is_none());
+        assert!(molt_brotli_properties(&[]).is_none());
+    }
 
     #[test]
     fn molt_stock_swap_filters_keep_word_boundaries_and_exact_tail() {

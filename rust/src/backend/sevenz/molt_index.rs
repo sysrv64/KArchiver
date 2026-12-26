@@ -48,6 +48,7 @@ pub(super) fn molt_fallback_workspace(folder: &Folder) -> Option<u64> {
             (
                 method::ZSTD
                 | super::MOLT_DEFLATE64_ID
+                | super::MOLT_BROTLI_ID
                 | super::MOLT_SWAP2_ID
                 | super::MOLT_SWAP4_ID,
                 _,

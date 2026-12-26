@@ -1,6 +1,6 @@
 [package]
 name = "karchiver_rs"
-version = "0.15.0"
+version = "0.16.0"
 edition = "2024"
 description = "KArchiver Rust core: secure archive compress/extract/list"
 license = "Apache-2.0"
@@ -17,6 +17,7 @@ zesven = { version = "3.2", default-features = false, features = ["lzma", "lzma2
 tar = "0.4.46"
 flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs", "runtime_detection"] }
 bzip2 = "0.6"
+brotli-decompressor = "6.4.2"
 zstd = { version = "0.14.3", features = ["zstdmt"] }
 lzma-rust2 = "0.26"
 ppmd-rust = "1.5"

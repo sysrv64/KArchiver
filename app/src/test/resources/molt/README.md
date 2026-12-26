@@ -387,3 +387,32 @@ checksum of the empty packed stream; its earlier independent encrypted
 source supplies the authenticated logical bytes. Wrong or absent
 credentials and a damaged reference MAC with a valid header CRC must
 be refused without modifying the archive or output.
+
+### 7-Zip ZS Brotli frames
+
+`brotli-independent.7z`, `brotli-encrypted.7z` and `brotli-batch.7z` were generated with the
+official 7-Zip ZS 26.05 v1.5.7 R1 Linux binary, not an internal writer:
+https://github.com/mcmilk/7-Zip-zstd/releases/tag/v26.05-v1.5.7-R1
+
+```python
+from pathlib import Path
+import random
+blob = random.Random(20261226).randbytes(65536)
+Path("probe.bin").write_bytes(blob*129 + b"odd")
+Path("tiny.bin").write_bytes(b"Brotli Molt\x00\xff")
+for i in range(64):
+    Path(f"extra-{i:02}.bin").write_bytes(bytes([i]))
+```
+
+```sh
+7zz a -t7z -m0=Brotli -mx=5 -ms=off -mhc=off brotli-independent.7z probe.bin tiny.bin
+7zz a -t7z -m0=Brotli -mx=5 -ms=on -mhc=off -p'molt-brotli-test' brotli-encrypted.7z probe.bin tiny.bin
+7zz a -t7z -m0=Brotli -mx=5 -ms=off -mhc=off brotli-batch.7z probe.bin tiny.bin extra-*.bin
+```
+
+The independent archive has two Brotli frames in its 8,454,147-byte probe
+folder and a third in its 13-byte member folder. SHA-256 source values:
+`bc7cc0c4423a9ffb68dea5352ef58f89850c30663a7e89349b8eefcc8c75c758`
+and `6a92edf28ea8be035b0b3eeddfedc6c4306832b8b4119e0f96333476989a83d1`.
+Framing follows the published zstdmt README, and the compressed frame payload
+also tests the unframed RFC 7932 path.

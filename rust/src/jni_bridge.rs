@@ -2014,7 +2014,7 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceSt
             let properties = env.convert_byte_array(&properties).ok()?;
             let mut chain = vec![0i64; filters.len(env).ok()?];
             filters.get_region(env, 0, &mut chain).ok()?;
-            if !matches!(codec, -20 | -22) && !properties.is_empty() {
+            if !matches!(codec, -20 | -22 | -23) && !properties.is_empty() {
                 return None;
             }
             let input = MoltInput {
