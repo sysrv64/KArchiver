@@ -202,26 +202,46 @@ impl ExcludeSet {
         }
     }
 
-    fn matches(&self, path: &Path) -> bool {
+    fn matches_path(&self, path: &Path, _walked_leaf: bool) -> bool {
         if self.paths.is_empty() {
             return false;
         }
         if self.paths.contains(path) {
             return true;
         }
-        if let Ok(canon) = fs::canonicalize(path)
-            && self.paths.contains(&canon)
-        {
+        // A live, non-symlink child enumerated by WalkDir on Linux/Android
+        // retains its final component when realpath resolves parent aliases.
+        // Check the full canonical path for matching names and for arbitrary
+        // caller paths (including roots containing "." or ".."). Different-name
+        // hard links are still checked against the excluded inode below.
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        if _walked_leaf && !self.paths.iter().any(|p| p.file_name() == path.file_name()) {
+            return false;
+        }
+        fs::canonicalize(path).is_ok_and(|canonical| self.paths.contains(&canonical))
+    }
+
+    #[cfg(unix)]
+    fn matches_metadata(&self, metadata: &walkdir::Metadata) -> bool {
+        use walkdir::os::unix::MetadataExt;
+        self.inodes.contains(&(metadata.dev(), metadata.ino()))
+    }
+
+    #[cfg(not(unix))]
+    fn matches_metadata(&self, _metadata: &walkdir::Metadata) -> bool {
+        false
+    }
+
+    fn matches(&self, path: &Path) -> bool {
+        if self.matches_path(path, false) {
             return true;
         }
         #[cfg(unix)]
-        if !self.inodes.is_empty() {
+        if !self.inodes.is_empty()
+            && let Ok(meta) = fs::metadata(path)
+        {
             use std::os::unix::fs::MetadataExt;
-            if let Ok(meta) = fs::metadata(path)
-                && self.inodes.contains(&(meta.dev(), meta.ino()))
-            {
-                return true;
-            }
+            return self.inodes.contains(&(meta.dev(), meta.ino()));
         }
         false
     }
@@ -257,18 +277,49 @@ pub fn collect_sources(
                     ArchiveError::Io(io_err)
                 })?;
                 let path = entry.path();
-                if exclude_set.matches(path) {
-                    continue;
-                }
                 let ft = entry.file_type();
-                if ft.is_symlink() {
-                    log_warn(format!("skipping symlink: {}", path.display()));
+                if ft.is_symlink() || (!ft.is_dir() && !ft.is_file()) {
+                    if !exclude_set.matches(path) {
+                        if ft.is_symlink() {
+                            log_warn(format!("skipping symlink: {}", path.display()));
+                        } else {
+                            log_warn(format!("skipping non-file source: {}", path.display()));
+                        }
+                    }
                     continue;
                 }
-                if !ft.is_dir() && !ft.is_file() {
-                    log_warn(format!("skipping non-file source: {}", path.display()));
+                if exclude_set.matches_path(path, entry.depth() != 0) {
                     continue;
                 }
+                let size = if ft.is_file() {
+                    let metadata = entry.metadata().map_err(|e| {
+                        ArchiveError::Io(
+                            e.into_io_error()
+                                .unwrap_or_else(|| io::Error::other("metadata error")),
+                        )
+                    })?;
+                    // Reuse the non-following stat needed for file length to
+                    // recognize an excluded archive under a different hard link.
+                    if !metadata.is_file() {
+                        return Err(ArchiveError::invalid(format!(
+                            "source changed while walking: {}",
+                            path.display()
+                        )));
+                    }
+                    if exclude_set.matches_metadata(&metadata) {
+                        continue;
+                    }
+                    metadata.len()
+                } else {
+                    #[cfg(unix)]
+                    if !exclude_set.inodes.is_empty()
+                        && let Ok(meta) = entry.metadata()
+                        && exclude_set.matches_metadata(&meta)
+                    {
+                        continue;
+                    }
+                    0
+                };
                 let rel = path.strip_prefix(src).map_err(|e| {
                     ArchiveError::invalid(format!("cannot relativise {}: {e}", path.display()))
                 })?;
@@ -276,19 +327,6 @@ pub fn collect_sources(
                     root.clone()
                 } else {
                     sanitize_entry_name(&format!("{root}/{}", rel.to_string_lossy()))?
-                };
-                let size = if ft.is_file() {
-                    entry
-                        .metadata()
-                        .map_err(|e| {
-                            ArchiveError::Io(
-                                e.into_io_error()
-                                    .unwrap_or_else(|| io::Error::other("metadata error")),
-                            )
-                        })?
-                        .len()
-                } else {
-                    0
                 };
                 total = total.saturating_add(size);
                 out.push(SourceEntry {
