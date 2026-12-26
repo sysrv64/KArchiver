@@ -10,8 +10,13 @@ import com.kerneldroid.karchiver.data.ConflictPolicy
 import com.kerneldroid.karchiver.data.DirectoryListingResult
 import com.kerneldroid.karchiver.data.FormatRegistry
 import com.kerneldroid.karchiver.data.archive.TaskManager
+import com.kerneldroid.karchiver.data.archive.moltMutationMessageRes
+import com.kerneldroid.karchiver.data.lowspace.MoltMutationDenied
 import com.kerneldroid.karchiver.data.archive.TaskStatus
 import com.kerneldroid.karchiver.data.lowspace.ordinaryArchiveMayExtract
+import com.kerneldroid.karchiver.data.lowspace.withMoltOrdinaryExtraction
+import com.kerneldroid.karchiver.data.lowspace.LowSpaceZipEngine
+import com.kerneldroid.karchiver.data.lowspace.moltOrdinaryExtractionDestinationAllowed
 import com.kerneldroid.karchiver.data.conflictsAmong
 import com.kerneldroid.karchiver.data.nameWithoutArchiveExtension
 import com.kerneldroid.karchiver.data.normalizeArchiveName
@@ -26,8 +31,6 @@ import kotlinx.coroutines.CancellationException
 // A successful subset is intentionally not a full-extraction success: the
 // caller must keep the original archive when some entries were skipped.
 internal class PartialExtraction : Exception("Extraction completed with skipped entries")
-
-internal class MoltRecoveryBlocksExtraction : Exception("An active or unclassified Molt recovery prevents normal extraction")
 
 internal fun archiveTopLevelNames(names: List<String>): List<String> = names
     .map { normalizeArchiveEntryPath(it) }
@@ -52,7 +55,7 @@ internal fun archiveOpMessageImpl(
     return when {
         e == null -> successText
         e is PartialExtraction -> R.string.archive_partial_extraction
-        e is MoltRecoveryBlocksExtraction -> R.string.low_space_zip_pending_selected
+        e is MoltMutationDenied -> moltMutationMessageRes(e)
         e is ExtractionDestinationUnavailable -> R.string.archive_destination_uncertain
         e is ExtractionWouldReplaceSource -> R.string.archive_would_replace_source
         e is java.nio.file.FileAlreadyExistsException -> R.string.browser_name_already_exists
@@ -239,10 +242,11 @@ internal fun BrowserViewModel.performExtract(
         // Conflict and password dialogs can outlive their first journal snapshot.
         // Recheck at the final submit point, not only when rendering the button.
         val allowed = withContext(Dispatchers.IO) {
-            ordinaryArchiveMayExtract(file, context.applicationContext.noBackupFilesDir)
+            val status = LowSpaceZipEngine(context.applicationContext.noBackupFilesDir).pendingConflictStatus()
+            ordinaryArchiveMayExtract(file, status) && moltOrdinaryExtractionDestinationAllowed(status, destDir)
         }
         if (!allowed) {
-            onDone(Result.failure(MoltRecoveryBlocksExtraction()), destDir)
+            onDone(Result.failure(MoltMutationDenied(recoveryPending = true)), destDir)
             return@launch
         }
         val startRes = runCatching {
@@ -323,9 +327,14 @@ internal fun BrowserViewModel.resolveExtractConflict(
                 val targetDir = try {
                     val taken = extractionDirectoryEntries(parent, list = ::extractionListing).mapTo(HashSet()) { it.name }
                     val targetName = uniqueName(name, taken)
-                    // Reserve before queueing. Do not silently merge a folder created meanwhile.
-                    repository.createDirectory(parent, targetName, elevationEngine()).getOrThrow()
-                    File(parent, targetName)
+                    // Reserve before queueing. Even this mkdir can introduce a numbered
+                    // sibling in a saved Molt source set; hold ordinary extraction
+                    // admission through creation, then let the worker recheck.
+                    val target = File(parent, targetName)
+                    withMoltOrdinaryExtraction(context.applicationContext.noBackupFilesDir, request.archive, target) {
+                        repository.createDirectory(parent, targetName, elevationEngine())
+                    }.getOrThrow()
+                    target
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {

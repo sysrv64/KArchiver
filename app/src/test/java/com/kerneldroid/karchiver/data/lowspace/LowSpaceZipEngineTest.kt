@@ -297,6 +297,8 @@ class LowSpaceZipEngineTest {
 
         val plan = engine.inspect(archive, dest)
         assertTrue("Expected eligible: ${plan.failure} ${plan.failureDetail}", plan.eligible)
+        assertTrue(plan.retainsArchiveMetadata)
+        assertFalse(plan.hasExecutablePrefix)
         assertEquals(LowSpaceFormatKind.ZIP, plan.formatKind)
         assertEquals(LowSpaceStrategy.TAIL_TRUNCATE, plan.strategy)
         assertEquals(4, plan.fileCount)
@@ -1063,15 +1065,16 @@ class LowSpaceZipEngineTest {
         assertFalse(extractedOriginalsMayBeDeleted(listOf(unrelated, alias), state.journalDir))
         assertTrue(extractedOriginalsMayBeDeleted(listOf(unrelated), state.journalDir))
 
-        // A broken private journal cannot prove safe deletion, but an unrelated
-        // normal extraction can still proceed without removing its source.
+        // A broken private header cannot identify the protected source or
+        // destination, so even ordinary publication waits for quarantine.
         val journal = File(state.journalDir, "low-space-zip.state")
         journal.writeText("corrupted")
         assertTrue(state.engine.pendingJobStatus() is LowSpacePendingStatus.Unreadable)
-        assertTrue(ordinaryArchiveMayExtract(unrelated, state.journalDir))
+        assertFalse(ordinaryArchiveMayExtract(unrelated, state.journalDir))
         assertFalse(extractedOriginalsMayBeDeleted(listOf(unrelated), state.journalDir))
         assertArrayEquals(state.archiveBefore, state.archive.readBytes())
         assertEquals(LowSpaceDiscardResult.Discarded, state.engine.quarantinePendingJob())
+        assertTrue(ordinaryArchiveMayExtract(unrelated, state.journalDir))
         assertTrue(extractedOriginalsMayBeDeleted(listOf(unrelated), state.journalDir))
     }
 
@@ -1104,6 +1107,9 @@ class LowSpaceZipEngineTest {
         val serialized = stateFile.readBytes()
         val props = java.util.Properties().apply {
             load(java.io.ByteArrayInputStream(serialized, 65, serialized.size - 65))
+            setProperty("version", getProperty("cutVersion"))
+            remove("cutVersion")
+            remove("outputBytesExact")
             remove("intentNonce")
         }
         val legacyBody = java.io.ByteArrayOutputStream().apply { props.store(this, "legacy journal") }.toByteArray()
@@ -1838,7 +1844,7 @@ class LowSpaceZipEngineTest {
     }
 
     @Test
-    fun pauseDuringRecoveryCommitKeepsGenerationAndCommittedCounters() {
+    fun pauseDuringRecoveryCommitRenewsGenerationAndKeepsCommittedCounters() {
         val state = makeRecoveryFixture()
         state.writeCut(partial = true)
         val selected = File(tmp.root, "pinned/recovery-checkpoint.zip")
@@ -1861,13 +1867,18 @@ class LowSpaceZipEngineTest {
         assertEquals(LowSpacePhase.PAUSED, events.last().phase)
         assertEquals(state.outputBefore.size.toLong(), events.last().bytesDone)
         assertEquals(state.intent.newSize, access.length)
-        assertEquals(generation, engine.loadPendingJob()!!.journalGeneration)
+        val committed = requireNotNull(engine.loadPendingJob())
+        assertEquals(MoltRecoveryStage.COMMITTED_REMAINDER, committed.recoveryStage)
+        assertNotEquals(generation, committed.journalGeneration)
         assertArrayEquals(state.outputBefore, state.output.readBytes())
 
         access.syncAction = {}
         val reopened = LowSpaceZipEngine(state.journalDir, archiveAccess = access)
-        val completed = reopened.resumePendingJob(
+        assertEquals(LowSpaceFailure.SOURCE_CHANGED, (reopened.resumePendingJob(
             expectedArchive = selected, expectedDestination = state.destination, expectedGeneration = generation
+        ) as LowSpaceRunResult.Failed).failure)
+        val completed = reopened.resumePendingJob(
+            expectedArchive = selected, expectedDestination = state.destination, expectedGeneration = committed.journalGeneration
         ) as LowSpaceRunResult.Completed
         assertEquals(2, completed.filesExtracted)
         assertEquals("remaining member", File(state.destination, "a.txt").readText())

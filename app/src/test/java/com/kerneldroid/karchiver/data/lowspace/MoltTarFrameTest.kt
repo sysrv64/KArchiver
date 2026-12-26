@@ -38,7 +38,7 @@ class MoltTarFrameTest {
             file.writeBytes(bad)
             assertTrue(engine.run(file, dest) is LowSpaceRunResult.Failed)
             assertArrayEquals(bad, file.readBytes())
-            assertTrue(dest.listFiles()!!.isEmpty())
+            assertNoPublishedStandaloneOutput(dest)
         }
         file.writeBytes(bytes)
         val conflict = File(dest, "отчёт.txt").apply { writeText("existing") }
@@ -94,7 +94,7 @@ class MoltTarFrameTest {
                 src.writeBytes(bad)
                 assertTrue("$kind accepted malformed input", engine.run(src, dest) is LowSpaceRunResult.Failed)
                 assertArrayEquals(bad, src.readBytes())
-                assertTrue(dest.listFiles()!!.isEmpty())
+                assertNoPublishedStandaloneOutput(dest)
             }
             src.writeBytes(bytes)
             val conflict = File(dest, "данные.log").apply { writeText("keep") }
@@ -198,13 +198,13 @@ class MoltTarFrameTest {
         val paused = engine.run(src, dest, isCancelled = { ++calls > 100 })
         assertTrue(paused.toString(), paused is LowSpaceRunResult.Paused)
         assertArrayEquals(bytes, src.readBytes())
-        assertTrue(dest.listFiles()!!.isEmpty())
+        assertNoPublishedStandaloneOutput(dest)
 
         val damaged = bytes.copyOf(bytes.size - 5)
         src.writeBytes(damaged)
         assertTrue(engine.run(src, dest) is LowSpaceRunResult.Failed)
         assertArrayEquals(damaged, src.readBytes())
-        assertTrue(dest.listFiles()!!.isEmpty())
+        assertNoPublishedStandaloneOutput(dest)
 
         src.writeBytes(bytes)
         val result = engine.run(src, dest, deleteEmptyZip = false)
@@ -251,7 +251,68 @@ class MoltTarFrameTest {
         val dest = tmp.newFolder()
         assertTrue(LowSpaceZipEngine(tmp.newFolder()).run(src, dest) is LowSpaceRunResult.Failed)
         assertArrayEquals(bad, src.readBytes())
-        assertTrue(dest.listFiles()!!.isEmpty())
+        assertNoPublishedStandaloneOutput(dest)
+    }
+
+    /** Android has an actual exclusive descriptor identity and can remove
+     * its incomplete stage. Host FileChannel cannot prove FD identity:
+     * retain an uncertain scratch name, never a user output. These fixtures
+     * intentionally clean their own host-only leftovers before reuse. */
+    private fun assertNoPublishedStandaloneOutput(dest: File) {
+        val leftover = dest.listFiles()!!.toList()
+        if (android.os.Build.VERSION.SDK_INT != 0) {
+            assertTrue(leftover.isEmpty())
+            return
+        }
+        for (file in leftover) {
+            assertTrue(file.name, file.name.matches(Regex("""\.karchiver-frame-[0-9a-f-]{36}\.kpart""")))
+            assertTrue(file.isFile && !java.nio.file.Files.isSymbolicLink(file.toPath()))
+            assertTrue(file.delete()) // Explicit test-fixture cleanup, not product recovery.
+        }
+    }
+
+    @Test fun frameCloseDoesNotRemoveRepopulatedStageNameAfterSuccessfulRename() {
+        org.junit.Assume.assumeTrue(LowSpaceRustBridge.isAvailable())
+        val raw = ByteArray(65536) { it.toByte() }
+        val archive = tmp.newFile("renamed.gz").apply { writeBytes(gzip(raw)) }
+        val dest = tmp.newFolder()
+        var replacement: File? = null
+        val engine = LowSpaceZipEngine(tmp.newFolder(), renameNoReplace = { stage, output ->
+            java.nio.file.Files.move(stage.toPath(), output.toPath())
+            stage.writeText("new unrelated file")
+            replacement = stage
+            0
+        })
+        val result = engine.run(archive, dest, deleteEmptyZip = false)
+        assertTrue(result.toString(), result is LowSpaceRunResult.Completed)
+        assertArrayEquals(raw, File(dest, "renamed").readBytes())
+        assertEquals("new unrelated file", checkNotNull(replacement).readText())
+        assertArrayEquals(MoltFrame.trailer(LowSpaceFormatKind.GZIP), archive.readBytes())
+    }
+
+    @Test fun frameCancellationNeverUnlinksASubstitutedTemporaryName() {
+        org.junit.Assume.assumeTrue(LowSpaceRustBridge.isAvailable())
+        val raw = ByteArray(2 * 1024 * 1024).also { java.util.Random(71).nextBytes(it) }
+        val bytes = gzip(raw)
+        val archive = tmp.newFile("cancel-stage.gz").apply { writeBytes(bytes) }
+        val dest = tmp.newFolder()
+        var replaced: File? = null
+        val own = File(dest, "moved-stage")
+        val result = LowSpaceZipEngine(tmp.newFolder()).run(archive, dest, deleteEmptyZip = false,
+            isCancelled = {
+                val stage = dest.listFiles()?.firstOrNull { it.name.startsWith(".karchiver-frame-") && it.length() > 0 }
+                if (replaced == null && stage != null) {
+                    java.nio.file.Files.move(stage.toPath(), own.toPath())
+                    stage.writeText("user replacement")
+                    replaced = stage
+                }
+                replaced != null
+            })
+        assertTrue(result.toString(), result is LowSpaceRunResult.Paused)
+        assertEquals("user replacement", checkNotNull(replaced).readText())
+        assertTrue(own.isFile)
+        assertFalse(File(dest, "cancel-stage").exists())
+        assertArrayEquals(bytes, archive.readBytes())
     }
 
     private fun appendTar(out: java.io.OutputStream, name: String, data: ByteArray) {

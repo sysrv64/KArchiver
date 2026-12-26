@@ -186,6 +186,32 @@ class MoltRarMetadataTest {
         }
     }
 
+    @Test fun acceptsZeroPayloadDirectoryMarkedSolidOnlyInSolidArchive() {
+        val dir = entry("dir", byteArrayOf(), dir = true, compression = 64)
+        val file = entry("dir/file")
+        val archive = tmp.newFile()
+        val dest = tmp.newFolder()
+        val engine = LowSpaceZipEngine(tmp.newFolder())
+        val solidMain = signature + header(byteArrayOf(1, 0, 4))
+        val cases = listOf(
+            signature + header(byteArrayOf(1, 0, 0)) + file + dir + trailer,
+            solidMain + file + entry("dir", "x".toByteArray(), dir = true, compression = 64) + trailer,
+            solidMain + file + entry("dir", byteArrayOf(), dir = true, compression = 64 or 128) + trailer
+        )
+        for (bad in cases) {
+            archive.writeBytes(bad)
+            assertFalse(engine.inspect(archive,dest).eligible)
+            assertTrue(engine.run(archive,dest) is LowSpaceRunResult.Failed)
+            assertArrayEquals(bad,archive.readBytes())
+            assertTrue(dest.listFiles()!!.isEmpty())
+        }
+        archive.writeBytes(solidMain + file + dir + trailer)
+        assertTrue(engine.inspect(archive,dest).eligible)
+        val done = engine.run(archive,dest,false)
+        assertTrue(done.toString(),done is LowSpaceRunResult.Completed)
+        assertEquals("ok",File(dest,"dir/file").readText())
+    }
+
     @Test fun rejectsAmbiguousMetadataBeforeCutOrPublication() {
         val note = "note".toByteArray()
         val file = entry("file")

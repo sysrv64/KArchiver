@@ -90,6 +90,33 @@ class MoltStreamingRecoveryTest {
         assertEquals(LowSpacePendingStatus.None, engine.pendingJobStatus())
     }
 
+    @Test fun metadataOnlyConflictAdmissionProtectsRecordedPathsEvenWithDamagedSidecars() {
+        val fixture = pendingCut(65, "opaque").also {
+            assertTrue(File(it.journal, "low-space-zip.patch").delete())
+        }
+        val engine = LowSpaceZipEngine(fixture.journal)
+        assertTrue(engine.pendingJobStatus() is LowSpacePendingStatus.Unreadable)
+        val conflict = engine.pendingConflictStatus() as LowSpacePendingStatus.Pending
+        assertEquals(fixture.archive.canonicalPath, conflict.job.archivePath)
+        assertFalse(conflict.discardCandidate)
+        assertFalse(moltMutationMayTouch(conflict, listOf(fixture.archive), fixture.journal))
+        assertFalse(ordinaryArchiveMayExtract(fixture.archive, fixture.journal))
+        val unrelated = tmp.newFile("unrelated.txt")
+        assertTrue(moltMutationMayTouch(conflict, listOf(unrelated), fixture.journal))
+        val refused = engine.resumePendingJob(expectedGeneration = conflict.job.journalGeneration)
+        assertTrue(refused.toString(), refused is LowSpaceRunResult.Failed)
+        assertArrayEquals(fixture.original, fixture.archive.readBytes())
+        // Invalid metadata cannot identify the protected scope; fail closed.
+        RandomAccessFile(File(fixture.journal, "low-space-zip.state"), "rw").use { file ->
+            file.seek(0)
+            file.write('x'.code)
+        }
+        val unknown = engine.pendingConflictStatus()
+        assertTrue(unknown is LowSpacePendingStatus.Unreadable)
+        assertFalse(moltMutationMayTouch(unknown, listOf(unrelated), fixture.journal))
+        assertFalse(moltOrdinaryExtractionDestinationAllowed(unknown, tmp.newFolder()))
+    }
+
     @Test fun incompleteLegacyOrMalformedEvidenceCannotConsumeSourceOrClearTheJournal() {
         val fixture = pendingCut(2, "")
         val journal = LowSpaceZipJournal(fixture.journal)

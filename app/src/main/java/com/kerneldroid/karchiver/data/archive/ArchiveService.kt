@@ -21,6 +21,11 @@ import com.kerneldroid.karchiver.data.RustBridge
 import com.kerneldroid.karchiver.data.SettingsRepository
 import com.kerneldroid.karchiver.data.elevation.elevationEngineFor
 import com.kerneldroid.karchiver.data.lowspace.ordinaryArchiveMayExtract
+import com.kerneldroid.karchiver.data.lowspace.LowSpacePendingStatus
+import com.kerneldroid.karchiver.data.lowspace.LowSpaceZipEngine
+import com.kerneldroid.karchiver.data.lowspace.moltMutationMayTouch
+import com.kerneldroid.karchiver.data.lowspace.moltOrdinaryExtractionDestinationAllowed
+import com.kerneldroid.karchiver.data.buildCopyPlan
 import com.kerneldroid.karchiver.data.isSplitVolumeOf
 import com.kerneldroid.karchiver.data.normalizeArchiveName
 import com.kerneldroid.karchiver.data.storage.AppVolume
@@ -353,11 +358,6 @@ class ArchiveService : Service() {
     }
 
     private suspend fun executeOp(spec: OpSpec): OpOutcome {
-        // A queued extract may have been submitted before a Molt operation.
-        // Never open the selected source while its destructive recovery is pending.
-        if (spec.kind == OpKind.EXTRACT && !ordinaryArchiveMayExtract(spec.sources.single(), noBackupFilesDir)) {
-            return OpOutcome.Failed(getString(R.string.low_space_zip_pending_selected))
-        }
         // Volumes, grants and preferences are a per-operation snapshot.
         val repo = FileSystemRepository().apply {
             tempDir = cacheDir
@@ -373,6 +373,34 @@ class ArchiveService : Service() {
             repo.safAutoFallback = appSettings.safAutoFallback
         }
         val engine = elevationEngineFor(spec.elevationMode)
+        // The existing regular-worker reservation prevents concurrent Molt
+        // admission/maintenance. Recheck the journal at actual worker start
+        // (a queued operation may predate the saved recovery), and bind the
+        // exact transfer destination plan passed to the repository.
+        val recovery = LowSpaceZipEngine(noBackupFilesDir).pendingConflictStatus()
+        var transferNames = spec.existingNames
+        val permitsOperation = when (spec.kind) {
+            OpKind.EXTRACT -> ordinaryArchiveMayExtract(spec.sources.single(), recovery) &&
+                moltOrdinaryExtractionDestinationAllowed(recovery, spec.dest)
+            OpKind.COMPRESS -> {
+                val normalized = File(spec.dest.parentFile, normalizeArchiveName(spec.dest.name, spec.format))
+                val outputPaths = if (spec.splitSizeBytes > 0L) {
+                    listOf(normalized, File(normalized.parentFile, normalized.name + ".001"))
+                } else listOf(normalized)
+                moltMutationMayTouch(recovery, outputPaths, noBackupFilesDir)
+            }
+            OpKind.COPY, OpKind.MOVE -> {
+                if (recovery == LowSpacePendingStatus.None) true else {
+                    val names = transferNames ?: repo.listNames(spec.dest, engine)
+                    transferNames = names
+                    val plan = buildCopyPlan(spec.sources, names, spec.policy, spec.dest)
+                    val paths = plan.map { File(spec.dest, it.destName) } +
+                        if (spec.kind == OpKind.MOVE) plan.map { it.source } else emptyList()
+                    moltMutationMayTouch(recovery, paths, noBackupFilesDir)
+                }
+            }
+        }
+        if (!permitsOperation) return OpOutcome.Failed(getString(R.string.low_space_zip_mutation_blocked))
         val passwordChars = PasswordVault.take(spec.taskId)
         val coroutineCtx = currentCoroutineContext()
         val result = try {
@@ -414,12 +442,12 @@ class ArchiveService : Service() {
                     try {
                         if (spec.kind == OpKind.MOVE) {
                             repo.cut(
-                                spec.sources, spec.dest, spec.policy, spec.existingNames, engine,
+                                spec.sources, spec.dest, spec.policy, transferNames, engine,
                                 cancelled, progress, spec.taskId
                             )
                         } else {
                             repo.copy(
-                                spec.sources, spec.dest, spec.policy, spec.existingNames, engine,
+                                spec.sources, spec.dest, spec.policy, transferNames, engine,
                                 cancelled, progress, spec.taskId
                             )
                         }

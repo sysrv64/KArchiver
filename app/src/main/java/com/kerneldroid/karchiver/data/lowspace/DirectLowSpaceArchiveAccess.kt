@@ -9,6 +9,8 @@ import java.io.File
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
+import java.nio.channels.FileLock
+import java.nio.channels.OverlappingFileLockException
 import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.StandardOpenOption
@@ -78,6 +80,20 @@ private class HostDirectSource(
         runCatching { directNamedIdentity(archive) == expected }.getOrDefault(false)
 
     override val length: Long get() = channel.size()
+
+    private var exclusiveLock: FileLock? = null
+    override fun tryExclusiveLock(): LowSpaceAdvisoryLock {
+        if (!writable) return LowSpaceAdvisoryLock.UNAVAILABLE
+        if (exclusiveLock?.isValid == true) return LowSpaceAdvisoryLock.ACQUIRED
+        return try {
+            exclusiveLock = channel.tryLock()
+            if (exclusiveLock != null) LowSpaceAdvisoryLock.ACQUIRED else LowSpaceAdvisoryLock.BUSY
+        } catch (_: OverlappingFileLockException) {
+            LowSpaceAdvisoryLock.BUSY
+        } catch (_: Exception) {
+            LowSpaceAdvisoryLock.UNAVAILABLE
+        }
+    }
 
     override fun readFully(offset: Long, buffer: ByteArray, dstOffset: Int, count: Int) {
         val bytes = ByteBuffer.wrap(buffer, dstOffset, count)

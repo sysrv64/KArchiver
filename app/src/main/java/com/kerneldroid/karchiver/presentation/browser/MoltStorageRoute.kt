@@ -47,3 +47,27 @@ internal fun requiredMoltSourceRoute(identity: String?): LowSpaceRoute? =
             else -> LowSpaceRoute.PRIVILEGED_SOURCE
         }
     }
+
+/** A saved broker actor may not be silently replaced by a different UID/provider. */
+internal fun moltRecordedActorCompatible(identity: String?, elevationMode: String): Boolean =
+    when (identity?.let(::savedLowSpaceActor)) {
+        "shizuku:2000" -> elevationMode == "shizuku"
+        "shizuku:0" -> elevationMode == "shizuku" || elevationMode == "root"
+        "nightzuku:2000" -> elevationMode == "nightzuku"
+        "nightzuku:0" -> elevationMode == "nightzuku" || elevationMode == "root"
+        else -> true // Direct and SAF source authorization is classified separately.
+    }
+
+/** Android 9/10 can already grant direct access to the current user's emulated
+ * application data. Never infer access to another user, volume or system path
+ * from this legacy exception; actual OS read/write checks remain mandatory. */
+internal fun moltLegacyDirectDataPath(canonicalPath: String, sdk: Int, appUid: Int): Boolean {
+    if (sdk !in 28..29 || appUid < 10_000 || !canonicalPath.startsWith('/') ||
+        canonicalPath.any { it.isISOControl() }) return false
+    val parts = canonicalPath.removePrefix("/").split('/')
+    if (parts.size < 6 || parts.any { it.isEmpty() || it == "." || it == ".." }) return false
+    return parts[0] == "storage" && parts[1] == "emulated" &&
+        parts[2] == (appUid / 100_000).toString() && parts[3] == "Android" &&
+        parts[4] in setOf("data", "obb") &&
+        Regex("[A-Za-z][A-Za-z0-9_]*(?:\\.[A-Za-z][A-Za-z0-9_]*)+").matches(parts[5])
+}

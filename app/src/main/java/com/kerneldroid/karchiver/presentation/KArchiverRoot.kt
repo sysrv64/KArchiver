@@ -115,6 +115,8 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.kerneldroid.karchiver.R
+import com.kerneldroid.karchiver.data.lowspace.PendingLowSpaceJob
+import com.kerneldroid.karchiver.data.lowspace.QuarantinedLowSpaceJob
 import com.kerneldroid.karchiver.ui.theme.KArchiverMotion
 import com.kerneldroid.karchiver.data.AppSettings
 import com.kerneldroid.karchiver.data.DEFAULT_DRAWER_TABS
@@ -349,6 +351,8 @@ internal fun AppShell(
     var emptyMenu by remember { mutableStateOf(false) }
     var restorePress by remember { mutableStateOf<Offset?>(null) }
     var externalSheetFile by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<File?>(null) }
+    var moltRecoveryRequest by remember { mutableStateOf<PendingLowSpaceJob?>(null) }
+    var moltSavedRecoveryRequest by remember { mutableStateOf<QuarantinedLowSpaceJob?>(null) }
     var showDrawerGuidePrompt by remember { mutableStateOf(false) }
     var showDrawerGuideOverlay by remember { mutableStateOf(false) }
     var lastGuideCompleted by remember { mutableStateOf<Boolean?>(null) }
@@ -1125,6 +1129,12 @@ internal fun AppShell(
                 saveIncomingArchives = settings?.saveIncomingArchives == true,
                 externalFile = externalSheetFile,
                 onExternalHandled = { externalSheetFile = null },
+                moltRecoveryRequest = moltRecoveryRequest,
+                moltSavedRecoveryRequest = moltSavedRecoveryRequest,
+                onMoltRecoveryHandled = {
+                    moltRecoveryRequest = null
+                    moltSavedRecoveryRequest = null
+                },
                 barLifted = currentBarLifted,
 
                 showMenuButton = !isExpanded,
@@ -1197,7 +1207,26 @@ internal fun AppShell(
             ProcessesScreen(
                 onBack = { navController.popBackStack() },
                 barLifted = currentBarLifted,
-
+                onOpenMoltRecovery = { job ->
+                    // Open the recorded source directly; its parent can require a
+                    // persisted SAF/elevated grant and need not be browsable here.
+                    moltRecoveryRequest = job
+                    moltSavedRecoveryRequest = null
+                    navController.navigate(RootRoute.BROWSER) {
+                        popUpTo(navController.graph.startDestinationId) { saveState = true }
+                        launchSingleTop = true
+                        restoreState = true
+                    }
+                },
+                onOpenSavedMoltRecovery = { saved ->
+                    moltRecoveryRequest = null
+                    moltSavedRecoveryRequest = saved
+                    navController.navigate(RootRoute.BROWSER) {
+                        popUpTo(navController.graph.startDestinationId) { saveState = true }
+                        launchSingleTop = true
+                        restoreState = true
+                    }
+                }
             )
         }
         composable(RootRoute.SETTINGS) {

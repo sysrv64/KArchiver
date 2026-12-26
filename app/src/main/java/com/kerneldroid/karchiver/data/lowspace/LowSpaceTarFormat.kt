@@ -28,7 +28,11 @@ internal data class StoredMember(
     val rarReplayStart: Long = -1,
     /** GNU PAX sparse extents, in logical offset/length pairs. */
     val tarSparse: TarSparseLayout? = null,
-    val modifiedMillis: Long? = null
+    val modifiedMillis: Long? = null,
+    val rarHidden: RarHiddenHeader? = null,
+    val rarStoredParts: List<RarStoredFragment>? = null,
+    /** Normalized virtual file header for a verified non-solid compressed volume member. */
+    val rarVolumeCompressedHeader: ByteArray? = null
 )
 
 internal class TarSparseLayout(
@@ -50,7 +54,10 @@ internal class StoredArchive(
     // Non-null when retained filenames must remain password protected.
     val sevenZHeaderKdf: Int? = null,
     val rarRecovery: LowSpaceRar5.Recovery? = null,
-    val sevenZIndexProof: SevenZIndexProof? = null
+    val sevenZIndexProof: SevenZIndexProof? = null,
+    val rarHidden: RarHiddenHeader? = null,
+    val rarLegacyRecovery: LowSpaceLegacyRarRecovery.Profile? = null,
+    val rarVolumeSet: Boolean = false
 )
 
 private const val TAR_BLOCK = 512L

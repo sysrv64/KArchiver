@@ -2,6 +2,8 @@ package com.kerneldroid.karchiver.data.lowspace
 
 import java.io.File
 
+enum class LowSpaceAdvisoryLock { ACQUIRED, BUSY, UNAVAILABLE }
+
 /**
  * A capability for one already authorized, regular archive. The owner keeps it open for the whole
  * operation and closes it afterward. The engine never reopens its path under the app UID.
@@ -15,6 +17,9 @@ interface LowSpaceArchiveAccess : RandomAccessSource {
     val writable: Boolean get() = true
 
     fun verifyNamedSource(): Boolean
+    /** Nonblocking cooperative exclusive lock, held until this pinned source is closed.
+     * This is not protection against writers that ignore advisory locking. */
+    fun tryExclusiveLock(): LowSpaceAdvisoryLock = LowSpaceAdvisoryLock.UNAVAILABLE
     fun writeFully(offset: Long, buffer: ByteArray, srcOffset: Int, count: Int)
     fun truncate(newLength: Long)
     fun sync()

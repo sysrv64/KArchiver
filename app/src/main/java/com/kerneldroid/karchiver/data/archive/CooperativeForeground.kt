@@ -17,6 +17,7 @@ internal object CooperativeForeground {
     private val lock = Any()
     private val waiting = HashMap<Long, CompletableDeferred<CooperativeAdmission>>()
     private val regularWorkers = HashSet<Long>()
+    private var directMutationWorkers = 0
 
     @Volatile
     private var maintenanceActive = false
@@ -53,7 +54,8 @@ internal object CooperativeForeground {
         val reply = waiting.remove(id) ?: return@synchronized false
         val admission = when {
             !promoted -> CooperativeAdmission.UNAVAILABLE
-            regularWorkPending || regularWorkers.isNotEmpty() || hasExclusiveWork -> CooperativeAdmission.BUSY
+            regularWorkPending || regularWorkers.isNotEmpty() || directMutationWorkers > 0 ||
+                hasExclusiveWork -> CooperativeAdmission.BUSY
             else -> CooperativeAdmission.READY
         }
         if (admission == CooperativeAdmission.READY) activeTaskId = id
@@ -74,13 +76,31 @@ internal object CooperativeForeground {
     /** Explicit journal rollback can write the source without a background task. */
     suspend fun <T : Any> withMaintenance(action: suspend () -> T): T? {
         synchronized(lock) {
-            if (hasExclusiveWork || regularWorkers.isNotEmpty()) return null
+            if (hasExclusiveWork || regularWorkers.isNotEmpty() || directMutationWorkers > 0) return null
             maintenanceActive = true
         }
         return try {
             action()
         } finally {
             synchronized(lock) { maintenanceActive = false }
+        }
+    }
+
+    /**
+     * File-manager mutations that do not use ArchiveService still participate
+     * in Molt admission. Ordinary work may coexist; an in-progress Molt cut
+     * or journal maintenance may not. Pin the lease through the entire
+     * asynchronous mutation, including cancellation/cleanup.
+     */
+    suspend fun <T : Any> withDirectMutation(action: suspend () -> T): T? {
+        synchronized(lock) {
+            if (hasExclusiveWork) return null
+            directMutationWorkers++
+        }
+        return try {
+            action()
+        } finally {
+            synchronized(lock) { directMutationWorkers-- }
         }
     }
 

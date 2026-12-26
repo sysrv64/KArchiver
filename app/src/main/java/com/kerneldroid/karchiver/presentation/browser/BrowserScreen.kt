@@ -8,6 +8,7 @@ package com.kerneldroid.karchiver.presentation.browser
 
 import android.content.pm.ResolveInfo
 import android.net.Uri
+import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -37,6 +38,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
@@ -88,6 +91,10 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.kerneldroid.karchiver.R
+import com.kerneldroid.karchiver.data.lowspace.PendingLowSpaceJob
+import com.kerneldroid.karchiver.data.lowspace.QuarantinedLowSpaceJob
+import com.kerneldroid.karchiver.data.lowspace.MoltSfxSelection
+import com.kerneldroid.karchiver.data.lowspace.isMoltSfxName
 import com.kerneldroid.karchiver.data.FileItem
 import com.kerneldroid.karchiver.data.FormatRegistry
 import com.kerneldroid.karchiver.data.archive.TaskStatus
@@ -122,6 +129,9 @@ fun BrowserScreen(
     saveIncomingArchives: Boolean = false,
     externalFile: File? = null,
     onExternalHandled: () -> Unit = {},
+    moltRecoveryRequest: PendingLowSpaceJob? = null,
+    moltSavedRecoveryRequest: QuarantinedLowSpaceJob? = null,
+    onMoltRecoveryHandled: () -> Unit = {},
     barLifted: Boolean,
 
     showMenuButton: Boolean = true,
@@ -207,6 +217,61 @@ fun BrowserScreen(
     var openWithOriginalFile by remember { mutableStateOf<File?>(null) }
     var openWithApps by remember { mutableStateOf<List<ResolveInfo>>(emptyList()) }
     var pendingExtract by remember { mutableStateOf<File?>(null) }
+    var pendingMoltRecovery by remember { mutableStateOf<PendingLowSpaceJob?>(null) }
+    var pendingMoltSavedRecovery by remember { mutableStateOf<QuarantinedLowSpaceJob?>(null) }
+    var pendingMoltSfx by remember { mutableStateOf<MoltSfxSelection?>(null) }
+    var sfxProbeRequest by remember { mutableStateOf<File?>(null) }
+    val forcedProviders by vm.forcedSaf.collectAsStateWithLifecycle()
+    fun showExtract(
+        file: File?, recovery: PendingLowSpaceJob? = null, sfx: MoltSfxSelection? = null,
+        savedRecovery: QuarantinedLowSpaceJob? = null
+    ) {
+        sfxProbeRequest = null
+        pendingMoltRecovery = recovery
+        pendingMoltSavedRecovery = savedRecovery
+        pendingMoltSfx = sfx
+        pendingExtract = file
+    }
+    LaunchedEffect(sfxProbeRequest, state.currentDir, state.selected, volumes, forcedProviders) {
+        val requested = sfxProbeRequest ?: return@LaunchedEffect
+        if (state.selected != setOf(requested.absolutePath)) {
+            sfxProbeRequest = null
+            return@LaunchedEffect
+        }
+        val proof = probeBrowserMoltSfx(requested, volumes, forcedProviders)
+        if (sfxProbeRequest != requested || vm.state.value.selected != setOf(requested.absolutePath)) return@LaunchedEffect
+        sfxProbeRequest = null
+        if (proof == null) {
+            scope.launch { snackbar.showSnackbar(context.getString(R.string.low_space_zip_sfx_not_supported)) }
+        } else {
+            vm.clearSelection()
+            showExtract(proof.archive, sfx = proof)
+        }
+    }
+    if (sfxProbeRequest != null) {
+        AlertDialog(
+            onDismissRequest = { sfxProbeRequest = null },
+            title = { Text(stringResource(R.string.low_space_zip_inspect_sfx)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(stringResource(R.string.low_space_zip_sfx_scanning))
+                    LinearWavyProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { sfxProbeRequest = null }) { Text(stringResource(R.string.action_cancel)) }
+            }
+        )
+    }
+    LaunchedEffect(moltRecoveryRequest, moltSavedRecoveryRequest) {
+        val saved = moltSavedRecoveryRequest
+        val job = saved?.job ?: moltRecoveryRequest ?: return@LaunchedEffect
+        vm.closePreview()
+        vm.closeVerify()
+        vm.clearSelection()
+        showExtract(File(job.archivePath), recovery = if (saved == null) job else null, savedRecovery = saved)
+        onMoltRecoveryHandled()
+    }
     var pendingBatchExtract by remember { mutableStateOf<List<File>>(emptyList()) }
     var createKind by remember { mutableStateOf<CreateKind?>(null) }
     var fabMenuExpanded by rememberSaveable { mutableStateOf(false) }
@@ -254,7 +319,7 @@ fun BrowserScreen(
             item.isDirectory -> vm.navigateTo(item.file)
             FormatRegistry.isArchiveFile(item.name) -> {
                 vm.recordInteraction(item.file)
-                pendingExtract = item.file
+                showExtract(item.file)
             }
             else -> vm.openFile(context, item.file)
         }
@@ -281,7 +346,7 @@ fun BrowserScreen(
                     item.isDirectory -> vm.navigateTo(item.file)
                     FormatRegistry.isArchiveFile(item.name) -> {
                         vm.recordInteraction(item.file)
-                        pendingExtract = item.file
+                        showExtract(item.file)
                     }
                     else -> vm.openFile(context, item.file)
                 }
@@ -379,7 +444,7 @@ fun BrowserScreen(
                 !searchActive && event.isCtrlPressed && event.isShiftPressed && event.key == Key.Z && state.canRedo -> {
                     vm.redo { r ->
                         if (r.isFailure) {
-                            scope.launch { snackbar.showSnackbar(context.getString(R.string.browser_redo_failed)) }
+                            scope.launch { snackbar.showSnackbar(context.getString(vm.archiveOpMessage(r.exceptionOrNull(), R.string.browser_redone, R.string.browser_redo_failed))) }
                         }
                     }
                     true
@@ -387,7 +452,7 @@ fun BrowserScreen(
                 !searchActive && event.isCtrlPressed && !event.isShiftPressed && event.key == Key.Z && state.canUndo -> {
                     vm.undo { r ->
                         if (r.isFailure) {
-                            scope.launch { snackbar.showSnackbar(context.getString(R.string.browser_undo_failed)) }
+                            scope.launch { snackbar.showSnackbar(context.getString(vm.archiveOpMessage(r.exceptionOrNull(), R.string.browser_undone, R.string.browser_undo_failed))) }
                         }
                     }
                     true
@@ -525,7 +590,7 @@ fun BrowserScreen(
                                             scope.launch {
                                                 val res = snackbar.showSnackbar(
                                                     message = context.getString(
-                                                        if (r.isSuccess) R.string.browser_undone else R.string.browser_undo_failed
+                                                        vm.archiveOpMessage(r.exceptionOrNull(), R.string.browser_undone, R.string.browser_undo_failed)
                                                     ),
                                                     actionLabel = if (r.isSuccess) context.getString(R.string.action_redo) else null,
                                                     duration = SnackbarDuration.Short
@@ -540,7 +605,7 @@ fun BrowserScreen(
                                             scope.launch {
                                                 snackbar.showSnackbar(
                                                     context.getString(
-                                                        if (r.isSuccess) R.string.browser_redone else R.string.browser_redo_failed
+                                                        vm.archiveOpMessage(r.exceptionOrNull(), R.string.browser_redone, R.string.browser_redo_failed)
                                                     )
                                                 )
                                             }
@@ -921,7 +986,7 @@ fun BrowserScreen(
                     onCompress = { showCompressDialog = true },
                     onExtract = {
                         if (selectedArchives.size == 1) {
-                            pendingExtract = selectedArchives.first().file
+                            showExtract(selectedArchives.first().file)
                         } else if (selectedArchives.size > 1) {
                             pendingBatchExtract = selectedArchives.map { it.file }
                         }
@@ -999,6 +1064,10 @@ fun BrowserScreen(
                                     }
                                 }
                             },
+                            onInspectMoltSfx = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+                                single != null && selectedItems.singleOrNull()?.isDirectory == false &&
+                                isMoltSfxName(single.name)
+                            ) { { sfxProbeRequest = single } } else null,
                             onCopyPath = {
                                 copyPaths(context, files, quoteCopyPath)
                                 scope.launch {
@@ -1063,7 +1132,7 @@ fun BrowserScreen(
             onDismiss = vm::closePreview,
             onExitToFolder = {
                 vm.closePreview()
-                if (pendingExtract == file) pendingExtract = null
+                if (pendingExtract == file) showExtract(null)
                 if (externalFile == file) onExternalHandled()
                 vm.navigateTo(it)
             },
@@ -1102,7 +1171,7 @@ fun BrowserScreen(
         externalFile = externalFile,
         archiveChildOpen = preview.file != null || pendingExtract != null,
         onExternalHandled = onExternalHandled,
-        onPendingExtractChange = { pendingExtract = it },
+        onPendingExtractChange = { showExtract(it) },
         verify = verify,
         activeOp = activeOp,
         dialogVisible = dialogVisible,
@@ -1129,12 +1198,16 @@ fun BrowserScreen(
         vm = vm,
         currentDir = state.currentDir,
         pendingExtract = pendingExtract,
+        requestedRecovery = pendingMoltRecovery,
+        requestedSavedRecovery = pendingMoltSavedRecovery,
+        sfxSelection = pendingMoltSfx,
         previewVisible = preview.file != null,
         onPendingExtractChange = {
-            pendingExtract = it
+            showExtract(it)
             if (it == null) extractVerifyInline = false
         },
         verify = verify,
+        onOpenRecordedRecovery = { job -> showExtract(File(job.archivePath), job) },
         onInlineVerifyChange = { extractVerifyInline = it },
         onExtractionSubmitted = { file -> if (externalFile == file) onExternalHandled() },
         snackbar = snackbar,

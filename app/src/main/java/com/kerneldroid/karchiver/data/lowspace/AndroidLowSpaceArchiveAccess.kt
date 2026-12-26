@@ -38,6 +38,12 @@ internal class AndroidLowSpaceArchiveAccess private constructor(
         false
     }
 
+    override fun tryExclusiveLock(): LowSpaceAdvisoryLock {
+        if (!writable) return LowSpaceAdvisoryLock.UNAVAILABLE
+        pinnedStat()
+        return LowSpaceRustBridge.tryExclusiveLockFd(descriptor.fd)
+    }
+
     override fun readFully(offset: Long, buffer: ByteArray, dstOffset: Int, count: Int) {
         checkRange(offset, buffer.size, dstOffset, count)
         var done = 0
@@ -142,14 +148,7 @@ internal class AndroidLowSpaceArchiveAccess private constructor(
             writable: Boolean,
             verifyNamed: () -> Boolean,
         ): AndroidLowSpaceArchiveAccess {
-            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
-                throw IOException("Privileged in-place extraction requires Android 11 or later")
-            }
-            val flags = retryInterrupted { Os.fcntlInt(descriptor.fileDescriptor, OsConstants.F_GETFL, 0) }
-            val mode = flags and OsConstants.O_ACCMODE
-            if ((mode != OsConstants.O_RDONLY && mode != OsConstants.O_RDWR) ||
-                (writable && (mode != OsConstants.O_RDWR || (flags and OsConstants.O_APPEND) != 0))
-            ) {
+            if (!moltDescriptorModeAllows(moltDescriptorStatusFlags(descriptor), writable)) {
                 throw IOException("The archive descriptor mode does not permit the selected operation")
             }
             return AndroidLowSpaceArchiveAccess(archive, descriptor, actorId, device, inode, writable, verifyNamed)

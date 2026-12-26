@@ -12,10 +12,14 @@ import java.time.ZoneOffset
 internal object MoltFileTimes {
     private const val MIN_MILLIS = -62_135_596_800_000L // year 1
     private const val MAX_MILLIS = 253_402_300_799_999L // year 9999
+    private const val FILETIME_UNIX_OFFSET_MILLIS = 11_644_473_600_000L
+
+    data class Rar5TimeHint(val declared: Boolean = false, val millis: Long? = null)
+    data class NtfsTimeHint(val declared: Boolean = false, val millis: Long? = null)
 
     data class ZipTimeHint(
         val declared: Boolean = false, val millis: Long? = null,
-        val unsignedMillis: Long? = null
+        val unsignedMillis: Long? = null, val ntfs: NtfsTimeHint = NtfsTimeHint()
     )
 
     private fun bounded(millis: Long): Long? = millis.takeIf { it in MIN_MILLIS..MAX_MILLIS }
@@ -24,6 +28,36 @@ internal object MoltFileTimes {
         bounded(Math.multiplyExact(seconds, 1000L))
     } catch (_: ArithmeticException) {
         null
+    }
+
+    /** Windows FILETIME (also 7z timestamps) is an unsigned count of 100 ns
+     * ticks since 1601-01-01 UTC. Valid civil dates fit a nonnegative Long;
+     * an unsigned value with its top bit set is well outside our date range. */
+    fun fileTimeMillis(ticks: Long): Long? = if (ticks < 0L) null
+    else bounded(ticks / 10_000L - FILETIME_UNIX_OFFSET_MILLIS)
+
+    /** RAR5 stores Unix seconds as uint32, including dates after 2038. */
+    fun rar5UnixMillis(seconds: Long, nanos: Long = 0L): Long? =
+        if (seconds !in 0L..0xffff_ffffL || nanos !in 0L..999_999_999L) null
+        else bounded(seconds * 1000L + nanos / 1_000_000L)
+
+    fun rar5ModifiedMillis(baseSeconds: Long?, extra: Rar5TimeHint): Long? {
+        if (!extra.declared) return baseSeconds?.let { rar5UnixMillis(it) }
+        // An inconsistent or out-of-range explicit time is not authoritative.
+        // Keep the output bytes but omit this optional metadata.
+        val millis = extra.millis ?: return null
+        return millis.takeIf { baseSeconds == null || Math.floorDiv(it, 1000L) == baseSeconds }
+    }
+
+    /** The legacy RAR4 DOS mtime is local wall time. Its extended record can
+     * add an odd second and top bytes of a fractional 100 ns tick count. */
+    fun rar4ModifiedMillis(dos: Long, extraMode: Int, fractionTicks: Int, zone: ZoneId?): Long? {
+        if (zone == null || fractionTicks !in 0..9_999_999) return null
+        val base = zipDosMillis((dos ushr 16).toInt() and 0xffff, dos.toInt() and 0xffff, zone) ?: return null
+        val extra = if (extraMode and 8 != 0) {
+            (if (extraMode and 4 != 0) 1000L else 0L) + fractionTicks / 10_000L
+        } else 0L
+        return bounded(base + extra)
     }
 
     /** Info-ZIP UT extra field: the first optional timestamp is signed UTC seconds.
@@ -42,6 +76,33 @@ internal object MoltFileTimes {
         )
     }
 
+    /** PKWARE APPNOTE 4.5.5: four reserved bytes, then length-framed
+     * attribute records. Tag 1 contains three little-endian FILETIMEs.
+     * Only the modification time is restored; unknown attributes are ignored. */
+    fun zipNtfsTime(bytes: ByteArray, start: Int, length: Int): NtfsTimeHint {
+        val invalid = NtfsTimeHint(declared = true)
+        if (length < 4 || start < 0 || start > bytes.size - length) return invalid
+        if ((start until start + 4).any { bytes[it] != 0.toByte() }) return invalid
+        val end = start + length
+        var at = start + 4
+        var modified = NtfsTimeHint()
+        while (at < end) {
+            if (end - at < 4) return invalid
+            val tag = (bytes[at].toInt() and 255) or ((bytes[at + 1].toInt() and 255) shl 8)
+            val size = (bytes[at + 2].toInt() and 255) or ((bytes[at + 3].toInt() and 255) shl 8)
+            at += 4
+            if (size > end - at) return invalid
+            if (tag == 1) {
+                if (modified.declared || size != 24) return invalid
+                var ticks = 0L
+                for (i in 0..7) ticks = ticks or ((bytes[at + i].toLong() and 255L) shl (8 * i))
+                modified = NtfsTimeHint(declared = true, millis = fileTimeMillis(ticks))
+            }
+            at += size
+        }
+        return modified
+    }
+
     fun zipModifiedMillis(
         central: ZipTimeHint, local: ZipTimeHint, date: Int, time: Int, zone: ZoneId?
     ): Long? {
@@ -49,6 +110,18 @@ internal object MoltFileTimes {
         // an apparently authoritative DOS date. It is only an optional attribute.
         if ((central.declared && central.millis == null) || (local.declared && local.millis == null)) return null
         if (central.millis != null && local.millis != null && central.millis != local.millis) return null
+        if ((central.ntfs.declared && central.ntfs.millis == null) || (local.ntfs.declared && local.ntfs.millis == null)) return null
+        if (central.ntfs.millis != null && local.ntfs.millis != null && central.ntfs.millis != local.ntfs.millis) return null
+        (central.ntfs.millis ?: local.ntfs.millis)?.let { highPrecision ->
+            // UTC FILETIME disambiguates the signed/unsigned UT extension,
+            // and supplies sub-second precision. Do not guess if explicit
+            // times disagree even at the UT extension's one-second precision.
+            val wholeSecond = Math.floorDiv(highPrecision, 1000L) * 1000L
+            for (utc in listOf(central, local)) {
+                if (utc.declared && wholeSecond != utc.millis && wholeSecond != utc.unsignedMillis) return null
+            }
+            return highPrecision
+        }
         val hint = if (central.millis != null) central else local
         // Some real Info-ZIP writers encode 2038–2106 as unsigned seconds
         // in the same 32-bit UT field. Never turn such a date into a time
@@ -157,6 +230,10 @@ internal object MoltFileTimes {
             // This is metadata only. Do not use a pathname-based fallback when
             // the FD-checked native path is unavailable or the filesystem refuses.
             try {
+                // Store-only operations may never have needed the lazy JNI
+                // loader before staging. Do not silently miss their mtime
+                // on first use, even when the native library is available.
+                if (bounded(millis) == null || !RustBridge.isLoaded()) return
                 RustBridge.lowspaceSetNewFileMtime(file.absolutePath, identity.device, identity.inode, size, millis)
             } catch (_: Exception) {
                 // Unsupported time or storage type; payload proof remains mandatory.

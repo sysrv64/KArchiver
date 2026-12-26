@@ -15,6 +15,10 @@ import android.system.Os
 import android.system.OsConstants
 import android.system.StructStat
 import com.kerneldroid.karchiver.R
+import com.kerneldroid.karchiver.data.archive.moltMutationMessageRes
+import com.kerneldroid.karchiver.data.lowspace.MoltMutationDenied
+import com.kerneldroid.karchiver.data.lowspace.withMoltFileMutation
+import com.kerneldroid.karchiver.data.lowspace.withMoltOpaqueFileMutation
 import com.kerneldroid.karchiver.data.elevation.ElevatedFS
 import com.kerneldroid.karchiver.data.elevation.NightzukuEngine
 import com.kerneldroid.karchiver.data.elevation.RootEngine
@@ -92,6 +96,27 @@ class KArchiverTextBackend internal constructor(
         }
     }
 
+    /**
+     * Text editing and archive-entry JNI writes do not use ArchiveService.
+     * Hold Molt admission through the actual save, including its atomic
+     * replacement/cleanup. An opaque granted URI cannot prove its local
+     * target while a recovery record protects an archive.
+     */
+    private suspend fun <T> guardMoltTextSave(
+        target: File?,
+        action: suspend () -> T,
+    ): T {
+        val guarded = if (target != null) {
+            withMoltFileMutation(appContext.noBackupFilesDir, listOf(target)) { Result.success(action()) }
+        } else {
+            withMoltOpaqueFileMutation(appContext.noBackupFilesDir) { Result.success(action()) }
+        }
+        return guarded.getOrElse { error ->
+            if (error is MoltMutationDenied) throw IOException(appContext.getString(moltMutationMessageRes(error)), error)
+            throw error
+        }
+    }
+
     override suspend fun saveDocument(
         source: TextDocumentSource,
         bytes: ByteArray,
@@ -115,24 +140,26 @@ class KArchiverTextBackend internal constructor(
                     ) {
                         error("Archive is read-only")
                     }
-                    if (!RustBridge.isLoaded()) error("Native engine unavailable")
-                    val taskId = KArchiverTaskIdAllocator.next()
-                    withWipedPasswordSource(null, passwordChars) { pwBytes ->
-                        RustBridge.updateArchiveEntryBytes(
-                            taskId = taskId,
-                            archivePath = canonArchive.absolutePath,
-                            entryName = source.entryPath,
-                            content = bytes,
-                            password = pwBytes
+                    guardMoltTextSave(canonArchive) {
+                        if (!RustBridge.isLoaded()) error("Native engine unavailable")
+                        val taskId = KArchiverTaskIdAllocator.next()
+                        withWipedPasswordSource(null, passwordChars) { pwBytes ->
+                            RustBridge.updateArchiveEntryBytes(
+                                taskId = taskId,
+                                archivePath = canonArchive.absolutePath,
+                                entryName = source.entryPath,
+                                content = bytes,
+                                password = pwBytes
+                            )
+                        }
+                        lastSaveNotice.set(
+                            formatArchiveEditSecurityNotice(
+                                appContext,
+                                RustBridge.consumeArchiveEditNotice(taskId)
+                            )
                         )
+                        TextAccessMode.ARCHIVE_EDITABLE
                     }
-                    lastSaveNotice.set(
-                        formatArchiveEditSecurityNotice(
-                            appContext,
-                            RustBridge.consumeArchiveEditNotice(taskId)
-                        )
-                    )
-                    TextAccessMode.ARCHIVE_EDITABLE
                 }
                 is TextDocumentSource.LocalFile -> {
                     checkTextSize(bytes.size.toLong())
@@ -145,20 +172,22 @@ class KArchiverTextBackend internal constructor(
                     if (isAndroidSystemPath(canonFile.absolutePath)) {
                         error("Root/system directories are read-only in KArchiver Text")
                     }
-                    if (canonFile.canWrite() || (!canonFile.exists() && canonFile.parentFile?.canWrite() == true)) {
-                        writeAtomicLocal(canonFile, bytes)
-                        TextAccessMode.LOCAL_WRITABLE
-                    } else {
-                        val settings = settingsRepo.settings.first()
-                        val shizuku = shizukuOnlyEngine(settings.elevationMode)
-                        if (shizuku != null &&
-                            isAndroidDataOrObbPath(canonFile.absolutePath) &&
-                            canUseElevatedForPath(canonFile.absolutePath, write = true, settings.elevatedScopes)
-                        ) {
-                            writeAtomicShizuku(shizuku, canonFile, bytes)
-                            TextAccessMode.SHIZUKU_WRITABLE
+                    guardMoltTextSave(canonFile) {
+                        if (canonFile.canWrite() || (!canonFile.exists() && canonFile.parentFile?.canWrite() == true)) {
+                            writeAtomicLocal(canonFile, bytes)
+                            TextAccessMode.LOCAL_WRITABLE
                         } else {
-                            error("File is not writable")
+                            val settings = settingsRepo.settings.first()
+                            val shizuku = shizukuOnlyEngine(settings.elevationMode)
+                            if (shizuku != null &&
+                                isAndroidDataOrObbPath(canonFile.absolutePath) &&
+                                canUseElevatedForPath(canonFile.absolutePath, write = true, settings.elevatedScopes)
+                            ) {
+                                writeAtomicShizuku(shizuku, canonFile, bytes)
+                                TextAccessMode.SHIZUKU_WRITABLE
+                            } else {
+                                error("File is not writable")
+                            }
                         }
                     }
                 }
@@ -177,9 +206,11 @@ class KArchiverTextBackend internal constructor(
                                 if (bytes.size.toLong() > MAX_TEXT_BYTES) {
                                     throw ExternalSaveException(ExternalSaveException.Outcome.TOO_LARGE)
                                 }
-                                when (binding.route) {
-                                    ExternalEditRoute.LOCAL_FILE -> saveVerifiedLocalDocument(uri, binding, bytes)
-                                    ExternalEditRoute.MEDIA_STORE -> saveVerifiedMediaStoreDocument(uri, binding, bytes)
+                                guardMoltTextSave(File(binding.path)) {
+                                    when (binding.route) {
+                                        ExternalEditRoute.LOCAL_FILE -> saveVerifiedLocalDocument(uri, binding, bytes)
+                                        ExternalEditRoute.MEDIA_STORE -> saveVerifiedMediaStoreDocument(uri, binding, bytes)
+                                    }
                                 }
                             } catch (e: ExternalSaveException) {
                                 if (e.invalidatesSession) externalEditSessions.put(source, binding.copy(needsReopen = true))
@@ -190,14 +221,16 @@ class KArchiverTextBackend internal constructor(
                         return@runCatching TextAccessMode.LOCAL_WRITABLE
                     }
                     checkTextSize(bytes.size.toLong())
-                    val out = runCatching { appContext.contentResolver.openOutputStream(uri, "wt") }.getOrNull()
-                        ?: runCatching { appContext.contentResolver.openOutputStream(uri, "rwt") }.getOrNull()
-                        ?: error("Cannot open URI for truncated writing")
-                    out.use {
-                        it.write(bytes)
-                        it.flush()
+                    guardMoltTextSave(target = null) {
+                        val out = runCatching { appContext.contentResolver.openOutputStream(uri, "wt") }.getOrNull()
+                            ?: runCatching { appContext.contentResolver.openOutputStream(uri, "rwt") }.getOrNull()
+                            ?: error("Cannot open URI for truncated writing")
+                        out.use {
+                            it.write(bytes)
+                            it.flush()
+                        }
+                        TextAccessMode.LOCAL_WRITABLE
                     }
-                    TextAccessMode.LOCAL_WRITABLE
                 }
                 is TextDocumentSource.Scratch -> error("Use Save As for untitled documents")
             }
@@ -229,27 +262,29 @@ class KArchiverTextBackend internal constructor(
             if (isOwnPrivatePath(canonTarget.absolutePath) || isAndroidSystemPath(canonTarget.absolutePath)) {
                 error("Cannot save into protected directories")
             }
-            val settings = settingsRepo.settings.first()
-            val shizuku = shizukuOnlyEngine(settings.elevationMode)
-            val mode = if (canonDir.canWrite()) {
-                if (!overwrite && canonTarget.exists()) {
-                    error("Target file already exists")
+            guardMoltTextSave(canonTarget) {
+                val settings = settingsRepo.settings.first()
+                val shizuku = shizukuOnlyEngine(settings.elevationMode)
+                val mode = if (canonDir.canWrite()) {
+                    if (!overwrite && canonTarget.exists()) {
+                        error("Target file already exists")
+                    }
+                    writeAtomicLocal(canonTarget, bytes, overwrite)
+                    TextAccessMode.LOCAL_WRITABLE
+                } else if (shizuku != null &&
+                    isAndroidDataOrObbPath(canonTarget.absolutePath) &&
+                    canUseElevatedForPath(canonTarget.absolutePath, write = true, settings.elevatedScopes)
+                ) {
+                    if (!overwrite && shizuku.stat(canonTarget.absolutePath) != null) {
+                        error("Target file already exists")
+                    }
+                    writeAtomicShizuku(shizuku, canonTarget, bytes, overwrite)
+                    TextAccessMode.SHIZUKU_WRITABLE
+                } else {
+                    error("Target directory is not writable")
                 }
-                writeAtomicLocal(canonTarget, bytes, overwrite)
-                TextAccessMode.LOCAL_WRITABLE
-            } else if (shizuku != null &&
-                isAndroidDataOrObbPath(canonTarget.absolutePath) &&
-                canUseElevatedForPath(canonTarget.absolutePath, write = true, settings.elevatedScopes)
-            ) {
-                if (!overwrite && shizuku.stat(canonTarget.absolutePath) != null) {
-                    error("Target file already exists")
-                }
-                writeAtomicShizuku(shizuku, canonTarget, bytes, overwrite)
-                TextAccessMode.SHIZUKU_WRITABLE
-            } else {
-                error("Target directory is not writable")
+                TextDocumentSource.LocalFile(canonTarget.absolutePath, mode)
             }
-            TextDocumentSource.LocalFile(canonTarget.absolutePath, mode)
         }
     }
 

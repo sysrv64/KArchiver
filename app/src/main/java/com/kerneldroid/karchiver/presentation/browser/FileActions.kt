@@ -145,7 +145,8 @@ fun FileOverflowMenu(
     onOpenWith: (() -> Unit)?,
     onCopyPath: (() -> Unit)? = null,
     copyPathLabel: String? = null,
-    showProperties: Boolean = single
+    showProperties: Boolean = single,
+    onInspectMoltSfx: (() -> Unit)? = null,
 ) {
     var showFavSubmenu by remember { mutableStateOf(false) }
     LaunchedEffect(expanded) {
@@ -154,7 +155,8 @@ fun FileOverflowMenu(
     val hasFavActions = favoriteState != null && onAddFavorites != null && onRemoveFavorites != null
     val showTopGroup = showProperties || (single && onRename != null) ||
         (!single && onBatchRename != null) || hasFavActions
-    val showBottomGroup = onShare != null || (single && onOpenWith != null) || onCopyPath != null
+    val showBottomGroup = onShare != null || (single && onOpenWith != null) || onCopyPath != null ||
+        (single && onInspectMoltSfx != null)
     DropdownMenuPopup(
         expanded = expanded && !showFavSubmenu,
         onDismissRequest = onDismiss
@@ -251,6 +253,13 @@ fun FileOverflowMenu(
                         text = { Text(stringResource(R.string.action_open_with)) },
                         trailingIcon = { Icon(AppSymbols.OpenInNew, null, Modifier.size(20.dp)) },
                         onClick = { onDismiss(); onOpenWith() }
+                    )
+                }
+                if (single && onInspectMoltSfx != null) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.low_space_zip_inspect_sfx)) },
+                        trailingIcon = { Icon(AppSymbols.FolderZip, null, Modifier.size(20.dp)) },
+                        onClick = { onDismiss(); onInspectMoltSfx() }
                     )
                 }
                 if (onCopyPath != null) {
@@ -513,6 +522,9 @@ internal fun formatMutationFailure(
     error: Throwable?,
     isRename: Boolean = false
 ): String {
+    if (error is com.kerneldroid.karchiver.data.lowspace.MoltMutationDenied) {
+        return context.getString(com.kerneldroid.karchiver.data.archive.moltMutationMessageRes(error))
+    }
     if (error is java.nio.file.FileAlreadyExistsException) {
         return context.getString(R.string.browser_name_already_exists)
     }

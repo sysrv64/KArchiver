@@ -810,7 +810,10 @@ internal fun showDeleteResultSnackbar(
             message = if (result.isSuccess) {
                 context.getString(if (trash) R.string.browser_moved_to_trash else R.string.browser_deleted)
             } else {
-                result.exceptionOrNull()?.message ?: context.getString(R.string.browser_delete_failed)
+                val error = result.exceptionOrNull()
+                if (error is com.kerneldroid.karchiver.data.lowspace.MoltMutationDenied) {
+                    context.getString(com.kerneldroid.karchiver.data.archive.moltMutationMessageRes(error))
+                } else error?.message ?: context.getString(R.string.browser_delete_failed)
             },
             actionLabel = if (result.isSuccess) context.getString(R.string.action_undo) else null,
             duration = SnackbarDuration.Short

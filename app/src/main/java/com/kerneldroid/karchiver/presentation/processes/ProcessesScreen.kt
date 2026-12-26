@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.IconButton
@@ -46,6 +47,12 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -62,9 +69,23 @@ import com.kerneldroid.karchiver.data.archive.ArchiveTask
 import com.kerneldroid.karchiver.data.archive.TaskKind
 import com.kerneldroid.karchiver.data.archive.TaskManager
 import com.kerneldroid.karchiver.data.archive.TaskStatus
+import com.kerneldroid.karchiver.data.lowspace.LowSpaceDiscardResult
+import com.kerneldroid.karchiver.data.lowspace.LowSpaceFailure
+import com.kerneldroid.karchiver.data.lowspace.LowSpacePendingStatus
+import com.kerneldroid.karchiver.data.lowspace.LowSpaceZipEngine
+import com.kerneldroid.karchiver.data.lowspace.PendingLowSpaceJob
+import com.kerneldroid.karchiver.data.lowspace.QuarantinedLowSpaceJob
+import com.kerneldroid.karchiver.data.lowspace.MoltRecoveryStage
+import com.kerneldroid.karchiver.data.lowspace.parseMoltVolumeIdentity
+import com.kerneldroid.karchiver.data.lowspace.quarantineConfirmedMoltRecovery
 import com.kerneldroid.karchiver.presentation.components.EmptyStateView
 import com.kerneldroid.karchiver.presentation.components.RoundedTopScaffold
 import com.kerneldroid.karchiver.presentation.components.SectionHeader
+import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private fun kindIcon(kind: TaskKind): AppSymbol = when (kind) {
     TaskKind.EXTRACT -> AppSymbols.FolderOpen
@@ -98,14 +119,97 @@ internal fun LiveProcesses(
     onBack: () -> Unit,
     barLifted: Boolean,
     modifier: Modifier,
-    actions: @Composable () -> Unit = {}
+    actions: @Composable () -> Unit = {},
+    onOpenMoltRecovery: (PendingLowSpaceJob) -> Unit = {},
+    onOpenSavedMoltRecovery: (QuarantinedLowSpaceJob) -> Unit = {},
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val tasks by TaskManager.tasks.collectAsStateWithLifecycle()
+    val journalDir = context.applicationContext.noBackupFilesDir
+    val engine = remember(journalDir) { LowSpaceZipEngine(journalDir) }
+    val cooperativeActive = tasks.any { it.cooperativePause && it.isActive }
+    var revision by remember { mutableIntStateOf(0) }
+    var quarantineSnapshot by remember { mutableStateOf<LowSpacePendingStatus?>(null) }
+    var quarantineInProgress by remember { mutableStateOf(false) }
+    var quarantineError by remember { mutableStateOf<Int?>(null) }
+    val recovery by produceState<ProcessesRecoverySnapshot?>(null, cooperativeActive, revision) {
+        if (cooperativeActive || android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.P) {
+            value = null
+            return@produceState
+        }
+        do {
+            val snapshot = withContext(Dispatchers.IO) {
+                val status = engine.pendingJobStatus()
+                ProcessesRecoverySnapshot(
+                    status,
+                    if (status == LowSpacePendingStatus.None) engine.listQuarantinedJobs() else emptyList()
+                )
+            }
+            value = snapshot
+            if (snapshot.status != LowSpacePendingStatus.Busy) break
+            delay(250L)
+        } while (true)
+    }
     ProcessesContent(
         onBack, barLifted, modifier, tasks, TaskManager::cancel,
-        TaskManager::remove, TaskManager::clearFinished, actions
+        TaskManager::remove, TaskManager::clearFinished, actions,
+        recovery = if (cooperativeActive || quarantineInProgress) null else recovery?.status,
+        savedRecoveries = if (cooperativeActive || quarantineInProgress) emptyList() else recovery?.saved.orEmpty(),
+        onOpenMoltRecovery = onOpenMoltRecovery,
+        onOpenSavedMoltRecovery = onOpenSavedMoltRecovery,
+        onQuarantineMoltRecovery = { quarantineSnapshot = it }
     )
+
+    quarantineSnapshot?.let { confirmed ->
+        AlertDialog(
+            onDismissRequest = { quarantineSnapshot = null },
+            title = { Text(stringResource(R.string.low_space_zip_quarantine_title)) },
+            text = { Text(stringResource(R.string.low_space_zip_quarantine_detail)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    quarantineSnapshot = null
+                    quarantineInProgress = true
+                    scope.launch {
+                        try {
+                            val result = withContext(Dispatchers.IO) {
+                                quarantineConfirmedMoltRecovery(engine, confirmed)
+                            }
+                            if (result is LowSpaceDiscardResult.Refused) {
+                                quarantineError = when (result.failure) {
+                                    LowSpaceFailure.ARCHIVE_SERVICE_BUSY -> R.string.low_space_zip_err_service_busy
+                                    LowSpaceFailure.SOURCE_CHANGED -> R.string.low_space_zip_recovery_changed
+                                    else -> R.string.low_space_zip_err_journal
+                                }
+                            }
+                        } finally {
+                            revision++
+                            quarantineInProgress = false
+                        }
+                    }
+                }) { Text(stringResource(R.string.low_space_zip_discard)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { quarantineSnapshot = null }) { Text(stringResource(R.string.action_cancel)) }
+            }
+        )
+    }
+    quarantineError?.let { message ->
+        AlertDialog(
+            onDismissRequest = { quarantineError = null },
+            title = { Text(stringResource(R.string.low_space_zip_err_journal)) },
+            text = { Text(stringResource(message)) },
+            confirmButton = {
+                TextButton(onClick = { quarantineError = null }) { Text(stringResource(R.string.action_ok)) }
+            }
+        )
+    }
 }
+
+private data class ProcessesRecoverySnapshot(
+    val status: LowSpacePendingStatus,
+    val saved: List<QuarantinedLowSpaceJob>,
+)
 
 @Composable
 internal fun ProcessesContent(
@@ -116,12 +220,19 @@ internal fun ProcessesContent(
     onCancel: (Long) -> Unit,
     onRemove: (Long) -> Unit,
     onClear: () -> Unit,
-    actions: @Composable () -> Unit
+    actions: @Composable () -> Unit,
+    recovery: LowSpacePendingStatus? = null,
+    savedRecoveries: List<QuarantinedLowSpaceJob> = emptyList(),
+    onOpenMoltRecovery: (PendingLowSpaceJob) -> Unit = {},
+    onOpenSavedMoltRecovery: (QuarantinedLowSpaceJob) -> Unit = {},
+    onQuarantineMoltRecovery: (LowSpacePendingStatus) -> Unit = {},
 ) {
     val context = LocalContext.current
     val haptics = LocalHapticFeedback.current
     val active = tasks.filter { it.isActive }
     val finished = tasks.filter { !it.isActive }
+    val hasActiveRecovery = recovery is LowSpacePendingStatus.Pending || recovery is LowSpacePendingStatus.Unreadable
+    val hasRecovery = hasActiveRecovery || savedRecoveries.isNotEmpty()
 
     RoundedTopScaffold(
         modifier = modifier,
@@ -151,7 +262,7 @@ internal fun ProcessesContent(
         }
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
-            if (active.isEmpty() && finished.isEmpty()) {
+            if (active.isEmpty() && finished.isEmpty() && !hasRecovery) {
                 ProcessesEmptyState()
             } else {
                 LazyColumn(
@@ -159,6 +270,24 @@ internal fun ProcessesContent(
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)
                 ) {
+                    if (hasActiveRecovery) {
+                        item(key = "molt-recovery") {
+                            MoltRecoveryRow(checkNotNull(recovery), onOpenMoltRecovery, onQuarantineMoltRecovery)
+                        }
+                    }
+                    if (savedRecoveries.isNotEmpty()) {
+                        item(key = "saved-molt-header") {
+                            SectionLabel(stringResource(R.string.low_space_zip_backup_recoveries), savedRecoveries.size)
+                        }
+                        itemsIndexed(savedRecoveries, key = { _, saved -> "saved-molt-${saved.id}" }) { _, saved ->
+                            MoltRecoveryRow(
+                                LowSpacePendingStatus.Pending(saved.job, discardCandidate = false),
+                                onOpen = { onOpenSavedMoltRecovery(saved) },
+                                onQuarantine = {},
+                                isBackup = true
+                            )
+                        }
+                    }
                     if (active.isNotEmpty()) {
                         item(key = "active-header") {
                             SectionLabel(stringResource(R.string.archive_section_active), active.size)
@@ -178,6 +307,76 @@ internal fun ProcessesContent(
                     item {
                         Spacer(Modifier.navigationBarsPadding())
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MoltRecoveryRow(
+    status: LowSpacePendingStatus,
+    onOpen: (PendingLowSpaceJob) -> Unit,
+    onQuarantine: (LowSpacePendingStatus) -> Unit,
+    isBackup: Boolean = false,
+) {
+    val job = (status as? LowSpacePendingStatus.Pending)?.job
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(
+                stringResource(if (isBackup) R.string.low_space_zip_backup_recovery else R.string.low_space_zip_saved_recovery),
+                style = MaterialTheme.typography.titleMedium
+            )
+            if (job == null) {
+                Text(stringResource(R.string.low_space_zip_unreadable_recovery), style = MaterialTheme.typography.bodySmall)
+                TextButton(onClick = { onQuarantine(status) }) {
+                    Text(stringResource(R.string.low_space_zip_quarantine_title))
+                }
+            } else {
+                Text(
+                    File(job.archivePath).name,
+                    style = MaterialTheme.typography.titleSmall,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    stringResource(
+                        when {
+                            job.finalCleanupAuthorized -> R.string.low_space_zip_finish_cleanup
+                            job.recoveryStage == MoltRecoveryStage.COMMITTED_REMAINDER -> R.string.low_space_zip_committed_stage
+                            else -> R.string.low_space_zip_active_stage
+                        }
+                    ),
+                    style = MaterialTheme.typography.labelLarge
+                )
+                job.sourceIdentity?.let(::parseMoltVolumeIdentity)?.let { group ->
+                    Text(
+                        stringResource(R.string.low_space_zip_split_recovery, group.inodes.size, File(job.archivePath).name),
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+                Text(job.destDir, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(
+                    stringResource(R.string.low_space_zip_stats, job.filesDone, job.filesTotal, formatBytes(job.reclaimedBytes)),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                if (job.bytesDoneExact) {
+                    Text(
+                        stringResource(R.string.low_space_zip_recovery_bytes, formatBytes(job.bytesDone)),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                TextButton(
+                    onClick = { onOpen(job) },
+                    enabled = job.journalGeneration != null && File(job.archivePath).isAbsolute
+                ) {
+                    Text(stringResource(if (isBackup) R.string.low_space_zip_review_backup else R.string.low_space_zip_open_recovery))
                 }
             }
         }

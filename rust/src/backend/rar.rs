@@ -109,8 +109,62 @@ fn molt_member_checks_size_and_crc() {
     assert!(decode_molt_member(&packed[..2], data.len(), crc).is_none());
 }
 
-const MOLT_RR_PREFIX_LIMIT: usize = 8 * 1024 * 1024;
+const MOLT_RR_PREFIX_LIMIT: usize = 32 * 1024 * 1024;
 const MOLT_RR_PAYLOAD_LIMIT: usize = 2 * 1024 * 1024 - 64 * 1024;
+// The prior 8 MiB / 20% profile produced up to forty recovery shards.
+const MOLT_RR_WORK_LIMIT: u64 = 8 * 1024 * 1024 * 40;
+// WinRAR 7 uses a bounded column span per recovery chunk. A single parity
+// row can therefore contain several RB headers, each with its own states.
+const MOLT_RR_COLUMN_BYTES: usize = 64 * 1024;
+
+#[derive(Clone, Copy)]
+struct MoltRrGeometry {
+    data_shards: usize,
+    rows: usize,
+    columns: usize,
+    header: usize,
+    canonical_row: usize,
+    framed_row: usize,
+}
+
+impl MoltRrGeometry {
+    fn from_plan(plan: rars::recovery::rar5::InlineRecoveryPlan) -> Option<Self> {
+        let data_shards: usize = plan.data_shards.try_into().ok()?;
+        let rows: usize = plan.recovery_shards.try_into().ok()?;
+        let columns: usize = plan.group_count.try_into().ok()?;
+        let header: usize = plan.header_size.try_into().ok()?;
+        if data_shards == 0
+            || rows == 0
+            || columns == 0
+            || !columns.is_multiple_of(2)
+            || header != 72usize.checked_add(data_shards.checked_mul(8)?)?
+        {
+            return None;
+        }
+        let canonical_row = header.checked_add(columns)?;
+        if plan.shard_size != canonical_row as u64 {
+            return None;
+        }
+        let chunks = columns.div_ceil(MOLT_RR_COLUMN_BYTES);
+        let framed_row = columns.checked_add(header.checked_mul(chunks)?)?;
+        Some(Self {
+            data_shards,
+            rows,
+            columns,
+            header,
+            canonical_row,
+            framed_row,
+        })
+    }
+
+    fn canonical_size(self) -> Option<usize> {
+        self.canonical_row.checked_mul(self.rows)
+    }
+
+    fn framed_size(self) -> Option<usize> {
+        self.framed_row.checked_mul(self.rows)
+    }
+}
 
 /// Limit this independent recovery profile before calling the existing
 /// codec's public recovery APIs. No password or decoded file is involved.
@@ -118,64 +172,196 @@ fn molt_rr_plan(
     prefix_len: usize,
     percent: u64,
 ) -> Option<rars::recovery::rar5::InlineRecoveryPlan> {
-    if !(16..=MOLT_RR_PREFIX_LIMIT).contains(&prefix_len) || !(1..=20).contains(&percent) {
+    if !(16..=MOLT_RR_PREFIX_LIMIT).contains(&prefix_len) || !(1..=100).contains(&percent) {
         return None;
     }
     let plan = rars::recovery::rar5::plan_inline_recovery(prefix_len as u64, percent).ok()?;
-    let payload = plan.payload_size().ok()?;
-    (payload > 0 && payload <= MOLT_RR_PAYLOAD_LIMIT as u64).then_some(plan)
+    let payload = MoltRrGeometry::from_plan(plan)?.framed_size()?;
+    let work = (prefix_len as u64).checked_mul(plan.recovery_shards)?;
+    (payload > 0 && payload <= MOLT_RR_PAYLOAD_LIMIT && work <= MOLT_RR_WORK_LIMIT).then_some(plan)
 }
 
 pub(crate) fn molt_rar5_recovery_size(prefix_len: usize, percent: u64) -> Option<usize> {
-    molt_rr_plan(prefix_len, percent)?
-        .payload_size()
-        .ok()?
-        .try_into()
-        .ok()
+    MoltRrGeometry::from_plan(molt_rr_plan(prefix_len, percent)?)?.framed_size()
+}
+
+pub(crate) fn molt_rar5_recovery_accepts_size(
+    prefix_len: usize,
+    percent: u64,
+    payload_len: usize,
+) -> bool {
+    let Some(geo) = molt_rr_plan(prefix_len, percent).and_then(MoltRrGeometry::from_plan) else {
+        return false;
+    };
+    geo.canonical_size() == Some(payload_len) || geo.framed_size() == Some(payload_len)
+}
+
+fn canonical_molt_rr(prefix: &[u8], percent: u64, geo: MoltRrGeometry) -> Option<Vec<u8>> {
+    let payload =
+        rars::recovery::rar5::build_structural_inline_recovery_data(prefix, percent).ok()?;
+    (geo.canonical_size()? == payload.len()).then_some(payload)
+}
+
+/// Frame the already-computed parity in the 64 KiB column spans used by
+/// recent WinRAR writers. Every state commits just that shard's actual
+/// slice, so a damaged range cannot be hidden in a later recovery chunk.
+/// The public rars parity encoder still supplies every GF(2^16) parity byte.
+fn frame_molt_rr_columns(prefix: &[u8], canonical: &[u8], geo: MoltRrGeometry) -> Option<Vec<u8>> {
+    use rars::recovery::rar5::{crc64_rar_state, crc64_xz};
+    if canonical.len() != geo.canonical_size()? {
+        return None;
+    }
+    let mut out = Vec::with_capacity(geo.framed_size()?);
+    // The state table depends on the protected data and column span, not
+    // on the parity row. Compute it once and reuse for every row.
+    let mut column_states = Vec::with_capacity(geo.columns.div_ceil(MOLT_RR_COLUMN_BYTES));
+    for column in (0..geo.columns).step_by(MOLT_RR_COLUMN_BYTES) {
+        let width = (geo.columns - column).min(MOLT_RR_COLUMN_BYTES);
+        let mut states = Vec::with_capacity(geo.data_shards);
+        let mut last_len = 0usize;
+        for shard in 0..geo.data_shards {
+            let start = (shard * geo.columns + column).min(prefix.len());
+            let end = (start + width).min(prefix.len());
+            states.push(crc64_rar_state(&prefix[start..end]));
+            last_len = end - start;
+        }
+        column_states.push((column, width, last_len, states));
+    }
+    for canonical_row in canonical.chunks_exact(geo.canonical_row) {
+        for (column, width, last_len, states) in &column_states {
+            let start = out.len();
+            out.extend_from_slice(&canonical_row[..geo.header]);
+            let chunk_size: u32 = (geo.header + *width).try_into().ok()?;
+            out[start + 12..start + 16].copy_from_slice(&chunk_size.to_le_bytes());
+            out[start + 22..start + 30].copy_from_slice(&(*column as u64).to_le_bytes());
+            out[start + 30..start + 34].copy_from_slice(&(*last_len as u32).to_le_bytes());
+            out[start + 50..start + 58].copy_from_slice(&(geo.framed_row as u64).to_le_bytes());
+            for (index, state) in states.iter().enumerate() {
+                let at = start + 64 + index * 8;
+                out[at..at + 8].copy_from_slice(&state.to_le_bytes());
+            }
+            out.extend_from_slice(
+                &canonical_row[geo.header + *column..geo.header + *column + *width],
+            );
+            let crc = crc64_xz(&out[start + 12..]);
+            out[start + 4..start + 12].copy_from_slice(&crc.to_le_bytes());
+        }
+    }
+    (out.len() == geo.framed_size()?).then_some(out)
 }
 
 pub(crate) fn build_molt_rar5_recovery(prefix: &[u8], percent: u64) -> Option<Vec<u8>> {
-    let plan = molt_rr_plan(prefix.len(), percent)?;
-    let payload =
-        rars::recovery::rar5::build_structural_inline_recovery_data(prefix, percent).ok()?;
-    (payload.len() as u64 == plan.payload_size().ok()?).then_some(payload)
+    let geo = MoltRrGeometry::from_plan(molt_rr_plan(prefix.len(), percent)?)?;
+    let canonical = canonical_molt_rr(prefix, percent, geo)?;
+    if geo.columns <= MOLT_RR_COLUMN_BYTES {
+        Some(canonical)
+    } else {
+        frame_molt_rr_columns(prefix, &canonical, geo)
+    }
 }
 
-/// Admit only the writer's canonical geometry and parity. A healthy prefix
-/// alone is not enough: a malformed recovery record may still appear valid
-/// until the day its parity is actually needed. Recovery chunks contain a
-/// variable CRC64 and a writer-selected final eight-byte state; all other
-/// fields and parity must reproduce exactly for the same protected bytes.
+/// Compare exact row/column coverage, every deterministic header/state field,
+/// every parity byte and each CRC64. The remaining eight-byte final state
+/// is writer-selected; on multi-chunk rows it must be consistent throughout
+/// the record. No unparsed gaps, repeated columns or foreign rows are allowed.
+fn exact_molt_rr_chunks(actual: &[u8], expected: &[u8], geo: MoltRrGeometry, split: bool) -> bool {
+    use rars::recovery::rar5::crc64_xz;
+    if actual.len() != expected.len() {
+        return false;
+    }
+    let mut at = 0usize;
+    let mut final_state = None;
+    while at < expected.len() {
+        // Even a future encoder discrepancy must fail closed.
+        let Some(size_bytes) = expected.get(at + 12..at + 16) else {
+            return false;
+        };
+        let size = u32::from_le_bytes(size_bytes.try_into().expect("chunk size")) as usize;
+        if size < geo.header || size > expected.len() - at {
+            return false;
+        }
+        let end = at + size;
+        let got = &actual[at..end];
+        let want = &expected[at..end];
+        if got[..4] != want[..4]
+            || got[12..geo.header - 8] != want[12..geo.header - 8]
+            || got[geo.header..] != want[geo.header..]
+            || crc64_xz(&got[12..]) != u64::from_le_bytes(got[4..12].try_into().expect("CRC64"))
+        {
+            return false;
+        }
+        if split {
+            let state: [u8; 8] = got[geo.header - 8..geo.header]
+                .try_into()
+                .expect("final state");
+            if final_state.is_some_and(|prior| prior != state) {
+                return false;
+            }
+            final_state = Some(state);
+        }
+        at = end;
+    }
+    true
+}
+
+/// Some older RAR5 writers include a single nonzero high byte of the last
+/// GF(2^16) word when an odd-length protected prefix has exactly one data
+/// shard and one recovery row. That byte lies outside the archive. Admit
+/// this narrow legacy shape only when the literal parity covers every
+/// actual archive byte and the shard state covers precisely that pad too.
+/// New records always use the modern zero-padded framing.
+fn verify_molt_rr_single_legacy_pad(
+    prefix: &[u8],
+    payload: &[u8],
+    canonical: &[u8],
+    geo: MoltRrGeometry,
+) -> bool {
+    use rars::recovery::rar5::crc64_rar_state;
+    if geo.data_shards != 1
+        || geo.rows != 1
+        || prefix.len().is_multiple_of(2)
+        || geo.columns != prefix.len() + 1
+        || payload.len() != canonical.len()
+        || canonical.get(geo.header..geo.header + prefix.len()) != Some(prefix)
+    {
+        return false;
+    }
+    let mut padded = prefix.to_vec();
+    padded.push(payload[payload.len() - 1]);
+    let mut expected = canonical.to_vec();
+    // The historical field describes the padded last shard, not only its
+    // actually protected bytes.
+    expected[30..34].copy_from_slice(&(geo.columns as u32).to_le_bytes());
+    expected[64..72].copy_from_slice(&crc64_rar_state(&padded).to_le_bytes());
+    expected[geo.header..].copy_from_slice(&padded);
+    exact_molt_rr_chunks(payload, &expected, geo, false)
+}
+
+/// Admit only completely verified original geometry and parity. The public
+/// recovery reader also independently validates canonical single-chunk rows.
+/// Multi-chunk rows have each column state's CRC and exact full-row parity
+/// checked above; a generic bounded reader that only supports one row chunk
+/// must not be allowed to mistake one column span for the complete row.
 pub(crate) fn verify_molt_rar5_recovery(prefix: &[u8], payload: &[u8], percent: u64) -> bool {
-    use rars::recovery::rar5::{crc64_xz, repair_inline_recovery_prefix};
-    let Some(plan) = molt_rr_plan(prefix.len(), percent) else {
-        return false;
-    };
-    if plan.payload_size().ok() != Some(payload.len() as u64) {
+    use rars::recovery::rar5::repair_inline_recovery_prefix;
+    if !molt_rar5_recovery_accepts_size(prefix.len(), percent, payload.len()) {
         return false;
     }
-    let Some(expected) = build_molt_rar5_recovery(prefix, percent) else {
+    let Some(geo) = molt_rr_plan(prefix.len(), percent).and_then(MoltRrGeometry::from_plan) else {
         return false;
     };
-    let shard_size = plan.shard_size as usize;
-    let header_size = plan.header_size as usize;
-    if shard_size < header_size || header_size < 20 {
+    let Some(canonical) = canonical_molt_rr(prefix, percent, geo) else {
         return false;
+    };
+    if payload.len() == canonical.len() {
+        (exact_molt_rr_chunks(payload, &canonical, geo, false)
+            && repair_inline_recovery_prefix(prefix, payload)
+                .is_ok_and(|restored| restored == prefix))
+            || verify_molt_rr_single_legacy_pad(prefix, payload, &canonical, geo)
+    } else {
+        frame_molt_rr_columns(prefix, &canonical, geo)
+            .is_some_and(|expected| exact_molt_rr_chunks(payload, &expected, geo, true))
     }
-    let equivalent = payload
-        .chunks_exact(shard_size)
-        .zip(expected.chunks_exact(shard_size))
-        .all(|(actual, canonical)| {
-            actual[..4] == canonical[..4]
-                && actual[12..header_size - 8] == canonical[12..header_size - 8]
-                && actual[header_size..] == canonical[header_size..]
-                && crc64_xz(&actual[12..])
-                    == u64::from_le_bytes(actual[4..12].try_into().expect("CRC64"))
-        });
-    // The recovery reader now sees only the already-bounded canonical
-    // dimensions, and independently checks the protected prefix states.
-    equivalent
-        && repair_inline_recovery_prefix(prefix, payload).is_ok_and(|restored| restored == prefix)
 }
 
 #[cfg(test)]
@@ -201,11 +387,571 @@ fn molt_rr_rejects_rechecksummed_wrong_parity_or_changed_source() {
         10
     ));
     assert!(!verify_molt_rar5_recovery(&prefix, &parity, 0));
-    assert!(build_molt_rar5_recovery(&prefix, 21).is_none());
+    assert!(build_molt_rar5_recovery(&prefix, 101).is_none());
+}
+
+#[test]
+fn molt_rr_profile_admits_larger_low_percent_and_bounded_high_percent() {
+    assert!(molt_rr_plan(32 * 1024 * 1024, 1).is_some());
+    assert!(molt_rr_plan(32 * 1024 * 1024, 5).is_some());
+    assert!(molt_rr_plan(32 * 1024 * 1024, 6).is_none());
+    assert!(molt_rr_plan(32 * 1024 * 1024 + 1, 1).is_none());
+    assert!(molt_rr_plan(128 * 1024, 100).is_some());
+    assert!(molt_rr_plan(2 * 1024 * 1024, 100).is_none());
+    assert!(molt_rr_plan(128 * 1024, 101).is_none());
+    assert!(molt_rr_plan(usize::MAX, u64::MAX).is_none());
+}
+
+#[test]
+fn molt_rr_split_columns_verify_all_states_and_parity() {
+    use rars::recovery::rar5::crc64_xz;
+    // Just above 200 * 64 KiB: real large recovery rows have a second
+    // independently checked RB column span, including a short final shard.
+    let prefix: Vec<u8> = (0..13_107_235).map(|n| (n % 251) as u8).collect();
+    let plan = molt_rr_plan(prefix.len(), 1).unwrap();
+    let geo = MoltRrGeometry::from_plan(plan).unwrap();
+    assert!(geo.columns > MOLT_RR_COLUMN_BYTES);
+    let split = build_molt_rar5_recovery(&prefix, 1).unwrap();
+    let canonical = canonical_molt_rr(&prefix, 1, geo).unwrap();
+    assert!(split.len() > canonical.len());
+    assert_eq!(molt_rar5_recovery_size(prefix.len(), 1), Some(split.len()));
+    assert!(verify_molt_rar5_recovery(&prefix, &split, 1));
+    assert!(verify_molt_rar5_recovery(&prefix, &canonical, 1));
+
+    let first = geo.header + MOLT_RR_COLUMN_BYTES;
+    for corrupt_at in [
+        22,
+        64,
+        geo.header,
+        first + 22,
+        first + 64,
+        first + geo.header,
+    ] {
+        let mut damaged = split.clone();
+        damaged[corrupt_at] ^= 1;
+        let at = if corrupt_at < first { 0 } else { first };
+        let len = u32::from_le_bytes(damaged[at + 12..at + 16].try_into().unwrap()) as usize;
+        let crc = crc64_xz(&damaged[at + 12..at + len]).to_le_bytes();
+        damaged[at + 4..at + 12].copy_from_slice(&crc);
+        assert!(
+            !verify_molt_rar5_recovery(&prefix, &damaged, 1),
+            "rechecksummed field {corrupt_at}"
+        );
+    }
+    // A writer-selected final state may differ from ours, but all chunks
+    // in one split record must carry the same state. Exercise these cheap
+    // structural checks without repeating the parity encoder.
+    let mut mixed = split.clone();
+    mixed[first + geo.header - 1] ^= 1;
+    let second_size =
+        u32::from_le_bytes(mixed[first + 12..first + 16].try_into().unwrap()) as usize;
+    let crc = crc64_xz(&mixed[first + 12..first + second_size]).to_le_bytes();
+    mixed[first + 4..first + 12].copy_from_slice(&crc);
+    assert!(!exact_molt_rr_chunks(&mixed, &split, geo, true));
+    assert!(!verify_molt_rar5_recovery(
+        &prefix,
+        &split[..split.len() - 1],
+        1
+    ));
+}
+
+#[test]
+fn molt_rr_accepts_only_proven_single_legacy_padding_byte() {
+    use rars::recovery::rar5::{crc64_rar_state, crc64_xz};
+    let prefix: Vec<u8> = (0..129).map(|n| n as u8).collect();
+    let geo = MoltRrGeometry::from_plan(molt_rr_plan(prefix.len(), 10).unwrap()).unwrap();
+    let canonical = canonical_molt_rr(&prefix, 10, geo).unwrap();
+    let mut legacy = canonical.clone();
+    let mut padded = prefix.clone();
+    padded.push(0xe3);
+    legacy[30..34].copy_from_slice(&(geo.columns as u32).to_le_bytes());
+    legacy[64..72].copy_from_slice(&crc64_rar_state(&padded).to_le_bytes());
+    legacy[geo.header..].copy_from_slice(&padded);
+    let crc = crc64_xz(&legacy[12..]).to_le_bytes();
+    legacy[4..12].copy_from_slice(&crc);
+    assert!(verify_molt_rar5_recovery(&prefix, &legacy, 10));
+
+    for at in [30, 64, geo.header, legacy.len() - 1] {
+        let mut bad = legacy.clone();
+        bad[at] ^= 1;
+        let crc = crc64_xz(&bad[12..]).to_le_bytes();
+        bad[4..12].copy_from_slice(&crc);
+        assert!(!verify_molt_rar5_recovery(&prefix, &bad, 10));
+    }
+    let mut altered = prefix.clone();
+    altered[123] ^= 1;
+    assert!(!verify_molt_rar5_recovery(&altered, &legacy, 10));
+    // Regeneration does not carry arbitrary padding into the new record.
+    assert_eq!(
+        build_molt_rar5_recovery(&prefix, 10).unwrap().last(),
+        Some(&0)
+    );
 }
 
 /// Decode a single original RAR 4 or 5 file block, including its encryption, hash
 /// and compression metadata. Molt retains the original archive descriptor.
+/// Verify a bounded RAR5 archive-header password record before exposing
+/// the AES key to the Android header reader. Use the same pinned rars KDF
+/// and verifier as ordinary archive extraction; no cached password or key.
+pub(crate) fn molt_rar5_header_key(
+    salt: &[u8],
+    check: &[u8],
+    cycles: u8,
+    password: &[u8],
+) -> Option<[u8; 32]> {
+    // Match Molt's existing 20-bit RAR file KDF ceiling. A zero/absent
+    // verifier is intentionally not admitted to this destructive profile.
+    if cycles > 20 || password.is_empty() || password.len() > 1024 {
+        return None;
+    }
+    let salt: [u8; 16] = salt.try_into().ok()?;
+    let check: [u8; 12] = check.try_into().ok()?;
+    if check[..8] == [0; 8] {
+        return None;
+    }
+    let keys = rars::crypto::rar50::Rar50Keys::derive(password, salt, cycles).ok()?;
+    keys.check_password(&check).ok()?;
+    Some(keys.key)
+}
+
+/// Unwrap one legacy salted encrypted header. The bounded input may
+/// contain a payload prefix; only the exact padded header bytes are read.
+/// The initial CBC block supplies the length, so never derive twice.
+pub(crate) fn molt_rar4_plain_header(window: &[u8], password: &[u8]) -> Option<Vec<u8>> {
+    if !(24..=65_544).contains(&window.len()) || password.is_empty() || password.len() > 1024 {
+        return None;
+    }
+    let salt = window[..8].try_into().ok()?;
+    let mut cipher = rars::crypto::rar30::Rar30Cipher::new(password, Some(salt)).ok()?;
+    struct Scrub(Vec<u8>);
+    impl Drop for Scrub {
+        fn drop(&mut self) {
+            crate::io_util::wipe_bytes(&mut self.0);
+        }
+    }
+    let mut first = Scrub(window[8..24].to_vec());
+    cipher.decrypt_in_place(&mut first.0).ok()?;
+    let length = u16::from_le_bytes(first.0[5..7].try_into().ok()?) as usize;
+    if length < 7 {
+        return None;
+    }
+    let padded = (length + 15) & !15;
+    if window.len() < 8 + padded {
+        return None;
+    }
+    let mut data = Scrub(vec![0; padded]);
+    data.0[..16].copy_from_slice(&first.0);
+    data.0[16..].copy_from_slice(&window[24..8 + padded]);
+    cipher.decrypt_in_place(&mut data.0[16..]).ok()?;
+    let crc = u16::from_le_bytes(data.0[..2].try_into().ok()?);
+    if crate::lowspace::crc32_digest(&data.0[2..length]) as u16 != crc {
+        return None;
+    }
+    Some(data.0[..length].to_vec())
+}
+
+/// A single bounded metadata pass over a legacy hidden archive. RAR4 often
+/// reuses its header salt throughout one stock archive; cloning the untouched
+/// initial cipher avoids deriving its key for every header while each CBC
+/// message still begins at its original IV. The cache never leaves this call.
+///
+/// Success wire format: status 0, u32 record count, u32 cache-miss count,
+/// then (u64 physical offset, u32 ciphertext length, u32 plain length,
+/// exact salted ciphertext, CRC-checked plaintext header) records.
+/// Failure status 1 = wrong password/corrupt framing, 2 = admission budget or
+/// unsupported record, 3 = unavailable/truncated source. No payload is copied.
+pub(crate) fn molt_rar4_scan_headers(
+    mut reader: impl std::io::Read + std::io::Seek,
+    length: u64,
+    password: &[u8],
+    metadata_budget: usize,
+) -> std::result::Result<Vec<u8>, u8> {
+    use rars::crypto::rar30::Rar30Cipher;
+    use std::io::SeekFrom;
+    const CACHE: usize = 32;
+    const KDF_CALLS: u64 = 8192;
+    const MAX_HEADERS: u32 = 2048;
+    const END: &[u8] = &[0xc4, 0x3d, 0x7b, 0, 0x40, 7, 0];
+    const PREFIX: u64 = 20;
+    struct Scrub(Vec<u8>);
+    impl Drop for Scrub {
+        fn drop(&mut self) {
+            crate::io_util::wipe_bytes(&mut self.0);
+        }
+    }
+    if !(1024 * 1024..=4 * 1024 * 1024).contains(&metadata_budget)
+        || password.is_empty()
+        || password.len() > 1024
+        || length < PREFIX + 24
+    {
+        return Err(2);
+    }
+    let mut out = Scrub(vec![0; 9]);
+    let mut keys = VecDeque::<([u8; 8], Rar30Cipher)>::new();
+    let mut at = PREFIX;
+    let mut records = 0u32;
+    let mut misses = 0u32;
+    let mut metadata = PREFIX as usize;
+    loop {
+        if records >= MAX_HEADERS {
+            return Err(2);
+        }
+        if at > length - 24 {
+            return Err(1);
+        }
+        reader.seek(SeekFrom::Start(at)).map_err(|_| 3)?;
+        let mut first_raw = [0u8; 24];
+        reader.read_exact(&mut first_raw).map_err(|_| 3)?;
+        let salt: [u8; 8] = first_raw[..8].try_into().map_err(|_| 1)?;
+        let found = keys.iter().position(|(old, _)| *old == salt);
+        if found.is_none() {
+            misses += 1;
+        }
+        // Reject expensive salt-heavy indexes *before* the next derivation.
+        // Model the worst one-member cuts; Kotlin additionally counts exact
+        // solid replay chains and leading encrypted comments after validation.
+        let n = u64::from(records) + 1;
+        if 2 * (n + 2) * (u64::from(misses) + 2) + 8 * n > KDF_CALLS {
+            return Err(2);
+        }
+        let mut cipher = if let Some(index) = found {
+            let entry = keys.remove(index).ok_or(1)?;
+            let cipher = entry.1.clone();
+            keys.push_back(entry);
+            cipher
+        } else {
+            let initial = Rar30Cipher::new(password, Some(salt)).map_err(|_| 1)?;
+            let cipher = initial.clone();
+            if keys.len() == CACHE {
+                keys.pop_front();
+            }
+            keys.push_back((salt, initial));
+            cipher
+        };
+        let mut first = Scrub(first_raw[8..].to_vec());
+        cipher.decrypt_in_place(&mut first.0).map_err(|_| 1)?;
+        let plain_len = u16::from_le_bytes(first.0[5..7].try_into().map_err(|_| 1)?) as usize;
+        if plain_len < 7 {
+            return Err(1);
+        }
+        let padded = plain_len.next_multiple_of(16);
+        let disk = 8 + padded;
+        if disk as u64 > length - at {
+            return Err(1);
+        }
+        metadata = metadata.checked_add(disk).ok_or(2)?;
+        if metadata > metadata_budget {
+            return Err(2);
+        }
+        let mut raw = vec![0u8; disk];
+        raw[..24].copy_from_slice(&first_raw);
+        reader.read_exact(&mut raw[24..]).map_err(|_| 3)?;
+        let mut plain = Scrub(vec![0; padded]);
+        plain.0[..16].copy_from_slice(&first.0);
+        plain.0[16..].copy_from_slice(&raw[24..]);
+        cipher.decrypt_in_place(&mut plain.0[16..]).map_err(|_| 1)?;
+        let header = &plain.0[..plain_len];
+        let crc = u16::from_le_bytes(header[..2].try_into().map_err(|_| 1)?);
+        if crate::lowspace::crc32_digest(&header[2..]) as u16 != crc {
+            return Err(1);
+        }
+        let end = header == END;
+        let packed = if end {
+            0
+        } else {
+            if !matches!(header[2], 0x74 | 0x7a) || header.len() < 33 {
+                return Err(2);
+            }
+            let flags = u16::from_le_bytes(header[3..5].try_into().map_err(|_| 1)?);
+            if flags & 0x8000 == 0 {
+                return Err(2);
+            }
+            let low = u32::from_le_bytes(header[7..11].try_into().map_err(|_| 1)?) as u64;
+            let high = if flags & 0x100 != 0 {
+                if header.len() < 40 {
+                    return Err(1);
+                }
+                u64::from(u32::from_le_bytes(
+                    header[32..36].try_into().map_err(|_| 1)?,
+                ))
+            } else {
+                0
+            };
+            (high << 32) | low
+        };
+        let next = at
+            .checked_add(disk as u64)
+            .and_then(|p| p.checked_add(packed))
+            .ok_or(1)?;
+        if next > length || (end && next != length) {
+            return Err(1);
+        }
+        out.0.try_reserve(16 + disk + plain_len).map_err(|_| 2)?;
+        out.0.extend_from_slice(&at.to_le_bytes());
+        out.0.extend_from_slice(&(disk as u32).to_le_bytes());
+        out.0.extend_from_slice(&(plain_len as u32).to_le_bytes());
+        out.0.extend_from_slice(&raw);
+        out.0.extend_from_slice(header);
+        records += 1;
+        at = next;
+        if end {
+            out.0[1..5].copy_from_slice(&records.to_le_bytes());
+            out.0[5..9].copy_from_slice(&misses.to_le_bytes());
+            return Ok(std::mem::take(&mut out.0));
+        }
+    }
+}
+
+#[test]
+fn molt_rar4_hidden_scanner_restarts_cbc_and_reuses_only_salted_initial_ciphers() {
+    let bytes = include_bytes!("../../../app/src/test/resources/molt/hidden-rar4.rar");
+    let pw = b"Molt-RAR4-hidden-test";
+    let scan = molt_rar4_scan_headers(
+        std::io::Cursor::new(bytes),
+        bytes.len() as u64,
+        pw,
+        1024 * 1024,
+    )
+    .unwrap();
+    assert_eq!(scan[0], 0);
+    assert_eq!(u32::from_le_bytes(scan[1..5].try_into().unwrap()), 66);
+    assert_eq!(
+        u32::from_le_bytes(scan[5..9].try_into().unwrap()),
+        1,
+        "stock legacy fixture reuses header salt"
+    );
+    let mut pos = 9;
+    for i in 0..66 {
+        let at = u64::from_le_bytes(scan[pos..pos + 8].try_into().unwrap()) as usize;
+        let disk = u32::from_le_bytes(scan[pos + 8..pos + 12].try_into().unwrap()) as usize;
+        let plain = u32::from_le_bytes(scan[pos + 12..pos + 16].try_into().unwrap()) as usize;
+        pos += 16;
+        assert_eq!(&scan[pos..pos + disk], &bytes[at..at + disk]);
+        if i == 0 || i == 65 {
+            assert_eq!(
+                molt_rar4_plain_header(&scan[pos..pos + disk], pw).unwrap(),
+                scan[pos + disk..pos + disk + plain]
+            );
+        }
+        pos += disk + plain;
+    }
+    assert_eq!(pos, scan.len());
+    // A replacement ENDARC with a different salt must not decrypt using
+    // the previously cached initial key/IV. Both exact salts are observed.
+    let first = molt_rar4_plain_header(&bytes[20..], pw).unwrap();
+    let packed = u32::from_le_bytes(first[7..11].try_into().unwrap()) as usize;
+    let first_end = 20 + 8 + first.len().next_multiple_of(16) + packed;
+    let mut two = bytes[..first_end].to_vec();
+    two.extend_from_slice(&molt_rar4_encrypted_end(&[0x7f; 8], pw).unwrap());
+    let mixed = molt_rar4_scan_headers(
+        std::io::Cursor::new(&two),
+        two.len() as u64,
+        pw,
+        1024 * 1024,
+    )
+    .unwrap();
+    assert_eq!(u32::from_le_bytes(mixed[1..5].try_into().unwrap()), 2);
+    assert_eq!(u32::from_le_bytes(mixed[5..9].try_into().unwrap()), 2);
+    assert_eq!(
+        &mixed[mixed.len() - 7..],
+        &[0xc4, 0x3d, 0x7b, 0, 0x40, 7, 0]
+    );
+    assert_eq!(
+        molt_rar4_scan_headers(
+            std::io::Cursor::new(bytes),
+            bytes.len() as u64,
+            b"wrong",
+            1024 * 1024
+        ),
+        Err(1)
+    );
+    assert!(
+        molt_rar4_scan_headers(
+            std::io::Cursor::new(bytes),
+            bytes.len() as u64 - 1,
+            pw,
+            1024 * 1024
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn molt_rar4_hidden_scanner_evicts_initial_ciphers_and_rejects_salt_heavy_work() {
+    // Scanner-only synthetic geometry. Duplicate placeholder names are not
+    // a valid extraction index (the Kotlin parser still enforces that).
+    let stock = include_bytes!("../../../app/src/test/resources/molt/hidden-rar4.rar");
+    let pw = b"fixture";
+    let mut header = [0u8; 48];
+    header[2] = 0x74;
+    header[3..5].copy_from_slice(&0x8000u16.to_le_bytes());
+    header[5..7].copy_from_slice(&33u16.to_le_bytes());
+    header[15] = 2;
+    header[24] = 29;
+    header[25] = 0x30;
+    header[26..28].copy_from_slice(&1u16.to_le_bytes());
+    header[28] = 0x20;
+    header[32] = b'x';
+    let crc = crate::lowspace::crc32_digest(&header[2..33]) as u16;
+    header[..2].copy_from_slice(&crc.to_le_bytes());
+    let mut records = Vec::new();
+    for i in 1..=65u8 {
+        let salt = [i; 8];
+        let mut cipher = rars::crypto::rar30::Rar30Cipher::new(pw, Some(salt)).unwrap();
+        let mut encrypted = header;
+        cipher.encrypt_in_place(&mut encrypted).unwrap();
+        records.push([salt.as_slice(), encrypted.as_slice()].concat());
+    }
+    let end = molt_rar4_encrypted_end(&[0xfe; 8], pw).unwrap();
+    let mut eviction = stock[..20].to_vec();
+    for record in &records[..34] {
+        eviction.extend_from_slice(record);
+    }
+    eviction.extend_from_slice(&records[0]); // first salt was evicted
+    eviction.extend_from_slice(&end);
+    let scan = molt_rar4_scan_headers(
+        std::io::Cursor::new(&eviction),
+        eviction.len() as u64,
+        pw,
+        1024 * 1024,
+    )
+    .unwrap();
+    assert_eq!(u32::from_le_bytes(scan[1..5].try_into().unwrap()), 36);
+    assert_eq!(u32::from_le_bytes(scan[5..9].try_into().unwrap()), 36);
+    let mut costly = stock[..20].to_vec();
+    for record in &records {
+        costly.extend_from_slice(record);
+    }
+    costly.extend_from_slice(&end);
+    assert_eq!(
+        molt_rar4_scan_headers(
+            std::io::Cursor::new(&costly),
+            costly.len() as u64,
+            pw,
+            1024 * 1024
+        ),
+        Err(2)
+    );
+}
+
+/// Legacy headers each derive a fresh key and IV from an independent salt.
+/// The caller supplies a secure random salt and retains the original main
+/// hidden-header flag. Never publish a plaintext end marker.
+pub(crate) fn molt_rar4_encrypted_end(salt: &[u8], password: &[u8]) -> Option<[u8; 24]> {
+    if password.is_empty() || password.len() > 1024 {
+        return None;
+    }
+    let salt: [u8; 8] = salt.try_into().ok()?;
+    let mut cipher = rars::crypto::rar30::Rar30Cipher::new(password, Some(salt)).ok()?;
+    let mut out = [0; 24];
+    out[..8].copy_from_slice(&salt);
+    out[8..15].copy_from_slice(&[0xc4, 0x3d, 0x7b, 0, 0x40, 7, 0]);
+    cipher.encrypt_in_place(&mut out[8..]).ok()?;
+    Some(out)
+}
+
+#[test]
+fn molt_rar4_legacy_hidden_header_round_trip_and_seekable_member() {
+    let bytes = include_bytes!("../../../app/src/test/resources/molt/hidden-rar4.rar");
+    let pw = b"Molt-RAR4-hidden-test";
+    let first = molt_rar4_plain_header(&bytes[20..], pw).expect("stock legacy encrypted member");
+    assert_eq!(first[2], 0x74);
+    assert!(molt_rar4_plain_header(&bytes[20..], b"wrong").is_none());
+    let end = molt_rar4_plain_header(&bytes[bytes.len() - 24..], pw)
+        .expect("stock legacy encrypted ENDARC");
+    assert_eq!(end, [0xc4, 0x3d, 0x7b, 0, 0x40, 7, 0]);
+    let replacement = molt_rar4_encrypted_end(&[0x7f; 8], pw).unwrap();
+    assert_eq!(molt_rar4_plain_header(&replacement, pw).unwrap(), end);
+    let data = 20 + 8 + first.len().next_multiple_of(16);
+    let packed = u32::from_le_bytes(first[7..11].try_into().unwrap()) as usize;
+    let size = u32::from_le_bytes(first[11..15].try_into().unwrap()) as u64;
+    let frame_end = data + packed;
+    let mut frame = bytes[..frame_end].to_vec();
+    frame.extend_from_slice(&replacement);
+    let mut decoded = Vec::new();
+    assert_eq!(
+        stream_molt_rar_source(
+            std::io::Cursor::new(frame),
+            MoltRarRecord {
+                legacy: true,
+                span: (20, frame_end as u64),
+                index: 0,
+                replay_bytes: size,
+                size
+            },
+            pw,
+            |chunk| {
+                decoded.extend_from_slice(chunk);
+                Some(())
+            }
+        ),
+        Some(())
+    );
+    assert_eq!(decoded, b"Molt encrypted RAR4 member 00\n".repeat(37));
+}
+
+#[test]
+fn molt_rar5_header_key_requires_ordinary_nonzero_verifier() {
+    let archive = include_bytes!("../../../app/src/test/resources/molt/hidden-rar5.rar");
+    // The fixture's real official HEAD_CRYPT record has version 0, flag
+    // 1 and a 16-byte salt plus 12-byte verifier. No private password.
+    assert_eq!(&archive[13..18], &[4, 0, 0, 1, 15]);
+    let salt = &archive[18..34];
+    let check = &archive[34..46];
+    assert!(molt_rar5_header_key(salt, check, 15, b"Molt-RAR-hidden-test").is_some());
+    assert!(molt_rar5_header_key(salt, check, 15, b"wrong").is_none());
+    assert!(molt_rar5_header_key(salt, &[0; 12], 15, b"Molt-RAR-hidden-test").is_none());
+    assert!(molt_rar5_header_key(salt, check, 21, b"Molt-RAR-hidden-test").is_none());
+}
+
+#[test]
+fn molt_rar5_streams_an_independent_encrypted_header_record() {
+    let bytes = include_bytes!("../../../app/src/test/resources/molt/hidden-rar5.rar");
+    let password = b"Molt-RAR-hidden-test";
+    let archive =
+        ArchiveReader::read_owned_with_options(bytes.to_vec(), molt_options(password, 4096))
+            .unwrap();
+    assert!(archive.has_encrypted_headers());
+    let reference = archive.member_refs().next().unwrap();
+    let member = reference.to_owned();
+    let start = reference.header_offset().unwrap() as usize;
+    let end = reference.packed_range().end as usize;
+    let frame = [&bytes[..end], &bytes[bytes.len() - 32..]].concat();
+    let size = member.meta.unpacked_size;
+    let record = |frame_end| MoltRarRecord {
+        legacy: false,
+        span: (start as u64, frame_end),
+        index: 0,
+        replay_bytes: size,
+        size,
+    };
+    let mut decoded = Vec::new();
+    assert!(
+        stream_molt_rar_source(
+            std::io::Cursor::new(frame.clone()),
+            record(end as u64),
+            password,
+            |data| {
+                decoded.extend_from_slice(data);
+                Some(())
+            }
+        )
+        .is_some()
+    );
+    let text = String::from_utf8(decoded).unwrap();
+    assert!(text.starts_with("Molt encrypted RAR member "));
+    assert_eq!(text.len(), size as usize);
+    assert!(
+        stream_molt_rar_source(
+            std::io::Cursor::new(frame),
+            record(end as u64),
+            b"wrong",
+            |_| Some(())
+        )
+        .is_none()
+    );
+}
+
 pub(crate) fn decode_molt_rar(
     block: &[u8],
     size: usize,
@@ -216,6 +962,40 @@ pub(crate) fn decode_molt_rar(
         return None;
     }
     let archive = molt_rar_frame(block, size as u64, password, legacy)?;
+    if let rars::ArchiveMemberRef::Rar15To40(file) = archive.member_refs().next()?
+        && size == 0
+        && file.is_encrypted()
+    {
+        // An empty legacy member has no password-check record or meaningful
+        // plaintext CRC. Only accept the narrow independently compressed
+        // profile whose entire AES block can be verified. Stock RAR 4 emits
+        // the same canonical empty RAR29 stream and eight zero pad bytes at
+        // every supported compression level. Stored zero-data ciphertext-
+        // free records cannot authenticate a key and remain unsupported.
+        if !legacy
+            || password.is_empty()
+            || password.len() > 1024
+            || file.unp_ver != 29
+            || file.is_solid()
+            || !(0x31..=0x35).contains(&file.method)
+            || file.file_crc != 0
+            || file.pack_size != 16
+        {
+            return None;
+        }
+        const CANONICAL_EMPTY: [u8; 16] = [
+            0x00, 0xbf, 0x88, 0x67, 0xf6, 0xa9, 0xff, 0xd4, 0, 0, 0, 0, 0, 0, 0, 0,
+        ];
+        let mut cipher = rars::crypto::rar30::Rar30Cipher::new(password, Some(file.salt?)).ok()?;
+        let mut plain: [u8; 16] = block.get(block.len().checked_sub(16)?..)?.try_into().ok()?;
+        let decrypted = cipher.decrypt_in_place(&mut plain).is_ok();
+        let difference = plain
+            .iter()
+            .zip(CANONICAL_EMPTY.iter())
+            .fold(0u8, |diff, (actual, expected)| diff | (*actual ^ *expected));
+        crate::io_util::wipe_bytes(&mut plain);
+        return (decrypted && difference == 0).then(Vec::new);
+    }
     if let rars::ArchiveMemberRef::Rar50Plus(file) = archive.member_refs().next()?
         && file.is_directory()
     {
@@ -571,6 +1351,26 @@ fn molt_streams_large_salted_legacy_records_from_seekable_sources() {
         .is_none()
     );
     assert!(stream_molt_rar_source(std::io::Cursor::new(frame), record(), key, |_| None).is_none());
+}
+
+#[test]
+fn molt_authenticates_the_entire_legacy_empty_compressed_block() {
+    // Official RAR 6.24 -ma4 -m2 -pfixture-key, one empty file.
+    let archive = include_bytes!("../../../app/src/test/resources/molt/rar4-encrypted-empty.rar");
+    let block = &archive[20..archive.len() - 7];
+    let password = b"fixture-key";
+    assert_eq!(decode_molt_rar(block, 0, password, true), Some(Vec::new()));
+    assert!(decode_molt_rar(block, 0, b"wrong", true).is_none());
+    assert!(decode_molt_rar(block, 0, b"", true).is_none());
+    let mut corrupt = block.to_vec();
+    let last = corrupt.len() - 1;
+    corrupt[last] ^= 0x01;
+    assert!(decode_molt_rar(&corrupt, 0, password, true).is_none());
+
+    let unauthenticated =
+        include_bytes!("../../../app/src/test/resources/molt/rar4-encrypted-empty-store.rar");
+    let store = &unauthenticated[20..unauthenticated.len() - 7];
+    assert!(decode_molt_rar(store, 0, password, true).is_none());
 }
 
 #[test]

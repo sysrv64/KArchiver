@@ -15,6 +15,7 @@ import com.kerneldroid.karchiver.data.tryAtomicMove
 import com.kerneldroid.karchiver.data.elevation.ElevatedFS
 import com.kerneldroid.karchiver.data.elevation.canUseElevatedForPath
 import com.kerneldroid.karchiver.data.log.KLog
+import com.kerneldroid.karchiver.data.lowspace.withMoltFileMutation
 import com.kerneldroid.karchiver.data.storage.AppVolume
 import com.kerneldroid.karchiver.data.storage.SafBridge
 import com.kerneldroid.karchiver.data.storage.SafGrants
@@ -226,63 +227,74 @@ class TrashRepository private constructor(
             safStatOf(stored, volumes) != null
     }
 
-    suspend fun restore(entry: TrashEntry, elevated: ElevatedFS? = null): Result<File> = mutate {
-        runCatching {
-            val volumes = runCatching { loadAppVolumes(appContext) }.getOrDefault(emptyList())
-            val stored = File(entry.storedPath)
-            val storedExists = existsNoFollow(stored) ||
-                elevatedForWrite(elevated, stored)?.stat(stored.absolutePath) != null ||
-                safStatOf(stored, volumes) != null
-            if (!storedExists) error(appContext.getString(R.string.data_trash_item_missing))
-            val original = File(entry.originalPath)
-            val parent = original.parentFile ?: error(appContext.getString(R.string.data_trash_cannot_restore_location))
-            if (!parent.exists()) {
-                val made = ensureDir(parent, elevated, volumes)
-                if (!made && !parent.exists() && elevatedForWrite(elevated, parent)?.stat(parent.absolutePath) == null) {
-                    error(appContext.getString(R.string.data_trash_cannot_create_folder))
+    suspend fun restore(entry: TrashEntry, elevated: ElevatedFS? = null): Result<File> {
+        val stored = File(entry.storedPath)
+        return withMoltFileMutation(appContext.noBackupFilesDir, listOfNotNull(stored, stored.parentFile, File(entry.originalPath))) {
+            mutate {
+                runCatching {
+                    val volumes = runCatching { loadAppVolumes(appContext) }.getOrDefault(emptyList())
+                    val storedExists = existsNoFollow(stored) ||
+                        elevatedForWrite(elevated, stored)?.stat(stored.absolutePath) != null ||
+                        safStatOf(stored, volumes) != null
+                    if (!storedExists) error(appContext.getString(R.string.data_trash_item_missing))
+                    val original = File(entry.originalPath)
+                    val parent = original.parentFile ?: error(appContext.getString(R.string.data_trash_cannot_restore_location))
+                    if (!parent.exists()) {
+                        val made = ensureDir(parent, elevated, volumes)
+                        if (!made && !parent.exists() && elevatedForWrite(elevated, parent)?.stat(parent.absolutePath) == null) {
+                            error(appContext.getString(R.string.data_trash_cannot_create_folder))
+                        }
+                    }
+                    val originalExists = existsNoFollow(original) ||
+                        elevatedForRead(elevated, original)?.stat(original.absolutePath) != null ||
+                        safStatOf(original, volumes) != null
+                    val dest = if (originalExists) {
+                        File(parent, uniqueName(entry.name, namesIn(parent, elevated, volumes)))
+                    } else {
+                        original
+                    }
+                    val relocated = withMoltFileMutation(appContext.noBackupFilesDir, listOf(dest)) {
+                        Result.success(relocate(stored, dest, elevated, volumes))
+                    }.getOrThrow()
+                    if (!relocated) error(appContext.getString(R.string.data_trash_could_not_restore))
+                    if (existsNoFollow(stored)) error(appContext.getString(R.string.data_trash_could_not_restore))
+                    withContext(NonCancellable) {
+                        dao.remove(entry.id)
+                        removeEntryDir(entry, elevated, volumes)
+                    }
+                    MediaScanHelper.scanTree(appContext, dest)
+                    dest
                 }
             }
-            val originalExists = existsNoFollow(original) ||
-                elevatedForRead(elevated, original)?.stat(original.absolutePath) != null ||
-                safStatOf(original, volumes) != null
-            val dest = if (originalExists) {
-                File(parent, uniqueName(entry.name, namesIn(parent, elevated, volumes)))
-            } else {
-                original
-            }
-            if (!relocate(stored, dest, elevated, volumes)) error(appContext.getString(R.string.data_trash_could_not_restore))
-            if (existsNoFollow(stored)) error(appContext.getString(R.string.data_trash_could_not_restore))
-            withContext(NonCancellable) {
-                dao.remove(entry.id)
-                removeEntryDir(entry, elevated, volumes)
-            }
-            MediaScanHelper.scanTree(appContext, dest)
-            dest
         }
     }
 
-    suspend fun deletePermanently(entry: TrashEntry, elevated: ElevatedFS? = null): Result<Unit> = mutate {
-        runCatching {
-            val volumes = runCatching { loadAppVolumes(appContext) }.getOrDefault(emptyList())
-            val stored = File(entry.storedPath)
-            val storedExists = existsNoFollow(stored) ||
-                elevatedForWrite(elevated, stored)?.stat(stored.absolutePath) != null ||
-                safStatOf(stored, volumes) != null
-            if (storedExists) {
-                val deleted = existsNoFollow(stored) && deleteSingle(stored)
-                val stillThere = existsNoFollow(stored) ||
-                    elevatedForWrite(elevated, stored)?.stat(stored.absolutePath) != null ||
-                    safStatOf(stored, volumes) != null
-                if (!deleted && stillThere) {
-                    val removedElevated = elevatedForWrite(elevated, stored)?.deleteRecursively(listOf(stored)) == true
-                    if (!removedElevated && !safBridge.deleteTargets(listOf(stored), volumes)) {
-                        error(appContext.getString(R.string.data_trash_could_not_delete))
+    suspend fun deletePermanently(entry: TrashEntry, elevated: ElevatedFS? = null): Result<Unit> {
+        val stored = File(entry.storedPath)
+        return withMoltFileMutation(appContext.noBackupFilesDir, listOfNotNull(stored, stored.parentFile)) {
+            mutate {
+                runCatching {
+                    val volumes = runCatching { loadAppVolumes(appContext) }.getOrDefault(emptyList())
+                    val storedExists = existsNoFollow(stored) ||
+                        elevatedForWrite(elevated, stored)?.stat(stored.absolutePath) != null ||
+                        safStatOf(stored, volumes) != null
+                    if (storedExists) {
+                        val deleted = existsNoFollow(stored) && deleteSingle(stored)
+                        val stillThere = existsNoFollow(stored) ||
+                            elevatedForWrite(elevated, stored)?.stat(stored.absolutePath) != null ||
+                            safStatOf(stored, volumes) != null
+                        if (!deleted && stillThere) {
+                            val removedElevated = elevatedForWrite(elevated, stored)?.deleteRecursively(listOf(stored)) == true
+                            if (!removedElevated && !safBridge.deleteTargets(listOf(stored), volumes)) {
+                                error(appContext.getString(R.string.data_trash_could_not_delete))
+                            }
+                        }
+                    }
+                    withContext(NonCancellable) {
+                        dao.remove(entry.id)
+                        removeEntryDir(entry, elevated, volumes)
                     }
                 }
-            }
-            withContext(NonCancellable) {
-                dao.remove(entry.id)
-                removeEntryDir(entry, elevated, volumes)
             }
         }
     }
@@ -307,13 +319,17 @@ class TrashRepository private constructor(
             withContext(NonCancellable) { dao.insert(entry) }
         }
         for (staleDir in scan.staleEntryDirs) {
-            runCatching {
-                val meta = File(staleDir, TRASH_META_FILE_NAME)
-                if (meta.isFile) meta.delete()
-                if (staleDir.list()?.isEmpty() == true) {
-                    if (!staleDir.delete()) {
-                        elevatedForWrite(elevated, staleDir)?.deleteRecursively(listOf(staleDir))
+            // Best-effort metadata cleanup must not race an active cut.
+            withMoltFileMutation(appContext.noBackupFilesDir, listOf(staleDir)) {
+                runCatching {
+                    val meta = File(staleDir, TRASH_META_FILE_NAME)
+                    if (meta.isFile) meta.delete()
+                    if (staleDir.list()?.isEmpty() == true) {
+                        if (!staleDir.delete()) {
+                            elevatedForWrite(elevated, staleDir)?.deleteRecursively(listOf(staleDir))
+                        }
                     }
+                    Unit
                 }
             }
         }

@@ -1,10 +1,12 @@
 package com.kerneldroid.karchiver.data.lowspace
 
 import com.kerneldroid.karchiver.data.RustBridge
+import java.time.ZoneId
 import java.util.zip.CRC32
 
-/** RAR 4-family framing with independent stored, RAR 2.0/2.6 or RAR 2.9 members. Only accept layouts whose ENDARC
- * can move without invalidating a volume checksum or an auxiliary block. */
+/** RAR 4-family framing with independent stored, RAR 2.0/2.6 or RAR 2.9 members.
+ * Only admit relocatable ENDARC and verified auxiliary services that can be
+ * preserved or regenerated without weakening recovery protection. */
 internal object LowSpaceRarFormat {
     const val MAX_CODEC_BYTES = 8L * 1024 * 1024
     const val MAX_REPLAY_MEMBERS = 64
@@ -108,9 +110,12 @@ internal object LowSpaceRarFormat {
     }
 
     private fun memberPath(raw: ByteArray, unicode: Boolean, directory: Boolean): String {
-        fun safe(name: String): String = LowSpaceZipFormat.sanitizeRelativePath(name, directory)
-            ?.takeIf { it.isNotEmpty() }
-            ?: throw LowSpaceException(LowSpaceFailure.UNSAFE_PATH, "Unsafe RAR member")
+        fun safe(name: String): String {
+            MoltRarIndexBudget.requirePath(name)
+            return LowSpaceZipFormat.sanitizeRelativePath(name, directory)
+                ?.takeIf { it.isNotEmpty() }
+                ?: throw LowSpaceException(LowSpaceFailure.UNSAFE_PATH, "Unsafe RAR member")
+        }
 
         if (!unicode) {
             if (raw.any { it.toInt() !in 32..126 }) unsupported()
@@ -129,6 +134,7 @@ internal object LowSpaceRarFormat {
         // unsafe aliases too, but WinRAR's lossy ANSI fallback uses '?' for
         // characters that do not exist in its code page. Validate those
         // placeholders as ordinary components; never publish the fallback.
+        MoltRarIndexBudget.requireEncodedName(separator)
         val legacy = String(raw, 0, separator, Charsets.ISO_8859_1)
         safe(legacy.replace('?', '_'))
         var cursor = separator + 1
@@ -157,6 +163,7 @@ internal object LowSpaceRarFormat {
                         }
                     }
                 }
+                MoltRarIndexBudget.requireDecodedChars(name.length)
                 if (cursor == raw.size) break
             }
         }
@@ -181,7 +188,7 @@ internal object LowSpaceRarFormat {
 
     // EXTTIME follows the name and optional salt. Modification time reuses
     // the DOS timestamp in the fixed header. Other present times add four bytes.
-    private fun validateTimes(block: ByteArray, start: Int) {
+    private fun readTimes(block: ByteArray, start: Int): Pair<Int, Int> {
         if (start > block.size - 2) invalid("Missing RAR extended time flags")
         val flags = block.u16(start)
         var end = start + 2
@@ -193,6 +200,17 @@ internal object LowSpaceRarFormat {
             }
         }
         if (end != block.size) invalid("Invalid RAR extended time size")
+        val mode = (flags ushr 12) and 15
+        var fraction = 0
+        // Optional mtime fraction consists of the high bytes of a 24-bit
+        // little-endian 100 ns counter. Keep exact framing checks above.
+        if (mode and 8 != 0) {
+            val count = mode and 3
+            repeat(count) { index ->
+                fraction = fraction or (block.u8(start + 2 + index) shl ((3 - count + index) * 8))
+            }
+        }
+        return mode to fraction
     }
 
     /** Decode an archive comment only to authenticate its declared size/CRC.
@@ -235,22 +253,51 @@ internal object LowSpaceRarFormat {
     }
 
     fun parse(source: RandomAccessSource, limits: LowSpaceLimits, structureLimit: Long = Long.MAX_VALUE,
-              allowEmpty: Boolean = false): StoredArchive {
-        if (LowSpaceRar5.matches(source)) return LowSpaceRar5.parse(source, limits, structureLimit, allowEmpty)
+              allowEmpty: Boolean = false, password: ByteArray? = null,
+              authenticatedLegacyProjection: Boolean = false): StoredArchive =
+        parseLayout(source, limits, structureLimit, allowEmpty, password, authenticatedLegacyProjection,
+            restoringVisibleOriginal = false)
+
+    /** Layout-only validation for a reversible, byte-exact rollback.
+     * No file decryption or destructive cut is authorized by this method.
+     * Header-encrypted archives retain their normal password/work checks. */
+    fun parseForRollback(source: RandomAccessSource, limits: LowSpaceLimits, password: ByteArray?,
+                         structureLimit: Long = Long.MAX_VALUE, allowEmpty: Boolean = false): StoredArchive =
+        parseLayout(source, limits, structureLimit, allowEmpty, password, false, restoringVisibleOriginal = true)
+
+    private fun parseLayout(source: RandomAccessSource, limits: LowSpaceLimits, structureLimit: Long,
+                            allowEmpty: Boolean, password: ByteArray?, authenticatedLegacyProjection: Boolean,
+                            restoringVisibleOriginal: Boolean): StoredArchive {
+        // Only the hidden-header parser supplies this projection after every
+        // header and the exact encrypted ENDARC have authenticated. Do not
+        // relax the visible-name legacy password contract for empty records.
+        require(!authenticatedLegacyProjection || source is LowSpaceRar5Hidden.Projection)
+        if (LowSpaceRar5.matches(source)) {
+            if (LowSpaceRar5Hidden.matches(source)) return LowSpaceRar5Hidden.parse(source, limits, structureLimit, allowEmpty, password)
+            return if (restoringVisibleOriginal) LowSpaceRar5.parseForRollback(source, limits, structureLimit, allowEmpty)
+                else LowSpaceRar5.parse(source, limits, structureLimit, allowEmpty)
+        }
+        if (LowSpaceRar4Hidden.matches(source)) return LowSpaceRar4Hidden.parse(source, limits, structureLimit, allowEmpty, password)
         val length = source.length
         if (length < PREFIX_SIZE || !LowSpaceZipFormat.readBytes(source, 0, 7).contentEquals(marker)) unsupported()
         val main = header(source, 7)
-        if (main.size != 13 || main.u8(2) != 0x73 || main.u16(3) !in listOf(0, 8)) unsupported()
-        val solidArchive = main.u16(3) == 8
+        if (main.size != 13 || main.u8(2) != 0x73 || main.u16(3) !in listOf(0, 8, 0x40, 0x48)) unsupported()
+        val solidArchive = main.u16(3) and 8 != 0
+        val hasRecovery = main.u16(3) and 0x40 != 0
+        if (hasRecovery && length > LowSpaceLegacyRarRecovery.MAX_PREFIX + LowSpaceLegacyRarRecovery.MAX_TRAILER) unsupported()
         val replayWindow = ReplayWindow(solidArchive)
+        val passwordWork = if (restoringVisibleOriginal) null else MoltRarPasswordWork.rar4(solidArchive)
         val structure = StructureHash(structureLimit)
         structure.add(0, marker)
         structure.add(7, main)
         replayWindow.metadata(PREFIX_SIZE.toInt())
         val entries = ArrayList<StoredMember>()
         val names = HashSet<String>()
+        val indexBudget = MoltRarIndexBudget()
+        val timestampZone = try { ZoneId.systemDefault() } catch (_: Exception) { null }
         var offset = PREFIX_SIZE
         var commentEnd: Long? = null
+        var recovery: LowSpaceLegacyRarRecovery.Profile? = null
         var total = 0L
         while (true) {
             val block = header(source, offset)
@@ -258,8 +305,24 @@ internal object LowSpaceRarFormat {
             replayWindow.metadata(block.size)
             val data = offset + block.size
             if (block.contentEquals(endHeader)) {
-                if (data != length) invalid("Trailing RAR data")
+                if (data != length || hasRecovery != (recovery != null)) invalid("Invalid RAR end/recovery record")
                 break
+            }
+            if (recovery != null) unsupported()
+            if (LowSpaceLegacyRarRecovery.matches(block)) {
+                if (!hasRecovery) unsupported()
+                recovery = LowSpaceLegacyRarRecovery.verify(source,offset,data,block)
+                offset = data + block.u32(7)
+                if (offset == length) {
+                    // RAR 2.x Protect! may itself be the final block. The
+                    // exact complete CRC table and parity prove its entire
+                    // prefix and declared payload; no general missing-ENDARC
+                    // archive is admitted.
+                    if (!recovery.classic) invalid("Missing RAR end record")
+                    recovery = recovery.copy(endMarker=false)
+                    break
+                }
+                continue
             }
             // The optional creator marker is a single stored service record.
             if (offset == PREFIX_SIZE && block.u8(2) == 0x7a && block.size == 36 &&
@@ -310,8 +373,10 @@ internal object LowSpaceRarFormat {
             val nameEnd = nameOffset + block.u16(26)
             val fieldsEnd = nameEnd + if (encrypted) 8 else 0
             if (nameEnd <= nameOffset || fieldsEnd > block.size) unsupported()
-            if (flags and 0x1000 != 0) validateTimes(block, fieldsEnd)
-            else if (fieldsEnd != block.size) unsupported()
+            val extraTime = if (flags and 0x1000 != 0) readTimes(block, fieldsEnd) else {
+                if (fieldsEnd != block.size) unsupported()
+                0 to 0
+            }
             val attrs = block.u32(28).toInt()
             when (block.u8(15)) {
                 0, 1, 2 -> if ((attrs and 0x408) != 0 || ((attrs and 0x10) != 0) != directory) unsupported()
@@ -323,13 +388,25 @@ internal object LowSpaceRarFormat {
             }
             val packed = block.memberSize(7, 32, large)
             val size = block.memberSize(11, 36, large)
-            if (directory && (packed != 0L || size != 0L || block.u32(16) != 0L || solidMember || block.u8(25) != 0x30)) unsupported()
+            // RAR4 WinRAR solid archives may also mark zero-data directory
+            // headers solid, without feeding any dictionary payload.
+            if (directory && (packed != 0L || size != 0L || block.u32(16) != 0L || block.u8(25) != 0x30)) unsupported()
             if (packed > length - data) invalid("Truncated RAR payload")
             // RAR4 writers may flag a visible directory as encrypted despite
             // an empty payload. Its zero size/CRC are checked above; there is
             // nothing to decrypt or a password verifier to authenticate.
+            val hiddenEmpty = authenticatedLegacyProjection && !directory && size == 0L && packed == 0L &&
+                block.u32(16) == 0L && block.u8(25) == 0x30 && !solidMember
+            // Stock RAR3/4 compressed empty files can carry a complete salted
+            // AES block with the canonical zero-length compressed stream.
+            // Never rely on CRC(empty) as a password check: the native reader
+            // verifies the entire decrypted block (including its padding).
+            val authenticatedCompressedEmpty = encrypted && !directory && !solidMember &&
+                size == 0L && packed == 16L && block.u32(16) == 0L &&
+                block.u8(24) == 29 && block.u8(25) in 0x31..0x35
             if (encrypted && (block.u8(24) != 29 ||
-                    (!directory && (packed < 16 || packed % 16 != 0L || size <= 0L ||
+                    (!directory && !hiddenEmpty && (packed < 16 || packed % 16 != 0L ||
+                        (size == 0L && !authenticatedCompressedEmpty) ||
                         size > Long.MAX_VALUE - 15 || !RustBridge.isLoaded())))
             ) unsupported()
             val compressed = when (block.u8(25)) {
@@ -340,58 +417,92 @@ internal object LowSpaceRarFormat {
                 in 0x31..0x35 -> {
                     val version = block.u8(24)
                     if ((version != 20 && version != 26 && version != 29) || packed <= 0L ||
-                        size <= 0L || !RustBridge.isLoaded()
+                        (size == 0L && !authenticatedCompressedEmpty) || !RustBridge.isLoaded()
                     ) unsupported()
                     true
                 }
                 else -> unsupported()
             }
+            if (hasRecovery && entries.size >= LowSpaceLegacyRarRecovery.MAX_MEMBERS) unsupported()
             if (entries.size >= limits.maxEntries || size > limits.maxEntryBytes || size > limits.maxTotalBytes - total) {
                 throw LowSpaceException(LowSpaceFailure.RATIO_LIMIT_EXCEEDED, "RAR exceeds extraction limits")
             }
-            val relative = memberPath(block.copyOfRange(nameOffset, nameEnd), (flags and 0x200) != 0, directory)
-            if (!names.add(LowSpaceZipFormat.collisionKey(relative))) {
+            val unicode = flags and 0x200 != 0
+            MoltRarIndexBudget.requireEncodedName(nameEnd - nameOffset, legacyDual = unicode)
+            val relative = memberPath(block.copyOfRange(nameOffset, nameEnd), unicode, directory)
+            val collision = LowSpaceZipFormat.collisionKey(relative)
+            indexBudget.member(relative, collision)
+            if (!names.add(collision)) {
                 throw LowSpaceException(LowSpaceFailure.DUPLICATE_PATH, "Duplicate RAR member")
             }
             if (compressed) LowSpaceZipFormat.checkCompressionRatio(relative, packed, size, limits)
             if (solidMember && (block.u8(24) !in listOf(20, 26, 29) || !RustBridge.isLoaded())) unsupported()
             val replay = replayWindow.member(offset, data + packed, size, directory, solidMember)
+            passwordWork?.member(directory, solidMember, if (encrypted && !directory && !hiddenEmpty) 1L else 0L)
             entries += StoredMember(relative, directory, offset, data, size, data + packed, block.u32(16), compressed,
-                encrypted = encrypted && !directory, rarReplayIndex = replay.index,
-                rarReplayBytes = replay.bytes, rarReplayStart = replay.start)
+                encrypted = encrypted && !directory && !hiddenEmpty, rarReplayIndex = replay.index,
+                rarReplayBytes = replay.bytes, rarReplayStart = replay.start,
+                modifiedMillis = if (directory) null else MoltFileTimes.rar4ModifiedMillis(
+                    block.u32(20), extraTime.first, extraTime.second, timestampZone
+                ))
             total += size
             offset = data + packed
         }
         if (entries.isEmpty() && !allowEmpty) throw LowSpaceException(LowSpaceFailure.EMPTY, "Empty RAR")
+        val emptyBoundary = commentEnd ?: PREFIX_SIZE
         return StoredArchive(entries, length, rarStructureSha = structure.finish(),
-            rarEmptyBoundary = commentEnd ?: PREFIX_SIZE, rarUserMetadata = commentEnd != null)
+            rarEmptyBoundary = emptyBoundary, rarUserMetadata = commentEnd != null,
+            rarLegacyRecovery = recovery?.let { LowSpaceLegacyRarRecovery.plan(it,entries,emptyBoundary,length) })
     }
 
     /** Bounded empty-container check shared by recovery and deletion. Also rejects
      * a forged legacy prefix or a claimed empty cut which actually retains a file. */
-    fun isEmptyRemainder(source: RandomAccessSource, boundary: Long, patch: ByteArray): Boolean {
+    fun isEmptyRemainder(source: RandomAccessSource, boundary: Long, patch: ByteArray, password: ByteArray? = null): Boolean {
         if (source.length != boundary + patch.size || source.length > LowSpaceRar5.MAX_EMPTY_SIZE) return false
         val expected = if (LowSpaceRar5.matches(source)) LowSpaceRar5.endHeader else endHeader
-        val empty = parse(source, LowSpaceLimits(maxEntries = 0), allowEmpty = true)
+        val empty = parse(source, LowSpaceLimits(maxEntries = 0), allowEmpty = true, password = password)
         val recovery = empty.rarRecovery
-        val trailerMatches = if (recovery == null) patch.contentEquals(expected) else
-            recovery.offset == boundary && patch.size <= LowSpaceRar5.MAX_RR_TRAILER
+        val legacyRecovery = empty.rarLegacyRecovery
+        val trailerMatches = when {
+            empty.rarHidden != null -> patch.contentEquals(empty.rarHidden.originalEnd)
+            recovery != null -> recovery.offset == boundary && patch.size <= LowSpaceRar5.MAX_RR_TRAILER
+            legacyRecovery != null -> legacyRecovery.offset == boundary && patch.size <= LowSpaceLegacyRarRecovery.MAX_TRAILER
+            else -> patch.contentEquals(expected)
+        }
         return trailerMatches && empty.entries.isEmpty() && boundary == empty.rarEmptyBoundary
     }
 
     fun needsSeekableStream(entry: StoredMember): Boolean =
         !entry.isDirectory && entry.sevenZ == null &&
-            (entry.rar5Encoded || entry.rar29Compressed || entry.encrypted || entry.rarReplayIndex >= 0) &&
-            (entry.rarReplayIndex >= 0 || entry.memberEndOffset - entry.dataOffset > MAX_CODEC_BYTES || entry.size > MAX_CODEC_BYTES)
+            // A header-authenticated empty legacy file has no ciphertext.
+            // Its exact zero size and CRC have already been validated.
+            !(entry.rarHidden != null && !entry.rar5Encoded && !entry.encrypted && entry.size == 0L &&
+                entry.dataOffset == entry.memberEndOffset && entry.crc32 == 0L) &&
+            // Legacy compressed empty files may have one real AES block.
+            // Its special native verifier authenticates the entire canonical
+            // block; a zero-output stream must not be treated as that proof.
+            !(entry.rarHidden != null && !entry.rar5Encoded && entry.encrypted && entry.size == 0L &&
+                entry.memberEndOffset - entry.dataOffset == 16L) &&
+            (entry.rarHidden != null || entry.rar5Encoded || entry.rar29Compressed || entry.encrypted || entry.rarReplayIndex >= 0) &&
+            (entry.rarHidden != null || entry.rarReplayIndex >= 0 ||
+                entry.memberEndOffset - entry.dataOffset > MAX_CODEC_BYTES || entry.size > MAX_CODEC_BYTES)
 
     private fun replayPrefix(source: RandomAccessSource, legacy: Boolean): ByteArray {
         // Preserve the full verified main header, including a RAR5 locator.
         if (!legacy) return LowSpaceRar5.solidPrefix(source)
         val prefix = LowSpaceZipFormat.readBytes(source, 0, PREFIX_SIZE.toInt())
         if (!prefix.copyOfRange(0, 7).contentEquals(marker) ||
-            prefix.u8(9) != 0x73 || prefix.u16(10) != 8 || prefix.u16(12) != 13 ||
+            prefix.u8(9) != 0x73 || prefix.u16(10) !in listOf(8,0x48) || prefix.u16(12) != 13 ||
             prefix.u16(7) != (CRC32().apply { update(prefix, 9, 11) }.value.toInt() and 0xffff)
         ) invalid("RAR solid main header changed")
+        if (prefix.u16(10) == 0x48) {
+            // The virtual dictionary replay ends immediately after its last
+            // member. Clear the RR flag in this synthetic header only.
+            prefix[10] = 8
+            val crc = CRC32().apply { update(prefix,9,11) }.value
+            prefix[7] = crc.toByte()
+            prefix[8] = (crc ushr 8).toByte()
+        }
         return prefix
     }
 
@@ -400,7 +511,7 @@ internal object LowSpaceRarFormat {
      * reader can seek, but its native sink must consume/verify through EOF. */
     fun streamSeekable(source: RandomAccessSource, entry: StoredMember, password: ByteArray?,
                        checkCancelled: () -> Unit, consume: (ByteArray, Int, Int) -> Unit) {
-        if (entry.encrypted && (password == null || password.isEmpty())) {
+        if ((entry.encrypted || entry.rarHidden != null) && (password == null || password.isEmpty())) {
             throw LowSpaceException(LowSpaceFailure.PASSWORD_REQUIRED, "RAR password required")
         }
         val key = password ?: byteArrayOf()
@@ -408,11 +519,12 @@ internal object LowSpaceRarFormat {
         val replay = entry.rarReplayIndex >= 0
         val legacy = !entry.rar5Encoded
         val prefix = when {
+            entry.rarHidden != null -> entry.rarHidden.prefix
             replay -> replayPrefix(source, legacy)
             legacy -> marker + byteArrayOf(-49, -112, 115, 0, 0, 13, 0, 0, 0, 0, 0, 0, 0)
             else -> byteArrayOf(82, 97, 114, 33, 26, 7, 1, 0, -59, 26, 51, 50, 3, 1, 0, 0)
         }
-        val trailer = if (legacy) endHeader else LowSpaceRar5.endHeader
+        val trailer = entry.rarHidden?.originalEnd ?: if (legacy) endHeader else LowSpaceRar5.endHeader
         val originalStart = if (replay) entry.rarReplayStart else entry.memberStartOffset
         if (originalStart !in 0..entry.memberStartOffset) invalid("Invalid RAR replay start")
         val blockLength = entry.memberEndOffset - originalStart
@@ -470,11 +582,14 @@ internal object LowSpaceRarFormat {
                 written += len
             }
         }
-        val verified = RustBridge.lowspaceStreamRarSource(input, legacy, dataEnd,
-            prefix.size.toLong() + (entry.memberStartOffset - originalStart),
-            if (replay) entry.rarReplayIndex else 0,
-            if (replay) entry.rarReplayBytes else entry.size,
-            entry.size, key, sink)
+        val memberOffset = prefix.size.toLong() + (entry.memberStartOffset - originalStart)
+        val index = if (replay) entry.rarReplayIndex else 0
+        val replaySize = if (replay) entry.rarReplayBytes else entry.size
+        val verified = if (entry.rarHidden != null) {
+            RustBridge.lowspaceStreamRarProtectedSource(input, legacy, dataEnd, memberOffset, index, replaySize, entry.size, key, sink)
+        } else {
+            RustBridge.lowspaceStreamRarSource(input, legacy, dataEnd, memberOffset, index, replaySize, entry.size, key, sink)
+        }
         error.get()?.let { throw it }
         if (!verified || written != entry.size || crc?.value != entry.crc32) {
             throw LowSpaceException(if (entry.encrypted) LowSpaceFailure.WRONG_PASSWORD else LowSpaceFailure.VERIFY_FAILED,
@@ -485,6 +600,33 @@ internal object LowSpaceRarFormat {
     fun decodeBlock(source: RandomAccessSource, entry: StoredMember, password: ByteArray?, legacy: Boolean): ByteArray {
         if (entry.encrypted && (password == null || password.isEmpty())) {
             throw LowSpaceException(LowSpaceFailure.PASSWORD_REQUIRED, "RAR password required")
+        }
+        if (legacy && entry.rarHidden != null && entry.encrypted && !entry.isDirectory && entry.size == 0L) {
+            val credential = checkNotNull(password)
+            val headerBytes = entry.dataOffset - entry.memberStartOffset
+            if (headerBytes !in 24L..65544L || entry.memberEndOffset - entry.dataOffset != 16L) unsupported()
+            val encryptedHeader = LowSpaceZipFormat.readBytes(source, entry.memberStartOffset, headerBytes.toInt())
+            val decoded = RustBridge.lowspaceRar4PlainHeader(encryptedHeader, credential)
+                ?: throw LowSpaceException(LowSpaceFailure.WRONG_PASSWORD, "RAR4 encrypted empty header verification failed")
+            try {
+                if (headerBytes != 8L + ((decoded.size.toLong() + 15L) and -16L)) invalid("RAR4 encrypted empty header geometry changed")
+                val payload = LowSpaceZipFormat.readBytes(source, entry.dataOffset, 16)
+                val frame = decoded + payload
+                try {
+                    return RustBridge.lowspaceDecodeRar4(frame, 0, credential)?.takeIf { it.isEmpty() }
+                        ?: throw LowSpaceException(LowSpaceFailure.WRONG_PASSWORD, "RAR4 encrypted empty payload verification failed")
+                } finally {
+                    frame.fill(0)
+                    payload.fill(0)
+                }
+            } finally {
+                decoded.fill(0)
+                encryptedHeader.fill(0)
+            }
+        }
+        if (entry.isDirectory && entry.encrypted && entry.rarHidden != null) {
+            val header = entry.rarHidden as? LowSpaceRar5Hidden.Header ?: unsupported()
+            return header.verifyEncryptedDirectory(source, entry, password)
         }
         val count = (entry.memberEndOffset - entry.memberStartOffset).toInt()
         val block = LowSpaceZipFormat.readBytes(source, entry.memberStartOffset, count)

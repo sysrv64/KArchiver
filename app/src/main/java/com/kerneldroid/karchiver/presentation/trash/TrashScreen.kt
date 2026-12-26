@@ -243,7 +243,9 @@ fun TrashScreen(
                     }
                 },
                 onFailure = { e ->
-                    val message = e.message ?: resources.getString(R.string.library_trash_restore_failed)
+                    val message = if (e is com.kerneldroid.karchiver.data.lowspace.MoltMutationDenied)
+                        resources.getString(com.kerneldroid.karchiver.data.archive.moltMutationMessageRes(e))
+                    else e.message ?: resources.getString(R.string.library_trash_restore_failed)
                     scope.launch { snackbar.showSnackbar(message) }
                 }
             )
@@ -277,7 +279,11 @@ fun TrashScreen(
         vm.deleteForever(entry, elevationMode) { result ->
             val message = result.fold(
                 onSuccess = { resources.getString(R.string.library_trash_deleted) },
-                onFailure = { e -> e.message ?: resources.getString(R.string.library_trash_delete_failed) }
+                onFailure = { e ->
+                    if (e is com.kerneldroid.karchiver.data.lowspace.MoltMutationDenied)
+                        resources.getString(com.kerneldroid.karchiver.data.archive.moltMutationMessageRes(e))
+                    else e.message ?: resources.getString(R.string.library_trash_delete_failed)
+                }
             )
             scope.launch {
                 snackbar.showSnackbar(message)

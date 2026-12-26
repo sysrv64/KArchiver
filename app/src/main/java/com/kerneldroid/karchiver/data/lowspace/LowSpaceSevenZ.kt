@@ -135,7 +135,8 @@ internal object LowSpaceSevenZ {
                 }
                 entries += StoredMember(
                     name, directory, at, at, size, at + packed, member.getLong("crc"),
-                    encrypted = row.getBoolean("encrypted"), sevenZ = folder, substream = part, sevenZMetadata = metadata
+                    encrypted = row.getBoolean("encrypted"), sevenZ = folder, substream = part, sevenZMetadata = metadata,
+                    modifiedMillis = if (directory) null else metadata.modified?.let(MoltFileTimes::fileTimeMillis)
                 )
                 total += size
             }

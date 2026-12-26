@@ -83,6 +83,114 @@ class MoltSfxZipTest {
         override fun close() = Unit
     }
 
+    @Test fun executableSelectionIsReadOnlyAndRequiresARealPeZipPayload() {
+        val prefix = stub()
+        val original = prefixedZip(prefix, 2, absoluteOffsets = false)
+        val archive = tmp.newFile("payload.exe").apply { writeBytes(original) }
+        val proof = probeMoltSfx(archive)
+        assertNotNull(proof)
+        assertEquals(archive.canonicalFile, proof!!.archive)
+        assertEquals(directNamedIdentity(archive.canonicalFile).toString(), proof.sourceIdentity)
+        assertArrayEquals(original, archive.readBytes())
+        assertFalse(LowSpaceFormatDetector.supportsName(archive.name))
+        assertNull(probeMoltSfx(archive, isCancelled = { true }))
+        val symlink = File(tmp.root, "alias.exe")
+        Files.createSymbolicLink(symlink.toPath(), archive.toPath())
+        assertNull(probeMoltSfx(symlink))
+
+        // The engine revalidates the profile; direct API calls cannot skip the probe guard.
+        val dest = File(tmp.root, "sfx-output")
+        val engine = LowSpaceZipEngine(tmp.newFolder(), expectedDirectIdentity = proof.sourceIdentity)
+        val plan = engine.inspect(archive, dest)
+        assertTrue(plan.eligible)
+        assertTrue(plan.retainsArchiveMetadata)
+        assertTrue(plan.hasExecutablePrefix)
+        val result = engine.run(archive, dest, deleteEmptyZip = true)
+        assertTrue(result.toString(), result is LowSpaceRunResult.Completed)
+        assertFalse((result as LowSpaceRunResult.Completed).deletedEmptyZip)
+        assertTrue(archive.exists())
+        assertArrayEquals(prefix, archive.readBytes().copyOf(prefix.size))
+        repeat(2) { index -> assertArrayEquals(payload(index), File(dest, "part-$index.txt").readBytes()) }
+    }
+
+    @Test fun fakeExecutablesCannotBeInspectedOrCreateOutputPaths() {
+        val fake = listOf(
+            "ordinary executable".toByteArray(),
+            stub(),
+            prefixedZip(ByteArray(0), 1, absoluteOffsets = false),
+            prefixedZip(ByteArray(1024) { 0x55 }, 1, absoluteOffsets = false),
+            prefixedZip(stub().also { ByteBuffer.wrap(it).order(ByteOrder.LITTLE_ENDIAN)
+                .putInt(128 + 24 + 240 + 16, 2048) }, 1, absoluteOffsets = false)
+        )
+        for ((index, bytes) in fake.withIndex()) {
+            val archive = tmp.newFile("fake-$index.exe").apply { writeBytes(bytes) }
+            val dest = File(tmp.root, "fake-out-$index")
+            assertNull(probeMoltSfx(archive))
+            val engine = LowSpaceZipEngine(tmp.newFolder())
+            assertFalse(engine.inspect(archive, dest).eligible)
+            assertTrue(engine.run(archive, dest) is LowSpaceRunResult.Failed)
+            assertFalse(dest.exists())
+            assertArrayEquals(bytes, archive.readBytes())
+        }
+    }
+
+    @Test fun changedExecutableIdentityNeverReusesTheReadOnlySelection() {
+        val archive = tmp.newFile("selection.exe").apply { writeBytes(prefixedZip(stub(), 1, false)) }
+        val proof = checkNotNull(probeMoltSfx(archive))
+        val original = File(tmp.root, "old-selection.exe")
+        Files.move(archive.toPath(), original.toPath())
+        archive.writeBytes(prefixedZip(stub(), 2, false))
+        val replacement = archive.readBytes()
+        val dest = File(tmp.root, "changed-output")
+        val engine = LowSpaceZipEngine(tmp.newFolder(), expectedDirectIdentity = proof.sourceIdentity)
+        assertFalse(engine.inspect(archive, dest).eligible)
+        assertTrue(engine.run(archive, dest) is LowSpaceRunResult.Failed)
+        assertFalse(dest.exists())
+        assertArrayEquals(replacement, archive.readBytes())
+    }
+
+    @Test fun declaredAuthenticodeSecurityDirectoryAndAmbiguousOptionalHeadersRefuseFreshCuts() {
+        // Synthetic PE declarations only; no executable is run or signed here.
+        for (is64 in listOf(false, true)) {
+            val unsigned = stub()
+            val optionalOffset = 128 + 24
+            val directoryStart = if (is64) 112 else 96
+            val countOffset = optionalOffset + directoryStart - 4
+            val securityOffset = optionalOffset + directoryStart + 4 * 8
+            ByteBuffer.wrap(unsigned).order(ByteOrder.LITTLE_ENDIAN)
+                .putShort(optionalOffset, if (is64) 0x20b.toShort() else 0x10b.toShort())
+                .putInt(countOffset, 16)
+            val valid = tmp.newFile("unsigned-$is64.exe").apply {
+                writeBytes(prefixedZip(unsigned, 1, absoluteOffsets = false))
+            }
+            assertNotNull(probeMoltSfx(valid))
+            val invalid = listOf(
+                unsigned.copyOf().also { ByteBuffer.wrap(it).order(ByteOrder.LITTLE_ENDIAN)
+                    .putInt(securityOffset, 800).putInt(securityOffset + 4, 32) },
+                unsigned.copyOf().also { ByteBuffer.wrap(it).order(ByteOrder.LITTLE_ENDIAN)
+                    .putInt(securityOffset + 4, 32) },
+                unsigned.copyOf().also { ByteBuffer.wrap(it).order(ByteOrder.LITTLE_ENDIAN)
+                    .putInt(countOffset, Int.MAX_VALUE) },
+                unsigned.copyOf().also { ByteBuffer.wrap(it).order(ByteOrder.LITTLE_ENDIAN)
+                    .putInt(countOffset, 0).putInt(securityOffset, 800) }
+            )
+            for ((index, prefix) in invalid.withIndex()) for (ext in listOf("exe", "zip")) {
+                val original = prefixedZip(prefix, 1, absoluteOffsets = false)
+                val archive = tmp.newFile("signed-$is64-$index.$ext").apply { writeBytes(original) }
+                val dest = File(tmp.root, "signed-out-$is64-$index-$ext")
+                val engine = LowSpaceZipEngine(tmp.newFolder())
+                assertNull(probeMoltSfx(archive))
+                assertEquals(LowSpaceFailure.UNSUPPORTED_METHOD, engine.inspect(archive, dest).failure)
+                val run = engine.run(archive, dest)
+                assertTrue(run.toString(), run is LowSpaceRunResult.Failed)
+                assertEquals(LowSpaceFailure.UNSUPPORTED_METHOD, (run as LowSpaceRunResult.Failed).failure)
+                assertTrue(dest.listFiles().orEmpty().isEmpty())
+                assertArrayEquals(original, archive.readBytes())
+                assertEquals(LowSpacePendingStatus.None, engine.pendingJobStatus())
+            }
+        }
+    }
+
     @Test fun preservesArchiveCommentsAndPrefixInBothSfxOffsetConventions() {
         val prefix = stub()
         val comment = "Archive metadata: словари/中文".toByteArray()

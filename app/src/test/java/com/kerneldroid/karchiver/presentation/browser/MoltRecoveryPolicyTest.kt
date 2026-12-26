@@ -1,18 +1,95 @@
 package com.kerneldroid.karchiver.presentation.browser
 
 import com.kerneldroid.karchiver.data.lowspace.LowSpacePendingStatus
+import com.kerneldroid.karchiver.data.lowspace.MoltRecoveryStage
 import com.kerneldroid.karchiver.data.lowspace.PendingLowSpaceJob
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.File
+import java.nio.file.Files
+import org.junit.Rule
+import org.junit.rules.TemporaryFolder
 
 class MoltRecoveryPolicyTest {
+    @get:Rule val tmp = TemporaryFolder()
     private val job = PendingLowSpaceJob(
         archivePath = "/archive.zip", destDir = "/out", filesDone = 1, filesTotal = 2,
         remainingEntries = 1, reclaimedBytes = 128, deleteEmptyZip = false,
         sourceIdentity = "12:34", journalGeneration = "generation"
     )
     private val pending = LowSpacePendingStatus.Pending(job, discardCandidate = true)
+
+    @Test fun committedProgressCanResumeButNeverRollBackAlreadyRemovedData() {
+        val saved = pending.copy(job = job.copy(recoveryStage = MoltRecoveryStage.COMMITTED_REMAINDER))
+        assertTrue(moltRecoveryControls(true, false, saved, true).canResume)
+        for (actor in listOf(false, true)) assertFalse(canRollbackMoltRecovery(saved, actor))
+        assertTrue(canRollbackMoltRecovery(pending, false))
+        val cannotDiscard = pending.copy(discardCandidate = false)
+        assertFalse(canRollbackMoltRecovery(cannotDiscard, false))
+        assertTrue(canRollbackMoltRecovery(cannotDiscard, true))
+        assertFalse(canRollbackMoltRecovery(pending.copy(job = job.copy(journalGeneration = null)), true))
+    }
+
+    @Test fun anotherRecordedSplitVolumeCannotExtractOrDeleteButCannotResumeAsAnchorEither() {
+        val controls = moltRecoveryControls(
+            true, true, pending, false, selectedMemberOfPending = true
+        )
+        assertFalse(controls.canResume)
+        assertFalse(controls.canStartFresh)
+        assertFalse(controls.canExtractNormally)
+        assertFalse(controls.canDeleteOriginal)
+    }
+
+    @Test fun missingSourceRouteRequiresAuthenticatedFinalCleanupAndExactDirectName() {
+        val selected = File(tmp.root.canonicalFile, "finished.zip")
+        val final = job.copy(
+            archivePath = selected.path, filesDone = 2, filesTotal = 2, remainingEntries = 0,
+            deleteEmptyZip = true, recoveryStage = MoltRecoveryStage.COMMITTED_REMAINDER,
+            finalCleanupAuthorized = true
+        )
+        assertTrue(isMissingMoltFinalCleanup(final, selected))
+        for (invalid in listOf(
+            final.copy(finalCleanupAuthorized = false),
+            final.copy(recoveryStage = MoltRecoveryStage.CUT_INTENT),
+            final.copy(remainingEntries = 1),
+            final.copy(filesDone = 1),
+            final.copy(deleteEmptyZip = false),
+            final.copy(journalGeneration = null),
+            final.copy(sourceIdentity = "saf:authority:12:34"),
+            final.copy(sourceIdentity = "nightzuku:0:12:34"),
+            final.copy(sourceIdentity = "split-v1:12:34,35")
+        )) assertFalse(isMissingMoltFinalCleanup(invalid, selected))
+        assertFalse(isMissingMoltFinalCleanup(final, File(tmp.root, "other.zip")))
+        selected.writeText("replacement")
+        assertFalse(isMissingMoltFinalCleanup(final, selected))
+        assertTrue(selected.delete())
+        Files.createSymbolicLink(selected.toPath(), File(tmp.root, "missing-target").toPath())
+        assertFalse(isMissingMoltFinalCleanup(final, selected))
+    }
+
+    @Test fun routeProofCannotAuthorizeAChangedGenerationActorDestinationOrRequest() {
+        val request = Any()
+        val proof = MoltResumeRouteProof(request, job, available = true)
+        assertTrue(proof.matches(request, job))
+        assertFalse(proof.matches(Any(), job))
+        assertFalse(proof.matches(request, job.copy(journalGeneration = "new-generation")))
+        assertFalse(proof.matches(request, job.copy(sourceIdentity = "12:99")))
+        assertFalse(proof.matches(request, job.copy(destDir = "/different")))
+        assertFalse(proof.matches(request, null))
+    }
+
+    @Test fun recordedDestinationMustExistAsItsOwnCanonicalDirectory() {
+        val existing = tmp.newFolder().canonicalFile
+        assertTrue(recordedMoltDestinationReady(job.copy(destDir = existing.path)))
+        val missing = File(existing, "missing")
+        assertFalse(recordedMoltDestinationReady(job.copy(destDir = missing.path)))
+        val file = File(existing, "replacement").apply { writeText("not a directory") }
+        assertFalse(recordedMoltDestinationReady(job.copy(destDir = file.path)))
+        val symlink = File(tmp.root, "directory-alias")
+        Files.createSymbolicLink(symlink.toPath(), existing.toPath())
+        assertFalse(recordedMoltDestinationReady(job.copy(destDir = symlink.absolutePath)))
+    }
 
     @Test fun optingOutPreventsFreshRunsButDoesNotHideASelectedRecovery() {
         val controls = moltRecoveryControls(true, false, pending, true)
@@ -63,10 +140,23 @@ class MoltRecoveryPolicyTest {
         }
     }
 
-    @Test fun unreadableJournalAllowsKeepingOriginalButNeverAutomaticDeletion() {
+    @Test fun unclassifiedJournalCannotAuthorizeOrdinaryPublicationOrAutomaticDeletion() {
         val controls = moltRecoveryControls(true, false, LowSpacePendingStatus.Unreadable(null), false)
-        assertTrue(controls.canExtractNormally)
+        assertFalse(controls.canExtractNormally)
         assertFalse(controls.canDeleteOriginal)
+    }
+
+    @Test fun readableConflictMetadataProtectsItsArchiveWithoutBlockingUnrelatedStandardExtraction() {
+        val damaged = LowSpacePendingStatus.Unreadable("patch damaged")
+        val unrelated = moltRecoveryControls(true, false, damaged, false, conflictStatus = pending)
+        assertTrue(unrelated.canExtractNormally)
+        assertFalse(unrelated.canDeleteOriginal)
+        assertFalse(unrelated.canResume)
+        val selected = moltRecoveryControls(
+            true, false, damaged, false, selectedMemberOfPending = true, conflictStatus = pending
+        )
+        assertFalse(selected.canExtractNormally)
+        assertFalse(selected.canDeleteOriginal)
     }
 
     @Test fun pendingJournalWithUnresolvedSelectedPathFailsClosed() {

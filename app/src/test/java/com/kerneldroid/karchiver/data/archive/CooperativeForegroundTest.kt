@@ -135,6 +135,52 @@ class CooperativeForegroundTest {
         }
     }
 
+    @Test fun directMutationCoexistsWithRegularWorkersButBlocksMoltAndRecovery() = runBlocking {
+        val stop = CompletableDeferred<Unit>()
+        val direct = async(start = CoroutineStart.UNDISPATCHED) {
+            CooperativeForeground.withDirectMutation { stop.await() }
+        }
+        assertTrue(CooperativeForeground.reserveRegular(570))
+        try {
+            val melt = async(start = CoroutineStart.UNDISPATCHED) {
+                CooperativeForeground.awaitPromotion(571) {}
+            }
+            assertFalse(CooperativeForeground.acknowledge(571, true))
+            assertEquals(CooperativeAdmission.BUSY, melt.await())
+            assertNull(CooperativeForeground.withMaintenance<Unit> { error("Concurrent rollback") })
+        } finally {
+            CooperativeForeground.releaseRegular(570)
+        }
+        try {
+            // The direct worker alone must still prevent admission.
+            val next = async(start = CoroutineStart.UNDISPATCHED) {
+                CooperativeForeground.awaitPromotion(572) {}
+            }
+            assertFalse(CooperativeForeground.acknowledge(572, true))
+            assertEquals(CooperativeAdmission.BUSY, next.await())
+        } finally {
+            direct.cancelAndJoin()
+        }
+        assertEquals(Unit, CooperativeForeground.withMaintenance { Unit })
+    }
+
+    @Test fun activeMoltNeverEntersManualMutationAndExceptionReleasesItsLease() = runBlocking {
+        val active = async(start = CoroutineStart.UNDISPATCHED) {
+            CooperativeForeground.awaitPromotion(573) {}
+        }
+        assertTrue(CooperativeForeground.acknowledge(573, true))
+        assertEquals(CooperativeAdmission.READY, active.await())
+        try {
+            assertNull(CooperativeForeground.withDirectMutation<Unit> { error("Concurrent source rename") })
+        } finally {
+            CooperativeForeground.release(573)
+        }
+        assertTrue(runCatching {
+            CooperativeForeground.withDirectMutation<Unit> { throw IllegalStateException("failed") }
+        }.isFailure)
+        assertEquals(Unit, CooperativeForeground.withMaintenance { Unit })
+    }
+
     @Test fun exceptionAfterReservationReleasesEvenBeforeAwait() = runBlocking {
         val attempt = runCatching {
             CooperativeForeground.awaitPromotion(563) {

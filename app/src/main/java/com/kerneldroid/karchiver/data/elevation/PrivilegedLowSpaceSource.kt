@@ -4,6 +4,7 @@ import android.os.ParcelFileDescriptor
 import android.system.Os
 import android.system.OsConstants
 import com.kerneldroid.karchiver.data.lowspace.LowSpaceFormatDetector
+import com.kerneldroid.karchiver.data.lowspace.MoltSplitArchiveAccess
 import java.io.Closeable
 import java.io.File
 
@@ -47,7 +48,9 @@ internal fun lowSpaceSourceComponents(path: String, appUid: Int): List<String>? 
     if (names[0] != "storage" || names[1] != "emulated" || names[2] != user ||
         names[3] != "Android" || (names[4] != "data" && names[4] != "obb") ||
         !appPackageName.matches(names[5]) ||
-        !LowSpaceFormatDetector.supportsName(names.last())
+        !LowSpaceFormatDetector.supportsName(names.last()) ||
+        // Numbered sets require a single direct actor and every pinned volume.
+        MoltSplitArchiveAccess.isDottedPart(names.last())
     ) return null
     return names
 }

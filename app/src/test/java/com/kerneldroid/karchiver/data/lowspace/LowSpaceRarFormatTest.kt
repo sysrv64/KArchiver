@@ -437,6 +437,67 @@ class LowSpaceRarFormatTest {
             "3731eb61f5ee52cb656b9b24954f73bc4bc99e978577b88f5103abba998bc862d419b23a3503050000"
         ).chunked(2).map { it.toInt(16).toByte() }.toByteArray()
 
+    @Test fun interruptedVisibleRarRequiresCurrentPasswordEvenForFinalCut() {
+        org.junit.Assume.assumeTrue(LowSpaceRustBridge.isAvailable())
+        for (rollback in listOf(false, true)) {
+            val archive = File(tmp.root, "protected-interrupted-$rollback.rar")
+            val dest = tmp.newFolder()
+            val journal = tmp.newFolder()
+            val access = object : LowSpaceArchiveAccess {
+                var bytes = protectedRar5.clone()
+                var interrupt = true
+                override val archive = archive
+                override val device = (java.nio.file.Files.getAttribute(dest.toPath(),"unix:dev") as Number).toLong()
+                override val inode = 123L
+                override val identity = "protected:$device:$inode"
+                override val length get() = bytes.size.toLong()
+                override fun verifyNamedSource() = true
+                override fun close() = Unit
+                override fun sync() = Unit
+                override fun truncate(newLength: Long) { bytes = bytes.copyOf(newLength.toInt()) }
+                override fun readFully(offset: Long, buffer: ByteArray, dstOffset: Int, count: Int) {
+                    bytes.copyInto(buffer, dstOffset, offset.toInt(), offset.toInt()+count)
+                }
+                override fun writeFully(offset: Long, buffer: ByteArray, srcOffset: Int, count: Int) {
+                    val n = if (interrupt) minOf(3,count) else count
+                    buffer.copyInto(bytes, offset.toInt(), srcOffset, srcOffset+n)
+                    if (interrupt) {
+                        interrupt = false
+                        throw java.io.IOException("Interrupted before committed cut")
+                    }
+                }
+            }
+            val engine = LowSpaceZipEngine(journal, archiveAccess = access)
+            val failed = engine.run(archive,dest,false,password="molt-check".toCharArray())
+            assertTrue(failed.toString(), failed is LowSpaceRunResult.Failed)
+            val pending = checkNotNull(engine.loadPendingJob())
+            assertEquals(0,pending.remainingEntries)
+            // Both plaintext outputs already exist, but the original encrypted
+            // source is still physically reversible. A wrong credential cannot
+            // authorize any additional destructive write.
+            val before = access.bytes.clone()
+            val reopened = LowSpaceZipEngine(journal, archiveAccess = access)
+            for (bad in listOf(null, "wrong")) {
+                val denied = reopened.resumePendingJob(expectedArchive=archive,expectedDestination=dest,
+                    password=bad?.toCharArray()) as LowSpaceRunResult.Failed
+                assertEquals(if (bad == null) LowSpaceFailure.PASSWORD_REQUIRED else LowSpaceFailure.WRONG_PASSWORD,
+                    denied.failure)
+                assertArrayEquals(before, access.bytes)
+                assertEquals(pending.journalGeneration, reopened.loadPendingJob()?.journalGeneration)
+                assertEquals("abc", File(dest,"a.txt").readText())
+            }
+            if (rollback) {
+                assertEquals(LowSpaceRecoveryResult.RolledBack,reopened.rollbackPendingCut(archive,dest))
+                assertArrayEquals(protectedRar5,access.bytes)
+            } else {
+                val done = reopened.resumePendingJob(expectedArchive=archive,expectedDestination=dest,
+                    password="molt-check".toCharArray())
+                assertTrue(done.toString(),done is LowSpaceRunResult.Completed)
+                assertArrayEquals(protectedRar5.copyOf(16) + LowSpaceRar5.endHeader,access.bytes)
+            }
+        }
+    }
+
     @Test fun extractsRar5WithUtf8AndChecksPasswordBeforeCut() {
         for (encrypted in listOf(false, true)) {
             val bytes = if (encrypted) protectedRar5 else rar5

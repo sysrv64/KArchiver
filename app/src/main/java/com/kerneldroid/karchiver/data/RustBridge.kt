@@ -103,10 +103,17 @@ object RustBridge {
     @JvmStatic external fun lowspaceSevenZAesKey(properties: ByteArray, password: ByteArray): ByteArray?
     @JvmStatic external fun lowspaceDecodeSevenZ(frame: ByteArray, size: Int, password: ByteArray): ByteArray?
     @JvmStatic external fun lowspaceStreamRarSource(source: java.io.InputStream, legacy: Boolean, frameLength: Long, headerOffset: Long, memberIndex: Int, replayBytes: Long, size: Long, password: ByteArray, sink: java.io.OutputStream): Boolean
+    @JvmStatic external fun lowspaceStreamRarProtectedSource(source: java.io.InputStream, legacy: Boolean, frameLength: Long, headerOffset: Long, memberIndex: Int, replayBytes: Long, size: Long, password: ByteArray, sink: java.io.OutputStream): Boolean
     @JvmStatic external fun lowspaceStreamRar(block: ByteArray, size: Long, legacy: Boolean, sink: java.io.OutputStream): Boolean
     @JvmStatic external fun lowspaceRar5RecoverySize(length: Long, percent: Int): Int
     @JvmStatic external fun lowspaceBuildRar5Recovery(prefix: ByteArray, percent: Int): ByteArray?
     @JvmStatic external fun lowspaceVerifyRar5Recovery(prefix: ByteArray, payload: ByteArray, percent: Int): Boolean
+    @JvmStatic external fun lowspaceScanRar4Headers(source: java.io.InputStream, length: Long, metadataBudget: Int, password: ByteArray): ByteArray?
+    @JvmStatic external fun lowspaceRar4PlainHeader(window: ByteArray, password: ByteArray): ByteArray?
+    @JvmStatic external fun lowspaceRar4EncryptedEnd(salt: ByteArray, password: ByteArray): ByteArray?
+    @JvmStatic external fun lowspaceRar5HeaderKey(
+        salt: ByteArray, check: ByteArray, cycles: Int, password: ByteArray
+    ): ByteArray?
     @JvmStatic external fun lowspaceDecodeRar5(block: ByteArray, size: Int, password: ByteArray): ByteArray?
     @JvmStatic external fun lowspaceStreamFrame(source: java.io.InputStream, sink: java.io.OutputStream, codec: Int): Boolean
     @JvmStatic external fun lowspaceDecodeTar(block: ByteArray, codec: Int): ByteArray?
@@ -132,6 +139,9 @@ object RustBridge {
     @JvmStatic external fun lowspaceSupportsPunchHole(dirPath: String): Boolean
     /** Returns punched logical byte count (>= 0), or -1 if unsupported or failed. */
     @JvmStatic external fun lowspacePunchHoleFd(fd: Int, start: Long, end: Long, blksize: Long): Long
+    /** Nonblocking flock on an existing pinned fd: 0 acquired, 1 busy, 2 unavailable. */
+    @JvmStatic external fun lowspaceTryLockFd(fd: Int): Int
+    @JvmStatic external fun lowspaceDescriptorStatusFlags(fd: Int): Int
     @JvmStatic external fun getTaskProgress(taskId: Long): LongArray
     @JvmStatic external fun cancelTask(taskId: Long)
 

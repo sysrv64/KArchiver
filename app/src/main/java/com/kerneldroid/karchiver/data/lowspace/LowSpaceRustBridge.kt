@@ -155,6 +155,21 @@ object LowSpaceRustBridge {
         return runCatching { RustBridge.lowspacePunchHoleFd(fd, start, end, blockSize) }.getOrDefault(-1L)
     }
 
+    fun tryExclusiveLockFd(fd: Int): LowSpaceAdvisoryLock {
+        if (!RustBridge.isLoaded() || fd < 0) return LowSpaceAdvisoryLock.UNAVAILABLE
+        return when (runCatching { RustBridge.lowspaceTryLockFd(fd) }.getOrDefault(2)) {
+            0 -> LowSpaceAdvisoryLock.ACQUIRED
+            1 -> LowSpaceAdvisoryLock.BUSY
+            else -> LowSpaceAdvisoryLock.UNAVAILABLE
+        }
+    }
+
+    /** Read F_GETFL on an already-owned FD. Never creates, opens or writes a source. */
+    fun descriptorStatusFlagsFd(fd: Int): Int? {
+        if (!RustBridge.isLoaded() || fd < 0) return null
+        return runCatching { RustBridge.lowspaceDescriptorStatusFlags(fd).takeIf { it >= 0 } }.getOrNull()
+    }
+
     private fun parseFormat(value: String): LowSpaceFormatKind = when (value) {
         "ZIP" -> LowSpaceFormatKind.ZIP
         "TAR" -> LowSpaceFormatKind.TAR

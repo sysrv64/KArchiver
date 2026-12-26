@@ -374,6 +374,200 @@ class LowSpaceSevenZTest {
         assertNull(engine.loadPendingJob())
     }
 
+    /** Official 7zz a -t7z -mx=0 -ms=off recovery-two-store.7z first second;
+     * first contains literal 'first', second contains literal 'second'. */
+    private fun prepareStoreRedo(case: String): Triple<File, File, File> {
+        val bytes = checkNotNull(javaClass.getResourceAsStream("/molt/recovery-two-store.7z")).use { it.readBytes() }
+        val archive = tmp.newFile().apply { writeBytes(bytes) }.canonicalFile
+        val dest = tmp.newFolder().canonicalFile
+        val journal = tmp.newFolder()
+        val layout = LowSpaceSevenZ.parse(source(bytes), LowSpaceLimits())
+        assertEquals(listOf("first", "second"), layout.entries.map { it.relativePath })
+        val retained = if (case == "rename-retained" || case == "valid-retained") 1 else 0
+        val originals = layout.entries.take(retained)
+        val remaining = if (case == "rename-retained") originals.map { it.copy(relativePath = "forged") } else originals
+        val patch = LowSpaceSevenZ.index(remaining)
+        val boundary = layout.entries[retained].memberStartOffset
+        val prefix = LowSpaceSevenZ.prefix(boundary, patch)
+        val newSize = boundary + patch.size
+        assertTrue(newSize < bytes.size)
+        val oldPatch = bytes.copyOfRange(boundary.toInt(), newSize.toInt())
+        val payloads = when (case) {
+            "missing" -> mapOf("first" to "first")
+            "wrong" -> mapOf("first" to "WRONG", "second" to "second")
+            "rename-retained", "valid-retained" -> mapOf("second" to "second")
+            else -> mapOf("first" to "first", "second" to "second")
+        }
+        val outputs = payloads.map { (path, value) ->
+            val content = value.toByteArray()
+            File(dest, path).writeBytes(content)
+            CutOutput(path, false, content.size.toLong(), sha256Hex(content))
+        }
+        val intent = CutIntent(archivePath = archive.path, destDir = dest.path,
+            sourceId = directNamedIdentity(archive).toString(), deleteEmptyZip = false,
+            boundary = boundary, oldSize = bytes.size.toLong(), newSize = newSize,
+            oldFileSha = sha256Hex(oldPatch), newFileSha = sha256Hex(patch),
+            suffixSha = sha256Hex(bytes.copyOfRange(newSize.toInt(), bytes.size)),
+            remainingEntries = retained, filesDone = 2 - retained, filesTotal = 2,
+            reclaimedBytes = bytes.size - newSize, patch = patch, oldPatch = oldPatch,
+            formatKind = LowSpaceFormatKind.SEVEN_Z, outputs = outputs, prefix = prefix,
+            oldPrefix = bytes.copyOf(LowSpaceSevenZ.PREFIX_SIZE), cumulativeOutputBytes = outputs.sumOf { it.length })
+        LowSpaceZipJournal(journal).saveIntent(intent)
+        return Triple(archive, dest, journal)
+    }
+
+    @Test fun reversibleSevenZWalRejectsMissingWrongPayloadAndRenamedRetainedIndex() {
+        if (!LowSpaceRustBridge.isAvailable()) return
+        for ((case, failure) in listOf("missing" to LowSpaceFailure.JOURNAL_CORRUPT,
+                "wrong" to LowSpaceFailure.VERIFY_FAILED, "rename-retained" to LowSpaceFailure.VERIFY_FAILED)) {
+            val (archive, dest, journal) = prepareStoreRedo(case)
+            val original = archive.readBytes()
+            val engine = LowSpaceZipEngine(journal)
+            val pending = checkNotNull(engine.loadPendingJob())
+            val rejected = engine.resumePendingJob(expectedArchive = archive, expectedDestination = dest,
+                expectedGeneration = pending.journalGeneration)
+            assertEquals("$case: $rejected", failure, (rejected as LowSpaceRunResult.Failed).failure)
+            assertArrayEquals(original, archive.readBytes())
+            assertNotNull(engine.loadPendingJob())
+            // Rejection does not make the original raw bytes unrecoverable.
+            assertEquals(LowSpaceRecoveryResult.RolledBack, engine.rollbackPendingCut(archive, dest))
+            assertArrayEquals(original, archive.readBytes())
+        }
+    }
+
+    @Test fun reversibleSevenZWalStillAcceptsExactStoreSuffixAndRetainedIndex() {
+        if (!LowSpaceRustBridge.isAvailable()) return
+        for (case in listOf("valid-final", "valid-retained")) {
+            val (archive, dest, journal) = prepareStoreRedo(case)
+            val engine = LowSpaceZipEngine(journal)
+            val pending = checkNotNull(engine.loadPendingJob())
+            val done = engine.resumePendingJob(expectedArchive = archive, expectedDestination = dest,
+                expectedGeneration = pending.journalGeneration)
+            assertTrue("$case: $done", done is LowSpaceRunResult.Completed)
+            assertEquals("first", File(dest, "first").readText())
+            assertEquals("second", File(dest, "second").readText())
+            assertEquals(34L, archive.length())
+            assertNull(engine.loadPendingJob())
+        }
+    }
+
+    @Test fun visibleEncryptedFinalWalAuthenticatesOriginalCiphertextBeforeRedo() {
+        if (!LowSpaceRustBridge.isAvailable()) return
+        for (rollback in listOf(true, false)) {
+            val dest = tmp.newFolder()
+            val selected = File(tmp.root, "missing/visible-encrypted-final.7z")
+            val access = object : LowSpaceArchiveAccess {
+                override val archive = selected
+                override val inode = 873L
+                override val device = (Files.getAttribute(dest.toPath(), "unix:dev") as Number).toLong()
+                override val identity = "test:$device:$inode"
+                var bytes = encrypted.clone()
+                var tear = true
+                var writes = 0
+                override val length get() = bytes.size.toLong()
+                override fun verifyNamedSource() = true
+                override fun close() = Unit
+                override fun sync() = Unit
+                override fun readFully(offset: Long, buffer: ByteArray, dstOffset: Int, count: Int) {
+                    bytes.copyInto(buffer, dstOffset, offset.toInt(), offset.toInt() + count)
+                }
+                override fun writeFully(offset: Long, buffer: ByteArray, srcOffset: Int, count: Int) {
+                    writes++
+                    if (tear) {
+                        tear = false
+                        buffer.copyInto(bytes, offset.toInt(), srcOffset, srcOffset + minOf(1, count))
+                        throw java.io.IOException("interrupted before original encrypted payloads retire")
+                    }
+                    buffer.copyInto(bytes, offset.toInt(), srcOffset, srcOffset + count)
+                }
+                override fun truncate(newLength: Long) {
+                    writes++
+                    bytes = bytes.copyOf(newLength.toInt())
+                }
+            }
+            val journal = tmp.newFolder()
+            val pw = "molt-check".toCharArray()
+            val first = LowSpaceZipEngine(journal, archiveAccess = access)
+            assertTrue(first.run(selected, dest, false, password = pw) is LowSpaceRunResult.Failed)
+            assertNotNull(first.loadPendingJob())
+            assertEquals(encrypted.size.toLong(), access.length)
+            assertEquals(0, first.loadPendingJob()!!.remainingEntries)
+            val before = access.bytes.clone()
+            val writes = access.writes
+            val engine = LowSpaceZipEngine(journal, archiveAccess = access)
+            for ((entered, why) in listOf(null to LowSpaceFailure.PASSWORD_REQUIRED, "wrong" to LowSpaceFailure.WRONG_PASSWORD)) {
+                val bad = engine.resumePendingJob(password = entered?.toCharArray(), expectedArchive = selected, expectedDestination = dest)
+                assertEquals(bad.toString(), why, (bad as LowSpaceRunResult.Failed).failure)
+                assertEquals(writes, access.writes)
+                assertArrayEquals(before, access.bytes)
+                assertNotNull(engine.loadPendingJob())
+            }
+            val done = if (rollback) {
+                // Rollback restores the exact original raw bytes, not a new cut.
+                // Visible filename framing does not require a payload password.
+                assertEquals(LowSpaceRecoveryResult.RolledBack, engine.rollbackPendingCut(selected, dest))
+                assertArrayEquals(encrypted, access.bytes)
+                engine.run(selected, dest, false, password = pw)
+            } else engine.resumePendingJob(password = pw, expectedArchive = selected, expectedDestination = dest)
+            assertTrue(done.toString(), done is LowSpaceRunResult.Completed)
+            assertEquals(contents, File(dest, "alpha.txt").readText())
+            assertEquals(contents, File(dest, "dir/бета.txt").readText())
+            assertNull(engine.loadPendingJob())
+            pw.fill('\u0000')
+        }
+    }
+
+    @Test fun alreadyRetiredFinalEncryptedCiphertextDoesNotBlockFinishingItsVerifiedCut() {
+        if (!LowSpaceRustBridge.isAvailable()) return
+        val dest = tmp.newFolder()
+        val archive = File(tmp.root, "missing/retired-visible-encrypted.7z")
+        val access = object : LowSpaceArchiveAccess {
+            override val archive = archive
+            override val inode = 874L
+            override val device = (Files.getAttribute(dest.toPath(), "unix:dev") as Number).toLong()
+            override val identity = "test:$device:$inode"
+            var bytes = encrypted.clone()
+            var afterTruncate = false
+            var failOnce = true
+            override val length get() = bytes.size.toLong()
+            override fun verifyNamedSource() = true
+            override fun close() = Unit
+            override fun readFully(offset: Long, buffer: ByteArray, dstOffset: Int, count: Int) {
+                bytes.copyInto(buffer, dstOffset, offset.toInt(), offset.toInt() + count)
+            }
+            override fun sync() {
+                if (afterTruncate && failOnce) {
+                    failOnce = false
+                    throw java.io.IOException("interrupted after the exact final truncation")
+                }
+            }
+            override fun writeFully(offset: Long, buffer: ByteArray, srcOffset: Int, count: Int) {
+                buffer.copyInto(bytes, offset.toInt(), srcOffset, srcOffset + count)
+            }
+            override fun truncate(newLength: Long) {
+                bytes = bytes.copyOf(newLength.toInt())
+                afterTruncate = true
+            }
+        }
+        val journal = tmp.newFolder()
+        val engine = LowSpaceZipEngine(journal, archiveAccess = access)
+        val result = engine.run(archive, dest, false, password = "molt-check".toCharArray())
+        assertTrue(result.toString(), result is LowSpaceRunResult.Failed)
+        assertTrue(access.afterTruncate)
+        assertEquals(34L, access.length)
+        assertNotNull(engine.loadPendingJob())
+        // The source now contains only the verified ordinary empty marker.
+        // No old ciphertext remains to authenticate. Resume may finish that
+        // already-committed cut without performing any additional extraction.
+        val done = LowSpaceZipEngine(journal, archiveAccess = access).resumePendingJob(
+            expectedArchive = archive, expectedDestination = dest
+        )
+        assertTrue(done.toString(), done is LowSpaceRunResult.Completed)
+        assertEquals(contents, File(dest, "alpha.txt").readText())
+        assertEquals(contents, File(dest, "dir/бета.txt").readText())
+        assertNull(engine.loadPendingJob())
+    }
+
     private fun source(bytes: ByteArray) = object : RandomAccessSource {
         override val length = bytes.size.toLong()
         override fun readFully(offset: Long, buffer: ByteArray, dstOffset: Int, count: Int) {
@@ -748,7 +942,11 @@ class LowSpaceSevenZTest {
         assertTrue(interrupted.toString(), interrupted is LowSpaceRunResult.Paused)
         assertArrayEquals(beforePause, file.readBytes())
         assertFalse(File(dest, "nested").walkTopDown().any { it.isFile })
-        val completed = engine.run(file, dest)
+        val pending = checkNotNull(engine.loadPendingJob())
+        assertEquals(MoltRecoveryStage.COMMITTED_REMAINDER, pending.recoveryStage)
+        assertEquals(LowSpaceFailure.JOB_PENDING, (engine.run(file, dest) as LowSpaceRunResult.Failed).failure)
+        val completed = engine.resumePendingJob(expectedArchive = file, expectedDestination = dest,
+            expectedGeneration = pending.journalGeneration)
         assertTrue(completed.toString(), completed is LowSpaceRunResult.Completed)
         assertArrayEquals(payload.copyOfRange(0, split), File(dest, "nested/part-0").readBytes())
         assertArrayEquals(payload.copyOfRange(split, payload.size), File(dest, "nested/part-1").readBytes())
@@ -876,7 +1074,12 @@ class LowSpaceSevenZTest {
         assertTrue(interrupted.toString(), interrupted is LowSpaceRunResult.Paused)
         assertArrayEquals(retained, archive.readBytes())
         assertFalse(File(dest, member.relativePath).exists())
-        val done = LowSpaceZipEngine(journal).run(archive, dest, password = password)
+        val reopened = LowSpaceZipEngine(journal)
+        val pending = checkNotNull(reopened.loadPendingJob())
+        assertEquals(MoltRecoveryStage.COMMITTED_REMAINDER, pending.recoveryStage)
+        assertEquals(LowSpaceFailure.JOB_PENDING, (reopened.run(archive, dest, password = password) as LowSpaceRunResult.Failed).failure)
+        val done = reopened.resumePendingJob(expectedArchive = archive, expectedDestination = dest, password = password,
+            expectedGeneration = pending.journalGeneration)
         assertTrue(done.toString(), done is LowSpaceRunResult.Completed)
         val extracted = File(dest, member.relativePath)
         assertEquals(8389315L, extracted.length())
@@ -1241,6 +1444,76 @@ class LowSpaceSevenZTest {
         }
         assertTrue(engine.resumePendingJob(expectedArchive = archive, expectedDestination = dest) is LowSpaceRunResult.Completed)
         entries.forEachIndexed { i, entry -> assertArrayEquals(payload(i), File(dest, entry.relativePath).readBytes()) }
+    }
+
+    @Test fun reversibleOldSizeCutInsideSharedDirectCopyFolderKeepsPhysicalSlices() {
+        if (!LowSpaceRustBridge.isAvailable()) return
+        val payloads = listOf(ByteArray(101) { it.toByte() }, ByteArray(109) { (it * 3).toByte() },
+            ByteArray(127) { (255 - it).toByte() })
+        val sizes = payloads.map { it.size.toLong() }
+        val total = sizes.sum() // 337, canonical two-byte 7z vint 0x81 0x51
+        val wholeCrc = java.util.zip.CRC32().apply { payloads.forEach { update(it) } }.value
+        val folder = SevenZFolder(byteArrayOf(1, 1, 0), byteArrayOf(0x81.toByte(), 0x51), true,
+            sizes, packedCrcs = listOf(wholeCrc))
+        val entries = payloads.mapIndexed { i, data ->
+            val crc = java.util.zip.CRC32().apply { update(data) }.value
+            StoredMember("slice-$i", false, 32, 32, data.size.toLong(), 32 + total, crc, sevenZ = folder, substream = i)
+        }
+        val index = LowSpaceSevenZ.index(entries)
+        val archive = tmp.newFile("shared-copy-redo.7z").canonicalFile
+        archive.outputStream().use { out ->
+            out.write(LowSpaceSevenZ.prefix(32 + total, index))
+            payloads.forEach { out.write(it) }
+            out.write(index)
+        }
+        val original = archive.readBytes()
+        val parsed = LowSpaceSevenZ.parse(source(original), LowSpaceLimits())
+        // The native layout explicitly splits only unfiltered Copy into
+        // individual physical rows; each projected slice starts substream 0.
+        // A compressed/encrypted shared dictionary keeps its real ordinals.
+        assertEquals(3, parsed.entries.size)
+        assertTrue(parsed.entries.all { it.substream == 0 && it.sevenZ?.direct == true && it.sevenZ!!.sizes.isEmpty() })
+        assertEquals(listOf(32L, 133L, 242L), parsed.entries.map { it.memberStartOffset })
+        parsed.entries.forEachIndexed { i, entry -> assertEquals(listOf(entries[i].crc32), entry.sevenZ!!.packedCrcs) }
+        val dest = tmp.newFolder().canonicalFile
+        val journal = tmp.newFolder()
+        val boundary = parsed.entries[1].memberStartOffset
+        val patch = LowSpaceSevenZ.index(parsed.entries.take(1))
+        val prefix = LowSpaceSevenZ.prefix(boundary, patch)
+        val newSize = boundary + patch.size
+        assertTrue(newSize < original.size)
+        val before = original.copyOfRange(boundary.toInt(), newSize.toInt())
+        val outputs = (1..2).map { i ->
+            val data = payloads[i]
+            File(dest, "slice-$i").writeBytes(data)
+            CutOutput("slice-$i", false, data.size.toLong(), sha256Hex(data))
+        }
+        val intent = CutIntent(archivePath = archive.path, destDir = dest.path,
+            sourceId = directNamedIdentity(archive).toString(), deleteEmptyZip = false,
+            boundary = boundary, oldSize = original.size.toLong(), newSize = newSize,
+            oldFileSha = sha256Hex(before), newFileSha = sha256Hex(patch),
+            suffixSha = sha256Hex(original.copyOfRange(newSize.toInt(), original.size)),
+            remainingEntries = 1, filesDone = 2, filesTotal = 3,
+            reclaimedBytes = original.size - newSize, patch = patch, oldPatch = before,
+            formatKind = LowSpaceFormatKind.SEVEN_Z, outputs = outputs, prefix = prefix,
+            oldPrefix = original.copyOf(LowSpaceSevenZ.PREFIX_SIZE), cumulativeOutputBytes = outputs.sumOf { it.length })
+        LowSpaceZipJournal(journal).saveIntent(intent)
+        // Interrupt the first cut after torn start-header and replacement
+        // index writes, while every logical original payload still exists.
+        java.io.RandomAccessFile(archive, "rw").use { file ->
+            file.seek(0); file.write(prefix, 0, 20)
+            file.seek(boundary); file.write(patch, 0, minOf(11, patch.size))
+            file.fd.sync()
+        }
+        assertEquals(original.size.toLong(), archive.length())
+        val engine = LowSpaceZipEngine(journal)
+        val pending = checkNotNull(engine.loadPendingJob())
+        val done = engine.resumePendingJob(expectedArchive = archive, expectedDestination = dest,
+            expectedGeneration = pending.journalGeneration)
+        assertTrue(done.toString(), done is LowSpaceRunResult.Completed)
+        payloads.forEachIndexed { i, data -> assertArrayEquals(data, File(dest, "slice-$i").readBytes()) }
+        assertEquals(34L, archive.length())
+        assertNull(engine.loadPendingJob())
     }
 
     @Test fun leavesSolidGroupIntactWhenBatchLimitFallsInsideIt() {

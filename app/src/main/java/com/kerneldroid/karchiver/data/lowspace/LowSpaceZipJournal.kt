@@ -14,6 +14,7 @@ import java.nio.file.LinkOption
 import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
 import java.security.MessageDigest
+import java.util.Base64
 import java.util.Properties
 import java.util.UUID
 
@@ -50,15 +51,21 @@ internal data class CutIntent(
     val cumulativeOutputBytes: Long? = null,
     /** Validated checksum of the loaded serialized journal, including its save nonce. */
     val journalGeneration: String? = null,
+    /** Per-volume immutable identity and discarded-range evidence for a raw split archive. */
+    val split: MoltSplitCut? = null,
+    val classic: MoltClassicZipCut? = null,
     // The old array constructor remains available for fresh in-process cuts/test fixtures;
     // loaded recovery uses pinned windows instead of allocating both payloads.
-    private val windows: MoltJournalWindows? = null
+    private val windows: MoltJournalWindows? = null,
+    val cumulativeOutputBytesExact: Boolean = cumulativeOutputBytes != null,
+    val parentProgressGeneration: String? = null
 ) : Closeable {
     val replacement: MoltCutWindow get() = windows?.replacement ?: HeapCutWindow(patch)
     val before: MoltCutWindow get() = windows?.before ?: HeapCutWindow(oldPatch)
     override fun close() { windows?.close() }
 
     val knownOutputBytes: Long get() = cumulativeOutputBytes ?: outputs.orEmpty().sumOf { it.length }
+    val knownOutputBytesExact: Boolean get() = cumulativeOutputBytes != null && cumulativeOutputBytesExact
 }
 
 /**
@@ -72,11 +79,15 @@ internal class LowSpaceZipJournal(private val dir: File) {
     private val patchFile = File(dir, "low-space-zip.patch")
     private val oldPatchFile = File(dir, "low-space-zip.oldpatch")
     private val tmpStateFile = File(dir, "low-space-zip.state.tmp")
+    // Only a predecessor while a following cut is active. The authoritative
+    // state name never disappears between committed batches.
+    private val progressFile = File(dir, "low-space-zip.progress")
+    private val tmpProgressFile = File(dir, "low-space-zip.progress.tmp")
 
     private val privateRoot by lazy { dir.canonicalFile.toPath() }
     private val reservedNames = setOf(
         stateFile.name, tmpStateFile.name, patchFile.name, oldPatchFile.name,
-        "${patchFile.name}.tmp", "${oldPatchFile.name}.tmp"
+        progressFile.name, tmpProgressFile.name, MoltStageLedger.DIRECTORY, "${patchFile.name}.tmp", "${oldPatchFile.name}.tmp"
     )
 
     fun mayContainJournal(destination: File): Boolean = privateRoot.startsWith(destination.toPath())
@@ -95,23 +106,62 @@ internal class LowSpaceZipJournal(private val dir: File) {
         }
     }
 
-    fun hasPending(): Boolean = Files.exists(stateFile.toPath(), LinkOption.NOFOLLOW_LINKS)
+    fun hasPending(): Boolean = !Files.notExists(stateFile.toPath(), LinkOption.NOFOLLOW_LINKS) ||
+        !Files.notExists(progressFile.toPath(), LinkOption.NOFOLLOW_LINKS)
 
     fun saveIntent(intent: CutIntent): String {
-        if (!Files.notExists(stateFile.toPath(), LinkOption.NOFOLLOW_LINKS)) {
+        val previous = authoritativeMetadata(dir)
+        if (previous != null && previous.job.recoveryStage != MoltRecoveryStage.COMMITTED_REMAINDER) {
             throw LowSpaceException(LowSpaceFailure.JOB_PENDING, "An active or unreadable cut already exists")
         }
         if (intent.replacement.size != intent.before.size || intent.replacement.size > MAX_PATCH_BYTES ||
             !intent.newFileSha.isSha256() || !intent.oldFileSha.isSha256()
         ) throw corrupt("patch geometry or digest")
         intent.outputs?.let { requireAtomicOutputBudget(it.asSequence().map(CutOutput::relativePath)) }
+        val split = intent.split
+        if (split != null) {
+            if (intent.formatKind != MoltSplitArchiveAccess.profile(File(intent.archivePath).name) ||
+                intent.deleteEmptyZip || intent.outputs == null || !intent.suffixSha.isSha256() ||
+                intent.historySha.isNotEmpty()
+            ) throw corrupt("split cut proof")
+            split.validate(intent.archivePath, intent.sourceId, intent.oldSize, intent.newSize)
+        } else if (MoltSplitArchiveAccess.isSplitIdentity(intent.sourceId)) throw corrupt("missing split cut proof")
+        val classic = intent.classic
+        if (classic != null) {
+            if (split != null || intent.formatKind != LowSpaceFormatKind.ZIP || intent.deleteEmptyZip ||
+                intent.outputs == null || !intent.suffixSha.isSha256() || intent.historySha.isNotEmpty() ||
+                !MoltClassicZipAccess.isClassicIdentity(intent.sourceId)
+            ) throw corrupt("classic ZIP cut proof")
+            classic.validate(intent.archivePath, intent.sourceId, intent.boundary, intent.oldSize, intent.newSize)
+            val normalized = MoltClassicZipAccess.normalizeTrailer(
+                classic.replacement, classic.parts.map { it.newLength }, classic.finalOffset
+            )
+            if (sha256Hex(normalized) != intent.newFileSha) throw corrupt("classic ZIP replacement")
+        } else if (MoltClassicZipAccess.isClassicIdentity(intent.sourceId)) throw corrupt("missing classic ZIP cut proof")
+        if (previous != null) {
+            requireFollower(previous, intent)
+            // Never overwrite a sidecar before the authoritative committed state
+            // is durable. Preserve the exact predecessor generation under a
+            // second bounded private name while the next cut is active.
+            fsyncDir(dir)
+            val committed = readState(stateFile) ?: throw corrupt("missing committed state")
+            if (committed.generation != previous.job.journalGeneration) throw corrupt("committed state changed")
+            writeStateBytes(progressFile, tmpProgressFile, committed.payload)
+        }
+        return publishActiveIntent(intent, previous?.job?.journalGeneration)
+    }
+
+    private fun publishActiveIntent(intent: CutIntent, parentGeneration: String?): String {
+        val split = intent.split
         val props = Properties().apply {
-            setProperty("version", when {
+            setProperty("version", "6")
+            setProperty("cutVersion", when {
                 intent.historySha.isNotEmpty() && intent.historyHeaderBytes > 0 -> "5"
                 intent.historySha.isNotEmpty() -> "4"
                 intent.outputs == null -> "2"
                 else -> "3"
             })
+            parentGeneration?.let { setProperty("checkpointParent", it) }
             setProperty("format", intent.formatKind.name)
             if (intent.prefix.isNotEmpty()) {
                 setProperty("prefix", intent.prefix.toHex())
@@ -124,6 +174,30 @@ internal class LowSpaceZipJournal(private val dir: File) {
             setProperty("archive", intent.archivePath)
             setProperty("dest", intent.destDir)
             setProperty("sourceId", intent.sourceId)
+            split?.let {
+                setProperty("split.capacity", it.capacity.toString())
+                setProperty("split.count", it.parts.size.toString())
+                it.parts.forEachIndexed { index, part ->
+                    setProperty("split.path.$index", part.path)
+                    setProperty("split.id.$index", part.identity)
+                    setProperty("split.old.$index", part.oldLength.toString())
+                    setProperty("split.new.$index", part.newLength.toString())
+                    setProperty("split.sha.$index", part.discardSha)
+                }
+            }
+            intent.classic?.let {
+                setProperty("classic.count", it.parts.size.toString())
+                setProperty("classic.offset", it.finalOffset.toString())
+                setProperty("classic.before", Base64.getEncoder().encodeToString(it.before))
+                setProperty("classic.replacement", Base64.getEncoder().encodeToString(it.replacement))
+                it.parts.forEachIndexed { index, part ->
+                    setProperty("classic.path.$index", part.path)
+                    setProperty("classic.id.$index", part.identity)
+                    setProperty("classic.old.$index", part.oldLength.toString())
+                    setProperty("classic.new.$index", part.newLength.toString())
+                    setProperty("classic.sha.$index", part.discardSha)
+                }
+            }
             setProperty("deleteEmpty", intent.deleteEmptyZip.toString())
             setProperty("boundary", intent.boundary.toString())
             setProperty("oldSize", intent.oldSize.toString())
@@ -142,7 +216,10 @@ internal class LowSpaceZipJournal(private val dir: File) {
             setProperty("filesDone", intent.filesDone.toString())
             setProperty("filesTotal", intent.filesTotal.toString())
             setProperty("reclaimed", intent.reclaimedBytes.toString())
-            intent.cumulativeOutputBytes?.let { setProperty("outputBytes", it.toString()) }
+            intent.cumulativeOutputBytes?.let {
+                setProperty("outputBytes", it.toString())
+                setProperty("outputBytesExact", intent.cumulativeOutputBytesExact.toString())
+            }
             setProperty("patchLen", intent.replacement.size.toString())
             setProperty("patchSha", intent.newFileSha)
             setProperty("oldPatchSha", intent.oldFileSha)
@@ -156,6 +233,23 @@ internal class LowSpaceZipJournal(private val dir: File) {
                 }
             }
         }
+        val payload = encodeState(props)
+        // A newly created journal directory is itself an entry in its parent.
+        // Persist that chain before relying on a state file inside it for the first cut.
+        ensureJournalDirectory()
+        writeAtomic(patchFile, intent.replacement, intent.newFileSha)
+        writeAtomic(oldPatchFile, intent.before, intent.oldFileSha)
+        // Make both dependencies durable before replacing the authoritative state.
+        // While they are written, the old committed state still blocks downgrade
+        // and may safely resume the unchanged source.
+        fsyncDir(dir)
+        writeStateBytes(stateFile, tmpStateFile, payload.bytes)
+        return payload.generation
+    }
+
+    private data class EncodedState(val bytes: ByteArray, val generation: String)
+
+    private fun encodeState(props: Properties): EncodedState {
         val body = ByteArrayOutputStream().apply { props.store(this, "KArchiver low-space archive") }.toByteArray()
         val generation = sha256Hex(body)
         val payload = ByteArrayOutputStream(body.size + 65).apply {
@@ -164,27 +258,27 @@ internal class LowSpaceZipJournal(private val dir: File) {
             write(body)
         }.toByteArray()
         if (payload.size > MAX_STATE_BYTES) throw corrupt("oversized state")
-        // A newly created journal directory is itself an entry in its parent.
-        // Persist that chain before relying on a state file inside it for the first cut.
-        val missing = generateSequence(dir.absoluteFile) { it.parentFile }
-            .takeWhile { !it.exists() }.toList()
+        return EncodedState(payload, generation)
+    }
+
+    private fun ensureJournalDirectory() {
+        val missing = generateSequence(dir.absoluteFile) { it.parentFile }.takeWhile { !it.exists() }.toList()
         Files.createDirectories(dir.toPath())
         for (created in missing) created.parentFile?.let(::fsyncDir)
-        writeAtomic(patchFile, intent.replacement, intent.newFileSha)
-        writeAtomic(oldPatchFile, intent.before, intent.oldFileSha)
-        // Make both dependencies durable before publishing a state that references them.
-        fsyncDir(dir)
-        Files.deleteIfExists(tmpStateFile.toPath())
-        FileChannel.open(tmpStateFile.toPath(), StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE,
+    }
+
+    private fun writeStateBytes(target: File, temp: File, payload: ByteArray) {
+        if (payload.size > MAX_STATE_BYTES) throw corrupt("oversized state")
+        Files.deleteIfExists(temp.toPath())
+        FileChannel.open(temp.toPath(), StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE,
             LinkOption.NOFOLLOW_LINKS).use { channel ->
             val out = Channels.newOutputStream(channel)
             out.write(payload)
             out.flush()
             channel.force(true)
         }
-        moveAtomic(tmpStateFile, stateFile)
+        moveAtomic(temp, target)
         fsyncDir(dir)
-        return generation
     }
 
     // Array-backed compatibility reader for small test fixtures.
@@ -194,24 +288,30 @@ internal class LowSpaceZipJournal(private val dir: File) {
     fun openIntent(): CutIntent? = loadIntent(dir, streaming = true)
 
     fun openQuarantinedIntent(id: String): CutIntent =
-        loadIntent(quarantineDirectory(id), streaming = true) ?: throw corrupt("missing archived state")
+        loadIntent(quarantineDirectory(id), streaming = true) ?: throw corrupt("missing archived cut")
+
+    fun stage(): MoltRecoveryStage? = authoritativeMetadata(dir)?.job?.recoveryStage
+
+    fun committedRecord(): Metadata? =
+        authoritativeMetadata(dir)?.takeIf { it.job.recoveryStage == MoltRecoveryStage.COMMITTED_REMAINDER }
+
+    fun quarantinedRecord(id: String): Metadata =
+        authoritativeMetadata(quarantineDirectory(id)) ?: throw corrupt("missing archived state")
 
     /** This preview only reads bounded private state metadata, never archive or patch contents. */
-    fun listQuarantinedJobs(archivePath: String): List<QuarantinedLowSpaceJob> {
+    fun listQuarantinedJobs(archivePath: String? = null): List<QuarantinedLowSpaceJob> {
         if (!dir.isDirectory) return emptyList()
         val matches = Files.newDirectoryStream(dir.toPath(), "$QUARANTINE_PREFIX*").use { stream ->
             stream.asSequence().take(MAX_QUARANTINES_SCANNED).mapNotNull { candidate ->
                 val id = candidate.fileName.toString()
                 runCatching {
                     val folder = quarantineDirectory(id)
-                    val state = readState(File(folder, stateFile.name)) ?: return@runCatching null
-                    val props = state.properties
-                    if (props.getProperty("version") !in setOf("3", "4", "5") || props.getProperty("archive") != archivePath ||
-                        props.getProperty("suffixSha")?.isSha256() != true
+                    val record = authoritativeMetadata(folder) ?: return@runCatching null
+                    if ((archivePath != null && record.job.archivePath != archivePath) || record.outputs == null ||
+                        !record.suffixSha.isSha256()
                     ) return@runCatching null
-                    val kind = readFormat(props)
-                    val summary = readJob(props, kind, state.generation)
-                    if (!File(summary.destDir).isAbsolute) return@runCatching null
+                    val summary = record.job
+                    if (!File(summary.archivePath).isAbsolute || !File(summary.destDir).isAbsolute) return@runCatching null
                     folder.lastModified() to QuarantinedLowSpaceJob(id, summary)
                 }.getOrNull()
             }.toList()
@@ -228,11 +328,14 @@ internal class LowSpaceZipJournal(private val dir: File) {
         return folder
     }
 
-    private data class VerifiedState(val properties: Properties, val generation: String)
+    private data class VerifiedState(
+        val properties: Properties, val generation: String, val cutVersion: String,
+        val stage: MoltRecoveryStage, val payload: ByteArray
+    )
 
     private fun readState(file: File): VerifiedState? {
         val path = file.toPath()
-        if (!Files.exists(path, LinkOption.NOFOLLOW_LINKS)) return null
+        if (Files.notExists(path, LinkOption.NOFOLLOW_LINKS)) return null
         if (!Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS) ||
             file.length() !in 66L..MAX_STATE_BYTES.toLong()
         ) throw corrupt("state length or type")
@@ -249,14 +352,29 @@ internal class LowSpaceZipJournal(private val dir: File) {
         val body = bytes.copyOfRange(65, bytes.size)
         if (sha256Hex(body) != expectedHash) throw corrupt("journal checksum")
         val props = Properties().apply { load(ByteArrayInputStream(body)) }
-        if (props.getProperty("version") !in setOf("1", "2", "3", "4", "5") ||
-            props.getProperty("phase") != "CUT_INTENT"
-        ) throw corrupt("journal version or phase")
-        return VerifiedState(props, expectedHash)
+        val wireVersion = props.getProperty("version")
+        if (wireVersion == "6" && props.getProperty("intentNonce")?.let {
+                runCatching { UUID.fromString(it).toString() == it }.getOrDefault(false)
+            } != true
+        ) throw corrupt("missing or invalid state nonce")
+        val cutVersion = if (wireVersion == "6") props.getProperty("cutVersion") else wireVersion
+        if (cutVersion !in setOf("1", "2", "3", "4", "5")) throw corrupt("journal version")
+        val stage = when (props.getProperty("phase")) {
+            "CUT_INTENT" -> MoltRecoveryStage.CUT_INTENT
+            "COMMITTED_REMAINDER" -> if (wireVersion == "6") MoltRecoveryStage.COMMITTED_REMAINDER
+                else throw corrupt("legacy committed phase")
+            "ACTIVATION_STAGING" -> throw LowSpaceException(LowSpaceFailure.JOURNAL_CORRUPT,
+                "Archived cut activation was interrupted; quarantine staging and reactivate the original backup")
+            else -> throw corrupt("journal phase")
+        }
+        if (wireVersion != "6" && (props.containsKey("checkpointParent") || props.containsKey("cleanupAuthorized"))) {
+            throw corrupt("legacy checkpoint fields")
+        }
+        return VerifiedState(props, expectedHash, checkNotNull(cutVersion), stage, bytes)
     }
 
-    private fun readFormat(props: Properties): LowSpaceFormatKind =
-        if (props.getProperty("version") == "1") LowSpaceFormatKind.ZIP else {
+    private fun readFormat(props: Properties, cutVersion: String): LowSpaceFormatKind =
+        if (cutVersion == "1") LowSpaceFormatKind.ZIP else {
             when (props.getProperty("format")) {
                 "ZIP" -> LowSpaceFormatKind.ZIP
                 "TAR" -> LowSpaceFormatKind.TAR
@@ -276,7 +394,8 @@ internal class LowSpaceZipJournal(private val dir: File) {
             }
         }
 
-    private fun readJob(props: Properties, kind: LowSpaceFormatKind, generation: String): PendingLowSpaceJob {
+    private fun readJob(props: Properties, kind: LowSpaceFormatKind, generation: String,
+                        stage: MoltRecoveryStage): PendingLowSpaceJob {
         val total = props.getProperty("filesTotal")?.toIntOrNull()?.takeIf { it >= 0 } ?: throw corrupt("filesTotal")
         return PendingLowSpaceJob(
             archivePath = props.getProperty("archive") ?: throw corrupt("archive"),
@@ -288,7 +407,8 @@ internal class LowSpaceZipJournal(private val dir: File) {
             deleteEmptyZip = props.getProperty("deleteEmpty")?.toBooleanStrictOrNull() ?: false,
             formatKind = kind,
             sourceIdentity = props.getProperty("sourceId"),
-            journalGeneration = generation
+            journalGeneration = generation,
+            recoveryStage = stage
         )
     }
 
@@ -296,20 +416,64 @@ internal class LowSpaceZipJournal(private val dir: File) {
     data class PendingRecord(
         val job: PendingLowSpaceJob, val oldSize: Long, val hasOutputProof: Boolean,
         val boundary: Long, val newSize: Long, val oldPatchSha: String, val suffixSha: String,
-        val oldPrefix: ByteArray, val prefix: ByteArray, val historySha: String, val historyStart: Long, val historyHeaderBytes: Int
+        val oldPrefix: ByteArray, val prefix: ByteArray, val historySha: String, val historyStart: Long, val historyHeaderBytes: Int,
+        val split: MoltSplitCut? = null,
+        val classic: MoltClassicZipCut? = null
     )
 
+    /**
+     * A checksum-validated, bounded header and predecessor are enough to
+     * identify protected paths. This does not prove any trailer, output, or
+     * permission and is never used to authorize recovery, discard or a cut.
+     */
+    fun conflictJob(): PendingLowSpaceJob? {
+        val metadata = authoritativeMetadata(dir) ?: return null
+        val job = metadata.job
+        for (name in listOf(job.archivePath, job.destDir)) {
+            val path = File(name).toPath()
+            if (!path.isAbsolute || path.normalize() != path) throw corrupt("conflict path")
+        }
+        val identity = job.sourceIdentity ?: throw corrupt("conflict source identity")
+        val split = MoltSplitArchiveAccess.parseIdentity(identity)
+        val classic = MoltClassicZipAccess.parseIdentity(identity)
+        if (split != null) {
+            if (metadata.split == null || metadata.classic != null ||
+                MoltSplitArchiveAccess.profile(File(job.archivePath).name) != job.formatKind) {
+                throw corrupt("conflict split profile")
+            }
+        } else if (classic != null) {
+            if (metadata.classic == null || metadata.split != null || job.formatKind != LowSpaceFormatKind.ZIP ||
+                !MoltClassicZipAccess.isFinal(File(job.archivePath).name)
+            ) throw corrupt("conflict classic ZIP profile")
+        } else {
+            if (metadata.split != null || metadata.classic != null || MoltSplitArchiveAccess.isSplitIdentity(identity) ||
+                MoltClassicZipAccess.isClassicIdentity(identity)) throw corrupt("conflict split identity")
+            val components = identity.split(':')
+            val actor = components.dropLast(2)
+            val validActor = actor.isEmpty() ||
+                actor == listOf("saf", "com.android.externalstorage.documents") ||
+                actor == listOf("shizuku", "0") || actor == listOf("shizuku", "2000") ||
+                actor == listOf("nightzuku", "0") || actor == listOf("nightzuku", "2000")
+            if (components.size < 2 || !validActor ||
+                components.takeLast(2).any { it.toLongOrNull()?.toString() != it }
+            ) throw corrupt("conflict source actor")
+        }
+        return job
+    }
+
     fun pendingRecord(): PendingRecord? {
-        val m = readMetadata(dir) ?: return null
+        val m = authoritativeMetadata(dir)?.takeIf { it.job.recoveryStage == MoltRecoveryStage.CUT_INTENT }
+            ?: return null
         checkPatch(patchFile, m.patchLen, m.newSha, capture = false)
         checkPatch(oldPatchFile, m.patchLen, m.oldSha, capture = false)
         return PendingRecord(
             m.job, m.oldSize, m.outputs != null && m.suffixSha.isNotEmpty(),
-            m.boundary, m.newSize, m.oldSha, m.suffixSha, m.oldPrefix, m.prefix, m.historySha, m.historyStart, m.historyHeaderBytes
+            m.boundary, m.newSize, m.oldSha, m.suffixSha, m.oldPrefix, m.prefix, m.historySha, m.historyStart, m.historyHeaderBytes,
+            m.split, m.classic
         )
     }
 
-    private data class Metadata(
+    data class Metadata(
         val job: PendingLowSpaceJob,
         val patchLen: Int,
         val boundary: Long,
@@ -324,15 +488,21 @@ internal class LowSpaceZipJournal(private val dir: File) {
         val historySha: String,
         val historyStart: Long,
         val historyHeaderBytes: Int,
-        val cumulativeOutputBytes: Long?
+        val cumulativeOutputBytes: Long?,
+        val split: MoltSplitCut? = null,
+        val classic: MoltClassicZipCut? = null,
+        val cumulativeOutputBytesExact: Boolean,
+        val parentProgressGeneration: String?,
+        val cleanupAuthorized: Boolean
     )
 
-    private fun readMetadata(location: File): Metadata? {
-        val state = readState(File(location, stateFile.name)) ?: return null
+    private fun readMetadata(location: File, predecessor: Boolean = false): Metadata? {
+        val state = readState(File(location, if (predecessor) progressFile.name else stateFile.name)) ?: return null
+        if (predecessor && state.stage != MoltRecoveryStage.COMMITTED_REMAINDER) throw corrupt("predecessor phase")
         val props = state.properties
-        val version = props.getProperty("version")
-        val formatKind = readFormat(props)
-        val job = readJob(props, formatKind, state.generation)
+        val version = state.cutVersion
+        val formatKind = readFormat(props, version)
+        val job = readJob(props, formatKind, state.generation, state.stage)
         if (job.sourceIdentity == null) throw corrupt("sourceId")
         val patchLen = props.getProperty("patchLen")?.toIntOrNull()
             ?.takeIf { it in 0..MAX_PATCH_BYTES } ?: throw corrupt("patch length")
@@ -417,16 +587,100 @@ internal class LowSpaceZipJournal(private val dir: File) {
         }
         val suffixSha = props.getProperty("suffixSha")?.takeIf { it.isEmpty() || it.isSha256() }
             ?: throw corrupt("suffixSha")
+        val split = if (MoltSplitArchiveAccess.isSplitIdentity(checkNotNull(job.sourceIdentity)) ||
+            props.stringPropertyNames().any { it.startsWith("split.") }) {
+            if (version != "3" || formatKind != MoltSplitArchiveAccess.profile(File(job.archivePath).name) ||
+                job.deleteEmptyZip || outputs == null || !suffixSha.isSha256() || historySha.isNotEmpty()
+            ) throw corrupt("split cut proof")
+            val capacity = props.getProperty("split.capacity")?.toLongOrNull() ?: throw corrupt("split capacity")
+            val count = props.getProperty("split.count")?.toIntOrNull()?.takeIf { it in 2..MoltSplitArchiveAccess.MAX_PARTS }
+                ?: throw corrupt("split count")
+            val keys = hashSetOf("split.capacity", "split.count")
+            val parts = List(count) { index ->
+                fun field(name: String): String {
+                    val key = "split.$name.$index"
+                    keys.add(key)
+                    return props.getProperty(key) ?: throw corrupt("split $name")
+                }
+                MoltSplitPartProof(field("path"), field("id"),
+                    field("old").toLongOrNull() ?: throw corrupt("split old length"),
+                    field("new").toLongOrNull() ?: throw corrupt("split new length"), field("sha"))
+            }
+            if (props.stringPropertyNames().any { it.startsWith("split.") && it !in keys }) {
+                throw corrupt("unexpected split proof field")
+            }
+            MoltSplitCut(capacity, parts).also {
+                it.validate(job.archivePath, checkNotNull(job.sourceIdentity), oldSize, newSize)
+            }
+        } else null
+        val classic = if (MoltClassicZipAccess.isClassicIdentity(checkNotNull(job.sourceIdentity)) ||
+            props.stringPropertyNames().any { it.startsWith("classic.") }) {
+            if (props.getProperty("version") != "6" || version != "3" || formatKind != LowSpaceFormatKind.ZIP ||
+                split != null || job.deleteEmptyZip || outputs == null || !suffixSha.isSha256() ||
+                historySha.isNotEmpty() || patchLen !in 22..MoltClassicZipAccess.MAX_TRAILER
+            ) throw corrupt("classic ZIP cut proof")
+            val count = props.getProperty("classic.count")?.toIntOrNull()?.takeIf { it in 2..MoltClassicZipAccess.MAX_PARTS }
+                ?: throw corrupt("classic ZIP part count")
+            val offset = props.getProperty("classic.offset")?.toLongOrNull() ?: throw corrupt("classic ZIP final offset")
+            val keys = hashSetOf("classic.count", "classic.offset", "classic.before", "classic.replacement")
+            fun window(name: String): ByteArray {
+                val encoded = props.getProperty("classic.$name") ?: throw corrupt("classic ZIP window")
+                if (encoded.length != ((patchLen + 2) / 3) * 4) throw corrupt("classic ZIP window size")
+                val bytes = try { Base64.getDecoder().decode(encoded) } catch (_: IllegalArgumentException) {
+                    throw corrupt("classic ZIP window encoding")
+                }
+                if (bytes.size != patchLen || Base64.getEncoder().encodeToString(bytes) != encoded)
+                    throw corrupt("classic ZIP window encoding")
+                return bytes
+            }
+            val parts = List(count) { index ->
+                fun field(name: String): String {
+                    val key = "classic.$name.$index"
+                    keys.add(key)
+                    return props.getProperty(key) ?: throw corrupt("classic ZIP $name")
+                }
+                MoltSplitPartProof(field("path"), field("id"),
+                    field("old").toLongOrNull() ?: throw corrupt("classic ZIP old length"),
+                    field("new").toLongOrNull() ?: throw corrupt("classic ZIP new length"), field("sha"))
+            }
+            if (props.stringPropertyNames().any { it.startsWith("classic.") && it !in keys })
+                throw corrupt("unexpected classic ZIP proof field")
+            MoltClassicZipCut(parts, offset, window("before"), window("replacement")).also {
+                it.validate(job.archivePath, checkNotNull(job.sourceIdentity), boundary, oldSize, newSize)
+                val normalized = MoltClassicZipAccess.normalizeTrailer(it.replacement, parts.map { part -> part.newLength }, offset)
+                if (sha256Hex(normalized) != newPatchSha) throw corrupt("classic ZIP replacement")
+            }
+        } else null
+        val exactBytes = props.getProperty("outputBytesExact")?.let {
+            it.toBooleanStrictOrNull()?.takeIf { cumulativeOutputBytes != null } ?: throw corrupt("outputBytesExact")
+        } ?: (cumulativeOutputBytes != null)
+        val parent = props.getProperty("checkpointParent")?.takeIf { it.isSha256() }
+        if (props.containsKey("checkpointParent") && parent == null) throw corrupt("checkpointParent")
+        val cleanup = props.getProperty("cleanupAuthorized")?.let {
+            it.toBooleanStrictOrNull() ?: throw corrupt("cleanupAuthorized")
+        } ?: false
+        if (state.stage == MoltRecoveryStage.COMMITTED_REMAINDER &&
+            (outputs == null || suffixSha.isEmpty() || patchLen == 0 ||
+                job.filesTotal - job.filesDone > job.remainingEntries)
+        ) throw corrupt("incomplete committed evidence")
+        if (cleanup && (state.stage != MoltRecoveryStage.COMMITTED_REMAINDER || job.remainingEntries != 0 ||
+                split != null || classic != null || !job.deleteEmptyZip || newSize !in 1L..1024L)
+        ) throw corrupt("invalid final cleanup authorization")
         return Metadata(
-            job = job, patchLen = patchLen, boundary = boundary, oldSize = oldSize, newSize = newSize,
+            job = job.copy(bytesDone = cumulativeOutputBytes ?: batchBytes, bytesDoneExact = exactBytes,
+                finalCleanupAuthorized = cleanup),
+            patchLen = patchLen, boundary = boundary, oldSize = oldSize, newSize = newSize,
             newSha = newPatchSha, oldSha = oldPatchSha, suffixSha = suffixSha, outputs = outputs,
             prefix = prefix, oldPrefix = oldPrefix, historySha = historySha, historyStart = historyStart,
-            historyHeaderBytes = historyHeaderBytes, cumulativeOutputBytes = cumulativeOutputBytes
+            historyHeaderBytes = historyHeaderBytes, cumulativeOutputBytes = cumulativeOutputBytes,
+            split = split, classic = classic,
+            cumulativeOutputBytesExact = exactBytes, parentProgressGeneration = parent, cleanupAuthorized = cleanup
         )
     }
 
     private fun loadIntent(location: File, streaming: Boolean): CutIntent? {
-        val m = readMetadata(location) ?: return null
+        val m = authoritativeMetadata(location)?.takeIf { it.job.recoveryStage == MoltRecoveryStage.CUT_INTENT }
+            ?: return null
         val patchPath = File(location, patchFile.name)
         val oldPatchPath = File(location, oldPatchFile.name)
         val windows: MoltJournalWindows?
@@ -475,8 +729,251 @@ internal class LowSpaceZipJournal(private val dir: File) {
             historyHeaderBytes = m.historyHeaderBytes,
             cumulativeOutputBytes = m.cumulativeOutputBytes,
             journalGeneration = m.job.journalGeneration,
-            windows = windows
+            split = m.split, classic = m.classic,
+            windows = windows,
+            cumulativeOutputBytesExact = m.cumulativeOutputBytesExact,
+            parentProgressGeneration = m.parentProgressGeneration
         )
+    }
+
+    /**
+     * A v6 authoritative record always names the current state. The predecessor
+     * is only required by an active cut that names its exact generation. A
+     * committed state wins over stale sidecars/predecessor from its interrupted
+     * cleanup or from a not-yet-published following cut.
+     */
+    private fun authoritativeMetadata(location: File): Metadata? {
+        val record = readMetadata(location)
+        if (record == null) {
+            if (!Files.notExists(File(location, progressFile.name).toPath(), LinkOption.NOFOLLOW_LINKS)) {
+                throw corrupt("orphan committed predecessor")
+            }
+            return null
+        }
+        if (record.job.recoveryStage == MoltRecoveryStage.CUT_INTENT) predecessor(location, record)
+        return record
+    }
+
+    private fun predecessor(location: File, active: Metadata): Metadata? {
+        val prior = readMetadata(location, predecessor = true)
+        if (active.parentProgressGeneration == null) {
+            if (prior != null) throw corrupt("unbound committed predecessor")
+            return null
+        }
+        if (prior == null || prior.job.journalGeneration != active.parentProgressGeneration) {
+            throw corrupt("committed predecessor generation")
+        }
+        requireFollower(prior, active)
+        return prior
+    }
+
+    private fun requireFollower(prior: Metadata, active: Metadata) {
+        requireFollower(
+            prior, active.job.archivePath, active.job.destDir, checkNotNull(active.job.sourceIdentity),
+            active.job.formatKind, active.job.deleteEmptyZip, active.oldSize, active.newSize,
+            active.job.remainingEntries, active.job.filesDone, active.job.filesTotal, active.job.reclaimedBytes,
+            active.job.bytesDone, active.job.bytesDoneExact, active.outputs, active.split, active.classic
+        )
+    }
+
+    private fun requireFollower(prior: Metadata, intent: CutIntent) = requireFollower(
+        prior, intent.archivePath, intent.destDir, intent.sourceId, intent.formatKind, intent.deleteEmptyZip,
+        intent.oldSize, intent.newSize, intent.remainingEntries, intent.filesDone, intent.filesTotal,
+        intent.reclaimedBytes, intent.knownOutputBytes, intent.knownOutputBytesExact, intent.outputs, intent.split, intent.classic
+    )
+
+    private fun requireFollower(
+        prior: Metadata, archive: String, dest: String, sourceId: String,
+        format: LowSpaceFormatKind, deleteEmpty: Boolean, oldSize: Long, newSize: Long,
+        remaining: Int, done: Int, total: Int, reclaimed: Long,
+        bytesDone: Long, bytesExact: Boolean, outputs: List<CutOutput>?, split: MoltSplitCut?, classic: MoltClassicZipCut?
+    ) {
+        val job = prior.job
+        val previousSplit = prior.split
+        if ((previousSplit == null) != (split == null) ||
+            (previousSplit != null && split != null && (
+                previousSplit.capacity != split.capacity || previousSplit.parts.size != split.parts.size ||
+                previousSplit.parts.zip(split.parts).any { (a, b) ->
+                    a.path != b.path || a.identity != b.identity || a.newLength != b.oldLength
+                }))
+        ) throw corrupt("split cut does not follow committed geometry")
+        val previousClassic = prior.classic
+        if ((previousClassic == null) != (classic == null) ||
+            (previousClassic != null && classic != null && (
+                previousClassic.parts.size != classic.parts.size ||
+                previousClassic.parts.zip(classic.parts).any { (a, b) ->
+                    a.path != b.path || a.identity != b.identity || a.newLength != b.oldLength
+                }))
+        ) throw corrupt("classic ZIP cut does not follow committed geometry")
+        if (job.recoveryStage != MoltRecoveryStage.COMMITTED_REMAINDER || prior.cleanupAuthorized ||
+            job.remainingEntries == 0 || job.archivePath != archive || job.destDir != dest ||
+            job.sourceIdentity != sourceId || job.formatKind != format || job.deleteEmptyZip != deleteEmpty ||
+            prior.newSize != oldSize || oldSize <= newSize || newSize < 0 ||
+            remaining !in 0..job.remainingEntries || total != job.filesTotal || outputs == null ||
+            done.toLong() != job.filesDone.toLong() + outputs.count { !it.isDirectory } ||
+            reclaimed != Math.addExact(job.reclaimedBytes, oldSize - newSize) ||
+            bytesDone != outputs.fold(job.bytesDone) { sum, output -> Math.addExact(sum, output.length) } ||
+            bytesExact != job.bytesDoneExact
+        ) throw corrupt("cut does not follow committed remainder")
+    }
+
+    private fun committedProperties(state: VerifiedState): Properties =
+        Properties().apply {
+            putAll(state.properties)
+            setProperty("version", "6")
+            setProperty("cutVersion", state.cutVersion)
+            setProperty("phase", "COMMITTED_REMAINDER")
+            setProperty("intentNonce", UUID.randomUUID().toString())
+            remove("cleanupAuthorized")
+            // A committed state has no predecessor dependency.
+            remove("checkpointParent")
+        }
+
+    private fun publishState(props: Properties): String {
+        ensureJournalDirectory()
+        val encoded = encodeState(props)
+        writeStateBytes(stateFile, tmpStateFile, encoded.bytes)
+        return encoded.generation
+    }
+
+    /** Caller has completed applyCut and checked the actual synced new size,
+     * trailer and output proof. Old readers see the authoritative v6 state and
+     * refuse it rather than starting an unrelated destructive job. */
+    fun commitProgress(expectedGeneration: String) {
+        val active = authoritativeMetadata(dir) ?: throw corrupt("no active cut to commit")
+        if (active.job.recoveryStage != MoltRecoveryStage.CUT_INTENT ||
+            active.job.journalGeneration != expectedGeneration || active.outputs == null ||
+            active.suffixSha.isEmpty() || active.patchLen == 0 ||
+            active.job.filesTotal - active.job.filesDone > active.job.remainingEntries
+        ) throw corrupt("active cut changed before checkpoint handoff")
+        val state = readState(stateFile) ?: throw corrupt("active state disappeared")
+        if (state.generation != expectedGeneration) throw corrupt("active generation changed")
+        // Atomic replacement retains the previous active WAL on failure; no
+        // sidecar is removed until the committed state is durable.
+        publishState(committedProperties(state))
+        clearCommittedAuxiliaries()
+    }
+
+    /** A verified committed remainder no longer references any trailer blobs.
+     * Also covers process death after committing or before publishing a later cut. */
+    fun clearCommittedAuxiliaries() {
+        val record = authoritativeMetadata(dir) ?: throw corrupt("missing committed state")
+        if (record.job.recoveryStage != MoltRecoveryStage.COMMITTED_REMAINDER) throw corrupt("active cut still exists")
+        fsyncDir(dir)
+        deleteAuxiliaryFiles()
+    }
+
+    /** Explicitly abandoning an untouched active cut or restoring its original
+     * bytes must bring back the earlier committed job, if one exists. */
+    fun abandonActiveCut(expectedGeneration: String) {
+        val active = authoritativeMetadata(dir) ?: throw corrupt("missing active cut")
+        if (active.job.recoveryStage != MoltRecoveryStage.CUT_INTENT || active.job.journalGeneration != expectedGeneration) {
+            throw corrupt("active cut changed")
+        }
+        val prior = predecessor(dir, active)
+        if (prior == null) {
+            Files.delete(stateFile.toPath())
+            fsyncDir(dir)
+            deleteAuxiliaryFiles()
+        } else {
+            val saved = readState(progressFile) ?: throw corrupt("committed predecessor disappeared")
+            if (saved.generation != prior.job.journalGeneration) throw corrupt("committed predecessor changed")
+            publishState(committedProperties(saved))
+            clearCommittedAuxiliaries()
+        }
+    }
+
+    /** Resuming an archived committed record does not restore old cut blobs. */
+    fun activateCommitted(id: String, expectedGeneration: String): PendingLowSpaceJob {
+        if (hasPending()) throw LowSpaceException(LowSpaceFailure.JOB_PENDING, "Resolve pending recovery first")
+        val folder = quarantineDirectory(id)
+        val archived = authoritativeMetadata(folder) ?: throw corrupt("missing archived state")
+        if (archived.job.journalGeneration != expectedGeneration || archived.outputs == null ||
+            archived.suffixSha.isEmpty() || archived.patchLen == 0
+        ) throw corrupt("archived committed evidence")
+        val raw = readState(File(folder, stateFile.name)) ?: throw corrupt("archived state disappeared")
+        if (raw.generation != expectedGeneration) throw corrupt("archived state changed")
+        // Caller has validated source at the recorded committed size read-only.
+        val props = committedProperties(raw).apply {
+            if (archived.cleanupAuthorized) setProperty("cleanupAuthorized", "true")
+        }
+        publishState(props)
+        return checkNotNull(committedRecord()).job
+    }
+
+    /**
+     * Activation itself must not briefly present the predecessor as a live
+     * committed remainder: the selected source may already be torn. Publish
+     * a downgrade-blocking staging record, then the predecessor and both
+     * authenticated blobs, and replace staging with the complete active cut
+     * only after all dependencies are durable. The original backup is never
+     * modified. A process death leaves an explicit staging blocker that can
+     * be quarantined before reactivating the preserved original backup.
+     */
+    fun activateArchivedIntent(id: String, intent: CutIntent): String {
+        if (hasPending()) throw LowSpaceException(LowSpaceFailure.JOB_PENDING, "Resolve pending recovery first")
+        val folder = quarantineDirectory(id)
+        val active = authoritativeMetadata(folder) ?: throw corrupt("missing archived cut")
+        if (active.job.recoveryStage != MoltRecoveryStage.CUT_INTENT ||
+            active.job.journalGeneration != intent.journalGeneration
+        ) throw corrupt("archived cut changed")
+        val parent = predecessor(folder, active)
+        val marker = encodeState(Properties().apply {
+            setProperty("version", "6")
+            setProperty("cutVersion", "3")
+            setProperty("phase", "ACTIVATION_STAGING")
+            setProperty("intentNonce", UUID.randomUUID().toString())
+            setProperty("backup", id)
+            setProperty("archivedGeneration", checkNotNull(intent.journalGeneration))
+        })
+        ensureJournalDirectory()
+        writeStateBytes(stateFile, tmpStateFile, marker.bytes)
+        try {
+            if (parent != null) {
+                val saved = readState(File(folder, progressFile.name)) ?: throw corrupt("missing archived predecessor")
+                if (saved.generation != parent.job.journalGeneration) throw corrupt("archived predecessor changed")
+                writeStateBytes(progressFile, tmpProgressFile, saved.payload)
+            }
+            return publishActiveIntent(intent, parent?.job?.journalGeneration)
+        } catch (failure: Exception) {
+            // If active publication might have succeeded (e.g. a directory
+            // sync failed), leave it intact. Only an unchanged staging marker
+            // is safe to abandon synchronously.
+            runCatching {
+                if (isExactStateBytes(marker.bytes)) clear()
+            }.exceptionOrNull()?.let(failure::addSuppressed)
+            throw failure
+        }
+    }
+
+    private fun isExactStateBytes(expected: ByteArray): Boolean {
+        val path = stateFile.toPath()
+        if (!Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS) || stateFile.length() != expected.size.toLong()) return false
+        return Files.newInputStream(path, LinkOption.NOFOLLOW_LINKS).use { input ->
+            val bytes = ByteArray(expected.size)
+            java.io.DataInputStream(input).readFully(bytes)
+            input.read() < 0 && bytes.contentEquals(expected)
+        }
+    }
+
+    fun markFinalCleanup(expectedGeneration: String): PendingLowSpaceJob {
+        val record = committedRecord() ?: throw corrupt("missing final committed state")
+        if (record.job.journalGeneration != expectedGeneration || record.job.remainingEntries != 0 ||
+            record.split != null || record.classic != null || !record.job.deleteEmptyZip || record.newSize !in 1L..1024L
+        ) throw corrupt("invalid final cleanup state")
+        if (!record.cleanupAuthorized) {
+            val state = readState(stateFile) ?: throw corrupt("final committed state disappeared")
+            if (state.generation != expectedGeneration) throw corrupt("final state changed")
+            val props = committedProperties(state).apply { setProperty("cleanupAuthorized", "true") }
+            publishState(props)
+        }
+        return checkNotNull(committedRecord()).job
+    }
+
+    fun finishCommittedJob(expectedGeneration: String) {
+        val record = committedRecord() ?: throw corrupt("missing committed state")
+        if (record.job.journalGeneration != expectedGeneration) throw corrupt("committed state changed")
+        clear()
     }
 
     private fun readPrefix(props: Properties, key: String, kind: LowSpaceFormatKind): ByteArray {
@@ -531,9 +1028,11 @@ internal class LowSpaceZipJournal(private val dir: File) {
             stateFile to MAX_STATE_BYTES.toLong(),
             patchFile to MAX_PATCH_BYTES.toLong(),
             oldPatchFile to MAX_PATCH_BYTES.toLong(),
-            tmpStateFile to MAX_STATE_BYTES.toLong()
+            progressFile to MAX_STATE_BYTES.toLong(),
+            tmpStateFile to MAX_STATE_BYTES.toLong(),
+            tmpProgressFile to MAX_STATE_BYTES.toLong()
         )
-        val present = candidates.filter { (file, _) -> Files.exists(file.toPath(), LinkOption.NOFOLLOW_LINKS) }
+        val present = candidates.filter { (file, _) -> !Files.notExists(file.toPath(), LinkOption.NOFOLLOW_LINKS) }
         for ((file, limit) in present) {
             if (!Files.isRegularFile(file.toPath(), LinkOption.NOFOLLOW_LINKS) || file.length() > limit) {
                 throw corrupt("cannot safely preserve ${file.name}")
@@ -548,7 +1047,7 @@ internal class LowSpaceZipJournal(private val dir: File) {
         try {
             for ((file, limit) in present) {
                 val target = staging.resolve(file.name)
-                if (file != tmpStateFile) {
+                if (file != tmpStateFile && file != tmpProgressFile) {
                     val linked = try {
                         Files.createLink(target, file.toPath())
                         true
@@ -616,7 +1115,7 @@ internal class LowSpaceZipJournal(private val dir: File) {
         if (root.canonicalFile != root || !Files.isDirectory(root.toPath(), LinkOption.NOFOLLOW_LINKS) ||
             !Files.notExists(stateFile.toPath(), LinkOption.NOFOLLOW_LINKS)
         ) return
-        val temps = listOf(tmpStateFile, File(dir, "${patchFile.name}.tmp"), File(dir, "${oldPatchFile.name}.tmp"))
+        val temps = listOf(tmpStateFile, tmpProgressFile, File(dir, "${patchFile.name}.tmp"), File(dir, "${oldPatchFile.name}.tmp"))
         var changed = false
         for (temp in temps) {
             if (Files.isRegularFile(temp.toPath(), LinkOption.NOFOLLOW_LINKS)) {
@@ -626,14 +1125,29 @@ internal class LowSpaceZipJournal(private val dir: File) {
         if (changed) fsyncDir(dir)
     }
 
-    fun clear() {
-        if (!dir.isDirectory) return
-        Files.deleteIfExists(stateFile.toPath())
-        // Never remove the trailer files until removal of their state reference is durable.
+    /** Only after the authoritative state is durable/absent and no active
+     * cut depends on these names. Never delete a recovery backup directory. */
+    private fun deleteAuxiliaryFiles() {
+        for (file in listOf(patchFile, oldPatchFile, progressFile, tmpStateFile, tmpProgressFile,
+            File(dir, "${patchFile.name}.tmp"), File(dir, "${oldPatchFile.name}.tmp"))) {
+            Files.deleteIfExists(file.toPath())
+        }
         fsyncDir(dir)
-        Files.deleteIfExists(patchFile.toPath())
-        Files.deleteIfExists(oldPatchFile.toPath())
-        clearUnusedTemporaryFiles()
+    }
+
+    /** All pending evidence is being explicitly abandoned after backup or
+     * successful final completion. Remove the predecessor first so there
+     * cannot be a stale resumable predecessor after deleting authority. */
+    fun clear() {
+        if (!Files.isDirectory(dir.toPath(), LinkOption.NOFOLLOW_LINKS)) {
+            if (hasPending()) throw corrupt("unreadable journal directory")
+            return
+        }
+        Files.deleteIfExists(progressFile.toPath())
+        fsyncDir(dir)
+        Files.deleteIfExists(stateFile.toPath())
+        fsyncDir(dir)
+        deleteAuxiliaryFiles()
     }
 
     companion object {

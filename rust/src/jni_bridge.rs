@@ -2810,6 +2810,68 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceSt
     password: JByteArray<'local>,
     sink: jni::objects::JObject<'local>,
 ) -> jboolean {
+    stream_rar_source(
+        env,
+        source,
+        legacy,
+        frame_len,
+        header,
+        index,
+        replay_bytes,
+        size,
+        password,
+        sink,
+        if legacy { 7 } else { 8 },
+    )
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceStreamRarProtectedSource<
+    'local,
+>(
+    env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    source: jni::objects::JObject<'local>,
+    legacy: jboolean,
+    frame_len: jlong,
+    header: jlong,
+    index: jint,
+    replay_bytes: jlong,
+    size: jlong,
+    password: JByteArray<'local>,
+    sink: jni::objects::JObject<'local>,
+) -> jboolean {
+    // Encrypted ENDARC adds an 8-byte RAR3 salt or 16-byte RAR5 IV
+    // before one complete ciphertext block. No arbitrary frame tail.
+    stream_rar_source(
+        env,
+        source,
+        legacy,
+        frame_len,
+        header,
+        index,
+        replay_bytes,
+        size,
+        password,
+        sink,
+        if legacy { 24 } else { 32 },
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn stream_rar_source<'local>(
+    env: EnvUnowned<'local>,
+    source: jni::objects::JObject<'local>,
+    legacy: jboolean,
+    frame_len: jlong,
+    header: jlong,
+    index: jint,
+    replay_bytes: jlong,
+    size: jlong,
+    password: JByteArray<'local>,
+    sink: jni::objects::JObject<'local>,
+    trailer_size: u64,
+) -> jboolean {
     use jni::{JValue, jni_sig, jni_str};
     with_safe_env(env, |env| {
         catch_unwind(AssertUnwindSafe(|| {
@@ -2827,7 +2889,7 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceSt
                 position: 0,
                 java_position: 0,
                 length: frame_len
-                    .checked_add(if legacy { 7 } else { 8 })
+                    .checked_add(trailer_size)
                     .filter(|n| *n <= i64::MAX as u64)?,
                 scratch: vec![0; MOLT_CHUNK],
             };
@@ -2944,9 +3006,11 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceBu
 ) -> JByteArray<'local> {
     with_safe_env(env, |env| {
         catch_unwind(AssertUnwindSafe(|| {
-            let prefix = read_content_bytes(env, &prefix).ok()?;
-            let data =
-                crate::backend::rar::build_molt_rar5_recovery(&prefix.0, percent.try_into().ok()?)?;
+            let percent = percent.try_into().ok()?;
+            let prefix_len = prefix.len(env).ok()?;
+            crate::backend::rar::molt_rar5_recovery_size(prefix_len, percent)?;
+            let prefix = WipedBytes(env.convert_byte_array(&prefix).ok()?);
+            let data = crate::backend::rar::build_molt_rar5_recovery(&prefix.0, percent)?;
             env.byte_array_from_slice(&data).ok()
         }))
         .ok()
@@ -2967,17 +3031,157 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceVe
 ) -> jboolean {
     with_safe_env(env, |env| {
         catch_unwind(AssertUnwindSafe(|| {
-            let prefix = read_content_bytes(env, &prefix).ok()?;
-            let payload = read_content_bytes(env, &payload).ok()?;
+            let percent = percent.try_into().ok()?;
+            let prefix_len = prefix.len(env).ok()?;
+            if !crate::backend::rar::molt_rar5_recovery_accepts_size(
+                prefix_len,
+                percent,
+                payload.len(env).ok()?,
+            ) {
+                return None;
+            }
+            let prefix = WipedBytes(env.convert_byte_array(&prefix).ok()?);
+            let payload = WipedBytes(env.convert_byte_array(&payload).ok()?);
             Some(crate::backend::rar::verify_molt_rar5_recovery(
-                &prefix.0,
-                &payload.0,
-                percent.try_into().ok()?,
+                &prefix.0, &payload.0, percent,
             ))
         }))
         .ok()
         .flatten()
         .unwrap_or(false)
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceScanRar4Headers<
+    'local,
+>(
+    env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    source: jni::objects::JObject<'local>,
+    length: jlong,
+    metadata_budget: jint,
+    password: JByteArray<'local>,
+) -> JByteArray<'local> {
+    with_safe_env(env, |env| {
+        catch_unwind(AssertUnwindSafe(|| {
+            let length = u64::try_from(length).ok()?;
+            let metadata_budget = usize::try_from(metadata_budget).ok()?;
+            let password = read_password(env, &password).ok()?;
+            let read_array = env.new_byte_array(MOLT_CHUNK).ok()?;
+            let reader = MoltRarSource {
+                vm: env.get_java_vm().ok()?,
+                source: env.new_global_ref(&source).ok()?,
+                array: env.new_global_ref(&read_array).ok()?,
+                position: 0,
+                java_position: 0,
+                length,
+                scratch: vec![0i8; MOLT_CHUNK],
+            };
+            let output = WipedBytes(
+                match backend::rar::molt_rar4_scan_headers(
+                    reader,
+                    length,
+                    &password.0,
+                    metadata_budget,
+                ) {
+                    Ok(bytes) => bytes,
+                    Err(code) => vec![code],
+                },
+            );
+            env.byte_array_from_slice(&output.0).ok()
+        }))
+        .ok()
+        .flatten()
+        .unwrap_or_default()
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceRar4PlainHeader<
+    'local,
+>(
+    env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    window: JByteArray<'local>,
+    password: JByteArray<'local>,
+) -> JByteArray<'local> {
+    with_safe_env(env, |env| {
+        catch_unwind(AssertUnwindSafe(|| {
+            if !(24..=65_544).contains(&window.len(env).ok()?) {
+                return None;
+            }
+            let window = read_content_bytes(env, &window).ok()?;
+            let password = read_password(env, &password).ok()?;
+            let plain = WipedBytes(backend::rar::molt_rar4_plain_header(
+                &window.0,
+                &password.0,
+            )?);
+            env.byte_array_from_slice(&plain.0).ok()
+        }))
+        .ok()
+        .flatten()
+        .unwrap_or_default()
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceRar4EncryptedEnd<
+    'local,
+>(
+    env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    salt: JByteArray<'local>,
+    password: JByteArray<'local>,
+) -> JByteArray<'local> {
+    with_safe_env(env, |env| {
+        catch_unwind(AssertUnwindSafe(|| {
+            if salt.len(env).ok()? != 8 {
+                return None;
+            }
+            let salt = read_content_bytes(env, &salt).ok()?;
+            let password = read_password(env, &password).ok()?;
+            let bytes = backend::rar::molt_rar4_encrypted_end(&salt.0, &password.0)?;
+            env.byte_array_from_slice(&bytes).ok()
+        }))
+        .ok()
+        .flatten()
+        .unwrap_or_default()
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceRar5HeaderKey<
+    'local,
+>(
+    env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    salt: JByteArray<'local>,
+    check: JByteArray<'local>,
+    cycles: jint,
+    password: JByteArray<'local>,
+) -> JByteArray<'local> {
+    with_safe_env(env, |env| {
+        catch_unwind(AssertUnwindSafe(|| {
+            if salt.len(env).ok()? != 16 || check.len(env).ok()? != 12 {
+                return None;
+            }
+            let salt = read_content_bytes(env, &salt).ok()?;
+            let check = read_content_bytes(env, &check).ok()?;
+            let password = read_password(env, &password).ok()?;
+            let mut key = backend::rar::molt_rar5_header_key(
+                &salt.0,
+                &check.0,
+                cycles.try_into().ok()?,
+                &password.0,
+            )?;
+            let result = env.byte_array_from_slice(&key).ok();
+            crate::io_util::wipe_bytes(&mut key);
+            result
+        }))
+        .ok()
+        .flatten()
+        .unwrap_or_default()
     })
 }
 
@@ -3184,6 +3388,151 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceSu
         .resolve::<jni::errors::ThrowRuntimeExAndDefault>()
     }));
     outcome.unwrap_or(false)
+}
+
+/// Acquire a cooperative nonblocking lock on an already authorized regular
+/// descriptor. flock is tied to the open file description, so closing an
+/// unrelated descriptor for the same inode cannot silently release it.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn molt_try_lock_fd(fd: jint) -> jint {
+    if fd < 0 {
+        return 2;
+    }
+    loop {
+        // SAFETY: flock reads no memory through caller-supplied pointers.
+        // The JVM owns and keeps the descriptor alive until the source closes.
+        if unsafe { libc::flock(fd, libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+            return 0;
+        }
+        match std::io::Error::last_os_error().raw_os_error() {
+            Some(libc::EINTR) => continue,
+            // On Linux/Android EWOULDBLOCK aliases EAGAIN.
+            Some(libc::EAGAIN) | Some(libc::EACCES) => return 1,
+            _ => return 2,
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceTryLockFd<'local>(
+    _env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    fd: jint,
+) -> jint {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        molt_try_lock_fd(fd)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    {
+        let _ = fd;
+        2
+    }
+}
+
+#[cfg(all(test, any(target_os = "linux", target_os = "android")))]
+mod molt_split_lock_tests {
+    use super::molt_try_lock_fd;
+    use std::{fs::OpenOptions, os::fd::AsRawFd};
+
+    #[test]
+    fn lock_is_nonblocking_and_lifetime_follows_open_description() {
+        let temp = tempfile::NamedTempFile::new().unwrap();
+        let open = || {
+            OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(temp.path())
+                .unwrap()
+        };
+        let first = open();
+        let duplicate = first.try_clone().unwrap();
+        let rival = open();
+        assert_eq!(molt_try_lock_fd(first.as_raw_fd()), 0);
+        assert_eq!(molt_try_lock_fd(rival.as_raw_fd()), 1);
+        drop(first);
+        assert_eq!(molt_try_lock_fd(rival.as_raw_fd()), 1);
+        drop(open()); // unrelated close cannot release the duplicate's lock
+        assert_eq!(molt_try_lock_fd(rival.as_raw_fd()), 1);
+        drop(duplicate);
+        assert_eq!(molt_try_lock_fd(rival.as_raw_fd()), 0);
+        assert_eq!(molt_try_lock_fd(-1), 2);
+    }
+}
+
+/// Read the status flags of an already-owned descriptor. Android only
+/// exposed Os.fcntlInt in API 30; the native F_GETFL query retains the
+/// same fail-closed mode check on API 28/29 and never opens a pathname.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn molt_descriptor_status_flags(fd: jint) -> jint {
+    if fd < 0 {
+        return -1;
+    }
+    loop {
+        // SAFETY: F_GETFL accepts a scalar descriptor, reads no caller memory,
+        // and does not change descriptor flags or filesystem state.
+        let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+        if flags >= 0 {
+            return flags;
+        }
+        if std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
+            return -1;
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceDescriptorStatusFlags<
+    'local,
+>(
+    _env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    fd: jint,
+) -> jint {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        molt_descriptor_status_flags(fd)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    {
+        let _ = fd;
+        -1
+    }
+}
+
+#[cfg(all(test, any(target_os = "linux", target_os = "android")))]
+mod molt_descriptor_flag_tests {
+    use super::molt_descriptor_status_flags;
+    use std::{fs::OpenOptions, os::fd::AsRawFd};
+
+    #[test]
+    fn reports_real_read_write_and_append_modes_without_mutation() {
+        let temp = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(temp.path(), b"original archive bytes").unwrap();
+        for (read, write, append, mode) in [
+            (true, false, false, libc::O_RDONLY),
+            (false, true, false, libc::O_WRONLY),
+            (true, true, false, libc::O_RDWR),
+            (true, false, true, libc::O_RDWR),
+        ] {
+            let file = OpenOptions::new()
+                .read(read)
+                .write(write)
+                .append(append)
+                .open(temp.path())
+                .unwrap();
+            let before = molt_descriptor_status_flags(file.as_raw_fd());
+            assert!(before >= 0);
+            assert_eq!(before & libc::O_ACCMODE, mode);
+            assert_eq!(before & libc::O_APPEND != 0, append);
+            assert_eq!(molt_descriptor_status_flags(file.as_raw_fd()), before);
+        }
+        assert_eq!(molt_descriptor_status_flags(-1), -1);
+        assert_eq!(
+            std::fs::read(temp.path()).unwrap(),
+            b"original archive bytes"
+        );
+    }
 }
 
 #[unsafe(no_mangle)]

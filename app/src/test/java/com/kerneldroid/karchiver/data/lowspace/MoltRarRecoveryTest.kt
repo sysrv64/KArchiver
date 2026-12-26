@@ -22,11 +22,18 @@ class MoltRarRecoveryTest {
     }
     private fun header(fields: ByteArray): ByteArray = (vint(fields.size) + fields).let { crc(it) + it }
 
-    private fun main(boundary: Int): ByteArray {
-        val offset = boundary - signature.size
-        return signature + header(byteArrayOf(1, 5, 7, 8, 6, 1, 2,
-            (128 or (offset and 127)).toByte(), (128 or ((offset ushr 7) and 127)).toByte(),
-            (128 or ((offset ushr 14) and 127)).toByte(), (offset ushr 21).toByte()))
+    private fun main(boundary: Int, quick: Int? = null, solid: Boolean = false): ByteArray {
+        fun locator(at: Int): ByteArray {
+            val offset = at - signature.size
+            return byteArrayOf((128 or (offset and 127)).toByte(),
+                (128 or ((offset ushr 7) and 127)).toByte(),
+                (128 or ((offset ushr 14) and 127)).toByte(), (offset ushr 21).toByte())
+        }
+        val fields = byteArrayOf(1, if (quick == null) 2 else 3) +
+            (quick?.let(::locator) ?: byteArrayOf()) + locator(boundary)
+        val extra = vint(fields.size) + fields
+        return signature + header(byteArrayOf(1, 5) + vint(extra.size) +
+            byteArrayOf(if (solid) 12 else 8) + extra)
     }
 
     private fun member(name: String, payload: ByteArray): ByteArray = header(
@@ -46,14 +53,27 @@ class MoltRarRecoveryTest {
 
     private fun bytesFor(i: Int) = ByteArray(503 + i) { ((it * 31 + i) % 251).toByte() }
     private data class Fixture(val full: ByteArray, val prefix: ByteArray, val serviceBytes: ByteArray, val parity: ByteArray)
-    private fun fixture(files: Int = 3, metadata: Boolean = true): Fixture {
-        val cmt = if (metadata) comment("keep recovery property".toByteArray()) else byteArrayOf()
-        val body = (0 until files).fold(cmt) { all, index ->
-            all + member("nested/file-$index", bytesFor(index))
-        }
-        val prefix = main(main(24).size + body.size) + body
-        val parity = checkNotNull(RustBridge.lowspaceBuildRar5Recovery(prefix, 10))
-        val rr = rrService(parity,10)
+    private fun fixture(files: Int = 3, metadata: Boolean = true,
+                        quick: Boolean = false, solid: Boolean = false, badCache: Boolean = false,
+                        percent: Int = 10, note: ByteArray = "keep recovery property".toByteArray()): Fixture {
+        val cmt = if (metadata) comment(note) else byteArrayOf()
+        val members = List(files) { index -> member("nested/file-$index", bytesFor(index)) }
+        val body = members.fold(cmt, ByteArray::plus)
+        val qOffset = main(24, if (quick) 24 else null, solid).size + body.size
+        val qo = if (quick) {
+            var at = qOffset - members.sumOf { it.size }
+            val cached = members.mapIndexed { index, record ->
+                val bytes = record.copyOf(record.size - bytesFor(index).size)
+                if (badCache && index == 0) bytes[bytes.lastIndex] = 0x2a
+                header(vint(0) + vint(qOffset - at) + vint(bytes.size) + bytes)
+                    .also { at += record.size }
+            }.fold(byteArrayOf(), ByteArray::plus)
+            header(byteArrayOf(3,6) + vint(cached.size) + byteArrayOf(4) + vint(cached.size) +
+                byteArrayOf(0) + crc(cached) + byteArrayOf(0,0,2,81,79)) + cached
+        } else byteArrayOf()
+        val prefix = main(qOffset + qo.size, if (quick) qOffset else null, solid) + body + qo
+        val parity = checkNotNull(RustBridge.lowspaceBuildRar5Recovery(prefix, percent))
+        val rr = rrService(parity,percent)
         return Fixture(prefix + rr, prefix, rr, parity)
     }
 
@@ -74,7 +94,10 @@ class MoltRarRecoveryTest {
         val dest = tmp.newFolder()
         val journal = tmp.newFolder()
         val e = LowSpaceZipEngine(journal)
-        assertEquals(130,e.inspect(archive,dest).fileCount)
+        val plan = e.inspect(archive,dest)
+        assertEquals(130, plan.fileCount)
+        assertTrue(plan.retainsArchiveMetadata)
+        assertFalse(plan.hasExecutablePrefix)
         var stop = false
         val paused = e.run(archive,dest,true,onProgress={
             if (it.phase == LowSpacePhase.SHRINKING) stop = true
@@ -92,6 +115,54 @@ class MoltRarRecoveryTest {
         assertTrue(empty.entries.isEmpty())
         assertTrue(empty.rarUserMetadata)
         assertEquals(10,empty.rarRecovery?.percent)
+    }
+
+    @Test fun quickOpenAndSolidRecoveryUseOneAuthenticatedMemberTransaction() {
+        assumeTrue(LowSpaceRustBridge.isAvailable())
+        for ((quick, solid) in listOf(true to false, false to true, true to true)) {
+            val original = fixture(130, quick = quick, solid = solid)
+            val layout = sourceLayout(original.full)
+            assertEquals(quick, layout.rarQuickOpen != null)
+            assertEquals(10, layout.rarRecovery?.percent)
+            if (quick) {
+                val cache = checkNotNull(layout.rarQuickOpen)
+                // A QO-only transition must never strip or invalidate RR.
+                assertFalse(LowSpaceRar5.validQuickTransition(cache.original, cache.cleared, cache.offset))
+            }
+            val archive = tmp.newFile().apply { writeBytes(original.full) }
+            val dest = tmp.newFolder()
+            val journal = tmp.newFolder()
+            val engine = LowSpaceZipEngine(journal)
+            assertTrue(engine.inspect(archive,dest).eligible)
+            var stop = false
+            val paused = engine.run(archive,dest,true,onProgress={
+                if (it.phase == LowSpacePhase.SHRINKING) stop = true
+            },isCancelled={stop})
+            assertTrue(paused.toString(), paused is LowSpaceRunResult.Paused)
+            val retained = sourceLayout(archive.readBytes())
+            assertTrue("The first cut must publish real members", retained.entries.size in 1 until 130)
+            assertEquals(130-retained.entries.size, dest.walkTopDown().count(File::isFile))
+            assertNull(retained.rarQuickOpen)
+            assertEquals(10, retained.rarRecovery?.percent)
+            val completed = LowSpaceZipEngine(journal).resumePendingJob(expectedArchive = archive, expectedDestination = dest)
+            assertTrue(completed.toString(), completed is LowSpaceRunResult.Completed)
+            assertFalse((completed as LowSpaceRunResult.Completed).deletedEmptyZip)
+            repeat(130) { assertArrayEquals(bytesFor(it),File(dest,"nested/file-$it").readBytes()) }
+            assertTrue(sourceLayout(archive.readBytes(),true).entries.isEmpty())
+        }
+    }
+
+    @Test fun refusesInvalidCacheEvenWhenRecoveryParityMatchesIt() {
+        assumeTrue(LowSpaceRustBridge.isAvailable())
+        val archive = tmp.newFile()
+        val dest = tmp.newFolder()
+        val engine = LowSpaceZipEngine(tmp.newFolder())
+        val bad = fixture(3, quick = true, solid = true, badCache = true).full
+        archive.writeBytes(bad)
+        assertFalse(engine.inspect(archive,dest).eligible)
+        assertTrue(engine.run(archive,dest) is LowSpaceRunResult.Failed)
+        assertArrayEquals(bad, archive.readBytes())
+        assertTrue(dest.listFiles()!!.isEmpty())
     }
 
     @Test fun groupsTinyMembersWhenParityGeometryWouldOtherwiseGrowTheArchive() {
@@ -134,7 +205,7 @@ class MoltRarRecoveryTest {
             f.prefix + rrService(badParity,10), // Valid enclosing service CRC; damaged recovery shard.
             changed + f.serviceBytes,
             f.prefix + rrService(f.parity,20), // Mismatched recovery percentage.
-            f.prefix + rrService(f.parity,21), // Beyond supported profile.
+            f.prefix + rrService(f.parity,101), // Beyond supported profile.
             f.full.copyOf(f.full.size-1)
         )
         val archive = tmp.newFile()
@@ -149,15 +220,73 @@ class MoltRarRecoveryTest {
         }
     }
 
+    @Test fun acceptsLargeSplitRecoveryRowsAndRefusesExcessiveWork() {
+        assumeTrue(LowSpaceRustBridge.isAvailable())
+        val members = List(65) { index -> ByteArray(220 * 1024) { ((it + index) % 251).toByte() } }
+        val body = java.io.ByteArrayOutputStream().apply {
+            for ((index,data) in members.withIndex()) write(member("large/$index",data))
+        }.toByteArray()
+        val prefix = main(main(24).size + body.size) + body
+        assertTrue(prefix.size > 200 * 65536)
+        assertTrue(RustBridge.lowspaceRar5RecoverySize(prefix.size.toLong(),1) > 0)
+        assertEquals(-1,RustBridge.lowspaceRar5RecoverySize(prefix.size.toLong(),100))
+        val parity = checkNotNull(RustBridge.lowspaceBuildRar5Recovery(prefix,1))
+        val firstChunk = java.nio.ByteBuffer.wrap(parity).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        // First physical RB chunk covers only the first 64 KiB column,
+        // not the complete parity row declared in its metadata.
+        assertTrue(firstChunk.getInt(12).toLong() < firstChunk.getLong(50))
+        val archive = tmp.newFile()
+        val dest = tmp.newFolder()
+        val engine = LowSpaceZipEngine(tmp.newFolder())
+        val bad = prefix + rrService(parity,100)
+        archive.writeBytes(bad)
+        assertFalse(engine.inspect(archive,dest).eligible)
+        assertTrue(engine.run(archive,dest) is LowSpaceRunResult.Failed)
+        assertArrayEquals(bad,archive.readBytes())
+        assertTrue(dest.listFiles()!!.isEmpty())
+        archive.writeBytes(prefix + rrService(parity,1))
+        assertTrue(engine.inspect(archive,dest).eligible)
+        var pause = false
+        val interrupted = engine.run(archive,dest,false,onProgress={
+            if (it.phase == LowSpacePhase.SHRINKING) pause = true
+        },isCancelled={pause})
+        assertTrue(interrupted.toString(),interrupted is LowSpaceRunResult.Paused)
+        // Re-read the on-disk v5 journal whose original archive size exceeds
+        // the previous 8 MiB prefix cap and a split RB row, not only a fresh in-memory cut.
+        val done = engine.resumePendingJob(expectedArchive=archive,expectedDestination=dest)
+        assertTrue(done.toString(),done is LowSpaceRunResult.Completed)
+        for ((index,data) in members.withIndex()) assertArrayEquals(data,File(dest,"large/$index").readBytes())
+        assertEquals(1,sourceLayout(archive.readBytes(),true).rarRecovery?.percent)
+    }
+
+    @Test fun highPercentRecoveryKeepsLargeArchiveCommentAndValidEmptyMarker() {
+        assumeTrue(LowSpaceRustBridge.isAvailable())
+        val note = ByteArray(64 * 1024) { ('a'.code + it % 26).toByte() }
+        val f = fixture(130, percent = 100, note = note)
+        val archive = tmp.newFile().apply { writeBytes(f.full) }
+        val dest = tmp.newFolder()
+        val e = LowSpaceZipEngine(tmp.newFolder())
+        assertTrue(e.inspect(archive,dest).eligible)
+        val done = e.run(archive,dest,true)
+        assertTrue(done.toString(),done is LowSpaceRunResult.Completed)
+        assertFalse((done as LowSpaceRunResult.Completed).deletedEmptyZip)
+        val empty = sourceLayout(archive.readBytes(),true)
+        assertEquals(100,empty.rarRecovery?.percent)
+        assertTrue(empty.rarUserMetadata)
+        assertTrue(archive.length() - empty.rarEmptyBoundary > 65557)
+        repeat(130) { assertArrayEquals(bytesFor(it),File(dest,"nested/file-$it").readBytes()) }
+    }
+
     @Test fun rollForwardOrRollbackAfterPartialRecoveryTrailerAndLocatorWrites() {
         assumeTrue(LowSpaceRustBridge.isAvailable())
-        for (phase in listOf("trailer","prefix","before-truncate","after-truncate")) {
+        for ((quick, solid) in listOf(false to false, true to true)) {
+          for (phase in listOf("trailer","prefix","before-truncate","after-truncate")) {
             for (action in listOf("resume","rollback","tamper")) {
-                val f = fixture()
-                val source = File(tmp.root, "$phase-$action")
+                val f = fixture(quick = quick, solid = solid)
+                val source = File(tmp.root, "$quick-$solid-$phase-$action")
                 val dest = tmp.newFolder()
                 val journal = tmp.newFolder()
-                val ctx = "$phase/$action"
+                val ctx = "$quick/$solid/$phase/$action"
                 val access = object : LowSpaceArchiveAccess {
                     var bytes = f.full.clone()
                     var interrupted = false
@@ -210,7 +339,7 @@ class MoltRarRecoveryTest {
                         }
                     }
                     else -> {
-                        val pos = main(24).size + 5 // Retained archive comment header
+                        val pos = main(24, if (quick) 24 else null, solid).size + 5 // Retained archive comment header
                         access.bytes[pos] = (access.bytes[pos].toInt() xor 1).toByte()
                         val before = access.bytes.clone()
                         assertTrue(ctx,restarted.resumePendingJob(expectedArchive=source,expectedDestination=dest) is LowSpaceRunResult.Failed)
@@ -219,6 +348,7 @@ class MoltRarRecoveryTest {
                 }
                 repeat(3) { assertArrayEquals(ctx,bytesFor(it),File(dest,"nested/file-$it").readBytes()) }
             }
+          }
         }
     }
 }

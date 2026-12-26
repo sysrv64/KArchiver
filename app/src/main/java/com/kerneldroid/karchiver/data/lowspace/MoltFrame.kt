@@ -6,17 +6,13 @@ import java.io.Closeable
 import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
-import java.nio.ByteBuffer
-import java.nio.channels.FileChannel
-import java.nio.file.LinkOption
-import java.nio.file.StandardOpenOption
 import java.util.UUID
 
 /** A compressed stream is one indivisible cut. A plain stream stages its
  * only file directly; a wrapped TAR retains only verified member metadata
  * and replays into per-file staging before publication. */
 internal class MoltFrame private constructor(
-    private val stagingChannel: FileChannel?,
+    private val stagingOutput: MoltExclusiveOutput?,
     val stagingFile: File?,
     val length: Long,
     val packedDigest: String,
@@ -33,11 +29,22 @@ internal class MoltFrame private constructor(
         ) throw LowSpaceException(LowSpaceFailure.SOURCE_CHANGED, "Compressed TAR changed during staging")
     }
 
+    private var published = false
+    val stagingIdentity: DirectSourceIdentity? get() = stagingOutput?.identity
+
+    fun verifyStaging(length: Long): Boolean =
+        !published && stagingOutput?.verifyNamed(length) == true
+
+    /** A successful no-replace publication transfers the stage. Never
+     * interpret a later occupant of its former temporary name as ours. */
+    fun markPublished() { published = true }
+
     override fun close() {
+        val owned = stagingOutput ?: return
         try {
-            stagingChannel?.close()
+            if (!published) runCatching { owned.removeIncompleteIfOwned() }
         } finally {
-            stagingFile?.delete()
+            owned.close()
         }
     }
 
@@ -147,7 +154,7 @@ internal class MoltFrame private constructor(
 
             val maxDecoded = if (kind.standaloneFrame) minOf(limits.maxEntryBytes, limits.maxTotalBytes)
                 else limits.maxTotalBytes
-            var spool: FileChannel? = null
+            var spool: MoltExclusiveOutput? = null
             var stage: File? = null
             var length = 0L
             var position = 0L
@@ -162,12 +169,6 @@ internal class MoltFrame private constructor(
                     throw LowSpaceException(LowSpaceFailure.INSUFFICIENT_SPACE, "Not enough space for compressed stream staging")
                 }
             }
-            fun append(file: FileChannel, bytes: ByteArray, offset: Int, count: Int) {
-                val buffer = ByteBuffer.wrap(bytes, offset, count)
-                while (buffer.hasRemaining()) {
-                    if (file.write(buffer) <= 0) throw java.io.IOException("Incomplete stream staging write")
-                }
-            }
             fun startStage(initialBytes: Long) {
                 val dir = scratchDir ?: throw LowSpaceException(
                     LowSpaceFailure.UNSUPPORTED_METHOD, "Compressed stream needs seekable staging"
@@ -179,10 +180,7 @@ internal class MoltFrame private constructor(
                 val file = File(dir, ".karchiver-frame-${UUID.randomUUID()}.kpart")
                 // Create and open in one operation; a concurrent symlink or existing file
                 // must never receive decompressed bytes.
-                spool = FileChannel.open(
-                    file.toPath(), StandardOpenOption.CREATE_NEW,
-                    StandardOpenOption.READ, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS
-                )
+                spool = MoltExclusiveOutput.create(file)
                 stage = file
             }
             try {
@@ -216,7 +214,7 @@ internal class MoltFrame private constructor(
                         if (stagePlain) {
                             if (spool == null) startStage(newLength)
                             checkSpace(count.toLong() + 4095L)
-                            append(checkNotNull(spool), buffer, offset, count)
+                            checkNotNull(spool).stream.write(buffer, offset, count)
                         }
                         length = newLength
                     }
@@ -230,13 +228,25 @@ internal class MoltFrame private constructor(
                     throw LowSpaceException(LowSpaceFailure.VERIFY_FAILED, "Invalid or incomplete compressed stream")
                 }
                 if (stagePlain && spool == null) startStage(0)
-                if (stagePlain) spool?.force(true)
+                if (stagePlain) {
+                    val owned = checkNotNull(spool)
+                    owned.stream.flush()
+                    owned.sync()
+                    if (!owned.verifyNamed(length)) throw LowSpaceException(
+                        LowSpaceFailure.SOURCE_CHANGED, "Compressed stream staging name changed"
+                    )
+                }
                 return MoltFrame(
                     spool, stage, length, packedHash.digest().toHex(), decodedHash.digest().toHex()
                 ).also { spool = null; stage = null }
             } finally {
-                spool?.close()
-                stage?.delete()
+                spool?.let { owned ->
+                    try {
+                        runCatching { owned.removeIncompleteIfOwned() }
+                    } finally {
+                        owned.close()
+                    }
+                }
             }
         }
     }

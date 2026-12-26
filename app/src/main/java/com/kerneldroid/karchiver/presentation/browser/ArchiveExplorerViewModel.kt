@@ -6,6 +6,10 @@ import androidx.annotation.StringRes
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.kerneldroid.karchiver.R
+import com.kerneldroid.karchiver.data.lowspace.MoltMutationDenied
+import com.kerneldroid.karchiver.data.lowspace.withMoltFileMutation
+import com.kerneldroid.karchiver.data.lowspace.withMoltOrdinaryExtraction
+import com.kerneldroid.karchiver.data.archive.moltMutationMessageRes
 import com.kerneldroid.karchiver.data.FileSystemRepository
 import com.kerneldroid.karchiver.data.PreviewListing
 import com.kerneldroid.karchiver.data.PreviewEntry
@@ -326,6 +330,11 @@ class ArchiveExplorerViewModel(
             _state.value = _state.value.copy(isLoading = false)
             return
         }
+        if (e is MoltMutationDenied) {
+            pendingPasswordAction = null
+            _state.value = _state.value.copy(isLoading = false, error = moltMutationMessageRes(e))
+            return
+        }
         when (classifyPasswordError(e)) {
             PasswordErrorKind.WRONG -> {
                 pendingPasswordAction = retryAction
@@ -415,7 +424,9 @@ class ArchiveExplorerViewModel(
             var opTaskId = 0L
             val result = runHeavyOp(withTaskId = true) { taskId ->
                 opTaskId = taskId
-                repo.deleteArchiveEntries(archive, paths, currentPassword.ifEmpty { null }, taskId = taskId)
+                withMoltFileMutation(appCtx?.noBackupFilesDir, listOf(archive)) {
+                    repo.deleteArchiveEntries(archive, paths, currentPassword.ifEmpty { null }, taskId = taskId)
+                }
             }
             result.fold(
                 onSuccess = {
@@ -492,7 +503,9 @@ class ArchiveExplorerViewModel(
             var opTaskId = 0L
             val result = runHeavyOp(withTaskId = true) { taskId ->
                 opTaskId = taskId
-                repo.renameArchiveEntry(archive, from, target, currentPassword.ifEmpty { null }, taskId = taskId)
+                withMoltFileMutation(appCtx?.noBackupFilesDir, listOf(archive)) {
+                    repo.renameArchiveEntry(archive, from, target, currentPassword.ifEmpty { null }, taskId = taskId)
+                }
             }
             result.fold(
                 onSuccess = {
@@ -531,7 +544,9 @@ class ArchiveExplorerViewModel(
             var opTaskId = 0L
             val result = runHeavyOp(withTaskId = true) { taskId ->
                 opTaskId = taskId
-                repo.setArchiveEntryMeta(archive, path, millis, -1, currentPassword.ifEmpty { null }, taskId = taskId)
+                withMoltFileMutation(appCtx?.noBackupFilesDir, listOf(archive)) {
+                    repo.setArchiveEntryMeta(archive, path, millis, -1, currentPassword.ifEmpty { null }, taskId = taskId)
+                }
             }
             result.fold(
                 onSuccess = {
@@ -570,7 +585,9 @@ class ArchiveExplorerViewModel(
             var opTaskId = 0L
             val result = runHeavyOp(withTaskId = true) { taskId ->
                 opTaskId = taskId
-                repo.setArchiveEntryMeta(archive, path, -1L, mode, currentPassword.ifEmpty { null }, taskId = taskId)
+                withMoltFileMutation(appCtx?.noBackupFilesDir, listOf(archive)) {
+                    repo.setArchiveEntryMeta(archive, path, -1L, mode, currentPassword.ifEmpty { null }, taskId = taskId)
+                }
             }
             result.fold(
                 onSuccess = {
@@ -614,7 +631,9 @@ class ArchiveExplorerViewModel(
             var opTaskId = 0L
             val result = runHeavyOp(withTaskId = true) { taskId ->
                 opTaskId = taskId
-                repo.addFilesToArchive(archive, sources, dest, currentPassword.ifEmpty { null }, taskId = taskId)
+                withMoltFileMutation(appCtx?.noBackupFilesDir, listOf(archive)) {
+                    repo.addFilesToArchive(archive, sources, dest, currentPassword.ifEmpty { null }, taskId = taskId)
+                }
             }
             result.fold(
                 onSuccess = {
@@ -672,15 +691,17 @@ class ArchiveExplorerViewModel(
         try {
             while (true) {
                 val result = runHeavyOp(withTaskId = true) { taskId ->
-                    repo.extract(
-                        archive = archive,
-                        destDir = destDir,
-                        password = currentPassword.ifEmpty { null },
-                        elevated = elevationEngineFor(elevationMode),
-                        elevationMode = elevationMode,
-                        onlyNames = paths,
-                        taskId = taskId
-                    )
+                    withMoltOrdinaryExtraction(appCtx?.noBackupFilesDir, archive, destDir) {
+                        repo.extract(
+                            archive = archive,
+                            destDir = destDir,
+                            password = currentPassword.ifEmpty { null },
+                            elevated = elevationEngineFor(elevationMode),
+                            elevationMode = elevationMode,
+                            onlyNames = paths,
+                            taskId = taskId
+                        )
+                    }
                 }
                 val error = result.exceptionOrNull() ?: return true
                 val kind = if (isCancellationFailure(error)) PasswordErrorKind.NONE else classifyPasswordError(error)
