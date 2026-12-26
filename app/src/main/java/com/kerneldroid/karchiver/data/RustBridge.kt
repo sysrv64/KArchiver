@@ -116,6 +116,7 @@ object RustBridge {
     ): ByteArray?
     @JvmStatic external fun lowspaceDecodeRar5(block: ByteArray, size: Int, password: ByteArray): ByteArray?
     @JvmStatic external fun lowspaceStreamFrame(source: java.io.InputStream, sink: java.io.OutputStream, codec: Int): Boolean
+    @JvmStatic external fun lowspaceStreamFrameRestarts(source: java.io.InputStream, sink: java.io.OutputStream, codec: Int, restarts: LongArray): Boolean
     @JvmStatic external fun lowspaceDecodeTar(block: ByteArray, codec: Int): ByteArray?
     @JvmStatic external fun lowspaceDecodeRar4(block: ByteArray, size: Int, password: ByteArray): ByteArray?
     @JvmStatic external fun lowspaceDecodeRar29(packed: ByteArray, size: Int, crc: Long): ByteArray?

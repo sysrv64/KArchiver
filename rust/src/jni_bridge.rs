@@ -2487,6 +2487,33 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceSt
     sink: jni::objects::JObject<'local>,
     codec: jint,
 ) -> jboolean {
+    lowspace_stream_frame(env, source, sink, codec, None)
+}
+
+/// Return exact packed/decoded offsets at independently validated gzip member
+/// boundaries. The fixed-capacity Java array uses [count, packed, decoded, ...].
+/// Overflow disables the optional restart profile, not ordinary decoding.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceStreamFrameRestarts<
+    'local,
+>(
+    env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    source: jni::objects::JObject<'local>,
+    sink: jni::objects::JObject<'local>,
+    codec: jint,
+    restarts: JLongArray<'local>,
+) -> jboolean {
+    lowspace_stream_frame(env, source, sink, codec, Some(restarts))
+}
+
+fn lowspace_stream_frame<'local>(
+    env: EnvUnowned<'local>,
+    source: jni::objects::JObject<'local>,
+    sink: jni::objects::JObject<'local>,
+    codec: jint,
+    restarts: Option<JLongArray<'local>>,
+) -> jboolean {
     use std::io::{self, Read};
 
     // LZ4's reader can report EOF at an incomplete block boundary. Track
@@ -2587,6 +2614,10 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceSt
                 end: 0,
                 consumed: 0,
             };
+            const MAX_RESTARTS: usize = 4096;
+            let mut restart_index = vec![0i64];
+            let mut restart_overflow = false;
+            let mut decoded = 0u64;
             loop {
                 // A decoder never receives unverified trailing bytes as another
                 // format. GZIP/BZIP2/XZ support concatenated data streams; Zstd
@@ -2596,12 +2627,22 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceSt
                 if head.is_empty() {
                     break;
                 }
+                if restarts.is_some() && codec == 1 && !restart_overflow {
+                    if restart_index.len() == 1 + 2 * MAX_RESTARTS {
+                        restart_overflow = true;
+                        restart_index.truncate(1);
+                    } else {
+                        restart_index.push(i64::try_from(before).ok()?);
+                        restart_index.push(i64::try_from(decoded).ok()?);
+                    }
+                }
                 match codec {
                     1 => {
                         pump_frame(
                             flate2::bufread::GzDecoder::new(&mut reader),
                             |d| d.get_mut(),
                             &sink,
+                            &mut decoded,
                         )?;
                     }
                     2 => {
@@ -2609,6 +2650,7 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceSt
                             bzip2::bufread::BzDecoder::new(&mut reader),
                             |d| d.get_mut(),
                             &sink,
+                            &mut decoded,
                         )?;
                     }
                     3 => {
@@ -2616,6 +2658,7 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceSt
                             lzma_rust2::XzReader::new_mem_limit(&mut reader, true, 32 * 1024),
                             |d| d.inner_mut(),
                             &sink,
+                            &mut decoded,
                         )?;
                     }
                     4 if head.starts_with(&[0x28, 0xb5, 0x2f, 0xfd]) => {
@@ -2623,13 +2666,14 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceSt
                             .ok()?
                             .single_frame();
                         decoder.window_log_max(25).ok()?;
-                        pump_frame(decoder, |d| d.get_mut(), &sink)?;
+                        pump_frame(decoder, |d| d.get_mut(), &sink, &mut decoded)?;
                     }
                     5 if head.starts_with(&[4, 34, 77, 24]) => {
                         let decoder = pump_frame(
                             lz4_flex::frame::FrameDecoder::new(CompleteFrame::new(&mut reader)),
                             |d| &mut *d.get_mut().inner,
                             &sink,
+                            &mut decoded,
                         )?;
                         if !decoder.get_ref().ended() {
                             return None;
@@ -2640,6 +2684,10 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceSt
                 if reader.consumed <= before {
                     return None;
                 }
+            }
+            if let Some(index) = restarts {
+                restart_index[0] = i64::try_from((restart_index.len() - 1) / 2).ok()?;
+                index.set_region(reader.input.env, 0, &restart_index).ok()?;
             }
             Some(())
         }))
@@ -2653,6 +2701,7 @@ fn pump_frame<'env, 'local: 'env, D: std::io::Read>(
     mut decoder: D,
     reader: impl Fn(&mut D) -> &mut FrameBuffered<'env, 'local>,
     sink: &jni::objects::JObject<'local>,
+    decoded: &mut u64,
 ) -> Option<D> {
     use jni::{JValue, jni_sig, jni_str};
     let mut output = WipedBytes(vec![0; MOLT_CHUNK]);
@@ -2661,6 +2710,7 @@ fn pump_frame<'env, 'local: 'env, D: std::io::Read>(
         if count == 0 {
             return Some(decoder);
         }
+        *decoded = decoded.checked_add(count as u64)?;
         let io = &mut reader(&mut decoder).input;
         let bytes = &mut io.scratch[..count];
         for (dst, src) in bytes.iter_mut().zip(&output.0) {

@@ -8,17 +8,48 @@ import java.util.zip.GZIPOutputStream
 import java.io.InputStream
 import java.io.OutputStream
 
-/** A compressed stream is one indivisible cut. The first pass proves its
- * exact decoded length and digests without writing a spool. Extraction can
- * replay into ordinary length-bounded, crash-reclaimable file staging. */
+/** Stateful streams remain one indivisible cut. For concatenated gzip/TAR,
+ * an independently validated member restart exactly at a TAR record boundary
+ * permits a smaller suffix transaction. The first pass proves decoded length
+ * and digests without writing a spool; replay stages only actual file payload. */
 internal class MoltFrame private constructor(
     val length: Long,
     val packedDigest: String,
     val decodedDigest: String,
     val tarLayout: StoredArchive? = null,
     private val memberDigests: Map<String, String> = emptyMap(),
-    val replacementTrailer: ByteArray? = null
+    val replacementTrailer: ByteArray? = null,
+    private val gzipRestarts: List<GzipRestart> = emptyList()
 ) : Closeable {
+    data class GzipRestart(val packedOffset: Long, val decodedOffset: Long)
+    data class GzipCut(val retained: Int, val boundary: Long)
+
+    // The original TAR parser includes GNU/PAX prefix records in memberStartOffset.
+    // A restart inside an extension, file payload, or padding is never a cut.
+    private val gzipCuts: List<GzipCut> = run {
+        val layout = tarLayout ?: return@run emptyList()
+        if (gzipRestarts.size < 2 || layout.tarLabelPrefix.isNotEmpty()) return@run emptyList()
+        val starts = HashMap<Long, Int>()
+        layout.entries.forEachIndexed { index, member ->
+            if (starts.put(member.memberStartOffset, index) != null) return@run emptyList()
+        }
+        if (gzipRestarts.zipWithNext().any { (a, b) -> a.decodedOffset >= b.decodedOffset })
+            return@run emptyList()
+        gzipRestarts.mapNotNull { restart ->
+            val index = starts[restart.decodedOffset]
+            if (restart.packedOffset > 0 && index != null && index in 1 until layout.entries.size)
+                GzipCut(index, restart.packedOffset) else null
+        }
+    }
+
+    fun gzipCut(retained: Int, currentPackedSize: Long): GzipCut? {
+        val marker = checkNotNull(trailer(LowSpaceFormatKind.TAR_GZ)).size
+        return gzipCuts.lastOrNull { it.retained < retained && it.boundary < currentPackedSize - marker }
+    }
+
+    fun provesGzipCut(retained: Int, boundary: Long): Boolean =
+        gzipCuts.any { it.retained == retained && it.boundary == boundary }
+
     fun memberDigest(entry: StoredMember): String =
         if (tarLayout == null) decodedDigest else memberDigests.getValue(entry.relativePath)
 
@@ -150,7 +181,8 @@ internal class MoltFrame private constructor(
                             }
                         } else null
                         return MoltFrame(
-                            proof.length, proof.packedDigest, proof.decodedDigest, layout, hashes, remainder
+                            proof.length, proof.packedDigest, proof.decodedDigest, layout, hashes, remainder,
+                            proof.gzipRestarts
                         )
                     }
                 }
@@ -226,7 +258,12 @@ internal class MoltFrame private constructor(
                     length = newLength
                 }
             }
-            val valid = RustBridge.lowspaceStreamFrame(input, output, codec)
+            // The native gzip decoder already proves CRC32, ISIZE and exact
+            // consumed byte boundaries. Only return restart evidence after the
+            // complete stream and the bounded index have been verified.
+            val restartIndex = if (kind == LowSpaceFormatKind.TAR_GZ) LongArray(1 + 4096 * 2) else null
+            val valid = if (restartIndex == null) RustBridge.lowspaceStreamFrame(input, output, codec)
+                else RustBridge.lowspaceStreamFrameRestarts(input, output, codec, restartIndex)
             checkCancelled()
             if (source.length != packedSize) {
                 throw LowSpaceException(LowSpaceFailure.SOURCE_CHANGED, "Compressed stream length changed")
@@ -234,7 +271,18 @@ internal class MoltFrame private constructor(
             if (!valid || position != packedSize) {
                 throw LowSpaceException(LowSpaceFailure.VERIFY_FAILED, "Invalid or incomplete compressed stream")
             }
-            return MoltFrame(length, packedHash.digest().toHex(), decodedHash.digest().toHex())
+            val count = restartIndex?.get(0) ?: 0L
+            if (count !in 0L..4096L) throw LowSpaceException(LowSpaceFailure.VERIFY_FAILED, "Invalid gzip restart index")
+            val restarts = (0 until count.toInt()).map { i ->
+                val index = checkNotNull(restartIndex)
+                GzipRestart(index[1 + i * 2], index[2 + i * 2])
+            }
+            if (restarts.isNotEmpty() &&
+                (restarts.first() != GzipRestart(0, 0) ||
+                    restarts.any { it.packedOffset !in 0 until packedSize || it.decodedOffset !in 0..length } ||
+                    restarts.zipWithNext().any { (a, b) -> a.packedOffset >= b.packedOffset || a.decodedOffset > b.decodedOffset }))
+                throw LowSpaceException(LowSpaceFailure.VERIFY_FAILED, "Invalid gzip restart geometry")
+            return MoltFrame(length, packedHash.digest().toHex(), decodedHash.digest().toHex(), gzipRestarts = restarts)
         }
     }
 }

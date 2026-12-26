@@ -617,4 +617,68 @@ class MoltTarFrameTest {
             ))
         }
     }
+
+    @Test fun alignedGzipFramesRetireAllocatedSuffixBetweenBatchesAndResume() {
+        org.junit.Assume.assumeTrue(LowSpaceRustBridge.isAvailable())
+        val raw = (0..2).map { i ->
+            ByteArray(1024 * 1024).also { java.util.Random(101L + i).nextBytes(it) }
+        }
+        val frames = raw.mapIndexed { i, bytes ->
+            gzip(java.io.ByteArrayOutputStream().apply {
+                appendTar(this, "member-$i.dat", bytes)
+                if (i == 2) write(ByteArray(1024))
+            }.toByteArray())
+        }
+        val src = tmp.newFile("aligned.tar.gz").apply {
+            outputStream().use { out -> frames.forEach(out::write) }
+        }
+        val dest = tmp.newFolder()
+        val journal = tmp.newFolder()
+        val engine = LowSpaceZipEngine(journal)
+        val plan = engine.inspect(src, dest)
+        assertTrue(plan.toString(), plan.eligible)
+        assertEquals(3, plan.fileCount)
+        assertTrue(plan.toString(), plan.lowSpaceRequiredBytes < plan.normalRequiredBytes)
+
+        // Linux stat reports physical allocation (512-byte sectors), not
+        // merely the logical file length. Other hosts still test recovery.
+        fun allocated(): Long {
+            val p = ProcessBuilder("stat", "-c", "%b", src.absolutePath).start()
+            val n = p.inputStream.bufferedReader().use { it.readText().trim().toLong() }
+            assertEquals(0, p.waitFor())
+            return n * 512
+        }
+        val linux = System.getProperty("os.name") == "Linux"
+        val allocatedBefore = if (linux) allocated() else 0L
+        val cancel = java.util.concurrent.atomic.AtomicBoolean()
+        engine.committedOutputObserver = { cancel.set(true) }
+        val pause = engine.run(src, dest, deleteEmptyZip = false, isCancelled = cancel::get)
+        assertTrue(pause.toString(), pause is LowSpaceRunResult.Paused)
+        assertEquals(setOf("member-2.dat"), dest.list()!!.toSet())
+        assertArrayEquals(raw[2], File(dest, "member-2.dat").readBytes())
+        val remainder = frames[0] + frames[1] + checkNotNull(MoltFrame.trailer(LowSpaceFormatKind.TAR_GZ))
+        assertArrayEquals(remainder, src.readBytes())
+        if (linux) assertTrue("Physical allocation did not drop", allocatedBefore - allocated() > 900 * 1024)
+        val pending = checkNotNull(engine.loadPendingJob())
+        assertEquals(2, pending.remainingEntries)
+        assertEquals(MoltRecoveryStage.COMMITTED_REMAINDER, pending.recoveryStage)
+        assertEquals(2, engine.inspect(src, dest).fileCount)
+
+        // Same-length, still-valid gzip metadata edit: retained-prefix proof
+        // must refuse it before any new output or source mutation.
+        val changed = remainder.clone().apply { this[4] = (this[4].toInt() xor 1).toByte() }
+        src.writeBytes(changed)
+        val resumedEngine = LowSpaceZipEngine(journal)
+        val refused = resumedEngine.resumePendingJob()
+        assertEquals(LowSpaceFailure.SOURCE_CHANGED, (refused as LowSpaceRunResult.Failed).failure)
+        assertArrayEquals(changed, src.readBytes())
+        assertEquals(setOf("member-2.dat"), dest.list()!!.toSet())
+
+        src.writeBytes(remainder)
+        val done = resumedEngine.resumePendingJob()
+        assertTrue(done.toString(), done is LowSpaceRunResult.Completed)
+        raw.forEachIndexed { i, bytes -> assertArrayEquals(bytes, File(dest, "member-$i.dat").readBytes()) }
+        assertArrayEquals(MoltFrame.trailer(LowSpaceFormatKind.TAR_GZ), src.readBytes())
+        assertNull(resumedEngine.loadPendingJob())
+    }
 }

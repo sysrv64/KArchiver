@@ -1055,16 +1055,122 @@ pub fn punch_hole_aligned(
     }
 }
 
-/// Probes whether the filesystem hosting `dir` supports `FALLOC_FL_PUNCH_HOLE`.
+/// Prove that this filesystem really drops allocated blocks, rather than
+/// accepting a no-op punch on an already sparse file. The probe owns an
+/// unlinked temporary inode and checks both unaffected guard regions.
 pub fn supports_punch_hole(dir: &Path) -> bool {
-    let Ok(tmp) = tempfile::NamedTempFile::new_in(dir) else {
-        return false;
-    };
-    let f = tmp.as_file();
-    if f.set_len(64 * 1024).is_err() {
-        return false;
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        let Ok(file) = tempfile::tempfile_in(dir) else {
+            return false;
+        };
+        probe_allocated_punch(&file, fs_block_size(dir), punch_hole_aligned).unwrap_or(false)
     }
-    punch_hole_aligned(f, 0, 16 * 1024, fs_block_size(dir)).is_ok()
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    {
+        let _ = dir;
+        false
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn probe_allocated_punch(
+    mut file: &File,
+    block_size: u64,
+    punch: impl FnOnce(&File, u64, u64, u64) -> Result<u64, LowSpaceFailure>,
+) -> io::Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+    // st_blksize is the preferred I/O size, not necessarily the allocation
+    // unit. Using at least 64 KiB aligns with common larger allocation units;
+    // the actual st_blocks/readback checks still fail closed otherwise.
+    let block = block_size.max(64 * 1024);
+    if block > 1024 * 1024 || !block.is_power_of_two() {
+        return Ok(false);
+    }
+    let size = block * 4;
+    let count = size as usize;
+    let mut original = vec![0u8; count];
+    // Deterministic nonzero, incompressible-ish bytes; avoid transparent
+    // compression/dedup treating a uniform test pattern as a sparse file.
+    let mut state = 0xfec3_8125_2df3_5ae1u64;
+    for part in original.chunks_mut(8) {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        part.copy_from_slice(&state.to_le_bytes()[..part.len()]);
+    }
+    file.set_len(0)?;
+    file.seek(SeekFrom::Start(0))?;
+    file.write_all(&original)?;
+    file.sync_all()?;
+    let before = file.metadata()?;
+    let before_bytes = before.blocks().saturating_mul(512);
+    if before.len() != size || before_bytes < size {
+        return Ok(false);
+    }
+    if punch(file, block, block * 3, block_size).ok() != Some(block * 2) {
+        return Ok(false);
+    }
+    file.sync_all()?;
+    let after = file.metadata()?;
+    if before.dev() != after.dev()
+        || before.ino() != after.ino()
+        || after.len() != size
+        || before_bytes.saturating_sub(after.blocks().saturating_mul(512)) < block
+    {
+        return Ok(false);
+    }
+    file.seek(SeekFrom::Start(0))?;
+    let mut actual = vec![0u8; count];
+    file.read_exact(&mut actual)?;
+    let guard = block as usize;
+    Ok(actual[..guard] == original[..guard]
+        && actual[guard..guard * 3].iter().all(|&byte| byte == 0)
+        && actual[guard * 3..] == original[guard * 3..])
+}
+
+#[cfg(all(test, any(target_os = "linux", target_os = "android")))]
+mod allocated_punch_probe_tests {
+    use super::*;
+
+    #[test]
+    fn rejects_lied_about_logical_punch_and_zero_length_noop() {
+        let file = tempfile::tempfile().unwrap();
+        assert!(!probe_allocated_punch(&file, 4096, |_, a, b, _| Ok(b - a)).unwrap());
+        assert!(!probe_allocated_punch(&file, 4096, |_, _, _, _| Ok(0)).unwrap());
+    }
+
+    #[test]
+    fn rejects_overwriting_zeroes_without_deallocating() {
+        let file = tempfile::tempfile().unwrap();
+        let result = probe_allocated_punch(&file, 4096, |mut file, a, b, _| {
+            file.seek(SeekFrom::Start(a))
+                .map_err(|_| LowSpaceFailure::IoError)?;
+            file.write_all(&vec![0; (b - a) as usize])
+                .map_err(|_| LowSpaceFailure::IoError)?;
+            Ok(b - a)
+        })
+        .unwrap();
+        // On filesystems with transparent zero-block elimination this is a
+        // real deallocation, so the assertion is valid only if the bytes
+        // remained allocated. Most Linux and Android filesystems do.
+        use std::os::unix::fs::MetadataExt;
+        if file.metadata().unwrap().blocks().saturating_mul(512) >= 4 * 64 * 1024 {
+            assert!(!result);
+        }
+    }
+
+    #[test]
+    fn real_directory_probe_never_reports_success_on_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(!supports_punch_hole(&dir.path().join("missing")));
+        let supported = supports_punch_hole(dir.path());
+        let file = tempfile::tempfile_in(dir.path()).unwrap();
+        assert_eq!(
+            supported,
+            probe_allocated_punch(&file, fs_block_size(dir.path()), punch_hole_aligned).unwrap()
+        );
+    }
 }
 
 /// Scans an uncompressed POSIX/GNU TAR file and groups GNU `L`/`K` and POSIX `x`
