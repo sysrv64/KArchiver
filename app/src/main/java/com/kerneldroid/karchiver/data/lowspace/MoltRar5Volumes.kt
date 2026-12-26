@@ -119,7 +119,7 @@ internal object MoltRar5Volumes {
 
     private data class FileRecord(val path: String, val directory: Boolean, val size: Long, val crc: Long?,
                                   val metadataSha: String, val modifiedMillis: Long?, val method: Int,
-                                  val blake2sp: ByteArray?, val extraSize: Int, val headerBeforeCrc: ByteArray, val headerAfterCrc: ByteArray)
+                                  val blake2sp: ByteArray?, val encryptionPower: Int?, val extraSize: Int, val headerBeforeCrc: ByteArray, val headerAfterCrc: ByteArray)
 
     private fun file(block: Block): FileRecord {
         if (block.kind != 2 || block.flags and (1 or 2 or 8 or 16).inv() != 0) {
@@ -169,11 +169,34 @@ internal object MoltRar5Volumes {
         var extraTime = MoltFileTimes.Rar5TimeHint()
         var hash: ByteArray? = null
         var hashBegin = block.raw.size
+        var encryptionPower: Int? = null
+        var cryptFlagsAt = -1
         while (!h.done()) {
             val fieldLength = h.small()
             val fieldStart = h.pos
             val field = Cursor(h.take(fieldLength))
             when (field.small()) {
+                1 -> {
+                    // Visible-header RAR5 volume encryption uses one CBC
+                    // stream across the joined physical fragments. A
+                    // nonfinal record has plain packed CRC; the final
+                    // record has the keyed checksum flag. Keep all other
+                    // salt/IV/password-verifier bytes exactly identical.
+                    if (encryptionPower != null || field.number() != 0L) unsupported("Unsupported RAR5 volume encryption")
+                    cryptFlagsAt = fieldStart + field.pos
+                    val cryptFlags = field.one()
+                    val expected = if (block.flags and 16 != 0) 1 else 3
+                    if (cryptFlags != expected) unsupported("RAR5 volume encryption requires verified checksum framing")
+                    val power = field.one()
+                    if (power !in 0..20 || field.bytes.size - field.pos != 44) unsupported("Invalid RAR5 volume password verifier")
+                    field.take(32) // exact original salt and IV (bound by metadata proof)
+                    val check = field.take(8)
+                    val checkSha = field.take(4)
+                    if (!sha256Digest().digest(check).copyOf(4).contentEquals(checkSha)) {
+                        invalid("RAR5 volume password verifier checksum mismatch")
+                    }
+                    encryptionPower = power
+                }
                 2 -> {
                     if (hash != null || field.number() != 0L || field.bytes.size - field.pos != 32) {
                         unsupported("Unsupported RAR5 volume hash record")
@@ -186,8 +209,11 @@ internal object MoltRar5Volumes {
                     timestamps = true
                     extraTime = timestamp(field)
                 }
-                else -> unsupported("Encrypted, linked, or auxiliary RAR5 volume members are unsupported")
+                else -> unsupported("Linked or auxiliary RAR5 volume members are unsupported")
             }
+        }
+        if (encryptionPower != null && (directory || size <= 0L || hash != null || crc == null)) {
+            unsupported("Encrypted native RAR5 requires a nonempty regular CRC member")
         }
         if (directory) {
             if (block.flags and 24 != 0 || size != 0L || block.packed != 0L || method != 0 ||
@@ -197,19 +223,25 @@ internal object MoltRar5Volumes {
             // Vendor -htb stores BLAKE2sp instead of CRC. Keep the original
             // strict CRC profile, and admit exactly one recognized checksum.
             if ((crc == null) == (hash == null)) unsupported("RAR5 volume fragments require one recognized checksum")
-            if ((method != 0 || hash != null) && !RustBridge.isLoaded()) unsupported("Native RAR5 decoder unavailable")
+            if ((method != 0 || hash != null || encryptionPower != null) && !RustBridge.isLoaded()) unsupported("Native RAR5 decoder unavailable")
         }
         // Split fragments carry the same member fields except their packed
         // length and checksum value (CRC32 or BLAKE2sp).
         val proof = sha256Digest().apply {
             update(block.raw, start, crcAt - start)
-            update(block.raw, crcEnd, hashBegin - crcEnd)
-            val hashEnd = hashBegin + (hash?.size ?: 0)
-            update(block.raw, hashEnd, block.raw.size - hashEnd)
+            if (encryptionPower != null) {
+                update(block.raw, crcEnd, cryptFlagsAt - crcEnd)
+                update(byteArrayOf(1)) // normalize only the actual vendor's split checksum bit
+                update(block.raw, cryptFlagsAt + 1, block.raw.size - cryptFlagsAt - 1)
+            } else {
+                update(block.raw, crcEnd, hashBegin - crcEnd)
+                val hashEnd = hashBegin + (hash?.size ?: 0)
+                update(block.raw, hashEnd, block.raw.size - hashEnd)
+            }
         }.digest().toHex()
-        val native = !directory && (method != 0 || hash != null)
+        val native = !directory && (method != 0 || hash != null || encryptionPower != null)
         return FileRecord(path, directory, size, crc, proof,
-            if (directory) null else MoltFileTimes.rar5ModifiedMillis(baseTime, extraTime), method, hash, block.extra,
+            if (directory) null else MoltFileTimes.rar5ModifiedMillis(baseTime, extraTime), method, hash, encryptionPower, block.extra,
             if (native) block.raw.copyOfRange(start, crcAt) else byteArrayOf(),
             if (native) block.raw.copyOfRange(crcEnd, block.raw.size) else byteArrayOf())
     }
@@ -266,6 +298,7 @@ internal object MoltRar5Volumes {
         var total = 0L
         var pending: Pending? = null
         var firstMainEnd = 0L
+        val passwordWork = MoltRarPasswordWork.rar5(false)
         for (ordinal in 0 until count.toInt()) {
             val volumeStart = ordinal * capacity
             val volumeEnd = volumeStart + minOf(capacity, source.length - volumeStart)
@@ -319,7 +352,7 @@ internal object MoltRar5Volumes {
                     Pending(record, at, ArrayList())
                 }
                 if (block.packed > source.length - member.packed ||
-                    (record.method == 0 && block.packed > record.size - member.packed)
+                    (record.method == 0 && record.encryptionPower == null && block.packed > record.size - member.packed)
                 ) invalid("RAR5 packed fragment exceeds its bounded geometry")
                 member.packed += block.packed
                 member.parts += RarStoredFragment(block.data, block.packed, if (after) record.crc else null,
@@ -328,7 +361,14 @@ internal object MoltRar5Volumes {
                     splitAfterSeen = true
                     pending = member
                 } else {
-                    if (record.method == 0 && member.packed != record.size) invalid("RAR5 stored fragment lengths do not match member size")
+                    if (record.encryptionPower != null) {
+                        if (member.packed <= 0L || member.packed % 16L != 0L ||
+                            (record.method == 0 && (member.packed < record.size || member.packed - record.size > 15L))
+                        ) invalid("Invalid native RAR5 encrypted packed extent")
+                        passwordWork.member(false, false, MoltRarPasswordWork.rar5Rounds(record.encryptionPower))
+                    } else if (record.method == 0 && member.packed != record.size) {
+                        invalid("RAR5 stored fragment lengths do not match member size")
+                    }
                     if (record.method != 0 && (member.packed <= 0L || record.size <= 0L)) invalid("Empty compressed RAR5 volume member")
                     if (entries.size >= limits.maxEntries || record.size > limits.maxEntryBytes || record.size > limits.maxTotalBytes - total) {
                         throw LowSpaceException(LowSpaceFailure.RATIO_LIMIT_EXCEEDED, "RAR5 volume set exceeds extraction limits")
@@ -338,7 +378,7 @@ internal object MoltRar5Volumes {
                     if (!names.add(key)) {
                         throw LowSpaceException(LowSpaceFailure.DUPLICATE_PATH, "Duplicate RAR5 volume member path")
                     }
-                    val normalized = if (!record.directory && (record.method != 0 || record.blake2sp != null))
+                    val normalized = if (!record.directory && (record.method != 0 || record.blake2sp != null || record.encryptionPower != null))
                         normalizedHeader(record, member.packed) else null
                     // OutputPreflight retains an ancestor-key set. Charge
                     // the worst-case distinct prefix allocations before any
@@ -352,7 +392,8 @@ internal object MoltRar5Volumes {
                             member.parts.size * 112L + (normalized?.size ?: 0))
                     if (retainedHeap > metadataBudget) unsupported("RAR5 indexed volume members exceed heap budget")
                     entries += StoredMember(record.path, record.directory, member.start, member.parts.first().offset,
-                        record.size, block.end, record.crc, rar5Encoded = normalized != null, modifiedMillis = record.modifiedMillis,
+                        record.size, block.end, if (record.encryptionPower != null) null else record.crc,
+                        rar5Encoded = normalized != null, encrypted = record.encryptionPower != null, modifiedMillis = record.modifiedMillis,
                         rarStoredParts = if (record.directory) null else member.parts.toList(), rarVolumeCompressedHeader = normalized)
                     total += record.size
                     pending = null
@@ -371,7 +412,7 @@ internal object MoltRar5Volumes {
      * fragment, never in an already-retained member's continuation. */
     fun verifyCutTopology(source: RandomAccessSource, capacity: Long, boundary: Long, remaining: Int,
                           outputs: List<CutOutput>, limits: LowSpaceLimits, verifyPayloads: Boolean = false,
-                          checkCancelled: () -> Unit = {}) {
+                          password: ByteArray? = null, checkCancelled: () -> Unit = {}) {
         val layout = parse(source, capacity, limits)
         if (remaining !in 0 until layout.entries.size ||
             layout.entries[remaining].memberStartOffset != boundary ||
@@ -407,21 +448,49 @@ internal object MoltRar5Volumes {
                 checkCancelled()
                 if (entry.isDirectory) continue
                 val digest = sha256Digest()
-                stream(source, entry, buffer, checkCancelled, digest::update)
+                stream(source, entry, buffer, checkCancelled, digest::update, password)
                 if (digest.digest().toHex() != recorded.getValue(name).digest) throw LowSpaceException(
                     LowSpaceFailure.VERIFY_FAILED, "RAR5 volume removed payload does not match its published proof")
+            }
+            // Visible encryption has no archive-level password check. The
+            // remaining encrypted payloads still authenticate the current
+            // credential before a reversible old-size redo.
+            for (entry in layout.entries.subList(0, remaining)) if (entry.encrypted) {
+                checkCancelled()
+                stream(source, entry, buffer, checkCancelled, { _, _, _ -> }, password)
             }
         } finally {
             buffer.fill(0)
         }
     }
 
+    /** Once a physical tail has already been shortened, the discarded
+     * ciphertext is no longer reconstructable. Authenticate still-retained
+     * encrypted members before any remaining physical retirement. */
+    fun authenticateRetained(source: RandomAccessSource, capacity: Long, limits: LowSpaceLimits,
+                             password: ByteArray?, checkCancelled: () -> Unit): Int {
+        val layout = parse(source, capacity, limits)
+        val buffer = ByteArray(IO_BYTES)
+        try {
+            for (entry in layout.entries) if (entry.encrypted) {
+                checkCancelled()
+                stream(source, entry, buffer, checkCancelled, { _, _, _ -> }, password)
+            }
+        } finally {
+            buffer.fill(0)
+        }
+        return layout.entries.size
+    }
+
     /** Verify every packed continuation and the logical member checksum
      * while streaming exactly the original physical fragment bytes. */
     fun stream(source: RandomAccessSource, entry: StoredMember, buffer: ByteArray,
-               checkCancelled: () -> Unit, consume: (ByteArray, Int, Int) -> Unit) {
+               checkCancelled: () -> Unit, consume: (ByteArray, Int, Int) -> Unit, password: ByteArray? = null) {
+        if (entry.encrypted && (password == null || password.isEmpty())) {
+            throw LowSpaceException(LowSpaceFailure.PASSWORD_REQUIRED, "RAR5 volume requires a password")
+        }
         entry.rarVolumeCompressedHeader?.let { header ->
-            streamNativeMember(source, entry, header, buffer, checkCancelled, consume)
+            streamNativeMember(source, entry, header, buffer, checkCancelled, consume, password)
             return
         }
         if (entry.rar5Encoded) invalid("Native RAR5 volume member lacks its decoder header")
@@ -524,7 +593,7 @@ internal object MoltRar5Volumes {
     }
 
     private fun streamNativeMember(source: RandomAccessSource, entry: StoredMember, header: ByteArray, buffer: ByteArray,
-                                 checkCancelled: () -> Unit, consume: (ByteArray, Int, Int) -> Unit) {
+                                 checkCancelled: () -> Unit, consume: (ByteArray, Int, Int) -> Unit, password: ByteArray?) {
         val physical = checkNotNull(entry.rarStoredParts)
         // Nonfinal native split records carry a packed checksum, not the
         // whole-file checksum. Verify those actual packed bytes independently before
@@ -549,6 +618,6 @@ internal object MoltRar5Volumes {
             memberEndOffset = virtual.length, rar5Encoded = true, rarStoredParts = null, rarVolumeCompressedHeader = null)
         // Existing native reader verifies exact packed extent, output size
         // and both recognized checksum types before returning success. No temporary archive.
-        LowSpaceRarFormat.streamSeekable(virtual, normalized, null, checkCancelled, consume)
+        LowSpaceRarFormat.streamSeekable(virtual, normalized, password, checkCancelled, consume)
     }
 }

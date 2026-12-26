@@ -179,7 +179,7 @@ class MoltTarFrameTest {
         return buffer.toByteArray()
     }
 
-    @Test fun largeStandaloneStreamsCountWithoutOutputAndStageOnlyOnce() {
+    @Test fun largeStandaloneStreamsMeasureAndReplayIntoOneStage() {
         org.junit.Assume.assumeTrue(LowSpaceRustBridge.isAvailable())
         val raw = ByteArray(9 * 1024 * 1024).also { java.util.Random(1).nextBytes(it) }
         val bytes = gzip(raw)
@@ -254,21 +254,99 @@ class MoltTarFrameTest {
         assertNoPublishedStandaloneOutput(dest)
     }
 
-    /** Android has an actual exclusive descriptor identity and can remove
-     * its incomplete stage. Host FileChannel cannot prove FD identity:
-     * retain an uncertain scratch name, never a user output. These fixtures
-     * intentionally clean their own host-only leftovers before reuse. */
     private fun assertNoPublishedStandaloneOutput(dest: File) {
-        val leftover = dest.listFiles()!!.toList()
-        if (android.os.Build.VERSION.SDK_INT != 0) {
-            assertTrue(leftover.isEmpty())
-            return
+        // Standalone replay now has the same durable exact owned-marker
+        // cleanup as known-length archive members, including on host JVM.
+        assertTrue(dest.listFiles()!!.isEmpty())
+    }
+
+    @Test fun interruptedStandaloneStageIsReclaimedBeforeReplayButLegacyUnknownFileSurvives() {
+        org.junit.Assume.assumeTrue(LowSpaceRustBridge.isAvailable())
+        val raw = ByteArray(128 * 4096) { it.toByte() }
+        val archive = tmp.newFile("replay.gz").canonicalFile.apply { writeBytes(gzip(raw)) }
+        val original = archive.readBytes()
+        val dest = tmp.newFolder().canonicalFile
+        val journal = tmp.newFolder().canonicalFile
+        val scope = MoltStageLedger.Scope(archive, directNamedIdentity(archive).toString(), dest, null)
+        val abandoned = MoltStageLedger(journal).create(scope, File(dest, "replay"), raw.size.toLong())
+        // Model a process exiting before the stream finishes: the actual
+        // private ticket + marker survive while only a prefix is decoded.
+        abandoned.channel.use {
+            it.write(java.nio.ByteBuffer.wrap(raw, 0, 65536))
+            it.force(true)
         }
-        for (file in leftover) {
-            assertTrue(file.name, file.name.matches(Regex("""\.karchiver-frame-[0-9a-f-]{36}\.kpart""")))
-            assertTrue(file.isFile && !java.nio.file.Files.isSymbolicLink(file.toPath()))
-            assertTrue(file.delete()) // Explicit test-fixture cleanup, not product recovery.
-        }
+        val legacy = File(dest, ".karchiver-frame-00000000-0000-0000-0000-000000000000.kpart")
+            .apply { writeText("unknown old stage") }
+        val engine = LowSpaceZipEngine(journal)
+        val plan = engine.inspect(archive, dest)
+        assertTrue(plan.toString(), plan.eligible)
+        assertTrue(plan.normalRequiredBytes >= 16L * 1024L * 1024L + raw.size + 4096L)
+        assertArrayEquals(original, archive.readBytes())
+        assertTrue(abandoned.file.exists()) // inspection is read-only
+        val result = engine.run(archive, dest, deleteEmptyZip = false)
+        assertTrue(result.toString(), result is LowSpaceRunResult.Completed)
+        assertFalse(abandoned.file.exists())
+        assertEquals("unknown old stage", legacy.readText())
+        assertArrayEquals(raw, File(dest, "replay").readBytes())
+        assertArrayEquals(MoltFrame.trailer(LowSpaceFormatKind.GZIP), archive.readBytes())
+        assertEquals(setOf(legacy.name, "replay"), dest.list()!!.toSet())
+        assertTrue(journal.listFiles()!!.isEmpty())
+    }
+
+    @Test fun standaloneReplayCannotOverwriteItsMarkerWhenDecodedLengthChanges() {
+        org.junit.Assume.assumeTrue(LowSpaceRustBridge.isAvailable())
+        val small = gzip(ByteArray(8192).also { java.util.Random(4).nextBytes(it) })
+        val larger = gzip(ByteArray(16384).also { java.util.Random(5).nextBytes(it) })
+        // Use a valid gzip FEXTRA field to equalize both compressed lengths.
+        // The changed stream is valid but would write through the old EOF
+        // marker if replay were not constrained to the first decoded length.
+        val extra = larger.size - small.size - 2
+        assertTrue(extra in 0..65535)
+        val original = small.copyOfRange(0, 10).apply { this[3] = 4 } +
+            byteArrayOf(extra.toByte(), (extra ushr 8).toByte()) + ByteArray(extra) +
+            small.copyOfRange(10, small.size)
+        assertEquals(larger.size, original.size)
+        val archive = tmp.newFile("longer.gz").apply { writeBytes(original) }
+        val dest = tmp.newFolder()
+        val journal = tmp.newFolder()
+        var changedAtReplay = false
+        val engine = LowSpaceZipEngine(journal)
+        assertTrue(engine.inspect(archive, dest).eligible)
+        val result = engine.run(archive, dest, deleteEmptyZip = false, isCancelled = {
+            if (!changedAtReplay && dest.listFiles()?.any { it.name.endsWith(".kpart") } == true) {
+                changedAtReplay = true
+                archive.writeBytes(larger)
+            }
+            false
+        })
+        assertTrue(changedAtReplay)
+        assertTrue(result.toString(), result is LowSpaceRunResult.Failed)
+        assertArrayEquals(larger, archive.readBytes())
+        assertNoPublishedStandaloneOutput(dest)
+        assertTrue(journal.listFiles()!!.isEmpty())
+    }
+
+    @Test fun standaloneReplayRejectsSameLengthValidDifferentPayload() {
+        org.junit.Assume.assumeTrue(LowSpaceRustBridge.isAvailable())
+        val original = gzip(ByteArray(32768).also { java.util.Random(10).nextBytes(it) })
+        val different = gzip(ByteArray(32768).also { java.util.Random(11).nextBytes(it) })
+        assertEquals(original.size, different.size)
+        val archive = tmp.newFile("different.gz").apply { writeBytes(original) }
+        val dest = tmp.newFolder()
+        val journal = tmp.newFolder()
+        var changedAtReplay = false
+        val result = LowSpaceZipEngine(journal).run(archive, dest, deleteEmptyZip = false, isCancelled = {
+            if (!changedAtReplay && dest.listFiles()?.any { it.name.endsWith(".kpart") } == true) {
+                changedAtReplay = true
+                archive.writeBytes(different)
+            }
+            false
+        })
+        assertTrue(changedAtReplay)
+        assertEquals(LowSpaceFailure.SOURCE_CHANGED, (result as LowSpaceRunResult.Failed).failure)
+        assertArrayEquals(different, archive.readBytes())
+        assertNoPublishedStandaloneOutput(dest)
+        assertTrue(journal.listFiles()!!.isEmpty())
     }
 
     @Test fun frameCloseDoesNotRemoveRepopulatedStageNameAfterSuccessfulRename() {
@@ -300,7 +378,7 @@ class MoltTarFrameTest {
         val own = File(dest, "moved-stage")
         val result = LowSpaceZipEngine(tmp.newFolder()).run(archive, dest, deleteEmptyZip = false,
             isCancelled = {
-                val stage = dest.listFiles()?.firstOrNull { it.name.startsWith(".karchiver-frame-") && it.length() > 0 }
+                val stage = dest.listFiles()?.firstOrNull { it.name.startsWith(".karchiver-") && it.name.endsWith(".kpart") && it.length() > 0 }
                 if (replaced == null && stage != null) {
                     java.nio.file.Files.move(stage.toPath(), own.toPath())
                     stage.writeText("user replacement")

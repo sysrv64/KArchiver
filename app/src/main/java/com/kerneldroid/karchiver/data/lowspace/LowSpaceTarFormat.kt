@@ -32,7 +32,16 @@ internal data class StoredMember(
     val rarHidden: RarHiddenHeader? = null,
     val rarStoredParts: List<RarStoredFragment>? = null,
     /** Normalized virtual file header for a verified non-solid compressed volume member. */
-    val rarVolumeCompressedHeader: ByteArray? = null
+    val rarVolumeCompressedHeader: ByteArray? = null,
+    /** Exact earlier ordinary stored RAR5 member, never an output pathname/link. */
+    val rarCopySource: RarCopySource? = null
+)
+
+internal data class RarCopySource(
+    val memberStartOffset: Long,
+    val dataOffset: Long,
+    val size: Long,
+    val crc32: Long
 )
 
 internal class TarSparseLayout(

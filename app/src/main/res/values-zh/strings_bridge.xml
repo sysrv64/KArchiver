@@ -134,6 +134,8 @@
   <string name="low_space_zip_recovery_recorded_actor">记录的访问方式：%1$s</string>
   <string name="low_space_zip_recovery_check_access">正在检查记录的归档和目标目录…</string>
   <string name="low_space_zip_recovery_access_unavailable">当前存储访问方式无法访问记录的归档标识或目标目录。请恢复相同的访问方式并重试，或将恢复移走以保留备份。Molt 不会自动切换提供方。</string>
+  <string name="low_space_zip_recovery_destination_unavailable">记录的目标目录已无法在原路径写入。请恢复该目录并重新检查；Molt 无法在其他目录中继续。</string>
+  <string name="low_space_zip_recovery_destination_volume_changed">记录的目标目录现在位于不同的存储设备上。请恢复原分卷并重新检查；Molt 无法跨设备回收空间。</string>
   <string name="low_space_zip_recovery_recheck_access">重新检查记录的访问方式</string>
   <string name="low_space_zip_preserved_pe">将保留可执行文件前缀和归档剩余部分；请勿运行修改后的载荷。</string>
   <string name="low_space_zip_preserve_metadata">将保留归档级元数据和归档剩余部分。</string>

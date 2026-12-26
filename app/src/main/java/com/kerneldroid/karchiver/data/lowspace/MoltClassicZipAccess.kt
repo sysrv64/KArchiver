@@ -10,10 +10,12 @@ import java.util.Locale
 /**
  * Conventional PKZIP/Info-ZIP .z01 .. .zip profile. Unlike raw dotted streams,
  * the final physical .zip retains the central directory and EOCD, and central
- * local-header offsets remain disk-relative. Only unambiguous, wholly-final
- * directories are admitted, including a fixed ZIP64 footer when every
- * normalized address fits its existing central offset field. Spanned
- * directories and record-width expansion are deliberately not admitted.
+ * local-header offsets remain disk-relative. Only unambiguous bounded
+ * directories are admitted, including fixed ZIP64 footers and original
+ * directories spanning data volumes. The first replacement must
+ * fit entirely in the existing final volume without growth. Central
+ * records that straddle a physical volume or require width expansion
+ * are deliberately not admitted.
  */
 internal data class MoltClassicZipCut(
     val parts: List<MoltSplitPartProof>,
@@ -93,13 +95,20 @@ internal class MoltClassicZipAccess private constructor(
      */
     private data class View(
         val lengths: List<Long>,
-        val finalOffset: Long,
+        val directoryDisk: Int,
+        val directoryOffset: Long,
         val physicalTrailer: ByteArray,
         val trailer: ByteArray,
         val overlayOffset: Long = -1,
         val overlay: ByteArray = byteArrayOf()
     ) {
-        val dataLengths = lengths.dropLast(1) + finalOffset
+        val dataLengths = lengths.mapIndexed { i, length ->
+            when {
+                i < directoryDisk -> length
+                i == directoryDisk -> directoryOffset
+                else -> 0L
+            }
+        }
         val starts = LongArray(lengths.size + 1).also { offsets ->
             for (i in dataLengths.indices) offsets[i + 1] = Math.addExact(offsets[i], dataLengths[i])
         }
@@ -137,10 +146,46 @@ internal class MoltClassicZipAccess private constructor(
     private fun readPart(index: Int, offset: Long, count: Int): ByteArray =
         ByteArray(count).also { parts[index].readFully(offset, it, 0, count) }
 
-    private fun finalTrailerMatches(current: View): Boolean {
-        val bytes = ByteArray(current.physicalTrailer.size)
-        readPhysical(current, parts.lastIndex, current.finalOffset, bytes, 0, bytes.size)
-        return bytes.contentEquals(current.physicalTrailer)
+    private fun finalTrailerMatches(current: View): Boolean =
+        readTrailer(current.lengths, current.directoryDisk, current.directoryOffset,
+            current.overlayOffset, current.overlay).contentEquals(current.physicalTrailer)
+
+    /** The original central stream can begin in a data volume. Rebuild only
+     * its bounded metadata across the existing pinned descriptors. The only
+     * possibly overwritten physical window is still in the final volume. */
+    private fun readTrailer(lengths: List<Long>, disk: Int, offset: Long,
+                            overlayOffset: Long, overlay: ByteArray): ByteArray {
+        val size = lengths.drop(disk).sum() - offset
+        if (size !in 22L..MAX_TRAILER.toLong()) refuseClassic("Classic ZIP directory exceeds the bounded profile")
+        val result = ByteArray(size.toInt())
+        var dest = 0
+        for (index in disk until parts.size) {
+            val start = if (index == disk) offset else 0L
+            val count = (lengths[index] - start).toInt()
+            if (count == 0) continue
+            parts[index].readFully(start, result, dest, count)
+            if (index == parts.lastIndex && overlay.isNotEmpty()) {
+                val first = maxOf(start, overlayOffset)
+                val end = minOf(lengths[index], overlayOffset + overlay.size)
+                if (first < end) overlay.copyInto(result, dest + (first - start).toInt(),
+                    (first - overlayOffset).toInt(), (end - overlayOffset).toInt())
+            }
+            dest += count
+        }
+        if (dest != result.size) refuseSource()
+        return result
+    }
+
+    val hasSpannedDirectory: Boolean get() = view.directoryDisk != parts.lastIndex
+
+    /** The kept logical prefix cannot include old central bytes. A new
+     * directory must fit the final physical volume, even if old metadata
+     * occupied more than one part. No volume creation or growth. */
+    fun canPlace(boundary: Long, replacementBytes: Int): Boolean {
+        val current = view
+        if (boundary !in 0L..current.boundary || replacementBytes !in 22..MAX_TRAILER) return false
+        val offset = (boundary + 4 - current.lengths.dropLast(1).sum()).coerceAtLeast(0)
+        return offset + replacementBytes <= current.lengths.last()
     }
 
     private fun readPhysical(current: View, index: Int, offset: Long, buffer: ByteArray, dst: Int, count: Int) {
@@ -202,22 +247,23 @@ internal class MoltClassicZipAccess private constructor(
                 (first - overlayOffset).toInt(), (end - overlayOffset).toInt())
         }
         val footer = readFooter(tail)
-        val cdEnd = tailStart + footer.cdEnd
+        val last = lengths.lastIndex
+        if (footer.disk != last.toLong() || footer.cdDisk !in 0L..last.toLong())
+            refuseClassic("Invalid classic ZIP directory disk")
+        val cdDisk = footer.cdDisk.toInt()
         val cdOffset = footer.cdOffset
-        val cdSize = footer.cdSize
-        if (cdOffset > cdEnd || cdSize != cdEnd - cdOffset || lengths.last() - cdOffset > MAX_TRAILER)
-            refuseClassic("Classic ZIP directory is not wholly in the bounded final volume")
-        val raw = readPart(parts.lastIndex, cdOffset, (lengths.last() - cdOffset).toInt())
-        if (overlay.isNotEmpty()) {
-            val first = maxOf(cdOffset, overlayOffset)
-            val last = minOf(lengths.last(), overlayOffset + overlay.size)
-            if (first < last) overlay.copyInto(raw, (first - cdOffset).toInt(),
-                (first - overlayOffset).toInt(), (last - overlayOffset).toInt())
-        }
-        val normalized = normalizeTrailer(raw, lengths, cdOffset)
-        if (lengths.sum() - 4 != lengths.dropLast(1).sum() + cdOffset - 4 + normalized.size)
+        if (cdOffset !in 0L..lengths[cdDisk] ||
+            (cdDisk != last && (cdOffset == lengths[cdDisk] || lengths.subList(cdDisk, last).any { it == 0L })))
+            refuseClassic("Invalid classic ZIP directory start")
+        val cdStart = lengths.take(cdDisk).sum() + cdOffset
+        val cdEnd = lengths.dropLast(1).sum() + tailStart + footer.cdEnd
+        if (cdStart > cdEnd || footer.cdSize != cdEnd - cdStart || lengths.sum() - cdStart > MAX_TRAILER)
+            refuseClassic("Classic ZIP directory is not a complete bounded stream")
+        val raw = readTrailer(lengths, cdDisk, cdOffset, overlayOffset, overlay)
+        val normalized = editTrailer(raw, lengths, cdOffset, normalize = true, directoryDisk = cdDisk)
+        if (lengths.sum() - 4 != cdStart - 4 + normalized.size)
             refuseClassic("Invalid classic ZIP logical geometry")
-        return View(lengths, cdOffset, raw, normalized, overlayOffset, overlay)
+        return View(lengths, cdDisk, cdOffset, raw, normalized, overlayOffset, overlay)
     }
 
     /** Capture exact physical old/new windows and every separately discarded
@@ -627,11 +673,14 @@ internal class MoltClassicZipAccess private constructor(
                 u32(bytes, eocd+12), u32(bytes, eocd+16))
         }
 
-        private fun editTrailer(bytes: ByteArray, lengths: List<Long>, finalOffset: Long, normalize: Boolean): ByteArray {
+        private fun editTrailer(bytes: ByteArray, lengths: List<Long>, directoryOffset: Long, normalize: Boolean,
+                                directoryDisk: Int = lengths.lastIndex): ByteArray {
             validateLengths(lengths)
-            if (bytes.size !in 22..MAX_TRAILER || finalOffset < 0 || finalOffset + bytes.size != lengths.last())
+            if (directoryDisk !in lengths.indices || (!normalize && directoryDisk != lengths.lastIndex) ||
+                bytes.size !in 22..MAX_TRAILER || directoryOffset !in 0L..lengths[directoryDisk] ||
+                lengths.drop(directoryDisk).sum() - directoryOffset != bytes.size.toLong())
                 refuseClassic("Invalid classic ZIP central geometry")
-            if (lengths.dropLast(1).any { it == 0L } && finalOffset != 0L)
+            if (directoryDisk == lengths.lastIndex && lengths.dropLast(1).any { it == 0L } && directoryOffset != 0L)
                 refuseClassic("Classic ZIP has final-volume payload beyond an empty data part")
             val footer = readFooter(bytes)
             val eocd = footer.eocd
@@ -639,25 +688,35 @@ internal class MoltClassicZipAccess private constructor(
             val count = footer.totalCount
             val last = lengths.lastIndex
             val starts = LongArray(lengths.size + 1).also { offsets ->
-                for (i in lengths.indices) offsets[i+1] = offsets[i] + if (i == last) finalOffset else lengths[i]
+                for (i in lengths.indices) offsets[i+1] = offsets[i] + when {
+                    i < directoryDisk -> lengths[i]
+                    i == directoryDisk -> directoryOffset
+                    else -> 0L
+                }
+            }
+            val physicalStarts = LongArray(lengths.size + 1).also { offsets ->
+                for (i in lengths.indices) offsets[i+1] = offsets[i] + lengths[i]
             }
             val logicalOffset = starts.last() - 4
             val sourceDisk = if (normalize) last.toLong() else 0L
-            val sourceOffset = if (normalize) finalOffset else logicalOffset
+            val sourceCdDisk = if (normalize) directoryDisk.toLong() else 0L
+            val sourceOffset = if (normalize) directoryOffset else logicalOffset
             val targetDisk = if (normalize) 0 else last
-            val targetOffset = if (normalize) logicalOffset else finalOffset
+            val targetOffset = if (normalize) logicalOffset else directoryOffset
+            val sourceLocatorOffset = if (normalize) starts.last() + end - physicalStarts[last] else logicalOffset + end
             if (count !in 0L..(MAX_TRAILER / 46).toLong() || footer.cdSize != end.toLong() ||
-                footer.diskCount != count || footer.disk != sourceDisk || footer.cdDisk != sourceDisk ||
-                footer.cdOffset != sourceOffset
-            ) refuseClassic("Spanned or inconsistent classic ZIP directory")
+                footer.diskCount !in 0L..count || (!normalize && footer.diskCount != count) ||
+                footer.disk != sourceDisk || footer.cdDisk != sourceCdDisk || footer.cdOffset != sourceOffset ||
+                (normalize && sourceLocatorOffset < 0)
+            ) refuseClassic("Inconsistent classic ZIP directory")
             if (footer.zip64) {
                 val locator = eocd - 20
                 if (u32(bytes, locator + 4) != sourceDisk ||
-                    u64(bytes, locator + 8) != sourceOffset + end ||
+                    u64(bytes, locator + 8) != sourceLocatorOffset ||
                     u32(bytes, locator + 16) != sourceDisk + 1 ||
                     !matches16(u16(bytes, eocd + 4), sourceDisk) ||
-                    !matches16(u16(bytes, eocd + 6), sourceDisk) ||
-                    !matches16(u16(bytes, eocd + 8), count) ||
+                    !matches16(u16(bytes, eocd + 6), sourceCdDisk) ||
+                    !matches16(u16(bytes, eocd + 8), footer.diskCount) ||
                     !matches16(u16(bytes, eocd + 10), count) ||
                     !matches32(u32(bytes, eocd + 12), end.toLong()) ||
                     !matches32(u32(bytes, eocd + 16), sourceOffset)
@@ -667,13 +726,23 @@ internal class MoltClassicZipAccess private constructor(
             }
             val result = bytes.copyOf()
             var at = 0
+            var finalDiskRecords = 0L
+            var unixInfoZip30 = true
             repeat(count.toInt()) {
                 if (at > end - 46 || u32(bytes, at) != 0x02014b50L)
                     refuseClassic("Invalid classic ZIP central record")
                 val record = centralAddress(bytes, at, end)
+                if (u16(bytes, at + 4) != 0x031e) unixInfoZip30 = false
                 val disk = record.disk
                 val localOffset = record.offset
                 if (normalize) {
+                    val physicalAt = starts.last() + at
+                    val containing = lengths.indices.firstOrNull {
+                        physicalStarts[it] <= physicalAt && physicalAt < physicalStarts[it + 1]
+                    } ?: refuseClassic("Classic central record does not map to a volume")
+                    if (record.length > physicalStarts[containing + 1] - physicalAt)
+                        refuseClassic("Classic central record straddles a physical volume")
+                    if (containing == last) finalDiskRecords++
                     if (disk !in 0L..last.toLong() ||
                         localOffset >= starts[disk.toInt()+1] - starts[disk.toInt()])
                         refuseClassic("Invalid classic ZIP disk-relative local offset")
@@ -690,9 +759,23 @@ internal class MoltClassicZipAccess private constructor(
                 at += record.length
             }
             if (at != end) refuseClassic("Trailing classic ZIP central metadata outside the bounded profile")
+            if (normalize && finalDiskRecords != footer.diskCount) {
+                // Stock Unix Info-ZIP 3.0 writes the final-disk count one
+                // short when starting its central directory on an earlier
+                // disk. Its own split merger accepts those archives. Admit
+                // only that exact observed convention after reading every
+                // complete central record and checking the exact total;
+                // write canonical counts in the wholly-final replacement.
+                val infoZipQuirk = directoryDisk != last && unixInfoZip30 &&
+                    (!footer.zip64 || u16(bytes, end + 12) == 0x031e) &&
+                    finalDiskRecords > 0 && footer.diskCount == finalDiskRecords - 1
+                if (!infoZipQuirk)
+                    refuseClassic("Classic ZIP final-volume entry count does not match its directory")
+            }
             if (footer.zip64) {
                 put32(result, end + 16, targetDisk.toLong())
                 put32(result, end + 20, targetDisk.toLong())
+                put64(result, end + 24, count)
                 put64(result, end + 48, targetOffset)
                 val locator = eocd - 20
                 put32(result, locator + 4, targetDisk.toLong())

@@ -134,6 +134,8 @@
   <string name="low_space_zip_recovery_recorded_actor">Записанный доступ: %1$s</string>
   <string name="low_space_zip_recovery_check_access">Проверяем записанные архив и папку назначения…</string>
   <string name="low_space_zip_recovery_access_unavailable">Записанный архив или папка назначения недоступны с этим доступом к хранилищу. Верни прежний доступ и перепроверь либо перемести восстановление в резерв. Molt не переключится на другой способ доступа автоматически.</string>
+  <string name="low_space_zip_recovery_destination_unavailable">Записанная папка назначения больше не доступна для записи по прежнему пути. Восстанови эту папку и перепроверь доступ: Molt не может продолжить в другой папке.</string>
+  <string name="low_space_zip_recovery_destination_volume_changed">Записанная папка назначения теперь находится на другом устройстве хранения. Восстанови исходный том и перепроверь доступ: Molt не может освобождать место между устройствами.</string>
   <string name="low_space_zip_recovery_recheck_access">Снова проверить записанный доступ</string>
   <string name="low_space_zip_preserved_pe">Исполняемый префикс сохранится. Остаток архива не удаляется; не запускай изменённый файл.</string>
   <string name="low_space_zip_preserve_metadata">Метаданные архива сохранятся. Остаток архива не удаляется.</string>

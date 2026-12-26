@@ -3,17 +3,13 @@ package com.kerneldroid.karchiver.data.lowspace
 import com.kerneldroid.karchiver.data.RustBridge
 
 import java.io.Closeable
-import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
-import java.util.UUID
 
-/** A compressed stream is one indivisible cut. A plain stream stages its
- * only file directly; a wrapped TAR retains only verified member metadata
- * and replays into per-file staging before publication. */
+/** A compressed stream is one indivisible cut. The first pass proves its
+ * exact decoded length and digests without writing a spool. Extraction can
+ * replay into ordinary length-bounded, crash-reclaimable file staging. */
 internal class MoltFrame private constructor(
-    private val stagingOutput: MoltExclusiveOutput?,
-    val stagingFile: File?,
     val length: Long,
     val packedDigest: String,
     val decodedDigest: String,
@@ -26,27 +22,10 @@ internal class MoltFrame private constructor(
     fun verifyReplay(proof: MoltFrame) {
         if (proof.packedDigest != packedDigest || proof.decodedDigest != decodedDigest ||
             proof.length != length
-        ) throw LowSpaceException(LowSpaceFailure.SOURCE_CHANGED, "Compressed TAR changed during staging")
+        ) throw LowSpaceException(LowSpaceFailure.SOURCE_CHANGED, "Compressed stream changed during staging")
     }
 
-    private var published = false
-    val stagingIdentity: DirectSourceIdentity? get() = stagingOutput?.identity
-
-    fun verifyStaging(length: Long): Boolean =
-        !published && stagingOutput?.verifyNamed(length) == true
-
-    /** A successful no-replace publication transfers the stage. Never
-     * interpret a later occupant of its former temporary name as ours. */
-    fun markPublished() { published = true }
-
-    override fun close() {
-        val owned = stagingOutput ?: return
-        try {
-            if (!published) runCatching { owned.removeIncompleteIfOwned() }
-        } finally {
-            owned.close()
-        }
-    }
+    override fun close() = Unit
 
     companion object {
 
@@ -71,13 +50,10 @@ internal class MoltFrame private constructor(
             kind: LowSpaceFormatKind,
             source: RandomAccessSource,
             limits: LowSpaceLimits,
-            scratchDir: File? = null,
-            reserveBytes: Long = 0L,
-            stagePlain: Boolean = false,
             isCancelled: () -> Boolean = { false }
         ): MoltFrame {
             if (kind.standaloneFrame) {
-                return decode(kind, source, limits, scratchDir, reserveBytes, stagePlain, isCancelled)
+                return decode(kind, source, limits, isCancelled)
             }
             // Use the same exact TAR header/path parser as uncompressed TAR.
             // Digests are taken directly from the bounded forward-only stream.
@@ -112,7 +88,7 @@ internal class MoltFrame private constructor(
                             LowSpaceFailure.VERIFY_FAILED, "Decoded TAR size mismatch"
                         )
                         return MoltFrame(
-                            null, null, proof.length, proof.packedDigest, proof.decodedDigest, layout, hashes
+                            proof.length, proof.packedDigest, proof.decodedDigest, layout, hashes
                         )
                     }
                 }
@@ -126,9 +102,6 @@ internal class MoltFrame private constructor(
             kind: LowSpaceFormatKind,
             source: RandomAccessSource,
             limits: LowSpaceLimits,
-            scratchDir: File? = null,
-            reserveBytes: Long = 0L,
-            stagePlain: Boolean = false,
             isCancelled: () -> Boolean = { false },
             consume: ((ByteArray, Int, Int) -> Unit)? = null
         ): MoltFrame {
@@ -154,8 +127,6 @@ internal class MoltFrame private constructor(
 
             val maxDecoded = if (kind.standaloneFrame) minOf(limits.maxEntryBytes, limits.maxTotalBytes)
                 else limits.maxTotalBytes
-            var spool: MoltExclusiveOutput? = null
-            var stage: File? = null
             var length = 0L
             var position = 0L
             val packedHash = sha256Digest()
@@ -163,91 +134,45 @@ internal class MoltFrame private constructor(
             fun checkCancelled() {
                 if (isCancelled()) throw LowSpaceException(LowSpaceFailure.CANCELLED, "Compressed stream paused")
             }
-            fun checkSpace(bytes: Long) {
-                val dir = checkNotNull(scratchDir)
-                if (dir.usableSpace < reserveBytes || bytes > dir.usableSpace - reserveBytes) {
-                    throw LowSpaceException(LowSpaceFailure.INSUFFICIENT_SPACE, "Not enough space for compressed stream staging")
+            val input = object : InputStream() {
+                override fun read(): Int {
+                    val one = ByteArray(1)
+                    return if (read(one, 0, 1) < 0) -1 else one[0].toInt() and 255
+                }
+                override fun read(buffer: ByteArray, offset: Int, count: Int): Int {
+                    checkCancelled()
+                    if (count == 0) return 0
+                    if (position == packedSize) return -1
+                    val size = minOf(count.toLong(), packedSize - position).toInt()
+                    source.readFully(position, buffer, offset, size)
+                    packedHash.update(buffer, offset, size)
+                    position += size
+                    return size
                 }
             }
-            fun startStage(initialBytes: Long) {
-                val dir = scratchDir ?: throw LowSpaceException(
-                    LowSpaceFailure.UNSUPPORTED_METHOD, "Compressed stream needs seekable staging"
-                )
-                if (!dir.isDirectory && !dir.mkdirs() && !dir.isDirectory) {
-                    throw LowSpaceException(LowSpaceFailure.IO_ERROR, "Cannot create compressed stream scratch directory")
-                }
-                checkSpace(initialBytes)
-                val file = File(dir, ".karchiver-frame-${UUID.randomUUID()}.kpart")
-                // Create and open in one operation; a concurrent symlink or existing file
-                // must never receive decompressed bytes.
-                spool = MoltExclusiveOutput.create(file)
-                stage = file
-            }
-            try {
-                val input = object : InputStream() {
-                    override fun read(): Int {
-                        val one = ByteArray(1)
-                        return if (read(one, 0, 1) < 0) -1 else one[0].toInt() and 255
+            val output = object : OutputStream() {
+                override fun write(value: Int) = write(byteArrayOf(value.toByte()), 0, 1)
+                override fun write(buffer: ByteArray, offset: Int, count: Int) {
+                    checkCancelled()
+                    if (count > maxDecoded - length) {
+                        throw LowSpaceException(LowSpaceFailure.RATIO_LIMIT_EXCEEDED, "Compressed stream exceeds decoded size limit")
                     }
-                    override fun read(buffer: ByteArray, offset: Int, count: Int): Int {
-                        checkCancelled()
-                        if (count == 0) return 0
-                        if (position == packedSize) return -1
-                        val size = minOf(count.toLong(), packedSize - position).toInt()
-                        source.readFully(position, buffer, offset, size)
-                        packedHash.update(buffer, offset, size)
-                        position += size
-                        return size
-                    }
-                }
-                val output = object : OutputStream() {
-                    override fun write(value: Int) = write(byteArrayOf(value.toByte()), 0, 1)
-                    override fun write(buffer: ByteArray, offset: Int, count: Int) {
-                        checkCancelled()
-                        if (count > maxDecoded - length) {
-                            throw LowSpaceException(LowSpaceFailure.RATIO_LIMIT_EXCEEDED, "Compressed stream exceeds decoded size limit")
-                        }
-                        val newLength = length + count
-                        LowSpaceZipFormat.checkCompressionRatio(kind.name, packedSize, newLength, limits)
-                        decodedHash.update(buffer, offset, count)
-                        consume?.invoke(buffer, offset, count)
-                        if (stagePlain) {
-                            if (spool == null) startStage(newLength)
-                            checkSpace(count.toLong() + 4095L)
-                            checkNotNull(spool).stream.write(buffer, offset, count)
-                        }
-                        length = newLength
-                    }
-                }
-                val valid = RustBridge.lowspaceStreamFrame(input, output, codec)
-                checkCancelled()
-                if (source.length != packedSize) {
-                    throw LowSpaceException(LowSpaceFailure.SOURCE_CHANGED, "Compressed stream length changed")
-                }
-                if (!valid || position != packedSize) {
-                    throw LowSpaceException(LowSpaceFailure.VERIFY_FAILED, "Invalid or incomplete compressed stream")
-                }
-                if (stagePlain && spool == null) startStage(0)
-                if (stagePlain) {
-                    val owned = checkNotNull(spool)
-                    owned.stream.flush()
-                    owned.sync()
-                    if (!owned.verifyNamed(length)) throw LowSpaceException(
-                        LowSpaceFailure.SOURCE_CHANGED, "Compressed stream staging name changed"
-                    )
-                }
-                return MoltFrame(
-                    spool, stage, length, packedHash.digest().toHex(), decodedHash.digest().toHex()
-                ).also { spool = null; stage = null }
-            } finally {
-                spool?.let { owned ->
-                    try {
-                        runCatching { owned.removeIncompleteIfOwned() }
-                    } finally {
-                        owned.close()
-                    }
+                    val newLength = length + count
+                    LowSpaceZipFormat.checkCompressionRatio(kind.name, packedSize, newLength, limits)
+                    decodedHash.update(buffer, offset, count)
+                    consume?.invoke(buffer, offset, count)
+                    length = newLength
                 }
             }
+            val valid = RustBridge.lowspaceStreamFrame(input, output, codec)
+            checkCancelled()
+            if (source.length != packedSize) {
+                throw LowSpaceException(LowSpaceFailure.SOURCE_CHANGED, "Compressed stream length changed")
+            }
+            if (!valid || position != packedSize) {
+                throw LowSpaceException(LowSpaceFailure.VERIFY_FAILED, "Invalid or incomplete compressed stream")
+            }
+            return MoltFrame(length, packedHash.digest().toHex(), decodedHash.digest().toHex())
         }
     }
 }

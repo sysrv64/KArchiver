@@ -26,14 +26,8 @@ pub(super) fn molt_fallback_workspace(folder: &Folder) -> Option<u64> {
     for coder in &folder.coders {
         let props = coder.properties.as_deref().unwrap_or_default();
         let workspace = match (coder.method_id.as_slice(), props) {
-            (method::PPMD, [order, a, b, c, d])
-                if (ppmd_rust::PPMD7_MIN_ORDER..=ppmd_rust::PPMD7_MAX_ORDER)
-                    .contains(&u32::from(*order)) =>
-            {
-                let model = u32::from_le_bytes([*a, *b, *c, *d]);
-                if !(ppmd_rust::PPMD7_MIN_MEM_SIZE..=32 * 1024 * 1024).contains(&model) {
-                    return None;
-                }
+            (method::PPMD, [order, a, b, c, d]) => {
+                let (_, model) = super::molt_ppmd7_properties(&[*order, *a, *b, *c, *d])?;
                 u64::from(model) + 1024 * 1024
             }
             (method::AES, props) => {
@@ -175,6 +169,9 @@ pub(super) fn molt_read_encoded_index(
         HeaderBytes(packed.to_vec())
     } else {
         let plan = molt_stream_plan(folder, 1, *packed_len)?;
+        if plan.codec == -22 && folder.unpack_crc.is_none() && sub_crc.is_none() {
+            return None; // PPMd7 folders use a CRC-bound length, not an end marker.
+        }
         // Header ciphertext is bounded by the existing 1 MiB envelope
         // admission. AES is the outermost coder; compression is downstream.
         // Require a plaintext checksum, not just plausible decrypted bytes.

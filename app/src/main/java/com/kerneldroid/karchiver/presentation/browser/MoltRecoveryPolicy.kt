@@ -1,8 +1,11 @@
 package com.kerneldroid.karchiver.presentation.browser
 
+import android.os.Build
+import android.system.Os
 import com.kerneldroid.karchiver.data.lowspace.LowSpacePendingStatus
 import com.kerneldroid.karchiver.data.lowspace.MoltRecoveryStage
 import com.kerneldroid.karchiver.data.lowspace.PendingLowSpaceJob
+import com.kerneldroid.karchiver.data.lowspace.parseMoltVolumeIdentity
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.LinkOption
@@ -73,11 +76,15 @@ internal fun isMissingMoltFinalCleanup(job: PendingLowSpaceJob, selected: File):
 }
 
 /** The read-only route probe must belong to the current exact record and UI request. */
+internal enum class MoltRecoveryIssue { SOURCE_UNAVAILABLE, DESTINATION_UNAVAILABLE, DIFFERENT_VOLUME }
+
 internal data class MoltResumeRouteProof(
     val request: Any,
     val job: PendingLowSpaceJob,
-    val available: Boolean,
-)
+    val issue: MoltRecoveryIssue?,
+) {
+    val available: Boolean get() = issue == null
+}
 
 internal fun MoltResumeRouteProof.matches(request: Any, job: PendingLowSpaceJob?): Boolean =
     this.request === request && job != null && this.job == job && job.journalGeneration != null
@@ -89,3 +96,34 @@ internal fun recordedMoltDestinationReady(job: PendingLowSpaceJob): Boolean = ru
     destination.isAbsolute && destination.canonicalFile == destination &&
         Files.isDirectory(destination.toPath(), LinkOption.NOFOLLOW_LINKS) && destination.canWrite()
 }.getOrDefault(false)
+
+
+/** Parse only the authenticated source identities used by the journal. A
+ * vector's shared device is as authoritative as a single descriptor's device. */
+internal fun recordedMoltSourceDevice(identity: String?): Long? {
+    if (identity == null) return null
+    parseMoltVolumeIdentity(identity)?.let { return it.device }
+    val fields = identity.split(':')
+    if (fields.size < 2 || fields.takeLast(2).any { it.toLongOrNull()?.toString() != it }) return null
+    val actor = fields.dropLast(2)
+    if (actor.isNotEmpty() && actor !in setOf(
+            listOf("saf", "com.android.externalstorage.documents"),
+            listOf("shizuku", "0"), listOf("shizuku", "2000"),
+            listOf("nightzuku", "0"), listOf("nightzuku", "2000")
+        )) return null
+    return fields[fields.size - 2].toLongOrNull()
+}
+
+/** Read-only destination admission: a path that has become a different
+ * mounted volume is not a valid target for the already-committed recovery.
+ * The worker repeats the volume, identity and output proofs before writing. */
+internal fun recordedMoltDestinationIssue(job: PendingLowSpaceJob): MoltRecoveryIssue? {
+    if (!recordedMoltDestinationReady(job)) return MoltRecoveryIssue.DESTINATION_UNAVAILABLE
+    val expectedDevice = recordedMoltSourceDevice(job.sourceIdentity) ?: return MoltRecoveryIssue.SOURCE_UNAVAILABLE
+    val destination = File(job.destDir)
+    val actualDevice = runCatching {
+        if (Build.VERSION.SDK_INT > 0) Os.lstat(destination.absolutePath).st_dev
+        else (Files.getAttribute(destination.toPath(), "unix:dev", LinkOption.NOFOLLOW_LINKS) as Number).toLong()
+    }.getOrNull() ?: return MoltRecoveryIssue.DESTINATION_UNAVAILABLE
+    return if (actualDevice == expectedDevice) null else MoltRecoveryIssue.DIFFERENT_VOLUME
+}

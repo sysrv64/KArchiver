@@ -3,6 +3,29 @@
 // chain of length-preserving filters. Keep ownership of each decoder so
 // its exact input consumption can be checked at EOF.
 type MoltBuf<R> = std::io::BufReader<R>;
+
+// 7z's PPMd7 stream has a known unpacked size and need not write an end
+// marker. Do not let the dependency convert a premature packed EOF into a
+// successful terminal read. The surrounding folder checks the exact
+// plaintext length, every substream CRC, and complete packed consumption.
+pub(crate) struct Ppmd7Input<R>(R);
+impl<R: std::io::Read> std::io::Read for Ppmd7Input<R> {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        use std::io::ErrorKind;
+        let count = self.0.read(out).map_err(|err| {
+            if err.kind() == ErrorKind::UnexpectedEof {
+                ErrorKind::InvalidData.into()
+            } else {
+                err
+            }
+        })?;
+        if count == 0 && !out.is_empty() {
+            return Err(ErrorKind::InvalidData.into());
+        }
+        Ok(count)
+    }
+}
+
 pub(crate) enum MoltSevenZDecoder<R: std::io::Read> {
     Copy(Box<MoltBuf<R>>),
     Deflate(Box<flate2::bufread::DeflateDecoder<MoltBuf<R>>>),
@@ -10,6 +33,7 @@ pub(crate) enum MoltSevenZDecoder<R: std::io::Read> {
     Zstd(Box<zstd::stream::read::Decoder<'static, MoltBuf<R>>>),
     Lzma1(Box<lzma_rust2::LzmaReader<MoltBuf<R>>>),
     Lzma2(Box<lzma_rust2::Lzma2Reader<MoltBuf<R>>>),
+    Ppmd7(Box<ppmd_rust::Ppmd7Decoder<Ppmd7Input<MoltBuf<R>>>>, u64),
     Bcj(Box<lzma_rust2::filter::bcj::BcjReader<Box<Self>>>),
     Delta(Box<lzma_rust2::filter::delta::DeltaReader<Box<Self>>>),
 }
@@ -23,6 +47,20 @@ impl<R: std::io::Read> std::io::Read for MoltSevenZDecoder<R> {
             Self::Zstd(reader) => reader.read(out),
             Self::Lzma1(reader) => reader.read(out),
             Self::Lzma2(reader) => reader.read(out),
+            Self::Ppmd7(reader, remaining) => {
+                let n = out
+                    .len()
+                    .min(usize::try_from(*remaining).unwrap_or(usize::MAX));
+                if n == 0 {
+                    return Ok(0);
+                }
+                let count = reader.read(&mut out[..n])?;
+                if count == 0 {
+                    return Err(std::io::ErrorKind::InvalidData.into());
+                }
+                *remaining -= count as u64;
+                Ok(count)
+            }
             Self::Bcj(reader) => reader.read(out),
             Self::Delta(reader) => reader.read(out),
         }
@@ -36,7 +74,7 @@ impl<R: std::io::Read> MoltSevenZDecoder<R> {
         properties: &[u8],
         size: u64,
     ) -> Option<Self> {
-        if codec != -20 && !properties.is_empty() {
+        if !matches!(codec, -20 | -22) && !properties.is_empty() {
             return None;
         }
         Some(match codec {
@@ -58,6 +96,12 @@ impl<R: std::io::Read> MoltSevenZDecoder<R> {
                 decoder.set_relaxed_end_condition(false);
                 Self::Lzma1(Box::new(decoder))
             }
+            -22 => {
+                let (order, model) = super::molt_ppmd7_properties(properties)?;
+                let decoder =
+                    ppmd_rust::Ppmd7Decoder::new(Ppmd7Input(reader), order, model).ok()?;
+                Self::Ppmd7(Box::new(decoder), size)
+            }
             4096..=33_554_432 => Self::Lzma2(Box::new(lzma_rust2::Lzma2Reader::new(
                 reader,
                 codec as u32,
@@ -75,6 +119,7 @@ impl<R: std::io::Read> MoltSevenZDecoder<R> {
             Self::Zstd(reader) => reader.get_mut(),
             Self::Lzma1(reader) => reader.inner_mut(),
             Self::Lzma2(reader) => reader.inner_mut(),
+            Self::Ppmd7(reader, _) => &mut reader.get_mut().0,
             Self::Bcj(reader) => reader.inner_mut().input(),
             Self::Delta(reader) => reader.inner_mut().input(),
         }
@@ -87,6 +132,9 @@ impl<R: std::io::Read> MoltSevenZDecoder<R> {
             Self::Lzma1(reader) => {
                 let (reader, unused) = reader.into_parts();
                 (unused.is_empty() && reader.buffer().is_empty()).then_some(())
+            }
+            Self::Ppmd7(reader, remaining) => {
+                (remaining == 0 && reader.get_ref().0.buffer().is_empty()).then_some(())
             }
             Self::Bcj(reader) => reader.into_inner().verify_finished(),
             Self::Delta(reader) => reader.into_inner().verify_finished(),

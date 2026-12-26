@@ -134,6 +134,8 @@
   <string name="low_space_zip_recovery_recorded_actor">Recorded access: %1$s</string>
   <string name="low_space_zip_recovery_check_access">Checking the recorded source and destination…</string>
   <string name="low_space_zip_recovery_access_unavailable">The recorded source identity or destination is unavailable under this storage access. Restore the same access and check again, or move recovery aside. Molt will not switch providers automatically.</string>
+  <string name="low_space_zip_recovery_destination_unavailable">The recorded destination is no longer a writable directory at its original path. Restore that directory and recheck; Molt cannot continue in a different folder.</string>
+  <string name="low_space_zip_recovery_destination_volume_changed">The recorded destination now belongs to a different storage device. Restore the original volume and recheck; Molt cannot reclaim space across devices.</string>
   <string name="low_space_zip_recovery_recheck_access">Check recorded access again</string>
   <string name="low_space_zip_preserved_pe">An executable prefix will be preserved. The final archive is kept; do not run the modified payload.</string>
   <string name="low_space_zip_preserve_metadata">Archive-level metadata will be preserved. The final archive is kept.</string>

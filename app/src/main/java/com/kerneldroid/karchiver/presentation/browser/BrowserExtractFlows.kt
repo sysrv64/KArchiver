@@ -471,25 +471,28 @@ internal fun BrowserExtractFlows(
             }
             value = withContext(Dispatchers.IO) {
                 val identity = job.sourceIdentity
-                val available = try {
-                    val resumedAccess = classifyExtractStorage(
-                        grants, file, File(job.destDir), storageVolumes, forcedProviderVolumes,
-                        elevationMode, expectedIdentity = identity, cleanupJob = job
-                    )
-                    identity != null && recordedMoltDestinationReady(job) && when (resumedAccess.route) {
-                        LowSpaceRoute.NONE -> false
-                        LowSpaceRoute.DIRECT -> isMissingMoltFinalCleanup(job, file) ||
-                            recordedDirectSourceReadable(file, identity)
-                        else -> withBrowserLowSpaceEngine(
-                            resolver, resumedAccess, lowSpaceJournalDir, writable = false, expectedIdentity = identity
-                        ) { _, _, observedIdentity -> observedIdentity == identity } == true
+                val issue = try {
+                    recordedMoltDestinationIssue(job) ?: if (identity == null) MoltRecoveryIssue.SOURCE_UNAVAILABLE else {
+                        val resumedAccess = classifyExtractStorage(
+                            grants, file, File(job.destDir), storageVolumes, forcedProviderVolumes,
+                            elevationMode, expectedIdentity = identity, cleanupJob = job
+                        )
+                        val sourceAvailable = when (resumedAccess.route) {
+                            LowSpaceRoute.NONE -> false
+                            LowSpaceRoute.DIRECT -> isMissingMoltFinalCleanup(job, file) ||
+                                recordedDirectSourceReadable(file, identity)
+                            else -> withBrowserLowSpaceEngine(
+                                resolver, resumedAccess, lowSpaceJournalDir, writable = false, expectedIdentity = identity
+                            ) { _, _, observedIdentity -> observedIdentity == identity } == true
+                        }
+                        if (sourceAvailable) null else MoltRecoveryIssue.SOURCE_UNAVAILABLE
                     }
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (_: Exception) {
-                    false
+                    MoltRecoveryIssue.SOURCE_UNAVAILABLE
                 }
-                MoltResumeRouteProof(resumeRouteRequest, job, available)
+                MoltResumeRouteProof(resumeRouteRequest, job, issue)
             }
         }
         val currentResumeProbe = resumeProbe?.takeIf { it.matches(resumeRouteRequest, pendingJob) }
@@ -1734,8 +1737,12 @@ private fun MoltRecordedAccessNotice(
     )
     if (probe?.available != true) {
         Text(
-            stringResource(if (probe == null) R.string.low_space_zip_recovery_check_access
-                else R.string.low_space_zip_recovery_access_unavailable),
+            stringResource(when {
+                probe == null -> R.string.low_space_zip_recovery_check_access
+                probe.issue == MoltRecoveryIssue.DESTINATION_UNAVAILABLE -> R.string.low_space_zip_recovery_destination_unavailable
+                probe.issue == MoltRecoveryIssue.DIFFERENT_VOLUME -> R.string.low_space_zip_recovery_destination_volume_changed
+                else -> R.string.low_space_zip_recovery_access_unavailable
+            }),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )

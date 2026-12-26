@@ -21,8 +21,8 @@ import java.util.UUID
  * declared EOF before decoding. The marker and identity must both survive
  * to authorize removal on restart. A path prefix, matching inode alone, or
  * an unmarked temporary is never sufficient. No final output path is removed
- * by this ledger. It deliberately does not cover unknown-length frame
- * spooling or the small interval after the marker is removed for publication.
+ * by this ledger. Compressed streams are measured before staging; the small
+ * interval after the marker is removed for publication remains uncovered.
  *
  * State lives in app-private storage, and recovery runs only under Molt's
  * operation lock against the exact selected job/actor/destination. External

@@ -32,8 +32,15 @@ internal suspend fun quarantineConfirmedMoltRecovery(
 } ?: LowSpaceDiscardResult.Refused(LowSpaceFailure.ARCHIVE_SERVICE_BUSY, null)
 
 
-/** Read-only descriptor proof. A partial archive need not be parseable yet. */
+/** Read-only descriptor proof plus the OS write-capability check of every
+ * recorded volume (including retired empty parts). Do not open for writing or
+ * require an intact index before recovery; the worker repeats all proofs. */
 internal fun recordedDirectSourceReadable(archive: File, expectedIdentity: String): Boolean =
+    recordedDirectSourceReadable(archive, expectedIdentity, File::canWrite)
+
+internal fun recordedDirectSourceReadable(
+    archive: File, expectedIdentity: String, canWrite: (File) -> Boolean
+): Boolean =
     try {
         val canonical = archive.canonicalFile
         val vector = parseMoltVolumeIdentity(expectedIdentity)
@@ -42,14 +49,14 @@ internal fun recordedDirectSourceReadable(archive: File, expectedIdentity: Strin
             names == vector.paths(canonical) && directMoltNamedIdentity(canonical, expectedIdentity) == expectedIdentity &&
                 names.indices.all { index ->
                     val expectedPart = "${vector.device}:${vector.inodes[index]}"
-                    openDirectLowSpaceArchive(names[index], writable = false, expectedIdentity = expectedPart).use {
+                    canWrite(names[index]) && openDirectLowSpaceArchive(names[index], writable = false, expectedIdentity = expectedPart).use {
                         it.identity == expectedPart && it.verifyNamedSource()
                     }
                 } && directMoltNamedIdentity(canonical, expectedIdentity) == expectedIdentity
         } else if (MoltSplitArchiveAccess.isFirst(canonical.name) ||
             (MoltClassicZipAccess.isFinal(canonical.name) && MoltClassicZipAccess.candidate(canonical))
         ) false else {
-            openDirectLowSpaceArchive(canonical, writable = false, expectedIdentity = expectedIdentity).use {
+            canWrite(canonical) && openDirectLowSpaceArchive(canonical, writable = false, expectedIdentity = expectedIdentity).use {
                 it.identity == expectedIdentity && it.verifyNamedSource()
             }
         }

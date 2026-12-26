@@ -864,6 +864,20 @@ pub(crate) fn molt_lzma1_properties(properties: &[u8]) -> Option<(u8, u32)> {
     Some((*props, dictionary))
 }
 
+pub(crate) fn molt_ppmd7_properties(properties: &[u8]) -> Option<(u32, u32)> {
+    let [order, a, b, c, d] = properties else {
+        return None;
+    };
+    let order = u32::from(*order);
+    let model = u32::from_le_bytes([*a, *b, *c, *d]);
+    if !(ppmd_rust::PPMD7_MIN_ORDER..=ppmd_rust::PPMD7_MAX_ORDER).contains(&order)
+        || !(ppmd_rust::PPMD7_MIN_MEM_SIZE..=32 * 1024 * 1024).contains(&model)
+    {
+        return None;
+    }
+    Some((order, model))
+}
+
 fn molt_stream_filter(id: &[u8], properties: &[u8]) -> Option<i64> {
     use zesven::codec::method;
     if id == method::DELTA {
@@ -943,6 +957,11 @@ fn molt_stream_plan(folder: &Folder, count: u64, packed: u64) -> Option<MoltStre
             (method::LZMA, props) if codec.is_none() => {
                 molt_lzma1_properties(props)?;
                 codec = Some(-20);
+                codec_properties = props.to_vec();
+            }
+            (method::PPMD, props) if codec.is_none() => {
+                molt_ppmd7_properties(props)?;
+                codec = Some(-22);
                 codec_properties = props.to_vec();
             }
             (method::LZMA2, [property @ 0..=26]) if codec.is_none() => {
@@ -3322,6 +3341,69 @@ mod edit_tests {
     use tempfile::tempdir;
 
     const PASSWORD: &str = "correct-horse-7";
+
+    #[test]
+    fn molt_ppmd7_stream_checks_known_length_extent_and_model() {
+        use std::io::{BufReader, Read};
+        let fixture = include_bytes!("../../../app/src/test/resources/molt/ppmd7-solid.7z");
+        let (_, header) = zesven::format::parser::read_archive_header(
+            &mut Cursor::new(fixture),
+            Some(ResourceLimits::default()),
+        )
+        .unwrap();
+        let packs = &header.pack_info.as_ref().unwrap().pack_sizes;
+        let folder = header.folders().last().unwrap();
+        let packed = *packs.last().unwrap();
+        let unpacked = folder.final_unpack_size().unwrap();
+        assert!(unpacked > MOLT_SEVENZ_MAX_BLOCK);
+        let plan = molt_stream_plan(folder, 2, packed).unwrap();
+        assert_eq!(plan.codec, -22);
+        assert_eq!(
+            molt_ppmd7_properties(&plan.codec_properties),
+            Some((6, 8 << 20))
+        );
+        assert!(molt_ppmd7_properties(&[6, 1, 0, 0, 2]).is_none()); // 32 MiB + 1
+        assert!(molt_ppmd7_properties(&[0, 0, 0, 1, 0]).is_none());
+        let offset = 32 + packs[..packs.len() - 1].iter().sum::<u64>() as usize;
+        let bytes = &fixture[offset..offset + packed as usize];
+        let decode = |input: &[u8]| {
+            let mut decoder = molt_codec::MoltSevenZDecoder::new(
+                BufReader::new(Cursor::new(input)),
+                plan.codec,
+                &plan.codec_properties,
+                unpacked,
+            )?;
+            let mut crc = crc32fast::Hasher::new();
+            let mut out = [0; 8192];
+            let mut size = 0;
+            loop {
+                let n = decoder.read(&mut out).ok()?;
+                if n == 0 {
+                    break;
+                }
+                crc.update(&out[..n]);
+                size += n as u64;
+            }
+            if size != unpacked || decoder.input().get_ref().position() != input.len() as u64 {
+                return None;
+            }
+            decoder.verify_finished()?;
+            Some(crc.finalize())
+        };
+        let checksum = decode(bytes).expect("stock 7-Zip PPMd7 must consume its declared extent");
+        let mut crc = crc32fast::Hasher::new();
+        for member in header.entries().iter().rev().take(2).rev() {
+            crc.combine(&crc32fast::Hasher::new_with_initial_len(
+                member.crc.unwrap(),
+                member.size,
+            ));
+        }
+        assert_eq!(checksum, crc.finalize());
+        assert!(decode(&bytes[..bytes.len() - 1]).is_none());
+        let mut trailing = bytes.to_vec();
+        trailing.push(0);
+        assert!(decode(&trailing).is_none());
+    }
 
     #[test]
     fn molt_bcj2_requires_four_unique_bounded_branches() {

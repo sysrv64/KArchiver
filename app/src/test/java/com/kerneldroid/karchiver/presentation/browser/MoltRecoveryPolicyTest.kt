@@ -3,7 +3,9 @@ package com.kerneldroid.karchiver.presentation.browser
 import com.kerneldroid.karchiver.data.lowspace.LowSpacePendingStatus
 import com.kerneldroid.karchiver.data.lowspace.MoltRecoveryStage
 import com.kerneldroid.karchiver.data.lowspace.PendingLowSpaceJob
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -70,7 +72,7 @@ class MoltRecoveryPolicyTest {
 
     @Test fun routeProofCannotAuthorizeAChangedGenerationActorDestinationOrRequest() {
         val request = Any()
-        val proof = MoltResumeRouteProof(request, job, available = true)
+        val proof = MoltResumeRouteProof(request, job, issue = null)
         assertTrue(proof.matches(request, job))
         assertFalse(proof.matches(Any(), job))
         assertFalse(proof.matches(request, job.copy(journalGeneration = "new-generation")))
@@ -89,6 +91,35 @@ class MoltRecoveryPolicyTest {
         val symlink = File(tmp.root, "directory-alias")
         Files.createSymbolicLink(symlink.toPath(), existing.toPath())
         assertFalse(recordedMoltDestinationReady(job.copy(destDir = symlink.absolutePath)))
+    }
+
+    @Test fun recoveryDestinationMustRemainOnTheRecordedSourceDeviceForEveryRoute() {
+        val destination = tmp.newFolder().canonicalFile
+        val device = (Files.getAttribute(destination.toPath(), "unix:dev") as Number).toLong()
+        val wrongDevice = device xor 1L
+        fun identities(dev: Long) = listOf(
+            "$dev:34", "saf:com.android.externalstorage.documents:$dev:34",
+            "shizuku:0:$dev:34", "shizuku:2000:$dev:34",
+            "nightzuku:0:$dev:34", "nightzuku:2000:$dev:34",
+            "split-v1:$dev:34,35", "classic-v1:$dev:34,35"
+        )
+        for (identity in identities(device)) {
+            assertEquals(identity, device, recordedMoltSourceDevice(identity))
+            assertNull(identity, recordedMoltDestinationIssue(job.copy(destDir = destination.path, sourceIdentity = identity)))
+        }
+        for (identity in identities(wrongDevice)) {
+            assertEquals(identity, MoltRecoveryIssue.DIFFERENT_VOLUME,
+                recordedMoltDestinationIssue(job.copy(destDir = destination.path, sourceIdentity = identity)))
+        }
+        for (identity in listOf(null, "12", "saf:unknown:$device:34", "shizuku:1000:$device:34", "split-v1:$device:34,34", "prefix:$device:34")) {
+            assertNull(recordedMoltSourceDevice(identity))
+            assertEquals(MoltRecoveryIssue.SOURCE_UNAVAILABLE,
+                recordedMoltDestinationIssue(job.copy(destDir = destination.path, sourceIdentity = identity)))
+        }
+        assertEquals(MoltRecoveryIssue.DESTINATION_UNAVAILABLE,
+            recordedMoltDestinationIssue(job.copy(destDir = File(destination, "absent").path, sourceIdentity = "$device:34")))
+        val failure = MoltResumeRouteProof(Any(), job, MoltRecoveryIssue.DIFFERENT_VOLUME)
+        assertFalse(failure.available)
     }
 
     @Test fun optingOutPreventsFreshRunsButDoesNotHideASelectedRecovery() {

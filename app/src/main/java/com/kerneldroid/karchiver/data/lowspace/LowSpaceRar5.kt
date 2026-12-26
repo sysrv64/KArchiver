@@ -6,6 +6,10 @@ import java.util.zip.CRC32
 /** CRC-checked physical framing for RAR5/7 reverse cuts; rars owns member decoding. */
 internal object LowSpaceRar5 {
     private const val MAX_HEADER = 65536
+    private const val MAX_COPY_ARCHIVE = 32L * 1024 * 1024
+    private const val MAX_COPY_ENTRIES = 256
+    private const val MAX_COPY_REFERENCES = 64
+    private const val MAX_COPY_OUTPUT = 64L * 1024 * 1024
     private val signature = byteArrayOf(82, 97, 114, 33, 26, 7, 1, 0)
     val endHeader get() = byteArrayOf(25, -78, 58, 53, 3, 5, 0, 0)
     const val PREFIX_SIZE = 16L
@@ -437,6 +441,11 @@ internal object LowSpaceRar5 {
             requireRecoveryMemory(source.length)
         }
         var total = 0L
+        var copyCount = 0
+        var copiedBytes = 0L
+        // Bounded set of exact wire names, so a reference cannot resolve
+        // through a separator-normalized or otherwise aliased target name.
+        val copyEligiblePaths = HashSet<String>()
         val entries = ArrayList<StoredMember>()
         val names = HashSet<String>()
         val indexBudget = MoltRarIndexBudget()
@@ -589,6 +598,7 @@ internal object LowSpaceRar5 {
             var keyedChecksum = false
             var hash = false
             var emptyHash = false
+            var copyTarget: String? = null
             var timestamps = false
             var extraTime = MoltFileTimes.Rar5TimeHint()
             while (h.pos < h.bytes.size) {
@@ -626,7 +636,22 @@ internal object LowSpaceRar5 {
                         timestamps = true
                         extraTime = readTimes(field)
                     }
-                    else -> unsupported() // redirects, versioned files and unknown dependencies
+                    5 -> {
+                        // Only the vendor's direct file-copy reference to an
+                        // earlier ordinary member. Never a symlink, hardlink,
+                        // absolute path, case alias, or reference chain.
+                        if (copyTarget != null || field.number() != 5L || field.number() != 0L) unsupported()
+                        val targetBytes = field.small()
+                        MoltRarIndexBudget.requireEncodedName(targetBytes)
+                        val rawTarget = try {
+                            field.take(targetBytes).decodeToString(throwOnInvalidSequence = true)
+                        } catch (_: java.nio.charset.CharacterCodingException) { invalid() }
+                        if (field.pos != field.bytes.size ||
+                            LowSpaceZipFormat.sanitizeRelativePath(rawTarget, false) != rawTarget
+                        ) throw LowSpaceException(LowSpaceFailure.UNSAFE_PATH, "Unsafe RAR5 file-copy target")
+                        copyTarget = rawTarget
+                    }
+                    else -> unsupported() // other dependencies and versioned files
                 }
             }
             // Real WinRAR solid archives may mark directory metadata as
@@ -651,8 +676,25 @@ internal object LowSpaceRar5 {
                     "Empty RAR5 member has no verifiable password record or keyed checksum"
                 )
             }
+            val copySource = copyTarget?.let { targetName ->
+                if (source is LowSpaceRar5Hidden.Projection || main.solid || main.quick != null ||
+                    main.recovery != null || directory || solidMember || encrypted || hash ||
+                    method != 0 || packed != 0L || crc != 0L || size <= 0L ||
+                    source.length > MAX_COPY_ARCHIVE || entries.size >= MAX_COPY_ENTRIES ||
+                    copyCount >= MAX_COPY_REFERENCES || size > MAX_COPY_OUTPUT - copiedBytes ||
+                    entries.any { it.encrypted } || targetName !in copyEligiblePaths) unsupported()
+                val target = entries.firstOrNull { it.relativePath == targetName } ?: unsupported()
+                if (target.isDirectory || target.encrypted || target.rar5Encoded || target.rarCopySource != null ||
+                    target.rarReplayIndex >= 0 || target.size != size || target.memberEndOffset > offset ||
+                    target.memberEndOffset - target.dataOffset != size) unsupported()
+                val targetCrc = target.crc32 ?: unsupported()
+                ++copyCount
+                copiedBytes += size
+                RarCopySource(target.memberStartOffset, target.dataOffset, size, targetCrc)
+            }
+            if (copyCount > 0 && (entries.size >= MAX_COPY_ENTRIES || encrypted)) unsupported()
             val native = encrypted || (!directory && (method != 0 || hash || solidMember))
-            if (!native && size != packed) invalid()
+            if (!native && copySource == null && size != packed) invalid()
             if (native && !RustBridge.isLoaded()) unsupported()
             if (main.quick != null && entries.size >= MAX_QO_MEMBERS ||
                 main.recovery != null && entries.size >= MAX_RR_MEMBERS) unsupported()
@@ -661,18 +703,23 @@ internal object LowSpaceRar5 {
             }
             val relative = LowSpaceZipFormat.sanitizeRelativePath(name, directory)
                 ?: throw LowSpaceException(LowSpaceFailure.UNSAFE_PATH, "Unsafe RAR5 path")
+            if (copySource != null && relative != name) unsupported()
             val collision = LowSpaceZipFormat.collisionKey(relative)
             indexBudget.member(relative, collision)
             if (!names.add(collision)) {
                 throw LowSpaceException(LowSpaceFailure.DUPLICATE_PATH, "Duplicate RAR5 path")
             }
-            if (!directory) LowSpaceZipFormat.checkCompressionRatio(relative, packed, size, limits)
+            if (!directory && copySource == null) LowSpaceZipFormat.checkCompressionRatio(relative, packed, size, limits)
             val replay = replayWindow.member(offset, end, size, directory, solidMember)
             passwordWork?.member(directory, solidMember, kdfRounds)
             entries += StoredMember(relative, directory, offset, data, size, end,
-                crc32 = if (encrypted || directory) null else crc, rar5Encoded = native, encrypted = encrypted,
+                crc32 = copySource?.crc32 ?: if (encrypted || directory) null else crc,
+                rar5Encoded = native, encrypted = encrypted,
                 rarReplayIndex = replay.index, rarReplayBytes = replay.bytes, rarReplayStart = replay.start,
-                modifiedMillis = if (directory) null else MoltFileTimes.rar5ModifiedMillis(mtime, extraTime))
+                modifiedMillis = if (directory) null else MoltFileTimes.rar5ModifiedMillis(mtime, extraTime),
+                rarCopySource = copySource)
+            if (entries.size <= MAX_COPY_ENTRIES && copySource == null && !directory && !native &&
+                relative == name && size > 0L && crc != null) copyEligiblePaths.add(relative)
             total += size
             offset = end
         }

@@ -1,5 +1,6 @@
 package com.kerneldroid.karchiver.data.lowspace
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -35,6 +36,19 @@ class MoltRecoveryActionTest {
         Files.move(second.toPath(), File(parent, "old-second").toPath())
         second.writeBytes(ByteArray(10))
         assertFalse(recordedDirectSourceReadable(first, vector))
+    }
+
+    @Test fun recoveryChecksWriteCapabilityForEveryPartIncludingAnEmptyRetiredVolume() {
+        val parent = tmp.newFolder().canonicalFile
+        val first = File(parent, "paused.zip.001").apply { writeBytes(ByteArray(64)) }
+        val retired = File(parent, "paused.zip.002").apply { writeBytes(ByteArray(0)) }
+        val vector = MoltSplitArchiveAccess.namedIdentity(first).toString()
+        val checked = mutableListOf<File>()
+        assertTrue(recordedDirectSourceReadable(first, vector) { checked.add(it); true })
+        assertEquals(listOf(first, retired), checked)
+        assertFalse(recordedDirectSourceReadable(first, vector) { it != retired })
+        assertEquals(0L, retired.length())
+        assertFalse(recordedDirectSourceReadable(first, vector) { false })
     }
 
     @Test fun classicRecoveryUsesRecordedFinalAnchorWithoutParsingTornEocd() {

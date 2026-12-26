@@ -191,3 +191,65 @@ and CRLF archive comment as the conventional fixture. Stock Info-ZIP
 fields, central size extras and the fixed ZIP64 EOCD/locator, even for
 these small files. Nine data volumes are 65536 bytes and the final
 volume is 21152 bytes. Stock 7-Zip 26.06 tested all 72 original members.
+
+### Known-length PPMd7 7z fixtures
+
+`ppmd7-solid.7z` was generated with stock 7-Zip 26.06:
+
+```sh
+7zz a -t7z -m0=PPMd:mem=8m:o=6 -ms=2f ppmd7-solid.7z .
+```
+
+The synthetic input has 64 text files `a-00.txt`…`a-63.txt` each
+containing `PPMd7 retained member NN\n`, followed by `x-large.txt` and
+`z-large.txt`. Each large file has 100,000 ASCII records of:
+
+```text
+Molt PPMd7 bounded archive fixture NAME record IIIIIII checksum CCCCC benchmark text.
+```
+
+For row `j`, `I = j % 128`, `C = I * 31337 % 65521` (decimal,
+zero-padded to seven / five positions). Each row ends in LF. The native
+decoder test verifies exact packed consumption, declared output size, CRC,
+and rejection of both a missing final byte and an appended packed byte.
+No external implementation code was copied.
+
+
+The companion `ppmd7-hidden.7z` is generated from the same corpus with
+`-p'molt-PPMd-密碼' -mhe=on`; the password is fixture-only and public.
+`ppmd7-independent.7z` is generated with `-ms=off` and only
+`a-00.txt x-large.txt`; `ppmd7-visible-aes.7z` adds the same public
+fixture password and `-mhe=off` to this independent layout.
+`LowSpaceSevenZPpmdTest` checks full payload
+hashes, actual committed pause/resume, wrong/missing password refusal,
+and byte-exact old-size rollback or original-payload-bound redo.
+
+### Stock conventional split ZIP with distributed central directory
+
+Info-ZIP 3.0 produced the outer-packed physical volumes using
+`zip -0 -s 64k stock.zip padding.bin e*`; forced ZIP64 uses the
+same command with `-fz`. No ZIP headers were edited in the fixtures.
+Each `eNNNN` contains exactly one byte, index modulo 256; padding.bin
+contains byte j = 17 * j modulo 256.
+
+- classic-spanned-infozip-fixture.zip: padding 5000 bytes, 900 tiny
+  files, parts 65529 and 64747 bytes. The original directory begins
+  on disk zero and continues into the final disk.
+- classic-spanned-zip64-fixture.zip: padding 500 bytes, 760 tiny files,
+  forced ZIP64, parts 65483 and 65261 bytes, directory starts on disk zero.
+- classic-spanned-no-fit-fixture.zip: padding 6000 bytes, 900 tiny
+  files, parts 65479, 65475 and 322 bytes. The complete projected
+  directory cannot fit in the final volume after one bounded batch.
+
+Stock Info-ZIP's own `zip -s 0 --out` merges all original sets and
+stock unzip verifies the original files. The creator's distributed
+central EOCD count on its final disk is one short of the number of
+complete central records physically starting there; its total record
+count is exact. Molt admits that specifically reproduced Info-ZIP Unix
+3.0 convention only after verifying every complete record, and writes
+canonical corrected counts in a wholly-final replacement.
+The tested 7-Zip 26.06 rejects the two original one-short count layouts,
+but accepts both canonical first remainders and extracts every retained
+payload byte-for-byte; Info-ZIP independently accepts both original and
+canonical layouts. The original split volume bytes remain the rollback
+oracle, not a normalized reconstruction.
