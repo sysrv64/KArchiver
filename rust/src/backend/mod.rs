@@ -1,5 +1,6 @@
 //! Backend dispatch plus the shared source-tree walker.
 
+mod numbered_parts;
 pub mod rar;
 pub mod sevenz;
 pub mod single;

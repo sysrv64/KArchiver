@@ -184,85 +184,30 @@ fn password_of(password: &str) -> (Password, bool) {
     }
 }
 
-fn split_7z_base(lower: &str) -> Option<(String, usize)> {
-    if let Some(i) = lower.rfind(".7z.") {
-        let tail = &lower[i + 4..];
-        if !tail.is_empty() && tail.bytes().all(|b| b.is_ascii_digit()) {
-            return Some((lower[..i + 3].to_string(), tail.len()));
-        }
-    }
-    if let Some(i) = lower.rfind('.') {
-        let base = &lower[..i];
-        let tail = &lower[i + 1..];
-        if !base.is_empty()
-            && tail.len() >= 3
-            && tail.bytes().all(|b| b.is_ascii_digit())
-            && tail.parse::<u32>().is_ok_and(|n| n >= 1)
-        {
-            return Some((base.to_string(), tail.len()));
-        }
-    }
-    None
-}
-
 fn resolve_split_segments(path: &Path) -> Result<Option<Vec<PathBuf>>> {
-    let dir: PathBuf = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .map(|p| p.to_path_buf())
-        .unwrap_or_else(|| PathBuf::from("."));
-    let name = path
-        .file_name()
-        .map(|n| n.to_string_lossy().to_ascii_lowercase())
-        .unwrap_or_default();
-    let Some((base, width)) = split_7z_base(&name) else {
+    let Some(name) = path.file_name().map(|n| n.as_encoded_bytes()) else {
         return Ok(None);
     };
-
-    let mut siblings: HashMap<String, PathBuf> = HashMap::new();
-    if let Ok(entries) = std::fs::read_dir(&dir) {
-        for entry in entries.flatten() {
-            let lower = entry.file_name().to_string_lossy().to_ascii_lowercase();
-            siblings.insert(lower, entry.path());
-        }
-    }
-
-    let mut parts: HashMap<u32, PathBuf> = HashMap::new();
-    for (lower, full) in &siblings {
-        if lower.len() > base.len() + 1 && lower.starts_with(&base) {
-            let rest = &lower[base.len()..];
-            if let Some(digits) = rest.strip_prefix('.')
-                && !digits.is_empty()
-                && digits.bytes().all(|b| b.is_ascii_digit())
-                && let Ok(v) = digits.parse::<u32>()
-            {
-                parts.insert(v, full.clone());
-            }
-        }
-    }
-    if parts.is_empty() {
+    let Some(dot) = name.iter().rposition(|&b| b == b'.') else {
+        return Ok(None);
+    };
+    let digits = &name[dot + 1..];
+    let Some(n) = super::numbered_parts::index(digits) else {
+        return Ok(None);
+    };
+    // Explicit .7z.N can use short indexes; bare .NNN retains its existing
+    // minimum width and must start with a positive part number.
+    let explicit = dot >= 3 && name[dot - 3..dot].eq_ignore_ascii_case(b".7z");
+    if dot == 0 || (!explicit && (digits.len() < 3 || n == 0)) {
         return Ok(None);
     }
-
-    let mut indices: Vec<u32> = parts.keys().copied().collect();
-    indices.sort_unstable();
-    let pad = width.max(3);
-    if indices[0] != 1 {
-        return Err(ArchiveError::invalid(format!(
-            "missing split 7z segment: {}",
-            dir.join(format!("{base}.{:0pad$}", 1)).display()
-        )));
-    }
-    for w in indices.windows(2) {
-        if w[1] != w[0] + 1 {
-            return Err(ArchiveError::invalid(format!(
-                "missing split 7z segment: {}",
-                dir.join(format!("{base}.{:0pad$}", w[0].saturating_add(1)))
-                    .display()
-            )));
-        }
-    }
-    Ok(Some(indices.iter().map(|i| parts[i].clone()).collect()))
+    super::numbered_parts::discover(
+        path,
+        &name[..=dot],
+        b"",
+        digits.len().max(3),
+        "split 7z segment",
+    )
 }
 
 enum SevenZSource {

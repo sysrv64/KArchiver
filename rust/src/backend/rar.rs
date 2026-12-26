@@ -1509,75 +1509,33 @@ fn map_err(e: RarsError, have_password: bool) -> ArchiveError {
     }
 }
 
-/// Parse a `.part<N>.rar` filename (case-insensitive), returning `(base_lower, digit_width)`.
-fn parse_rar_part_name(lower: &str) -> Option<(String, usize)> {
-    let stem = lower.strip_suffix(".rar")?;
-    let dot_part = stem.rfind(".part")?;
-    let base = &stem[..dot_part];
-    let digits = &stem[dot_part + 5..];
-    if base.is_empty()
-        || digits.is_empty()
-        || !digits.bytes().all(|b| b.is_ascii_digit())
-        || digits.parse::<u32>().is_err()
-    {
-        return None;
-    }
-    Some((base.to_string(), digits.len()))
-}
-
-/// Discover all volume paths for a multi-volume `.partN.rar` set if `archive`
-/// follows the `.part<N>.rar` naming convention.
+/// Discover a contiguous `.partN.rar` set starting from any numbered volume.
 fn resolve_rar_part_volumes(archive: &Path) -> Result<Option<Vec<PathBuf>>> {
-    let dir: PathBuf = archive
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .map(|p| p.to_path_buf())
-        .unwrap_or_else(|| PathBuf::from("."));
-    let name = archive
-        .file_name()
-        .map(|n| n.to_string_lossy().to_ascii_lowercase())
-        .unwrap_or_default();
-    let Some((base, width)) = parse_rar_part_name(&name) else {
+    let Some(name) = archive.file_name().map(|n| n.as_encoded_bytes()) else {
         return Ok(None);
     };
-
-    let mut parts: HashMap<u32, PathBuf> = HashMap::new();
-    if let Ok(entries) = std::fs::read_dir(&dir) {
-        for entry in entries.flatten() {
-            let lower = entry.file_name().to_string_lossy().to_ascii_lowercase();
-            if let Some((b, _)) = parse_rar_part_name(&lower)
-                && b == base
-            {
-                let stem = &lower[..lower.len() - 4];
-                let digits = &stem[base.len() + 5..];
-                if let Ok(idx) = digits.parse::<u32>() {
-                    parts.insert(idx, entry.path());
-                }
-            }
-        }
-    }
-    if parts.is_empty() {
+    let mut fields = name.rsplitn(3, |&b| b == b'.');
+    let ext = fields.next().unwrap_or_default();
+    let part = fields.next().unwrap_or_default();
+    let base = fields.next().unwrap_or_default();
+    if base.is_empty()
+        || !ext.eq_ignore_ascii_case(b"rar")
+        || !part
+            .get(..4)
+            .is_some_and(|tag| tag.eq_ignore_ascii_case(b"part"))
+        || super::numbered_parts::index(&part[4..]).is_none()
+    {
         return Ok(None);
     }
-
-    let mut indices: Vec<u32> = parts.keys().copied().collect();
-    indices.sort_unstable();
-    if indices[0] != 1 {
-        return Err(ArchiveError::invalid(format!(
-            "missing RAR volume: {}",
-            dir.join(format!("{base}.part{:0width$}.rar", 1)).display()
-        )));
-    }
-    for w in indices.windows(2) {
-        if w[1] != w[0] + 1 {
-            return Err(ArchiveError::invalid(format!(
-                "missing RAR volume: {}",
-                dir.join(format!("{base}.part{:0width$}.rar", w[0].saturating_add(1)))
-                    .display()
-            )));
-        }
-    }
-    Ok(Some(indices.iter().map(|i| parts[i].clone()).collect()))
+    let width = part.len() - 4;
+    let suffix_start = name.len() - 4; // .rar
+    super::numbered_parts::discover(
+        archive,
+        &name[..suffix_start - width],
+        &name[suffix_start..],
+        width,
+        "RAR volume",
+    )
 }
 
 fn is_old_style_split_rar_ext(ext: &str) -> bool {
