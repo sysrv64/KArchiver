@@ -149,4 +149,6 @@
   <string name="low_space_zip_volume_folders_count">已选择 %1$d 个分卷</string>
   <string name="low_space_zip_volume_folders_use">使用所选分卷</string>
   <string name="low_space_zip_volume_folders_auto">自动检测分卷</string>
+  <string name="low_space_zip_partial_recovery_notice">原归档中的部分数据可能已被移除。请保留归档、临时输出和恢复状态。请勿降级或清除应用数据。继续操作以发布完整文件。</string>
+  <string name="low_space_zip_partial_stage_path">部分输出：%1$s</string>
 </resources>

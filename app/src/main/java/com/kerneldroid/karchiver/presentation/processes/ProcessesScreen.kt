@@ -333,8 +333,16 @@ private fun MoltRecoveryRow(
             )
             if (job == null) {
                 Text(stringResource(R.string.low_space_zip_unreadable_recovery), style = MaterialTheme.typography.bodySmall)
-                TextButton(onClick = { onQuarantine(status) }) {
-                    Text(stringResource(R.string.low_space_zip_quarantine_title))
+                if ((status as? LowSpacePendingStatus.Unreadable)?.partialOutput == true) {
+                    Text(
+                        stringResource(R.string.low_space_zip_partial_recovery_notice),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                } else {
+                    TextButton(onClick = { onQuarantine(status) }) {
+                        Text(stringResource(R.string.low_space_zip_quarantine_title))
+                    }
                 }
             } else {
                 Text(
@@ -365,6 +373,13 @@ private fun MoltRecoveryRow(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                if (job.partialOutput) {
+                    Text(
+                        stringResource(R.string.low_space_zip_partial_recovery_notice),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
                 if (job.bytesDoneExact) {
                     Text(
                         stringResource(R.string.low_space_zip_recovery_bytes, formatBytes(job.bytesDone)),

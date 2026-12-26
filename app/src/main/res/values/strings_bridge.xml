@@ -149,4 +149,6 @@
   <string name="low_space_zip_volume_folders_count">Selected volumes: %1$d</string>
   <string name="low_space_zip_volume_folders_use">Use selected volumes</string>
   <string name="low_space_zip_volume_folders_auto">Use automatic volume detection</string>
+  <string name="low_space_zip_partial_recovery_notice">Part of the original archive may already be retired. Keep the archive, temporary output and recovery state. Do not downgrade or clear app data. Resume to publish the complete file.</string>
+  <string name="low_space_zip_partial_stage_path">Partial output: %1$s</string>
 </resources>

@@ -473,6 +473,8 @@ internal fun BrowserExtractFlows(
         val recoveryPanel = recoveryOnly || pendingForSelectedMember
         val canQuarantine = (pendingStatus is LowSpacePendingStatus.Pending ||
             pendingStatus is LowSpacePendingStatus.Unreadable) &&
+            pendingJob?.partialOutput != true &&
+            (pendingStatus as? LowSpacePendingStatus.Unreadable)?.partialOutput != true &&
             (!recoveryOnly || (pendingForThis && !staleRecoveryLaunch)) &&
             (!pendingForSelectedMember || pendingForThis)
         val recoveryControls = moltRecoveryControls(
@@ -1175,6 +1177,19 @@ internal fun BrowserExtractFlows(
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
+                                        if (shown.partialOutput) {
+                                            Text(
+                                                stringResource(R.string.low_space_zip_partial_recovery_notice),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.error
+                                            )
+                                            shown.partialOutputPath?.let { stage ->
+                                                Text(
+                                                    stringResource(R.string.low_space_zip_partial_stage_path, stage),
+                                                    style = MaterialTheme.typography.bodySmall
+                                                )
+                                            }
+                                        }
                                         if (shown.bytesDoneExact) {
                                             Text(
                                                 stringResource(R.string.low_space_zip_recovery_bytes, formatBytes(shown.bytesDone)),
@@ -1352,7 +1367,8 @@ internal fun BrowserExtractFlows(
                                     )
                                 } else if (pendingStatus is LowSpacePendingStatus.Unreadable) {
                                     Text(
-                                        stringResource(R.string.low_space_zip_unreadable_normal),
+                                        stringResource(if (pendingStatus.partialOutput) R.string.low_space_zip_partial_recovery_notice
+                                            else R.string.low_space_zip_unreadable_normal),
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )

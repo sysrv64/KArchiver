@@ -51,7 +51,7 @@ internal fun moltRecoveryControls(
 
 /** Once the previous cut has committed, Resume is continuation, never undo. */
 internal fun canRollbackMoltRecovery(status: LowSpacePendingStatus?, recordedActorAvailable: Boolean): Boolean =
-    status is LowSpacePendingStatus.Pending &&
+    status is LowSpacePendingStatus.Pending && !status.job.partialOutput &&
         status.job.recoveryStage == MoltRecoveryStage.CUT_INTENT &&
         status.job.journalGeneration != null &&
         (status.discardCandidate || recordedActorAvailable)

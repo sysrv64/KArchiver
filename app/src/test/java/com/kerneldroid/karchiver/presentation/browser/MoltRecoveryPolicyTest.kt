@@ -33,6 +33,12 @@ class MoltRecoveryPolicyTest {
         assertFalse(canRollbackMoltRecovery(pending.copy(job = job.copy(journalGeneration = null)), true))
     }
 
+    @Test fun partialOutputRecoveryNeverOffersRollbackButKeepsResumeAvailable() {
+        val partial = pending.copy(job = job.copy(partialOutput = true))
+        assertTrue(moltRecoveryControls(true, false, partial, true).canResume)
+        for (actor in listOf(false, true)) assertFalse(canRollbackMoltRecovery(partial, actor))
+    }
+
     @Test fun anotherRecordedSplitVolumeCannotExtractOrDeleteButCannotResumeAsAnchorEither() {
         val controls = moltRecoveryControls(
             true, true, pending, false, selectedMemberOfPending = true

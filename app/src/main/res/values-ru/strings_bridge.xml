@@ -149,4 +149,6 @@
   <string name="low_space_zip_volume_folders_count">Выбрано томов: %1$d</string>
   <string name="low_space_zip_volume_folders_use">Использовать выбранные тома</string>
   <string name="low_space_zip_volume_folders_auto">Автоматическое обнаружение томов</string>
+  <string name="low_space_zip_partial_recovery_notice">Часть исходного архива уже может быть удалена. Сохрани архив, временный файл и данные восстановления. Не устанавливай старую версию и не очищай данные приложения. Продолжи операцию, чтобы получить полный файл.</string>
+  <string name="low_space_zip_partial_stage_path">Временный вывод: %1$s</string>
 </resources>
