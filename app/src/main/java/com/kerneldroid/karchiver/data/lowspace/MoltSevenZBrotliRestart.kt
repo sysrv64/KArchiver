@@ -253,7 +253,10 @@ internal object MoltSevenZBrotliRestart {
             scan(member.dataOffset)
             scan(member.memberEndOffset, member.sevenZ?.restartPackedSha)
         }
-        scan(index.metadataOffset)
+        if (frames.last().sevenZ?.lzma2Restart == true) {
+            if (at != index.metadataOffset-1) changed()
+            scan(index.metadataOffset, sha256Hex(byteArrayOf(0)))
+        } else scan(index.metadataOffset)
         scan(index.sourceSize, index.metadataSha)
         if (source.length != index.sourceSize) changed()
         return all.digest().toHex()

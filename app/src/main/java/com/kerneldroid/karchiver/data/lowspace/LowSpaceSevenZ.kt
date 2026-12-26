@@ -44,7 +44,9 @@ internal data class SevenZFolder(
     val bcj2Aes: List<SevenZBcj2Aes?> = emptyList(),
     val packedCrcs: List<Long?> = emptyList(),
     /** Ephemeral SHA-256 of a successfully decoded, exact independent frame. */
-    val restartPackedSha: String? = null
+    val restartPackedSha: String? = null,
+    /** Physical LZMA2 restart range needs a virtual terminal marker for decoding. */
+    val lzma2Restart: Boolean = false
 )
 
 /** Rewrites the 7z index around untouched, independently decoded packed streams. */
@@ -217,6 +219,9 @@ internal object LowSpaceSevenZ {
     }
 
     fun index(entries: List<StoredMember>): ByteArray {
+        if (entries.firstOrNull()?.sevenZ?.lzma2Restart == true) {
+            return index(MoltSevenZLzma2Restart.retainedEntries(entries))
+        }
         if (entries.isEmpty()) return emptyIndex
         val budget = indexBudget()
         val out = IndexOutput(budget)
@@ -347,6 +352,12 @@ internal object LowSpaceSevenZ {
         checkCancelled: () -> Unit, maxPlainBytes: Long = Long.MAX_VALUE
     ): Trailer {
         val raw = index(entries)
+        if (entries.firstOrNull()?.sevenZ?.lzma2Restart == true) {
+            if (raw.size >= 65536 || protection != null || raw.size.toLong()+1L > maxPlainBytes) unsupported()
+            // Commit the synthetic EOS together with the new index; the
+            // start header points one byte beyond the physical cut boundary.
+            return Trailer(byteArrayOf(0) + raw, prefix(boundary + 1, raw))
+        }
         // A large plain index may turn a successful low-space cut into an
         // allocation regression. For large retained metadata, or where the
         // plain index would not shrink the source, try a bounded compressed
@@ -539,7 +550,12 @@ internal object LowSpaceSevenZ {
                 decodeBcj2(source, first.dataOffset, first.memberEndOffset, size, crc, folder, keys,
                     checkCancelled, ::consume)
             } else if (encrypted == null) {
-                MoltStream.decode(source, first.dataOffset, first.memberEndOffset, size, crc, codec, checkCancelled,
+                if (folder.lzma2Restart) {
+                    val virtual = MoltSevenZLzma2Restart.TerminalSource(source, first.dataOffset,
+                        first.memberEndOffset, checkNotNull(folder.restartPackedSha))
+                    MoltStream.decode(virtual, first.dataOffset, first.memberEndOffset+1, size, crc, codec,
+                        checkCancelled, sevenZ = folder, consume = ::consume)
+                } else MoltStream.decode(source, first.dataOffset, first.memberEndOffset, size, crc, codec, checkCancelled,
                     sevenZ = folder, consume = ::consume)
             } else {
                 val key = keys.keyIv(encrypted)

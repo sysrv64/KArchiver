@@ -758,7 +758,8 @@ class LowSpaceZipEngine(
             LowSpaceFormatKind.RAR -> if (splitCapacity != null) MoltRar5Volumes.parse(src, splitCapacity, limits)
                 else LowSpaceRarFormat.parse(src, limits, password = password)
             LowSpaceFormatKind.SEVEN_Z -> LowSpaceSevenZ.parse(src, limits, password).let {
-                if (sevenZRestarts) MoltSevenZBrotliRestart.project(src, it, limits, checkCancelled) else it
+                if (sevenZRestarts) MoltSevenZLzma2Restart.project(src,
+                    MoltSevenZBrotliRestart.project(src, it, limits, checkCancelled), limits, checkCancelled) else it
             }
             else -> throw LowSpaceException(LowSpaceFailure.BAD_FORMAT, "Unsupported stored archive")
         }
