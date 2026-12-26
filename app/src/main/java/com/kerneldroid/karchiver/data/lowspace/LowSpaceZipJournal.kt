@@ -123,6 +123,11 @@ internal class LowSpaceZipJournal(private val dir: File) {
             (intent.boundary <= 0L || intent.remainingEntries <= 0 || intent.outputs == null ||
                 !intent.historySha.isSha256() || intent.historyHeaderBytes != 0 || intent.historyStart != 0L))
             throw corrupt("compressed TAR retained-prefix evidence")
+        if (intent.formatKind == LowSpaceFormatKind.SEVEN_Z && intent.historySha.isNotEmpty() &&
+            (!intent.historySha.isSha256() || intent.historyHeaderBytes != 0 || intent.historyStart != 0L ||
+                intent.outputs == null || intent.boundary < LowSpaceSevenZ.PREFIX_SIZE || intent.remainingEntries <= 0 ||
+                intent.oldSize > MoltSevenZBrotliRestart.MAX_PACKED || intent.prefix.size != LowSpaceSevenZ.PREFIX_SIZE ||
+                intent.oldPrefix.size != LowSpaceSevenZ.PREFIX_SIZE)) throw corrupt("7z restart history proof")
         val split = intent.split
         if (split != null) {
             if (intent.formatKind != MoltSplitArchiveAccess.profile(File(intent.archivePath).name) ||
@@ -582,7 +587,11 @@ internal class LowSpaceZipJournal(private val dir: File) {
                     ((formatKind == LowSpaceFormatKind.RAR &&
                         (version == "5" || boundary in 1L..LowSpaceRarFormat.MAX_REPLAY_BYTES)) ||
                         (formatKind == LowSpaceFormatKind.TAR_GZ && version == "4" &&
-                            boundary > 0L && job.remainingEntries > 0))
+                            boundary > 0L && job.remainingEntries > 0) ||
+                        (formatKind == LowSpaceFormatKind.SEVEN_Z && version == "4" &&
+                            boundary >= LowSpaceSevenZ.PREFIX_SIZE && oldSize <= MoltSevenZBrotliRestart.MAX_PACKED &&
+                            job.remainingEntries > 0 && prefix.size == LowSpaceSevenZ.PREFIX_SIZE &&
+                            oldPrefix.size == LowSpaceSevenZ.PREFIX_SIZE))
             } ?: throw corrupt("historySha")
         } else {
             if (props.containsKey("historySha")) throw corrupt("Unexpected historySha")

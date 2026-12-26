@@ -42,7 +42,9 @@ internal data class SevenZFolder(
     val packedParts: List<Long> = emptyList(),
     val bcj2Plan: LongArray = longArrayOf(),
     val bcj2Aes: List<SevenZBcj2Aes?> = emptyList(),
-    val packedCrcs: List<Long?> = emptyList()
+    val packedCrcs: List<Long?> = emptyList(),
+    /** Ephemeral SHA-256 of a successfully decoded, exact independent frame. */
+    val restartPackedSha: String? = null
 )
 
 /** Rewrites the 7z index around untouched, independently decoded packed streams. */
@@ -456,6 +458,8 @@ internal object LowSpaceSevenZ {
         buffer.putInt(8, CRC32().apply { update(bytes, 12, 20) }.value.toInt())
         return bytes
     }
+
+    internal fun encodedSize(value: Long): ByteArray = ByteArrayOutputStream(9).apply { number(value) }.toByteArray()
 
     private fun ByteArrayOutputStream.number(value: Long) {
         var marker = 0

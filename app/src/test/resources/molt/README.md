@@ -416,3 +416,26 @@ folder and a third in its 13-byte member folder. SHA-256 source values:
 and `6a92edf28ea8be035b0b3eeddfedc6c4306832b8b4119e0f96333476989a83d1`.
 Framing follows the published zstdmt README, and the compressed frame payload
 also tests the unframed RFC 7932 path.
+
+### Independent frame restarts within real solid Brotli folders
+
+The 7-Zip ZS 26.05 v1.5.7 R1 vendor binary created both archives using
+`-t7z -m0=Brotli -mx=5 -ms=on -mhc=off`. `brotli-aligned-solid.7z`
+contains one original solid folder with ten 5 MiB members; its ten independently
+compressed 5 MiB frames coincide exactly with original member boundaries.
+`brotli-unaligned-solid.7z` is a single solid folder with 4 MiB and 6 MiB
+members, so the same encoder frames do not align. The latter must remain atomic.
+
+```python
+from pathlib import Path
+import random
+for i in range(10):
+    Path(f"member-{i:02}.bin").write_bytes(random.Random(41388+i).randbytes(65536)*80)
+for i, size in enumerate((4, 6)):
+    Path(f"file-{i}.bin").write_bytes(random.Random(7321+i).randbytes(65536)*(size*16))
+```
+
+```sh
+7zz a -t7z -m0=Brotli -mx=5 -ms=on -mhc=off brotli-aligned-solid.7z member-*.bin
+7zz a -t7z -m0=Brotli -mx=5 -ms=on -mhc=off brotli-unaligned-solid.7z file-*.bin
+```

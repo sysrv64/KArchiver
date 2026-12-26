@@ -275,7 +275,7 @@ class LowSpaceZipEngine(
                 throw LowSpaceException(LowSpaceFailure.SOURCE_CHANGED, "Archive was changed; recovery evidence is still required")
             }
             verifyReplayHistory(src, record.historySha, record.historyStart, record.boundary,
-                record.historyHeaderBytes, job.remainingEntries, record.prefix)
+                record.historyHeaderBytes, job.remainingEntries, record.prefix, formatKind = job.formatKind)
             requireUnchangedFile(archive, sourceId, src, record.oldSize)
         }
         journal.abandonActiveCut(checkNotNull(job.journalGeneration))
@@ -530,7 +530,8 @@ class LowSpaceZipEngine(
                         inspectStored(archive, destDir, src, freeBytes, kind, password = pw,
                             splitCapacity = pinned.splitAccess?.segmentCapacity, creditReclaim = pinned.splitAccess?.spansDevices != true,
                             anchorForecast = if (kind == LowSpaceFormatKind.RAR)
-                                pinned.splitAccess?.anchorReclaimForecast { checkCancellation(isCancelled) } else null)
+                                pinned.splitAccess?.anchorReclaimForecast { checkCancellation(isCancelled) } else null,
+                            checkCancelled = { checkCancellation(isCancelled) })
                     }
                     LowSpaceFormatKind.TAR_GZ,
                     LowSpaceFormatKind.TAR_BZ2,
@@ -696,7 +697,8 @@ class LowSpaceZipEngine(
     private fun storedLayout(
         src: RandomAccessSource, kind: LowSpaceFormatKind, frame: MoltFrame? = null, archiveName: String = "",
         password: ByteArray? = null, splitCapacity: Long? = null,
-        standaloneModifiedMillis: Long? = null
+        standaloneModifiedMillis: Long? = null,
+        sevenZRestarts: Boolean = false, checkCancelled: () -> Unit = {}
     ): StoredArchive {
         if (frame != null) {
             if (kind.standaloneFrame) {
@@ -717,7 +719,9 @@ class LowSpaceZipEngine(
             LowSpaceFormatKind.TAR -> LowSpaceTarFormat.parse(src, limits)
             LowSpaceFormatKind.RAR -> if (splitCapacity != null) MoltRar5Volumes.parse(src, splitCapacity, limits)
                 else LowSpaceRarFormat.parse(src, limits, password = password)
-            LowSpaceFormatKind.SEVEN_Z -> LowSpaceSevenZ.parse(src, limits, password)
+            LowSpaceFormatKind.SEVEN_Z -> LowSpaceSevenZ.parse(src, limits, password).let {
+                if (sevenZRestarts) MoltSevenZBrotliRestart.project(src, it, limits, checkCancelled) else it
+            }
             else -> throw LowSpaceException(LowSpaceFailure.BAD_FORMAT, "Unsupported stored archive")
         }
     }
@@ -727,9 +731,11 @@ class LowSpaceZipEngine(
         frame: MoltFrame? = null,
         password: ByteArray? = null, splitCapacity: Long? = null,
         creditReclaim: Boolean = true,
-        anchorForecast: MoltAnchorReclaimForecast? = null
+        anchorForecast: MoltAnchorReclaimForecast? = null,
+        checkCancelled: () -> Unit = {}
     ): LowSpacePlan {
-        val parsed = storedLayout(src, kind, frame, archive.name, password, splitCapacity)
+        val parsed = storedLayout(src, kind, frame, archive.name, password, splitCapacity,
+            sevenZRestarts = splitCapacity == null, checkCancelled = checkCancelled)
         var files = 0
         var dirs = 0
         var totalOut = 0L
@@ -978,7 +984,7 @@ class LowSpaceZipEngine(
             hashSourceRange(proofSource, record.boundary, record.newSize, isCancelled = isCancelled) != record.newSha
         ) throw LowSpaceException(LowSpaceFailure.SOURCE_CHANGED, "Committed archive trailer or header changed")
         verifyReplayHistory(proofSource, record.historySha, record.historyStart, record.boundary,
-            record.historyHeaderBytes, job.remainingEntries, record.prefix)
+            record.historyHeaderBytes, job.remainingEntries, record.prefix, formatKind = job.formatKind)
         var empty: ByteArray? = null
         if (verifyLayout) {
             val count = if (job.remainingEntries == 0) {
@@ -1672,10 +1678,14 @@ class LowSpaceZipEngine(
         // outputs are reused and never retimestamped during redo.
         val sourceTime = if (kind.standaloneFrame) src.sourceModifiedMillis() else null
         val parsed = storedLayout(cancellableReads(src, isCancelled), kind, frame, archiveCanonical.name, password,
-            src.splitAccess?.segmentCapacity, standaloneModifiedMillis = sourceTime)
+            src.splitAccess?.segmentCapacity, standaloneModifiedMillis = sourceTime,
+            sevenZRestarts = src.splitAccess == null, checkCancelled = { checkCancellation(isCancelled) })
         requireUnchangedFile(archiveCanonical, sourceId, src, parsedSize)
         var sevenZProof = parsed.sevenZIndexProof
         var retainedHeaderKdf = parsed.sevenZHeaderKdf
+        var expectedBrotliSha = if (kind == LowSpaceFormatKind.SEVEN_Z) {
+            MoltSevenZBrotliRestart.bindSource(src, parsed) { checkCancellation(isCancelled) }
+        } else null
         var hiddenRarProof = parsed.rarHidden?.proof
         sevenZProof?.let { verifySevenZIndex(src, it, isCancelled) }
         hiddenRarProof?.verify(src) { checkCancellation(isCancelled) }
@@ -1925,7 +1935,13 @@ class LowSpaceZipEngine(
             val framedSnapshot = if (gzipCut != null) captureHiddenCutSource(
                 src, boundary, newSize, oldSize, trailer, checkNotNull(frame).packedDigest, isCancelled
             ) else null
-            val snapshot = if (framedSnapshot != null) {
+            val brotliSnapshot = expectedBrotliSha?.let {
+                captureSevenZRestartSource(src, boundary, newSize, oldSize, newRetained,
+                    checkNotNull(sevenZTrailer), it, isCancelled)
+            }
+            val snapshot = if (brotliSnapshot != null) {
+                brotliSnapshot.snapshot
+            } else if (framedSnapshot != null) {
                 framedSnapshot.snapshot
             } else if (hiddenSnapshot != null) {
                 // Existing bounded WAL commits every retained ciphertext byte.
@@ -2286,6 +2302,7 @@ class LowSpaceZipEngine(
                 applyCut(src, intent, fresh = true)
                 if (sevenZTrailer != null) {
                     sevenZProof = sevenZTrailer.proof(boundary)
+                    if (brotliSnapshot != null) expectedBrotliSha = brotliSnapshot.nextSha
                     if (newRetained > 0) retainedHeaderKdf = retainedHeaderKdf?.coerceAtLeast(19)
                 }
                 if (protectedRarTrailer != null) {
@@ -2901,7 +2918,9 @@ class LowSpaceZipEngine(
             intent.formatKind == LowSpaceFormatKind.SEVEN_Z
         val originalSevenZ = if (checkedOriginalSevenZ) {
             val original = TrailerView(src, intent.boundary, intent.before, size, intent.oldPrefix)
-            val layout = storedLayout(original, intent.formatKind, password = password)
+            val layout = storedLayout(original, intent.formatKind, password = password,
+                sevenZRestarts = intent.historySha.isNotEmpty() && intent.historyHeaderBytes == 0,
+                checkCancelled = { checkCancellation(isCancelled) })
             verifySevenZRecoveryMembers(original, layout, intent, password, isCancelled)
             SevenZRecoveryEvidence(layout.sevenZHeaderKdf, sevenZIndexDigest(layout.entries.take(expectedCount)))
         } else null
@@ -3014,6 +3033,46 @@ class LowSpaceZipEngine(
             next.digest().toHex())
     }
 
+    /** Capture the same complete source bytes that produced a restart proof,
+     * and commit the retained payload independently of the mutable 7z header. */
+    private fun captureSevenZRestartSource(src: MutableSource, boundary: Long, newSize: Long, oldSize: Long,
+        retained: Int, trailer: LowSpaceSevenZ.Trailer, expectedSha: String,
+        isCancelled: () -> Boolean): HiddenCutSnapshot {
+        val start = LowSpaceSevenZ.PREFIX_SIZE.toLong()
+        if (oldSize > MoltSevenZBrotliRestart.MAX_PACKED || boundary !in start..newSize ||
+            newSize >= oldSize || src.splitAccess != null || trailer.prefix.size != start.toInt()) {
+            throw LowSpaceException(LowSpaceFailure.BAD_FORMAT, "Invalid 7z restart snapshot geometry")
+        }
+        val whole = sha256Digest()
+        val next = sha256Digest().apply { update(trailer.prefix) }
+        val history = sha256Digest()
+        val oldPatch = sha256Digest()
+        val suffix = sha256Digest()
+        val buffer = ByteArray(IO_BUFFER_SIZE)
+        var at = 0L
+        fun scan(end: Long, digest: java.security.MessageDigest? = null, retainedBytes: Boolean = false) {
+            while (at < end) {
+                checkCancellation(isCancelled)
+                val n = minOf(buffer.size.toLong(), end - at).toInt()
+                src.readFully(at, buffer, 0, n)
+                whole.update(buffer, 0, n)
+                digest?.update(buffer, 0, n)
+                if (retainedBytes) next.update(buffer, 0, n)
+                at += n
+            }
+        }
+        scan(start)
+        scan(boundary, history, retainedBytes = true)
+        scan(newSize, oldPatch)
+        scan(oldSize, suffix)
+        if (src.length != oldSize || whole.digest().toHex() != expectedSha) {
+            throw LowSpaceException(LowSpaceFailure.SOURCE_CHANGED, "7z restart bytes changed after decode proof")
+        }
+        next.update(trailer.bytes)
+        return HiddenCutSnapshot(CutSourceSnapshot(oldPatch.digest().toHex(), suffix.digest().toHex(),
+            if (retained > 0) history.digest().toHex() else ""), next.digest().toHex())
+    }
+
     private fun captureVerifiedOldPatch(
         src: MutableSource,
         boundary: Long,
@@ -3093,12 +3152,12 @@ class LowSpaceZipEngine(
 
     private fun verifyReplayHistory(src: MutableSource, intent: CutIntent, restoringOriginal: Boolean = false) =
         verifyReplayHistory(src, intent.historySha, intent.historyStart, intent.boundary,
-            intent.historyHeaderBytes, intent.remainingEntries, intent.prefix, restoringOriginal)
+            intent.historyHeaderBytes, intent.remainingEntries, intent.prefix, restoringOriginal, intent.formatKind)
 
     private fun verifyReplayHistory(
         src: MutableSource, historySha: String, historyStart: Long, boundary: Long,
         historyHeaderBytes: Int, remainingEntries: Int, normalizedPrefix: ByteArray = byteArrayOf(),
-        restoringOriginal: Boolean = false
+        restoringOriginal: Boolean = false, formatKind: LowSpaceFormatKind
     ) {
         if (historySha.isEmpty()) return
         val actual = if (historyHeaderBytes > 0) {
@@ -3121,6 +3180,14 @@ class LowSpaceZipEngine(
                 hashRarRecoveryPrefix(proofSource, boundary, remainingEntries)
             } else hashRarHistory(proofSource, historyStart, boundary, historyHeaderBytes, remainingEntries,
                 restoringOriginal = restoringOriginal)
+        } else if (formatKind == LowSpaceFormatKind.SEVEN_Z) {
+            // The 32-byte start header is rewritten by the WAL and verified
+            // separately; bind every unchanged retained packed byte.
+            if (boundary !in LowSpaceSevenZ.PREFIX_SIZE.toLong()..MoltSevenZBrotliRestart.MAX_PACKED ||
+                historyStart != 0L || historyHeaderBytes != 0 || remainingEntries <= 0) {
+                throw LowSpaceException(LowSpaceFailure.JOURNAL_CORRUPT, "Invalid 7z restart history geometry")
+            }
+            hashSourceRange(src, LowSpaceSevenZ.PREFIX_SIZE.toLong(), boundary)
         } else hashSourceRange(src, 0, boundary) // v4 full retained-prefix commitment.
         if (actual != historySha) {
             throw LowSpaceException(LowSpaceFailure.SOURCE_CHANGED, "Retained archive history changed before cut")
