@@ -79,6 +79,46 @@ class MoltPublishedOutputTest {
         assertEquals(LowSpaceFailure.CANCELLED, cancelled.failure)
     }
 
+    @Test fun failedAndroidDirectoryWritebackIsNotRetriedOnANewDescriptor() {
+        val dir = tmp.newFolder("directory")
+        val writeback = java.io.IOException("delayed I/O error")
+        val error = assertThrows(LowSpaceException::class.java) {
+            fsyncDir(dir, onAndroid = true) { throw writeback }
+        }
+        assertEquals(LowSpaceFailure.IO_ERROR, error.failure)
+        assertSame(writeback, error.cause)
+        // The host would let a new descriptor sync this same directory.
+        fsyncDir(dir, onAndroid = false) { fail("Not an Android writeback") }
+        val link = File(dir.parentFile, "dir-link")
+        Files.createSymbolicLink(link.toPath(), dir.toPath())
+        assertEquals(LowSpaceFailure.IO_ERROR, assertThrows(LowSpaceException::class.java) {
+            fsyncDir(link)
+        }.failure)
+    }
+
+    @Test fun onlyMatchingBytesAreSyncedAndTheNameIsFencedAfterSync() {
+        val bytes = "saved output".toByteArray()
+        val file = tmp.newFile("durable").canonicalFile.apply { writeBytes(bytes) }
+        val expected = sha256Hex(bytes)
+        val wrong = sha256Hex("other".toByteArray())
+        assertEquals(expected, MoltPublishedOutput.hashPinned(file, bytes.size.toLong(), {},
+            syncIfDigest = wrong, sync = { fail("Do not sync a conflicting output") }))
+
+        val original = File(file.parentFile, "original")
+        val error = assertThrows(LowSpaceException::class.java) {
+            MoltPublishedOutput.hashPinned(file, bytes.size.toLong(), {}, syncIfDigest = expected, sync = { pinned ->
+                assertEquals(directNamedIdentity(file).toString(), pinned.identity)
+                assertTrue("Host writeback requires a writable channel", pinned.writable)
+                pinned.sync()
+                Files.move(file.toPath(), original.toPath())
+                file.writeBytes(bytes)
+            })
+        }
+        assertEquals(LowSpaceFailure.VERIFY_FAILED, error.failure)
+        assertArrayEquals(bytes, original.readBytes())
+        assertArrayEquals(bytes, file.readBytes())
+    }
+
     @Test fun pinnedHashRefusesSameLengthSubstituteBeforeOpenOrAfterPinning() {
         for (afterOpen in listOf(false, true)) {
             val folder = tmp.newFolder()

@@ -1,11 +1,13 @@
 package com.kerneldroid.karchiver.data.lowspace
 
+import android.os.Build
 import android.system.Os
 import android.system.OsConstants
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.Closeable
 import java.io.File
+import java.io.IOException
 import java.nio.channels.Channels
 import java.nio.channels.FileChannel
 import java.nio.charset.StandardCharsets
@@ -1313,23 +1315,35 @@ internal class LowSpaceZipJournal(private val dir: File) {
     }
 }
 
-internal fun fsyncDir(dir: File) {
+internal fun fsyncDir(dir: File) =
+    fsyncDir(dir, Build.VERSION.SDK_INT > 0, ::syncAndroidDirectory)
+
+internal fun fsyncDir(dir: File, onAndroid: Boolean, androidSync: (File) -> Unit) {
+    // Decide the platform before issuing I/O. A failed writeback must not be
+    // retried on a newly opened descriptor: it may no longer report the error.
     try {
-        val fd = Os.open(dir.absolutePath, OsConstants.O_RDONLY or OsConstants.O_NOFOLLOW, 0)
-        try {
-            Os.fsync(fd)
-        } finally {
-            Os.close(fd)
+        if (onAndroid) androidSync(dir) else {
+            val path = dir.toPath()
+            if (!Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS)) throw IOException("Not a directory")
+            FileChannel.open(path, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS).use { it.force(true) }
         }
-    } catch (androidFailure: Exception) {
-        // Host tests do not have a real android.system.Os. If neither route can sync,
-        // the caller must leave the checked source untouched rather than assuming durability.
-        try {
-            FileChannel.open(dir.toPath(), StandardOpenOption.READ).use { it.force(true) }
-        } catch (hostFailure: Exception) {
-            throw LowSpaceException(LowSpaceFailure.IO_ERROR, "Cannot sync directory: ${dir.name}", androidFailure)
-                .apply { addSuppressed(hostFailure) }
-        }
+    } catch (e: Exception) {
+        throw LowSpaceException(LowSpaceFailure.IO_ERROR, "Cannot sync directory: ${dir.name}", e)
+    }
+}
+
+private fun syncAndroidDirectory(dir: File) {
+    val fd = Os.open(dir.absolutePath, OsConstants.O_RDONLY or OsConstants.O_NOFOLLOW or OsConstants.O_NONBLOCK, 0)
+    try {
+        val opened = Os.fstat(fd)
+        if (!OsConstants.S_ISDIR(opened.st_mode)) throw IOException("Not a directory")
+        Os.fsync(fd)
+        val named = Os.lstat(dir.absolutePath)
+        if (opened.st_dev != named.st_dev || opened.st_ino != named.st_ino ||
+            !OsConstants.S_ISDIR(named.st_mode)
+        ) throw IOException("Directory changed during sync")
+    } finally {
+        Os.close(fd)
     }
 }
 

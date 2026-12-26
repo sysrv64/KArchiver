@@ -2,7 +2,6 @@ package com.kerneldroid.karchiver.data.lowspace
 
 import android.system.Os
 import java.io.File
-import java.io.FileInputStream
 import java.io.OutputStream
 import java.nio.CharBuffer
 import java.nio.charset.StandardCharsets
@@ -181,6 +180,8 @@ class LowSpaceZipEngine(
     // Physical crash tests may halt a child process here, after a real synced
     // volume truncation but before the next part or WAL finalization.
     internal var afterSplitPartSyncObserver: (() -> Unit)? = null
+    // Tests can model a destination writeback error on the verified open descriptor.
+    internal var syncMatchedOutput: (LowSpaceArchiveAccess) -> Unit = LowSpaceArchiveAccess::sync
     // Host tests may simulate a constrained destination, but never increase
     // the verified filesystem's actual available-space value.
     internal var availableSpaceCeiling: Long? = null
@@ -1530,10 +1531,9 @@ class LowSpaceZipEngine(
                     throw LowSpaceException(LowSpaceFailure.OVERWRITE_CONFLICT, "File already exists: ${entry.relativePath}")
                 }
                 val digest = decodeZipEntry(src, entry, passwordChars, passwordBytes, isCancelled, sink = null)
-                if (digest != hashFile(target, entry.uncompressedSize, isCancelled)) {
+                if (digest != hashFile(target, entry.uncompressedSize, isCancelled, syncIfDigest = digest)) {
                     throw LowSpaceException(LowSpaceFailure.OVERWRITE_CONFLICT, "File already exists: ${entry.relativePath}")
                 }
-                FileInputStream(target).use { it.fd.sync() }
                 evidence[entry.relativePath] = CutOutput(entry.relativePath, false, entry.uncompressedSize, digest)
                 preVerifiedFiles += entry.relativePath
             }
@@ -2150,10 +2150,11 @@ class LowSpaceZipEngine(
                                 temporary = null
                             } else {
                                 if (!target.isFile || outputAliasesArchive(target, archiveCanonical, sourceId) ||
-                                    target.length() != member.size || hashFile(target, member.size, isCancelled) != proof.digest) {
+                                    target.length() != member.size ||
+                                    hashFile(target, member.size, isCancelled, syncIfDigest = proof.digest) != proof.digest
+                                ) {
                                     throw LowSpaceException(LowSpaceFailure.OVERWRITE_CONFLICT, "File already exists: ${member.relativePath}")
                                 }
-                                FileInputStream(target).use { it.fd.sync() }
                             }
                             evidence[member.relativePath] = proof
                             dirtyDirs.add(checkNotNull(target.parentFile))
@@ -2205,10 +2206,9 @@ class LowSpaceZipEngine(
                             throw LowSpaceException(LowSpaceFailure.OVERWRITE_CONFLICT, "File already exists: ${entry.relativePath}")
                         }
                         val digest = frame?.memberDigest(entry) ?: hashMember(payload, entry, password, decoder, isCancelled)
-                        if (hashFile(target, entry.size, isCancelled) != digest) {
+                        if (hashFile(target, entry.size, isCancelled, syncIfDigest = digest) != digest) {
                             throw LowSpaceException(LowSpaceFailure.OVERWRITE_CONFLICT, "File already exists: ${entry.relativePath}")
                         }
-                        FileInputStream(target).use { it.fd.sync() }
                         evidence[entry.relativePath] = CutOutput(entry.relativePath, false, entry.size, digest)
                         filesDone++
                         bytesExtractedTotal += entry.size
@@ -3519,7 +3519,7 @@ class LowSpaceZipEngine(
                 // removed while the journal and trailer were synced. Until truncate the
                 // original can still be reconstructed using the journal's old trailer.
                 val destination = File(intent.destDir)
-                val published = verifyCutOutputs(destination, intent, captureStamps = true)
+                val published = verifyCutOutputs(destination, intent, beforeTruncate = true)
                 // Writes/syncs can take time (notably for a brokered file). Refuse a
                 // changed suffix even now; retain the journal for explicit recovery.
                 verifyCutSuffix(src, intent)
@@ -3552,7 +3552,7 @@ class LowSpaceZipEngine(
                 // is impossible; re-verify published outputs and finish only
                 // the authenticated surviving discard ranges.
                 val destination = File(intent.destDir)
-                val published = verifyCutOutputs(destination, intent, captureStamps = true)
+                val published = verifyCutOutputs(destination, intent, beforeTruncate = true)
                 if (!prefixMatches(src, intent.prefix) ||
                     !matchesWindow(src, intent.boundary, intent.replacement)
                 ) throw LowSpaceException(LowSpaceFailure.SOURCE_CHANGED, "Split remainder changed before recovery")
@@ -3584,7 +3584,7 @@ class LowSpaceZipEngine(
             if (fresh) verifyOriginalCut(src, intent) else verifyOldTrailerAndSuffix(src, intent)
             verifyZipMetadataTransition(src, intent)
         } else if (fresh || !matchesWindow(src, intent.boundary, intent.replacement)) refuseSource()
-        val published = verifyCutOutputs(destination, intent, captureStamps = true)
+        val published = verifyCutOutputs(destination, intent, beforeTruncate = true)
         verifyPrevious()
         access.applyVerified(cut, intent.boundary, intent.oldSize, intent.newSize) {
             verifyPublishedStamps(destination, intent, published)
@@ -3996,17 +3996,27 @@ class LowSpaceZipEngine(
     }
 
     private fun verifyCutOutputs(
-        root: File, intent: CutIntent, isCancelled: () -> Boolean = { false }, captureStamps: Boolean = false
+        root: File, intent: CutIntent, isCancelled: () -> Boolean = { false }, beforeTruncate: Boolean = false
     ): List<MoltPublishedOutput?> {
         val outputs = intent.outputs ?: return emptyList()
         val archive = File(intent.archivePath)
         val sourceDevice = archiveAccess?.device ?: directNamedIdentity(archive).device
-        return verifyRecordedOutputs(root, archive, outputs, sourceDevice, isCancelled, captureStamps, sourceId = intent.sourceId)
+        val stamps = verifyRecordedOutputs(root, archive, outputs, sourceDevice, isCancelled,
+            captureStamps = beforeTruncate, syncOutputs = beforeTruncate, sourceId = intent.sourceId)
+        if (beforeTruncate) {
+            // Recovery accepts a byte-identical restored output. Its directory entry
+            // need not be the one that was synced before the WAL was written.
+            syncOutputDirectories(root, outputs.mapTo(linkedSetOf()) {
+                checkNotNull(resolveSafeChild(root, it.relativePath).parentFile)
+            })
+        }
+        return stamps
     }
 
     private fun verifyRecordedOutputs(
         root: File, archive: File, outputs: List<CutOutput>, sourceDevice: Long,
         isCancelled: () -> Boolean = { false }, captureStamps: Boolean = false, sourceAbsent: Boolean = false,
+        syncOutputs: Boolean = false,
         sourceId: String? = null
     ): List<MoltPublishedOutput?> {
         val stamps = if (captureStamps) arrayOfNulls<MoltPublishedOutput>(outputs.size) else null
@@ -4029,7 +4039,7 @@ class LowSpaceZipEngine(
             }
             if (stamps != null) stamps[index] = MoltPublishedOutput.beforeHash(target, recorded.isDirectory)
             val actual = outputEvidence(root, recorded.relativePath, recorded.isDirectory, recorded.length, isCancelled,
-                stamp = stamps?.get(index))
+                stamp = stamps?.get(index), syncIfDigest = if (syncOutputs) recorded.digest else null)
             requireDirectOutputVolume(target, sourceDevice)
             if (actual != recorded) {
                 throw LowSpaceException(LowSpaceFailure.VERIFY_FAILED, "Output changed before shrinking: ${recorded.relativePath}")
@@ -4040,7 +4050,7 @@ class LowSpaceZipEngine(
 
     private fun outputEvidence(
         root: File, relative: String, directory: Boolean, size: Long, isCancelled: () -> Boolean,
-        stamp: MoltPublishedOutput? = null
+        stamp: MoltPublishedOutput? = null, syncIfDigest: String? = null
     ): CutOutput? {
         if (directory && relative.isEmpty()) return null
         val file = resolveSafeChild(root, relative)
@@ -4051,7 +4061,7 @@ class LowSpaceZipEngine(
         if (!file.isFile || file.length() != size) {
             throw LowSpaceException(LowSpaceFailure.VERIFY_FAILED, "Missing or incomplete output: $relative")
         }
-        return CutOutput(relative, false, size, hashFile(file, size, isCancelled, stamp))
+        return CutOutput(relative, false, size, hashFile(file, size, isCancelled, stamp, syncIfDigest))
     }
 
     private fun syncOutputDirectories(root: File, dirtyDirs: Set<File>) {
@@ -4338,8 +4348,9 @@ class LowSpaceZipEngine(
     }
 
     private fun hashFile(file: File, expectedSize: Long, isCancelled: () -> Boolean = { false },
-                         stamp: MoltPublishedOutput? = null): String =
-        MoltPublishedOutput.hashPinned(file, expectedSize, { checkCancellation(isCancelled) }, stamp)
+                         stamp: MoltPublishedOutput? = null, syncIfDigest: String? = null): String =
+        MoltPublishedOutput.hashPinned(file, expectedSize, { checkCancellation(isCancelled) }, stamp,
+            syncIfDigest = syncIfDigest, sync = syncMatchedOutput)
 
 
     private fun cleanupTempFiles(pendingMoves: List<StagedOutput>) {

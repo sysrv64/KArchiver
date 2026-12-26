@@ -67,7 +67,8 @@ internal data class MoltPublishedOutput(
         internal fun hashPinned(
             file: File, expectedSize: Long, checkCancelled: () -> Unit,
             stamp: MoltPublishedOutput? = null,
-            beforeOpenForTest: () -> Unit = {}, afterOpenForTest: () -> Unit = {}
+            beforeOpenForTest: () -> Unit = {}, afterOpenForTest: () -> Unit = {},
+            syncIfDigest: String? = null, sync: (LowSpaceArchiveAccess) -> Unit = LowSpaceArchiveAccess::sync
         ): String {
             fun mismatch(): Nothing = throw LowSpaceException(
                 LowSpaceFailure.VERIFY_FAILED, "Published output changed while hashing: ${file.name}"
@@ -78,7 +79,11 @@ internal data class MoltPublishedOutput(
                 checkCancelled()
                 beforeOpenForTest()
                 val identity = DirectSourceIdentity(expected.device, expected.inode).toString()
-                return openDirectLowSpaceArchive(file, writable = false, expectedIdentity = identity).use { opened ->
+                // Android issues fsync(2) on the checked fd, even for O_RDONLY.
+                // FileChannel.force has no portable writeback contract for a read-only
+                // channel. The host route opens without create/truncate and never writes.
+                val needsWritableChannel = syncIfDigest != null && Build.VERSION.SDK_INT == 0
+                return openDirectLowSpaceArchive(file, writable = needsWritableChannel, expectedIdentity = identity).use { opened ->
                     afterOpenForTest()
                     if (opened.length != expectedSize || !opened.verifyNamedSource() ||
                         read(file, directory = false) != expected
@@ -95,16 +100,28 @@ internal data class MoltPublishedOutput(
                             offset += count
                         }
                         checkCancelled()
+                        val result = hash.digest().toHex()
+                        // A matching file may have just been restored after a pause. Flush
+                        // the inode we actually hashed; never reopen its mutable name.
+                        if (result == syncIfDigest) {
+                            try {
+                                sync(opened)
+                            } catch (e: java.io.IOException) {
+                                throw LowSpaceException(LowSpaceFailure.IO_ERROR,
+                                    "Cannot sync verified output: ${file.name}", e)
+                            }
+                        }
                         if (opened.length != expectedSize || !opened.verifyNamedSource() ||
                             read(file, directory = false) != expected
                         ) mismatch()
-                        hash.digest().toHex()
+                        result
                     } finally {
                         buffer.fill(0)
                     }
                 }
             } catch (e: LowSpaceException) {
-                if (e.failure == LowSpaceFailure.CANCELLED || e.failure == LowSpaceFailure.VERIFY_FAILED) throw e
+                if (e.failure == LowSpaceFailure.CANCELLED || e.failure == LowSpaceFailure.VERIFY_FAILED ||
+                    e.failure == LowSpaceFailure.IO_ERROR) throw e
                 throw LowSpaceException(LowSpaceFailure.VERIFY_FAILED,
                     "Cannot pin published output for digest: ${file.name}", e)
             } catch (e: Exception) {

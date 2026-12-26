@@ -914,6 +914,38 @@ class LowSpaceZipEngineTest {
     }
 
     @Test
+    fun resumeRefusesToTruncateUntilRestoredOutputIsDurable() {
+        val state = makeRecoveryFixture()
+        state.writeCut(partial = true)
+        // Another program restored the right bytes, not necessarily a persisted file.
+        val archived = File(state.output.parentFile, "old-output")
+        Files.move(state.output.toPath(), archived.toPath())
+        state.output.writeBytes(state.outputBefore)
+        val restoredIdentity = directNamedIdentity(state.output.canonicalFile)
+        val job = checkNotNull(state.engine.loadPendingJob())
+        var syncAttempts = 0
+        state.engine.syncMatchedOutput = { pinned ->
+            assertEquals(restoredIdentity.toString(), pinned.identity)
+            assertTrue(pinned.verifyNamedSource())
+            syncAttempts++
+            throw java.io.IOException("destination writeback failed")
+        }
+
+        val failure = state.engine.resumePendingJob(expectedGeneration = job.journalGeneration)
+        assertEquals(LowSpaceFailure.IO_ERROR, (failure as LowSpaceRunResult.Failed).failure)
+        assertEquals(1, syncAttempts)
+        assertEquals(state.intent.oldSize, state.archive.length())
+        assertArrayEquals(state.outputBefore, state.output.readBytes())
+        assertEquals(job.journalGeneration, state.engine.loadPendingJob()?.journalGeneration)
+
+        val reopened = LowSpaceZipEngine(state.journalDir)
+        val resumed = reopened.resumePendingJob(expectedGeneration = job.journalGeneration)
+        assertTrue("Expected exact retry: $resumed", resumed is LowSpaceRunResult.Completed)
+        assertEquals("remaining member", File(state.destination, "a.txt").readText())
+        assertArrayEquals(state.outputBefore, state.output.readBytes())
+    }
+
+    @Test
     fun quarantineActivationIsReadOnlyAndExplicitResumeFinishesTheCut() {
         val state = makeRecoveryFixture()
         state.writeCut(partial = true)
