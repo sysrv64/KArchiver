@@ -19,4 +19,5 @@ interface IPrivilegedFS {
     int serviceUid() = 12;
     String statPath(String path) = 13;
     IDirectoryCursor openDirectory(String path, boolean namesOnly) = 14;
+    long[] observeSpaceDirectory(String path, int expectedUid) = 15;
 }

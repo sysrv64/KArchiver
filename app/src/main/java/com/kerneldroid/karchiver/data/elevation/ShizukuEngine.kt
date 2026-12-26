@@ -188,6 +188,11 @@ object ShizukuEngine : ElevatedFS by shizukuFs {
      * bound to the original Binder and UID; a lost broker is never swapped in
      * behind a caller that's holding or resuming a write transaction.
      */
+    internal suspend fun spaceBudget(path: String): ElevatedSpaceBudget? {
+        val uid = appContext?.applicationInfo?.uid ?: return null
+        return shizukuFs.spaceBudget(path, uid, "shizuku")
+    }
+
     internal suspend fun openLowSpaceSource(
         file: File,
         writable: Boolean,
@@ -220,7 +225,7 @@ object ShizukuEngine : ElevatedFS by shizukuFs {
                         if (!OsConstants.S_ISREG(st.st_mode) || st.st_nlink != 1L || !authorized()) return@call null
                         val session = PrivilegedLowSpaceSource(
                             archive = File(path), descriptor = descriptor, actorId = actor,
-                            device = st.st_dev, inode = st.st_ino, writable = writable
+                            device = st.st_dev, inode = st.st_ino, writable = writable, serviceSession = owner to binder
                         ) {
                             runCatching {
                                 if (!authorized()) return@runCatching false

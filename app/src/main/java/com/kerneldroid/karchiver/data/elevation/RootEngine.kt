@@ -133,6 +133,38 @@ object RootEngine : ElevatedFS {
         }
     }
 
+    /** A passive check can use this authenticated UID-0 shell, never spawn or reconnect su. */
+    private suspend fun <T> inspectActiveShell(command: String, decode: (String, Process) -> T?): T? =
+        withContext(Dispatchers.IO) {
+            shellLock.withLock {
+                val session = shellProcess?.takeIf { it.isAlive } ?: return@withLock null
+                if (status.value != RootStatus.Available) return@withLock null
+                val answer = sendLocked(command, timeoutMs = 4_000L)
+                if (answer !is ExecOutcome.Done) {
+                    destroyShellLocked()
+                    _status.value = RootStatus.Unknown
+                    return@withLock null
+                }
+                if (answer.exitCode != 0 || !session.isAlive) null else decode(answer.stdout, session)
+            }
+        }
+
+    internal suspend fun spaceBudget(path: String): ElevatedSpaceBudget? {
+        if (!spaceDirectoryAllowed(path, android.os.Process.myUid(), 0) ||
+            !canUseElevatedForPath(path, write = true)) return null
+        val command = rootSpaceCommand(File(path)) ?: return null
+        return inspectActiveShell(command, ::parseRootSpaceAnswer)?.takeIf { canUseElevatedForPath(path, write = true) }
+    }
+
+    internal suspend fun spaceSource(file: File): RootSpaceFile? {
+        val parent = file.parentFile ?: return null
+        if (!spaceDirectoryAllowed(parent.path, android.os.Process.myUid(), 0) ||
+            !com.kerneldroid.karchiver.data.lowspace.LowSpaceFormatDetector.supportsName(file.name) ||
+            !canUseElevatedForPath(file.path, write = false)) return null
+        val command = rootSpaceSourceCommand(file) ?: return null
+        return inspectActiveShell(command, ::parseRootSpaceFile)?.takeIf { canUseElevatedForPath(file.path, write = false) }
+    }
+
     override suspend fun listFiles(dir: File): List<File>? {
         return try {
             if (isFreshNegative()) return null

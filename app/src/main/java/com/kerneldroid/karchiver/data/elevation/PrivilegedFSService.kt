@@ -24,8 +24,8 @@ class PrivilegedFSService @JvmOverloads constructor(owner: Context? = null) : IP
     private val ownerUid = owner?.applicationInfo?.uid
 
     companion object {
-        // Rebind after the Molt allowlist and protected preview mode changes.
-        const val VERSION: Int = 10
+        // Rebind for the read-only space observation transaction.
+        const val VERSION: Int = 11
 
         const val OPEN_MODE_READ = 0
         const val OPEN_MODE_WRITE_TRUNCATE = 1
@@ -64,6 +64,14 @@ class PrivilegedFSService @JvmOverloads constructor(owner: Context? = null) : IP
     }
 
     override fun serviceUid(): Int = Os.getuid()
+
+    override fun observeSpaceDirectory(path: String?, expectedUid: Int): LongArray? {
+        val uid = ownerUid ?: return null
+        if (path == null || Binder.getCallingUid() != uid || Os.getuid() != expectedUid ||
+            !spaceDirectoryAllowed(path, uid, expectedUid)
+        ) return null
+        return observeBrokerDirectory(path)
+    }
 
     override fun statPath(path: String?): String? {
         if (path == null || !path.startsWith('/')) return null

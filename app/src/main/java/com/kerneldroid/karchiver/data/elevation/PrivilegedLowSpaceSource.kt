@@ -16,6 +16,8 @@ internal class PrivilegedLowSpaceSource(
     val device: Long,
     val inode: Long,
     val writable: Boolean,
+    /** Manager and service identity for short-lived, read-only observation leases. Never persisted. */
+    val serviceSession: Any,
     private val verifyName: () -> Boolean
 ) : Closeable {
     val identity: String get() = "$actorId:$device:$inode"

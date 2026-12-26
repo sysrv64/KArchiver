@@ -248,6 +248,11 @@ object NightzukuEngine : ElevatedFS by nightzukuFs {
         return false
     }
 
+    internal suspend fun spaceBudget(path: String): ElevatedSpaceBudget? {
+        val uid = appContext?.applicationInfo?.uid ?: return null
+        return nightzukuFs.spaceBudget(path, uid, "nightzuku")
+    }
+
     internal suspend fun openLowSpaceSource(
         file: File,
         writable: Boolean,
@@ -278,7 +283,7 @@ object NightzukuEngine : ElevatedFS by nightzukuFs {
                         if (!OsConstants.S_ISREG(st.st_mode) || st.st_nlink != 1L || !authorized()) return@call null
                         val session = PrivilegedLowSpaceSource(
                             archive = File(path), descriptor = descriptor, actorId = actor,
-                            device = st.st_dev, inode = st.st_ino, writable = writable
+                            device = st.st_dev, inode = st.st_ino, writable = writable, serviceSession = owner to binder
                         ) {
                             runCatching {
                                 if (!authorized()) return@runCatching false

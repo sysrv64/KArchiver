@@ -149,6 +149,18 @@ internal class BinderFileSystem(
         return null
     }
 
+    suspend fun spaceBudget(path: String, appUid: Int, actor: String): ElevatedSpaceBudget? {
+        val owner = authorize() ?: return null
+        if (!spaceDirectoryAllowed(path, appUid, owner.uid) || !canUseElevatedForPath(path, write = true)) return null
+        val snapshot = call("observeSpaceDirectory", readOnly = true, expectedOwner = owner) { service ->
+            val binder = service.asBinder()
+            val values = service.observeSpaceDirectory(path, owner.uid) ?: return@call null
+            if (!isCurrent(binder, owner)) null
+            else decodeSpaceBudget("$actor:${owner.uid}", owner to binder, values)
+        }
+        return snapshot?.takeIf { owner.sameSessionAs(authorize()) && canUseElevatedForPath(path, write = true) }
+    }
+
     override suspend fun listFiles(dir: File): List<File>? =
         list(dir, namesOnly = true) { name -> if (validChildName(name)) File(dir, name) else null }
 
