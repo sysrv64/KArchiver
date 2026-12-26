@@ -117,11 +117,11 @@
   <string name="low_space_zip_active_stage">Interrupted cut</string>
   <string name="low_space_zip_committed_continuation">Earlier batches are safely committed. Resume continues extracting the recorded remainder into the same destination; it cannot restore data already removed from the archive.</string>
   <string name="low_space_zip_active_cut">A cut was interrupted. Recovery checks the recorded source and outputs before completing it or restoring the previous archive ending.</string>
-  <string name="low_space_zip_split_notice">Molt supports a verified set of numbered volumes. Every contiguous sibling volume belongs to the operation; empty retired volumes are kept.</string>
+  <string name="low_space_zip_split_notice">Molt supports verified numbered archive sets, including explicitly selected folders. All selected parts belong to the operation; empty retired volumes are kept.</string>
   <string name="low_space_zip_split_first_only">To use Molt on a supported numbered split archive, select its first volume.</string>
   <string name="low_space_zip_split_group">%1$d volumes · %2$s total</string>
   <string name="low_space_zip_split_recovery">Recorded group: %1$d volumes; selected anchor %2$s</string>
-  <string name="low_space_zip_split_direct_only">Split-volume Molt requires direct read/write access to every volume and a directly writable output on the same storage volume.</string>
+  <string name="low_space_zip_split_direct_only">Split-volume Molt requires direct read/write access to each selected volume and a writable output on the selected archive’s storage device. Space freed on other devices does not increase capacity on the output device.</string>
   <string name="low_space_zip_split_confirm_title">Shrink the complete volume set?</string>
   <string name="low_space_zip_split_confirm_message">Molt will permanently shrink all %1$d volumes belonging to %2$s (%3$s total) after verifying each batch. Empty retired volumes are kept. Back up important data first. Continue only if this is the entire selected archive set.</string>
   <string name="low_space_zip_mutation_blocked">This operation would overlap saved Molt recovery evidence. Open Processes to resume or move the journal aside first.</string>
@@ -136,10 +136,17 @@
   <string name="low_space_zip_recovery_check_access">Checking the recorded source and destination…</string>
   <string name="low_space_zip_recovery_access_unavailable">The recorded source identity or destination is unavailable under this storage access. Restore the same access and check again, or move recovery aside. Molt will not switch providers automatically.</string>
   <string name="low_space_zip_recovery_destination_unavailable">The recorded destination is no longer a writable directory at its original path. Restore that directory and recheck; Molt cannot continue in a different folder.</string>
-  <string name="low_space_zip_recovery_destination_volume_changed">The recorded destination now belongs to a different storage device. Restore the original volume and recheck; Molt cannot reclaim space across devices.</string>
+  <string name="low_space_zip_recovery_destination_volume_changed">The recorded destination now belongs to a different storage device. Restore the recorded volume and recheck; Molt cannot change the recovery destination.</string>
   <string name="low_space_zip_recovery_recheck_access">Check recorded access again</string>
   <string name="low_space_zip_preserved_pe">An executable prefix will be preserved. The final archive is kept; do not run the modified payload.</string>
   <string name="low_space_zip_preserve_metadata">Archive-level metadata will be preserved. The final archive is kept.</string>
-  <string name="low_space_zip_classic_notice">Conventional split ZIP detected. Molt verifies the final .zip and every .z01–.z99 sibling before extraction, keeping all volume names including empty retired parts. Direct storage only.</string>
+  <string name="low_space_zip_classic_notice">Molt verifies the selected final .zip and every .z01–.z99 data volume before extraction, keeping all volume names including empty retired parts. Direct storage only.</string>
   <string name="low_space_zip_classic_final_only">For a supported conventional split ZIP, select the final .zip, not a numbered .z volume.</string>
+  <string name="low_space_zip_volume_folders_title">Choose volume folders</string>
+  <string name="low_space_zip_volume_folders_description">Add the folders containing the numbered parts. Review the exact paths before using Molt. Only direct writable storage is supported.</string>
+  <string name="low_space_zip_volume_folders_add">Add folder</string>
+  <string name="low_space_zip_volume_folders_invalid">The selected folders have missing, duplicate, invalid or inaccessible parts. Add or remove folders and check again.</string>
+  <string name="low_space_zip_volume_folders_count">Selected volumes: %1$d</string>
+  <string name="low_space_zip_volume_folders_use">Use selected volumes</string>
+  <string name="low_space_zip_volume_folders_auto">Use automatic volume detection</string>
 </resources>

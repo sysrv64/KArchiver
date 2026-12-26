@@ -99,7 +99,7 @@ internal fun recordedMoltDestinationReady(job: PendingLowSpaceJob): Boolean = ru
 
 
 /** Parse only the authenticated source identities used by the journal. A
- * vector's shared device is as authoritative as a single descriptor's device. */
+ * vector's selected anchor device also bounds the recovery destination. */
 internal fun recordedMoltSourceDevice(identity: String?): Long? {
     if (identity == null) return null
     parseMoltVolumeIdentity(identity)?.let { return it.device }

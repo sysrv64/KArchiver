@@ -117,11 +117,11 @@
   <string name="low_space_zip_active_stage">中断的缩减步骤</string>
   <string name="low_space_zip_committed_continuation">此前的批次已安全提交。继续会将记录的剩余数据解压到同一目标目录；无法恢复已从归档中移除的数据。</string>
   <string name="low_space_zip_active_cut">缩减步骤已中断。恢复时会检查记录的归档和输出，然后完成该步骤或恢复上一个归档末尾。</string>
-  <string name="low_space_zip_split_notice">Molt 支持经过验证的编号分卷集。所有连续相邻分卷都属于此操作；已释放的空分卷会保留。</string>
+  <string name="low_space_zip_split_notice">Molt 支持经过验证的编号分卷集，包括明确选择的文件夹。所有选定分卷都属于此操作；已释放的空分卷会保留。</string>
   <string name="low_space_zip_split_first_only">若要对受支持的编号分卷归档使用 Molt，请选择其首个分卷。</string>
   <string name="low_space_zip_split_group">%1$d 个分卷 · 共 %2$s</string>
   <string name="low_space_zip_split_recovery">记录的分卷集：共 %1$d 个分卷；选定的主分卷为 %2$s</string>
-  <string name="low_space_zip_split_direct_only">Molt 分卷操作要求对每个分卷具有直接读写权限，并且同一存储卷的目标目录可直接写入。</string>
+  <string name="low_space_zip_split_direct_only">Molt 要求对每个选定分卷具有直接读写权限，且目标目录位于所选归档的存储设备上并可写入。其他设备释放的空间不会增加目标设备的可用容量。</string>
   <string name="low_space_zip_split_confirm_title">缩减整个分卷集？</string>
   <string name="low_space_zip_split_confirm_message">Molt 将在验证每批输出后永久缩减属于 %2$s 的全部 %1$d 个分卷（共 %3$s）。已释放的空分卷将保留。请先备份重要数据，仅在此为完整归档集时继续。</string>
   <string name="low_space_zip_mutation_blocked">此操作与 Molt 已保存的恢复信息冲突。请先在进程页面继续恢复，或移走日志以保留备份。</string>
@@ -136,10 +136,17 @@
   <string name="low_space_zip_recovery_check_access">正在检查记录的归档和目标目录…</string>
   <string name="low_space_zip_recovery_access_unavailable">当前存储访问方式无法访问记录的归档标识或目标目录。请恢复相同的访问方式并重试，或将恢复移走以保留备份。Molt 不会自动切换提供方。</string>
   <string name="low_space_zip_recovery_destination_unavailable">记录的目标目录已无法在原路径写入。请恢复该目录并重新检查；Molt 无法在其他目录中继续。</string>
-  <string name="low_space_zip_recovery_destination_volume_changed">记录的目标目录现在位于不同的存储设备上。请恢复原分卷并重新检查；Molt 无法跨设备回收空间。</string>
+  <string name="low_space_zip_recovery_destination_volume_changed">记录的目标目录现在位于不同的存储设备上。请恢复记录的存储卷并重新检查；Molt 无法更改恢复目标。</string>
   <string name="low_space_zip_recovery_recheck_access">重新检查记录的访问方式</string>
   <string name="low_space_zip_preserved_pe">将保留可执行文件前缀和归档剩余部分；请勿运行修改后的载荷。</string>
   <string name="low_space_zip_preserve_metadata">将保留归档级元数据和归档剩余部分。</string>
-  <string name="low_space_zip_classic_notice">检测到传统分卷 ZIP。Molt 在解压前验证末尾的 .zip 和所有 .z01–.z99 相邻分卷，并保留所有分卷名称，包括已释放的空分卷。仅限直接存储访问。</string>
+  <string name="low_space_zip_classic_notice">Molt 在解压前验证选定的末尾 .zip 和全部 .z01–.z99 数据分卷，并保留所有分卷名称，包括已释放的空分卷。仅限直接存储访问。</string>
   <string name="low_space_zip_classic_final_only">若要处理受支持的传统分卷 ZIP，请选择末尾的 .zip，而不是编号的 .z 分卷。</string>
+  <string name="low_space_zip_volume_folders_title">选择分卷文件夹</string>
+  <string name="low_space_zip_volume_folders_description">添加包含编号分卷的文件夹。使用 Molt 前请核对准确路径。仅支持可直接写入的存储空间。</string>
+  <string name="low_space_zip_volume_folders_add">添加文件夹</string>
+  <string name="low_space_zip_volume_folders_invalid">所选文件夹中存在缺失、重复、无效或无法访问的分卷。请添加或移除文件夹后重试。</string>
+  <string name="low_space_zip_volume_folders_count">已选择 %1$d 个分卷</string>
+  <string name="low_space_zip_volume_folders_use">使用所选分卷</string>
+  <string name="low_space_zip_volume_folders_auto">自动检测分卷</string>
 </resources>
