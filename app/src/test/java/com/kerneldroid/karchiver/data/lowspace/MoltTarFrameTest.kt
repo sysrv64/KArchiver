@@ -695,7 +695,13 @@ class MoltTarFrameTest {
             }
             gz.write(ByteArray(1024))
         }
-        val original = buffer.toByteArray()
+        // GNU-style FNAME plus FEXTRA, FCOMMENT and FHCRC. Those bytes must
+        // remain untouched across the intra-member DEFLATE cut.
+        val plain = buffer.toByteArray()
+        val header = plain.copyOf(10).apply { this[3] = 0x1f } +
+            byteArrayOf(6, 0, 75, 65, 2, 0, 0, -1) + "fixture.tar\u0000note\u0000".toByteArray(Charsets.US_ASCII)
+        val crc = java.util.zip.CRC32().apply { update(header) }.value
+        val original = header + byteArrayOf(crc.toByte(), (crc ushr 8).toByte()) + plain.copyOfRange(10, plain.size)
         val archive = tmp.newFile("single-frame.tar.gz").apply { writeBytes(original) }
         val dest = tmp.newFolder()
         val journal = tmp.newFolder()

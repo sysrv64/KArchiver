@@ -472,3 +472,19 @@ SHA-256 of the 16 files concatenated in filename order is
 Pause after the first shrink, run stock `7zz t` on the remainder, then resume
 and compare every restored file with the originals. A host-test free-space
 ceiling models admission, not a physically full disk or an Android device.
+## Progressive compressed TAR restart fixtures
+
+`restart-frames.tar.{bz2,xz,zst,lz4}` each contain three independently
+compressed USTAR records (the last includes two EOF blocks), made with
+Python bz2/lzma, libzstd and liblz4. The XZ file includes 8-byte inter-stream
+and trailing pads. Each file `part-i.dat` contains 16,384 bytes with byte
+j taken from a 2-fold repetition of an 8,192-byte xorshift32 pattern seeded
+by i+1. `restart-blocks.tar.zst` contains the same TAR in **one** libzstd
+streaming frame, flushed with ZSTD_e_flush at each complete record, then
+ZSTD_e_end. `unaligned-blocks.tar.zst` flushes only after byte 967 of the first
+record. `carry-blocks.tar.{zst,gz}` flush 113 and 173 bytes before the next
+TAR record (libzstd e_flush, Python zlib Z_SYNC_FLUSH). None of these three
+single-frame Zstandard fixtures declares a content size or checksum.
+`sized-checksum-blocks.tar.zst` is the same aligned single streaming frame
+with the source size pledged and ZSTD_c_checksumFlag set. It is a negative
+control for projection; its stock content checksum must still validate.

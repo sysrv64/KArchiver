@@ -121,7 +121,7 @@ internal class LowSpaceZipJournal(private val dir: File) {
             !intent.newFileSha.isSha256() || !intent.oldFileSha.isSha256()
         ) throw corrupt("patch geometry or digest")
         intent.outputs?.let { requireAtomicOutputBudget(it.asSequence().map(CutOutput::relativePath)) }
-        if (intent.formatKind == LowSpaceFormatKind.TAR_GZ &&
+        if (MoltFrame.hasTarRestarts(intent.formatKind) &&
             (intent.boundary != 0L || intent.remainingEntries != 0) &&
             (intent.boundary <= 0L || intent.remainingEntries <= 0 || intent.outputs == null ||
                 !intent.historySha.isSha256() || intent.historyHeaderBytes != 0 || intent.historyStart != 0L))
@@ -589,7 +589,7 @@ internal class LowSpaceZipJournal(private val dir: File) {
                 outputs != null && it.isSha256() &&
                     ((formatKind == LowSpaceFormatKind.RAR &&
                         (version == "5" || boundary in 1L..LowSpaceRarFormat.MAX_REPLAY_BYTES)) ||
-                        (formatKind == LowSpaceFormatKind.TAR_GZ && version == "4" &&
+                        (MoltFrame.hasTarRestarts(formatKind) && version == "4" &&
                             boundary > 0L && job.remainingEntries > 0) ||
                         (formatKind == LowSpaceFormatKind.SEVEN_Z && version == "4" &&
                             boundary >= LowSpaceSevenZ.PREFIX_SIZE && oldSize <= MoltSevenZBrotliRestart.MAX_PACKED &&
@@ -600,11 +600,14 @@ internal class LowSpaceZipJournal(private val dir: File) {
             if (props.containsKey("historySha")) throw corrupt("Unexpected historySha")
             ""
         }
-        if (formatKind == LowSpaceFormatKind.TAR_GZ &&
+        if (MoltFrame.hasTarRestarts(formatKind) &&
             (boundary != 0L || job.remainingEntries != 0) &&
             (version != "4" || boundary <= 0L || job.remainingEntries <= 0 || outputs == null ||
                 historySha.isEmpty() || prefix.isNotEmpty() || oldPrefix.isNotEmpty() ||
-                (patchLen != MoltGzipProjection.markerSize &&
+                (!(formatKind == LowSpaceFormatKind.TAR_GZ && patchLen in MoltGzipProjection.markerSize..MoltGzipProjection.markerLimit) &&
+                    !(formatKind == LowSpaceFormatKind.TAR_ZST &&
+                        (patchLen in 8..MoltZstdProjection.markerLimit ||
+                            patchLen == MoltZstdProjection.endBlock.size && newPatchSha == sha256Hex(MoltZstdProjection.endBlock))) &&
                     (patchLen != checkNotNull(MoltFrame.trailer(formatKind)).size ||
                         newPatchSha != sha256Hex(checkNotNull(MoltFrame.trailer(formatKind)))))))
             throw corrupt("compressed TAR retained-prefix evidence")

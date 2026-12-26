@@ -18,7 +18,8 @@ internal class MoltPartialJournal(private val directory: File) {
     data class Record(val archive: File, val dest: File, val sourceId: String, val parentId: String,
                       val token: String, val ticket: String?, val phase: Phase, val remaining: Int,
                       val delete: Boolean, val fullSha: String, val firstBefore: ByteArray,
-                      val frames: List<Frame>, val modified: Long?, val generation: String = "") {
+                      val frames: List<Frame>, val modified: Long?, val generation: String = "",
+                      val kind: LowSpaceFormatKind = LowSpaceFormatKind.GZIP) {
         val total get() = frames.last().end
         val sourceSize get() = frames.last().packedEnd
         val target get() = File(dest, archive.name.substringBeforeLast('.'))
@@ -34,7 +35,7 @@ internal class MoltPartialJournal(private val directory: File) {
             val published = phase == Phase.CLEANUP || phase == Phase.DELETE
             val retired = sourceSize - frames[remaining - 1].packedEnd
             return PendingLowSpaceJob(archive.path, dest.path, if (published) 1 else 0, 1,
-                if (published) 0 else remaining, retired, delete, LowSpaceFormatKind.GZIP,
+                if (published) 0 else remaining, retired, delete, kind,
                 sourceId, generation, if (phase == Phase.CUT) MoltRecoveryStage.CUT_INTENT else MoltRecoveryStage.COMMITTED_REMAINDER,
                 staged, true, phase == Phase.DELETE, partialOutputPath = stage?.path, partialTargetPath = target.path,
                 partialOutput = true)
@@ -48,31 +49,49 @@ internal class MoltPartialJournal(private val directory: File) {
     private val presenceTemp = File(directory, "$PRESENCE.tmp")
     private fun bad(detail: String): Nothing = throw LowSpaceException(LowSpaceFailure.JOURNAL_CORRUPT, detail)
     fun recognizes(): Boolean = !Files.notExists(presence.toPath(),LinkOption.NOFOLLOW_LINKS) || stateMagic()
-    private fun stateMagic(): Boolean {
-        if (!Files.isRegularFile(state.toPath(), LinkOption.NOFOLLOW_LINKS)) return false
+    private fun stateMagic(): Boolean = stateVersion() != 0
+    private fun stateVersion(): Int {
+        if (!Files.isRegularFile(state.toPath(), LinkOption.NOFOLLOW_LINKS)) return 0
         return Files.newInputStream(state.toPath(), LinkOption.NOFOLLOW_LINKS).use { inStream ->
-            try { ByteArray(MAGIC.size).also { DataInputStream(inStream).readFully(it) }.contentEquals(MAGIC) } catch (_: EOFException) { false }
+            try {
+                val magic = ByteArray(MAGIC.size).also { DataInputStream(inStream).readFully(it) }
+                when {
+                    magic.contentEquals(MAGIC) -> 1
+                    magic.contentEquals(MAGIC_V2) -> 2
+                    else -> 0
+                }
+            } catch (_: EOFException) { 0 }
         }
     }
     fun read(): Record {
-        if (!stateMagic()) bad("Missing or damaged partial-output WAL; preserve the private stage")
+        val version = stateVersion()
+        if (version == 0) bad("Missing or damaged partial-output WAL; preserve the private stage")
+        val magic = if (version == 1) MAGIC else MAGIC_V2
         val n = Files.size(state.toPath())
         if (n !in (MAGIC.size + 65L)..MAX_BYTES.toLong()) bad("Invalid partial-output WAL size")
         val bytes = Files.newInputStream(state.toPath(), LinkOption.NOFOLLOW_LINKS).use { stream ->
             ByteArray(n.toInt()).also { DataInputStream(stream).readFully(it); if (stream.read() >= 0) bad("Changed partial WAL") }
         }
-        if (!bytes.copyOfRange(0,MAGIC.size).contentEquals(MAGIC) || bytes[MAGIC.size+64] != 10.toByte()) bad("Invalid partial WAL header")
+        if (!bytes.copyOfRange(0,MAGIC.size).contentEquals(magic) || bytes[MAGIC.size+64] != 10.toByte()) bad("Invalid partial WAL header")
         val body = bytes.copyOfRange(MAGIC.size+65,bytes.size)
         val generation = sha256Hex(body)
         if (String(bytes,MAGIC.size,64,Charsets.US_ASCII) != generation) bad("Partial WAL checksum mismatch")
         return DataInputStream(body.inputStream()).use { input ->
+            // V1 is the exact historic GZIP layout. V2 binds the codec in the
+            // checksummed body; old readers recognize the presence fence but
+            // cannot interpret or discard this new partial-output transaction.
+            val kind = if (version == 1) LowSpaceFormatKind.GZIP else {
+                val codec = input.readUTF()
+                LowSpaceFormatKind.entries.firstOrNull { it.name == codec && it.standaloneFrame }
+                    ?: bad("Unknown partial frame codec")
+            }
             val archive = File(input.readUTF()); val dest = File(input.readUTF())
             val sourceId = input.readUTF(); val parentId = input.readUTF(); val token = input.readUTF()
             val ticket = input.readUTF().ifEmpty { null }
             val phase = Phase.entries.getOrNull(input.readUnsignedByte()) ?: bad("Invalid partial phase")
             val remaining = input.readInt(); val delete = input.readBoolean(); val fullSha = input.readUTF()
             val modified = input.readLong().takeUnless { it == Long.MIN_VALUE }
-            val firstBefore = ByteArray(checkNotNull(MoltFrame.trailer(LowSpaceFormatKind.GZIP)).size).also(input::readFully)
+            val firstBefore = ByteArray(checkNotNull(MoltFrame.trailer(kind)).size).also(input::readFully)
             val count = input.readInt()
             if (count !in 2..MAX_FRAMES) bad("Invalid partial frame count")
             val frames = List(count) {
@@ -80,7 +99,7 @@ internal class MoltPartialJournal(private val directory: File) {
             }
             UUID.fromString(input.readUTF())
             if (input.read() != -1) bad("Trailing partial WAL data")
-            Record(archive,dest,sourceId,parentId,token,ticket,phase,remaining,delete,fullSha,firstBefore,frames,modified,generation).also {
+            Record(archive,dest,sourceId,parentId,token,ticket,phase,remaining,delete,fullSha,firstBefore,frames,modified,generation,kind).also {
                 validate(it)
                 if (!Files.notExists(presence.toPath(),LinkOption.NOFOLLOW_LINKS)) verifyPresence(it.token)
             }
@@ -101,8 +120,10 @@ internal class MoltPartialJournal(private val directory: File) {
             if (!Files.isRegularFile(temp.toPath(), LinkOption.NOFOLLOW_LINKS)) bad("Unsafe partial temporary WAL")
             Files.delete(temp.toPath())
         }
+        val version2 = record.kind != LowSpaceFormatKind.GZIP
         val body = ByteArrayOutputStream().apply {
             DataOutputStream(this).use { out ->
+                if (version2) out.writeUTF(record.kind.name)
                 out.writeUTF(record.archive.path); out.writeUTF(record.dest.path); out.writeUTF(record.sourceId)
                 out.writeUTF(record.parentId); out.writeUTF(record.token); out.writeUTF(record.ticket.orEmpty())
                 out.writeByte(record.phase.ordinal); out.writeInt(record.remaining); out.writeBoolean(record.delete)
@@ -116,7 +137,7 @@ internal class MoltPartialJournal(private val directory: File) {
             }
         }.toByteArray()
         val generation = sha256Hex(body)
-        val data = MAGIC + "$generation\n".toByteArray(Charsets.US_ASCII) + body
+        val data = (if (version2) MAGIC_V2 else MAGIC) + "$generation\n".toByteArray(Charsets.US_ASCII) + body
         if (data.size > MAX_BYTES) bad("Partial WAL exceeds bounded size")
         FileChannel.open(temp.toPath(), StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS).use { c ->
             val b = ByteBuffer.wrap(data)
@@ -168,7 +189,8 @@ internal class MoltPartialJournal(private val directory: File) {
     private fun validate(r: Record) {
         fun sha(s: String) = s.length == 64 && s.all { it in '0'..'9' || it in 'a'..'f' }
         fun identity(s: String) = s.split(':').let { it.size == 2 && it.all { p -> p.toLongOrNull() != null } }
-        val expected = checkNotNull(MoltFrame.trailer(LowSpaceFormatKind.GZIP)).size
+        if (!r.kind.standaloneFrame) bad("Invalid partial frame codec")
+        val expected = checkNotNull(MoltFrame.trailer(r.kind)).size
         if (!r.archive.isAbsolute || !r.dest.isAbsolute || r.archive.toPath().normalize()!=r.archive.toPath() ||
             r.dest.toPath().normalize()!=r.dest.toPath() || !identity(r.sourceId) || !identity(r.parentId) ||
             !sha(r.token) || !sha(r.fullSha) || r.frames.size !in 2..MAX_FRAMES ||
@@ -193,6 +215,7 @@ internal class MoltPartialJournal(private val directory: File) {
     companion object {
         const val PRESENCE = "low-space-zip.partial"
         private val MAGIC = "MLTPART1\n".toByteArray(Charsets.US_ASCII)
+        private val MAGIC_V2 = "MLTPART2\n".toByteArray(Charsets.US_ASCII)
         private const val MAX_BYTES = 256*1024
         const val MAX_FRAMES = 128
         private const val MAX_REPLAY_WORK = 64L * 1024 * 1024 * 1024

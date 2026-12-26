@@ -4,14 +4,14 @@ import com.kerneldroid.karchiver.data.RustBridge
 
 import java.io.ByteArrayOutputStream
 import java.io.Closeable
-import java.util.zip.GZIPOutputStream
 import java.io.InputStream
 import java.io.OutputStream
+import java.util.zip.CRC32
+import java.util.zip.GZIPOutputStream
 
-/** Stateful streams remain one indivisible cut. For concatenated gzip/TAR,
- * an independently validated member restart exactly at a TAR record boundary
- * permits a smaller suffix transaction. The first pass proves decoded length
- * and digests without writing a spool; replay stages only actual file payload. */
+/** A compressed TAR may retire a complete suffix only at a proved frame boundary
+ * or a byte-equivalent block projection. No decoder-state snapshot or full decoded
+ * spool is required; replay stages only actual file payload. */
 internal class MoltFrame private constructor(
     val length: Long,
     val packedDigest: String,
@@ -19,39 +19,42 @@ internal class MoltFrame private constructor(
     val tarLayout: StoredArchive? = null,
     private val memberDigests: Map<String, String> = emptyMap(),
     val replacementTrailer: ByteArray? = null,
-    internal val gzipRestarts: List<GzipRestart> = emptyList(),
-    private val gzipProjections: List<MoltGzipProjection.Candidate> = emptyList()
+    internal val frameRestarts: List<FrameRestart> = emptyList(),
+    private val projections: List<Projection> = emptyList(),
+    private val restartTrailer: ByteArray? = null
 ) : Closeable {
-    data class GzipRestart(val packedOffset: Long, val decodedOffset: Long)
-    data class GzipCut(val retained: Int, val boundary: Long, val marker: ByteArray)
+    data class FrameRestart(val packedOffset: Long, val decodedOffset: Long)
+    data class Projection(val index: Int, val packed: Long, val decoded: Long, val digest: String, val marker: ByteArray, val carry: Int = 0)
+    data class FrameCut(val retained: Int, val boundary: Long, val marker: ByteArray)
 
     // The original TAR parser includes GNU/PAX prefix records in memberStartOffset.
-    // A restart inside an extension, file payload, or padding is never a cut.
-    private val gzipCuts: List<GzipCut> = run {
+    // Independent frames alone may cut only at a complete logical TAR record.
+    private val frameCuts: List<FrameCut> = run {
         val layout = tarLayout ?: return@run emptyList()
-        if (gzipRestarts.size < 2 || layout.tarLabelPrefix.isNotEmpty()) return@run emptyList()
+        val marker = restartTrailer ?: return@run emptyList()
+        if (frameRestarts.size < 2 || layout.tarLabelPrefix.isNotEmpty()) return@run emptyList()
         val starts = HashMap<Long, Int>()
         layout.entries.forEachIndexed { index, member ->
             if (starts.put(member.memberStartOffset, index) != null) return@run emptyList()
         }
-        if (gzipRestarts.zipWithNext().any { (a, b) -> a.decodedOffset >= b.decodedOffset })
+        if (frameRestarts.zipWithNext().any { (a, b) -> a.decodedOffset >= b.decodedOffset })
             return@run emptyList()
-        gzipRestarts.mapNotNull { restart ->
+        frameRestarts.mapNotNull { restart ->
             val index = starts[restart.decodedOffset]
             if (restart.packedOffset > 0 && index != null && index in 1 until layout.entries.size)
-                GzipCut(index, restart.packedOffset, checkNotNull(trailer(LowSpaceFormatKind.TAR_GZ))) else null
+                FrameCut(index, restart.packedOffset, marker) else null
         }
     }
 
-    fun gzipCut(retained: Int, currentPackedSize: Long): GzipCut? {
-        val projected = gzipProjections.map { GzipCut(it.index, it.packed, it.marker) }
-        return (gzipCuts + projected).filter { it.retained < retained && it.boundary < currentPackedSize - it.marker.size }
-            .maxByOrNull { it.retained }
+    fun frameCut(retained: Int, currentPackedSize: Long): FrameCut? {
+        val projected = projections.map { FrameCut(it.index, it.packed, it.marker) }
+        return (frameCuts + projected).filter { it.retained < retained && it.boundary < currentPackedSize - it.marker.size }
+            .maxWithOrNull(compareBy<FrameCut> { it.retained }.thenByDescending { it.boundary + it.marker.size })
     }
 
-    fun provesGzipCut(retained: Int, boundary: Long, marker: ByteArray): Boolean =
-        gzipCuts.any { it.retained == retained && it.boundary == boundary && it.marker.contentEquals(marker) } ||
-            gzipProjections.any { it.index == retained && it.packed == boundary && it.marker.contentEquals(marker) }
+    fun provesFrameCut(retained: Int, boundary: Long, marker: ByteArray): Boolean =
+        frameCuts.any { it.retained == retained && it.boundary == boundary && it.marker.contentEquals(marker) } ||
+            projections.any { it.index == retained && it.packed == boundary && it.marker.contentEquals(marker) }
 
     fun memberDigest(entry: StoredMember): String =
         if (tarLayout == null) decodedDigest else memberDigests.getValue(entry.relativePath)
@@ -83,6 +86,13 @@ internal class MoltFrame private constructor(
         fun trailer(kind: LowSpaceFormatKind): ByteArray? =
             empty[kind]?.chunked(2)?.map { it.toInt(16).toByte() }?.toByteArray()
 
+        fun hasTarRestarts(kind: LowSpaceFormatKind): Boolean = when (kind) {
+            LowSpaceFormatKind.TAR_GZ, LowSpaceFormatKind.TAR_BZ2,
+            LowSpaceFormatKind.TAR_XZ, LowSpaceFormatKind.TAR_ZST, LowSpaceFormatKind.TAR_LZ4 -> true
+            else -> false
+        }
+
+        internal const val MAX_PROJECTION_CARRY = 4096
         private const val TAR_END_BYTES = 1024
         // A bounded label plus two zero blocks and gzip framing. No large
         // replacement allocation or decoding of arbitrary journal payloads.
@@ -183,22 +193,83 @@ internal class MoltFrame private constructor(
                                     throw LowSpaceException(LowSpaceFailure.VERIFY_FAILED, "Compressed TAR label changed")
                             }
                         } else null
-                        // Single-member gzip may have byte-aligned flush
-                        // boundaries. Accept only independently decoded,
+                        // Single compressed streams may have a usable block
+                        // boundary. Accept only independently decoded,
                         // byte-exact projected TAR prefixes; never marker scans alone.
-                        val candidates = if (kind == LowSpaceFormatKind.TAR_GZ && proof.gzipRestarts.size == 1)
-                            MoltGzipProjection.probe(source, layout, proof.length, isCancelled) else emptyList()
-                        val projections = MoltGzipProjection.verify(candidates) { consumer ->
-                            decode(kind, source, limits, isCancelled, consumer).use { proof.verifyReplay(it) }
+                        val candidates = when {
+                            proof.frameRestarts.size != 1 -> emptyList()
+                            kind == LowSpaceFormatKind.TAR_GZ -> MoltGzipProjection.probe(source, layout, proof.length, isCancelled)
+                            kind == LowSpaceFormatKind.TAR_ZST -> MoltZstdProjection.probe(source, layout, proof.length, limits, isCancelled)
+                            else -> emptyList()
                         }
+                        val projections = verifyProjections(kind, source, limits, isCancelled, proof, candidates)
+                        // A suffix cut replays the retained frame on each subsequent
+                        // transaction. Bound the additional profiles cumulatively.
+                        val admit = kind == LowSpaceFormatKind.TAR_GZ ||
+                            MoltPartialJournal.withinWork(source.length, proof.length, proof.frameRestarts.size)
                         return MoltFrame(
                             proof.length, proof.packedDigest, proof.decodedDigest, layout, hashes, remainder,
-                            proof.gzipRestarts, projections
+                            if (admit) proof.frameRestarts else emptyList(), projections, trailer(kind)
                         )
                     }
                 }
             } finally {
                 buffer.fill(0)
+            }
+        }
+
+        /** Prove the *actual* final projection against the original TAR prefix
+         * including padding and metadata. A packed block header by itself
+         * neither determines a decoded offset nor authorizes retirement. */
+        private fun verifyProjections(kind: LowSpaceFormatKind, source: RandomAccessSource,
+            limits: LowSpaceLimits, isCancelled: () -> Boolean, proof: MoltFrame,
+            candidates: List<Projection>): List<Projection> {
+            if (candidates.isEmpty()) return emptyList()
+            val digest = candidates.map { sha256Digest() }
+            val crc = candidates.map { if (it.carry > 0 && kind == LowSpaceFormatKind.TAR_GZ) CRC32() else null }
+            val carry = candidates.map { ByteArray(it.carry) }
+            var offset = 0L
+            decode(kind, source, limits, isCancelled) { bytes, at, count ->
+                candidates.forEachIndexed { i, c ->
+                    val stop = c.decoded + c.carry
+                    val n = (stop - offset).coerceIn(0L, count.toLong()).toInt()
+                    if (n > 0) {
+                        digest[i].update(bytes, at, n)
+                        crc[i]?.update(bytes, at, n)
+                    }
+                    val lo = maxOf(offset, c.decoded)
+                    val hi = minOf(offset + count, stop)
+                    if (hi > lo) bytes.copyInto(carry[i], (lo - c.decoded).toInt(),
+                        at + (lo - offset).toInt(), at + (hi - offset).toInt())
+                }
+                offset += count
+            }.use(proof::verifyReplay)
+            val eof = ByteArray(TAR_END_BYTES)
+            return candidates.mapIndexedNotNull { i, c ->
+                if (offset < c.decoded + c.carry) return@mapIndexedNotNull null
+                val expected = digest[i].apply { update(eof) }.digest().toHex()
+                if (c.carry == 0) return@mapIndexedNotNull c.takeIf { it.digest == expected }
+                val targetLength = c.decoded + c.carry + TAR_END_BYTES
+                val marker = when (kind) {
+                    LowSpaceFormatKind.TAR_GZ -> MoltGzipProjection.carriedMarker(carry[i],
+                        checkNotNull(crc[i]).apply { update(eof) }.value, targetLength)
+                    LowSpaceFormatKind.TAR_ZST -> MoltZstdProjection.marker(carry[i])
+                    else -> error("Unexpected carried projection")
+                }
+                val view = LowSpaceZipEngine.TrailerView(source, c.packed, marker, c.packed + marker.size)
+                try {
+                    decode(kind, view, limits.copy(maxTotalBytes = minOf(limits.maxTotalBytes, targetLength)), isCancelled).use {
+                        if (it.length == targetLength && it.decodedDigest == expected)
+                            c.copy(decoded = c.decoded + c.carry, digest = expected, marker = marker, carry = 0)
+                        else null
+                    }
+                } catch (e: LowSpaceException) {
+                    // A flush-like byte sequence found in DEFLATE data can
+                    // yield a divergent history and CRC. Refuse this optional
+                    // cut, not the separately verified original archive.
+                    if (e.failure == LowSpaceFailure.RATIO_LIMIT_EXCEEDED ||
+                        e.failure == LowSpaceFailure.VERIFY_FAILED) null else throw e
+                }
             }
         }
 
@@ -269,10 +340,10 @@ internal class MoltFrame private constructor(
                     length = newLength
                 }
             }
-            // The native gzip decoder already proves CRC32, ISIZE and exact
+            // The native frame decoder verifies each codec and exact
             // consumed byte boundaries. Only return restart evidence after the
             // complete stream and the bounded index have been verified.
-            val restartIndex = if (kind == LowSpaceFormatKind.TAR_GZ || kind == LowSpaceFormatKind.GZIP) LongArray(1 + 4096 * 2) else null
+            val restartIndex = if (hasTarRestarts(kind) || kind.standaloneFrame) LongArray(1 + 4096 * 2) else null
             val valid = if (restartIndex == null) RustBridge.lowspaceStreamFrame(input, output, codec)
                 else RustBridge.lowspaceStreamFrameRestarts(input, output, codec, restartIndex)
             checkCancelled()
@@ -283,17 +354,17 @@ internal class MoltFrame private constructor(
                 throw LowSpaceException(LowSpaceFailure.VERIFY_FAILED, "Invalid or incomplete compressed stream")
             }
             val count = restartIndex?.get(0) ?: 0L
-            if (count !in 0L..4096L) throw LowSpaceException(LowSpaceFailure.VERIFY_FAILED, "Invalid gzip restart index")
+            if (count !in 0L..4096L) throw LowSpaceException(LowSpaceFailure.VERIFY_FAILED, "Invalid frame restart index")
             val restarts = (0 until count.toInt()).map { i ->
                 val index = checkNotNull(restartIndex)
-                GzipRestart(index[1 + i * 2], index[2 + i * 2])
+                FrameRestart(index[1 + i * 2], index[2 + i * 2])
             }
             if (restarts.isNotEmpty() &&
-                (restarts.first() != GzipRestart(0, 0) ||
+                (restarts.first() != FrameRestart(0, 0) ||
                     restarts.any { it.packedOffset !in 0 until packedSize || it.decodedOffset !in 0..length } ||
                     restarts.zipWithNext().any { (a, b) -> a.packedOffset >= b.packedOffset || a.decodedOffset > b.decodedOffset }))
-                throw LowSpaceException(LowSpaceFailure.VERIFY_FAILED, "Invalid gzip restart geometry")
-            return MoltFrame(length, packedHash.digest().toHex(), decodedHash.digest().toHex(), gzipRestarts = restarts)
+                throw LowSpaceException(LowSpaceFailure.VERIFY_FAILED, "Invalid frame restart geometry")
+            return MoltFrame(length, packedHash.digest().toHex(), decodedHash.digest().toHex(), frameRestarts = restarts)
         }
     }
 }

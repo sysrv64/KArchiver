@@ -33,6 +33,10 @@ class MoltPartialGzipTest {
         assertFalse(File(dest,"huge.bin").exists())
         val pending=checkNotNull(engine.loadPendingJob())
         assertTrue(pending.partialOutput)
+        assertEquals(LowSpaceFormatKind.GZIP, pending.formatKind)
+        assertEquals("MLTPART1\n", File(journal, "low-space-zip.state").inputStream().use {
+            String(it.readNBytes(9), Charsets.US_ASCII)
+        })
         val stage=File(checkNotNull(pending.partialOutputPath))
         assertEquals(payloads.sumOf { it.size }.toLong()+MoltStageLedger.MARKER_BYTES,stage.length())
         assertTrue(archive.length()<sourceSize)
@@ -69,6 +73,7 @@ object MoltPartialGzipCrashChild {
         },isCancelled={
             if(mode=="after-cut" && archive.length()<firstLength) Runtime.getRuntime().halt(73)
             if(mode=="deleted" && !archive.exists()) Runtime.getRuntime().halt(73)
+            if(mode=="post-rename" && File(dest,"big.bin").exists()) Runtime.getRuntime().halt(73)
             if(mode=="marker" && File(dest,"big.bin").exists() && archive.length()>marker.size) {
                 val head=RandomAccessFile(archive,"r").use { f -> ByteArray(marker.size).also { f.readFully(it) } }
                 if(head.contentEquals(marker)) Runtime.getRuntime().halt(73)
@@ -91,7 +96,7 @@ class MoltPartialGzipCrashTest {
                 write(frame)
             }
         }.toByteArray()
-        for(mode in listOf("before-cut","after-cut","published","marker","deleted")) {
+        for(mode in listOf("before-cut","after-cut","post-rename","published","marker","deleted")) {
             val dir=tmp.newFolder()
             val archive=File(dir,"big.bin.gz").apply { writeBytes(original) }
             val dest=File(dir,"output").apply { mkdir() }; val wal=File(dir,"wal").apply { mkdir() }
@@ -105,6 +110,12 @@ class MoltPartialGzipCrashTest {
             val engine=LowSpaceZipEngine(wal).apply { availableSpaceCeiling=20L*1024*1024 }
             val pending=checkNotNull(engine.loadPendingJob())
             assertTrue(pending.partialOutput)
+            if(mode=="post-rename") {
+                assertEquals(MoltPartialJournal.Phase.PUBLISH, MoltPartialJournal(wal).read().phase)
+                assertTrue(File(dest,"big.bin").isFile)
+                assertFalse(File(checkNotNull(pending.partialOutputPath)).exists())
+                assertTrue(archive.length() > checkNotNull(MoltFrame.trailer(LowSpaceFormatKind.GZIP)).size)
+            }
             if(mode=="before-cut") {
                 assertArrayEquals(original,archive.readBytes())
                 assertEquals(LowSpaceRecoveryResult.RolledBack,engine.rollbackPendingCut(archive,dest,pending.journalGeneration))

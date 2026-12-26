@@ -21,31 +21,73 @@ internal object MoltGzipProjection {
     private val finalBlock = byteArrayOf(1, 0, 4, -1, -5) + eof
     val markerSize = finalBlock.size + 8
 
-    data class Candidate(val index: Int, val packed: Long, val decoded: Long,
-                         val digest: String, val marker: ByteArray)
+    val markerLimit get() = markerSize + MoltFrame.MAX_PROJECTION_CARRY
+    fun validMarker(bytes: ByteArray): Boolean {
+        val n = bytes.size - 13 // raw stored block header and gzip trailer
+        return bytes.size in markerSize..markerLimit && bytes[0] == 1.toByte() &&
+            bytes[1] == n.toByte() && bytes[2] == (n ushr 8).toByte() &&
+            bytes[3] == n.inv().toByte() && bytes[4] == (n.inv() ushr 8).toByte() &&
+            (bytes.size - 8 - eof.size until bytes.size - 8).all { bytes[it] == 0.toByte() }
+    }
 
-    fun validMarker(bytes: ByteArray): Boolean = bytes.size == markerSize &&
-        finalBlock.indices.all { bytes[it] == finalBlock[it] }
+    fun carriedMarker(carry: ByteArray, crc: Long, length: Long): ByteArray {
+        require(carry.size in 1..MoltFrame.MAX_PROJECTION_CARRY)
+        val n = carry.size + eof.size
+        val block = byteArrayOf(1, n.toByte(), (n ushr 8).toByte(),
+            n.inv().toByte(), (n.inv() ushr 8).toByte())
+        return block + carry + eof + ByteArray(8) {
+            if (it < 4) (crc ushr (8 * it)).toByte() else (length ushr (8 * (it - 4))).toByte()
+        }
+    }
+
+    // RFC 1952 §2.3.1. Header metadata stays byte-for-byte in the retained
+    // prefix. Limit optional-field scanning; admission still requires the
+    // complete native member proof, not merely a syntactically valid header.
+    private fun deflateStart(source: RandomAccessSource): Long? {
+        val header = LowSpaceZipFormat.readBytes(source, 0, 10)
+        val flags = header[3].toInt() and 255
+        if (header[0] != 0x1f.toByte() || header[1] != 0x8b.toByte() ||
+            header[2] != 8.toByte() || flags and 0xe0 != 0) return null
+        if (flags and 0x1e == 0) return 10L
+        val extra = LowSpaceZipFormat.readBytes(source, 10L,
+            minOf(128L * 1024, source.length - 18L).toInt())
+        var pos = 0
+        if (flags and 4 != 0) {
+            if (extra.size < 2) return null
+            pos = 2 + (extra[0].toInt() and 255) + ((extra[1].toInt() and 255) shl 8)
+            if (pos > extra.size) return null
+        }
+        for (flag in intArrayOf(8, 16)) {
+            if (flags and flag == 0) continue
+            while (pos < extra.size && extra[pos] != 0.toByte()) pos++
+            if (pos == extra.size) return null
+            pos++
+        }
+        if (flags and 2 != 0) {
+            if (pos + 2 > extra.size) return null
+            val crc = CRC32().apply { update(header); update(extra, 0, pos) }.value.toInt()
+            if (extra[pos] != crc.toByte() || extra[pos + 1] != (crc ushr 8).toByte()) return null
+            pos += 2
+        }
+        return 10L + pos
+    }
 
     fun probe(source: RandomAccessSource, layout: StoredArchive, decodedLength: Long,
-              isCancelled: () -> Boolean): List<Candidate> {
+              isCancelled: () -> Boolean): List<MoltFrame.Projection> {
         val packedSize = source.length
         if (packedSize !in 20L..MAX_SOURCE || decodedLength > MAX_WORK ||
             layout.tarLabelPrefix.isNotEmpty() || layout.entries.size < 2) return emptyList()
-        val header = LowSpaceZipFormat.readBytes(source, 0, 10)
-        // Only the fixed RFC 1952 header, with no optional fields.
-        if (header[0] != 0x1f.toByte() || header[1] != 0x8b.toByte() ||
-            header[2] != 8.toByte() || header[3] != 0.toByte()) return emptyList()
+        val payloadStart = deflateStart(source) ?: return emptyList()
         fun check() {
             if (isCancelled()) throw LowSpaceException(LowSpaceFailure.CANCELLED, "Gzip projection paused")
         }
-        val starts = HashMap<Long, Int>()
+        val starts = java.util.TreeMap<Long, Int>()
         layout.entries.forEachIndexed { index, member ->
             if (starts.put(member.memberStartOffset, index) != null) return emptyList()
         }
         val candidates = ArrayList<Long>()
         val input = ByteArray(CHUNK)
-        var packed = 10L
+        var packed = payloadStart
         var word = 0
         var packedBudget = MAX_WORK
         while (packed < packedSize - 8) {
@@ -54,10 +96,10 @@ internal object MoltGzipProjection {
             source.readFully(packed, input, 0, n)
             for (i in 0 until n) {
                 word = (word shl 8) or (input[i].toInt() and 255)
-                if (word == 0x0000ffff && packed + i + 1 >= 14 &&
+                if (word == 0x0000ffff && packed + i + 1 >= payloadStart + 4 &&
                     packed + i + 1 < packedSize - markerSize) {
                     val boundary = packed + i + 1
-                    packedBudget -= boundary - 10
+                    packedBudget -= boundary - payloadStart
                     if (candidates.size == MAX_CANDIDATES || packedBudget < 0) return emptyList()
                     candidates += boundary
                 }
@@ -66,14 +108,14 @@ internal object MoltGzipProjection {
         }
         val output = ByteArray(CHUNK)
         var decodedBudget = MAX_WORK
-        val results = ArrayList<Candidate>()
+        val results = ArrayList<MoltFrame.Projection>()
         try {
             for (boundary in candidates) {
                 check()
                 val inflater = Inflater(true)
                 val crc = CRC32()
                 val digest = sha256Digest()
-                var position = 10L
+                var position = payloadStart
                 var length = 0L
                 var appended = false
                 var valid = true
@@ -109,15 +151,17 @@ internal object MoltGzipProjection {
                     if (!valid || !appended || !inflater.finished() || inflater.remaining != 0 ||
                         position != boundary || length < eof.size) continue
                     val prefixLength = length - eof.size
-                    val index = starts[prefixLength] ?: continue
-                    if (index !in 1 until layout.entries.size) continue
+                    val next = starts.ceilingEntry(prefixLength) ?: continue
+                    val carry = next.key - prefixLength
+                    if (next.value == 0 || carry > MoltFrame.MAX_PROJECTION_CARRY ||
+                        boundary + markerSize + carry >= packedSize) continue
                     val marker = finalBlock + ByteArray(8).apply {
                         for (i in 0..3) {
                             this[i] = (crc.value ushr (8 * i)).toByte()
                             this[4 + i] = (length ushr (8 * i)).toByte()
                         }
                     }
-                    results += Candidate(index, boundary, prefixLength, digest.digest().toHex(), marker)
+                    results += MoltFrame.Projection(next.value, boundary, prefixLength, digest.digest().toHex(), marker, carry.toInt())
                 } catch (_: DataFormatException) {
                     // False positive in compressed data; never an authorization.
                 } finally {
@@ -126,29 +170,22 @@ internal object MoltGzipProjection {
             }
             if (source.length != packedSize) throw LowSpaceException(
                 LowSpaceFailure.SOURCE_CHANGED, "Compressed source length changed during projection")
-            return results.sortedBy { it.packed }
+            // Spend only the budget left after every historic aligned probe.
+            // Adding carry must not evict previously valid pending WAL cuts.
+            return results.filter { candidate ->
+                if (candidate.carry == 0) true else {
+                    val extraPacked = candidate.packed + markerSize + candidate.carry
+                    val extraDecoded = candidate.decoded + candidate.carry + eof.size
+                    if (extraPacked > packedBudget || extraDecoded > decodedBudget) false else {
+                        packedBudget -= extraPacked
+                        decodedBudget -= extraDecoded
+                        true
+                    }
+                }
+            }
         } finally {
             input.fill(0); output.fill(0)
         }
     }
 
-    /** Obtain prefix equality from the original fully verified native decode.
-     * Each candidate projection must match exact retained raw TAR bytes,
-     * including PAX/GNU metadata, padding and sparse representation. */
-    fun verify(candidates: List<Candidate>, decode: ((ByteArray, Int, Int) -> Unit) -> Unit): List<Candidate> {
-        if (candidates.isEmpty()) return emptyList()
-        val hashes = candidates.map { sha256Digest() }
-        var decoded = 0L
-        decode { bytes, at, count ->
-            candidates.forEachIndexed { i, candidate ->
-                val n = minOf(count.toLong(), (candidate.decoded - decoded).coerceAtLeast(0)).toInt()
-                if (n > 0) hashes[i].update(bytes, at, n)
-            }
-            decoded += count
-        }
-        return candidates.filterIndexed { i, candidate ->
-            hashes[i].update(eof)
-            decoded >= candidate.decoded && hashes[i].digest().toHex() == candidate.digest
-        }
-    }
 }

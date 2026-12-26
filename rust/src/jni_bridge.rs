@@ -2490,8 +2490,8 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceSt
     lowspace_stream_frame(env, source, sink, codec, None)
 }
 
-/// Return exact packed/decoded offsets at independently validated gzip member
-/// boundaries. The fixed-capacity Java array uses [count, packed, decoded, ...].
+/// Return exact packed/decoded offsets at validated gzip, bzip2, XZ, Zstd
+/// or LZ4 frame boundaries. The fixed-capacity Java array uses [count, packed, decoded, ...].
 /// Overflow disables the optional restart profile, not ordinary decoding.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceStreamFrameRestarts<
@@ -2627,7 +2627,7 @@ fn lowspace_stream_frame<'local>(
                 if head.is_empty() {
                     break;
                 }
-                if restarts.is_some() && codec == 1 && !restart_overflow {
+                if restarts.is_some() && !restart_overflow {
                     if restart_index.len() == 1 + 2 * MAX_RESTARTS {
                         restart_overflow = true;
                         restart_index.truncate(1);
@@ -2655,11 +2655,37 @@ fn lowspace_stream_frame<'local>(
                     }
                     3 => {
                         pump_frame(
-                            lzma_rust2::XzReader::new_mem_limit(&mut reader, true, 32 * 1024),
+                            lzma_rust2::XzReader::new_mem_limit(
+                                &mut reader,
+                                restarts.is_none(),
+                                32 * 1024,
+                            ),
                             |d| d.inner_mut(),
                             &sink,
                             &mut decoded,
                         )?;
+                        if restarts.is_some() {
+                            // The single-stream reader ends at its verified footer.
+                            // Stream padding belongs to the retained prefix. The
+                            // next iteration validates the next complete XZ header.
+                            use std::io::BufRead;
+                            let padding_start = reader.consumed;
+                            loop {
+                                let zeros = reader
+                                    .fill_buf()
+                                    .ok()?
+                                    .iter()
+                                    .take_while(|&&b| b == 0)
+                                    .count();
+                                if zeros == 0 {
+                                    break;
+                                }
+                                reader.consume(zeros);
+                            }
+                            if !(reader.consumed - padding_start).is_multiple_of(4) {
+                                return None;
+                            }
+                        }
                     }
                     4 if head.starts_with(&[0x28, 0xb5, 0x2f, 0xfd]) => {
                         let mut decoder = zstd::stream::read::Decoder::with_buffer(&mut reader)

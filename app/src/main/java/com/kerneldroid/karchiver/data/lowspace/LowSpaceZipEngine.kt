@@ -172,7 +172,7 @@ class LowSpaceZipEngine(
         return record.pending().copy(partialOutputIdentity=identity)
     }
     private fun partialEngine(progress: (LowSpaceProgress) -> Unit, cancel: () -> Boolean) =
-        MoltPartialGzip(partialJournal, stageLedger, journal, limits, ::queryFreeBytes, progress, cancel, committedOutputObserver)
+        MoltPartialStream(partialJournal, stageLedger, journal, limits, ::queryFreeBytes, progress, cancel, committedOutputObserver)
 
     // A local observer may collect exact files after durable commit. It is
     // never a participant in the cut or recovery proof.
@@ -575,11 +575,11 @@ class LowSpaceZipEngine(
                     ).use { frame ->
                         checkCancellation(isCancelled)
                         val ordinary = inspectStored(archive, destDir, src, freeBytes, kind, frame)
-                        if (kind == LowSpaceFormatKind.GZIP && archiveAccess == null &&
-                            MoltPartialGzip.eligible(frame, src.length) &&
-                            MoltPartialGzip.denseSource(archive.canonicalFile,pinned.identity(),src.length) &&
+                        if (kind.standaloneFrame && archiveAccess == null &&
+                            MoltPartialStream.eligible(frame, src, kind) &&
+                            MoltPartialStream.denseSource(archive.canonicalFile,pinned.identity(),src.length) &&
                             Files.notExists(File(destDir.canonicalFile, archive.name.substringBeforeLast('.')).toPath(), LinkOption.NOFOLLOW_LINKS)) {
-                            val low = minOf(ordinary.lowSpaceRequiredBytes, MoltPartialGzip.estimate(frame, src.length))
+                            val low = minOf(ordinary.lowSpaceRequiredBytes, MoltPartialStream.estimate(frame, src.length, destDir.canonicalFile))
                             ordinary.copy(lowSpaceRequiredBytes=low, copyFallbackRequiredBytes=ordinary.copyFallbackRequiredBytes)
                         } else ordinary
                     }
@@ -792,15 +792,15 @@ class LowSpaceZipEngine(
         val reserve = computeReserveBytes(0L, parsed.archiveSize)
         val peak = ReversePeak()
         val recoveryGroups = parsed.rarRecovery?.groups ?: parsed.rarLegacyRecovery?.groups
-        if (frame != null && frame.gzipCut(parsed.entries.size, parsed.archiveSize) != null) {
-            // Each accepted gzip restart retires a real compressed suffix.
+        if (frame != null && frame.frameCut(parsed.entries.size, parsed.archiveSize) != null) {
+            // Each accepted frame restart retires a real compressed suffix.
             // This is a logical allocation estimate; live free-space checks
             // still gate every staging batch on the actual destination volume.
             var retained = parsed.entries.size
             var packedSize = parsed.archiveSize
             val markerBytes = checkNotNull(MoltFrame.trailer(kind)).size
             while (retained > 0) {
-                val cut = frame.gzipCut(retained, packedSize)
+                val cut = frame.frameCut(retained, packedSize)
                 val start = cut?.retained ?: 0
                 val after = (cut?.boundary ?: 0L) + (cut?.marker?.size ?: markerBytes)
                 val costs = parsed.entries.subList(start, retained)
@@ -937,7 +937,7 @@ class LowSpaceZipEngine(
         val opened = try {
             if (partialJournal.recognizes()) {
                 if (archiveAccess != null || explicitVolumePaths != null) throw LowSpaceException(
-                    LowSpaceFailure.SOURCE_CHANGED, "Partial gzip recovery requires the original direct path")
+                    LowSpaceFailure.SOURCE_CHANGED, "Partial stream recovery requires the original direct path")
                 return partialEngine(onProgress,isCancelled).resume(partialJournal.read(), expectedArchive,
                     expectedDestination, expectedGeneration, expectedDirectIdentity)
             }
@@ -1382,14 +1382,14 @@ class LowSpaceZipEngine(
                             kind, src, limits, isCancelled = isCancelled
                         ).use { frame ->
                             val direct = (src as? PinnedSource)?.directAccess()
-                            if (kind == LowSpaceFormatKind.GZIP && continuation == null && direct != null &&
-                                archiveAccess == null && MoltPartialGzip.eligible(frame, src.length) &&
-                                MoltPartialGzip.denseSource(archiveCanonical,src.identity(),src.length) &&
+                            if (kind.standaloneFrame && continuation == null && direct != null &&
+                                archiveAccess == null && MoltPartialStream.eligible(frame, src, kind) &&
+                                MoltPartialStream.denseSource(archiveCanonical,src.identity(),src.length) &&
                                 Files.notExists(File(destCanonical, archiveCanonical.name.substringBeforeLast('.')).toPath(), LinkOption.NOFOLLOW_LINKS) &&
                                 queryFreeBytes(destCanonical) < inspectStored(archiveCanonical,destCanonical,src,
                                     queryFreeBytes(destCanonical),kind,frame).normalRequiredBytes &&
-                                queryFreeBytes(destCanonical) >= MoltPartialGzip.estimate(frame,src.length)) {
-                                partialEngine(progressSink,isCancelled).start(direct,destCanonical,frame,deleteSource)
+                                queryFreeBytes(destCanonical) >= MoltPartialStream.estimate(frame,src.length,destCanonical)) {
+                                partialEngine(progressSink,isCancelled).start(direct,destCanonical,frame,deleteSource,kind)
                             } else runStored(
                                 kind, null, archiveCanonical, destCanonical, src, deleteSource,
                                 checkpoint, progressSink, isCancelled, frame
@@ -1917,12 +1917,12 @@ class LowSpaceZipEngine(
             val window = MoltBatchWindow(freeNow, reserve)
             val batch = ArrayList<StoredMember>()
             var end = retained
-            val gzipCut = frame?.gzipCut(retained, oldSize)
+            val frameCut = frame?.frameCut(retained, oldSize)
             if (frame != null) {
                 // Stateful frames remain indivisible. A proved independent
-                // gzip restart may retire only the complete TAR-record suffix.
+                // frame restart may retire only the complete TAR-record suffix.
                 // Replay always consumes logical TAR bytes in physical order.
-                batch.addAll(parsed.entries.subList(gzipCut?.retained ?: 0, retained))
+                batch.addAll(parsed.entries.subList(frameCut?.retained ?: 0, retained))
                 end = 0
             }
             while (end > 0) {
@@ -1960,7 +1960,7 @@ class LowSpaceZipEngine(
             val rar = kind == LowSpaceFormatKind.RAR
             val sevenZ = kind == LowSpaceFormatKind.SEVEN_Z
             val boundary = when {
-                frame != null -> gzipCut?.boundary ?: 0L
+                frame != null -> frameCut?.boundary ?: 0L
                 sevenZ -> batch.last().memberStartOffset
                 newRetained > 0 -> batch.last().memberStartOffset
                 rar -> parsed.rarEmptyBoundary
@@ -1983,7 +1983,7 @@ class LowSpaceZipEngine(
                 protectedRarTrailer != null -> protectedRarTrailer
                 recoveryCut != null -> recoveryCut.trailer
                 legacyRecoveryTrailer != null -> legacyRecoveryTrailer
-                frame != null -> gzipCut?.marker ?: frame.replacementTrailer ?: checkNotNull(MoltFrame.trailer(kind))
+                frame != null -> frameCut?.marker ?: frame.replacementTrailer ?: checkNotNull(MoltFrame.trailer(kind))
                 sevenZTrailer != null -> sevenZTrailer.bytes
                 parsed.rarVolumeSet -> MoltRar5Volumes.endHeader
                 parsed.rar5 -> LowSpaceRar5.endHeader
@@ -2035,7 +2035,7 @@ class LowSpaceZipEngine(
             // The durable v4 full-prefix digest also binds every retained
             // compressed byte for independently framed TAR cuts. This scan
             // proves complete old-source equality against decoded preflight.
-            val framedSnapshot = if (gzipCut != null) captureHiddenCutSource(
+            val framedSnapshot = if (frameCut != null) captureHiddenCutSource(
                 src, boundary, newSize, oldSize, trailer, checkNotNull(frame).packedDigest, isCancelled
             ) else null
             val brotliSnapshot = expectedBrotliSha?.let {
@@ -2416,7 +2416,7 @@ class LowSpaceZipEngine(
                 checkpointCommittedCutOrPause(activeGeneration, intent, isCancelled)
                 reclaimed = reclaimedNow
                 parsedSize = newSize
-                if (gzipCut != null) {
+                if (frameCut != null) {
                     // The next batch is based only on the authenticated valid
                     // compressed remainder, never on stale source offsets.
                     val next = MoltFrame.open(kind, src, limits, isCancelled)
@@ -2777,7 +2777,7 @@ class LowSpaceZipEngine(
     }
 
     /** Decode the reconstructed *original* without a spool. An independent
-     * gzip restart must coincide with the exact first removed TAR record;
+     * frame restart must coincide with the exact first removed TAR record;
      * all removed logical member hashes (including sparse zeros) must match.
      * Already-shortened sources cannot re-prove removed bytes retrospectively. */
     private fun verifyFrameRecoveryMembers(
@@ -2790,7 +2790,7 @@ class LowSpaceZipEngine(
                 LowSpaceFailure.VERIFY_FAILED, "Compressed TAR label would change; restore the original cut")
             val retained = intent.remainingEntries
             if (retained !in 0 until layout.entries.size ||
-                (retained > 0 && !frame.provesGzipCut(retained, intent.boundary,
+                (retained > 0 && !frame.provesFrameCut(retained, intent.boundary,
                     checkNotNull(intent.replacement.smallBytes(MoltFrame.maxLabelTrailer))))) {
                 throw LowSpaceException(LowSpaceFailure.JOURNAL_CORRUPT, "Compressed frame cut boundary or remaining member count")
             }
@@ -2856,17 +2856,23 @@ class LowSpaceZipEngine(
         }
         val frameTrailer = MoltFrame.trailer(intent.formatKind)
         val frameLabel = if (frameTrailer != null) {
-            val partialGzipTar = intent.formatKind == LowSpaceFormatKind.TAR_GZ &&
+            val partialTar = MoltFrame.hasTarRestarts(intent.formatKind) &&
                 intent.remainingEntries > 0 && intent.boundary > 0 &&
                 intent.historySha.isNotEmpty() && intent.historyStart == 0L && intent.historyHeaderBytes == 0
-            if ((!partialGzipTar && (intent.remainingEntries != 0 || intent.boundary != 0L)) ||
+            if ((!partialTar && (intent.remainingEntries != 0 || intent.boundary != 0L)) ||
                 intent.prefix.isNotEmpty() || intent.oldPrefix.isNotEmpty())
                 throw LowSpaceException(LowSpaceFailure.JOURNAL_CORRUPT, "Invalid compressed frame restart evidence")
-            val maximum = if (intent.formatKind == LowSpaceFormatKind.TAR_GZ) MoltFrame.maxLabelTrailer else frameTrailer.size
+            val maximum = when (intent.formatKind) {
+                LowSpaceFormatKind.TAR_GZ -> MoltFrame.maxLabelTrailer
+                LowSpaceFormatKind.TAR_ZST -> MoltZstdProjection.markerLimit
+                else -> frameTrailer.size
+            }
             val marker = intent.replacement.smallBytes(maximum) ?: throw LowSpaceException(
                 LowSpaceFailure.JOURNAL_CORRUPT, "Oversized compressed frame remainder")
-            if (partialGzipTar) {
-                if (!marker.contentEquals(frameTrailer) && !MoltGzipProjection.validMarker(marker))
+            if (partialTar) {
+                if (!marker.contentEquals(frameTrailer) &&
+                    !(intent.formatKind == LowSpaceFormatKind.TAR_GZ && MoltGzipProjection.validMarker(marker)) &&
+                    !(intent.formatKind == LowSpaceFormatKind.TAR_ZST && MoltZstdProjection.validMarker(marker)))
                     throw LowSpaceException(LowSpaceFailure.JOURNAL_CORRUPT, "Invalid compressed TAR projection marker")
                 byteArrayOf()
             } else MoltFrame.verifiedRemainderLabel(intent.formatKind, marker, intent.deleteEmptyZip, limits, isCancelled)
@@ -3422,7 +3428,7 @@ class LowSpaceZipEngine(
     }
 
     /** Read-only projection of the recorded trailer over the source, used to validate format layout. */
-    private class TrailerView(
+    internal class TrailerView(
         private val original: RandomAccessSource,
         private val boundary: Long,
         private val trailer: MoltCutWindow,
