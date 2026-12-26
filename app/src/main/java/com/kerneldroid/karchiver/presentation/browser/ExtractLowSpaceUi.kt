@@ -38,6 +38,8 @@ import com.kerneldroid.karchiver.data.lowspace.LowSpacePhase
 import com.kerneldroid.karchiver.data.lowspace.LowSpacePlan
 import com.kerneldroid.karchiver.data.lowspace.LowSpaceProgress
 import com.kerneldroid.karchiver.data.lowspace.LowSpaceRunResult
+import com.kerneldroid.karchiver.data.lowspace.MoltRecoveryStage
+import com.kerneldroid.karchiver.data.lowspace.PendingLowSpaceJob
 import com.kerneldroid.karchiver.presentation.components.AppSymbols
 import com.kerneldroid.karchiver.presentation.components.Icon
 import java.io.File
@@ -238,6 +240,12 @@ internal fun EngineSpaceCheckContent(
                         )
                     }
                 }
+                Text(
+                    text = stringResource(R.string.low_space_check_estimate_note),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 2.dp)
+                )
                 if (hasCopyFallback) {
                     Text(
                         text = stringResource(R.string.low_space_check_copy_fallback_note),
@@ -433,6 +441,15 @@ internal fun UnifiedSpaceAndLowSpaceCard(
         }
     }
 }
+
+// CUT_INTENT may record a future archive length, before the physical cut is confirmed.
+@Composable
+internal fun savedMoltStats(job: PendingLowSpaceJob): String =
+    if (job.recoveryStage == MoltRecoveryStage.CUT_INTENT) {
+        stringResource(R.string.low_space_zip_pending_stats, job.filesDone, job.filesTotal)
+    } else {
+        stringResource(R.string.low_space_zip_stats, job.filesDone, job.filesTotal, formatBytes(job.reclaimedBytes))
+    }
 
 @Composable
 internal fun LowSpaceRunContent(

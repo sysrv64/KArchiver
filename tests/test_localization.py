@@ -230,6 +230,37 @@ class TestLocalization(unittest.TestCase):
 
         self.assertEqual(mismatches, [], "Format specifier mismatches:\n" + "\n".join(mismatches))
 
+    def test_molt_space_wording_distinguishes_archive_size_from_free_space(self) -> None:
+        locales = {
+            "values": (self.base_data, "archive size", "destination", "pending verification",
+                       "no space is reserved", "other storage volumes does not count"),
+            "values-ru": (self.locale_data["values-ru"], "размер", "назначения", "проверить",
+                          "место не резервируется", "на других томах, не учитывается"),
+            "values-zh": (self.locale_data["values-zh"], "大小", "目标卷", "尚待验证",
+                          "不会预留空间", "其他存储卷释放的空间不计入"),
+        }
+        for locale, (data, size, dest, pending, reserved, other) in locales.items():
+            with self.subTest(locale=locale):
+                strings = data["strings"]
+                for key, specs in (
+                    ("low_space_zip_stats", ["%1$d", "%2$d", "%3$s"]),
+                    ("low_space_zip_done_deleted", ["%1$d", "%2$s"]),
+                    ("low_space_zip_done_kept", ["%1$d", "%2$s"]),
+                ):
+                    value = strings[key][0].casefold()
+                    self.assertIn(size, value)
+                    self.assertEqual(extract_format_specifiers(value), specs)
+                value = strings["low_space_zip_pending_stats"][0].casefold()
+                self.assertIn(size, value)
+                self.assertIn(pending, value)
+                # An interrupted cut can still be pending; never format its prospective bytes.
+                self.assertEqual(extract_format_specifiers(value), ["%1$d", "%2$d"])
+                for key in ("low_space_zip_free_now", "low_space_check_label_available"):
+                    self.assertIn(dest, strings[key][0].casefold())
+                note = strings["low_space_check_estimate_note"][0].casefold()
+                for text in (reserved, other, dest):
+                    self.assertIn(text, note)
+
     def test_locales_config_matches_resource_dirs(self) -> None:
         self.assertTrue(LOCALES_CONFIG.is_file(), f"Missing {LOCALES_CONFIG.relative_to(REPO_ROOT)}")
         root = ET.parse(LOCALES_CONFIG).getroot()

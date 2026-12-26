@@ -721,12 +721,7 @@ internal fun BrowserExtractFlows(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
-                                        stringResource(
-                                            R.string.low_space_zip_stats,
-                                            saved.job.filesDone,
-                                            saved.job.filesTotal,
-                                            formatBytes(saved.job.reclaimedBytes)
-                                        ),
+                                        savedMoltStats(saved.job),
                                         style = MaterialTheme.typography.bodySmall
                                     )
                                 }
@@ -1172,8 +1167,7 @@ internal fun BrowserExtractFlows(
                                         Text(stringResource(R.string.browser_destination), style = MaterialTheme.typography.labelLarge)
                                         Text(shown.destDir, style = MaterialTheme.typography.bodyMedium)
                                         Text(
-                                            stringResource(R.string.low_space_zip_stats, shown.filesDone, shown.filesTotal,
-                                                formatBytes(shown.reclaimedBytes)),
+                                            savedMoltStats(shown),
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )

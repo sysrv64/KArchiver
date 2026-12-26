@@ -42,6 +42,30 @@ internal class MoltAnchorReclaimForecast private constructor(
         return Math.addExact(freed(part, length), freedSuffix[index + 1])
     }
 
+    // Use the largest unit proved on this device for fresh output allocation;
+    // the executor still uses its own, potentially smaller, batching estimate.
+    private val outputUnit = parts.maxOf { it.unit ?: 4096L }
+    fun outputAllocation(bytes: Long): Long =
+        if (bytes == 0L) 0L else Math.multiplyExact((bytes - 1L) / outputUnit + 1L, outputUnit)
+
+    // Two disjoint writes (start header and retained index) may each straddle
+    // allocation units on several physical files. Allow both endpoint blocks
+    // per write and per credited file; do not rely on overwrites being in-place.
+    private val twoWriteSlop = parts.sumOf { (it.unit ?: 0L) * 4L }
+
+    /** Lower bound after an already committed raw 7z cut. Re-encoding the
+     * retained index (including a protected index) is bounded by the parser's
+     * index budget. Do not use the old encoded size: it can be far smaller.
+     * Leave headroom for *another* prefix and index rewrite before the next
+     * truncate; never use retirement on another filesystem as write credit. */
+    fun rawSevenZ(boundary: Long, indexBudget: Long): Long {
+        if (rawCapacity == null || boundary < LowSpaceSevenZ.PREFIX_SIZE ||
+            indexBudget <= 0L || indexBudget > totalLength - boundary) return 0L
+        val freed = raw(boundary + indexBudget)
+        return ((freed - indexBudget).coerceAtLeast(0L) -
+            LowSpaceSevenZ.PREFIX_SIZE - twoWriteSlop).coerceAtLeast(0L)
+    }
+
     /** Classic ZIP keeps the split marker plus logical data prefix on numbered
      * volumes; the replacement directory is always in the final physical file.
      * Return null when this conservative projected trailer would not fit. */

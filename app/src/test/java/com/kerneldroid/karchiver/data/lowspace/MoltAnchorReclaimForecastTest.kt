@@ -50,6 +50,28 @@ class MoltAnchorReclaimForecastTest {
         assertNull(classic.classic(16384, 8192))
     }
 
+    @Test fun rawSevenZKeepsTheIndexAndNextHeaderWritesOutOfAnchorCredit() {
+        val mib = 1024L * 1024L
+        val anchor = ProofPart(1, 16L * mib, 4096)
+        val other = ProofPart(2, 16L * mib, null) { fail("Foreign extent probe") }
+        val f = checkNotNull(MoltAnchorReclaimForecast.capture(listOf(anchor, other, anchor), 1, 16L * mib) {})
+        assertEquals(0L, f.rawSevenZ(47L * mib, 4L * mib)) // No guaranteed cut.
+        assertEquals(0L, f.rawSevenZ(0, 4L * mib))
+        // At 16 and 24 MiB the worst-case index ends in the foreign part.
+        // Only the 16 MiB final anchor part funds either transition.
+        val credit = f.rawSevenZ(16L * mib, 4L * mib)
+        assertEquals(credit, f.rawSevenZ(24L * mib, 4L * mib))
+        assertEquals(16L * mib - (4L * mib + 32L + 2L * 4 * 4096), credit)
+        // The index can cross onto an anchor part. Credit only full blocks
+        // beyond its maximum extent, never the unrewritten raw boundary.
+        assertEquals(credit - 2L * mib, f.rawSevenZ(30L * mib, 4L * mib))
+        val wide = checkNotNull(MoltAnchorReclaimForecast.capture(
+            listOf(ProofPart(1, 16L * mib, 65536), other), 1, 16L * mib) {})
+        assertEquals(0L, wide.outputAllocation(0L))
+        assertEquals(65536L, wide.outputAllocation(4096L))
+        assertEquals(131072L, wide.outputAllocation(65537L))
+    }
+
     private val count = 16
     private val capacity = 512 * 1024
     private fun data(i: Int, sparse: Boolean): ByteArray =

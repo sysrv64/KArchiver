@@ -559,7 +559,7 @@ class LowSpaceZipEngine(
                     LowSpaceFormatKind.TAR, LowSpaceFormatKind.RAR, LowSpaceFormatKind.SEVEN_Z -> withRecoveryPassword(password) { pw ->
                         inspectStored(archive, destDir, src, freeBytes, kind, password = pw,
                             splitCapacity = pinned.splitAccess?.segmentCapacity, creditReclaim = pinned.splitAccess?.spansDevices != true,
-                            anchorForecast = if (kind == LowSpaceFormatKind.RAR)
+                            anchorForecast = if (kind == LowSpaceFormatKind.RAR || kind == LowSpaceFormatKind.SEVEN_Z)
                                 pinned.splitAccess?.anchorReclaimForecast { checkCancellation(isCancelled) } else null,
                             checkCancelled = { checkCancellation(isCancelled) })
                     }
@@ -808,6 +808,8 @@ class LowSpaceZipEngine(
                 packedSize = after
                 retained = start
             }
+        } else if (kind == LowSpaceFormatKind.SEVEN_Z && !creditReclaim && anchorForecast != null) {
+            projectMixedSevenZPeak(parsed.entries, anchorForecast, peak, checkCancelled)
         } else if (recoveryGroups != null) {
             for (group in recoveryGroups.asReversed()) {
                 val costs = parsed.entries.subList(group.start, group.end)
@@ -836,9 +838,14 @@ class LowSpaceZipEngine(
                 )
             }
         }
-        val markedReserve = safeAdd(reserve,
-            markerAllowance(parsed.entries.asSequence().filterNot { it.isDirectory }.map { it.size },
-                LowSpaceZipJournal.MAX_ATOMIC_OUTPUTS))
+        val sizes = parsed.entries.asSequence().filterNot { it.isDirectory }.map { it.size }
+        val marks = if (kind == LowSpaceFormatKind.SEVEN_Z && !creditReclaim && anchorForecast != null) {
+            val count = sizes.count {
+                anchorForecast.outputAllocation(it + MoltStageLedger.MARKER_BYTES) > anchorForecast.outputAllocation(it)
+            }.coerceAtMost(LowSpaceZipJournal.MAX_ATOMIC_OUTPUTS)
+            count * anchorForecast.outputAllocation(1L)
+        } else markerAllowance(sizes, LowSpaceZipJournal.MAX_ATOMIC_OUTPUTS)
+        val markedReserve = safeAdd(reserve, marks)
         val normalNeed = safeAdd(peak.outputBytes, markedReserve)
         val lowNeed = safeAdd(peak.peakBytes, markedReserve)
         return LowSpacePlan(
@@ -861,6 +868,50 @@ class LowSpaceZipEngine(
             copyFallbackRequiredBytes = safeAdd(peak.copyPeakBytes, markedReserve),
             retainsArchiveMetadata = parsed.rarUserMetadata || parsed.tarLabelPrefix.isNotEmpty()
         )
+    }
+
+    /** No credit from the current staging batch, even if that batch contains
+     * multiple folders. The actual window uses live free space and may be
+     * smaller than these hard byte/file ceilings. An oversized solid folder
+     * consumes its own batch; its output is never treated as a series of cuts. */
+    private fun projectMixedSevenZPeak(
+        entries: List<StoredMember>, forecast: MoltAnchorReclaimForecast, peak: ReversePeak, checkCancelled: () -> Unit
+    ) {
+        val budget = LowSpaceSevenZ.indexBudget().toLong()
+        var credited = 0L
+        var end = entries.size
+        while (end > 0) {
+            checkCancelled()
+            val first = end - entries[end - 1].substream - 1
+            val group = entries.subList(first, end)
+            var staged = group.sumOf { if (it.isDirectory) 0L else stagingBytes(it.size) }
+            val cost = group.sumOf { if (it.isDirectory) 0L else forecast.outputAllocation(it.size) }
+            var largest = group.maxOf { if (it.isDirectory) 0L else forecast.outputAllocation(it.size) }
+            var prior = end
+            while (prior < entries.size && prior - first < MoltBatchWindow.MAX_FILES) {
+                val entry = entries[prior]
+                val extra = if (entry.isDirectory) 0L else stagingBytes(entry.size)
+                if (extra > MoltBatchWindow.MAX_BYTES - staged) break
+                staged += extra
+                largest = maxOf(largest, if (entry.isDirectory) 0L else forecast.outputAllocation(entry.size))
+                prior++
+            }
+            // This member cannot still be in the current batch. If the bound
+            // lands inside a folder, memberStartOffset is the whole folder's
+            // start: the executor never splits that atomic group across cuts.
+            if (prior < entries.size) {
+                val cumulative = forecast.rawSevenZ(entries[prior].memberStartOffset, budget)
+                if (cumulative > credited) {
+                    // rawSevenZ may leave a non-aligned rewrite allowance.
+                    // Keep the running counter in the same units as ReversePeak.
+                    val delta = (cumulative - credited) / STORAGE_BLOCK * STORAGE_BLOCK
+                    peak.credit(delta)
+                    credited += delta
+                }
+            }
+            peak.append(cost, reclaimed = 0L, copyBytes = largest)
+            end = first
+        }
     }
 
     fun resumePendingJob(
@@ -4514,6 +4565,10 @@ class LowSpaceZipEngine(
             outputBytes += rounded
             peakBytes = maxOf(peakBytes, outputBytes - reclaimedBytes)
             copyPeakBytes = maxOf(copyPeakBytes, outputBytes - reclaimedBytes + blockBytes(copyBytes))
+            credit(reclaimed)
+        }
+
+        fun credit(reclaimed: Long) {
             reclaimedBytes += (reclaimed / STORAGE_BLOCK) * STORAGE_BLOCK
         }
     }

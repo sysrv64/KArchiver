@@ -9,7 +9,7 @@ internal class MoltBatchWindow(free: Long, reserve: Long) {
 
     // Spend more of a small window to amortize trailer writes. Bound pause latency
     // on roomy volumes and leave room for one copy if rename and link both fail.
-    private val budget = (available / 4).coerceIn(128L * 1024, 32L * 1024 * 1024)
+    private val budget = (available / 4).coerceIn(128L * 1024, MAX_BYTES)
 
     fun include(bytes: Long, files: Int = 1, largestFile: Long = bytes): Boolean {
         require(bytes >= 0)
@@ -27,5 +27,6 @@ internal class MoltBatchWindow(free: Long, reserve: Long) {
 
     companion object {
         const val MAX_FILES = 64
+        const val MAX_BYTES = 32L * 1024 * 1024
     }
 }

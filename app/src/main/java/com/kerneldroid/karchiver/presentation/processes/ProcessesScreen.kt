@@ -5,6 +5,7 @@
 
 package com.kerneldroid.karchiver.presentation.processes
 
+import com.kerneldroid.karchiver.presentation.browser.savedMoltStats
 import com.kerneldroid.karchiver.presentation.components.AppSymbols
 import com.kerneldroid.karchiver.presentation.components.AppSymbol
 import com.kerneldroid.karchiver.presentation.components.Icon
@@ -369,7 +370,7 @@ private fun MoltRecoveryRow(
                 }
                 Text(job.destDir, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Text(
-                    stringResource(R.string.low_space_zip_stats, job.filesDone, job.filesTotal, formatBytes(job.reclaimedBytes)),
+                    savedMoltStats(job),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
