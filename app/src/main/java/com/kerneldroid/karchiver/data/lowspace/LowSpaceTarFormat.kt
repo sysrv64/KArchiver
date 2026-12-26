@@ -26,7 +26,7 @@ internal data class StoredMember(
     val rarReplayIndex: Int = -1,
     val rarReplayBytes: Long = 0,
     val rarReplayStart: Long = -1,
-    /** GNU PAX 1.0 sparse extents, in logical offset/length pairs. */
+    /** GNU PAX sparse extents, in logical offset/length pairs. */
     val tarSparse: TarSparseLayout? = null
 )
 
@@ -41,7 +41,11 @@ internal class StoredArchive(
     val archiveSize: Long,
     val rar5: Boolean = false,
     /** Exact validated RAR block-header/geometry commitment. No file payloads. */
-    val rarStructureSha: String? = null
+    val rarStructureSha: String? = null,
+    /** Exclusive end of the RAR5 main header and any leading archive comment. */
+    val rar5EmptyBoundary: Long = LowSpaceRar5.PREFIX_SIZE,
+    val rarUserMetadata: Boolean = false,
+    val rarQuickOpen: LowSpaceRar5.QuickOpen? = null
 )
 
 private const val TAR_BLOCK = 512L
@@ -51,8 +55,8 @@ private const val TAR_BLOCK_INT = 512
  * Clean-room uncompressed POSIX/GNU TAR parser for backward tail-truncating extraction.
  *
  * Groups GNU LongName and supported POSIX PAX headers with their following member so
- * truncation never orphans layout metadata. GNU PAX 1.0 sparse maps are
- * validated before extraction; other sparse dialects, links and multi-volume
+ * truncation never orphans layout metadata. GNU PAX 0.1 and 1.0 sparse maps
+ * are validated before extraction; other sparse dialects, links and multi-volume
  * layouts remain unsupported.
  */
 internal object LowSpaceTarFormat {
@@ -158,25 +162,39 @@ internal object LowSpaceTarFormat {
                 throw LowSpaceException(LowSpaceFailure.BAD_FORMAT, "Truncated TAR member payload at offset $offset")
             }
 
-            val hasSparse = pendingPaxLocal.keys.any { it.startsWith("GNU.sparse.") }
-            val sparse = if (hasSparse) {
-                if (pendingPaxLocal["GNU.sparse.major"] != "1" ||
-                    pendingPaxLocal["GNU.sparse.minor"] != "0" ||
-                    pendingPaxLocal["GNU.sparse.name"].isNullOrEmpty() ||
-                    pendingGnuLongName != null || pendingPaxLocal.containsKey("path") ||
-                    typeFlag !in setOf('0', '\u0000')
+            val sparseFieldCount = pendingPaxLocal.keys.count { it.startsWith("GNU.sparse.") }
+            val sparse = if (sparseFieldCount != 0) {
+                val sparseName = pendingPaxLocal["GNU.sparse.name"]
+                val mapInHeader = sparseFieldCount == SPARSE_PAX_01_KEYS.size &&
+                    SPARSE_PAX_01_KEYS.all { it in pendingPaxLocal }
+                val mapInPayload = sparseFieldCount == SPARSE_PAX_10_KEYS.size &&
+                    SPARSE_PAX_10_KEYS.all { it in pendingPaxLocal } &&
+                    pendingPaxLocal["GNU.sparse.major"] == "1" && pendingPaxLocal["GNU.sparse.minor"] == "0"
+                val paxPath = pendingPaxLocal["path"]
+                val validFallback = paxPath == null || sparseName != null &&
+                    (mapInHeader && gnuSparseAlias(paxPath, sparseName) ||
+                        mapInPayload && gnuSparseTruncatedAlias(paxPath, sparseName, header))
+                if (sparseName.isNullOrEmpty() || (!mapInHeader && !mapInPayload) ||
+                    pendingGnuLongName != null || (typeFlag != '0' && typeFlag != '\u0000') ||
+                    !validFallback
                 ) throw LowSpaceException(LowSpaceFailure.UNSUPPORTED_METHOD, "Unsupported GNU sparse TAR layout")
-                val logicalSize = decimal(pendingPaxLocal["GNU.sparse.realsize"])
+                val logicalSize = decimal(pendingPaxLocal[if (mapInHeader) "GNU.sparse.size" else "GNU.sparse.realsize"])
                 if (logicalSize > limits.maxEntryBytes || logicalSize > limits.maxTotalBytes - totalUncompressed) {
                     throw LowSpaceException(LowSpaceFailure.RATIO_LIMIT_EXCEEDED, "Sparse TAR logical size exceeds limits")
                 }
                 val remainingExtents = MAX_SPARSE_EXTENTS_TOTAL - totalSparseExtents
-                parseSparseMap(source, dataOffset, effectiveSize, logicalSize, remainingExtents).also {
+                val layout = if (mapInHeader) {
+                    parseSparseHeaderMap(
+                        dataOffset, effectiveSize, logicalSize, remainingExtents,
+                        decimal(pendingPaxLocal["GNU.sparse.numblocks"]), pendingPaxLocal.getValue("GNU.sparse.map")
+                    )
+                } else parseSparseMap(source, dataOffset, effectiveSize, logicalSize, remainingExtents)
+                layout.also {
                     totalSparseExtents += it.extents.size / 2
                     // Holes can encode enormous zero ranges in very few bytes.
                     // Keep the existing logical expansion limit before hashing/staging.
                     LowSpaceZipFormat.checkCompressionRatio(
-                        pendingPaxLocal.getValue("GNU.sparse.name"), effectiveSize, logicalSize, limits
+                        sparseName, effectiveSize, logicalSize, limits
                     )
                 }
             } else null
@@ -249,6 +267,69 @@ internal object LowSpaceTarFormat {
     private fun invalidSparse(detail: String) =
         LowSpaceException(LowSpaceFailure.BAD_FORMAT, detail)
 
+    /**
+     * GNU PAX 0.1 sets a fallback path for non-sparse-aware tar readers,
+     * including a PAX path when the fallback does not fit ustar. Never
+     * treat that fallback as an output path. Require the exact GNU spelling
+     * if both path sources are present, not an unrelated competing name.
+     */
+    private fun gnuSparseAlias(alias: String, name: String): Boolean {
+        val components = alias.removePrefix("./").split('/')
+        if (components.size < 2) return false
+        val directory = components[components.lastIndex - 1]
+        if (!directory.startsWith("GNUSparseFile.")) return false
+        val pid = directory.removePrefix("GNUSparseFile.")
+        if (pid.isEmpty() || !pid.all { it in '0'..'9' }) return false
+        return (components.dropLast(2) + components.last()).joinToString("/") == name.removePrefix("./")
+    }
+
+    /** GNU tar's PAX 1.0 fallback can be the 100-byte ustar name field
+     * containing only the start of a very long directory. GNU-aware readers
+     * use the sparse name; a competing path unrelated to it remains invalid. */
+    private fun gnuSparseTruncatedAlias(alias: String, name: String, header: ByteArray): Boolean {
+        val nameFieldBytes = 100
+        val aliasBytes = alias.toByteArray(StandardCharsets.UTF_8)
+        val parentEnd = name.lastIndexOf('/') + 1
+        return aliasBytes.size == nameFieldBytes && alias.length <= parentEnd && name.startsWith(alias) &&
+            header[262] == 0.toByte() &&
+            "ustar".indices.all { header[257 + it] == "ustar"[it].code.toByte() } &&
+            header[345] == 0.toByte() && (0 until nameFieldBytes).all { header[it] == aliasBytes[it] }
+    }
+
+    /** GNU PAX 0.1 stores the comma-separated extent map in the PAX header,
+     * so the stored file's payload contains only the extent bytes. */
+    private fun parseSparseHeaderMap(
+        offset: Long,
+        packed: Long,
+        logical: Long,
+        remainingExtents: Int,
+        count: Long,
+        map: String
+    ): TarSparseLayout {
+        if (map.length.toLong() > MAX_SPARSE_MAP_BYTES || map.lastOrNull() == ',') {
+            throw invalidSparse("Truncated or oversized sparse header map")
+        }
+        var cursor = 0
+        val (extents, stored) = sparseExtents(count, packed, logical, remainingExtents) {
+            val start = cursor
+            var value = 0L
+            while (cursor < map.length && map[cursor] != ',') {
+                val digit = map[cursor++] - '0'
+                if (digit !in 0..9 || cursor - start > 19 || value > (Long.MAX_VALUE - digit) / 10L) {
+                    throw invalidSparse("Invalid or overflowing sparse extent number")
+                }
+                value = value * 10L + digit
+            }
+            if (cursor == start) throw invalidSparse("Empty sparse extent number")
+            if (cursor < map.length) cursor++
+            value
+        }
+        if (cursor != map.length || stored != packed) {
+            throw invalidSparse("Sparse header map count or packed payload size mismatch")
+        }
+        return TarSparseLayout(offset, logical, extents)
+    }
+
     /** GNU PAX 1.0 stores a decimal map at the start of the file's packed
      * payload. Read it strictly forwards, including zero padding to 512 bytes,
      * and require the extents to account for every remaining packed byte. */
@@ -286,7 +367,20 @@ internal object LowSpaceTarFormat {
                 value = value * 10L + digit
             }
         }
-        val count = number()
+        val (extents, stored) = sparseExtents(number(), packed, logical, remainingExtents) { number() }
+        if ((cursor until block.size).any { block[it] != 0.toByte() } || stored != packed - readBytes) {
+            throw invalidSparse("Sparse map padding or packed payload size mismatch")
+        }
+        return TarSparseLayout(offset + readBytes, logical, extents)
+    }
+
+    private inline fun sparseExtents(
+        count: Long,
+        packed: Long,
+        logical: Long,
+        remainingExtents: Int,
+        number: () -> Long
+    ): Pair<LongArray, Long> {
         if (count > minOf(MAX_SPARSE_EXTENTS_PER_MEMBER, remainingExtents).toLong()) {
             throw LowSpaceException(LowSpaceFailure.RATIO_LIMIT_EXCEEDED, "Sparse TAR extent count exceeds limits")
         }
@@ -305,10 +399,7 @@ internal object LowSpaceTarFormat {
             previousEnd = start + size
             stored += size
         }
-        if ((cursor until block.size).any { block[it] != 0.toByte() } || stored != packed - readBytes) {
-            throw invalidSparse("Sparse map padding or packed payload size mismatch")
-        }
-        return TarSparseLayout(offset + readBytes, logical, extents)
+        return extents to stored
     }
 
     /** Emit the original logical byte sequence; a staging writer may handle
@@ -483,7 +574,9 @@ internal object LowSpaceTarFormat {
         return size + (TAR_BLOCK - rem)
     }
 
-    private val SPARSE_PAX_KEYS = setOf("GNU.sparse.major", "GNU.sparse.minor", "GNU.sparse.name", "GNU.sparse.realsize")
+    private val SPARSE_PAX_10_KEYS = setOf("GNU.sparse.major", "GNU.sparse.minor", "GNU.sparse.name", "GNU.sparse.realsize")
+    private val SPARSE_PAX_01_KEYS = setOf("GNU.sparse.size", "GNU.sparse.numblocks", "GNU.sparse.name", "GNU.sparse.map")
+    private val SPARSE_PAX_KEYS = SPARSE_PAX_10_KEYS + SPARSE_PAX_01_KEYS
     private const val MAX_SPARSE_EXTENTS_PER_MEMBER = 8192
     private const val MAX_SPARSE_EXTENTS_TOTAL = 65536
     private const val MAX_SPARSE_MAP_BYTES = 512L * 1024

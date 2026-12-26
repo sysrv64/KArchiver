@@ -1,26 +1,90 @@
 package com.kerneldroid.karchiver.data.archive
 
-import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withTimeoutOrNull
 
-/** startForegroundService() only queues delivery. Do not let Molt open a source for
- * writing until ArchiveService has actually entered the foreground for this exact task. */
-internal object CooperativeForeground {
-    private val waiting = ConcurrentHashMap<Long, CompletableDeferred<Boolean>>()
+internal enum class CooperativeAdmission { READY, BUSY, UNAVAILABLE }
 
-    suspend fun awaitPromotion(id: Long, request: () -> Unit): Boolean {
-        val reply = CompletableDeferred<Boolean>()
-        check(waiting.putIfAbsent(id, reply) == null)
+internal class CooperativeArchiveBusyException : IllegalStateException("Another archive operation is active")
+
+/**
+ * startForegroundService() only queues delivery. Molt must hold an exclusive
+ * service-worker reservation before opening a source for writing. The
+ * reservation belongs to the operation rather than the service instance: if
+ * Android stops the service, the worker can finish its current atomic boundary.
+ */
+internal object CooperativeForeground {
+    private val lock = Any()
+    private val waiting = HashMap<Long, CompletableDeferred<CooperativeAdmission>>()
+    private val regularWorkers = HashSet<Long>()
+
+    @Volatile
+    private var maintenanceActive = false
+
+    val hasExclusiveWork: Boolean get() = maintenanceActive || activeTaskId != null
+
+    @Volatile
+    var activeTaskId: Long? = null
+        private set
+
+    suspend fun awaitPromotion(id: Long, request: () -> Unit): CooperativeAdmission {
+        val reply = CompletableDeferred<CooperativeAdmission>()
+        synchronized(lock) {
+            check(id !in waiting && id != activeTaskId)
+            waiting[id] = reply
+        }
+        var admission = CooperativeAdmission.UNAVAILABLE
         return try {
             request()
-            withTimeoutOrNull(10_000L) { reply.await() } == true
+            admission = withTimeoutOrNull(10_000L) { reply.await() } ?: CooperativeAdmission.UNAVAILABLE
+            admission
         } finally {
-            waiting.remove(id, reply)
+            synchronized(lock) {
+                waiting.remove(id, reply)
+                // A timeout/cancel may win immediately after acknowledgement.
+                // Never leave an unclaimed reservation behind in that case.
+                if (admission != CooperativeAdmission.READY && activeTaskId == id) activeTaskId = null
+            }
         }
     }
 
-    /** Returns true only once, for a live waiter whose promotion succeeded. */
-    fun acknowledge(id: Long, promoted: Boolean): Boolean =
-        waiting.remove(id)?.complete(promoted) == true && promoted
+    /** Returns true only for the exact live waiter that took the reservation. */
+    fun acknowledge(id: Long, promoted: Boolean, regularWorkPending: Boolean = false): Boolean = synchronized(lock) {
+        val reply = waiting.remove(id) ?: return@synchronized false
+        val admission = when {
+            !promoted -> CooperativeAdmission.UNAVAILABLE
+            regularWorkPending || regularWorkers.isNotEmpty() || hasExclusiveWork -> CooperativeAdmission.BUSY
+            else -> CooperativeAdmission.READY
+        }
+        if (admission == CooperativeAdmission.READY) activeTaskId = id
+        val granted = reply.complete(admission) && admission == CooperativeAdmission.READY
+        if (!granted && activeTaskId == id) activeTaskId = null
+        granted
+    }
+
+    /** Pin the real worker lifetime, not merely the task's queue or UI status. */
+    fun reserveRegular(id: Long): Boolean = synchronized(lock) {
+        !hasExclusiveWork && regularWorkers.add(id)
+    }
+
+    fun releaseRegular(id: Long) {
+        synchronized(lock) { regularWorkers.remove(id) }
+    }
+
+    /** Explicit journal rollback can write the source without a background task. */
+    suspend fun <T : Any> withMaintenance(action: suspend () -> T): T? {
+        synchronized(lock) {
+            if (hasExclusiveWork || regularWorkers.isNotEmpty()) return null
+            maintenanceActive = true
+        }
+        return try {
+            action()
+        } finally {
+            synchronized(lock) { maintenanceActive = false }
+        }
+    }
+
+    fun release(id: Long) = synchronized(lock) {
+        if (activeTaskId == id) activeTaskId = null
+    }
 }

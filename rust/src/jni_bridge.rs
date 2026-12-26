@@ -17,6 +17,7 @@ use jni::{Env, EnvUnowned};
 use serde::Serialize;
 
 use crate::backend;
+use crate::backend::sevenz::molt_codec::MoltSevenZDecoder;
 use crate::error::{ArchiveError, Result};
 use crate::format;
 use crate::io_util::{CODE_CANCELLED, CODE_OK, Limits, TaskGuard};
@@ -1935,6 +1936,12 @@ fn stream_codec<'local>(
                     pump_decoder(decoder, |d| &mut d.get_mut().0, sink, size)
                 }
 
+                -15 if filter == 0 => pump_decoder(
+                    crate::strict_deflate64::StrictDeflate64::new(reader),
+                    |d| d.inner_mut(),
+                    sink,
+                    size,
+                ),
                 4096..=33_554_432 => pump_filtered(
                     lzma_rust2::Lzma2Reader::new(reader, codec as u32, None),
                     |d| d.inner_mut(),
@@ -1949,122 +1956,6 @@ fn stream_codec<'local>(
         .flatten()
         .is_some()
     })
-}
-
-// 7z folder coder graphs need a dedicated bounded decoder: unlike a ZIP
-// member, LZMA1 properties are in the 7z index and a folder can include a
-// chain of length-preserving filters. Keep ownership of each decoder so
-// its exact input consumption can be checked at EOF.
-type MoltBuf<R> = std::io::BufReader<R>;
-enum MoltSevenZDecoder<R: std::io::Read> {
-    Copy(Box<MoltBuf<R>>),
-    Deflate(Box<flate2::bufread::DeflateDecoder<MoltBuf<R>>>),
-    Bzip2(Box<bzip2::bufread::BzDecoder<MoltBuf<R>>>),
-    Zstd(Box<zstd::stream::read::Decoder<'static, MoltBuf<R>>>),
-    Lzma1(Box<lzma_rust2::LzmaReader<MoltBuf<R>>>),
-    Lzma2(Box<lzma_rust2::Lzma2Reader<MoltBuf<R>>>),
-    Bcj(Box<lzma_rust2::filter::bcj::BcjReader<Box<Self>>>),
-    Delta(Box<lzma_rust2::filter::delta::DeltaReader<Box<Self>>>),
-}
-
-impl<R: std::io::Read> std::io::Read for MoltSevenZDecoder<R> {
-    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
-        match self {
-            Self::Copy(reader) => reader.read(out),
-            Self::Deflate(reader) => reader.read(out),
-            Self::Bzip2(reader) => reader.read(out),
-            Self::Zstd(reader) => reader.read(out),
-            Self::Lzma1(reader) => reader.read(out),
-            Self::Lzma2(reader) => reader.read(out),
-            Self::Bcj(reader) => reader.read(out),
-            Self::Delta(reader) => reader.read(out),
-        }
-    }
-}
-
-impl<R: std::io::Read> MoltSevenZDecoder<R> {
-    fn new(reader: MoltBuf<R>, codec: i32, properties: &[u8], size: u64) -> Option<Self> {
-        if codec != -20 && !properties.is_empty() {
-            return None;
-        }
-        Some(match codec {
-            -4 => Self::Copy(Box::new(reader)),
-            -1 => Self::Deflate(Box::new(flate2::bufread::DeflateDecoder::new(reader))),
-            -2 => Self::Bzip2(Box::new(bzip2::bufread::BzDecoder::new(reader))),
-            -3 => {
-                let mut decoder = zstd::stream::read::Decoder::with_buffer(reader)
-                    .ok()?
-                    .single_frame();
-                decoder.window_log_max(25).ok()?;
-                Self::Zstd(Box::new(decoder))
-            }
-            -20 => {
-                let (props, dictionary) = backend::sevenz::molt_lzma1_properties(properties)?;
-                let mut decoder =
-                    lzma_rust2::LzmaReader::new_with_props(reader, size, props, dictionary, None)
-                        .ok()?;
-                decoder.set_relaxed_end_condition(false);
-                Self::Lzma1(Box::new(decoder))
-            }
-            4096..=33_554_432 => Self::Lzma2(Box::new(lzma_rust2::Lzma2Reader::new(
-                reader,
-                codec as u32,
-                None,
-            ))),
-            _ => return None,
-        })
-    }
-
-    fn input(&mut self) -> &mut MoltBuf<R> {
-        match self {
-            Self::Copy(reader) => reader,
-            Self::Deflate(reader) => reader.get_mut(),
-            Self::Bzip2(reader) => reader.get_mut(),
-            Self::Zstd(reader) => reader.get_mut(),
-            Self::Lzma1(reader) => reader.inner_mut(),
-            Self::Lzma2(reader) => reader.inner_mut(),
-            Self::Bcj(reader) => reader.inner_mut().input(),
-            Self::Delta(reader) => reader.inner_mut().input(),
-        }
-    }
-
-    fn verify_finished(self) -> Option<()> {
-        match self {
-            // LZMA1 has an additional private read-ahead buffer. Outer EOF
-            // alone does not prove that the packed extent was consumed.
-            Self::Lzma1(reader) => {
-                let (reader, unused) = reader.into_parts();
-                (unused.is_empty() && reader.buffer().is_empty()).then_some(())
-            }
-            Self::Bcj(reader) => reader.into_inner().verify_finished(),
-            Self::Delta(reader) => reader.into_inner().verify_finished(),
-            _ => Some(()), // pump_decoder_checked checked the outer buffer.
-        }
-    }
-
-    fn filter(self, spec: i64) -> Option<Self> {
-        use lzma_rust2::filter::{bcj::BcjReader, delta::DeltaReader};
-        let (tag, offset) = backend::sevenz::molt_filter_descriptor(spec)?;
-        let reader = Box::new(self);
-        let bcj = match tag {
-            1..=256 => {
-                return Some(Self::Delta(Box::new(DeltaReader::new(
-                    reader,
-                    tag as usize,
-                ))));
-            }
-            -1 => BcjReader::new_x86(reader, offset),
-            -2 => BcjReader::new_arm(reader, offset),
-            -3 => BcjReader::new_arm_thumb(reader, offset),
-            -4 => BcjReader::new_arm64(reader, offset),
-            -5 => BcjReader::new_ppc(reader, offset),
-            -6 => BcjReader::new_sparc(reader, offset),
-            -7 => BcjReader::new_ia64(reader, offset),
-            -8 => BcjReader::new_riscv(reader, offset),
-            _ => return None,
-        };
-        Some(Self::Bcj(Box::new(bcj)))
-    }
 }
 
 #[unsafe(no_mangle)]

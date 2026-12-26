@@ -182,9 +182,13 @@ object NightzukuEngine : ElevatedFS by nightzukuFs {
 
     internal suspend fun authorizedBroker(): Broker? {
         if (!ensureReady()) return null
+        return currentBroker()
+    }
+
+    private fun currentBroker(): Broker? {
         val session = NightClient.getSession() ?: return null
         if (!session.permissionGranted || (session.serverUid != 0 && session.serverUid != 2000) ||
-            session.capabilities and NightProtocol.CAP_USER_SERVICE == 0
+            session.capabilities and NightProtocol.CAP_USER_SERVICE == 0 || !session.binder.pingBinder()
         ) return null
         return Broker(session.binder, session.serverUid, session.sessionId)
     }
@@ -257,35 +261,33 @@ object NightzukuEngine : ElevatedFS by nightzukuFs {
                 if (lowSpaceSourceComponents(path, ownerUid) == null ||
                     !canUseElevatedForPath(path, write = writable)
                 ) return@withContext null
-                val uid = nightzukuUid() ?: return@withContext null
-                if (uid != 0 && uid != 2000) return@withContext null
+                val owner = authorizedBroker() ?: return@withContext null
+                val uid = owner.uid
                 val actor = "nightzuku:$uid"
                 if (requiredActorId != null && actor != requiredActorId) return@withContext null
-                opened = nightzukuFs.call("openLowSpaceSource") { service ->
+                opened = nightzukuFs.call("openLowSpaceSource", expectedOwner = owner) { service ->
+                    val binder = service.asBinder()
+                    fun authorized() = owner.sameSessionAs(currentBroker()) &&
+                        nightzukuFs.isCurrent(binder, owner) && canUseElevatedForPath(path, write = writable)
+                    if (!authorized()) return@call null
                     val descriptor = validateFd(service.openLowSpaceSource(path, uid, writable))
                         ?: return@call null
                     var taken = false
                     try {
                         val st = Os.fstat(descriptor.fileDescriptor)
-                        if (!OsConstants.S_ISREG(st.st_mode) || st.st_nlink != 1L) return@call null
-                        val binder = service.asBinder()
+                        if (!OsConstants.S_ISREG(st.st_mode) || st.st_nlink != 1L || !authorized()) return@call null
                         val session = PrivilegedLowSpaceSource(
                             archive = File(path), descriptor = descriptor, actorId = actor,
                             device = st.st_dev, inode = st.st_ino, writable = writable
                         ) {
                             runCatching {
-                                if (!nightzukuFs.isCurrent(binder, NightClient.getSession()?.binder) ||
-                                    !NightClient.pingBinder() ||
-                                    NightClient.checkSelfPermission() != PackageManager.PERMISSION_GRANTED ||
-                                    NightClient.getUid() != uid ||
-                                    !canUseElevatedForPath(path, write = writable)
-                                ) return@runCatching false
+                                if (!authorized()) return@runCatching false
                                 val named = service.openLowSpaceSource(path, uid, false)
                                     ?: return@runCatching false
                                 named.use {
                                     val current = Os.fstat(it.fileDescriptor)
                                     OsConstants.S_ISREG(current.st_mode) && current.st_nlink == 1L &&
-                                        current.st_dev == st.st_dev && current.st_ino == st.st_ino
+                                        current.st_dev == st.st_dev && current.st_ino == st.st_ino && authorized()
                                 }
                             }.getOrDefault(false)
                         }
@@ -300,6 +302,9 @@ object NightzukuEngine : ElevatedFS by nightzukuFs {
         } catch (e: CancellationException) {
             runCatching { opened?.close() }
             throw e
+        } catch (_: Exception) {
+            runCatching { opened?.close() }
+            return null
         }
     }
 }

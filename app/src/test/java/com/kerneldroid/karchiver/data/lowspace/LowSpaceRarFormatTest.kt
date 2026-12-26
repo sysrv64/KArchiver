@@ -597,6 +597,17 @@ class LowSpaceRarFormatTest {
         archive.writeBytes(bytes)
         assertTrue(fullEngine.run(archive, fullDest, false) is LowSpaceRunResult.Completed)
         for (i in 0..2) assertEquals(expected, File(fullDest, "f$i.txt").readText())
+
+        // Same native solid streams, but with a writer-reserved locator in the real main header.
+        val mainData = byteArrayOf(10, 1, 5, 6, 4, 5, 1, 1, -128, -128, 0)
+        val mainCrc = CRC32().apply { update(mainData) }.value
+        val extended = bytes.copyOf(8) + ByteArray(4) { (mainCrc ushr (it * 8)).toByte() } + mainData
+        archive.writeBytes(extended + bytes.copyOfRange(16, bytes.size))
+        val extendedDest = tmp.newFolder()
+        val result = fullEngine.run(archive, extendedDest, false)
+        assertTrue(result.toString(), result is LowSpaceRunResult.Completed)
+        for (i in 0..2) assertEquals(expected, File(extendedDest, "f$i.txt").readText())
+        assertArrayEquals(extended + LowSpaceRar5.endHeader, archive.readBytes())
     }
 
     @Test fun replaysOnlyTheNecessarySolidChainAcrossMoreThanSixtyFourTotalMembers() {

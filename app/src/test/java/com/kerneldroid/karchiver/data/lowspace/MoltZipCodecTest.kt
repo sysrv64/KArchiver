@@ -26,8 +26,17 @@ class MoltZipCodecTest {
     private val ppmdCutoff = hex("051067fb8354d7ad6d6f219f040000")
     private val ppmdWithoutMarker = hex("050067fb8354d7ad6d27000000")
     private val xz = hex("fd377a585a000004e6d6b4460200210116000000742fe5a3e0013f000d5d00341949ee8ea9cfaeaee6000000000000006b1482b0f585da9f000129c00200000073a0eaa0b1c467fb020000000004595a")
+    // Fixed block, five literals and a length-315 match (code 285 in ZIP method 9).
+    // Verified with Info-ZIP 6.00, which independently supports Deflate64.
+    private val deflate64 = hex("cb48cdc9c91fc5092000")
 
-    private data class Member(val method: Int, val flags: Int, val packed: ByteArray, val rawSize: Int = 320)
+    private data class Member(
+        val method: Int,
+        val flags: Int,
+        val packed: ByteArray,
+        val rawSize: Int = 320,
+        val extra: ByteArray = byteArrayOf(),
+    )
 
     private fun archive(file: File, members: List<Member>, crc: Int = CRC32().apply { update(content) }.value.toInt()) {
         val body = ByteArrayOutputStream()
@@ -38,14 +47,16 @@ class MoltZipCodecTest {
             val offset = body.size()
             body.write(bytes(30).putInt(0x04034b50).putShort(63).putShort(member.flags.toShort())
                 .putShort(member.method.toShort()).putInt(0).putInt(crc).putInt(member.packed.size)
-                .putInt(member.rawSize).putShort(name.size.toShort()).putShort(0).array())
+                .putInt(member.rawSize).putShort(name.size.toShort()).putShort(member.extra.size.toShort()).array())
             body.write(name)
+            body.write(member.extra)
             body.write(member.packed)
             central.write(bytes(46).putInt(0x02014b50).putShort(63).putShort(63)
                 .putShort(member.flags.toShort()).putShort(member.method.toShort()).putInt(0)
                 .putInt(crc).putInt(member.packed.size).putInt(member.rawSize).putShort(name.size.toShort())
-                .putShort(0).putShort(0).putShort(0).putShort(0).putInt(0).putInt(offset).array())
+                .putShort(member.extra.size.toShort()).putShort(0).putShort(0).putShort(0).putInt(0).putInt(offset).array())
             central.write(name)
+            central.write(member.extra)
         }
         val end = bytes(22).putInt(0x06054b50).putShort(0).putShort(0)
             .putShort(members.size.toShort()).putShort(members.size.toShort())
@@ -55,7 +66,7 @@ class MoltZipCodecTest {
 
     @Test fun verifiesEveryAddedZipMethodAndKeepsAUsableRemainderAcrossPause() {
         assumeTrue(LowSpaceRustBridge.isAvailable())
-        val methods = listOf(Member(14, 2, lzma), Member(14, 0, lzmaWithoutMarker), Member(95, 0, xz), Member(20, 0, oldZstd),
+        val methods = listOf(Member(9, 0, deflate64), Member(14, 2, lzma), Member(14, 0, lzmaWithoutMarker), Member(95, 0, xz), Member(20, 0, oldZstd),
             Member(98, 0, ppmdRestart), Member(98, 0, ppmdCutoff))
         val members = List(MoltBatchWindow.MAX_FILES + methods.size) { methods[it % methods.size] }
         val file = tmp.newFile("mixed.zip").apply { archive(this, members) }
@@ -119,7 +130,7 @@ class MoltZipCodecTest {
 
     @Test fun rejectsTrailingTruncatedOversizedAndWrongCrcCompressedMembersBeforeAnyCut() {
         assumeTrue(LowSpaceRustBridge.isAvailable())
-        val good = listOf(Member(14, 2, lzma), Member(14, 0, lzmaWithoutMarker), Member(95, 0, xz), Member(20, 0, oldZstd),
+        val good = listOf(Member(9, 0, deflate64), Member(14, 2, lzma), Member(14, 0, lzmaWithoutMarker), Member(95, 0, xz), Member(20, 0, oldZstd),
             Member(98, 0, ppmdRestart), Member(98, 0, ppmdCutoff))
         // A well-formed XZ block header with a 64 MiB LZMA2 dictionary claim.
         val excessiveXz = xz.copyOf().apply {
@@ -162,5 +173,52 @@ class MoltZipCodecTest {
             assertArrayEquals(before, file.readBytes())
             assertTrue(dest.listFiles()!!.isEmpty())
         }
+    }
+
+    @Test fun streamsDeflate64MaximumHistoryAndMatchAcrossJniChunks() {
+        assumeTrue(LowSpaceRustBridge.isAvailable())
+        val seed = ByteArray(1024) { ((it * 73) xor (it ushr 3)).toByte() }
+        val packed = hex("000004fffb") + seed + hex("1beddfcfffa3ffffffff0700")
+        val expected = ByteArray(65_536 + 65_538) { seed[it % seed.size] }
+        val crc = CRC32().apply { update(expected) }.value.toInt()
+        val engine = LowSpaceZipEngine(tmp.newFolder())
+        val dest = tmp.newFolder()
+        val file = tmp.newFile("wide-distance.zip")
+        // Two method-9 matches: extend the stored prefix to 64 KiB, then
+        // read from distance 65536 with a 65538-byte overlapping match.
+        // This fixture was independently byte-checked with Info-ZIP 6.00.
+        archive(file, listOf(Member(9, 0, packed, expected.size)), crc)
+        val result = engine.run(file, dest, deleteEmptyZip = false)
+        assertTrue(result.toString(), result is LowSpaceRunResult.Completed)
+        assertArrayEquals(expected, File(dest, "part-0").readBytes())
+        assertEquals(22L, file.length())
+    }
+
+    @Test fun verifiesAesDeflate64AuthenticationAndExactCiphertextExtentBeforeCut() {
+        assumeTrue(LowSpaceRustBridge.isAvailable())
+        // AE-2 ciphertext and tag generated independently with Python PBKDF2/HMAC
+        // and cryptography AES-CTR's little-endian counter keystream.
+        val good = hex("000102030405060708090a0b0c0d0e0fc9017aa14c2dc11178602d81fdca82a619293f7a3a78")
+        val authenticatedSuffix = hex("000102030405060708090a0b0c0d0e0fc9017aa14c2dc11178602d815d66d5d280d11294e9e299")
+        val invalidTag = good.copyOf().apply { this[lastIndex] = (last().toInt() xor 1).toByte() }
+        val aesExtra = hex("0199070002004145030900")
+        val file = tmp.newFile("method9-aes.zip")
+        val dest = tmp.newFolder()
+        val engine = LowSpaceZipEngine(tmp.newFolder())
+        val password = "molt-codec".toCharArray()
+        for ((ciphertext, key) in listOf(good to "wrong".toCharArray(), invalidTag to password, authenticatedSuffix to password)) {
+            archive(file, listOf(Member(99, 1, ciphertext, extra = aesExtra)), crc = 0)
+            val before = file.readBytes()
+            assertTrue(engine.inspect(file, dest).requiresPassword)
+            assertTrue(engine.run(file, dest, password = key.copyOf()) is LowSpaceRunResult.Failed)
+            assertArrayEquals(before, file.readBytes())
+            assertTrue(dest.listFiles()!!.isEmpty())
+            assertEquals(LowSpacePendingStatus.None, engine.pendingJobStatus())
+        }
+        archive(file, listOf(Member(99, 1, good, extra = aesExtra)), crc = 0)
+        val result = engine.run(file, dest, deleteEmptyZip = false, password = password)
+        assertTrue(result.toString(), result is LowSpaceRunResult.Completed)
+        assertArrayEquals(content, File(dest, "part-0").readBytes())
+        assertEquals(22L, file.length())
     }
 }

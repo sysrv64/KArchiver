@@ -57,12 +57,14 @@
     <string name="low_space_zip_err_io">Storage read/write failed.</string>
     <string name="low_space_zip_open_subtitle">Available directly in the Extract dialog for archive archives</string>
     <string name="low_space_zip_err_job_pending">Resume the pending archive operation before starting another.</string>
+    <string name="low_space_zip_err_service_busy">Wait for other archive operations to finish, then try again.</string>
     <string name="low_space_zip_err_different_volume">Choose a destination on the same storage volume.</string>
   <string name="low_space_zip_quarantine_title">Move recovery journal aside</string>
   <string name="low_space_zip_quarantine_detail">Keep a private backup of the journal and unblock other archives. This does not repair a partly modified archive or change any extracted files.</string>
   <string name="low_space_zip_pending_blocked">Another or unreadable recovery journal is blocking new low-space jobs.</string>
   <string name="low_space_zip_direct_only">Low-space extraction needs direct access. Use normal extraction to keep the original archive.</string>
   <string name="low_space_zip_use_shizuku">Use normal extraction with your existing Shizuku access. It leaves the original archive intact.</string>
+  <string name="low_space_zip_use_nightzuku">Use normal extraction with your existing Nightzuku access. It leaves the original archive intact.</string>
   <string name="low_space_zip_use_root">Use normal extraction with your existing Root access. It leaves the original archive intact.</string>
   <string name="low_space_zip_extract_normal">Extract normally</string>
   <string name="low_space_zip_copy_fallback_cost">Without atomic publication, the copy fallback may need %1$s.</string>

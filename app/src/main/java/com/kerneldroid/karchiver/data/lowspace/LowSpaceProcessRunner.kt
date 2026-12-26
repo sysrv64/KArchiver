@@ -1,5 +1,7 @@
 package com.kerneldroid.karchiver.data.lowspace
 
+import com.kerneldroid.karchiver.data.archive.CooperativeArchiveBusyException
+import com.kerneldroid.karchiver.data.archive.CooperativeForeground
 import com.kerneldroid.karchiver.data.archive.TaskManager
 import com.kerneldroid.karchiver.data.archive.TaskStatus
 import kotlinx.coroutines.CancellationException
@@ -69,12 +71,15 @@ internal object LowSpaceProcessRunner {
                 status = TaskStatus.CANCELLED
                 message = null
                 cancelled = e
+            } catch (_: CooperativeArchiveBusyException) {
+                result = LowSpaceProcessOutcome(LowSpaceRunResult.Failed(LowSpaceFailure.ARCHIVE_SERVICE_BUSY))
             } catch (_: Exception) {
                 // Do not publish a raw local path or password-related exception in Processes.
             } finally {
                 try {
                     cleanup()
                 } finally {
+                    CooperativeForeground.release(id)
                     TaskManager.markFinished(id, status, message)
                     if (cancelled != null) outcome.cancel(cancelled) else outcome.complete(result)
                 }

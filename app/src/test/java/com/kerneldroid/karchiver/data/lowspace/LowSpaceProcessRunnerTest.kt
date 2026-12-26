@@ -1,5 +1,8 @@
 package com.kerneldroid.karchiver.data.lowspace
 
+import com.kerneldroid.karchiver.data.archive.CooperativeAdmission
+import com.kerneldroid.karchiver.data.archive.CooperativeArchiveBusyException
+import com.kerneldroid.karchiver.data.archive.CooperativeForeground
 import com.kerneldroid.karchiver.data.archive.TaskManager
 import com.kerneldroid.karchiver.data.archive.TaskStatus
 import kotlinx.coroutines.CompletableDeferred
@@ -7,6 +10,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -23,7 +27,12 @@ class LowSpaceProcessRunnerTest {
             "Low-space: fixture.zip", "/output",
             LowSpaceProgress(LowSpacePhase.SCANNING), "Extraction failed",
             cleanup = { cleaned = true },
-            attachForeground = {},
+            attachForeground = { id ->
+                val admission = CooperativeForeground.awaitPromotion(id) {
+                    check(CooperativeForeground.acknowledge(id, promoted = true))
+                }
+                check(admission == CooperativeAdmission.READY)
+            },
         ) { progress, shouldPause ->
             progress(LowSpaceProgress(LowSpacePhase.EXTRACTING, bytesDone = 128, bytesTotal = 256))
             staged.complete(Unit)
@@ -35,6 +44,7 @@ class LowSpaceProcessRunnerTest {
             withTimeout(2_000) { staged.await() }
             val row = TaskManager.tasks.value.single { it.id == entry.id }
             assertEquals(TaskStatus.RUNNING, row.status)
+            assertEquals(entry.id, CooperativeForeground.activeTaskId)
             assertTrue(row.cooperativePause)
             assertEquals(128L, row.done)
             assertEquals(256L, row.total)
@@ -46,6 +56,7 @@ class LowSpaceProcessRunnerTest {
             letBatchFinish.complete(Unit)
             assertTrue(withTimeout(2_000) { entry.outcome.await() }.result is LowSpaceRunResult.Paused)
             assertEquals(TaskStatus.PAUSED, TaskManager.await(entry.id).status)
+            assertNull(CooperativeForeground.activeTaskId)
             assertTrue(cleaned)
         } finally {
             TaskManager.cancel(entry.id)
@@ -73,6 +84,36 @@ class LowSpaceProcessRunnerTest {
             assertEquals("Unavailable", TaskManager.await(entry.id).message)
             assertFalse(ran)
             assertTrue(wiped)
+        } finally {
+            TaskManager.remove(entry.id)
+        }
+    }
+
+    @Test
+    fun busyArchiveQueueRefusesMoltBeforeOpeningSource() = runBlocking {
+        var opened = false
+        var wiped = false
+        val entry = LowSpaceProcessRunner.start(
+            "Molt", "/output", LowSpaceProgress(LowSpacePhase.SCANNING), "Unavailable",
+            cleanup = { wiped = true },
+            attachForeground = { id ->
+                val admission = CooperativeForeground.awaitPromotion(id) {
+                    check(!CooperativeForeground.acknowledge(id, promoted = true, regularWorkPending = true))
+                }
+                if (admission == CooperativeAdmission.BUSY) throw CooperativeArchiveBusyException()
+                error("Expected the active regular queue to block this request")
+            },
+        ) { _, _ ->
+            opened = true
+            error("Must not enter the archive engine")
+        }
+        try {
+            val result = withTimeout(2_000) { entry.outcome.await() }.result as LowSpaceRunResult.Failed
+            assertEquals(LowSpaceFailure.ARCHIVE_SERVICE_BUSY, result.failure)
+            assertEquals(TaskStatus.FAILED, TaskManager.await(entry.id).status)
+            assertFalse(opened)
+            assertTrue(wiped)
+            assertNull(CooperativeForeground.activeTaskId)
         } finally {
             TaskManager.remove(entry.id)
         }

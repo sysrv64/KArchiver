@@ -12,6 +12,7 @@ pub mod io_util;
 pub mod lowspace;
 
 mod jni_bridge;
+mod strict_deflate64;
 mod time_util;
 
 pub mod sift;

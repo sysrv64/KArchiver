@@ -434,6 +434,136 @@ class LowSpaceSevenZTest {
         assertArrayEquals(payload.copyOfRange(split, payload.size), File(dest, "nested/part-1").readBytes())
     }
 
+    @Test fun verifiesOnlyDefinedPackedCrcsBeforeAnyOutputAndKeepsTheDefinitionMask() {
+        if (!LowSpaceRustBridge.isAvailable()) return
+        val bytes = checkNotNull(javaClass.getResourceAsStream("/molt/payload-pack-crc.7z")).use { it.readBytes() }
+        val entries = LowSpaceSevenZ.parse(source(bytes), LowSpaceLimits()).entries
+        assertEquals(listOf(true, false, true), entries.map { it.sevenZ!!.packedCrcs.any { crc -> crc != null } })
+        val reads = mutableListOf<Pair<Long, Int>>()
+        val counted = object : RandomAccessSource by source(bytes) {
+            override fun readFully(offset: Long, buffer: ByteArray, dstOffset: Int, count: Int) {
+                reads += offset to count
+                bytes.copyInto(buffer, dstOffset, offset.toInt(), offset.toInt() + count)
+            }
+        }
+        LowSpaceSevenZ.verifyPackedCrcs(counted, entries) {}
+        assertEquals(listOf(entries.first(), entries.last()).map {
+            it.dataOffset to (it.memberEndOffset - it.dataOffset).toInt()
+        }, reads)
+        reads.clear()
+        assertThrows(java.io.InterruptedIOException::class.java) {
+            LowSpaceSevenZ.verifyPackedCrcs(counted, entries) { throw java.io.InterruptedIOException("paused") }
+        }
+        assertTrue(reads.isEmpty())
+        val end = entries.last().memberEndOffset
+        val payload = bytes.copyOfRange(32, end.toInt())
+        val empties = List(MoltBatchWindow.MAX_FILES) { i -> StoredMember("tail-$i", false, end, end, 0, end) }
+        fun frame(rows: List<StoredMember>): ByteArray {
+            val index = LowSpaceSevenZ.index(rows + empties)
+            return LowSpaceSevenZ.prefix(end, index) + payload + index
+        }
+
+        val wrong = entries.toMutableList()
+        val f = checkNotNull(wrong[0].sevenZ)
+        wrong[0] = wrong[0].copy(sevenZ = f.copy(packedCrcs = listOf(f.packedCrcs.single()!! xor 1)))
+        val damaged = frame(wrong)
+        val file = tmp.newFile().apply { writeBytes(damaged) }
+        val dest = tmp.newFolder()
+        val engine = LowSpaceZipEngine(tmp.newFolder())
+        val failure = engine.run(file, dest) as LowSpaceRunResult.Failed
+        assertEquals(LowSpaceFailure.VERIFY_FAILED, failure.failure)
+        assertArrayEquals(damaged, file.readBytes())
+        assertTrue(dest.listFiles()!!.isEmpty())
+        assertNull(engine.loadPendingJob())
+
+        file.writeBytes(frame(entries))
+        var pause = false
+        val first = engine.run(file, dest, onProgress = { if (it.phase == LowSpacePhase.SHRINKING) pause = true },
+            isCancelled = { pause })
+        assertTrue(first.toString(), first is LowSpaceRunResult.Paused)
+        val retained = LowSpaceSevenZ.parse(source(file.readBytes()), LowSpaceLimits()).entries
+        assertEquals(entries.map { it.sevenZ!!.packedCrcs }, retained.map { it.sevenZ!!.packedCrcs })
+        assertTrue(engine.run(file, dest) is LowSpaceRunResult.Completed)
+        entries.forEachIndexed { i, row ->
+            assertEquals("part-$i: content\n".repeat(95 + i), File(dest, row.relativePath).readText())
+        }
+    }
+
+    @Test fun officialVisibleNameAesBcj2SurvivesCutPauseAndRejectsWrongPassword() {
+        if (!LowSpaceRustBridge.isAvailable()) return
+        val original = checkNotNull(javaClass.getResourceAsStream("/molt/bcj2-visible-aes.7z")).use { it.readBytes() }
+        val member = LowSpaceSevenZ.parse(source(original), LowSpaceLimits()).entries.single()
+        val folder = checkNotNull(member.sevenZ)
+        assertTrue(member.encrypted)
+        assertEquals(-21, folder.streamCodec)
+        assertEquals(4, folder.bcj2Aes.count { it != null })
+        assertTrue(folder.bcj2Aes.filterNotNull().sumOf { it.compressedSize } < folder.packedParts.sum())
+
+        // Give the reverse extractor an entire batch of ordinary data at the
+        // tail. Even that batch must remain untouched on missing/wrong password.
+        val end = member.memberEndOffset
+        val tailData = ByteArray(MoltBatchWindow.MAX_FILES) { (it + 31).toByte() }
+        val plainFolder = SevenZFolder("010100".hex(), byteArrayOf(1), true)
+        val tailEntries = tailData.mapIndexed { i, value ->
+            val offset = end + i
+            StoredMember("plain-$i", false, offset, offset, 1, offset + 1,
+                java.util.zip.CRC32().apply { update(value.toInt()) }.value, sevenZ = plainFolder)
+        }
+        var partStart = member.dataOffset.toInt()
+        val packedCrcs = folder.packedParts.mapIndexed { i, size ->
+            val crc = if (i == 1) null else java.util.zip.CRC32().apply {
+                update(original, partStart, size.toInt())
+            }.value
+            partStart += size.toInt()
+            crc
+        }
+        val withCrcs = member.copy(sevenZ = folder.copy(packedCrcs = packedCrcs))
+        val index = LowSpaceSevenZ.index(listOf(withCrcs) + tailEntries)
+        val withTail = LowSpaceSevenZ.prefix(end + tailData.size, index) + original.copyOfRange(32, end.toInt()) + tailData + index
+        val archive = tmp.newFile().apply { writeBytes(withTail) }
+        val dest = tmp.newFolder()
+        val journal = tmp.newFolder()
+        val engine = LowSpaceZipEngine(journal)
+        val password = "Molt-BCJ2-test".toCharArray()
+        val plan = engine.inspect(archive, dest)
+        assertTrue(plan.toString(), plan.eligible && plan.requiresPassword)
+        for ((entered, expected) in listOf(null to LowSpaceFailure.PASSWORD_REQUIRED, "wrong" to LowSpaceFailure.WRONG_PASSWORD)) {
+            val failed = engine.run(archive, dest, password = entered?.toCharArray()) as LowSpaceRunResult.Failed
+            assertEquals(expected, failed.failure)
+            assertArrayEquals(withTail, archive.readBytes())
+            assertFalse(dest.walkTopDown().any { it.isFile })
+        }
+
+        // Retaining this real folder across a cut must preserve physical AES
+        // sizes and original graph, not the virtual unpadded decoder extents.
+        var pause = false
+        val cut = engine.run(archive, dest, password = password, onProgress = {
+            if (it.phase == LowSpacePhase.SHRINKING) pause = true
+        }, isCancelled = { pause })
+        assertTrue(cut.toString(), cut is LowSpaceRunResult.Paused)
+        tailData.forEachIndexed { i, v -> assertArrayEquals(byteArrayOf(v), File(dest, "plain-$i").readBytes()) }
+        val retained = archive.readBytes()
+        val retainedFolder = checkNotNull(LowSpaceSevenZ.parse(source(retained), LowSpaceLimits()).entries.single().sevenZ)
+        assertEquals(folder.packedParts, retainedFolder.packedParts)
+        assertEquals(packedCrcs, retainedFolder.packedCrcs)
+        assertArrayEquals(folder.definition, retainedFolder.definition)
+        // Cancellation while actually decoding must not publish a partial file.
+        pause = false
+        val interrupted = LowSpaceZipEngine(journal).run(archive, dest, password = password, onProgress = {
+            if (it.phase == LowSpacePhase.EXTRACTING && it.bytesDone > 0) pause = true
+        }, isCancelled = { pause })
+        assertTrue(interrupted.toString(), interrupted is LowSpaceRunResult.Paused)
+        assertArrayEquals(retained, archive.readBytes())
+        assertFalse(File(dest, member.relativePath).exists())
+        val done = LowSpaceZipEngine(journal).run(archive, dest, password = password)
+        assertTrue(done.toString(), done is LowSpaceRunResult.Completed)
+        val extracted = File(dest, member.relativePath)
+        assertEquals(8389315L, extracted.length())
+        val digest = java.security.MessageDigest.getInstance("SHA-256").digest(extracted.readBytes())
+        assertArrayEquals("8da486362fc6302ecaee7de33f03385f3ffcbea3f6ff61b840786350add6b6dc".hex(), digest)
+        assertNull(engine.loadPendingJob())
+    }
+
     @Test fun streamsRawLzma1WithExactTerminalStateAndChainedFilters() {
         if (!LowSpaceRustBridge.isAvailable()) return
         for (filtered in listOf(false, true)) {
@@ -745,8 +875,9 @@ class LowSpaceSevenZTest {
         val sizes = List(129) { 65537L }
         val total = sizes.sum()
         // One Copy coder, one packed stream, unpacked size 0x810081.
-        val folder = SevenZFolder("010100".hex(), "e0810081".hex(), true, sizes)
         fun payload(i: Int) = ByteArray(sizes[i].toInt()) { (it + i).toByte() }
+        val packCrc = java.util.zip.CRC32().apply { sizes.indices.forEach { update(payload(it)) } }.value
+        val folder = SevenZFolder("010100".hex(), "e0810081".hex(), true, sizes, packedCrcs = listOf(packCrc))
         val entries = sizes.mapIndexed { i, size ->
             val crc = java.util.zip.CRC32().apply { update(payload(i)) }.value
             StoredMember("part-$i", false, 32, 32, size, 32 + total, crc, sevenZ = folder, substream = i)
@@ -760,6 +891,20 @@ class LowSpaceSevenZTest {
         }
         val dest = tmp.newFolder()
         val engine = LowSpaceZipEngine(tmp.newFolder())
+        // A Copy folder's whole-pack checksum must agree with the CRCs of
+        // the slices before the original folder can be split at a cut.
+        val badFolder = folder.copy(packedCrcs = listOf(packCrc xor 1))
+        val badIndex = LowSpaceSevenZ.index(entries.map { it.copy(sevenZ = badFolder) })
+        fun installIndex(newIndex: ByteArray) {
+            java.io.RandomAccessFile(archive, "rw").use { f ->
+                f.seek(0); f.write(LowSpaceSevenZ.prefix(32 + total, newIndex))
+                f.seek(32 + total); f.write(newIndex); f.setLength(32 + total + newIndex.size)
+            }
+        }
+        installIndex(badIndex)
+        assertFalse(engine.inspect(archive, dest).eligible)
+        assertTrue(dest.listFiles()!!.isEmpty())
+        installIndex(index)
         var pause = false
         val result = engine.run(archive, dest, onProgress = {
             if (it.phase == LowSpacePhase.SHRINKING) pause = true
@@ -770,6 +915,7 @@ class LowSpaceSevenZTest {
         assertTrue(archive.length() < total)
         left.forEachIndexed { i, entry ->
             assertEquals(32L + i * sizes.first(), entry.dataOffset)
+            assertEquals(listOf(entries[i].crc32), entry.sevenZ!!.packedCrcs)
             assertFalse(File(dest, entry.relativePath).exists())
         }
         assertTrue(engine.run(archive, dest) is LowSpaceRunResult.Completed)

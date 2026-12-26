@@ -6,7 +6,6 @@ import java.lang.reflect.Proxy
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
@@ -44,10 +43,12 @@ class PrivilegedSessionTest {
     @Test
     fun replacingManagerUidOrNightSessionInvalidatesOwnership() {
         val owner = Broker(binder(), 2000, 17L)
-        assertEquals(owner, owner.copy())
-        assertNotEquals(owner, owner.copy(uid = 0))
-        assertNotEquals(owner, owner.copy(sessionId = 18L))
-        assertNotEquals(owner, owner.copy(binder = binder()))
+        assertTrue(owner.sameSessionAs(owner.copy()))
+        assertFalse(owner.sameSessionAs(owner.copy(uid = 0)))
+        assertFalse(owner.sameSessionAs(owner.copy(sessionId = 18L)))
+        assertFalse(owner.sameSessionAs(owner.copy(sessionId = null)))
+        assertFalse(owner.sameSessionAs(owner.copy(binder = binder())))
+        assertFalse(owner.sameSessionAs(null))
     }
 
     @Test

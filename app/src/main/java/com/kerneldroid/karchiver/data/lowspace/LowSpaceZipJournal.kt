@@ -15,6 +15,7 @@ import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
 import java.security.MessageDigest
 import java.util.Properties
+import java.util.UUID
 
 internal data class CutOutput(val relativePath: String, val isDirectory: Boolean, val length: Long, val digest: String)
 
@@ -44,8 +45,14 @@ internal data class CutIntent(
     // v5 binds the original main header and only the retained range read by
     // replay. v4 used [0,boundary) and leaves these two fields zero.
     val historyStart: Long = 0,
-    val historyHeaderBytes: Int = 0
-)
+    val historyHeaderBytes: Int = 0,
+    /** Optional progress only. Old journals can prove bytes for the last recorded batch. */
+    val cumulativeOutputBytes: Long? = null,
+    /** Validated checksum of the loaded serialized journal, including its save nonce. */
+    val journalGeneration: String? = null
+) {
+    val knownOutputBytes: Long get() = cumulativeOutputBytes ?: outputs.orEmpty().sumOf { it.length }
+}
 
 /**
  * Atomic, O(1)-size crash-recovery journal for in-place archive shrinking (ZIP/ZIP64 and TAR).
@@ -59,9 +66,31 @@ internal class LowSpaceZipJournal(private val dir: File) {
     private val oldPatchFile = File(dir, "low-space-zip.oldpatch")
     private val tmpStateFile = File(dir, "low-space-zip.state.tmp")
 
+    private val privateRoot by lazy { dir.canonicalFile.toPath() }
+    private val reservedNames = setOf(
+        stateFile.name, tmpStateFile.name, patchFile.name, oldPatchFile.name,
+        "${patchFile.name}.tmp", "${oldPatchFile.name}.tmp"
+    )
+
+    fun mayContainJournal(destination: File): Boolean = privateRoot.startsWith(destination.toPath())
+
+    /** The app's no-backup directory can also be reachable by a direct file browser.
+     * Reserve only our own final/temporary names and backup namespaces in that directory.
+     * Callers pass a canonical direct path or the broker's already-authorized absolute name.
+     */
+    fun requirePayloadPath(file: File) {
+        val path = file.toPath().normalize()
+        val root = privateRoot
+        if (path == root || !path.startsWith(root)) return
+        val first = path.getName(root.nameCount).toString()
+        if (first in reservedNames || first.startsWith(QUARANTINE_PREFIX) || first.startsWith(BACKUP_STAGING_PREFIX)) {
+            throw LowSpaceException(LowSpaceFailure.UNSAFE_PATH, "Archive payload overlaps Molt recovery storage")
+        }
+    }
+
     fun hasPending(): Boolean = Files.exists(stateFile.toPath(), LinkOption.NOFOLLOW_LINKS)
 
-    fun saveIntent(intent: CutIntent) {
+    fun saveIntent(intent: CutIntent): String {
         if (hasPending()) throw LowSpaceException(LowSpaceFailure.JOB_PENDING, "An active cut already exists")
         intent.outputs?.let { requireAtomicOutputBudget(it.asSequence().map(CutOutput::relativePath)) }
         val props = Properties().apply {
@@ -77,6 +106,9 @@ internal class LowSpaceZipJournal(private val dir: File) {
                 setProperty("oldPrefix", intent.oldPrefix.toHex())
             }
             setProperty("phase", "CUT_INTENT")
+            // Distinguish reactivation of identical evidence from the previous active cut.
+            // Older journal readers ignore this optional property.
+            setProperty("intentNonce", UUID.randomUUID().toString())
             setProperty("archive", intent.archivePath)
             setProperty("dest", intent.destDir)
             setProperty("sourceId", intent.sourceId)
@@ -98,6 +130,7 @@ internal class LowSpaceZipJournal(private val dir: File) {
             setProperty("filesDone", intent.filesDone.toString())
             setProperty("filesTotal", intent.filesTotal.toString())
             setProperty("reclaimed", intent.reclaimedBytes.toString())
+            intent.cumulativeOutputBytes?.let { setProperty("outputBytes", it.toString()) }
             setProperty("patchLen", intent.patch.size.toString())
             setProperty("patchSha", sha256Hex(intent.patch))
             setProperty("oldPatchSha", sha256Hex(intent.oldPatch))
@@ -112,13 +145,19 @@ internal class LowSpaceZipJournal(private val dir: File) {
             }
         }
         val body = ByteArrayOutputStream().apply { props.store(this, "KArchiver low-space archive") }.toByteArray()
+        val generation = sha256Hex(body)
         val payload = ByteArrayOutputStream(body.size + 65).apply {
-            write(sha256Hex(body).toByteArray(StandardCharsets.US_ASCII))
+            write(generation.toByteArray(StandardCharsets.US_ASCII))
             write('\n'.code)
             write(body)
         }.toByteArray()
         if (payload.size > MAX_STATE_BYTES) throw corrupt("oversized state")
-        dir.mkdirs()
+        // A newly created journal directory is itself an entry in its parent.
+        // Persist that chain before relying on a state file inside it for the first cut.
+        val missing = generateSequence(dir.absoluteFile) { it.parentFile }
+            .takeWhile { !it.exists() }.toList()
+        Files.createDirectories(dir.toPath())
+        for (created in missing) created.parentFile?.let(::fsyncDir)
         writeAtomic(patchFile, intent.patch)
         writeAtomic(oldPatchFile, intent.oldPatch)
         // Make both dependencies durable before publishing a state that references them.
@@ -130,6 +169,7 @@ internal class LowSpaceZipJournal(private val dir: File) {
         }
         moveAtomic(tmpStateFile, stateFile)
         fsyncDir(dir)
+        return generation
     }
 
     fun loadIntent(): CutIntent? = loadIntent(dir)
@@ -145,12 +185,13 @@ internal class LowSpaceZipJournal(private val dir: File) {
                 val id = candidate.fileName.toString()
                 runCatching {
                     val folder = quarantineDirectory(id)
-                    val props = readState(File(folder, stateFile.name)) ?: return@runCatching null
+                    val state = readState(File(folder, stateFile.name)) ?: return@runCatching null
+                    val props = state.properties
                     if (props.getProperty("version") !in setOf("3", "4", "5") || props.getProperty("archive") != archivePath ||
                         props.getProperty("suffixSha")?.isSha256() != true
                     ) return@runCatching null
                     val kind = readFormat(props)
-                    val summary = readJob(props, kind)
+                    val summary = readJob(props, kind, state.generation)
                     if (!File(summary.destDir).isAbsolute) return@runCatching null
                     folder.lastModified() to QuarantinedLowSpaceJob(id, summary)
                 }.getOrNull()
@@ -168,7 +209,9 @@ internal class LowSpaceZipJournal(private val dir: File) {
         return folder
     }
 
-    private fun readState(file: File): Properties? {
+    private data class VerifiedState(val properties: Properties, val generation: String)
+
+    private fun readState(file: File): VerifiedState? {
         val path = file.toPath()
         if (!Files.exists(path, LinkOption.NOFOLLOW_LINKS)) return null
         if (!Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS) ||
@@ -190,7 +233,7 @@ internal class LowSpaceZipJournal(private val dir: File) {
         if (props.getProperty("version") !in setOf("1", "2", "3", "4", "5") ||
             props.getProperty("phase") != "CUT_INTENT"
         ) throw corrupt("journal version or phase")
-        return props
+        return VerifiedState(props, expectedHash)
     }
 
     private fun readFormat(props: Properties): LowSpaceFormatKind =
@@ -214,7 +257,7 @@ internal class LowSpaceZipJournal(private val dir: File) {
             }
         }
 
-    private fun readJob(props: Properties, kind: LowSpaceFormatKind): PendingLowSpaceJob {
+    private fun readJob(props: Properties, kind: LowSpaceFormatKind, generation: String): PendingLowSpaceJob {
         val total = props.getProperty("filesTotal")?.toIntOrNull()?.takeIf { it >= 0 } ?: throw corrupt("filesTotal")
         return PendingLowSpaceJob(
             archivePath = props.getProperty("archive") ?: throw corrupt("archive"),
@@ -225,30 +268,59 @@ internal class LowSpaceZipJournal(private val dir: File) {
             reclaimedBytes = props.getProperty("reclaimed")?.toLongOrNull()?.takeIf { it >= 0L } ?: throw corrupt("reclaimed"),
             deleteEmptyZip = props.getProperty("deleteEmpty")?.toBooleanStrictOrNull() ?: false,
             formatKind = kind,
-            sourceIdentity = props.getProperty("sourceId")
+            sourceIdentity = props.getProperty("sourceId"),
+            journalGeneration = generation
         )
     }
 
-    private fun loadIntent(location: File): CutIntent? {
-        val props = readState(File(location, stateFile.name)) ?: return null
+    /** A status poll validates both sidecars but never needs their payloads in the Android heap. */
+    data class PendingRecord(
+        val job: PendingLowSpaceJob, val oldSize: Long, val hasOutputProof: Boolean,
+        val boundary: Long, val newSize: Long, val oldPatchSha: String, val suffixSha: String,
+        val oldPrefix: ByteArray, val prefix: ByteArray, val historySha: String, val historyStart: Long, val historyHeaderBytes: Int
+    )
+
+    fun pendingRecord(): PendingRecord? {
+        val m = readMetadata(dir) ?: return null
+        checkPatch(patchFile, m.patchLen, m.newSha, capture = false)
+        checkPatch(oldPatchFile, m.patchLen, m.oldSha, capture = false)
+        return PendingRecord(
+            m.job, m.oldSize, m.outputs != null && m.suffixSha.isNotEmpty(),
+            m.boundary, m.newSize, m.oldSha, m.suffixSha, m.oldPrefix, m.prefix, m.historySha, m.historyStart, m.historyHeaderBytes
+        )
+    }
+
+    private data class Metadata(
+        val job: PendingLowSpaceJob,
+        val patchLen: Int,
+        val boundary: Long,
+        val oldSize: Long,
+        val newSize: Long,
+        val newSha: String,
+        val oldSha: String,
+        val suffixSha: String,
+        val outputs: List<CutOutput>?,
+        val prefix: ByteArray,
+        val oldPrefix: ByteArray,
+        val historySha: String,
+        val historyStart: Long,
+        val historyHeaderBytes: Int,
+        val cumulativeOutputBytes: Long?
+    )
+
+    private fun readMetadata(location: File): Metadata? {
+        val state = readState(File(location, stateFile.name)) ?: return null
+        val props = state.properties
         val version = props.getProperty("version")
-        val newPatchFile = File(location, patchFile.name)
-        val previousPatchFile = File(location, oldPatchFile.name)
         val formatKind = readFormat(props)
-        val job = readJob(props, formatKind)
+        val job = readJob(props, formatKind, state.generation)
+        if (job.sourceIdentity == null) throw corrupt("sourceId")
         val patchLen = props.getProperty("patchLen")?.toIntOrNull()
             ?.takeIf { it in 0..MAX_PATCH_BYTES } ?: throw corrupt("patch length")
-        // Explicit restore is bounded even on a process with a small Android heap.
-        if (location != dir &&
-            patchLen.toLong() * 2L > minOf(MAX_QUARANTINE_PAYLOAD_BYTES, Runtime.getRuntime().maxMemory() / 8L)
-        ) throw corrupt("archived patches exceed the restore memory budget")
-        val patch = readPatch(newPatchFile, patchLen)
-        val oldPatch = readPatch(previousPatchFile, patchLen)
-        val newPatchSha = sha256Hex(patch)
-        val oldPatchSha = sha256Hex(oldPatch)
-        if (newPatchSha != props.getProperty("patchSha") || newPatchSha != props.getProperty("newSha") ||
-            oldPatchSha != props.getProperty("oldPatchSha") || oldPatchSha != props.getProperty("oldSha")
-        ) throw corrupt("patch checksum")
+        val newPatchSha = props.getProperty("patchSha")?.takeIf { it.isSha256() && it == props.getProperty("newSha") }
+            ?: throw corrupt("patch checksum")
+        val oldPatchSha = props.getProperty("oldPatchSha")?.takeIf { it.isSha256() && it == props.getProperty("oldSha") }
+            ?: throw corrupt("patch checksum")
         val boundary = props.getProperty("boundary")?.toLongOrNull() ?: throw corrupt("boundary")
         val oldSize = props.getProperty("oldSize")?.toLongOrNull() ?: throw corrupt("oldSize")
         val newSize = props.getProperty("newSize")?.toLongOrNull() ?: throw corrupt("newSize")
@@ -300,54 +372,107 @@ internal class LowSpaceZipJournal(private val dir: File) {
             if (props.containsKey("historySha")) throw corrupt("Unexpected historySha")
             ""
         }
+        if (formatKind == LowSpaceFormatKind.RAR && (oldPrefix.isNotEmpty() || prefix.isNotEmpty())) {
+            if (version != "5" || outputs == null || outputs.isNotEmpty() || job.remainingEntries <= 0 ||
+                historyHeaderBytes != LowSpaceRar5.PREFIX_SIZE.toInt() || historyStart != boundary ||
+                patchLen != LowSpaceRar5.endHeader.size || newPatchSha != sha256Hex(LowSpaceRar5.endHeader) ||
+                props.getProperty("suffixSha")?.isSha256() != true || !LowSpaceRar5.validQuickTransition(oldPrefix, prefix, boundary)
+            ) throw corrupt("RAR quick-open transition")
+        }
+        val batchBytes = outputs.orEmpty().fold(0L) { total, output ->
+            if (output.length > Long.MAX_VALUE - total) throw corrupt("output lengths")
+            total + output.length
+        }
+        val cumulativeOutputBytes = props.getProperty("outputBytes")?.let {
+            it.toLongOrNull()?.takeIf { n -> outputs != null && n >= batchBytes } ?: throw corrupt("outputBytes")
+        }
+        val suffixSha = props.getProperty("suffixSha")?.takeIf { it.isEmpty() || it.isSha256() }
+            ?: throw corrupt("suffixSha")
+        return Metadata(
+            job = job, patchLen = patchLen, boundary = boundary, oldSize = oldSize, newSize = newSize,
+            newSha = newPatchSha, oldSha = oldPatchSha, suffixSha = suffixSha, outputs = outputs,
+            prefix = prefix, oldPrefix = oldPrefix, historySha = historySha, historyStart = historyStart,
+            historyHeaderBytes = historyHeaderBytes, cumulativeOutputBytes = cumulativeOutputBytes
+        )
+    }
+
+    private fun loadIntent(location: File): CutIntent? {
+        val m = readMetadata(location) ?: return null
+        // Explicit restore is bounded even on a process with a small Android heap.
+        if (location != dir &&
+            m.patchLen.toLong() * 2L > minOf(MAX_QUARANTINE_PAYLOAD_BYTES, Runtime.getRuntime().maxMemory() / 8L)
+        ) throw corrupt("archived patches exceed the restore memory budget")
+        requireTrailerMemory(m.patchLen, fresh = false)
+        val patch = checkNotNull(checkPatch(File(location, patchFile.name), m.patchLen, m.newSha, capture = true))
+        val oldPatch = checkNotNull(checkPatch(File(location, oldPatchFile.name), m.patchLen, m.oldSha, capture = true))
         return CutIntent(
-            archivePath = job.archivePath,
-            destDir = job.destDir,
-            sourceId = props.getProperty("sourceId") ?: throw corrupt("sourceId"),
-            deleteEmptyZip = job.deleteEmptyZip,
-            boundary = boundary,
-            oldSize = oldSize,
-            newSize = newSize,
-            oldFileSha = oldPatchSha,
-            newFileSha = newPatchSha,
-            suffixSha = props.getProperty("suffixSha")?.takeIf { it.isEmpty() || it.isSha256() } ?: throw corrupt("suffixSha"),
-            remainingEntries = job.remainingEntries,
-            filesDone = job.filesDone,
-            filesTotal = job.filesTotal,
-            reclaimedBytes = job.reclaimedBytes,
+            archivePath = m.job.archivePath,
+            destDir = m.job.destDir,
+            sourceId = checkNotNull(m.job.sourceIdentity),
+            deleteEmptyZip = m.job.deleteEmptyZip,
+            boundary = m.boundary,
+            oldSize = m.oldSize,
+            newSize = m.newSize,
+            oldFileSha = m.oldSha,
+            newFileSha = m.newSha,
+            suffixSha = m.suffixSha,
+            remainingEntries = m.job.remainingEntries,
+            filesDone = m.job.filesDone,
+            filesTotal = m.job.filesTotal,
+            reclaimedBytes = m.job.reclaimedBytes,
             patch = patch,
             oldPatch = oldPatch,
-            formatKind = formatKind,
-            outputs = outputs,
-            prefix = prefix,
-            oldPrefix = oldPrefix,
-            historySha = historySha,
-            historyStart = historyStart,
-            historyHeaderBytes = historyHeaderBytes
+            formatKind = m.job.formatKind,
+            outputs = m.outputs,
+            prefix = m.prefix,
+            oldPrefix = m.oldPrefix,
+            historySha = m.historySha,
+            historyStart = m.historyStart,
+            historyHeaderBytes = m.historyHeaderBytes,
+            cumulativeOutputBytes = m.cumulativeOutputBytes,
+            journalGeneration = m.job.journalGeneration
         )
     }
 
     private fun readPrefix(props: Properties, key: String, kind: LowSpaceFormatKind): ByteArray {
         val value = props.getProperty(key)
-        if (kind != LowSpaceFormatKind.SEVEN_Z && value == null) return byteArrayOf()
-        if (kind != LowSpaceFormatKind.SEVEN_Z || value?.length != LowSpaceSevenZ.PREFIX_SIZE * 2) {
-            throw corrupt("prefix field")
+        if (value == null && kind != LowSpaceFormatKind.SEVEN_Z) return byteArrayOf()
+        val size = value?.length ?: throw corrupt("missing prefix field")
+        val permitted = when (kind) {
+            LowSpaceFormatKind.SEVEN_Z -> size == LowSpaceSevenZ.PREFIX_SIZE * 2
+            LowSpaceFormatKind.RAR -> size in 32..(LowSpaceRar5.MAX_QO_PREFIX * 2) && size % 2 == 0
+            else -> false
         }
-        return ByteArray(LowSpaceSevenZ.PREFIX_SIZE) { i ->
-            value.substring(i * 2, i * 2 + 2).toIntOrNull(16)?.toByte() ?: throw corrupt("prefix byte")
+        if (!permitted) throw corrupt("prefix field")
+        return ByteArray(size / 2) { i ->
+            val hi = value[2 * i].digitToIntOrNull(16) ?: throw corrupt("prefix byte")
+            val lo = value[2 * i + 1].digitToIntOrNull(16) ?: throw corrupt("prefix byte")
+            ((hi shl 4) or lo).toByte()
         }
     }
 
-    private fun readPatch(file: File, length: Int): ByteArray {
+    private fun checkPatch(file: File, length: Int, expectedSha: String, capture: Boolean): ByteArray? {
         val path = file.toPath()
         if (!Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS) || file.length() != length.toLong()) {
             throw corrupt("patch files")
         }
-        val bytes = ByteArray(length)
+        // Capture only for an actual recovery operation. Validate exactly the declared
+        // length on the handle, including EOF, also when streaming a status-only hash.
+        val bytes = if (capture) ByteArray(length) else null
+        val buffer = bytes ?: ByteArray(minOf(64 * 1024, length))
+        val digest = sha256Digest()
         Files.newInputStream(path, LinkOption.NOFOLLOW_LINKS).use { input ->
-            java.io.DataInputStream(input).readFully(bytes)
+            var at = 0
+            while (at < length) {
+                val offset = if (capture) at else 0
+                val count = input.read(buffer, offset, minOf(length - at, 64 * 1024))
+                if (count <= 0) throw corrupt("short patch")
+                digest.update(buffer, offset, count)
+                at += count
+            }
             if (input.read() >= 0) throw corrupt("patch changed")
         }
+        if (digest.digest().toHex() != expectedSha) throw corrupt("patch checksum")
         return bytes
     }
 
@@ -369,29 +494,65 @@ internal class LowSpaceZipJournal(private val dir: File) {
                 throw corrupt("cannot safely preserve ${file.name}")
             }
         }
-        val backup = Files.createTempDirectory(dir.toPath(), QUARANTINE_PREFIX).toFile()
-        for ((file, limit) in present) {
-            val expected = file.length()
-            val target = File(backup, file.name).toPath()
-            Files.newInputStream(file.toPath(), LinkOption.NOFOLLOW_LINKS).use { input ->
-                FileChannel.open(target, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE).use { out ->
-                    val stream = Channels.newOutputStream(out)
-                    val buffer = ByteArray(64 * 1024)
-                    var copied = 0L
-                    while (true) {
-                        val n = input.read(buffer)
-                        if (n < 0) break
-                        copied += n
-                        if (copied > limit || copied > expected) throw corrupt("journal changed during backup")
-                        stream.write(buffer, 0, n)
+        // In the app-private directory published blobs are immutable: future saves
+        // write new files and rename them. Link these blobs when supported so that
+        // unblocking a low-space job need not duplicate up to 256 MiB of private data.
+        // A transient state.tmp is not immutable, so always copy that file.
+        val staging = Files.createTempDirectory(dir.toPath(), BACKUP_STAGING_PREFIX)
+        val backup = dir.toPath().resolve(QUARANTINE_PREFIX + staging.fileName.toString().removePrefix(BACKUP_STAGING_PREFIX))
+        try {
+            for ((file, limit) in present) {
+                val target = staging.resolve(file.name)
+                if (file != tmpStateFile) {
+                    val linked = try {
+                        Files.createLink(target, file.toPath())
+                        true
+                    } catch (_: UnsupportedOperationException) {
+                        false
+                    } catch (_: java.io.IOException) {
+                        false
                     }
-                    if (copied != expected) throw corrupt("short journal backup")
-                    out.force(true)
+                    if (linked) {
+                        if (!Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS) || !Files.isSameFile(target, file.toPath()) ||
+                            Files.size(target) > limit
+                        ) {
+                            throw corrupt("journal changed during backup")
+                        }
+                        FileChannel.open(target, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS).use { it.force(true) }
+                        continue
+                    }
+                }
+                val expected = file.length()
+                Files.newInputStream(file.toPath(), LinkOption.NOFOLLOW_LINKS).use { input ->
+                    FileChannel.open(target, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE).use { out ->
+                        val stream = Channels.newOutputStream(out)
+                        val buffer = ByteArray(64 * 1024)
+                        var copied = 0L
+                        while (true) {
+                            val n = input.read(buffer)
+                            if (n < 0) break
+                            copied += n
+                            if (copied > limit || copied > expected) throw corrupt("journal changed during backup")
+                            stream.write(buffer, 0, n)
+                        }
+                        if (copied != expected) throw corrupt("short journal backup")
+                        out.force(true)
+                    }
                 }
             }
+            fsyncDir(staging.toFile())
+            // Private siblings on the same filesystem. An incomplete backup is never
+            // eligible for activation: its final name appears only after all files sync.
+            Files.move(staging, backup)
+            fsyncDir(dir)
+        } catch (e: Exception) {
+            // If the rename already succeeded, retain the backup and the active state.
+            runCatching {
+                present.forEach { (file, _) -> Files.deleteIfExists(staging.resolve(file.name)) }
+                Files.deleteIfExists(staging)
+            }.exceptionOrNull()?.let(e::addSuppressed)
+            throw e
         }
-        fsyncDir(backup)
-        fsyncDir(dir)
         clear()
     }
 
@@ -424,11 +585,31 @@ internal class LowSpaceZipJournal(private val dir: File) {
             paths.forEach(budget::add)
         }
 
+        private const val BACKUP_STAGING_PREFIX = ".molt-backup-"
         private const val QUARANTINE_PREFIX = "low-space-quarantine-"
         private val QUARANTINE_ID = Regex("low-space-quarantine-[a-zA-Z0-9_-]{1,80}")
         private const val MAX_QUARANTINES_SCANNED = 128
         private const val MAX_QUARANTINES_SHOWN = 20
         private const val MAX_QUARANTINE_PAYLOAD_BYTES = 32L * 1024L * 1024L
+
+        /** Fresh work already holds the replacement trailer but still needs the original.
+         * Recovery loads both after restart. Do not start a cut the process's heap can
+         * never replay. Reserve space for parsing, verification and app/UI allocations.
+         * An intact WAL is retained if a busy process lacks working memory at resume.
+         */
+        fun requireTrailerMemory(length: Int, fresh: Boolean) {
+            // Normal end markers are tiny; skip runtime accounting for them.
+            if (length <= 256 * 1024) return
+            val runtime = Runtime.getRuntime()
+            if (!trailerFitsHeap(length, fresh, runtime.maxMemory(), runtime.totalMemory() - runtime.freeMemory())) {
+                throw LowSpaceException(LowSpaceFailure.IO_ERROR, "Molt trailer exceeds available process memory")
+            }
+        }
+
+        internal fun trailerFitsHeap(length: Int, fresh: Boolean, max: Long, live: Long): Boolean {
+            val reserve = (max / 4L).coerceIn(8L * 1024 * 1024, 64L * 1024 * 1024)
+            return 2L * length <= max - reserve && length.toLong() * (if (fresh) 1 else 2) <= max - live - reserve
+        }
     }
 
     /** Incremental equivalent of [requireAtomicOutputBudget] for forward-only

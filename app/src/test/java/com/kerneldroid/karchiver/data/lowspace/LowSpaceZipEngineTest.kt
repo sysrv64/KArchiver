@@ -3,6 +3,7 @@ package com.kerneldroid.karchiver.data.lowspace
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -596,17 +597,27 @@ class LowSpaceZipEngineTest {
 
     @Test
     fun cancellationDoesNotCountOrShrinkStagedOutput() {
-        val archive = tmp.newFile("pause.zip")
-        writeNestedZip(archive, linkedMapOf("nested/file.bin" to ByteArray(800_000)))
-        val dest = tmp.newFolder("pause-out")
-        val expected = archive.readBytes()
-        var cancelled = false
-        val result = makeEngine().run(archive, dest, onProgress = {
-            if (it.phase == LowSpacePhase.EXTRACTING) cancelled = true
-        }, isCancelled = { cancelled })
-        assertEquals(LowSpaceRunResult.Paused(0, 1, 0), result)
-        assertFalse(File(dest, "nested/file.bin").exists())
-        assertArrayEquals(expected, archive.readBytes())
+        for (ext in listOf("zip", "tar")) {
+            val archive = tmp.newFile("pause.$ext")
+            val payload = ByteArray(800_000)
+            if (ext == "zip") writeNestedZip(archive, linkedMapOf("nested/file.bin" to payload))
+            else writeTar(archive, listOf("nested/file.bin" to payload))
+            val dest = tmp.newFolder()
+            val expected = archive.readBytes()
+            var cancelled = false
+            val events = mutableListOf<LowSpaceProgress>()
+            val result = makeEngine().run(archive, dest, onProgress = {
+                events += it
+                if (it.phase == LowSpacePhase.EXTRACTING) cancelled = true
+            }, isCancelled = { cancelled })
+            assertEquals(LowSpaceRunResult.Paused(0, 1, 0), result)
+            assertEquals(LowSpacePhase.PAUSED, events.last().phase)
+            assertEquals(1, events.count { it.phase == LowSpacePhase.PAUSED })
+            assertEquals(0L, events.last().bytesDone)
+            assertEquals(0, events.last().filesDone)
+            assertFalse(File(dest, "nested/file.bin").exists())
+            assertArrayEquals(expected, archive.readBytes())
+        }
     }
 
     @Test
@@ -649,6 +660,36 @@ class LowSpaceZipEngineTest {
     }
 
     @Test
+    fun privateQuarantinePreservesImmutablePayloadsWithoutDuplicatingStorage() {
+        val dir = tmp.newFolder()
+        val archive = tmp.newFile("backup.zip")
+        val dest = tmp.newFolder()
+        val payload = ByteArray(8192) { (it % 19).toByte() }
+        writeNestedZip(archive, linkedMapOf("x" to payload))
+        val access = MemoryArchiveAccess(archive, archive.readBytes(), testDevice(dest))
+        val engine = LowSpaceZipEngine(dir, archiveAccess = access)
+        access.syncAction = { throw java.io.IOException("pause during cut") }
+        assertTrue(engine.run(archive, dest) is LowSpaceRunResult.Failed)
+        val published = listOf("low-space-zip.patch", "low-space-zip.oldpatch", "low-space-zip.state")
+        val attribute = { file: File -> Files.getAttribute(file.toPath(), "unix:ino") }
+        val before = published.associateWith { attribute(File(dir, it)) }
+        val tmpState = File(dir, "low-space-zip.state.tmp").apply { writeText("temporary") }
+        val tmpInode = attribute(tmpState)
+        assertEquals(LowSpaceDiscardResult.Discarded, engine.quarantinePendingJob())
+        val saved = engine.listQuarantinedJobs(archive).single()
+        val folder = File(dir, saved.id)
+        for ((name, inode) in before) assertEquals(inode, attribute(File(folder, name)))
+        val backedTemp = File(folder, tmpState.name)
+        assertEquals("temporary", backedTemp.readText())
+        assertFalse(tmpInode == attribute(backedTemp))
+        assertEquals(LowSpacePendingStatus.None, engine.pendingJobStatus())
+        access.syncAction = {}
+        assertTrue(engine.activateQuarantinedJob(saved.id, archive, dest) is LowSpaceRecoveryResult.Activated)
+        assertTrue(engine.resumePendingJob() is LowSpaceRunResult.Completed)
+        assertArrayEquals(payload, File(dest, "x").readBytes())
+    }
+
+    @Test
     fun ignoresPauseAfterPublicationStartsButPausesAfterCommittingTheBatch() {
         val archive = tmp.newFile("pause-at-publish.zip")
         val dest = tmp.newFolder("pause-at-publish-out")
@@ -662,7 +703,12 @@ class LowSpaceZipEngineTest {
             cancelled = true
             0
         })
-        val result = engine.run(archive, dest, deleteEmptyZip = false, isCancelled = { cancelled })
+        val events = mutableListOf<LowSpaceProgress>()
+        val result = engine.run(archive, dest, deleteEmptyZip = false, onProgress = events::add, isCancelled = { cancelled })
+        assertEquals(LowSpacePhase.PAUSED, events.last().phase)
+        assertEquals(1, events.count { it.phase == LowSpacePhase.PAUSED })
+        assertEquals(64, events.last().filesDone)
+        assertEquals((1..64).sumOf { "payload-$it".length.toLong() }, events.last().bytesDone)
         assertTrue("Expected pause at a durable batch boundary, got $result", result is LowSpaceRunResult.Paused)
         assertEquals(64, (result as LowSpaceRunResult.Paused).filesDone)
         ZipFile(archive).use { zip ->
@@ -910,6 +956,59 @@ class LowSpaceZipEngineTest {
         assertArrayEquals(untouchedOutput, state.output.readBytes())
         assertEquals(LowSpacePendingStatus.None, state.engine.pendingJobStatus())
         ZipFile(state.archive).use { assertEquals(2, it.size()) }
+    }
+
+    @Test
+    fun staleRollbackConfirmationCannotActOnReactivatedIdenticalJournal() {
+        val state = makeRecoveryFixture()
+        state.writeCut(partial = true)
+        val partial = state.archive.readBytes()
+        val originalJob = state.engine.loadPendingJob()!!
+        val originalGeneration = requireNotNull(originalJob.journalGeneration)
+        val id = state.quarantine()
+        assertEquals(originalJob, state.engine.listQuarantinedJobs(state.archive).single().job)
+
+        val activated = state.engine.activateQuarantinedJob(id, state.archive, state.destination)
+            as LowSpaceRecoveryResult.Activated
+        val newJob = state.engine.loadPendingJob()!!
+        val newGeneration = requireNotNull(newJob.journalGeneration)
+        assertEquals(newJob, activated.job)
+        assertEquals(originalJob.copy(journalGeneration = null), newJob.copy(journalGeneration = null))
+        assertNotEquals(originalGeneration, newGeneration)
+
+        val stale = state.engine.rollbackPendingCut(state.archive, state.destination, originalGeneration)
+        assertEquals(LowSpaceFailure.SOURCE_CHANGED, (stale as LowSpaceRecoveryResult.Refused).failure)
+        assertArrayEquals(partial, state.archive.readBytes())
+        assertArrayEquals(state.outputBefore, state.output.readBytes())
+        assertEquals(newJob, state.engine.loadPendingJob())
+
+        assertEquals(
+            LowSpaceRecoveryResult.RolledBack,
+            state.engine.rollbackPendingCut(state.archive, state.destination, newGeneration)
+        )
+        assertArrayEquals(state.archiveBefore, state.archive.readBytes())
+        assertEquals(LowSpacePendingStatus.None, state.engine.pendingJobStatus())
+    }
+
+    @Test
+    fun rollbackConfirmationAlsoWorksWithLegacyJournalWithoutSaveNonce() {
+        val state = makeRecoveryFixture()
+        val stateFile = File(state.journalDir, "low-space-zip.state")
+        val serialized = stateFile.readBytes()
+        val props = java.util.Properties().apply {
+            load(java.io.ByteArrayInputStream(serialized, 65, serialized.size - 65))
+            remove("intentNonce")
+        }
+        val legacyBody = java.io.ByteArrayOutputStream().apply { props.store(this, "legacy journal") }.toByteArray()
+        val legacyGeneration = sha256Hex(legacyBody)
+        stateFile.writeBytes("$legacyGeneration\n".toByteArray(Charsets.US_ASCII) + legacyBody)
+        state.writeCut(partial = true)
+        assertEquals(legacyGeneration, state.engine.loadPendingJob()!!.journalGeneration)
+        assertEquals(
+            LowSpaceRecoveryResult.RolledBack,
+            state.engine.rollbackPendingCut(state.archive, state.destination, legacyGeneration)
+        )
+        assertArrayEquals(state.archiveBefore, state.archive.readBytes())
     }
 
     @Test
@@ -1512,6 +1611,389 @@ class LowSpaceZipEngineTest {
         assertArrayEquals(changed, archive.readBytes())
         assertArrayEquals(payload, File(dest, "one").readBytes())
         assertEquals(LowSpacePendingStatus.None, engine.pendingJobStatus())
+    }
+
+    @Test
+    fun interruptedFirstAndFinalBatchReportRealOutputBytesAfterReopen() {
+        for (ext in listOf("zip", "tar")) for (failAt in 1..2) {
+            val entries = (0 until MoltBatchWindow.MAX_FILES + 2).associate {
+                "dir/file-$it" to ByteArray(27 + it) { byte -> (byte + it).toByte() }
+            }
+            val archive = tmp.newFile("resume-$failAt.$ext")
+            if (ext == "zip") writeNestedZip(archive, LinkedHashMap(entries)) else writeTar(archive, entries.toList())
+            val dest = tmp.newFolder()
+            val journal = tmp.newFolder()
+            val selected = File(tmp.root, "pinned/${archive.name}")
+            val access = MemoryArchiveAccess(selected, archive.readBytes(), testDevice(dest))
+            var cuts = 0
+            val interrupted = LowSpaceZipEngine(journal, archiveAccess = access).run(selected, dest,
+                onProgress = { if (it.phase == LowSpacePhase.SHRINKING && ++cuts == failAt) {
+                    access.syncAction = { throw java.io.IOException("Interrupted before truncate") }
+                } })
+            assertTrue("$ext/$failAt $interrupted", interrupted is LowSpaceRunResult.Failed)
+            assertEquals(failAt, cuts)
+            assertTrue(LowSpaceZipJournal(journal).hasPending())
+            access.syncAction = {}
+            val events = mutableListOf<LowSpaceProgress>()
+            val result = LowSpaceZipEngine(journal, archiveAccess = access).resumePendingJob(onProgress = events::add)
+            assertTrue("$ext/$failAt $result", result is LowSpaceRunResult.Completed)
+            val expectedBytes = entries.values.sumOf { it.size.toLong() }
+            assertEquals(expectedBytes, (result as LowSpaceRunResult.Completed).bytesExtracted)
+            assertEquals(entries.size, result.filesExtracted)
+            assertEquals(expectedBytes, events.last().bytesDone)
+            assertEquals(expectedBytes, events.last().bytesTotal)
+            for ((name, bytes) in entries) assertArrayEquals(name, bytes, File(dest, name).readBytes())
+            assertFalse(LowSpaceZipJournal(journal).hasPending())
+        }
+    }
+
+    @Test
+    fun oldJournalCountsOnlyProvenOutputBytesOnResume() {
+        val state = makeRecoveryFixture()
+        // This fixture writes the original v3 journal; it has no cumulative byte field.
+        assertFalse(File(state.journalDir, "low-space-zip.state").readLines().any { it.startsWith("outputBytes=") })
+        state.writeCut(partial = true)
+        val result = state.engine.resumePendingJob()
+        assertTrue(result.toString(), result is LowSpaceRunResult.Completed)
+        val expected = state.outputBefore.size.toLong() + File(state.destination, "a.txt").length()
+        assertEquals(expected, (result as LowSpaceRunResult.Completed).bytesExtracted)
+        assertArrayEquals(state.outputBefore, state.output.readBytes())
+        assertEquals("remaining member", File(state.destination, "a.txt").readText())
+    }
+
+    @Test
+    fun cancelsLongDirectoryScansWithoutReadingTheWholeZipOrTarIndex() {
+        for (ext in listOf("zip", "tar")) {
+            val entries = (0 until 96).associate { "sub/f$it" to byteArrayOf(it.toByte()) }
+            val archive = tmp.newFile("cancel-scan.$ext")
+            if (ext == "zip") writeNestedZip(archive, LinkedHashMap(entries)) else writeTar(archive, entries.toList())
+            val original = archive.readBytes()
+            val dest = tmp.newFolder()
+            val selected = File(tmp.root, "pinned/${archive.name}")
+            val access = MemoryArchiveAccess(selected, original, testDevice(dest))
+            val engine = LowSpaceZipEngine(tmp.newFolder(), archiveAccess = access)
+            var reads = 0
+            access.readAction = { _, _ -> reads++ }
+            val plan = engine.inspect(selected, dest, isCancelled = { reads >= 20 })
+            assertEquals(ext, LowSpaceFailure.CANCELLED, plan.failure)
+            assertEquals(ext, 20, reads)
+            reads = 0
+            assertTrue(ext, engine.run(selected, dest, isCancelled = { reads >= 20 }) is LowSpaceRunResult.Paused)
+            assertEquals(ext, 20, reads)
+            assertEquals(ext, 0, access.writes)
+            assertArrayEquals(original, access.bytes)
+            assertTrue(dest.listFiles()!!.isEmpty())
+        }
+    }
+
+    @Test
+    fun cancelledRecoveryNeverWritesOrClearsTheIntentUntilTheNextExplicitResume() {
+        val archive = tmp.newFile("recovery-cancel.zip")
+        val payload = ByteArray(1024) { it.toByte() }
+        writeNestedZip(archive, linkedMapOf("sub/file" to payload))
+        val dest = tmp.newFolder()
+        val journal = tmp.newFolder()
+        val selected = File(tmp.root, "pinned/recovery-cancel.zip")
+        val memory = MemoryArchiveAccess(selected, archive.readBytes(), testDevice(dest))
+        memory.syncAction = { throw java.io.IOException("Interrupted before truncate") }
+        assertTrue(LowSpaceZipEngine(journal, archiveAccess = memory).run(selected, dest) is LowSpaceRunResult.Failed)
+        memory.syncAction = {}
+        val snapshot = memory.bytes.clone()
+        val writes = memory.writes
+        val engine = LowSpaceZipEngine(journal, archiveAccess = memory)
+        for (early in listOf(true, false)) {
+            var cancelled = early
+            memory.readAction = { _, _ -> cancelled = true }
+            val events = mutableListOf<LowSpaceProgress>()
+            val paused = engine.resumePendingJob(onProgress = events::add, isCancelled = { cancelled })
+            assertTrue(paused.toString(), paused is LowSpaceRunResult.Paused)
+            assertEquals(0, (paused as LowSpaceRunResult.Paused).filesDone)
+            assertEquals(0L, paused.bytesReclaimed)
+            assertEquals(LowSpacePhase.PAUSED, events.last().phase)
+            assertEquals(writes, memory.writes)
+            assertArrayEquals(snapshot, memory.bytes)
+            assertTrue(engine.pendingJobStatus() is LowSpacePendingStatus.Pending)
+        }
+        memory.readAction = { _, _ -> }
+        assertTrue(engine.resumePendingJob() is LowSpaceRunResult.Completed)
+        assertArrayEquals(payload, File(dest, "sub/file").readBytes())
+        assertEquals(LowSpacePendingStatus.None, engine.pendingJobStatus())
+    }
+
+    @Test
+    fun tornLargeTrailerChecksUnexpectedBytesBeyondTheFirstChunkBeforeUndoOrRedo() {
+        val archive = tmp.newFile("large-index.zip")
+        ZipOutputStream(FileOutputStream(archive)).use { zip ->
+            for (i in 0 until 130) {
+                zip.putNextEntry(ZipEntry("folder/file-$i").apply { comment = "index-comment-".repeat(420) })
+                zip.write(i)
+                zip.closeEntry()
+            }
+        }
+        val original = archive.readBytes()
+        val dest = tmp.newFolder()
+        val journal = tmp.newFolder()
+        val selected = File(tmp.root, "pinned/large-index.zip")
+        val memory = MemoryArchiveAccess(selected, original, testDevice(dest))
+        val torn = object : LowSpaceArchiveAccess by memory {
+            override fun writeFully(offset: Long, buffer: ByteArray, srcOffset: Int, count: Int) {
+                memory.writeFully(offset, buffer, srcOffset, count / 2)
+                throw java.io.IOException("Interrupted during trailer write")
+            }
+        }
+        val result = LowSpaceZipEngine(journal, archiveAccess = torn).run(selected, dest)
+        assertTrue(result.toString(), result is LowSpaceRunResult.Failed)
+        val intent = checkNotNull(LowSpaceZipJournal(journal).loadIntent())
+        val index = 256 * 1024 + 9
+        assertTrue(intent.patch.size > index)
+        val address = Math.toIntExact(intent.boundary) + index
+        val saved = memory.bytes[address]
+        memory.bytes[address] = (0..255).first {
+            it.toByte() != intent.oldPatch[index] && it.toByte() != intent.patch[index]
+        }.toByte()
+        val reopened = LowSpaceZipEngine(journal, archiveAccess = memory)
+        val writes = memory.writes
+        val rejected = reopened.rollbackPendingCut(selected, dest)
+        assertEquals(LowSpaceFailure.SOURCE_CHANGED, (rejected as LowSpaceRecoveryResult.Refused).failure)
+        assertEquals(LowSpaceFailure.SOURCE_CHANGED, (reopened.resumePendingJob() as LowSpaceRunResult.Failed).failure)
+        assertEquals(writes, memory.writes)
+        memory.bytes[address] = saved
+        assertEquals(LowSpaceRecoveryResult.RolledBack, reopened.rollbackPendingCut(selected, dest))
+        assertArrayEquals(original, memory.bytes)
+    }
+
+    @Test
+    fun pendingStatusChecksEveryPatchChunkWithoutNeedingToMaterializeTheCut() {
+        val archive = tmp.newFile()
+        val original = ByteArray(3 * 65536 + 7) { (it % 97).toByte() }
+        val dest = tmp.newFolder()
+        val dir = tmp.newFolder()
+        val replacement = original.reversedArray()
+        val digest = sha256Hex(original)
+        val oldSize = original.size.toLong() + 1
+        RandomAccessFile(archive, "rw").use { it.setLength(oldSize) }
+        val intent = CutIntent(
+            archive.canonicalPath, dest.canonicalPath, directNamedIdentity(archive).toString(), false,
+            0L, oldSize, original.size.toLong(), digest, sha256Hex(replacement), sha256Hex(byteArrayOf(0)),
+            0, 1, 1, 1, replacement, original, outputs = listOf(CutOutput("one", false, 0, sha256Hex(byteArrayOf())))
+        )
+        val journal = LowSpaceZipJournal(dir)
+        journal.saveIntent(intent)
+        val engine = LowSpaceZipEngine(dir)
+        assertTrue((engine.pendingJobStatus() as LowSpacePendingStatus.Pending).discardCandidate)
+        for ((name, pristine) in listOf("patch" to replacement, "oldpatch" to original)) {
+            val file = File(dir, "low-space-zip.$name")
+            RandomAccessFile(file, "rw").use { it.seek(pristine.lastIndex.toLong()); it.write(pristine.last().toInt() xor 1) }
+            assertTrue(engine.pendingJobStatus() is LowSpacePendingStatus.Unreadable)
+            assertTrue(journal.hasPending())
+            file.writeBytes(pristine)
+        }
+        assertTrue(engine.pendingJobStatus() is LowSpacePendingStatus.Pending)
+        assertArrayEquals(original, journal.loadIntent()!!.oldPatch)
+    }
+
+    @Test
+    fun missingOrEditedPublishedFileDuringTrailerSyncKeepsTheCutReversible() {
+        for (kind in listOf("zip", "tar")) for (remove in listOf(false, true)) {
+            val payload = ByteArray(4096) { (it % 251).toByte() }
+            val archive = tmp.newFile("during-sync-$remove.$kind")
+            if (kind == "zip") writeNestedZip(archive, linkedMapOf("sub/one" to payload))
+            else writeTar(archive, listOf("sub/one" to payload))
+            val original = archive.readBytes()
+            val dest = tmp.newFolder()
+            val selected = File(tmp.root, "pinned/${archive.name}")
+            val access = MemoryArchiveAccess(selected, original, testDevice(dest))
+            val output = File(dest, "sub/one")
+            access.syncAction = {
+                if (remove) assertTrue(output.delete()) else output.writeBytes(payload.reversedArray())
+                access.syncAction = {}
+            }
+            val journal = tmp.newFolder()
+            val engine = LowSpaceZipEngine(journal, archiveAccess = access)
+            val result = engine.run(selected, dest)
+            assertTrue(result.toString(), result is LowSpaceRunResult.Failed)
+            assertEquals(LowSpaceFailure.VERIFY_FAILED, (result as LowSpaceRunResult.Failed).failure)
+            assertEquals(original.size.toLong(), access.length)
+            assertTrue(engine.pendingJobStatus() is LowSpacePendingStatus.Pending)
+            // A new engine can restore the full original, even if the output is gone or edited.
+            val reopened = LowSpaceZipEngine(journal, archiveAccess = access)
+            assertEquals(LowSpaceRecoveryResult.RolledBack, reopened.rollbackPendingCut(selected, dest))
+            assertArrayEquals(original, access.bytes)
+            if (remove) assertFalse(output.exists()) else assertArrayEquals(payload.reversedArray(), output.readBytes())
+        }
+    }
+
+    @Test
+    fun outputReplacedDuringFinalSuffixVerificationCannotConsumeTheOriginal() {
+        for (ext in listOf("zip", "tar")) {
+            val payload = ByteArray(8192) { (it % 223).toByte() }
+            val archive = tmp.newFile("late-output.$ext")
+            if (ext == "zip") writeNestedZip(archive, linkedMapOf("sub/x" to payload))
+            else writeTar(archive, listOf("sub/x" to payload))
+            val original = archive.readBytes()
+            val dest = tmp.newFolder()
+            val selected = File(tmp.root, "pinned/${archive.name}")
+            val access = MemoryArchiveAccess(selected, original, testDevice(dest))
+            val target = File(dest, "sub/x").toPath()
+            val journal = tmp.newFolder()
+            val engine = LowSpaceZipEngine(journal, archiveAccess = access)
+            var replaced = false
+            access.syncAction = {
+                access.readAction = { at, _ ->
+                    if (!replaced && at == (if (ext == "zip") 22L else 1024L)) {
+                        val replacement = File(dest, "unrelated").toPath()
+                        Files.write(replacement, payload.reversedArray())
+                        Files.setLastModifiedTime(replacement, Files.getLastModifiedTime(target))
+                        Files.move(replacement, target, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+                        replaced = true
+                    }
+                }
+            }
+            val result = engine.run(selected, dest)
+            assertTrue("Expected a final suffix read for $ext", replaced)
+            assertEquals(LowSpaceFailure.VERIFY_FAILED, (result as LowSpaceRunResult.Failed).failure)
+            assertEquals(original.size.toLong(), access.length)
+            assertTrue(engine.pendingJobStatus() is LowSpacePendingStatus.Pending)
+            assertEquals(LowSpaceRecoveryResult.RolledBack, engine.rollbackPendingCut(selected, dest))
+            assertArrayEquals(original, access.bytes)
+            assertArrayEquals(payload.reversedArray(), Files.readAllBytes(target))
+        }
+    }
+
+    @Test
+    fun journalSidecarsCannotBeSelectedAsTheInputEvenThroughAnAlias() {
+        val journal = tmp.newFolder()
+        val selected = File(journal, "low-space-zip.oldpatch")
+        writeNestedZip(selected, linkedMapOf("nested/payload" to "safe".toByteArray()))
+        val before = selected.readBytes()
+        val alias = File(tmp.root, "unused-name.zip").also { Files.createSymbolicLink(it.toPath(), selected.toPath()) }
+        val dest = tmp.newFolder()
+        val engine = LowSpaceZipEngine(journal)
+        for (choice in listOf(selected, alias)) {
+            val result = engine.run(choice, dest)
+            assertArrayEquals(before, selected.readBytes())
+            assertEquals(LowSpaceFailure.UNSAFE_PATH, (result as LowSpaceRunResult.Failed).failure)
+            assertEquals(LowSpaceFailure.UNSAFE_PATH, engine.inspect(choice, dest).failure)
+            assertFalse(File(dest, "nested/payload").exists())
+            assertEquals(LowSpacePendingStatus.None, engine.pendingJobStatus())
+        }
+    }
+
+    @Test
+    fun inputAndPublishedOutputsCannotOverwritePrivateJournalOrRecoveryFiles() {
+        val storage = tmp.newFolder()
+        val journal = File(storage, "private")
+        val dest = storage
+        val engine = LowSpaceZipEngine(journal)
+        for ((i, name) in listOf(
+            "low-space-zip.patch", "low-space-zip.state.tmp", "low-space-zip.oldpatch.tmp",
+            "low-space-quarantine-2468/payload", ".molt-backup-2468/payload"
+        ).withIndex()) {
+            val archive = tmp.newFile("reserved-$i.zip")
+            writeNestedZip(archive, linkedMapOf("private/$name" to "user data".toByteArray()))
+            val before = archive.readBytes()
+            assertEquals(name, LowSpaceFailure.UNSAFE_PATH, engine.inspect(archive, dest).failure)
+            val result = engine.run(archive, dest)
+            assertTrue("$name: $result", result is LowSpaceRunResult.Failed)
+            assertEquals("$name", LowSpaceFailure.UNSAFE_PATH, (result as LowSpaceRunResult.Failed).failure)
+            assertArrayEquals(before, archive.readBytes())
+            assertFalse(File(journal, name).exists())
+            assertFalse(journal.exists())
+        }
+        // Identically named files elsewhere and ordinary siblings remain valid payload.
+        val allowed = tmp.newFile("allowed.zip")
+        writeNestedZip(allowed, linkedMapOf("elsewhere/low-space-zip.patch" to byteArrayOf(1), "private/notes.txt" to byteArrayOf(2)))
+        assertTrue(engine.run(allowed, dest, deleteEmptyZip = false) is LowSpaceRunResult.Completed)
+        assertArrayEquals(byteArrayOf(1), File(dest, "elsewhere/low-space-zip.patch").readBytes())
+        assertArrayEquals(byteArrayOf(2), File(journal, "notes.txt").readBytes())
+    }
+
+    @Test
+    fun oldPendingEvidenceInsidePrivateBackupNamespaceCannotAuthorizeAResume() {
+        val f = makeRecoveryFixture()
+        val journal = LowSpaceZipJournal(f.journalDir)
+        journal.clear()
+        val output = f.intent.outputs!!.single()
+        val name = "low-space-quarantine-117/payload"
+        val redirected = File(f.journalDir, name).apply { parentFile!!.mkdirs(); writeBytes(f.outputBefore) }
+        val old = f.intent.copy(destDir = f.journalDir.canonicalPath, outputs = listOf(output.copy(relativePath = name)))
+        journal.saveIntent(old)
+        val result = f.engine.resumePendingJob(expectedArchive = f.archive, expectedDestination = f.journalDir)
+        assertEquals(LowSpaceFailure.UNSAFE_PATH, (result as LowSpaceRunResult.Failed).failure)
+        assertArrayEquals(f.archiveBefore, f.archive.readBytes())
+        assertArrayEquals(f.outputBefore, redirected.readBytes())
+        assertTrue(journal.hasPending())
+    }
+
+    @Test
+    fun rollbackRechecksThePreservedSuffixAfterSyncBeforeClearingEvidence() {
+        for (ext in listOf("zip", "tar")) {
+            val archive = tmp.newFile("undo-sync.$ext")
+            val data = ByteArray(4096) { (it % 223).toByte() }
+            if (ext == "zip") writeNestedZip(archive, linkedMapOf("d/a" to data))
+            else writeTar(archive, listOf("d/a" to data))
+            val original = archive.readBytes()
+            val dest = tmp.newFolder()
+            val selected = File(tmp.root, "pinned/${archive.name}")
+            val access = MemoryArchiveAccess(selected, original, testDevice(dest))
+            val dir = tmp.newFolder()
+            val engine = LowSpaceZipEngine(dir, archiveAccess = access)
+            access.syncAction = { throw java.io.IOException("interrupted before truncate") }
+            assertTrue(engine.run(selected, dest) is LowSpaceRunResult.Failed)
+            val offset = LowSpaceZipJournal(dir).loadIntent()!!.newSize.toInt() + 7
+            access.syncAction = {
+                access.bytes[offset] = (original[offset].toInt() xor 1).toByte()
+                access.syncAction = {}
+            }
+            val refused = engine.rollbackPendingCut(selected, dest)
+            assertTrue("$ext: $refused", refused is LowSpaceRecoveryResult.Refused)
+            assertEquals(LowSpaceFailure.SOURCE_CHANGED, (refused as LowSpaceRecoveryResult.Refused).failure)
+            assertTrue(engine.pendingJobStatus() is LowSpacePendingStatus.Pending)
+            assertEquals(original.size.toLong(), access.length)
+            access.bytes[offset] = original[offset]
+            assertEquals(LowSpaceRecoveryResult.RolledBack, engine.rollbackPendingCut(selected, dest))
+            assertArrayEquals(original, access.bytes)
+            assertArrayEquals(data, File(dest, "d/a").readBytes())
+        }
+    }
+
+    @Test
+    fun preserveIntentUntilProviderTruncateAndSyncedRemainderAreConfirmed() {
+        for (noop in listOf(false, true)) {
+            val archive = tmp.newFile("provider-$noop.zip")
+            val payload = ByteArray(4000) { (it % 193).toByte() }
+            writeNestedZip(archive, linkedMapOf("one" to payload))
+            val original = archive.readBytes()
+            val dest = tmp.newFolder()
+            val selected = File(tmp.root, "pinned/provider-$noop.zip")
+            val memory = MemoryArchiveAccess(selected, original, testDevice(dest))
+            var cutCalled = false
+            val faulty = object : LowSpaceArchiveAccess by memory {
+                override fun truncate(newLength: Long) {
+                    cutCalled = true
+                    if (!noop) memory.truncate(newLength)
+                }
+                override fun sync() {
+                    if (cutCalled && !noop) memory.bytes[0] = 0x7f
+                }
+            }
+            val journal = tmp.newFolder()
+            val engine = LowSpaceZipEngine(journal, archiveAccess = faulty)
+            val result = engine.run(selected, dest)
+            assertTrue(result.toString(), result is LowSpaceRunResult.Failed)
+            assertTrue(cutCalled)
+            assertEquals(LowSpaceFailure.SOURCE_CHANGED, (result as LowSpaceRunResult.Failed).failure)
+            assertArrayEquals(payload, File(dest, "one").readBytes())
+            assertTrue(engine.pendingJobStatus() is LowSpacePendingStatus.Pending)
+            val reopened = LowSpaceZipEngine(journal, archiveAccess = memory)
+            if (noop) {
+                assertEquals(LowSpaceRecoveryResult.RolledBack, reopened.rollbackPendingCut(selected, dest))
+                assertArrayEquals(original, memory.bytes)
+            } else {
+                assertTrue(reopened.resumePendingJob() is LowSpaceRunResult.Failed)
+                assertTrue(reopened.pendingJobStatus() is LowSpacePendingStatus.Pending)
+            }
+        }
     }
 
     @Test

@@ -30,7 +30,7 @@ internal object LowSpaceRarFormat {
 
     /** Bound each independently started chain and aggregate replay work by
      * its actual packed/decoded spans, not its offset in the archive. */
-    class ReplayWindow(private val solidArchive: Boolean) {
+    class ReplayWindow(private val solidArchive: Boolean, private val prefixSize: Long = PREFIX_SIZE) {
         data class Selection(val start: Long = -1, val index: Int = -1, val bytes: Long = 0)
         private var chainStart = -1L
         private var count = 0
@@ -63,11 +63,11 @@ internal object LowSpaceRarFormat {
             }
             if (chainStart < 0 || count >= MAX_REPLAY_MEMBERS || metadata > MAX_REPLAY_BYTES || total > MAX_REPLAY_BYTES ||
                 size > MAX_REPLAY_BYTES - total ||
-                end - chainStart > MAX_REPLAY_BYTES - PREFIX_SIZE
+                end - chainStart > MAX_REPLAY_BYTES - prefixSize
             ) reject()
             // Account for both decoder history and repeated retained-prefix
             // verification without increasing the previous worst-case budget.
-            val cost = total + size + (end - chainStart) + PREFIX_SIZE + metadata
+            val cost = total + size + (end - chainStart) + prefixSize + metadata
             if (cost > budget - work) reject()
             work += cost
             total += size
@@ -290,27 +290,35 @@ internal object LowSpaceRarFormat {
         return StoredArchive(entries, length, rarStructureSha = structure.finish())
     }
 
+    /** Bounded empty-container check shared by recovery and deletion. Also rejects
+     * a forged legacy prefix or a claimed empty cut which actually retains a file. */
+    fun isEmptyRemainder(source: RandomAccessSource, boundary: Long, patch: ByteArray): Boolean {
+        if (source.length != boundary + patch.size || source.length > LowSpaceRar5.MAX_EMPTY_SIZE) return false
+        return if (LowSpaceRar5.matches(source)) {
+            if (!patch.contentEquals(LowSpaceRar5.endHeader)) return false
+            val empty = LowSpaceRar5.parse(source, LowSpaceLimits(maxEntries = 0), allowEmpty = true)
+            empty.entries.isEmpty() && boundary == empty.rar5EmptyBoundary
+        } else {
+            if (boundary != PREFIX_SIZE || !patch.contentEquals(endHeader) ||
+                !LowSpaceZipFormat.readBytes(source, 0, marker.size).contentEquals(marker)) return false
+            val main = header(source, marker.size.toLong())
+            main.size == 13 && main.u8(2) == 0x73 && main.u16(3) in listOf(0, 8)
+        }
+    }
+
     fun needsSeekableStream(entry: StoredMember): Boolean =
         !entry.isDirectory && entry.sevenZ == null &&
             (entry.rar5Encoded || entry.rar29Compressed || entry.encrypted || entry.rarReplayIndex >= 0) &&
             (entry.rarReplayIndex >= 0 || entry.memberEndOffset - entry.dataOffset > MAX_CODEC_BYTES || entry.size > MAX_CODEC_BYTES)
 
     private fun replayPrefix(source: RandomAccessSource, legacy: Boolean): ByteArray {
-        val prefix = LowSpaceZipFormat.readBytes(source, 0,
-            if (legacy) PREFIX_SIZE.toInt() else LowSpaceRar5.PREFIX_SIZE.toInt())
-        // Use the real main header; refuse a change in framing rather than
-        // silently substituting synthesized solid metadata.
-        if (legacy) {
-            if (!prefix.copyOfRange(0, 7).contentEquals(marker) ||
-                prefix.u8(9) != 0x73 || prefix.u16(10) != 8 || prefix.u16(12) != 13 ||
-                prefix.u16(7) != (CRC32().apply { update(prefix, 9, 11) }.value.toInt() and 0xffff)
-            ) invalid("RAR solid main header changed")
-        } else {
-            if (!prefix.copyOfRange(0, 8).contentEquals(byteArrayOf(82, 97, 114, 33, 26, 7, 1, 0)) ||
-                prefix.u8(12) != 3 || prefix.u8(13) != 1 || prefix.u8(14) !in listOf(0, 4) ||
-                prefix.u8(15) != 4 || prefix.u32(8) != CRC32().apply { update(prefix, 12, 4) }.value
-            ) invalid("RAR5 solid main header changed")
-        }
+        // Preserve the full verified main header, including a RAR5 locator.
+        if (!legacy) return LowSpaceRar5.solidPrefix(source)
+        val prefix = LowSpaceZipFormat.readBytes(source, 0, PREFIX_SIZE.toInt())
+        if (!prefix.copyOfRange(0, 7).contentEquals(marker) ||
+            prefix.u8(9) != 0x73 || prefix.u16(10) != 8 || prefix.u16(12) != 13 ||
+            prefix.u16(7) != (CRC32().apply { update(prefix, 9, 11) }.value.toInt() and 0xffff)
+        ) invalid("RAR solid main header changed")
         return prefix
     }
 

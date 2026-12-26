@@ -19,7 +19,10 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import rikka.shizuku.Shizuku
 
-internal data class Broker(val binder: IBinder, val uid: Int, val sessionId: Long? = null)
+internal data class Broker(val binder: IBinder, val uid: Int, val sessionId: Long? = null) {
+    fun sameSessionAs(other: Broker?): Boolean =
+        other != null && binder === other.binder && uid == other.uid && sessionId == other.sessionId
+}
 
 /** Each bind owns its callbacks. A late reply cannot install or clear another service. */
 internal class FsConnection : ServiceConnection {
@@ -66,9 +69,10 @@ internal class BinderFileSystem(
     @Volatile private var active: Binding? = null
 
     // A replacement manager can have the same UID while the old Binder is still alive.
-    fun isCurrent(service: IBinder, manager: IBinder?): Boolean {
+    // Nightzuku can also replace its session without changing the manager Binder.
+    fun isCurrent(service: IBinder, owner: Broker): Boolean {
         val current = active ?: return false
-        return current.owner.binder === manager && current.service.asBinder() === service &&
+        return current.owner.sameSessionAs(owner) && current.service.asBinder() === service &&
             current.connection.isLive(service) && current.owner.binder.isBinderAlive
     }
 
@@ -92,10 +96,10 @@ internal class BinderFileSystem(
             releaseLocked()
             return@withLock null
         }
-        if (expected != null && owner != expected) return@withLock null
+        if (expected != null && !expected.sameSessionAs(owner)) return@withLock null
         val name = component ?: return@withLock null
         active?.let {
-            if (it.owner == owner && isCurrent(it.service.asBinder(), owner.binder)) return@withLock it
+            if (isCurrent(it.service.asBinder(), owner)) return@withLock it
         }
         releaseLocked()
         val args = Shizuku.UserServiceArgs(name)
@@ -109,7 +113,7 @@ internal class BinderFileSystem(
             val binder = withTimeoutOrNull(8_000L) { connection.awaitBinder() } ?: return@withLock null
             val service = IPrivilegedFS.Stub.asInterface(binder) ?: return@withLock null
             // The manager can restart or change UID while the UserService is starting.
-            if (service.serviceUid() != owner.uid || authorize() != owner || !connection.isLive(binder)) {
+            if (service.serviceUid() != owner.uid || !owner.sameSessionAs(authorize()) || !connection.isLive(binder)) {
                 return@withLock null
             }
             Binding(owner, args, connection, service).also { active = it }
@@ -119,9 +123,14 @@ internal class BinderFileSystem(
     }
 
     // A failed reply does not tell us whether the service already committed a write.
-    suspend fun <T> call(name: String, readOnly: Boolean = false, block: (IPrivilegedFS) -> T): T? {
+    suspend fun <T> call(
+        name: String,
+        readOnly: Boolean = false,
+        expectedOwner: Broker? = null,
+        block: (IPrivilegedFS) -> T,
+    ): T? {
         try {
-            var owner: Broker? = null
+            var owner: Broker? = expectedOwner
             for (attempt in fsAttempts(readOnly)) {
                 val binding = acquire(owner) ?: return null
                 owner = binding.owner

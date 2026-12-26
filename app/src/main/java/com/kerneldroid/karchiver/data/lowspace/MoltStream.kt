@@ -8,6 +8,7 @@ import java.util.zip.CRC32
  */
 internal object MoltStream {
     fun zipCodec(method: Int, flags: Int = 0): Int? = when (method) {
+        9 -> -15 // Deflate64
         12 -> -2 // BZIP2
         14 -> if (flags and 0x0002 != 0) -12 else -11 // ZIP LZMA1, with/without required EOS
         20, 93 -> -3 // Historical and current Zstandard method IDs

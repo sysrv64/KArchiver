@@ -91,10 +91,12 @@ import com.kerneldroid.karchiver.data.lowspace.LowSpaceProgress
 import com.kerneldroid.karchiver.data.lowspace.LowSpaceProcessOutcome
 import com.kerneldroid.karchiver.data.lowspace.LowSpaceFormatDetector
 import com.kerneldroid.karchiver.data.archive.ArchiveService
+import com.kerneldroid.karchiver.data.archive.CooperativeForeground
 import com.kerneldroid.karchiver.data.lowspace.LowSpaceProcessRunner
 import com.kerneldroid.karchiver.data.lowspace.LowSpaceRecoveryResult
 import com.kerneldroid.karchiver.data.lowspace.LowSpaceRunResult
 import com.kerneldroid.karchiver.data.lowspace.LowSpaceZipEngine
+import com.kerneldroid.karchiver.data.lowspace.PendingLowSpaceJob
 import com.kerneldroid.karchiver.data.lowspace.QuarantinedLowSpaceJob
 import com.kerneldroid.karchiver.data.space.LocalVolume
 import com.kerneldroid.karchiver.data.space.SpaceCheckRequest
@@ -110,6 +112,7 @@ import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.map
@@ -202,7 +205,7 @@ internal fun BrowserExtractFlows(
         var pendingRefresh by remember(file.absolutePath) { mutableStateOf(0) }
         var confirmJournalQuarantine by remember(file.absolutePath) { mutableStateOf(false) }
         var chooseSavedRecovery by remember(file.absolutePath) { mutableStateOf(false) }
-        var rollbackDestination by remember(file.absolutePath) { mutableStateOf<File?>(null) }
+        var rollbackJob by remember(file.absolutePath) { mutableStateOf<PendingLowSpaceJob?>(null) }
         var journalUpdating by remember(file.absolutePath) { mutableStateOf(false) }
         val isLowSpaceRunning = mode == ExtractDialogMode.LOW_SPACE_RUN && lowSpaceResult == null
 
@@ -317,22 +320,32 @@ internal fun BrowserExtractFlows(
         // produceState retains its previous value until the next scan finishes.
         val lowSpacePlan = inspectedLowSpacePlan?.takeIf { it.access == access }?.plan
         val displayLowSpacePlan = lowSpacePlan ?: inspectedLowSpacePlan?.plan
-        val recovery by produceState<ExtractRecovery?>(null, file, lowSpaceAvailable, lowSpaceResult, pendingRefresh) {
-            value = if (!lowSpaceAvailable) null else withContext(Dispatchers.IO) {
-                val status = lowSpaceEngine.pendingJobStatus()
+        val recoveryRevision = pendingRefresh
+        val recovery by produceState<ExtractRecovery?>(null, file, lowSpaceAvailable, isLowSpaceRunning, recoveryRevision) {
+            value = if (!lowSpaceAvailable || isLowSpaceRunning) null else withContext(Dispatchers.IO) {
+                var status = lowSpaceEngine.pendingJobStatus()
+                while (status == LowSpacePendingStatus.Busy) {
+                    delay(250L)
+                    status = lowSpaceEngine.pendingJobStatus()
+                }
                 ExtractRecovery(
                     file,
                     file.canonicalPathOrNull(),
                     status,
-                    if (status == LowSpacePendingStatus.None) lowSpaceEngine.listQuarantinedJobs(file) else emptyList()
+                    if (status == LowSpacePendingStatus.None) lowSpaceEngine.listQuarantinedJobs(file) else emptyList(),
+                    recoveryRevision,
                 )
             }
         }
-        val selectedRecovery = recovery?.takeIf { it.selected == file }
+        // produceState retains its last value during the next read. A paused
+        // cut may now have a journal even if the pre-run snapshot had none.
+        val selectedRecovery = recovery?.takeIf {
+            lowSpaceAvailable && !isLowSpaceRunning && it.selected == file && it.revision == recoveryRevision
+        }
         val pendingStatus = selectedRecovery?.status
         val savedRecoveries = selectedRecovery?.saved.orEmpty()
         val pendingJob = (pendingStatus as? LowSpacePendingStatus.Pending)?.job
-        val pendingForThis = pendingJob != null && pendingJob.archivePath == recovery?.selectedCanonical
+        val pendingForThis = pendingJob != null && pendingJob.archivePath == selectedRecovery?.selectedCanonical
         val canQuarantine = pendingStatus is LowSpacePendingStatus.Pending ||
             pendingStatus is LowSpacePendingStatus.Unreadable
 
@@ -365,27 +378,49 @@ internal fun BrowserExtractFlows(
             )
         }
 
-        rollbackDestination?.let { dest ->
+        rollbackJob?.let { job ->
+            val dest = File(job.destDir)
             AlertDialog(
-                onDismissRequest = { rollbackDestination = null },
+                onDismissRequest = { rollbackJob = null },
                 title = { Text(stringResource(R.string.low_space_zip_rollback_title)) },
                 text = { Text(stringResource(R.string.low_space_zip_rollback_detail)) },
                 confirmButton = {
                     TextButton(onClick = {
-                        rollbackDestination = null
+                        rollbackJob = null
                         journalUpdating = true
                         scope.launch {
                             try {
                                 val result = withContext(Dispatchers.IO) {
-                                    val current = classifyExtractStorage(
-                                        grants, file, dest, vm.volumes.value, vm.forcedSaf.value, vm.state.value.elevationMode
-                                    )
-                                    if (current.elevationMode != elevationMode) return@withContext recoveryUnavailable()
-                                    withBrowserLowSpaceEngine(
-                                        resolver, current, lowSpaceJournalDir, writable = true,
-                                        expectedIdentity = pendingJob?.sourceIdentity
-                                    ) { engine, source, _ -> engine.rollbackPendingCut(source, dest) }
-                                        ?: recoveryUnavailable()
+                                    CooperativeForeground.withMaintenance {
+                                        // Confirm the same source/destination/progress snapshot the
+                                        // user saw, rather than borrowing a newer journal on click.
+                                        val currentJob = lowSpaceEngine.pendingJobStatus()
+                                        if (currentJob == LowSpacePendingStatus.Busy) {
+                                            return@withMaintenance LowSpaceRecoveryResult.Refused(
+                                                LowSpaceFailure.ARCHIVE_SERVICE_BUSY, null
+                                            )
+                                        }
+                                        val generation = job.journalGeneration
+                                        if (generation == null || (currentJob as? LowSpacePendingStatus.Pending)?.job != job) {
+                                            return@withMaintenance LowSpaceRecoveryResult.Refused(
+                                                LowSpaceFailure.SOURCE_CHANGED, null
+                                            )
+                                        }
+                                        val current = classifyExtractStorage(
+                                            grants, file, dest, vm.volumes.value, vm.forcedSaf.value,
+                                            vm.state.value.elevationMode
+                                        )
+                                        if (current.elevationMode != elevationMode) {
+                                            return@withMaintenance recoveryUnavailable()
+                                        }
+                                        withBrowserLowSpaceEngine(
+                                            resolver, current, lowSpaceJournalDir, writable = true,
+                                            expectedIdentity = job.sourceIdentity
+                                        ) { engine, source, _ ->
+                                            engine.rollbackPendingCut(source, dest, generation)
+                                        }
+                                            ?: recoveryUnavailable()
+                                    } ?: LowSpaceRecoveryResult.Refused(LowSpaceFailure.ARCHIVE_SERVICE_BUSY, null)
                                 }
                                 pendingRefresh++
                                 val message = when (result) {
@@ -402,7 +437,7 @@ internal fun BrowserExtractFlows(
                     }) { Text(stringResource(R.string.low_space_zip_rollback_title)) }
                 },
                 dismissButton = {
-                    TextButton(onClick = { rollbackDestination = null }) {
+                    TextButton(onClick = { rollbackJob = null }) {
                         Text(stringResource(R.string.action_cancel))
                     }
                 }
@@ -559,6 +594,7 @@ internal fun BrowserExtractFlows(
                     val finished = process.outcome.await()
                     if (finished.sourceIdentity != null) activeSourceIdentity = finished.sourceIdentity
                     if (finished.result !is LowSpaceRunResult.Paused) password = ""
+                    pendingRefresh++
                     lowSpaceResult = finished.result
                     if (finished.result is LowSpaceRunResult.Completed || finished.result is LowSpaceRunResult.Paused) {
                         vm.refresh()
@@ -753,7 +789,8 @@ internal fun BrowserExtractFlows(
                                             }
                                         } else if (needsExistingAccess) {
                                             val routeText = when (elevationMode) {
-                                                "shizuku", "nightzuku" -> R.string.low_space_zip_use_shizuku
+                                                "shizuku" -> R.string.low_space_zip_use_shizuku
+                                                "nightzuku" -> R.string.low_space_zip_use_nightzuku
                                                 "root" -> R.string.low_space_zip_use_root
                                                 else -> R.string.low_space_zip_direct_only
                                             }
@@ -804,7 +841,7 @@ internal fun BrowserExtractFlows(
                                     ((pendingStatus as? LowSpacePendingStatus.Pending)?.discardCandidate == true ||
                                         pendingJob?.sourceIdentity?.let(::savedLowSpaceActor) != null)
                                 ) {
-                                    TextButton(onClick = { rollbackDestination = pendingJob?.destDir?.let(::File) }) {
+                                    TextButton(onClick = { rollbackJob = pendingJob }) {
                                         Text(stringResource(R.string.low_space_zip_rollback_title))
                                     }
                                 }
@@ -947,11 +984,14 @@ internal fun BrowserExtractFlows(
                             null -> TextButton(onClick = { lowSpaceTaskId?.let(TaskManager::cancel) }) {
                                 Text(stringResource(R.string.low_space_zip_pause))
                             }
-                            is LowSpaceRunResult.Paused -> Button(onClick = {
-                                activeLowSpaceDestination?.let { dest ->
-                                    launchLowSpace(dest, resumeOnly = pendingForThis, continuePaused = true)
+                            is LowSpaceRunResult.Paused -> Button(
+                                enabled = pendingStatus == LowSpacePendingStatus.None || pendingForThis,
+                                onClick = {
+                                    activeLowSpaceDestination?.let { dest ->
+                                        launchLowSpace(dest, resumeOnly = pendingForThis, continuePaused = true)
+                                    }
                                 }
-                            }) { Text(stringResource(R.string.low_space_zip_resume)) }
+                            ) { Text(stringResource(R.string.low_space_zip_resume)) }
                             is LowSpaceRunResult.Failed -> TextButton(onClick = {
                                 mode = ExtractDialogMode.OPTIONS
                             }) { Text(stringResource(R.string.archive_back)) }
@@ -1224,10 +1264,9 @@ private data class ExtractRecovery(
     val selected: File,
     val selectedCanonical: String?,
     val status: LowSpacePendingStatus,
-    val saved: List<QuarantinedLowSpaceJob>
+    val saved: List<QuarantinedLowSpaceJob>,
+    val revision: Int,
 )
-
-private enum class LowSpaceRoute { DIRECT, SAF_SOURCE, PRIVILEGED_SOURCE, NONE }
 
 private data class ExtractStorageAccess(
     val archive: File,
@@ -1266,24 +1305,26 @@ private suspend fun classifyExtractStorage(
     }
     val directOutput = target != null && !protected(destination.absolutePath) && !protected(target) &&
         closest?.isDirectory == true && closest.canWrite()
-    val needsProvider = source != null && (providerOnly(source) || !archive.canRead() || !archive.canWrite())
-    val document = if (directOutput && needsProvider && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
-        archive.absolutePath == source && !isAndroidSystemPath(source)
-    ) SafLowSpaceArchiveAccess.resolveDocument(grants, archive, volumes) else null
-    val route = when {
-        !directOutput || source == null -> LowSpaceRoute.NONE
-        document != null -> LowSpaceRoute.SAF_SOURCE
-        providerOnly(source) || providerOnly(target) -> LowSpaceRoute.NONE
-        !protected(archive.absolutePath) && !protected(source) && archive.canRead() && archive.canWrite() ->
-            LowSpaceRoute.DIRECT
+    val forceProviderSource = source?.let(::providerOnly) == true
+    val forceProviderOutput = target?.let(::providerOnly) == true
+    val accessibleSource = source != null && archive.canRead() && archive.canWrite()
+    val needsProvider = source != null && (forceProviderSource || !accessibleSource)
+    val document = if (directOutput && !forceProviderOutput && needsProvider &&
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+        source != null && archive.absolutePath == source && !isAndroidSystemPath(source)
+    ) SafLowSpaceArchiveAccess.resolveDocument(grants, archive, volumes) else null
+    val route = chooseMoltStorageRoute(
+        directOutput = directOutput,
+        forceProviderOutput = forceProviderOutput,
+        forceProviderSource = forceProviderSource,
+        safSource = document != null,
+        directSource = source != null && !protected(archive.absolutePath) && !protected(source) && accessibleSource,
+        privilegedSource = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
             (elevationMode == "shizuku" || elevationMode == "nightzuku" || elevationMode == "root") &&
-            archive.absolutePath == source &&
+            source != null && archive.absolutePath == source &&
             lowSpaceSourceComponents(source, android.os.Process.myUid()) != null &&
-            canUseElevatedForPath(source, write = true) ->
-            LowSpaceRoute.PRIVILEGED_SOURCE
-        else -> LowSpaceRoute.NONE
-    }
+            canUseElevatedForPath(source, write = true)
+    )
     return ExtractStorageAccess(archive, destination, elevationMode, route, document)
 }
 
@@ -1363,7 +1404,7 @@ private suspend fun <T : Any> withBrowserLowSpaceEngine(
     } ?: return null
     // The adapter owns the client descriptor for this single operation; the engine only borrows it.
     val access = try {
-        AndroidLowSpaceArchiveAccess(
+        AndroidLowSpaceArchiveAccess.fromBroker(
             source.archive, source.descriptor, source.actorId, source.device,
             source.inode, source.writable, source::verifyNamedSource
         )

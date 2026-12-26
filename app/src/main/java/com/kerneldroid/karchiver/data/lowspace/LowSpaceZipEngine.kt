@@ -83,7 +83,8 @@ data class PendingLowSpaceJob(
     val reclaimedBytes: Long,
     val deleteEmptyZip: Boolean,
     val formatKind: LowSpaceFormatKind = LowSpaceFormatKind.ZIP,
-    val sourceIdentity: String? = null
+    val sourceIdentity: String? = null,
+    val journalGeneration: String? = null
 )
 
 sealed interface LowSpacePendingStatus {
@@ -131,7 +132,7 @@ sealed interface LowSpaceRunResult {
  * Clean-room, hardened, multi-format low-space extraction engine for KArchiver.
  *
  * Supported in-place tail-truncating formats:
- * - ZIP / ZIP64 (STORE, DEFLATE, BZIP2, LZMA1, XZ, PPMd and Zstandard, unencrypted, ZipCrypto, and WinZip AE-1/AE-2 AES-128/192/256)
+ * - ZIP / ZIP64 (STORE, DEFLATE, Deflate64, BZIP2, LZMA1, XZ, PPMd and Zstandard, unencrypted, ZipCrypto, and WinZip AE-1/AE-2 AES-128/192/256)
  * - Single-volume RAR 4/5/7 with independent streams, bounded RAR5/7 solid replay, and 7z with bounded folders
  * - POSIX/GNU TAR and verified compressed TAR or standalone compressed streams
  */
@@ -150,26 +151,14 @@ class LowSpaceZipEngine(
     fun pendingJobStatus(): LowSpacePendingStatus {
         if (operationLock.isHeldByCurrentThread || !operationLock.tryLock()) return LowSpacePendingStatus.Busy
         return try {
-            val intent = journal.loadIntent() ?: return LowSpacePendingStatus.None
-            val archive = File(intent.archivePath)
-            val discardCandidate = intent.outputs != null && intent.suffixSha.isNotEmpty() &&
-                runCatching {
-                    recordedSourceMatches(archive, intent.sourceId) && archiveSizeForProgress(archive) == intent.oldSize
-                }.getOrDefault(false)
-            LowSpacePendingStatus.Pending(
-                job = PendingLowSpaceJob(
-                    archivePath = intent.archivePath,
-                    destDir = intent.destDir,
-                    filesDone = intent.filesDone,
-                    filesTotal = intent.filesTotal,
-                    remainingEntries = intent.remainingEntries,
-                    reclaimedBytes = intent.reclaimedBytes,
-                    deleteEmptyZip = intent.deleteEmptyZip,
-                    formatKind = intent.formatKind,
-                    sourceIdentity = intent.sourceId
-                ),
-                discardCandidate = discardCandidate
-            )
+            val record = journal.pendingRecord() ?: return LowSpacePendingStatus.None
+            val job = record.job
+            val archive = File(job.archivePath)
+            val discardCandidate = record.hasOutputProof && runCatching {
+                recordedSourceMatches(archive, checkNotNull(job.sourceIdentity)) &&
+                    archiveSizeForProgress(archive) == record.oldSize
+            }.getOrDefault(false)
+            LowSpacePendingStatus.Pending(job, discardCandidate)
         } catch (e: Exception) {
             LowSpacePendingStatus.Unreadable(e.message)
         } finally {
@@ -179,26 +168,29 @@ class LowSpaceZipEngine(
 
     /** Removes only an untouched cut intent, never rolls back or truncates the archive. */
     fun discardPendingJob(expectedArchive: File): LowSpaceDiscardResult = editPendingJob {
-        val intent = journal.loadIntent() ?: throw LowSpaceException(LowSpaceFailure.JOURNAL_CORRUPT, "No pending job")
-        val archive = File(intent.archivePath)
+        val record = journal.pendingRecord() ?: throw LowSpaceException(LowSpaceFailure.JOURNAL_CORRUPT, "No pending job")
+        val job = record.job
+        val archive = File(job.archivePath)
         if (selectedArchive(expectedArchive) != archive) {
             throw LowSpaceException(LowSpaceFailure.JOB_PENDING, "Pending job belongs to another archive")
         }
-        if (intent.outputs == null || intent.suffixSha.isEmpty() ||
-            !recordedSourceMatches(archive, intent.sourceId)
-        ) {
+        val sourceId = checkNotNull(job.sourceIdentity)
+        if (!record.hasOutputProof || !recordedSourceMatches(archive, sourceId)) {
             throw LowSpaceException(LowSpaceFailure.SOURCE_CHANGED, "Cannot prove the archive is unchanged")
         }
         openArchive(archive, writable = false).use { src ->
-            requireUnchangedFile(archive, intent.sourceId, src, intent.oldSize)
-            if (!prefixMatches(src, intent.oldPrefix) ||
-                !LowSpaceZipFormat.readBytes(src, intent.boundary, intent.oldPatch.size).contentEquals(intent.oldPatch) ||
-                hashSourceRange(src, intent.newSize, intent.oldSize) != intent.suffixSha
+            requireUnchangedFile(archive, sourceId, src, record.oldSize)
+            // Both private blobs were verified by the read-only journal reader. Compare
+            // the exact original interval by digest, without loading either blob into RAM.
+            if (!prefixMatches(src, record.oldPrefix) ||
+                hashSourceRange(src, record.boundary, record.newSize) != record.oldPatchSha ||
+                hashSourceRange(src, record.newSize, record.oldSize) != record.suffixSha
             ) {
                 throw LowSpaceException(LowSpaceFailure.SOURCE_CHANGED, "Archive was changed; recovery evidence is still required")
             }
-            verifyReplayHistory(src, intent)
-            requireUnchangedFile(archive, intent.sourceId, src, intent.oldSize)
+            verifyReplayHistory(src, record.historySha, record.historyStart, record.boundary,
+                record.historyHeaderBytes, job.remainingEntries, record.prefix)
+            requireUnchangedFile(archive, sourceId, src, record.oldSize)
         }
         journal.clear()
     }
@@ -235,38 +227,46 @@ class LowSpaceZipEngine(
             verifyRecoveryCut(archive, destDir, src, intent, strict = true)
         }
         // Create a fresh active state only. A separate, explicit Resume is required to shrink.
-        journal.saveIntent(intent)
-        LowSpaceRecoveryResult.Activated(intent.toPendingJob())
+        val generation = journal.saveIntent(intent)
+        LowSpaceRecoveryResult.Activated(intent.copy(journalGeneration = generation).toPendingJob())
     }
 
     /**
      * Restores the original header and trailer windows, before any truncation. On interruption the
      * same active record remains available. Published output is retained, even if now missing
      * or edited, because restoring the complete source does not rely on it.
+     * Callers confirming a snapshot in a UI must pass its journalGeneration; a
+     * programmatic caller without a confirmation snapshot acts on the current record.
      */
     fun rollbackPendingCut(
         expectedArchive: File,
-        expectedDestination: File
+        expectedDestination: File,
+        expectedGeneration: String? = null
     ): LowSpaceRecoveryResult = recoverExclusive {
         val intent = journal.loadIntent()
             ?: throw LowSpaceException(LowSpaceFailure.JOURNAL_CORRUPT, "No pending job")
+        if (expectedGeneration != null && intent.journalGeneration != expectedGeneration) {
+            throw LowSpaceException(LowSpaceFailure.SOURCE_CHANGED, "Pending recovery changed after confirmation")
+        }
         val (archive, _) = exactRecoveryPaths(intent, expectedArchive, expectedDestination)
         if (intent.outputs == null || intent.suffixSha.isEmpty() || intent.oldPatch.isEmpty()) {
             throw LowSpaceException(LowSpaceFailure.JOURNAL_CORRUPT, "No complete before-cut evidence")
         }
         openArchive(archive, writable = true).use { src ->
             requireUnchangedFile(archive, intent.sourceId, src, intent.oldSize)
-            val current = verifyOldTrailerAndSuffix(src, intent)
+            val firstUndo = verifyOldTrailerAndSuffix(src, intent, undo = true)
             val original = TrailerView(src, intent.boundary, intent.oldPatch, intent.oldSize, intent.oldPrefix)
             parseRecoveredArchive(original, intent.formatKind, archive.name)
             requireUnchangedFile(archive, intent.sourceId, src, intent.oldSize)
-            if (!current.contentEquals(intent.oldPatch)) {
-                src.writeFully(intent.boundary, intent.oldPatch, 0, intent.oldPatch.size)
+            if (firstUndo < intent.oldPatch.size) {
+                src.writeFully(intent.boundary + firstUndo, intent.oldPatch, firstUndo, intent.oldPatch.size - firstUndo)
             }
             if (intent.oldPrefix.isNotEmpty()) src.writeFully(0, intent.oldPrefix, 0, intent.oldPrefix.size)
             src.sync()
-            val restored = LowSpaceZipFormat.readBytes(src, intent.boundary, intent.oldPatch.size)
-            if (!restored.contentEquals(intent.oldPatch) || !prefixMatches(src, intent.oldPrefix)) {
+            // Undo can spend time writing/syncing a large trailer. Do not clear the
+            // recovery evidence if the original suffix changed in that interval.
+            verifyCutSuffix(src, intent)
+            if (!matchesWindow(src, intent.boundary, intent.oldPatch) || !prefixMatches(src, intent.oldPrefix)) {
                 throw LowSpaceException(LowSpaceFailure.VERIFY_FAILED, "Original trailer could not be verified")
             }
             requireUnchangedFile(archive, intent.sourceId, src, intent.oldSize)
@@ -298,6 +298,7 @@ class LowSpaceZipEngine(
         ) {
             throw LowSpaceException(LowSpaceFailure.JOB_PENDING, "Recovery belongs to another archive or destination")
         }
+        journal.requirePayloadPath(dest)
         if (!recordedSourceMatches(archive, intent.sourceId) || dest.canonicalFile != dest) {
             throw LowSpaceException(LowSpaceFailure.SOURCE_CHANGED, "Recorded recovery paths, actor or archive identity changed")
         }
@@ -305,7 +306,7 @@ class LowSpaceZipEngine(
     }
 
     private fun CutIntent.toPendingJob() = PendingLowSpaceJob(
-        archivePath, destDir, filesDone, filesTotal, remainingEntries, reclaimedBytes, deleteEmptyZip, formatKind, sourceId
+        archivePath, destDir, filesDone, filesTotal, remainingEntries, reclaimedBytes, deleteEmptyZip, formatKind, sourceId, journalGeneration
     )
 
     private inline fun editPendingJob(action: () -> Unit): LowSpaceDiscardResult {
@@ -347,7 +348,8 @@ class LowSpaceZipEngine(
         return try {
             checkCancellation(isCancelled)
             requireReclaimVolume(archive, destDir)
-            openArchive(selectedArchive(archive), writable = false).use { src ->
+            openArchive(selectedArchive(archive), writable = false).use { pinned ->
+                val src = cancellableReads(pinned, isCancelled)
                 kind = LowSpaceFormatDetector.detect(archive.name, src)
                 checkCancellation(isCancelled)
                 when (kind) {
@@ -405,13 +407,15 @@ class LowSpaceZipEngine(
         }
     }
 
-    private fun inspectZip(archive: File, destDir: File, src: MutableSource, freeBytes: Long): LowSpacePlan {
+    private fun inspectZip(archive: File, destDir: File, src: RandomAccessSource, freeBytes: Long): LowSpacePlan {
         val parsed = LowSpaceZipFormat.parse(src, verifyLocalHeaders = true, limits = limits)
         var files = 0
         var dirs = 0
         var totalOut = 0L
         var largest = 0L
+        val journalScope = destDir.canonicalFile.takeIf(journal::mayContainJournal)
         for (entry in parsed.physicalEntries) {
+            if (journalScope != null) journal.requirePayloadPath(File(journalScope, entry.relativePath))
             if (entry.isDirectory) {
                 dirs++
             } else {
@@ -477,7 +481,7 @@ class LowSpaceZipEngine(
     }
 
     private fun inspectStored(
-        archive: File, destDir: File, src: MutableSource, freeBytes: Long, kind: LowSpaceFormatKind,
+        archive: File, destDir: File, src: RandomAccessSource, freeBytes: Long, kind: LowSpaceFormatKind,
         frame: MoltFrame? = null
     ): LowSpacePlan {
         val parsed = storedLayout(src, kind, frame, archive.name)
@@ -485,7 +489,9 @@ class LowSpaceZipEngine(
         var dirs = 0
         var totalOut = 0L
         var largest = 0L
+        val journalScope = destDir.canonicalFile.takeIf(journal::mayContainJournal)
         for (entry in parsed.entries) {
+            if (journalScope != null) journal.requirePayloadPath(File(journalScope, entry.relativePath))
             if (entry.isDirectory) {
                 dirs++
             } else {
@@ -579,7 +585,7 @@ class LowSpaceZipEngine(
         )
         return try {
             requireReclaimVolume(archive, destDir)
-            val emptyRemainder = recoverIntent(archive, destDir, intent)
+            val emptyRemainder = recoverIntent(archive, destDir, intent, isCancelled)
             if (intent.remainingEntries == 0) {
                 finishEmptyArchive(
                     archive = archive,
@@ -587,7 +593,7 @@ class LowSpaceZipEngine(
                     deleteEmptyZip = intent.deleteEmptyZip,
                     filesDone = intent.filesDone,
                     sourceId = intent.sourceId,
-                    bytesDone = 0L,
+                    bytesDone = intent.knownOutputBytes,
                     reclaimed = intent.reclaimedBytes,
                     onProgress = onProgress
                 )
@@ -599,13 +605,27 @@ class LowSpaceZipEngine(
                     password = password,
                     initialReclaimed = intent.reclaimedBytes,
                     initialFilesDone = intent.filesDone,
+                    initialBytesDone = intent.knownOutputBytes,
                     initialFilesTotal = intent.filesTotal,
                     onProgress = onProgress,
                     isCancelled = isCancelled
                 )
             }
         } catch (e: LowSpaceException) {
-            LowSpaceRunResult.Failed(e.failure, e.message)
+            if (e.failure == LowSpaceFailure.CANCELLED) {
+                // Intent counters include this not-yet-confirmed batch. Preserve the
+                // journal and report only earlier committed work, never an estimated cut.
+                val priorFiles = intent.outputs?.let {
+                    (intent.filesDone - it.count { output -> !output.isDirectory }).coerceAtLeast(0)
+                } ?: 0
+                val priorBytes = intent.knownOutputBytes - intent.outputs.orEmpty().sumOf { it.length }
+                val priorReclaimed = (intent.reclaimedBytes - (intent.oldSize - intent.newSize)).coerceAtLeast(0L)
+                onProgress(LowSpaceProgress(
+                    phase = LowSpacePhase.PAUSED, filesDone = priorFiles, filesTotal = intent.filesTotal,
+                    bytesDone = priorBytes, currentArchiveSize = archiveSizeForProgress(archive), reclaimedBytes = priorReclaimed
+                ))
+                LowSpaceRunResult.Paused(priorFiles, intent.filesTotal, priorReclaimed)
+            } else LowSpaceRunResult.Failed(e.failure, e.message)
         } catch (e: Exception) {
             LowSpaceRunResult.Failed(LowSpaceFailure.IO_ERROR, e.message)
         }
@@ -629,6 +649,7 @@ class LowSpaceZipEngine(
                 password = password,
                 initialReclaimed = 0L,
                 initialFilesDone = 0,
+                initialBytesDone = 0L,
                 initialFilesTotal = -1,
                 onProgress = onProgress,
                 isCancelled = isCancelled
@@ -649,8 +670,7 @@ class LowSpaceZipEngine(
 
     // Staging and SHRINKING notifications can get ahead of durable work. Terminal errors and
     // pauses report only cuts that completed, never counters from the current staging loop.
-    private class CutProgress(var done: Int, var total: Int, var reclaimed: Long) {
-        var bytesDone = 0L
+    private class CutProgress(var done: Int, var total: Int, var reclaimed: Long, var bytesDone: Long) {
         var bytesTotal = 0L
 
         fun commit(files: Int, bytes: Long, reclaimedBytes: Long) {
@@ -667,11 +687,12 @@ class LowSpaceZipEngine(
         password: CharArray?,
         initialReclaimed: Long,
         initialFilesDone: Int,
+        initialBytesDone: Long,
         initialFilesTotal: Int,
         onProgress: (LowSpaceProgress) -> Unit,
         isCancelled: () -> Boolean
     ): LowSpaceRunResult {
-        val checkpoint = CutProgress(initialFilesDone, initialFilesTotal, initialReclaimed)
+        val checkpoint = CutProgress(initialFilesDone, initialFilesTotal, initialReclaimed, initialBytesDone)
         fun report(phase: LowSpacePhase) = onProgress(
             LowSpaceProgress(
                 phase = phase, filesDone = checkpoint.done, filesTotal = checkpoint.total.coerceAtLeast(0),
@@ -772,10 +793,10 @@ class LowSpaceZipEngine(
         isCancelled: () -> Boolean
     ): LowSpaceRunResult {
         var filesDone = checkpoint.done
-        var bytesExtractedTotal = 0L
+        var bytesExtractedTotal = checkpoint.bytesDone
         var reclaimed = checkpoint.reclaimed
         val sourceId = src.identity()
-        var parsed = LowSpaceZipFormat.parse(src, verifyLocalHeaders = true, limits = limits)
+        var parsed = LowSpaceZipFormat.parse(cancellableReads(src, isCancelled), verifyLocalHeaders = true, limits = limits)
         if (parsed.hasEncryptedEntries && (passwordChars == null || passwordChars.isEmpty())) {
             throw LowSpaceException(LowSpaceFailure.PASSWORD_REQUIRED, "Password required for encrypted ZIP")
         }
@@ -802,29 +823,13 @@ class LowSpaceZipEngine(
         }
         val initialCount = parsed.physicalEntries.size
         val totalFiles = if (checkpoint.total >= 0) checkpoint.total else parsed.physicalEntries.count { !it.isDirectory }
-        val totalUncompressed = parsed.physicalEntries.sumOf { if (it.isDirectory) 0L else it.uncompressedSize }
+        val totalUncompressed = Math.addExact(checkpoint.bytesDone, parsed.physicalEntries.sumOf { if (it.isDirectory) 0L else it.uncompressedSize })
         checkpoint.total = totalFiles
         checkpoint.bytesTotal = totalUncompressed
 
         var retained = initialCount
         while (retained > 0) {
-            if (isCancelled()) {
-                onProgress(
-                    LowSpaceProgress(
-                        phase = LowSpacePhase.PAUSED,
-                        filesDone = filesDone,
-                        filesTotal = totalFiles,
-                        bytesDone = bytesExtractedTotal,
-                        bytesTotal = totalUncompressed,
-                        currentArchiveSize = src.length,
-                        reclaimedBytes = reclaimed,
-                        availableBytes = queryFreeBytes(destCanonical)
-                    )
-                )
-                return LowSpaceRunResult.Paused(filesDone, totalFiles, reclaimed)
-            }
-
-            val filesBeforeBatch = filesDone
+            checkCancellation(isCancelled)
             val freeNow = queryFreeBytes(destCanonical)
             val oldSize = parsed.archiveSize
             requireUnchangedFile(archiveCanonical, sourceId, src, oldSize)
@@ -857,33 +862,29 @@ class LowSpaceZipEngine(
             if (newSize >= oldSize) {
                 throw LowSpaceException(LowSpaceFailure.INSUFFICIENT_SPACE, "No bounded batch can shrink the ZIP")
             }
+            LowSpaceZipJournal.requireTrailerMemory(trailer.size, fresh = true)
             val snapshot = captureCutSource(src, boundary, newSize, oldSize, isCancelled)
 
             // Compare against the decoded source, not just a CRC field. This also allows a
             // matching AE-2 output (which has no plaintext CRC) to be reused after interruption.
             val evidence = LinkedHashMap<String, CutOutput>()
             val preVerifiedFiles = HashSet<String>()
-            try {
-                for (entry in batch) {
-                    if (entry.isDirectory) continue
-                    val target = resolveSafeChild(destCanonical, entry.relativePath)
-                    if (!target.exists()) continue
-                    if (!target.isFile || outputAliasesArchive(target, archiveCanonical) ||
-                        target.length() != entry.uncompressedSize
-                    ) {
-                        throw LowSpaceException(LowSpaceFailure.OVERWRITE_CONFLICT, "File already exists: ${entry.relativePath}")
-                    }
-                    val digest = decodeZipEntry(src, entry, passwordChars, passwordBytes, isCancelled, sink = null)
-                    if (digest != hashFile(target)) {
-                        throw LowSpaceException(LowSpaceFailure.OVERWRITE_CONFLICT, "File already exists: ${entry.relativePath}")
-                    }
-                    FileInputStream(target).use { it.fd.sync() }
-                    evidence[entry.relativePath] = CutOutput(entry.relativePath, false, entry.uncompressedSize, digest)
-                    preVerifiedFiles += entry.relativePath
+            for (entry in batch) {
+                if (entry.isDirectory) continue
+                val target = resolveSafeChild(destCanonical, entry.relativePath)
+                if (!target.exists()) continue
+                if (!target.isFile || outputAliasesArchive(target, archiveCanonical) ||
+                    target.length() != entry.uncompressedSize
+                ) {
+                    throw LowSpaceException(LowSpaceFailure.OVERWRITE_CONFLICT, "File already exists: ${entry.relativePath}")
                 }
-            } catch (e: LowSpaceException) {
-                if (e.failure == LowSpaceFailure.CANCELLED) return LowSpaceRunResult.Paused(filesBeforeBatch, totalFiles, reclaimed)
-                throw e
+                val digest = decodeZipEntry(src, entry, passwordChars, passwordBytes, isCancelled, sink = null)
+                if (digest != hashFile(target, entry.uncompressedSize, isCancelled)) {
+                    throw LowSpaceException(LowSpaceFailure.OVERWRITE_CONFLICT, "File already exists: ${entry.relativePath}")
+                }
+                FileInputStream(target).use { it.fd.sync() }
+                evidence[entry.relativePath] = CutOutput(entry.relativePath, false, entry.uncompressedSize, digest)
+                preVerifiedFiles += entry.relativePath
             }
 
             val bytesToStage = batch.sumOf {
@@ -902,10 +903,7 @@ class LowSpaceZipEngine(
             val staging = ArrayList<ZipEntryRecord>(batch.size)
             try {
                 for (entry in batch) {
-                    if (isCancelled()) {
-                        cleanupTempFiles(pendingMoves)
-                        return LowSpaceRunResult.Paused(filesBeforeBatch, totalFiles, reclaimed)
-                    }
+                    checkCancellation(isCancelled)
                     if (entry.isDirectory) {
                         if (entry.relativePath.isNotEmpty()) {
                             val dir = resolveSafeChild(destCanonical, entry.relativePath)
@@ -1007,9 +1005,6 @@ class LowSpaceZipEngine(
                 syncOutputDirectories(destCanonical, dirtyDirs)
             } catch (e: Throwable) {
                 cleanupTempFiles(pendingMoves)
-                if (e is LowSpaceException && e.failure == LowSpaceFailure.CANCELLED) {
-                    return LowSpaceRunResult.Paused(filesBeforeBatch, totalFiles, reclaimed)
-                }
                 throw e
             }
 
@@ -1034,6 +1029,7 @@ class LowSpaceZipEngine(
                     filesDone = filesDone,
                     filesTotal = totalFiles,
                     reclaimedBytes = reclaimedNow,
+                    cumulativeOutputBytes = bytesExtractedTotal,
                     patch = trailer,
                     oldPatch = oldPatch,
                     formatKind = LowSpaceFormatKind.ZIP,
@@ -1098,17 +1094,18 @@ class LowSpaceZipEngine(
         frame: MoltFrame? = null
     ): LowSpaceRunResult = SevenZDecoder().use { decoder ->
         var filesDone = checkpoint.done
-        var bytesExtractedTotal = 0L
+        var bytesExtractedTotal = checkpoint.bytesDone
         var reclaimed = checkpoint.reclaimed
         val sourceId = src.identity()
         var parsedSize = src.length
-        val parsed = storedLayout(src, kind, frame, archiveCanonical.name)
+        val parsed = storedLayout(cancellableReads(src, isCancelled), kind, frame, archiveCanonical.name)
         requireUnchangedFile(archiveCanonical, sourceId, src, parsedSize)
         var emptyRemainder: ByteArray? = null
         val payload = src
         val preflight = OutputPreflight(destCanonical, archiveCanonical, src.device, isCancelled)
         val streamedGroups = java.util.IdentityHashMap<SevenZFolder, List<StoredMember>>()
         val checkCancelled = { checkCancellation(isCancelled) }
+        if (kind == LowSpaceFormatKind.SEVEN_Z) LowSpaceSevenZ.verifyPackedCrcs(payload, parsed.entries, checkCancelled)
         var preflightAt = 0
         while (preflightAt < parsed.entries.size) {
             checkCancelled()
@@ -1154,17 +1151,55 @@ class LowSpaceZipEngine(
         // snapshot. Wipe it so staging cannot reuse plaintext from an earlier source.
         decoder.close()
         val totalFiles = if (checkpoint.total >= 0) checkpoint.total else parsed.entries.count { !it.isDirectory }
-        val totalUncompressed = parsed.entries.sumOf { if (it.isDirectory) 0L else it.size }
+        val totalUncompressed = Math.addExact(checkpoint.bytesDone, parsed.entries.sumOf { if (it.isDirectory) 0L else it.size })
         checkpoint.total = totalFiles
         checkpoint.bytesTotal = totalUncompressed
         var retained = parsed.entries.size
+        parsed.rarQuickOpen?.let { quick ->
+            checkCancelled()
+            // First remove only verified cache data. There are no user outputs
+            // or sacrificed file members in this transaction. A resumed source
+            // already has the same-width zero locator and enters normal batches.
+            val reserve = computeReserveBytes(0L, parsedSize)
+            if (queryFreeBytes(destCanonical) < reserve) {
+                throw LowSpaceException(LowSpaceFailure.INSUFFICIENT_SPACE, "Not enough space for recovery metadata")
+            }
+            val boundary = quick.offset
+            val trailer = LowSpaceRar5.endHeader
+            LowSpaceZipJournal.requireTrailerMemory(trailer.size, fresh = true)
+            val newSize = boundary + trailer.size
+            val projection = TrailerView(src, 0, byteArrayOf(), src.length, quick.cleared)
+            val snapshot = captureCutSource(src, boundary, newSize, parsedSize, isCancelled)
+            val oldPatch = captureVerifiedOldPatch(src, boundary, trailer.size, snapshot)
+            val nextReclaimed = reclaimed + (parsedSize - newSize)
+            val intent = CutIntent(
+                archivePath = archiveCanonical.absolutePath, destDir = destCanonical.absolutePath, sourceId = sourceId,
+                deleteEmptyZip = deleteEmptyZip && archiveAccess == null && !parsed.rarUserMetadata,
+                boundary = boundary, oldSize = parsedSize, newSize = newSize,
+                oldFileSha = snapshot.oldPatchSha, newFileSha = sha256Hex(trailer), suffixSha = snapshot.suffixSha,
+                remainingEntries = retained, filesDone = filesDone, filesTotal = totalFiles, reclaimedBytes = nextReclaimed,
+                cumulativeOutputBytes = bytesExtractedTotal,
+                patch = trailer, oldPatch = oldPatch, formatKind = kind, outputs = emptyList(),
+                prefix = quick.cleared, oldPrefix = quick.original,
+                historySha = hashRarHistory(projection, boundary, boundary, LowSpaceRar5.PREFIX_SIZE.toInt(), retained, isCancelled),
+                historyStart = boundary, historyHeaderBytes = LowSpaceRar5.PREFIX_SIZE.toInt()
+            )
+            onProgress(LowSpaceProgress(phase = LowSpacePhase.SHRINKING, filesDone = filesDone, filesTotal = totalFiles,
+                bytesDone = bytesExtractedTotal, bytesTotal = totalUncompressed, currentArchiveSize = parsedSize,
+                reclaimedBytes = reclaimed, availableBytes = queryFreeBytes(destCanonical)))
+            checkCancelled()
+            verifyRecoveryCut(archiveCanonical, destCanonical, src, intent, strict = true, fresh = true)
+            journal.saveIntent(intent)
+            applyCut(src, intent, fresh = true)
+            checkpoint.commit(filesDone, bytesExtractedTotal, nextReclaimed)
+            journal.clear()
+            reclaimed = nextReclaimed
+            parsedSize = newSize
+        }
         val inBuf = ByteArray(IO_BUFFER_SIZE)
 
         while (retained > 0) {
-            if (isCancelled()) {
-                return LowSpaceRunResult.Paused(filesDone, totalFiles, reclaimed)
-            }
-            val filesBeforeBatch = filesDone
+            checkCancellation(isCancelled)
             val freeNow = queryFreeBytes(destCanonical)
             val oldSize = parsedSize
             requireUnchangedFile(archiveCanonical, sourceId, src, oldSize)
@@ -1211,7 +1246,7 @@ class LowSpaceZipEngine(
             val boundary = when {
                 sevenZ -> batch.last().memberStartOffset
                 newRetained > 0 -> batch.last().memberStartOffset
-                parsed.rar5 -> LowSpaceRar5.PREFIX_SIZE
+                parsed.rar5 -> parsed.rar5EmptyBoundary
                 rar -> LowSpaceRarFormat.PREFIX_SIZE
                 else -> 0L
             }
@@ -1229,10 +1264,18 @@ class LowSpaceZipEngine(
             val oldPrefix = if (sevenZ) LowSpaceZipFormat.readBytes(src, 0, LowSpaceSevenZ.PREFIX_SIZE) else byteArrayOf()
             val replayStart = batch.asSequence().filter { it.rarReplayIndex >= 0 }
                 .map { it.rarReplayStart }.minOrNull()
-            val historyHeaderBytes = if (replayStart != null) {
+            // Even for an independent member, bind the optional prefix metadata
+            // before a final cut that will leave a metadata-only archive.
+            val bindMetadata = parsed.rar5 && parsed.rar5EmptyBoundary > LowSpaceRar5.PREFIX_SIZE && newRetained == 0
+            val historyHeaderBytes = if (replayStart != null || bindMetadata) {
                 (if (parsed.rar5) LowSpaceRar5.PREFIX_SIZE else LowSpaceRarFormat.PREFIX_SIZE).toInt()
             } else 0
-            val historyStart = if (replayStart != null) minOf(replayStart, boundary) else 0L
+            val historyStart = when {
+                replayStart != null -> minOf(replayStart, boundary)
+                bindMetadata -> boundary
+                else -> 0L
+            }
+            LowSpaceZipJournal.requireTrailerMemory(trailer.size, fresh = true)
             val snapshot = captureCutSource(src, boundary, newSize, oldSize, isCancelled,
                 historyStart = historyStart, historyHeaderBytes = historyHeaderBytes, historyCount = newRetained)
             val dirtyDirs = LinkedHashSet<File>()
@@ -1310,7 +1353,7 @@ class LowSpaceZipEngine(
                                 temporary = null
                             } else {
                                 if (!target.isFile || outputAliasesArchive(target, archiveCanonical) ||
-                                    target.length() != member.size || hashFile(target) != proof.digest) {
+                                    target.length() != member.size || hashFile(target, member.size, isCancelled) != proof.digest) {
                                     throw LowSpaceException(LowSpaceFailure.OVERWRITE_CONFLICT, "File already exists: ${member.relativePath}")
                                 }
                                 FileInputStream(target).use { it.fd.sync() }
@@ -1336,10 +1379,7 @@ class LowSpaceZipEngine(
                     replay = MoltTarInput.open(kind, src, limits, frame.length, isCancelled)
                 }
                 for (entry in batch) {
-                    if (isCancelled()) {
-                        cleanupTempFiles(pendingMoves)
-                        return LowSpaceRunResult.Paused(filesBeforeBatch, totalFiles, reclaimed)
-                    }
+                    checkCancellation(isCancelled)
                     val group = streamedGroups[entry.sevenZ]
                     if (group != null) {
                         if (stagedFolders.add(checkNotNull(entry.sevenZ))) stageSevenZMembers(group)
@@ -1368,7 +1408,7 @@ class LowSpaceZipEngine(
                             throw LowSpaceException(LowSpaceFailure.OVERWRITE_CONFLICT, "File already exists: ${entry.relativePath}")
                         }
                         val digest = frame?.memberDigest(entry) ?: hashMember(payload, entry, password, decoder, isCancelled)
-                        if (hashFile(target) != digest) {
+                        if (hashFile(target, entry.size, isCancelled) != digest) {
                             throw LowSpaceException(LowSpaceFailure.OVERWRITE_CONFLICT, "File already exists: ${entry.relativePath}")
                         }
                         FileInputStream(target).use { it.fd.sync() }
@@ -1495,9 +1535,6 @@ class LowSpaceZipEngine(
                 syncOutputDirectories(destCanonical, dirtyDirs)
             } catch (e: Throwable) {
                 cleanupTempFiles(pendingMoves)
-                if (e is LowSpaceException && e.failure == LowSpaceFailure.CANCELLED) {
-                    return LowSpaceRunResult.Paused(filesBeforeBatch, totalFiles, reclaimed)
-                }
                 throw e
             } finally {
                 replay?.close()
@@ -1512,7 +1549,8 @@ class LowSpaceZipEngine(
                     archivePath = archiveCanonical.absolutePath,
                     destDir = destCanonical.absolutePath,
                     sourceId = sourceId,
-                    deleteEmptyZip = deleteEmptyZip && archiveAccess == null,
+                    // The retained prefix is the user's only copy of an archive comment or metadata.
+                    deleteEmptyZip = deleteEmptyZip && archiveAccess == null && !parsed.rarUserMetadata,
                     boundary = boundary,
                     oldSize = oldSize,
                     newSize = newSize,
@@ -1523,6 +1561,7 @@ class LowSpaceZipEngine(
                     filesDone = filesDone,
                     filesTotal = totalFiles,
                     reclaimedBytes = reclaimedNow,
+                    cumulativeOutputBytes = bytesExtractedTotal,
                     patch = trailer,
                     oldPatch = oldPatch,
                     formatKind = kind,
@@ -1550,7 +1589,7 @@ class LowSpaceZipEngine(
                 if (frame != null && hashSourceRange(src, 0, oldSize) != frame.packedDigest) {
                     throw LowSpaceException(LowSpaceFailure.SOURCE_CHANGED, "Compressed stream changed during extraction")
                 }
-                if (sevenZ || frame != null) {
+                if (sevenZ || frame != null || (rar && newRetained == 0)) {
                     verifyRecoveryCut(archiveCanonical, destCanonical, src, intent, strict = true, fresh = true)
                 } else {
                     verifyCutOutputs(destCanonical, intent)
@@ -1643,14 +1682,27 @@ class LowSpaceZipEngine(
         return LowSpaceRunResult.Completed(filesDone, bytesDone, finalReclaimed, deleted)
     }
 
-    private fun recoverIntent(archive: File, destDir: File, intent: CutIntent): ByteArray? {
+    private fun recoverIntent(
+        archive: File, destDir: File, intent: CutIntent, isCancelled: () -> Boolean
+    ): ByteArray? {
+        checkCancellation(isCancelled)
         if (!recordedSourceMatches(archive, intent.sourceId) || destDir.canonicalFile != destDir) {
             throw LowSpaceException(LowSpaceFailure.SOURCE_CHANGED, "Recorded recovery paths, actor or archive identity changed")
         }
 
         val empty = openArchive(archive, writable = true).use { src ->
-            verifyRecoveryCut(archive, destDir, src, intent, strict = false)
-            plannedEmptyRemainder(src, intent).also { applyCut(src, intent) }
+            val reader = cancellableReads(src, isCancelled)
+            val proofSource = object : MutableSource by src {
+                override fun readFully(offset: Long, buffer: ByteArray, dstOffset: Int, count: Int) =
+                    reader.readFully(offset, buffer, dstOffset, count)
+            }
+            verifyRecoveryCut(archive, destDir, proofSource, intent, strict = false, isCancelled = isCancelled)
+            plannedEmptyRemainder(proofSource, intent).also {
+                // The proof is read-only. Once the first write is authorized, finish the
+                // transaction (or leave its journal on failure), never interrupt between writes.
+                checkCancellation(isCancelled)
+                applyCut(src, intent)
+            }
         }
         journal.clear()
         return empty
@@ -1662,7 +1714,8 @@ class LowSpaceZipEngine(
         src: MutableSource,
         intent: CutIntent,
         strict: Boolean,
-        fresh: Boolean = false
+        fresh: Boolean = false,
+        isCancelled: () -> Boolean = { false }
     ) {
         if (strict && (intent.outputs == null || intent.suffixSha.isEmpty() || intent.patch.isEmpty())) {
             throw LowSpaceException(LowSpaceFailure.JOURNAL_CORRUPT, "Quarantine lacks complete recovery evidence")
@@ -1682,22 +1735,28 @@ class LowSpaceZipEngine(
                 if (!fresh) verifyOldTrailerAndSuffix(src, intent)
             }
             intent.newSize -> {
-                val actual = LowSpaceZipFormat.readBytes(src, intent.boundary, intent.patch.size)
-                if (!actual.contentEquals(intent.patch) || !prefixMatches(src, intent.prefix)) {
+                if (!matchesWindow(src, intent.boundary, intent.patch) || !prefixMatches(src, intent.prefix)) {
                     throw LowSpaceException(LowSpaceFailure.SOURCE_CHANGED, "Truncated archive trailer mismatch")
                 }
             }
             else -> throw LowSpaceException(LowSpaceFailure.SOURCE_CHANGED, "Archive size no longer matches the recorded cut")
+        }
+        if (size == intent.oldSize && intent.formatKind == LowSpaceFormatKind.RAR && intent.prefix.isNotEmpty()) {
+            // A power loss can leave either header partially written. Reconstruct the
+            // original framing from the durable old bytes and validate the cache again.
+            val original = TrailerView(src, intent.boundary, intent.oldPatch, size, intent.oldPrefix)
+            val layout = LowSpaceRar5.parse(original, limits, LowSpaceRarFormat.MAX_REPLAY_BYTES)
+            val quick = layout.rarQuickOpen
+            if (quick == null || quick.offset != intent.boundary || layout.entries.size != intent.remainingEntries ||
+                !quick.original.contentEquals(intent.oldPrefix) || !quick.cleared.contentEquals(intent.prefix)
+            ) throw LowSpaceException(LowSpaceFailure.SOURCE_CHANGED, "RAR quick-open cache no longer matches its source")
         }
         if (strict || intent.suffixSha.isNotEmpty()) {
             val projected = TrailerView(src, intent.boundary, intent.patch, intent.newSize, intent.prefix)
             val expectedCount = intent.remainingEntries
             val actualCount = if (expectedCount == 0) {
                 val exactlyEmpty = when (intent.formatKind) {
-                    LowSpaceFormatKind.RAR -> (intent.boundary == LowSpaceRarFormat.PREFIX_SIZE &&
-                        intent.patch.contentEquals(LowSpaceRarFormat.endHeader)) ||
-                        (intent.boundary == LowSpaceRar5.PREFIX_SIZE && LowSpaceRar5.matches(projected) &&
-                            intent.patch.contentEquals(LowSpaceRar5.endHeader))
+                    LowSpaceFormatKind.RAR -> LowSpaceRarFormat.isEmptyRemainder(projected, intent.boundary, intent.patch)
                     LowSpaceFormatKind.SEVEN_Z -> intent.boundary == LowSpaceSevenZ.PREFIX_SIZE.toLong() &&
                         intent.patch.contentEquals(LowSpaceSevenZ.emptyIndex) &&
                         intent.prefix.contentEquals(LowSpaceSevenZ.prefix(intent.boundary, intent.patch))
@@ -1719,7 +1778,7 @@ class LowSpaceZipEngine(
             }
         }
         verifyReplayHistory(src, intent)
-        verifyCutOutputs(destDir, intent)
+        verifyCutOutputs(destDir, intent, isCancelled)
         if (fresh) verifyOriginalCut(src, intent)
         requireUnchangedFile(archive, intent.sourceId, src, size)
     }
@@ -1756,16 +1815,14 @@ class LowSpaceZipEngine(
         }
     }
 
-    private fun verifyOriginalCut(src: MutableSource, intent: CutIntent): ByteArray {
+    private fun verifyOriginalCut(src: MutableSource, intent: CutIntent) {
         val archive = File(intent.archivePath)
         requireUnchangedFile(archive, intent.sourceId, src, intent.oldSize)
         verifyCutSuffix(src, intent)
-        val actual = LowSpaceZipFormat.readBytes(src, intent.boundary, intent.oldPatch.size)
-        if (!prefixMatches(src, intent.oldPrefix) || !actual.contentEquals(intent.oldPatch)) {
+        if (!prefixMatches(src, intent.oldPrefix) || !matchesWindow(src, intent.boundary, intent.oldPatch)) {
             throw LowSpaceException(LowSpaceFailure.SOURCE_CHANGED, "Archive header or trailer changed during extraction")
         }
         requireUnchangedFile(archive, intent.sourceId, src, intent.oldSize)
-        return actual
     }
 
     private fun hashRarHistory(src: RandomAccessSource, start: Long, end: Long, headerBytes: Int, count: Int,
@@ -1784,8 +1841,16 @@ class LowSpaceZipEngine(
             // redefine the retained layout or extend a record across the cut.
             val projected = TrailerView(src, end, trailer, end + trailer.size)
             val parsed = try {
-                LowSpaceRarFormat.parse(projected, limits, LowSpaceRarFormat.MAX_REPLAY_BYTES)
+                if (count == 0 && headerBytes == LowSpaceRar5.PREFIX_SIZE.toInt()) {
+                    LowSpaceRar5.parse(projected, limits.copy(maxEntries = 0), LowSpaceRarFormat.MAX_REPLAY_BYTES, allowEmpty = true)
+                        .also {
+                            if (it.rar5EmptyBoundary != end) {
+                                throw LowSpaceException(LowSpaceFailure.BAD_FORMAT, "Invalid RAR metadata boundary")
+                            }
+                        }
+                } else LowSpaceRarFormat.parse(projected, limits, LowSpaceRarFormat.MAX_REPLAY_BYTES)
             } catch (e: LowSpaceException) {
+                if (e.failure == LowSpaceFailure.CANCELLED) throw e
                 throw LowSpaceException(LowSpaceFailure.SOURCE_CHANGED, "Retained RAR layout changed", e)
             }
             if (parsed.entries.size != count || parsed.rar5 != (headerBytes == LowSpaceRar5.PREFIX_SIZE.toInt())) {
@@ -1798,16 +1863,25 @@ class LowSpaceZipEngine(
         return sha256Hex("RAR-history-v5:$headerBytes:$start:$end:$header:$history:$layout".toByteArray(Charsets.US_ASCII))
     }
 
-    private fun verifyReplayHistory(src: MutableSource, intent: CutIntent) {
-        if (intent.historySha.isEmpty()) return
-        val actual = if (intent.historyHeaderBytes > 0) {
+    private fun verifyReplayHistory(src: MutableSource, intent: CutIntent) = verifyReplayHistory(
+        src, intent.historySha, intent.historyStart, intent.boundary, intent.historyHeaderBytes, intent.remainingEntries, intent.prefix
+    )
+
+    private fun verifyReplayHistory(
+        src: MutableSource, historySha: String, historyStart: Long, boundary: Long,
+        historyHeaderBytes: Int, remainingEntries: Int, normalizedPrefix: ByteArray = byteArrayOf()
+    ) {
+        if (historySha.isEmpty()) return
+        val actual = if (historyHeaderBytes > 0) {
             val actualHeaderBytes = (if (LowSpaceRar5.matches(src)) LowSpaceRar5.PREFIX_SIZE else LowSpaceRarFormat.PREFIX_SIZE).toInt()
-            if (actualHeaderBytes != intent.historyHeaderBytes) {
+            if (actualHeaderBytes != historyHeaderBytes) {
                 throw LowSpaceException(LowSpaceFailure.SOURCE_CHANGED, "RAR history header framing changed")
             }
-            hashRarHistory(src, intent.historyStart, intent.boundary, intent.historyHeaderBytes, intent.remainingEntries)
-        } else hashSourceRange(src, 0, intent.boundary) // Existing v4 journals.
-        if (actual != intent.historySha) {
+            // A QO-only cut binds retained layout under its final locator.
+            val proofSource = if (normalizedPrefix.isEmpty()) src else TrailerView(src, 0, byteArrayOf(), src.length, normalizedPrefix)
+            hashRarHistory(proofSource, historyStart, boundary, historyHeaderBytes, remainingEntries)
+        } else hashSourceRange(src, 0, boundary) // Existing v4 journals.
+        if (actual != historySha) {
             throw LowSpaceException(LowSpaceFailure.SOURCE_CHANGED, "Retained solid RAR history changed before cut")
         }
     }
@@ -1830,16 +1904,42 @@ class LowSpaceZipEngine(
         }
     }
 
-    private fun verifyOldTrailerAndSuffix(src: MutableSource, intent: CutIntent): ByteArray {
+    private fun matchesWindow(src: RandomAccessSource, offset: Long, expected: ByteArray): Boolean =
+        firstWindowDifference(src, offset, expected) == expected.size
+
+    /** Find the first changed byte without another central-directory-sized allocation.
+     * On a torn write, validate EVERY byte (including bytes after the first mismatch)
+     * against the journal's two known states before allowing redo or undo. */
+    private fun firstWindowDifference(
+        src: RandomAccessSource, offset: Long, expected: ByteArray, alternate: ByteArray? = null
+    ): Int {
+        require(alternate == null || alternate.size == expected.size)
+        val buffer = ByteArray(minOf(IO_BUFFER_SIZE, expected.size))
+        var at = 0
+        var first = expected.size
+        while (at < expected.size) {
+            val count = minOf(buffer.size, expected.size - at)
+            src.readFully(offset + at, buffer, 0, count)
+            for (i in 0 until count) {
+                val index = at + i
+                if (buffer[i] != expected[index]) {
+                    if (alternate == null) return index
+                    if (buffer[i] != alternate[index]) {
+                        throw LowSpaceException(LowSpaceFailure.SOURCE_CHANGED, "Unexpected bytes in recorded trailer window")
+                    }
+                    if (first == expected.size) first = index
+                }
+            }
+            at += count
+        }
+        return first
+    }
+
+    private fun verifyOldTrailerAndSuffix(src: MutableSource, intent: CutIntent, undo: Boolean = false): Int {
         verifyCutSuffix(src, intent)
         verifyPrefixTransition(src, intent)
-        val current = LowSpaceZipFormat.readBytes(src, intent.boundary, intent.patch.size)
-        for (i in current.indices) {
-            if (current[i] != intent.oldPatch[i] && current[i] != intent.patch[i]) {
-                throw LowSpaceException(LowSpaceFailure.SOURCE_CHANGED, "Unexpected bytes in recorded trailer window")
-            }
-        }
-        return current
+        return if (undo) firstWindowDifference(src, intent.boundary, intent.oldPatch, intent.patch)
+        else firstWindowDifference(src, intent.boundary, intent.patch, intent.oldPatch)
     }
 
     private fun parseRecoveredArchive(src: RandomAccessSource, kind: LowSpaceFormatKind, archiveName: String): Int = when (kind) {
@@ -1904,17 +2004,20 @@ class LowSpaceZipEngine(
         when (currentLen) {
             intent.oldSize -> {
                 // Recheck after durable journal publication and before the first source write.
-                val now = if (fresh) verifyOriginalCut(src, intent) else verifyOldTrailerAndSuffix(src, intent)
+                val firstDiff = if (fresh) {
+                    verifyOriginalCut(src, intent)
+                    // verifyOriginalCut proved the bytes equal the already-loaded old patch.
+                    var at = 0
+                    while (at < intent.patch.size && intent.oldPatch[at] == intent.patch[at]) at++
+                    at
+                } else verifyOldTrailerAndSuffix(src, intent)
                 if (intent.patch.isNotEmpty()) {
-                    var firstDiff = 0
-                    while (firstDiff < now.size && now[firstDiff] == intent.patch[firstDiff]) firstDiff++
                     if (firstDiff < intent.patch.size) {
                         requireUnchangedFile(archive, intent.sourceId, src, intent.oldSize)
                         src.writeFully(intent.boundary + firstDiff, intent.patch, firstDiff, intent.patch.size - firstDiff)
                     }
                     src.sync()
-                    val written = LowSpaceZipFormat.readBytes(src, intent.boundary, intent.patch.size)
-                    if (sha256Hex(written) != intent.newFileSha) {
+                    if (!matchesWindow(src, intent.boundary, intent.patch)) {
                         throw LowSpaceException(LowSpaceFailure.VERIFY_FAILED, "Residual trailer verification failed")
                     }
                 }
@@ -1933,13 +2036,27 @@ class LowSpaceZipEngine(
                         throw LowSpaceException(LowSpaceFailure.VERIFY_FAILED, "Start header verification failed")
                     }
                 }
+                // Outputs live in shared storage. They may have been replaced, edited or
+                // removed while the journal and trailer were synced. Until truncate the
+                // original can still be reconstructed using the journal's old trailer.
+                val destination = File(intent.destDir)
+                val published = verifyCutOutputs(destination, intent, captureStamps = true)
                 // Writes/syncs can take time (notably for a brokered file). Refuse a
                 // changed suffix even now; retain the journal for explicit recovery.
                 verifyCutSuffix(src, intent)
                 if (!prefixMatches(src, intent.prefix) ||
-                    sha256Hex(LowSpaceZipFormat.readBytes(src, intent.boundary, intent.patch.size)) != intent.newFileSha
+                    !matchesWindow(src, intent.boundary, intent.patch)
                 ) {
                     throw LowSpaceException(LowSpaceFailure.SOURCE_CHANGED, "Archive header or trailer changed before truncation")
+                }
+                // The suffix proof can itself read a large batch. Recheck verified file
+                // identities/times at the boundary rather than trusting old path bindings.
+                // Best effort against concurrent writers; this is not a multi-file lock.
+                for ((index, output) in intent.outputs.orEmpty().withIndex()) {
+                    val file = resolveSafeChild(destination, output.relativePath)
+                    if (MoltPublishedOutput.read(file, output.isDirectory) != published[index]) {
+                        throw LowSpaceException(LowSpaceFailure.VERIFY_FAILED, "Published output changed before truncation: ${output.relativePath}")
+                    }
                 }
                 requireUnchangedFile(archive, intent.sourceId, src, intent.oldSize)
                 src.truncate(intent.newSize)
@@ -1947,15 +2064,6 @@ class LowSpaceZipEngine(
             }
             intent.newSize -> {
                 verifyReplayHistory(src, intent)
-                if (!prefixMatches(src, intent.prefix)) {
-                    throw LowSpaceException(LowSpaceFailure.SOURCE_CHANGED, "Truncated archive start header mismatch")
-                }
-                if (intent.patch.isNotEmpty()) {
-                    val tail = LowSpaceZipFormat.readBytes(src, intent.boundary, intent.patch.size)
-                    if (sha256Hex(tail) != intent.newFileSha) {
-                        throw LowSpaceException(LowSpaceFailure.SOURCE_CHANGED, "Truncated archive trailer mismatch")
-                    }
-                }
                 src.sync()
             }
             else -> throw LowSpaceException(
@@ -1963,6 +2071,14 @@ class LowSpaceZipEngine(
                 "Archive size ($currentLen) matches neither old (${intent.oldSize}) nor target (${intent.newSize})"
             )
         }
+        // A successful provider call does not prove its postcondition. Keep the journal
+        // on a no-op/short truncate, changed binding or damaged remainder, including
+        // when recovery entered with an already-truncated descriptor.
+        requireUnchangedFile(archive, intent.sourceId, src, intent.newSize)
+        if (!prefixMatches(src, intent.prefix) ||
+            !matchesWindow(src, intent.boundary, intent.patch)
+        ) throw LowSpaceException(LowSpaceFailure.SOURCE_CHANGED, "Truncated archive header or trailer mismatch")
+        requireUnchangedFile(archive, intent.sourceId, src, intent.newSize)
     }
 
     private fun zipWorkers(entries: List<ZipEntryRecord>): Int {
@@ -2285,24 +2401,33 @@ class LowSpaceZipEngine(
         }
     }
 
-    private fun verifyCutOutputs(root: File, intent: CutIntent) {
-        val outputs = intent.outputs ?: return
+    private fun verifyCutOutputs(
+        root: File, intent: CutIntent, isCancelled: () -> Boolean = { false }, captureStamps: Boolean = false
+    ): List<MoltPublishedOutput?> {
+        val outputs = intent.outputs ?: return emptyList()
+        val stamps = if (captureStamps) arrayOfNulls<MoltPublishedOutput>(outputs.size) else null
         val sourceDevice = archiveAccess?.device ?: directNamedIdentity(File(intent.archivePath)).device
         val threads = if (outputs.sumOf { it.length } >= 256 * 1024) limits.workerThreads else 1
-        MoltWorkers.forEach(outputs, threads) { recorded ->
+        MoltWorkers.forEach(outputs.indices.toList(), threads) { index ->
+            val recorded = outputs[index]
+            checkCancellation(isCancelled)
             val target = resolveSafeChild(root, recorded.relativePath)
             if (!recorded.isDirectory && target.isFile && outputAliasesArchive(target, File(intent.archivePath))) {
                 throw LowSpaceException(LowSpaceFailure.VERIFY_FAILED, "Output aliases the source archive")
             }
-            val actual = outputEvidence(root, recorded.relativePath, recorded.isDirectory, recorded.length)
+            if (stamps != null) stamps[index] = MoltPublishedOutput.read(target, recorded.isDirectory)
+            val actual = outputEvidence(root, recorded.relativePath, recorded.isDirectory, recorded.length, isCancelled)
             requireDirectOutputVolume(target, sourceDevice)
             if (actual != recorded) {
                 throw LowSpaceException(LowSpaceFailure.VERIFY_FAILED, "Output changed before shrinking: ${recorded.relativePath}")
             }
         }
+        return stamps?.asList() ?: emptyList()
     }
 
-    private fun outputEvidence(root: File, relative: String, directory: Boolean, size: Long): CutOutput? {
+    private fun outputEvidence(
+        root: File, relative: String, directory: Boolean, size: Long, isCancelled: () -> Boolean
+    ): CutOutput? {
         if (directory && relative.isEmpty()) return null
         val file = resolveSafeChild(root, relative)
         if (directory) {
@@ -2312,7 +2437,7 @@ class LowSpaceZipEngine(
         if (!file.isFile || file.length() != size) {
             throw LowSpaceException(LowSpaceFailure.VERIFY_FAILED, "Missing or incomplete output: $relative")
         }
-        return CutOutput(relative, false, size, hashFile(file))
+        return CutOutput(relative, false, size, hashFile(file, size, isCancelled))
     }
 
     private fun syncOutputDirectories(root: File, dirtyDirs: Set<File>) {
@@ -2337,6 +2462,22 @@ class LowSpaceZipEngine(
             throw LowSpaceException(LowSpaceFailure.SOURCE_CHANGED, "Archive actor, identity, name or size changed")
         }
     }
+
+    // Directory/header verification can read hundreds of thousands of records. Bound
+    // pause latency during planning without ever interrupting an in-flight source commit.
+    private fun cancellableReads(source: RandomAccessSource, isCancelled: () -> Boolean): RandomAccessSource =
+        object : RandomAccessSource by source {
+            override fun readFully(offset: Long, buffer: ByteArray, dstOffset: Int, count: Int) {
+                var done = 0
+                do {
+                    checkCancellation(isCancelled)
+                    val take = minOf(IO_BUFFER_SIZE, count - done)
+                    source.readFully(offset + done, buffer, dstOffset + done, take)
+                    done += take
+                } while (done < count)
+            }
+            override fun close() = Unit // A borrowed view; the caller owns the pinned descriptor.
+        }
 
     private fun checkCancellation(isCancelled: () -> Boolean) {
         if (isCancelled()) throw LowSpaceException(LowSpaceFailure.CANCELLED, "Extraction paused before shrinking")
@@ -2428,15 +2569,20 @@ class LowSpaceZipEngine(
         return hash.digest().toHex()
     }
 
-    private fun hashFile(file: File): String {
+    private fun hashFile(file: File, expectedSize: Long, isCancelled: () -> Boolean = { false }): String {
         val hash = sha256Digest()
         val buffer = ByteArray(IO_BUFFER_SIZE)
         Files.newInputStream(file.toPath(), LinkOption.NOFOLLOW_LINKS).use { input ->
-            while (true) {
-                val count = input.read(buffer)
-                if (count < 0) break
+            var remaining = expectedSize
+            while (remaining > 0L) {
+                checkCancellation(isCancelled)
+                val count = input.read(buffer, 0, minOf(remaining, buffer.size.toLong()).toInt())
+                if (count <= 0) throw LowSpaceException(LowSpaceFailure.VERIFY_FAILED, "Output became shorter: ${file.name}")
                 hash.update(buffer, 0, count)
+                remaining -= count
             }
+            // A concurrently growing output must not turn verification into an unbounded read.
+            if (input.read() != -1) throw LowSpaceException(LowSpaceFailure.VERIFY_FAILED, "Output grew: ${file.name}")
         }
         return hash.digest().toHex()
     }
@@ -2458,6 +2604,7 @@ class LowSpaceZipEngine(
         private val files = HashSet<String>()
         private val directories = HashSet<String>()
         private val empty = Files.newDirectoryStream(root.toPath()).use { !it.iterator().hasNext() }
+        private val journalScope = journal.mayContainJournal(root)
 
         fun check(path: String, directory: Boolean, size: Long, sourceDigest: () -> String) {
             checkCancellation(isCancelled)
@@ -2472,7 +2619,11 @@ class LowSpaceZipEngine(
                 if (parent in files) conflict(path)
                 parent = parent.substringBeforeLast('/', "")
             }
-            if (empty) return
+            if (empty) {
+                // Even an empty destination may become a parent of the first private WAL.
+                if (journalScope) journal.requirePayloadPath(File(root, path))
+                return
+            }
             val target = resolveSafeChild(root, path)
             if (!target.exists()) {
                 val ancestor = generateSequence(target.parentFile) { it.parentFile }.firstOrNull { it.exists() }
@@ -2484,7 +2635,7 @@ class LowSpaceZipEngine(
             if (directory) {
                 if (!target.isDirectory) conflict(path)
             } else if (!target.isFile || target.length() != size || outputAliasesArchive(target, archive) ||
-                sourceDigest() != hashFile(target)
+                sourceDigest() != hashFile(target, size, isCancelled)
             ) conflict(path)
         }
 
@@ -2495,6 +2646,7 @@ class LowSpaceZipEngine(
 
     private fun resolveSafeChild(destRoot: File, relativePath: String): File {
         val candidate = File(destRoot, relativePath)
+        journal.requirePayloadPath(candidate)
         val rootPrefix = destRoot.path.trimEnd(File.separatorChar) + File.separator
         if (!candidate.path.startsWith(rootPrefix) || candidate.canonicalFile != candidate ||
             generateSequence(candidate) { it.parentFile }.takeWhile { it != destRoot }.any {
@@ -2533,7 +2685,9 @@ class LowSpaceZipEngine(
     }
 
     private fun requireReclaimVolume(archive: File, destDir: File) {
-        val parent = generateSequence(destDir.canonicalFile) { it.parentFile }.firstOrNull { it.exists() }
+        val dest = destDir.canonicalFile
+        journal.requirePayloadPath(dest)
+        val parent = generateSequence(dest) { it.parentFile }.firstOrNull { it.exists() }
             ?: throw LowSpaceException(LowSpaceFailure.IO_ERROR, "Destination volume cannot be identified")
         if (!parent.isDirectory) {
             throw LowSpaceException(LowSpaceFailure.OVERWRITE_CONFLICT, "Destination is not a directory")
@@ -2591,11 +2745,15 @@ class LowSpaceZipEngine(
     }
 
     private fun selectedArchive(file: File): File {
-        val access = archiveAccess ?: return file.canonicalFile
-        if (!access.archive.isAbsolute || file.absolutePath != access.archive.path) {
-            throw LowSpaceException(LowSpaceFailure.SOURCE_CHANGED, "Selection does not name the authorized archive")
+        val access = archiveAccess
+        val selected = if (access == null) file.canonicalFile else {
+            if (!access.archive.isAbsolute || file.absolutePath != access.archive.path) {
+                throw LowSpaceException(LowSpaceFailure.SOURCE_CHANGED, "Selection does not name the authorized archive")
+            }
+            access.archive
         }
-        return access.archive
+        journal.requirePayloadPath(selected)
+        return selected
     }
 
     private fun archiveSizeForProgress(archive: File): Long {
@@ -2617,6 +2775,7 @@ class LowSpaceZipEngine(
     }
 
     private fun openArchive(file: File, writable: Boolean): MutableSource {
+        selectedArchive(file)
         val access = archiveAccess
         if (access == null) {
             if (!file.isFile) throw LowSpaceException(LowSpaceFailure.BAD_FORMAT, "Archive file not found")
@@ -2624,7 +2783,6 @@ class LowSpaceZipEngine(
                 openDirectLowSpaceArchive(file, writable, expectedDirectIdentity), writable, owned = true
             )
         }
-        selectedArchive(file)
         if (writable && !access.writable) {
             throw LowSpaceException(LowSpaceFailure.IO_ERROR, "An authorized writable archive descriptor is required")
         }

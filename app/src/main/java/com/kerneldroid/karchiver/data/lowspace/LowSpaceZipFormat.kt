@@ -70,7 +70,8 @@ enum class LowSpaceFailure {
     JOB_PENDING,
     DIFFERENT_VOLUME,
     CANCELLED,
-    IO_ERROR
+    IO_ERROR,
+    ARCHIVE_SERVICE_BUSY
 }
 
 data class LowSpaceLimits(
@@ -242,6 +243,9 @@ private const val SENTINEL_U32 = 0xffffffffL
 private const val MAX_COMMENT_LEN = 65535
 private const val MAX_SFX_PREFIX_BYTES = 64L * 1024L * 1024L
 private const val MAX_CD_BYTES = 128L * 1024L * 1024L // 128 MiB central directory sanity bound
+private const val CD_HEADER_BYTES = 46
+private const val CD_WINDOW_BYTES = 64 * 1024
+private const val CD_ENTRY_HEAP_ESTIMATE = 320L
 private const val FLAG_ENCRYPTED = 0x0001
 private const val FLAG_DATA_DESCRIPTOR = 0x0008
 private const val FLAG_STRONG_ENCRYPT = 0x0040
@@ -511,7 +515,8 @@ internal object LowSpaceZipFormat {
     fun parse(
         source: RandomAccessSource,
         verifyLocalHeaders: Boolean = true,
-        limits: LowSpaceLimits = LowSpaceLimits()
+        limits: LowSpaceLimits = LowSpaceLimits(),
+        maxHeapBytes: Long = Runtime.getRuntime().maxMemory()
     ): ParsedZip64 {
         val fileSize = source.length
         if (fileSize < 22L) {
@@ -604,9 +609,21 @@ internal object LowSpaceZipFormat {
         if (totalCount == 0L) {
             throw LowSpaceException(LowSpaceFailure.EMPTY, "ZIP archive is empty")
         }
+        if (totalCount < 0L) {
+            throw LowSpaceException(LowSpaceFailure.NOT_ZIP, "Invalid ZIP64 entry count")
+        }
         if (totalCount > limits.maxEntries || cdSize < 0L || cdSize > MAX_CD_BYTES) {
             throw LowSpaceException(LowSpaceFailure.RATIO_LIMIT_EXCEEDED, "Central directory exceeds safe bounds")
         }
+        if (totalCount > cdSize / CD_HEADER_BYTES) {
+            throw LowSpaceException(LowSpaceFailure.NOT_ZIP, "Central directory entry count exceeds its size")
+        }
+        // The exact records must remain available to rebuild a retained ZIP,
+        // alongside parsed entries, names, and sorting/collision indexes. Keep
+        // the other heap capacity for staging, WAL payloads and the application.
+        var metadataRemaining = minOf(MAX_CD_BYTES, maxHeapBytes / 4L) -
+            cdSize - totalCount * CD_ENTRY_HEAP_ESTIMATE
+        if (metadataRemaining < 0L) throw centralHeapLimit()
         if (cdOffset < 0L || cdSize > expectedCdEnd || cdOffset > expectedCdEnd - cdSize) {
             throw LowSpaceException(LowSpaceFailure.NON_CONTIGUOUS, "Central directory boundary mismatch")
         }
@@ -619,45 +636,47 @@ internal object LowSpaceZipFormat {
         }
         cdOffset += offsetBase
 
-        val cd = readBytes(source, cdOffset, cdSize.toInt())
+        val cd = CentralInput(source, cdOffset, cdSize)
+        val header = ByteArray(CD_HEADER_BYTES)
         val centralEntries = ArrayList<ZipEntryRecord>(totalCount.toInt().coerceAtMost(4096))
         val seenFiles = HashSet<String>()
-        var p = 0
-        val cdLen = cd.size
         var totalUncompressed = 0L
         var hasEncrypted = false
 
         for (index in 0 until totalCount.toInt()) {
-            if (p > cdLen - 46 || u32(cd, p) != SIG_CD.toLong()) {
+            cd.readFully(header)
+            if (u32(header, 0) != SIG_CD.toLong()) {
                 throw LowSpaceException(LowSpaceFailure.NOT_ZIP, "Corrupt central directory entry")
             }
-            val madeBy = cd[p + 5].toInt() and 0xFF
-            val flags = u16(cd, p + 8)
-            val method = u16(cd, p + 10)
-            val dosTime = u16(cd, p + 12)
+            val madeBy = header[5].toInt() and 0xFF
+            val flags = u16(header, 8)
+            val method = u16(header, 10)
+            val dosTime = u16(header, 12)
             if ((flags and FLAG_STRONG_ENCRYPT) != 0) {
                 throw LowSpaceException(LowSpaceFailure.UNSUPPORTED_ENCRYPTION, "Strong ZIP encryption (PKWARE SES) is not supported")
             }
-            val crc = u32(cd, p + 16)
-            var packed = u32(cd, p + 20)
-            var raw = u32(cd, p + 24)
-            val nameLen = u16(cd, p + 28)
-            val extraLen = u16(cd, p + 30)
-            val commentLen = u16(cd, p + 32)
-            val entryDisk = u16(cd, p + 34)
-            val extAttr = u32(cd, p + 38)
-            var localOff = u32(cd, p + 42)
-            val recordLen = 46 + nameLen + extraLen + commentLen
-            if (recordLen > cdLen - p) {
+            val crc = u32(header, 16)
+            var packed = u32(header, 20)
+            var raw = u32(header, 24)
+            val nameLen = u16(header, 28)
+            val extraLen = u16(header, 30)
+            val commentLen = u16(header, 32)
+            val entryDisk = u16(header, 34)
+            val extAttr = u32(header, 38)
+            var localOff = u32(header, 42)
+            val recordLen = CD_HEADER_BYTES + nameLen + extraLen + commentLen
+            if (recordLen - CD_HEADER_BYTES > cd.remaining) {
                 throw LowSpaceException(LowSpaceFailure.NOT_ZIP, "Truncated central directory entry")
             }
             if (entryDisk != 0 && entryDisk != 0xFFFF) {
                 throw LowSpaceException(LowSpaceFailure.MULTI_VOLUME, "Unsupported multi-disk entry")
             }
-            val nameBytes = cd.copyOfRange(p + 46, p + 46 + nameLen)
-            val extraStart = p + 46 + nameLen
+            val record = header.copyOf(recordLen)
+            cd.readFully(record, CD_HEADER_BYTES)
+            val nameBytes = record.copyOfRange(CD_HEADER_BYTES, CD_HEADER_BYTES + nameLen)
+            val extraStart = CD_HEADER_BYTES + nameLen
             val parsedExtra = parseExtra(
-                data = cd,
+                data = record,
                 start = extraStart,
                 len = extraLen,
                 needRaw = raw == SENTINEL_U32,
@@ -745,6 +764,10 @@ internal object LowSpaceZipFormat {
             }
             val normalized = sanitizeRelativePath(rawName, isDir)
                 ?: throw LowSpaceException(LowSpaceFailure.UNSAFE_PATH, "Unsafe entry path: $rawName")
+            // UTF-16 storage plus normalization/collision-key copies. Charge
+            // this separately instead of treating a long opaque comment as a name.
+            metadataRemaining -= normalized.length * 8L
+            if (metadataRemaining < 0L) throw centralHeapLimit()
 
             if (!isDir && normalized.isNotEmpty()) {
                 val key = collisionKey(normalized)
@@ -796,13 +819,12 @@ internal object LowSpaceZipFormat {
                 uncompressedSize = raw,
                 endOffset = endOffset,
                 hasDescriptor = hasDesc,
-                centralRecord = cd.copyOfRange(p, p + recordLen),
+                centralRecord = record,
                 centralIndex = index
             )
-            p += recordLen
         }
 
-        if (p != cdLen) {
+        if (cd.remaining != 0L) {
             throw LowSpaceException(LowSpaceFailure.NOT_ZIP, "Trailing bytes in central directory")
         }
 
@@ -848,6 +870,46 @@ internal object LowSpaceZipFormat {
             leadingBytes = leadingBytes,
             offsetBase = offsetBase
         )
+    }
+
+    private fun centralHeapLimit() = LowSpaceException(
+        LowSpaceFailure.RATIO_LIMIT_EXCEEDED,
+        "ZIP central directory exceeds the available index memory budget"
+    )
+
+    /** Buffered positioned view over the directory only. Do not hold the
+     * full directory and its per-entry retained copies in memory together. */
+    private class CentralInput(
+        private val source: RandomAccessSource,
+        private val start: Long,
+        size: Long
+    ) {
+        private val window = ByteArray(minOf(size, CD_WINDOW_BYTES.toLong()).toInt())
+        var remaining = size
+            private set
+        private var loaded = 0L
+        private var position = 0
+        private var valid = 0
+
+        fun readFully(out: ByteArray, offset: Int = 0) {
+            var cursor = offset
+            if (out.size - cursor > remaining) {
+                throw LowSpaceException(LowSpaceFailure.NOT_ZIP, "Truncated central directory entry")
+            }
+            while (cursor < out.size) {
+                if (position == valid) {
+                    valid = minOf(remaining, window.size.toLong()).toInt()
+                    source.readFully(start + loaded, window, 0, valid)
+                    loaded += valid
+                    position = 0
+                }
+                val count = minOf(out.size - cursor, valid - position)
+                window.copyInto(out, cursor, position, position + count)
+                cursor += count
+                position += count
+                remaining -= count
+            }
+        }
     }
 
     /**

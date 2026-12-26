@@ -1,8 +1,6 @@
 package com.kerneldroid.karchiver.data.lowspace
 
 import android.os.Build
-import android.os.ParcelFileDescriptor
-import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
 import android.system.StructStat
@@ -20,7 +18,7 @@ internal data class DirectSourceIdentity(val device: Long, val inode: Long) {
     override fun toString() = "$device:$inode"
 }
 
-private fun refuseSource(): Nothing =
+internal fun refuseSource(): Nothing =
     throw LowSpaceException(LowSpaceFailure.SOURCE_CHANGED, "Archive is not the selected single-link regular file")
 
 internal fun directNamedIdentity(archive: File): DirectSourceIdentity {
@@ -36,7 +34,7 @@ internal fun directNamedIdentity(archive: File): DirectSourceIdentity {
     return DirectSourceIdentity((attributes["dev"] as Number).toLong(), (attributes["ino"] as Number).toLong())
 }
 
-private fun StructStat.directIdentity(): DirectSourceIdentity {
+internal fun StructStat.directIdentity(): DirectSourceIdentity {
     if (!OsConstants.S_ISREG(st_mode) || st_nlink != 1L || st_size < 0L) refuseSource()
     return DirectSourceIdentity(st_dev, st_ino)
 }
@@ -47,38 +45,7 @@ internal fun openDirectLowSpaceArchive(archive: File, writable: Boolean, expecte
     val expected = directNamedIdentity(archive)
     if (expectedIdentity != null && expectedIdentity != expected.toString()) refuseSource()
     if (Build.VERSION.SDK_INT == 0) return HostDirectSource(archive, expected, writable)
-    val fd = openDirectFd(archive, writable)
-    val descriptor = try {
-        ParcelFileDescriptor.dup(fd)
-    } finally {
-        Os.close(fd)
-    }
-    try {
-        if (Os.fstat(descriptor.fileDescriptor).directIdentity() != expected) refuseSource()
-        val access = AndroidLowSpaceArchiveAccess(
-            archive, descriptor, null, expected.device, expected.inode, writable
-        ) {
-            directNamedIdentity(archive) == expected
-        }
-        if (!access.verifyNamedSource()) refuseSource()
-        return access
-    } catch (e: Throwable) {
-        runCatching { descriptor.close() }
-        throw e
-    }
-}
-
-private fun openDirectFd(file: File, writable: Boolean): java.io.FileDescriptor {
-    val cloexec = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) OsConstants.O_CLOEXEC else 0
-    val flags = (if (writable) OsConstants.O_RDWR else OsConstants.O_RDONLY) or
-        OsConstants.O_NOFOLLOW or OsConstants.O_NONBLOCK or cloexec
-    while (true) {
-        try {
-            return Os.open(file.absolutePath, flags, 0)
-        } catch (e: ErrnoException) {
-            if (e.errno != OsConstants.EINTR) throw IOException("Cannot open existing archive", e)
-        }
-    }
+    return AndroidLowSpaceArchiveAccess.openDirect(archive, expected, writable)
 }
 
 /** Host-only counterpart. Android verifies the actual descriptor using fstat; on JVM
