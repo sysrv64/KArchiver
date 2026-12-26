@@ -512,6 +512,86 @@ class LowSpaceZipEngine(
         }
     }
 
+    /**
+     * Read-only ordinary-extraction accounting. Do not call inspect(): its
+     * same-device, writable-source and recoverable-cut constraints belong to
+     * Molt, not to a normal extraction. The caller supplies the actual target
+     * and (where applicable) cache budgets separately.
+     */
+    internal fun inspectNormalContents(
+        archive: File, isCancelled: () -> Boolean = { false }, password: CharArray? = null
+    ): NormalArchiveContents? {
+        // The ordinary extractor has no explicit cross-directory part map
+        // and doesn't use Molt's PE overlay or classic split ZIP adapter.
+        if (explicitVolumePaths != null || isMoltSfxName(archive.name)) return null
+        return try {
+            val selected = selectedArchive(archive)
+            if (archiveAccess == null && selected != archive.absoluteFile) return null
+            val check = { checkCancellation(isCancelled) }
+            check()
+            openArchive(selected, writable = false).use { pinned ->
+                if (pinned.classicAccess != null) return null
+                val id = pinned.identity()
+                val packed = pinned.length
+                val modified = pinned.sourceModifiedMillis()
+                val src = cancellableReads(pinned, isCancelled)
+                val kind = LowSpaceFormatDetector.detect(archive.name, src)
+                validateSplitProfile(pinned, kind)
+                val single = pinned.splitAccess == null
+                if (!single && kind != LowSpaceFormatKind.ZIP && kind != LowSpaceFormatKind.SEVEN_Z) return null
+                fun stored(layout: StoredArchive, scratchUnknown: Boolean = false): NormalArchiveContents =
+                    NormalArchiveContents.from(layout.entries, packed, single, scratchUnknown, check,
+                        StoredMember::relativePath, StoredMember::isDirectory, StoredMember::size)
+                val contents = when (kind) {
+                    LowSpaceFormatKind.ZIP -> {
+                        val layout = LowSpaceZipFormat.parseForExtraction(src, limits)
+                        // An ordinary detector need not agree on prepended/polyglot data.
+                        if (layout.leadingBytes != 0L) return null
+                        NormalArchiveContents.from(layout.physicalEntries, packed, single, false, check,
+                            ZipEntryRecord::relativePath, ZipEntryRecord::isDirectory, ZipEntryRecord::uncompressedSize)
+                    }
+                    LowSpaceFormatKind.TAR -> stored(LowSpaceTarFormat.parse(src, limits))
+                    LowSpaceFormatKind.RAR, LowSpaceFormatKind.SEVEN_Z -> withRecoveryPassword(password) { bytes ->
+                        val layout = storedLayout(src, kind, password = bytes)
+                        // Normal RAR5 may spool decoder scratch on another filesystem;
+                        // its bounds/placement are not part of this output-tree quote.
+                        stored(layout, scratchUnknown = kind == LowSpaceFormatKind.RAR && layout.rar5 &&
+                            (layout.rarUserMetadata || layout.rarRecovery != null || layout.rarHidden != null ||
+                                layout.entries.any { it.rar5Encoded || it.rarCopySource != null }))
+                    }
+                    LowSpaceFormatKind.UNKNOWN -> null
+                    else -> {
+                        // Rust interprets a bare compressor magic as a single stream unless
+                        // the suffix names a TAR. Don't report a TAR tree for a renamed stream.
+                        if (LowSpaceFormatDetector.detectFrom(archive.name, byteArrayOf()) != kind) return null
+                        if (kind.standaloneFrame) {
+                            MoltFrame.decode(kind, src, limits, isCancelled).use { stream ->
+                                stored(storedLayout(src, kind, stream, archive.name))
+                            }
+                        } else {
+                            // One forward pass, no output files, WAL, hashes of individual
+                            // files, restart projections, or second decompression.
+                            MoltTarInput.open(kind, src, limits, limits.maxTotalBytes, isCancelled).use { input ->
+                                val layout = LowSpaceTarFormat.parse(input, limits)
+                                input.finish().use { proof -> require(layout.archiveSize == proof.length) }
+                                stored(layout)
+                            }
+                        }
+                    }
+                }
+                check()
+                requireUnchangedFile(selected, id, pinned, packed)
+                if (modified != pinned.sourceModifiedMillis()) null else contents
+            }
+        } catch (e: java.util.concurrent.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        } catch (_: LinkageError) {
+            null
+        }
+    }
+
     fun inspect(
         archive: File,
         destDir: File,

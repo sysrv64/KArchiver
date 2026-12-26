@@ -2,7 +2,6 @@ package com.kerneldroid.karchiver.data.space
 
 import android.os.Build
 import android.os.Environment
-import android.os.StatFs
 import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
@@ -66,6 +65,14 @@ internal data class SpaceStamp(
 
 internal data class SpaceBudget(val available: Long, val block: Long)
 
+/** f_bavail is in units of f_frsize, not necessarily f_bsize. Charge output
+ * allocation at the larger reported unit without multiplying free space by it. */
+internal fun checkedSpaceBudget(availableBlocks: Long, fragment: Long, transfer: Long, readOnly: Boolean): SpaceBudget {
+    fun valid(unit: Long) = unit in 1..1_048_576 && unit and (unit - 1) == 0L
+    require(!readOnly && availableBlocks >= 0 && valid(fragment) && valid(transfer))
+    return SpaceBudget(Math.multiplyExact(availableBlocks, fragment), maxOf(fragment, transfer))
+}
+
 /** Deliberately no copy, create, write, delete, service, or extraction operation. */
 internal interface SpaceProbe {
     /** null is only a confirmed missing leaf. Fail on all other errors. */
@@ -75,7 +82,7 @@ internal interface SpaceProbe {
     fun nativeListing(archive: File): String
 }
 
-private object AndroidSpaceProbe : SpaceProbe {
+internal object AndroidSpaceProbe : SpaceProbe {
     override fun stamp(path: File): SpaceStamp? {
         // API 26 lacks high-resolution ctime. The ordinary extractor still works there.
         if (Build.VERSION.SDK_INT < 27) error("Timestamp precision unavailable")
@@ -96,8 +103,10 @@ private object AndroidSpaceProbe : SpaceProbe {
         Environment.getExternalStorageState(root) == Environment.MEDIA_MOUNTED
 
     override fun budget(path: File): SpaceBudget {
-        val fs = StatFs(path.absolutePath)
-        return SpaceBudget(fs.availableBytes, fs.blockSizeLong)
+        val fs = Os.statvfs(path.absolutePath)
+        require(fs.f_bavail <= fs.f_bfree && fs.f_bfree <= fs.f_blocks)
+        return checkedSpaceBudget(fs.f_bavail, fs.f_frsize, fs.f_bsize,
+            fs.f_flag and OsConstants.ST_RDONLY.toLong() != 0L)
     }
 
     override fun nativeListing(archive: File): String {
