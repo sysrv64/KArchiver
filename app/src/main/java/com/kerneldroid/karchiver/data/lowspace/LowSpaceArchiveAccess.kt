@@ -1,5 +1,8 @@
 package com.kerneldroid.karchiver.data.lowspace
 
+import android.os.Build
+import android.system.StructStat
+import com.kerneldroid.karchiver.data.space.SpaceStamp
 import java.io.File
 
 enum class LowSpaceAdvisoryLock { ACQUIRED, BUSY, UNAVAILABLE }
@@ -34,4 +37,11 @@ interface LowSpaceArchiveAccess : RandomAccessSource {
      * Returns punched byte count (>= 0), or `-1` when hole punching is unavailable or refused.
      */
     fun punchHole(start: Long, end: Long, blockSize: Long = 4096L): Long = -1L
+}
+
+/** Snapshot a live read-only descriptor without storing it in the UI estimate. */
+internal fun StructStat.moltSpaceCheckStamp(): SpaceStamp? {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O_MR1) return null
+    return SpaceStamp(st_dev, st_ino, st_size, st_mtim.tv_sec, st_mtim.tv_nsec,
+        st_ctim.tv_sec, st_ctim.tv_nsec, false)
 }

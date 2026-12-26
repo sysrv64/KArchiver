@@ -32,6 +32,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.kerneldroid.karchiver.R
+import com.kerneldroid.karchiver.data.elevation.OrdinarySpaceRow
 import com.kerneldroid.karchiver.data.formatBytes
 import com.kerneldroid.karchiver.data.lowspace.LowSpaceFailure
 import com.kerneldroid.karchiver.data.lowspace.LowSpacePhase
@@ -79,7 +80,12 @@ internal fun SpaceMetricRow(
 @Composable
 internal fun EngineSpaceCheckContent(
     destination: File,
+    ordinary: BrowserOrdinarySpaceResult?,
     plan: LowSpacePlan?,
+    moltSupported: Boolean,
+    moltExpired: Boolean,
+    moltBudgetUnavailable: Boolean,
+    activeWork: Boolean,
     onRefresh: () -> Unit
 ) {
     Column(
@@ -102,165 +108,98 @@ internal fun EngineSpaceCheckContent(
                     tint = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(18.dp)
                 )
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
-                ) {
-                    Text(
-                        text = destination.absolutePath,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    if (plan != null && plan.eligible) {
-                        val badges = buildList {
-                            if (plan.usesZip64) add("ZIP64")
-                            if (plan.requiresPassword) add(stringResource(R.string.word_password))
-                        }.joinToString(" · ")
-                        Text(
-                            text = stringResource(R.string.low_space_check_contents, plan.fileCount, plan.dirCount) +
-                                if (badges.isNotEmpty()) " · $badges" else "",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f)
-                        )
-                    }
-                }
-            }
-        }
-        when {
-            plan == null -> {
                 Text(
-                    stringResource(R.string.bridge_checking),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                LinearProgressIndicator(Modifier.fillMaxWidth())
-            }
-            !plan.eligible -> {
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerHighest,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        text = stringResource(lowSpaceFailureRes(plan.failure)),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(14.dp)
-                    )
-                }
-            }
-            else -> {
-                val hasCopyFallback = plan.copyFallbackRequiredBytes > plan.lowSpaceRequiredBytes
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerHighest,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        SpaceMetricRow(
-                            label = stringResource(R.string.low_space_check_label_normal),
-                            value = formatBytes(plan.normalRequiredBytes)
-                        )
-                        SpaceMetricRow(
-                            label = stringResource(R.string.low_space_check_label_low),
-                            value = formatBytes(plan.lowSpaceRequiredBytes),
-                            labelColor = MaterialTheme.colorScheme.primary,
-                            valueColor = MaterialTheme.colorScheme.primary,
-                            emphasize = true
-                        )
-                        if (hasCopyFallback) {
-                            SpaceMetricRow(
-                                label = stringResource(R.string.low_space_check_label_copy_fallback),
-                                value = formatBytes(plan.copyFallbackRequiredBytes),
-                                valueColor = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        if (plan.savedPeakBytes > 0L) {
-                            SpaceMetricRow(
-                                label = stringResource(R.string.low_space_check_label_saved),
-                                value = formatBytes(plan.savedPeakBytes),
-                                labelColor = MaterialTheme.colorScheme.tertiary,
-                                valueColor = MaterialTheme.colorScheme.tertiary
-                            )
-                        }
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-                        SpaceMetricRow(
-                            label = stringResource(R.string.low_space_check_label_available),
-                            value = formatBytes(plan.availableBytes),
-                            labelColor = MaterialTheme.colorScheme.onSurface,
-                            valueColor = MaterialTheme.colorScheme.onSurface,
-                            emphasize = true
-                        )
-                    }
-                }
-                val (verdictText, bannerBg, bannerFg, verdictIcon) = when {
-                    plan.fitsNormally -> Quadruple(
-                        stringResource(R.string.low_space_check_fits_normal),
-                        MaterialTheme.colorScheme.primaryContainer,
-                        MaterialTheme.colorScheme.onPrimaryContainer,
-                        AppSymbols.CheckCircle
-                    )
-                    plan.fitsLowSpace -> Quadruple(
-                        stringResource(R.string.low_space_check_fits_low_only),
-                        MaterialTheme.colorScheme.tertiaryContainer,
-                        MaterialTheme.colorScheme.onTertiaryContainer,
-                        AppSymbols.Info
-                    )
-                    else -> Quadruple(
-                        stringResource(
-                            R.string.low_space_check_short,
-                            formatBytes((plan.lowSpaceRequiredBytes - plan.availableBytes).coerceAtLeast(0L))
-                        ),
-                        MaterialTheme.colorScheme.errorContainer,
-                        MaterialTheme.colorScheme.onErrorContainer,
-                        AppSymbols.Warning
-                    )
-                }
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = bannerBg,
-                    contentColor = bannerFg,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Icon(verdictIcon, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Text(
-                            text = verdictText,
-                            style = MaterialTheme.typography.bodySmall,
-                            fontWeight = FontWeight.Medium
-                        )
-                    }
-                }
-                Text(
-                    text = stringResource(R.string.low_space_check_estimate_note),
+                    text = destination.absolutePath,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 2.dp)
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
                 )
-                if (hasCopyFallback) {
-                    Text(
-                        text = stringResource(R.string.low_space_check_copy_fallback_note),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 2.dp)
-                    )
-                }
             }
         }
-        if (plan != null) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End
-            ) {
+        if (activeWork) {
+            SpaceCheckDetail(stringResource(R.string.browser_another_operation))
+        } else {
+            Text(stringResource(R.string.low_space_check_label_normal), style = MaterialTheme.typography.titleSmall)
+            when (ordinary) {
+                null -> {
+                    SpaceCheckDetail(stringResource(R.string.space_check_scanning))
+                    LinearProgressIndicator(Modifier.fillMaxWidth())
+                }
+                BrowserOrdinarySpaceResult.Stale -> SpaceCheckDetail(stringResource(R.string.bridge_stale))
+                BrowserOrdinarySpaceResult.Unavailable -> SpaceCheckDetail(stringResource(R.string.space_check_normal_unavailable))
+                is BrowserOrdinarySpaceResult.Estimate -> {
+                    val quote = ordinary.quote
+                    val sourceActor = spaceActorLabel(ordinary.sourceMode)
+                    if (sourceActor != null) SpaceCheckDetail(stringResource(R.string.space_check_source_mode, sourceActor))
+                    ordinary.declaredBytes?.let {
+                        SpaceMetricRow(stringResource(R.string.space_check_declared), formatBytes(it))
+                    }
+                    ordinary.packedSourceBytes?.let {
+                        SpaceMetricRow(stringResource(R.string.space_check_input_size), formatBytes(it))
+                    }
+                    OrdinarySpaceVolume(
+                        stringResource(R.string.space_check_destination_volume),
+                        quote.destination
+                    )
+                    quote.staging?.let { row ->
+                        OrdinarySpaceVolume(stringResource(R.string.space_check_cache_volume), row)
+                        if (quote.sharedUpperBound) SpaceCheckDetail(stringResource(R.string.space_check_staging_note))
+                    }
+                    if (ordinary.cacheScratchUnknown) {
+                        SpaceCheckDetail(stringResource(R.string.space_check_scratch_unknown))
+                    } else if (quote.destination.requiredBytes == null ||
+                        quote.staging?.let { it.requiredBytes == null } == true
+                    ) {
+                        SpaceCheckDetail(stringResource(R.string.space_check_requirement_unknown))
+                    }
+                }
+            }
+            if (moltSupported) {
+                Text(stringResource(R.string.low_space_check_label_low), style = MaterialTheme.typography.titleSmall)
+                when {
+                    moltExpired -> SpaceCheckDetail(stringResource(R.string.bridge_stale))
+                    moltBudgetUnavailable -> SpaceCheckDetail(stringResource(R.string.space_check_capacity_unknown))
+                    plan == null -> SpaceCheckDetail(stringResource(R.string.space_check_scanning))
+                    !plan.eligible -> SpaceCheckDetail(stringResource(lowSpaceFailureRes(plan.failure)))
+                    else -> {
+                        val fallback = plan.copyFallbackRequiredBytes > plan.lowSpaceRequiredBytes
+                        val shortfall = (plan.lowSpaceRequiredBytes - plan.availableBytes).coerceAtLeast(0L)
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                SpaceCheckDetail(stringResource(R.string.low_space_check_contents, plan.fileCount, plan.dirCount))
+                                SpaceMetricRow(stringResource(R.string.space_check_need), formatBytes(plan.lowSpaceRequiredBytes))
+                                if (fallback) SpaceMetricRow(
+                                    stringResource(R.string.low_space_check_label_copy_fallback),
+                                    formatBytes(plan.copyFallbackRequiredBytes)
+                                )
+                                SpaceMetricRow(
+                                    stringResource(R.string.space_check_free),
+                                    formatBytes(plan.availableBytes),
+                                    emphasize = true
+                                )
+                                if (shortfall > 0L) SpaceMetricRow(
+                                    stringResource(R.string.space_check_shortfall),
+                                    formatBytes(shortfall),
+                                    valueColor = MaterialTheme.colorScheme.error
+                                )
+                            }
+                        }
+                        if (fallback) SpaceCheckDetail(stringResource(R.string.low_space_check_copy_fallback_note))
+                    }
+                }
+            }
+            SpaceCheckDetail(stringResource(R.string.low_space_check_estimate_note))
+        }
+        if (!activeWork && (ordinary != null || plan != null)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 TextButton(onClick = onRefresh) {
                     Icon(AppSymbols.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
@@ -271,7 +210,44 @@ internal fun EngineSpaceCheckContent(
     }
 }
 
-private data class Quadruple<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
+@Composable
+private fun SpaceCheckDetail(message: String) {
+    Text(message, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+}
+
+@Composable
+private fun spaceActorLabel(actor: String?): String? = when (actor?.substringBefore(':')) {
+    "root" -> stringResource(R.string.space_check_actor_root)
+    "shizuku" -> stringResource(R.string.space_check_actor_shizuku)
+    "nightzuku" -> stringResource(R.string.space_check_actor_nightzuku)
+    else -> null
+}
+
+@Composable
+private fun OrdinarySpaceVolume(title: String, row: OrdinarySpaceRow) {
+    val actor = spaceActorLabel(row.actor)
+    val need = row.requiredBytes
+    val free = row.availableBytes
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHighest,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(if (actor == null) title else "$title · $actor", style = MaterialTheme.typography.labelLarge)
+            if (need != null) SpaceMetricRow(stringResource(R.string.space_check_need), formatBytes(need))
+            if (free != null) {
+                SpaceMetricRow(stringResource(R.string.space_check_free), formatBytes(free), emphasize = true)
+                if (need != null && need > free) SpaceMetricRow(
+                    stringResource(R.string.space_check_shortfall), formatBytes(need - free),
+                    valueColor = MaterialTheme.colorScheme.error
+                )
+            } else {
+                SpaceCheckDetail(stringResource(R.string.space_check_capacity_unknown))
+            }
+        }
+    }
+}
 
 @Composable
 internal fun UnifiedSpaceAndLowSpaceCard(
@@ -305,11 +281,7 @@ internal fun UnifiedSpaceAndLowSpaceCard(
                     Icon(
                         AppSymbols.Storage,
                         contentDescription = null,
-                        tint = when {
-                            plan != null && plan.eligible && !plan.fitsNormally && plan.fitsLowSpace -> MaterialTheme.colorScheme.tertiary
-                            plan != null && plan.eligible && !plan.fitsLowSpace -> MaterialTheme.colorScheme.error
-                            else -> MaterialTheme.colorScheme.primary
-                        },
+                        tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(20.dp)
                     )
                     Column(modifier = Modifier.weight(1f)) {
@@ -319,37 +291,10 @@ internal fun UnifiedSpaceAndLowSpaceCard(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
-                        val summary = when {
-                            plan == null -> stringResource(R.string.low_space_zip_space_card_checking)
-                            plan.eligible && lowSpaceEnabled -> stringResource(
-                                R.string.low_space_zip_space_compact,
-                                formatBytes(plan.lowSpaceRequiredBytes),
-                                formatBytes(plan.availableBytes)
-                            )
-                            plan.eligible && !plan.fitsNormally && plan.fitsLowSpace -> stringResource(
-                                R.string.low_space_zip_space_fits_low_compact,
-                                formatBytes(plan.availableBytes)
-                            )
-                            plan.eligible && !plan.fitsLowSpace -> stringResource(
-                                R.string.low_space_zip_space_short_compact,
-                                formatBytes((plan.lowSpaceRequiredBytes - plan.availableBytes).coerceAtLeast(0L)),
-                                formatBytes(plan.availableBytes)
-                            )
-                            plan.eligible -> stringResource(
-                                R.string.low_space_zip_space_compact,
-                                formatBytes(plan.normalRequiredBytes),
-                                formatBytes(plan.availableBytes)
-                            )
-                            else -> stringResource(lowSpaceFailureRes(plan.failure))
-                        }
                         Text(
-                            text = summary,
+                            text = stringResource(R.string.low_space_zip_space_card_default),
                             style = MaterialTheme.typography.bodySmall,
-                            color = when {
-                                plan != null && plan.eligible && !plan.fitsLowSpace -> MaterialTheme.colorScheme.error
-                                plan != null && plan.eligible && !plan.fitsNormally && plan.fitsLowSpace -> MaterialTheme.colorScheme.tertiary
-                                else -> MaterialTheme.colorScheme.onSurfaceVariant
-                            },
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )

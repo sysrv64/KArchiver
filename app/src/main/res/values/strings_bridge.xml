@@ -153,4 +153,21 @@
   <string name="low_space_zip_volume_folders_auto">Use automatic volume detection</string>
   <string name="low_space_zip_partial_recovery_notice">Part of the original archive may already be retired. Keep the archive, temporary output and recovery state. Do not downgrade or clear app data. Resume to publish the complete file.</string>
   <string name="low_space_zip_partial_stage_path">Partial output: %1$s</string>
+  <string name="space_check_scanning">Checking the archive and destination…</string>
+  <string name="space_check_normal_unavailable">No estimate for this archive or access route. Try a directly accessible empty or new folder.</string>
+  <string name="space_check_destination_volume">Destination volume</string>
+  <string name="space_check_cache_volume">App cache</string>
+  <string name="space_check_need">Estimated need</string>
+  <string name="space_check_free">Free space</string>
+  <string name="space_check_shortfall">Estimated shortfall</string>
+  <string name="space_check_capacity_unknown">Free space could not be verified.</string>
+  <string name="space_check_requirement_unknown">Required space could not be verified.</string>
+  <string name="space_check_staging_note">Staging may coexist with output. If storage independence is not proven, the estimate charges the combined demand to both budgets.</string>
+  <string name="space_check_actor_root">Root</string>
+  <string name="space_check_actor_shizuku">Shizuku</string>
+  <string name="space_check_actor_nightzuku">Nightzuku</string>
+  <string name="space_check_declared">Declared output size</string>
+  <string name="space_check_scratch_unknown">Temporary decoder storage is not known for this archive. Output size alone is not an extraction estimate.</string>
+  <string name="space_check_source_mode">The source requires %1$s.</string>
+  <string name="space_check_input_size">Input archive size</string>
 </resources>

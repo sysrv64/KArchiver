@@ -153,4 +153,21 @@
   <string name="low_space_zip_volume_folders_auto">自动检测分卷</string>
   <string name="low_space_zip_partial_recovery_notice">原归档中的部分数据可能已被移除。请保留归档、临时输出和恢复状态。请勿降级或清除应用数据。继续操作以发布完整文件。</string>
   <string name="low_space_zip_partial_stage_path">部分输出：%1$s</string>
+  <string name="space_check_scanning">正在检查归档和目标文件夹…</string>
+  <string name="space_check_normal_unavailable">无法估算此归档或访问方式的空间。请尝试可直接访问的空文件夹或新文件夹。</string>
+  <string name="space_check_destination_volume">目标卷</string>
+  <string name="space_check_cache_volume">应用缓存</string>
+  <string name="space_check_need">预计需要</string>
+  <string name="space_check_free">可用空间</string>
+  <string name="space_check_shortfall">预计缺少</string>
+  <string name="space_check_capacity_unknown">无法验证可用空间。</string>
+  <string name="space_check_requirement_unknown">无法估算所需空间。</string>
+  <string name="space_check_staging_note">暂存数据可能与输出同时占用空间。若无法确认存储卷独立，两个预算均计入总需求。</string>
+  <string name="space_check_actor_root">Root</string>
+  <string name="space_check_actor_shizuku">Shizuku</string>
+  <string name="space_check_actor_nightzuku">Nightzuku</string>
+  <string name="space_check_declared">归档声明的输出大小</string>
+  <string name="space_check_scratch_unknown">无法确认此归档的解码暂存空间。输出大小不能作为解压所需空间。</string>
+  <string name="space_check_source_mode">读取源归档需要 %1$s。</string>
+  <string name="space_check_input_size">源归档大小</string>
 </resources>

@@ -69,9 +69,11 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.kerneldroid.karchiver.BuildConfig
 import com.kerneldroid.karchiver.R
+import com.kerneldroid.karchiver.data.FormatRegistry
 import com.kerneldroid.karchiver.data.RustBridge
 import com.kerneldroid.karchiver.data.SettingsRepository
 import com.kerneldroid.karchiver.data.archive.TaskManager
+import com.kerneldroid.karchiver.data.elevation.ElevatedPolicy
 import com.kerneldroid.karchiver.data.elevation.NightzukuEngine
 import com.kerneldroid.karchiver.data.elevation.ShizukuEngine
 import com.kerneldroid.karchiver.data.elevation.canUseElevatedForPath
@@ -110,10 +112,13 @@ import com.kerneldroid.karchiver.data.lowspace.probeMoltSfx
 import com.kerneldroid.karchiver.data.lowspace.QuarantinedLowSpaceJob
 import com.kerneldroid.karchiver.data.lowspace.quarantineConfirmedMoltRecovery
 import com.kerneldroid.karchiver.data.lowspace.recordedDirectSourceReadable
+import com.kerneldroid.karchiver.data.space.DirectSpaceBudget
 import com.kerneldroid.karchiver.data.space.LocalVolume
 import com.kerneldroid.karchiver.data.space.SpaceCheckRequest
 import com.kerneldroid.karchiver.data.space.SpaceCheckResult
+import com.kerneldroid.karchiver.data.space.SpaceStamp
 import com.kerneldroid.karchiver.data.space.inspectLocalArchive
+import com.kerneldroid.karchiver.data.space.probeDirectSpaceBudget
 import com.kerneldroid.karchiver.data.storage.AppVolume
 import com.kerneldroid.karchiver.presentation.components.AppSymbols
 import com.kerneldroid.karchiver.presentation.components.Icon
@@ -131,6 +136,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 
 private val ExtractDialogEasing = CubicBezierEasing(0.05f, 0.7f, 0.1f, 1.0f)
@@ -200,6 +206,11 @@ internal fun BrowserExtractFlows(
     val resolver = context.applicationContext.contentResolver
     val storageVolumes by vm.volumes.collectAsStateWithLifecycle()
     val forcedProviderVolumes by vm.forcedSaf.collectAsStateWithLifecycle()
+    val safAutoFallback by vm.safAutoFallback.collectAsStateWithLifecycle()
+    val activeTaskCount by vm.activeTaskCount.collectAsStateWithLifecycle()
+    val elevationScopes by remember(settingsRepo) {
+        settingsRepo.settings.map { it.elevatedScopes }
+    }.collectAsStateWithLifecycle(initialValue = ElevatedPolicy.currentScopes())
 
     var extractPasswordRetry by remember { mutableStateOf<ExtractPasswordRetry?>(null) }
     var extractLimitRetry by remember { mutableStateOf<ExtractLimitRetry?>(null) }
@@ -320,7 +331,7 @@ internal fun BrowserExtractFlows(
         val needsExistingAccess = displayAccess?.route == LowSpaceRoute.NONE
         val descriptorSource = displayAccess?.route == LowSpaceRoute.PRIVILEGED_SOURCE || displayAccess?.route == LowSpaceRoute.SAF_SOURCE
         val canCheck = !recoveryOnly && !isSfx && BuildConfig.BRIDGE_SPACE_CHECK && spaceCheckEnabled && Build.VERSION.SDK_INT >= 27 &&
-            isLowSpaceArchive
+            (isLowSpaceArchive || FormatRegistry.isArchiveFile(file.name))
         val recoverySupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
             (isLowSpaceArchive || isSplitPart || isClassicDataPart || recoveryOnly)
         val showLowSpaceOption = !recoveryOnly && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
@@ -347,14 +358,23 @@ internal fun BrowserExtractFlows(
             if (descriptorSource || isSfx || isSplitPart) deleteEmptyZip = false
         }
 
+        val checkMoltSpace = mode == ExtractDialogMode.SPACE_CHECK && canCheck && inspectSpace === defaultInspectSpace
+        var ordinarySpaceReady by remember(
+            routeRequest, spaceRefreshTick, passwordRevision, activeTaskCount, safAutoFallback, elevationScopes
+        ) { mutableStateOf(false) }
+        // Give the advisory ordinary route the first scan in this dialog. The
+        // common permit also covers a just-cancelled native Molt scan from Options.
+        val waitForOrdinary = checkMoltSpace && !ordinarySpaceReady
         val inspectionRequest = remember(
             routeRequest, access, isLowSpaceArchive, canCheck, showLowSpaceOption, spaceRefreshTick, passwordRevision,
-            isLowSpaceRunning
+            isLowSpaceRunning, activeTaskCount, elevationScopes, waitForOrdinary
         ) { Any() }
         val inspectedLowSpacePlan by produceState<RoutedLowSpacePlan?>(null, inspectionRequest) {
             val dest = checkDestination
             val classified = access
-            if (isLowSpaceRunning || !isLowSpaceArchive || dest == null || classified == null || (!canCheck && !showLowSpaceOption)) {
+            if (waitForOrdinary || isLowSpaceRunning || activeTaskCount > 0 || !isLowSpaceArchive || dest == null || classified == null ||
+                (!canCheck && !showLowSpaceOption)
+            ) {
                 value = null
                 return@produceState
             }
@@ -364,39 +384,63 @@ internal fun BrowserExtractFlows(
             val entered = password.toCharArray()
             try {
                 value = withContext(Dispatchers.IO) {
-                    val inspectionContext = currentCoroutineContext()
-                    var inspectedIdentity: String? = null
-                    var inspectedGroupBytes: Long? = null
-                    var inspectedGroupLengths: List<Long>? = null
-                    // Classification already ran for this exact request. The actual
-                    // descriptor open still verifies live grant, path and actor.
-                    val plan = withBrowserLowSpaceEngine(
-                        resolver, classified, lowSpaceJournalDir, writable = false,
-                        expectedIdentity = selectedSfx?.sourceIdentity,
-                        onSplitLengths = { inspectedGroupLengths = it }
-                    ) { engine, source, identity ->
-                        inspectedIdentity = identity
-                        val plan = engine.inspect(source, dest, isCancelled = { !inspectionContext.isActive }, password = entered)
-                            .copy(archive = file)
-                        val vector = identity?.let(::parseMoltVolumeIdentity)
-                        if (vector != null && plan.eligible) {
-                            val lengths = runCatching { vector.namedPhysicalLengths(source.canonicalFile) }.getOrNull()
-                            val physical = runCatching {
-                                lengths?.fold(0L) { sum, length -> Math.addExact(sum, length) }
-                            }.getOrNull()
-                            if (lengths != inspectedGroupLengths || physical == null ||
-                                physical != vector.physicalSizeForLogicalArchive(plan.archiveSizeBytes)
-                            ) {
-                                plan.copy(eligible = false, failure = LowSpaceFailure.SOURCE_CHANGED)
-                            } else {
-                                inspectedGroupBytes = physical
-                                plan
+                    browserSpaceScanPermit.withPermit {
+                        val inspectionContext = currentCoroutineContext()
+                        var inspectedIdentity: String? = null
+                        var inspectedGroupBytes: Long? = null
+                        var inspectedGroupLengths: List<Long>? = null
+                        val beforeBudget = if (checkMoltSpace) probeDirectSpaceBudget(dest, requireEmpty = false, bindContents = true) else null
+                        var checkerSourceCurrent: (() -> Boolean)? = null
+                        var checkerDescriptor: MoltDescriptorSpaceEvidence? = null
+                        // Classification already ran for this exact request. The actual
+                        // descriptor open still verifies live grant, path and actor.
+                        val plan = withBrowserLowSpaceEngine(
+                            resolver, classified, lowSpaceJournalDir, writable = false,
+                            expectedIdentity = selectedSfx?.sourceIdentity,
+                            onSplitLengths = { inspectedGroupLengths = it },
+                            onDescriptorSpaceEvidence = if (beforeBudget == null) null else ({ observed -> checkerDescriptor = observed })
+                        ) { engine, source, identity ->
+                            inspectedIdentity = identity
+                            if (beforeBudget != null && classified.route == LowSpaceRoute.DIRECT && identity != null) {
+                                checkerSourceCurrent = directMoltSpaceLease(source.canonicalFile, identity)
                             }
-                        } else plan
-                    } ?: LowSpacePlan(
-                        archive = file, destDir = dest, eligible = false, failure = LowSpaceFailure.IO_ERROR
-                    )
-                    RoutedLowSpacePlan(inspectionRequest, classified, plan, inspectedIdentity, inspectedGroupBytes, inspectedGroupLengths)
+                            val plan = engine.inspect(
+                                source, dest, availableBytesOverride = beforeBudget?.availableBytes,
+                                isCancelled = { !inspectionContext.isActive }, password = entered
+                            )
+                                .copy(archive = file)
+                            val vector = identity?.let(::parseMoltVolumeIdentity)
+                            if (vector != null && plan.eligible) {
+                                val lengths = runCatching { vector.namedPhysicalLengths(source.canonicalFile) }.getOrNull()
+                                val physical = runCatching {
+                                    lengths?.fold(0L) { sum, length -> Math.addExact(sum, length) }
+                                }.getOrNull()
+                                if (lengths != inspectedGroupLengths || physical == null ||
+                                    physical != vector.physicalSizeForLogicalArchive(plan.archiveSizeBytes)
+                                ) {
+                                    plan.copy(eligible = false, failure = LowSpaceFailure.SOURCE_CHANGED)
+                                } else {
+                                    inspectedGroupBytes = physical
+                                    plan
+                                }
+                            } else plan
+                        } ?: LowSpacePlan(
+                            archive = file, destDir = dest, eligible = false, failure = LowSpaceFailure.IO_ERROR
+                        )
+                        val checkedBudget = beforeBudget?.takeIf {
+                            plan.eligible && if (classified.route == LowSpaceRoute.DIRECT) {
+                                checkerSourceCurrent?.invoke() == true
+                            } else checkerDescriptor != null
+                        }?.let { before ->
+                            probeDirectSpaceBudget(dest, requireEmpty = false, bindContents = true)?.takeIf {
+                                it.identity == before.identity && it.allocationUnit == before.allocationUnit
+                            }
+                        }
+                        RoutedLowSpacePlan(
+                            inspectionRequest, classified, plan, inspectedIdentity,
+                            inspectedGroupBytes, inspectedGroupLengths, checkedBudget, checkerSourceCurrent, checkerDescriptor
+                        )
+                    }
                 }
             } finally {
                 entered.fill('\u0000')
@@ -877,22 +921,116 @@ internal fun BrowserExtractFlows(
         }
 
         val showSpaceCheck = mode == ExtractDialogMode.SPACE_CHECK && canCheck && checkDestination != null
-        val spaceRequest = if (showSpaceCheck) {
-            val roots by vm.volumes.collectAsStateWithLifecycle()
-            val forced by vm.forcedSaf.collectAsStateWithLifecycle()
-            val state by vm.state.collectAsStateWithLifecycle()
-            val active by vm.activeTaskCount.collectAsStateWithLifecycle()
+        val spaceRequest = if (showSpaceCheck && inspectSpace !== defaultInspectSpace) {
             buildSpaceCheckRequest(
                 archive = file,
                 destination = checkDestination,
-                volumes = roots,
-                forcedSaf = forced,
+                volumes = storageVolumes,
+                forcedSaf = forcedProviderVolumes,
                 excludedRoots = listOfNotNull(vm.repository.tempDir, File(context.applicationInfo.dataDir)),
-                elevationMode = state.elevationMode,
-                activeTaskCount = active
+                elevationMode = elevationMode,
+                activeTaskCount = activeTaskCount
             )
-        } else {
-            null
+        } else null
+
+        // The ordinary worker picks a different storage route from destructive
+        // Molt. Calculate each independently and bind both to the selected folder.
+        val ordinaryRequest = remember(
+            showSpaceCheck, file, checkDestination, storageVolumes, forcedProviderVolumes,
+            grantedTrees, safAutoFallback, elevationMode, elevationScopes, passwordRevision,
+            activeTaskCount, explicitVolumePaths, recoveryPanel, spaceRefreshTick
+        ) { Any() }
+        val observedOrdinarySpace by produceState<RoutedOrdinarySpace?>(null, ordinaryRequest) {
+            val dest = checkDestination
+            if (!showSpaceCheck || inspectSpace !== defaultInspectSpace || dest == null) return@produceState
+            val cacheDirectory = vm.repository.tempDir
+            observeBrowserOrdinarySpace(
+                inspect = {
+                    val entered = password.toCharArray()
+                    try {
+                        if (activeTaskCount > 0 || recoveryPanel || explicitVolumePaths != null ||
+                            !FormatRegistry.isArchiveFile(file.name)
+                        ) {
+                            BrowserOrdinarySpaceResult.Unavailable
+                        } else {
+                            val forced = withContext(Dispatchers.IO) {
+                                grants.volumeIdFor(file, storageVolumes)?.let(forcedProviderVolumes::contains) == true ||
+                                    grants.volumeIdFor(dest, storageVolumes)?.let(forcedProviderVolumes::contains) == true
+                            }
+                            if (forced) BrowserOrdinarySpaceResult.Unavailable else inspectBrowserOrdinarySpace(
+                                archive = file,
+                                destination = dest,
+                                context = context.applicationContext,
+                                // Already captured from context.cacheDir by the browser; don't
+                                // create a cache directory just because the user checked space.
+                                stagingDirectory = cacheDirectory,
+                                journalDirectory = lowSpaceJournalDir,
+                                mode = elevationMode,
+                                hasPossibleSafGrant = { path ->
+                                    safAutoFallback && grants.volumeIdFor(path, storageVolumes)?.let(grantedTrees::containsKey) == true
+                                },
+                                routeIsCurrent = {
+                                    vm.state.value.elevationMode == elevationMode &&
+                                        ElevatedPolicy.currentScopes() == elevationScopes &&
+                                        vm.activeTaskCount.value == 0 && vm.volumes.value == storageVolumes &&
+                                        vm.forcedSaf.value == forcedProviderVolumes && vm.safGrants.value == grantedTrees &&
+                                        vm.safAutoFallback.value == safAutoFallback && vm.repository.tempDir == cacheDirectory
+                                },
+                                password = entered
+                            )
+                        }
+                    } finally {
+                        entered.fill('\u0000')
+                    }
+                },
+                publish = {
+                    value = RoutedOrdinarySpace(ordinaryRequest, it)
+                    ordinarySpaceReady = true
+                }
+            )
+        }
+        val currentOrdinarySpace = observedOrdinarySpace?.takeIf { it.request === ordinaryRequest }?.result
+        val observedMoltSpace by produceState<RoutedMoltSpace?>(null, showSpaceCheck, activeMoltInspection) {
+            val inspected = activeMoltInspection
+            val budget = inspected?.checkerBudget
+            val dest = checkDestination
+            if (!checkMoltSpace || !showSpaceCheck || inspected == null || budget == null || dest == null) return@produceState
+            observeSpaceCheck(
+                inspect = {
+                    val need = inspected.plan.lowSpaceRequiredBytes
+                    SpaceCheckResult.Estimate(need, 0L, budget.availableBytes,
+                        (need - budget.availableBytes).coerceAtLeast(0L)) {
+                        withContext(Dispatchers.IO) {
+                            if (vm.activeTaskCount.value != 0 || vm.state.value.elevationMode != elevationMode ||
+                                ElevatedPolicy.currentScopes() != elevationScopes
+                            ) return@withContext null
+                            val sourceCurrent = if (inspected.access.route == LowSpaceRoute.DIRECT) {
+                                inspected.checkerSourceCurrent?.invoke() == true
+                            } else if (inspected.identity != null && inspected.checkerDescriptor != null) {
+                                var refreshed: MoltDescriptorSpaceEvidence? = null
+                                val sameActor = withBrowserLowSpaceEngine(
+                                    resolver, inspected.access, lowSpaceJournalDir,
+                                    writable = false, expectedIdentity = inspected.identity,
+                                    onDescriptorSpaceEvidence = { refreshed = it }
+                                ) { _, _, observed -> observed == inspected.identity } == true
+                                sameActor && refreshed == inspected.checkerDescriptor
+                            } else false
+                            if (!sourceCurrent) return@withContext null
+                            probeDirectSpaceBudget(dest, requireEmpty = false, bindContents = true)?.takeIf {
+                                it.identity == budget.identity && it.allocationUnit == budget.allocationUnit
+                            }?.availableBytes
+                        }
+                    }
+                },
+                publish = { value = RoutedMoltSpace(inspected.request, it) }
+            )
+        }
+        val currentMoltSpace = observedMoltSpace?.takeIf { it.request === inspectionRequest }?.result
+        val moltBudgetUnavailable = lowSpacePlan?.eligible == true && activeMoltInspection?.checkerBudget == null
+        val moltQuote = when (currentMoltSpace) {
+            is SpaceCheckResult.Estimate -> lowSpacePlan?.copy(availableBytes = currentMoltSpace.available)
+            is SpaceCheckResult.Unavailable -> null
+            else -> lowSpacePlan?.takeUnless { it.eligible }
         }
 
         if (draftVolumeFolders != null && !pickingVolumeFolder) {
@@ -1096,7 +1234,12 @@ internal fun BrowserExtractFlows(
                             if (inspectSpace === defaultInspectSpace && dest != null) {
                                 EngineSpaceCheckContent(
                                     destination = dest,
-                                    plan = displayLowSpacePlan,
+                                    ordinary = currentOrdinarySpace,
+                                    plan = moltQuote,
+                                    moltSupported = isLowSpaceArchive && !recoveryPanel,
+                                    moltExpired = currentMoltSpace is SpaceCheckResult.Unavailable,
+                                    moltBudgetUnavailable = moltBudgetUnavailable,
+                                    activeWork = activeTaskCount > 0,
                                     onRefresh = { spaceRefreshTick++ }
                                 )
                             } else if (spaceRequest != null) {
@@ -1325,7 +1468,7 @@ internal fun BrowserExtractFlows(
                                                 canCheckSpace = canCheck && checkDestination != null,
                                                 showLowSpaceToggle = optionSlots.showMolt,
                                                 lowSpaceToggleEnabled = optionSlots.enableMolt && lowSpacePlan?.eligible == true,
-                                                plan = displayLowSpacePlan,
+                                                plan = lowSpacePlan,
                                                 lowSpaceEnabled = useLowSpaceMode,
                                                 onToggleLowSpace = { checked ->
                                                     haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
@@ -1336,7 +1479,12 @@ internal fun BrowserExtractFlows(
                                                         if (checked) extractDeleteAfter = false
                                                     }
                                                 },
-                                                onOpenSpaceCheck = { mode = ExtractDialogMode.SPACE_CHECK },
+                                                onOpenSpaceCheck = {
+                                                    // Re-observe the source actor and free space instead of displaying
+                                                    // the background eligibility calculation as a fresh estimate.
+                                                    spaceRefreshTick++
+                                                    mode = ExtractDialogMode.SPACE_CHECK
+                                                },
                                                 hasPendingJob = canResumeHere && !journalUpdating,
                                                 pendingJobDone = pendingJob?.filesDone ?: 0,
                                                 pendingJobTotal = pendingJob?.filesTotal ?: 0,
@@ -1940,11 +2088,19 @@ private data class SplitMoltConfirmation(
 
 private data class VolumeFolderPreview(val request: Any, val paths: List<File>?)
 
+private data class RoutedOrdinarySpace(val request: Any, val result: BrowserOrdinarySpaceResult)
+private data class RoutedMoltSpace(val request: Any, val result: SpaceCheckResult)
+
 private data class RoutedLowSpacePlan(
     val request: Any, val access: ExtractStorageAccess, val plan: LowSpacePlan, val identity: String?,
     val groupBytes: Long? = null,
     val groupLengths: List<Long>? = null,
+    val checkerBudget: DirectSpaceBudget? = null,
+    val checkerSourceCurrent: (() -> Boolean)? = null,
+    val checkerDescriptor: MoltDescriptorSpaceEvidence? = null,
 )
+
+private data class MoltDescriptorSpaceEvidence(val stamp: SpaceStamp, val transportSession: Any)
 
 private fun File.canonicalPathOrNull(): String? = runCatching { canonicalPath }.getOrNull()
 
@@ -2086,8 +2242,26 @@ private suspend fun <T : Any> withBrowserLowSpaceEngine(
     expectedSplitLengths: List<Long>? = null,
     onSplitLengths: ((List<Long>?) -> Unit)? = null,
     onCommittedOutputs: ((List<File>) -> Unit)? = null,
+    onDescriptorSpaceEvidence: ((MoltDescriptorSpaceEvidence?) -> Unit)? = null,
     action: (LowSpaceZipEngine, File, String?) -> T
 ): T? {
+    fun inspectDescriptor(
+        access: LowSpaceArchiveAccess, session: Any, stamp: () -> SpaceStamp?,
+    ): T {
+        fun current() = if (access.verifyNamedSource()) runCatching(stamp).getOrNull() else null
+        val before = if (onDescriptorSpaceEvidence != null) current() else null
+        val result = action(
+            createBrowserLowSpaceEngine(journalDir, access, onCommittedOutputs = onCommittedOutputs),
+            access.archive, access.identity
+        )
+        if (onDescriptorSpaceEvidence != null) {
+            onDescriptorSpaceEvidence(before?.takeIf { it == current() }?.let {
+                MoltDescriptorSpaceEvidence(it, session)
+            })
+        }
+        return result
+    }
+
     val savedActor = expectedIdentity?.let(::savedLowSpaceActor)
     if (route.route == LowSpaceRoute.DIRECT) {
         if (savedActor != null) return null
@@ -2113,7 +2287,7 @@ private suspend fun <T : Any> withBrowserLowSpaceEngine(
         val access = SafLowSpaceArchiveAccess.open(resolver, document, route.archive, writable) ?: return null
         return access.use {
             if (expectedIdentity != null && access.identity != expectedIdentity) return null
-            action(createBrowserLowSpaceEngine(journalDir, access, onCommittedOutputs = onCommittedOutputs), access.archive, access.identity)
+            inspectDescriptor(access, document, access::spaceCheckStamp)
         }
     }
     if (savedActor == "saf") return null
@@ -2148,7 +2322,7 @@ private suspend fun <T : Any> withBrowserLowSpaceEngine(
     }
     return access.use {
         if (expectedIdentity != null && access.identity != expectedIdentity) return null
-        action(createBrowserLowSpaceEngine(journalDir, access, onCommittedOutputs = onCommittedOutputs), access.archive, access.identity)
+        inspectDescriptor(access, source.serviceSession, access::spaceCheckStamp)
     }
 }
 

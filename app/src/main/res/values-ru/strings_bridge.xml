@@ -153,4 +153,21 @@
   <string name="low_space_zip_volume_folders_auto">Автоматическое обнаружение томов</string>
   <string name="low_space_zip_partial_recovery_notice">Часть исходного архива уже может быть удалена. Сохрани архив, временный файл и данные восстановления. Не устанавливай старую версию и не очищай данные приложения. Продолжи операцию, чтобы получить полный файл.</string>
   <string name="low_space_zip_partial_stage_path">Временный вывод: %1$s</string>
+  <string name="space_check_scanning">Проверяем архив и папку назначения…</string>
+  <string name="space_check_normal_unavailable">Для этого архива или способа доступа нет оценки. Попробуйте доступную напрямую пустую или новую папку.</string>
+  <string name="space_check_destination_volume">Том назначения</string>
+  <string name="space_check_cache_volume">Кэш приложения</string>
+  <string name="space_check_need">По расчёту нужно</string>
+  <string name="space_check_free">Свободно</string>
+  <string name="space_check_shortfall">По расчёту не хватает</string>
+  <string name="space_check_capacity_unknown">Не удалось проверить свободное место.</string>
+  <string name="space_check_requirement_unknown">Не удалось оценить, сколько места потребуется.</string>
+  <string name="space_check_staging_note">Временные файлы могут занимать место одновременно с результатом. Если не доказано, что тома независимы, общий объём учитывается в обоих расчётах.</string>
+  <string name="space_check_actor_root">Root</string>
+  <string name="space_check_actor_shizuku">Shizuku</string>
+  <string name="space_check_actor_nightzuku">Nightzuku</string>
+  <string name="space_check_declared">Заявленный объём распакованных данных</string>
+  <string name="space_check_scratch_unknown">Для этого архива неизвестен объём временных данных декодера. Размер результата не равен потребности в месте.</string>
+  <string name="space_check_source_mode">Для чтения исходного архива нужен %1$s.</string>
+  <string name="space_check_input_size">Размер исходного архива</string>
 </resources>

@@ -5,6 +5,7 @@ import android.os.ParcelFileDescriptor
 import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
+import com.kerneldroid.karchiver.data.space.SpaceStamp
 import java.io.EOFException
 import java.io.File
 import java.io.IOException
@@ -33,6 +34,9 @@ internal class AndroidLowSpaceArchiveAccess private constructor(
 
     override fun sourceModifiedMillis(): Long? =
         runCatching { MoltFileTimes.sourceStatMillis(pinnedStat()) }.getOrNull()
+
+    internal fun spaceCheckStamp(): SpaceStamp? =
+        pinnedStat().moltSpaceCheckStamp()
 
     override fun verifyNamedSource(): Boolean = try {
         pinnedStat()

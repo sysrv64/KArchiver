@@ -23,14 +23,57 @@ private const val REFRESH_LIMIT_MS = 3_000L
 internal suspend fun observeSpaceCheck(
     inspect: suspend () -> SpaceCheckResult,
     publish: (SpaceCheckResult) -> Unit
+) = observeSpaceLease(
+    inspect = {
+        val checked = inspect()
+        if (checked is SpaceCheckResult.Estimate &&
+            (checked.required < 0L || checked.reserve !in 0..checked.required || checked.available < 0L)
+        ) SpaceCheckResult.Unavailable() else checked
+    },
+    publish = publish,
+    stale = SpaceCheckResult.Unavailable(SpaceCheckResult.Reason.STALE),
+    unavailable = SpaceCheckResult.Unavailable(),
+    refreshable = { it is SpaceCheckResult.Estimate },
+    refresh = {
+        val checked = it as SpaceCheckResult.Estimate
+        val free = checked.currentAvailable()
+        if (free == null || free < 0L) null
+        else if (free == checked.available) checked
+        else SpaceCheckResult.Estimate(checked.required, checked.reserve, free,
+            (checked.required - free).coerceAtLeast(0L), checked.currentAvailable)
+    },
+)
+
+internal suspend fun observeBrowserOrdinarySpace(
+    inspect: suspend () -> BrowserOrdinarySpaceResult,
+    publish: (BrowserOrdinarySpaceResult) -> Unit
+) = observeSpaceLease(
+    inspect = inspect,
+    publish = publish,
+    stale = BrowserOrdinarySpaceResult.Stale,
+    unavailable = BrowserOrdinarySpaceResult.Unavailable,
+    refreshable = { it is BrowserOrdinarySpaceResult.Estimate },
+    refresh = {
+        val checked = it as BrowserOrdinarySpaceResult.Estimate
+        val fresh = checked.refresh()
+        fresh?.let { quote -> checked.copy(quote = quote) }
+    },
+)
+
+private suspend fun <T : Any> observeSpaceLease(
+    inspect: suspend () -> T,
+    publish: (T) -> Unit,
+    stale: T,
+    unavailable: T,
+    refreshable: (T) -> Boolean,
+    refresh: suspend (T) -> T?,
 ) = supervisorScope {
-    suspend fun <T> bounded(millis: Long, read: suspend () -> T): T? {
+    suspend fun <R> bounded(millis: Long, read: suspend () -> R): R? {
         // This job belongs to the supervisor, outside both timeout scopes.
         val worker = async { read() }
         return try {
             withTimeoutOrNull(millis) { worker.await() }
         } catch (_: CancellationException) {
-            // A cancelled parent must not publish even an error for an old folder.
             currentCoroutineContext().ensureActive()
             null
         } finally {
@@ -38,32 +81,25 @@ internal suspend fun observeSpaceCheck(
         }
     }
 
-    val stale = SpaceCheckResult.Unavailable(SpaceCheckResult.Reason.STALE)
     try {
-        val checked = bounded(INITIAL_LIMIT_MS, inspect)
+        val initial = bounded(INITIAL_LIMIT_MS, inspect)
         currentCoroutineContext().ensureActive()
-        if (checked !is SpaceCheckResult.Estimate) {
-            publish(checked ?: stale)
+        if (initial == null) {
+            publish(stale)
             return@supervisorScope
         }
-        if (checked.required < 0L || checked.reserve !in 0..checked.required || checked.available < 0L) {
-            publish(SpaceCheckResult.Unavailable())
-            return@supervisorScope
-        }
-        publish(checked)
-        var last = checked.available
+        publish(initial)
+        if (!refreshable(initial)) return@supervisorScope
+        var value: T = initial
         withTimeoutOrNull(QUOTE_LIFETIME_MS) {
             while (true) {
                 delay(POLL_INTERVAL_MS)
-                val free = bounded(REFRESH_LIMIT_MS, checked.currentAvailable) ?: break
+                val previous = value
+                val updated = bounded(REFRESH_LIMIT_MS) { refresh(previous) } ?: break
                 currentCoroutineContext().ensureActive()
-                if (free < 0L) break
-                if (free != last) {
-                    publish(SpaceCheckResult.Estimate(
-                        checked.required, checked.reserve, free,
-                        (checked.required - free).coerceAtLeast(0L), checked.currentAvailable
-                    ))
-                    last = free
+                if (updated != previous) {
+                    publish(updated)
+                    value = updated
                 }
             }
         }
@@ -73,6 +109,9 @@ internal suspend fun observeSpaceCheck(
         throw e
     } catch (_: Exception) {
         currentCoroutineContext().ensureActive()
-        publish(SpaceCheckResult.Unavailable())
+        publish(unavailable)
+    } catch (_: LinkageError) {
+        currentCoroutineContext().ensureActive()
+        publish(unavailable)
     }
 }
