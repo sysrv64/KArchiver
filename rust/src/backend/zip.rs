@@ -1,5 +1,6 @@
 //! ZIP read/write backend.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{self, BufReader, BufWriter, Read, Seek, Write};
@@ -18,7 +19,7 @@ use crate::io_util::{
     log_warn, progress_add, progress_reset, reject_symlink_ancestors, safe_join, safe_link_target,
     sanitize_entry_name, set_file_mode, set_file_mtime,
 };
-use ::zip::read::{HasZipMetadata, ZipFile};
+use ::zip::read::{HasZipMetadata, ZipFile, ZipFileEntry};
 use ::zip::result::ZipError;
 use ::zip::write::{FileOptions, SimpleFileOptions};
 use ::zip::{AesMode, CompressionMethod, DateTime, ZipArchive, ZipReadOptions, ZipWriter};
@@ -242,11 +243,17 @@ fn file_options(level: Option<i32>) -> SimpleFileOptions {
     }
 }
 
-fn zip_entry_name<R: Read>(entry: &zip::read::ZipFile<'_, R>) -> String {
+// For metadata-only passes, use the cached central directory instead of opening
+// every local header. Opening the selected member still performs the normal
+// local-header and payload checks; listing is not an integrity test.
+fn catalog_name<'a>(entry: &'a ZipFileEntry<'_>) -> Cow<'a, str> {
     entry
         .name()
-        .map(|s| s.into_owned())
-        .unwrap_or_else(|_| String::from_utf8_lossy(entry.name_raw()).into_owned())
+        .unwrap_or_else(|_| String::from_utf8_lossy(entry.name_raw()))
+}
+
+fn zip_entry_name<R: Read>(entry: &ZipFile<'_, R>) -> String {
+    catalog_name(&entry.entry()).into_owned()
 }
 
 fn file_options_encrypted(password: &[u8], level: Option<i32>) -> FileOptions<'_, '_, ()> {
@@ -673,17 +680,20 @@ pub fn extract_filtered_with_password(
     extract_impl(archive, dest, limits, Some(password), Some(&filters))
 }
 
-fn zip_unpacked_total<R: Read + Seek>(zip: &mut ZipArchive<R>, filter: Option<&[String]>) -> u64 {
+fn zip_unpacked_total<R: Read + Seek>(
+    zip: &ZipArchive<R>,
+    filter: Option<&[String]>,
+) -> Result<u64> {
     let mut total = 0u64;
     for i in 0..zip.len() {
-        if let Ok(entry) = zip.by_index_raw(i) {
-            if filter.is_some_and(|f| !crate::backend::filter_matches(&zip_entry_name(&entry), f)) {
-                continue;
-            }
-            total = total.saturating_add(entry.size());
+        check_cancelled()?;
+        let entry = zip.by_index_data(i).map_err(ArchiveError::backend)?;
+        if filter.is_some_and(|f| !crate::backend::filter_matches(&catalog_name(&entry), f)) {
+            continue;
         }
+        total = total.saturating_add(entry.size());
     }
-    total
+    Ok(total)
 }
 
 pub fn extract_from_file(
@@ -697,7 +707,7 @@ pub fn extract_from_file(
     let archive_compressed = file.metadata().map(|m| m.len()).unwrap_or(0);
     let pw = password.filter(|p| !p.is_empty());
     let mut zip = open_from_file(file)?;
-    progress_reset(zip_unpacked_total(&mut zip, None));
+    progress_reset(zip_unpacked_total(&zip, None)?);
     extract_entries(&mut zip, &dest_root, limits, archive_compressed, pw, None)
 }
 
@@ -714,7 +724,7 @@ fn extract_impl(
         None => {
             let archive_compressed = std::fs::metadata(archive).map(|m| m.len()).unwrap_or(0);
             let mut zip = open_single(archive)?;
-            progress_reset(zip_unpacked_total(&mut zip, filter));
+            progress_reset(zip_unpacked_total(&zip, filter)?);
             extract_entries(
                 &mut zip,
                 &dest_root,
@@ -727,7 +737,7 @@ fn extract_impl(
         Some(segments) => {
             let archive_compressed = segments_total_len(&segments);
             let mut zip = open_split(&segments)?;
-            progress_reset(zip_unpacked_total(&mut zip, filter));
+            progress_reset(zip_unpacked_total(&zip, filter)?);
             extract_entries(
                 &mut zip,
                 &dest_root,
@@ -754,9 +764,8 @@ fn extract_entries<R: Read + Seek>(
     for i in 0..zip.len() {
         check_cancelled()?;
         if let Some(f) = filter {
-            let raw = zip.by_index_raw(i).map_err(ArchiveError::backend)?;
-            let raw_name = zip_entry_name(&raw);
-            if !crate::backend::filter_matches(&raw_name, f) {
+            let metadata = zip.by_index_data(i).map_err(ArchiveError::backend)?;
+            if !crate::backend::filter_matches(&catalog_name(&metadata), f) {
                 continue;
             }
         }
@@ -900,17 +909,17 @@ fn extract_symlink<R: Read>(entry: &mut R, name: &str, root: &Path) -> Result<()
 pub fn list_detailed(archive: &Path) -> Result<PreviewListing> {
     match resolve_split_segments(archive)? {
         None => {
-            let mut zip = open_single(archive)?;
-            detailed_entries(&mut zip)
+            let zip = open_single(archive)?;
+            detailed_entries(&zip)
         }
         Some(segments) => {
-            let mut zip = open_split(&segments)?;
-            detailed_entries(&mut zip)
+            let zip = open_split(&segments)?;
+            detailed_entries(&zip)
         }
     }
 }
 
-fn detailed_entries<R: Read + Seek>(zip: &mut ZipArchive<R>) -> Result<PreviewListing> {
+fn detailed_entries<R: Read + Seek>(zip: &ZipArchive<R>) -> Result<PreviewListing> {
     let limits = Limits::default();
     if zip.len() > limits.max_entries {
         return Err(ArchiveError::limit(format!(
@@ -922,7 +931,7 @@ fn detailed_entries<R: Read + Seek>(zip: &mut ZipArchive<R>) -> Result<PreviewLi
     let mut out = Vec::with_capacity(zip.len().min(4096));
     for i in 0..zip.len() {
         check_cancelled()?;
-        let entry = zip.by_index_raw(i).map_err(ArchiveError::backend)?;
+        let entry = zip.by_index_data(i).map_err(ArchiveError::backend)?;
         let is_dir = entry.is_dir();
         let modified = entry
             .last_modified()
@@ -930,7 +939,7 @@ fn detailed_entries<R: Read + Seek>(zip: &mut ZipArchive<R>) -> Result<PreviewLi
             .unwrap_or(0);
         let mode = entry.unix_mode().map(|m| m & 0o777).unwrap_or(0);
         out.push(PreviewEntry {
-            name: zip_entry_name(&entry),
+            name: catalog_name(&entry).into_owned(),
             size: if is_dir { 0 } else { entry.size() },
             is_dir,
             encrypted: entry.encrypted(),
@@ -985,7 +994,7 @@ fn verify_zip_password<R: Read + Seek>(
     let mut fallback_dir: Option<usize> = None;
     for i in 0..zip.len() {
         check_cancelled()?;
-        let entry = zip.by_index_raw(i).map_err(ArchiveError::backend)?;
+        let entry = zip.by_index_data(i).map_err(ArchiveError::backend)?;
         if entry.encrypted() {
             if !entry.is_dir() {
                 let size = entry.size();
@@ -1068,7 +1077,7 @@ pub fn list_detailed_from_file(file: File, password: Option<&[u8]>) -> Result<Pr
     if let Some(pw) = password.filter(|p| !p.is_empty()) {
         verify_zip_password(&mut zip, Some(pw))?;
     }
-    detailed_entries(&mut zip)
+    detailed_entries(&zip)
 }
 
 pub fn list_detailed_with_password(archive: &Path, password: &[u8]) -> Result<PreviewListing> {
@@ -1079,12 +1088,12 @@ pub fn list_detailed_with_password(archive: &Path, password: &[u8]) -> Result<Pr
         None => {
             let mut zip = open_single(archive)?;
             verify_zip_password(&mut zip, Some(password))?;
-            detailed_entries(&mut zip)
+            detailed_entries(&zip)
         }
         Some(segments) => {
             let mut zip = open_split(&segments)?;
             verify_zip_password(&mut zip, Some(password))?;
-            detailed_entries(&mut zip)
+            detailed_entries(&zip)
         }
     }
 }
@@ -1092,17 +1101,17 @@ pub fn list_detailed_with_password(archive: &Path, password: &[u8]) -> Result<Pr
 pub fn list(archive: &Path) -> Result<Vec<String>> {
     match resolve_split_segments(archive)? {
         None => {
-            let mut zip = open_single(archive)?;
-            list_entries(&mut zip)
+            let zip = open_single(archive)?;
+            list_entries(&zip)
         }
         Some(segments) => {
-            let mut zip = open_split(&segments)?;
-            list_entries(&mut zip)
+            let zip = open_split(&segments)?;
+            list_entries(&zip)
         }
     }
 }
 
-fn list_entries<R: Read + Seek>(zip: &mut ZipArchive<R>) -> Result<Vec<String>> {
+fn list_entries<R: Read + Seek>(zip: &ZipArchive<R>) -> Result<Vec<String>> {
     let limits = Limits::default();
     if zip.len() > limits.max_entries {
         return Err(ArchiveError::limit(format!(
@@ -1113,8 +1122,9 @@ fn list_entries<R: Read + Seek>(zip: &mut ZipArchive<R>) -> Result<Vec<String>> 
     }
     let mut out = Vec::with_capacity(zip.len().min(4096));
     for i in 0..zip.len() {
-        let entry = zip.by_index_raw(i).map_err(ArchiveError::backend)?;
-        out.push(zip_entry_name(&entry));
+        check_cancelled()?;
+        let entry = zip.by_index_data(i).map_err(ArchiveError::backend)?;
+        out.push(catalog_name(&entry).into_owned());
     }
     Ok(out)
 }
@@ -1329,12 +1339,13 @@ fn read_entry_bytes_inner<R: Read + Seek>(
     for i in 0..zip.len() {
         check_cancelled()?;
         let name = {
-            let raw = zip.by_index_raw(i).map_err(ArchiveError::backend)?;
-            zip_entry_name(&raw)
+            let metadata = zip.by_index_data(i).map_err(ArchiveError::backend)?;
+            let name = catalog_name(&metadata);
+            if trim_name(&name) != target {
+                continue;
+            }
+            name.into_owned()
         };
-        if trim_name(&name) != target {
-            continue;
-        }
         let mut entry = open_entry(zip, i, pw)?;
         if entry.is_dir() {
             return Err(ArchiveError::invalid("entry is a directory"));
