@@ -43,6 +43,25 @@ class MoltCommittedMediaCollectorTest {
         assertEquals(listOf(public.path), bounded.pathsForScan())
     }
 
+    @Test fun noMediaAncestorSuppressesCommittedFilesEvenWhenMarkerAppearsAfterCommit() {
+        val volume = tmp.newFolder().canonicalFile
+        val visible = File(volume, "visible.jpg").apply { writeText("visible") }
+        val privateDir = File(volume, "NoScan").apply { mkdir() }
+        val nested = File(privateDir, "deep").apply { mkdir() }
+        val excluded = File(nested, "photo.jpg").apply { writeText("excluded") }
+        val marker = File(privateDir, ".nomedia").apply { createNewFile() }
+        val collector = MoltCommittedMediaCollector(listOf(volume))
+        collector.record(listOf(visible, excluded))
+        assertEquals(listOf(visible.path), collector.pathsForScan())
+        assertTrue(marker.delete())
+        collector.record(listOf(excluded))
+        assertEquals(listOf(visible.path, excluded.path), collector.pathsForScan())
+        assertTrue(marker.createNewFile())
+        assertEquals(listOf(visible.path), collector.pathsForScan())
+        File(volume, ".nomedia").createNewFile()
+        assertTrue(collector.pathsForScan().isEmpty())
+    }
+
     @Test fun commitObserverReceivesExactPublishedFilesAfterDurableCutEvenIfItThrows() {
         val source = tmp.newFile("archive.zip").canonicalFile
         ZipOutputStream(source.outputStream()).use { zip ->

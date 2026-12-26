@@ -575,6 +575,7 @@ internal fun lowSpaceFailureRes(failure: LowSpaceFailure?): Int = when (failure)
     LowSpaceFailure.JOURNAL_CORRUPT -> R.string.low_space_zip_err_journal
     LowSpaceFailure.JOB_PENDING -> R.string.low_space_zip_err_job_pending
     LowSpaceFailure.ARCHIVE_SERVICE_BUSY -> R.string.low_space_zip_err_service_busy
+    LowSpaceFailure.STAGING_EVIDENCE_LIMIT -> R.string.low_space_zip_err_staging_limit
     LowSpaceFailure.DIFFERENT_VOLUME -> R.string.low_space_zip_err_different_volume
     LowSpaceFailure.NOT_ZIP, LowSpaceFailure.BAD_FORMAT -> R.string.low_space_zip_err_not_zip
     else -> R.string.low_space_zip_err_io

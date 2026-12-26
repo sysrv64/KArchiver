@@ -298,6 +298,18 @@ internal class LowSpaceZipJournal(private val dir: File) {
     fun quarantinedRecord(id: String): Metadata =
         authoritativeMetadata(quarantineDirectory(id)) ?: throw corrupt("missing archived state")
 
+    /** The previous committed batch is still authenticated while its follower
+     * is active. Expose only that generation-bound proof; old journals
+     * without a predecessor continue to return null. */
+    fun activePredecessor(expectedGeneration: String, quarantineId: String? = null): Metadata? {
+        val location = if (quarantineId == null) dir else quarantineDirectory(quarantineId)
+        val active = authoritativeMetadata(location) ?: throw corrupt("missing active cut")
+        if (active.job.recoveryStage != MoltRecoveryStage.CUT_INTENT ||
+            active.job.journalGeneration != expectedGeneration
+        ) throw corrupt("active predecessor generation")
+        return predecessor(location, active)
+    }
+
     /** This preview only reads bounded private state metadata, never archive or patch contents. */
     fun listQuarantinedJobs(archivePath: String? = null): List<QuarantinedLowSpaceJob> {
         if (!dir.isDirectory) return emptyList()

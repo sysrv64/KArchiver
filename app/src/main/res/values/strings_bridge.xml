@@ -54,6 +54,7 @@
     <string name="low_space_zip_err_verify">Extracted data failed CRC-32 or size verification. Archive was not shrunk.</string>
     <string name="low_space_zip_err_journal">Saved recovery journal could not be verified.</string>
     <string name="low_space_zip_err_not_zip">Could not read archive structure. Use normal Extract.</string>
+    <string name="low_space_zip_err_staging_limit">Molt has reached its staging evidence limit. Unverified temporary files and records were preserved. Restore the original storage and retry the same job; do not delete unknown .kpart files.</string>
     <string name="low_space_zip_err_io">Storage read/write failed.</string>
     <string name="low_space_zip_open_subtitle">Available directly in the Extract dialog for archive archives</string>
     <string name="low_space_zip_err_job_pending">Resume the pending archive operation before starting another.</string>

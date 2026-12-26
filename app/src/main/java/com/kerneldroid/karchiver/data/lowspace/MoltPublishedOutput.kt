@@ -57,6 +57,62 @@ internal data class MoltPublishedOutput(
             }
         }
 
+        /** Hash an exact pinned regular output, not a subsequently reopened
+         * pathname. Android's direct opener is O_NOFOLLOW|O_NONBLOCK and
+         * checks fstat against the expected stamped inode. A competing FIFO
+         * or regular-name substitution cannot be used as digest evidence.
+         * The final stat fence still applies after the read and before any
+         * source mutation. Host Java has only the direct opener's conservative
+         * name checks, not Android's descriptor fstat guarantee. */
+        internal fun hashPinned(
+            file: File, expectedSize: Long, checkCancelled: () -> Unit,
+            stamp: MoltPublishedOutput? = null,
+            beforeOpenForTest: () -> Unit = {}, afterOpenForTest: () -> Unit = {}
+        ): String {
+            fun mismatch(): Nothing = throw LowSpaceException(
+                LowSpaceFailure.VERIFY_FAILED, "Published output changed while hashing: ${file.name}"
+            )
+            try {
+                val expected = stamp ?: beforeHash(file, directory = false)
+                if (expectedSize < 0L || expected.kindAndSize != expectedSize) mismatch()
+                checkCancelled()
+                beforeOpenForTest()
+                val identity = DirectSourceIdentity(expected.device, expected.inode).toString()
+                return openDirectLowSpaceArchive(file, writable = false, expectedIdentity = identity).use { opened ->
+                    afterOpenForTest()
+                    if (opened.length != expectedSize || !opened.verifyNamedSource() ||
+                        read(file, directory = false) != expected
+                    ) mismatch()
+                    val hash = sha256Digest()
+                    val buffer = ByteArray(64 * 1024)
+                    try {
+                        var offset = 0L
+                        while (offset < expectedSize) {
+                            checkCancelled()
+                            val count = minOf(buffer.size.toLong(), expectedSize - offset).toInt()
+                            opened.readFully(offset, buffer, 0, count)
+                            hash.update(buffer, 0, count)
+                            offset += count
+                        }
+                        checkCancelled()
+                        if (opened.length != expectedSize || !opened.verifyNamedSource() ||
+                            read(file, directory = false) != expected
+                        ) mismatch()
+                        hash.digest().toHex()
+                    } finally {
+                        buffer.fill(0)
+                    }
+                }
+            } catch (e: LowSpaceException) {
+                if (e.failure == LowSpaceFailure.CANCELLED || e.failure == LowSpaceFailure.VERIFY_FAILED) throw e
+                throw LowSpaceException(LowSpaceFailure.VERIFY_FAILED,
+                    "Cannot pin published output for digest: ${file.name}", e)
+            } catch (e: Exception) {
+                throw LowSpaceException(LowSpaceFailure.VERIFY_FAILED,
+                    "Cannot read published output digest: ${file.name}", e)
+            }
+        }
+
         fun read(file: File, directory: Boolean): MoltPublishedOutput {
             fun mismatch(): Nothing = throw LowSpaceException(
                 LowSpaceFailure.VERIFY_FAILED, "Published output is no longer the verified type: ${file.name}"

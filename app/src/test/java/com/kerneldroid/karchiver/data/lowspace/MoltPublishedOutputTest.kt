@@ -64,4 +64,62 @@ class MoltPublishedOutputTest {
         assertEquals(MoltPublishedOutput.read(file, false),
             MoltPublishedOutput.beforeHash(file, false, settleFirstRead = false) { error("Do not add work to other platforms") })
     }
+
+    @Test fun pinnedHashMatchesExactStampedRegularFileAndHonorsCancellation() {
+        val data = ByteArray(128 * 1024 + 3) { (it % 251).toByte() }
+        val file = tmp.newFile("hash-output").canonicalFile.apply { writeBytes(data) }
+        val stamp = MoltPublishedOutput.beforeHash(file, false, settleFirstRead = false)
+        assertEquals(sha256Hex(data), MoltPublishedOutput.hashPinned(file, data.size.toLong(), {}, stamp))
+        assertEquals(stamp, MoltPublishedOutput.read(file, false))
+        val cancelled = assertThrows(LowSpaceException::class.java) {
+            MoltPublishedOutput.hashPinned(file, data.size.toLong(), {
+                throw LowSpaceException(LowSpaceFailure.CANCELLED, "paused")
+            }, stamp)
+        }
+        assertEquals(LowSpaceFailure.CANCELLED, cancelled.failure)
+    }
+
+    @Test fun pinnedHashRefusesSameLengthSubstituteBeforeOpenOrAfterPinning() {
+        for (afterOpen in listOf(false, true)) {
+            val folder = tmp.newFolder()
+            val file = File(folder, "published").canonicalFile.apply { writeText("wrong bytes") }
+            val old = File(folder, "old")
+            val stamp = MoltPublishedOutput.beforeHash(file, false, settleFirstRead = false)
+            val time = Files.getLastModifiedTime(file.toPath())
+            val substitute = {
+                Files.move(file.toPath(), old.toPath())
+                file.writeText("right bytes")
+                Files.setLastModifiedTime(file.toPath(), time)
+                Unit
+            }
+            val error = assertThrows(LowSpaceException::class.java) {
+                MoltPublishedOutput.hashPinned(file, 11L, {}, stamp,
+                    beforeOpenForTest = if (afterOpen) ({}) else substitute,
+                    afterOpenForTest = if (afterOpen) substitute else ({}))
+            }
+            assertEquals(LowSpaceFailure.VERIFY_FAILED, error.failure)
+            assertEquals("wrong bytes", old.readText())
+            assertEquals("right bytes", file.readText())
+        }
+    }
+
+    @Test fun fifoSubstitutionBetweenStampAndOpenFailsWithoutReadingThePipe() {
+        val mkfifo = listOf(File("/usr/bin/mkfifo"), File("/bin/mkfifo")).firstOrNull { it.canExecute() }
+        org.junit.Assume.assumeTrue(mkfifo != null)
+        val file = tmp.newFile("published").canonicalFile.apply { writeText("data") }
+        val old = File(file.parentFile, "old-output")
+        val stamp = MoltPublishedOutput.beforeHash(file, false, settleFirstRead = false)
+        val error = assertThrows(LowSpaceException::class.java) {
+            MoltPublishedOutput.hashPinned(file, 4L, {}, stamp, beforeOpenForTest = {
+                Files.move(file.toPath(), old.toPath())
+                val process = ProcessBuilder(checkNotNull(mkfifo).path, file.path).start()
+                assertEquals(0, process.waitFor())
+                assertFalse(Files.isRegularFile(file.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS))
+            })
+        }
+        assertEquals(LowSpaceFailure.VERIFY_FAILED, error.failure)
+        assertEquals("data", old.readText())
+        assertFalse(Files.isRegularFile(file.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS))
+    }
+
 }

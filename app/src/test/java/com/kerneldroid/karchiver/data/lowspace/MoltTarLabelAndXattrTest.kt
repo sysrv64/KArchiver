@@ -148,7 +148,7 @@ class MoltTarLabelAndXattrTest {
         }
     }
 
-    @Test fun changedLabelAndCompressedLabelAreRefusedWithoutDiscardingMetadata() {
+    @Test fun changedLabelIsRefusedWithoutDiscardingMetadata() {
         for (resource in listOf("gnu-label-70", "pax-label-70")) {
             val f = prepare(resource)
             // Replace only the archive label with another well-formed,
@@ -173,16 +173,6 @@ class MoltTarLabelAndXattrTest {
             assertTrue(LowSpaceZipEngine(f.journal).resumePendingJob(expectedArchive = f.source,
                 expectedDestination = f.dest) is LowSpaceRunResult.Failed)
             assertArrayEquals(changed, f.source.readBytes())
-            if (LowSpaceRustBridge.isAvailable()) {
-                val compressed = load(resource, true)
-                val original = compressed.readBytes()
-                val dest = temp.newFolder()
-                val engine = LowSpaceZipEngine(temp.newFolder())
-                assertFalse(engine.inspect(compressed, dest).eligible)
-                assertTrue(engine.run(compressed, dest) is LowSpaceRunResult.Failed)
-                assertTrue(dest.listFiles()!!.isEmpty())
-                assertArrayEquals(original, compressed.readBytes())
-            }
         }
     }
 }

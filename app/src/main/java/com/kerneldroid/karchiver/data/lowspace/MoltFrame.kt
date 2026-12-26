@@ -2,7 +2,9 @@ package com.kerneldroid.karchiver.data.lowspace
 
 import com.kerneldroid.karchiver.data.RustBridge
 
+import java.io.ByteArrayOutputStream
 import java.io.Closeable
+import java.util.zip.GZIPOutputStream
 import java.io.InputStream
 import java.io.OutputStream
 
@@ -14,7 +16,8 @@ internal class MoltFrame private constructor(
     val packedDigest: String,
     val decodedDigest: String,
     val tarLayout: StoredArchive? = null,
-    private val memberDigests: Map<String, String> = emptyMap()
+    private val memberDigests: Map<String, String> = emptyMap(),
+    val replacementTrailer: ByteArray? = null
 ) : Closeable {
     fun memberDigest(entry: StoredMember): String =
         if (tarLayout == null) decodedDigest else memberDigests.getValue(entry.relativePath)
@@ -45,6 +48,54 @@ internal class MoltFrame private constructor(
 
         fun trailer(kind: LowSpaceFormatKind): ByteArray? =
             empty[kind]?.chunked(2)?.map { it.toInt(16).toByte() }?.toByteArray()
+
+        private const val TAR_END_BYTES = 1024
+        // A bounded label plus two zero blocks and gzip framing. No large
+        // replacement allocation or decoding of arbitrary journal payloads.
+        internal val maxLabelTrailer = LowSpaceTarFormat.MAX_LABEL_PREFIX.toInt() + TAR_END_BYTES + 128
+
+        private fun labeledGzipTrailer(label: ByteArray): ByteArray = ByteArrayOutputStream().apply {
+            GZIPOutputStream(this).use { gzip -> gzip.write(label); gzip.write(ByteArray(TAR_END_BYTES)) }
+        }.toByteArray()
+
+        /** Older journals require the exact static empty marker. A new
+         * gzip/TAR marker may instead carry one bounded original label and
+         * exactly two zero blocks. The native decoder verifies frame extent
+         * and checksums; the normal TAR parser proves no remaining members.
+         * Never accept other decoded metadata or a deletion request. */
+        fun verifiedRemainderLabel(kind: LowSpaceFormatKind, marker: ByteArray,
+                                   deleteEmpty: Boolean, limits: LowSpaceLimits,
+                                   isCancelled: () -> Boolean = { false }): ByteArray {
+            val plain = trailer(kind)
+            if (plain != null && marker.contentEquals(plain)) return byteArrayOf()
+            fun reject(): Nothing = throw LowSpaceException(LowSpaceFailure.JOURNAL_CORRUPT,
+                "Invalid compressed TAR metadata-only remainder")
+            if (kind != LowSpaceFormatKind.TAR_GZ || deleteEmpty || marker.size > maxLabelTrailer) reject()
+            val decoded = ByteArrayOutputStream()
+            val source = object : RandomAccessSource {
+                override val length = marker.size.toLong()
+                override fun readFully(offset: Long, buffer: ByteArray, dstOffset: Int, count: Int) {
+                    marker.copyInto(buffer, dstOffset, offset.toInt(), offset.toInt() + count)
+                }
+                override fun close() = Unit
+            }
+            decode(kind, source, limits, isCancelled) { bytes, at, count ->
+                if (count > LowSpaceTarFormat.MAX_LABEL_PREFIX + TAR_END_BYTES - decoded.size()) reject()
+                decoded.write(bytes, at, count)
+            }.close()
+            val bytes = decoded.toByteArray()
+            val unpacked = object : RandomAccessSource {
+                override val length = bytes.size.toLong()
+                override fun readFully(offset: Long, buffer: ByteArray, dstOffset: Int, count: Int) {
+                    bytes.copyInto(buffer, dstOffset, offset.toInt(), offset.toInt() + count)
+                }
+                override fun close() = Unit
+            }
+            val layout = LowSpaceTarFormat.parse(unpacked, limits.copy(maxEntries = 0), allowEmptyLabel = true)
+            val label = layout.tarLabelPrefix
+            if (label.isEmpty() || layout.entries.isNotEmpty() || bytes.size != label.size + TAR_END_BYTES) reject()
+            return label
+        }
 
         fun open(
             kind: LowSpaceFormatKind,
@@ -87,8 +138,19 @@ internal class MoltFrame private constructor(
                         if (layout.archiveSize != proof.length) throw LowSpaceException(
                             LowSpaceFailure.VERIFY_FAILED, "Decoded TAR size mismatch"
                         )
+                        val label = layout.tarLabelPrefix
+                        val remainder = if (label.isNotEmpty()) {
+                            if (kind != LowSpaceFormatKind.TAR_GZ) throw LowSpaceException(
+                                LowSpaceFailure.UNSUPPORTED_METHOD, "Compressed TAR volume label profile")
+                            labeledGzipTrailer(label).also {
+                                if (it.size >= source.length) throw LowSpaceException(
+                                    LowSpaceFailure.INSUFFICIENT_SPACE, "Compressed label-only remainder cannot shrink")
+                                if (!verifiedRemainderLabel(kind, it, false, limits, isCancelled).contentEquals(label))
+                                    throw LowSpaceException(LowSpaceFailure.VERIFY_FAILED, "Compressed TAR label changed")
+                            }
+                        } else null
                         return MoltFrame(
-                            proof.length, proof.packedDigest, proof.decodedDigest, layout, hashes
+                            proof.length, proof.packedDigest, proof.decodedDigest, layout, hashes, remainder
                         )
                     }
                 }

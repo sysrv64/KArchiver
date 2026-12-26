@@ -286,6 +286,127 @@ class MoltCommittedCheckpointTest {
         assertEquals(LowSpacePendingStatus.None, f.engine().pendingJobStatus())
     }
 
+    @Test fun activeRedoCannotForgetMissingOrChangedPredecessorOutputs() {
+        for (replace in listOf(false, true)) {
+            val f = fixture()
+            val prior = pauseAfterFirst(f)
+            DiskAccess(f.archive, tear = true, failWrite = true).use { source ->
+                assertTrue(f.engine(source).resumePendingJob(expectedGeneration = prior.journalGeneration) is LowSpaceRunResult.Failed)
+            }
+            val active = checkNotNull(f.engine().loadPendingJob())
+            val torn = f.archive.readBytes()
+            val oldOutput = File(f.destination, name(f.count - 1))
+            if (replace) oldOutput.writeBytes(data(f.count - 1).also { it[0] = (it[0].toInt() xor 1).toByte() })
+            else assertTrue(oldOutput.delete())
+
+            val failed = f.engine().resumePendingJob(expectedGeneration = active.journalGeneration)
+            assertTrue(failed.toString(), failed is LowSpaceRunResult.Failed)
+            assertEquals(LowSpaceFailure.VERIFY_FAILED, (failed as LowSpaceRunResult.Failed).failure)
+            assertArrayEquals(torn, f.archive.readBytes())
+            assertEquals(active, f.engine().loadPendingJob())
+            assertTrue(f.parent.isFile)
+
+            oldOutput.writeBytes(data(f.count - 1))
+            assertComplete(f, f.engine().resumePendingJob(expectedGeneration = active.journalGeneration))
+        }
+    }
+
+    @Test fun reversibleQuarantineActivationPreservesMissingPredecessorAndStillAllowsRollback() {
+        val f = fixture()
+        val prior = pauseAfterFirst(f)
+        val before = f.archive.readBytes()
+        DiskAccess(f.archive, tear = true, failWrite = true).use { source ->
+            assertTrue(f.engine(source).resumePendingJob(expectedGeneration = prior.journalGeneration) is LowSpaceRunResult.Failed)
+        }
+        val torn = f.archive.readBytes()
+        val oldOutput = File(f.destination, name(f.count - 1))
+        assertTrue(oldOutput.delete())
+        assertEquals(LowSpaceDiscardResult.Discarded, f.engine().quarantinePendingJob())
+        val backup = f.engine().listQuarantinedJobs(f.archive).single()
+        val activated = f.engine().activateQuarantinedJob(backup.id, f.archive, f.destination) as LowSpaceRecoveryResult.Activated
+        assertEquals(MoltRecoveryStage.CUT_INTENT, activated.job.recoveryStage)
+        val failed = f.engine().resumePendingJob(expectedGeneration = activated.job.journalGeneration)
+        assertEquals(LowSpaceFailure.VERIFY_FAILED, (failed as LowSpaceRunResult.Failed).failure)
+        assertArrayEquals(torn, f.archive.readBytes())
+        // Undo reconstructs the still-held source; unlike continuation it
+        // does not need already-retired output proof to be available.
+        assertEquals(LowSpaceRecoveryResult.RolledBack, f.engine().rollbackPendingCut(f.archive, f.destination, activated.job.journalGeneration))
+        assertArrayEquals(before, f.archive.readBytes())
+        val restored = committed(f, 64)
+        assertEquals(LowSpaceFailure.VERIFY_FAILED, (f.engine().resumePendingJob(expectedGeneration = restored.journalGeneration)
+            as LowSpaceRunResult.Failed).failure)
+        oldOutput.writeBytes(data(f.count - 1))
+        assertComplete(f, f.engine().resumePendingJob(expectedGeneration = restored.journalGeneration))
+    }
+
+    @Test fun alreadyShortenedActiveCutKeepsPredecessorEvidenceUntilItsOutputsReturn() {
+        val f = fixture()
+        val prior = pauseAfterFirst(f)
+        val blocker = File(f.journal, "low-space-zip.state.tmp")
+        DiskAccess(f.archive).use { source ->
+            source.afterTruncateSync = {
+                blocker.mkdir()
+                File(blocker, "nonempty").writeText("inject second state replacement failure")
+                source.afterTruncateSync = {}
+            }
+            val failed = f.engine(source).resumePendingJob(expectedGeneration = prior.journalGeneration)
+            assertEquals(LowSpaceFailure.IO_ERROR, (failed as LowSpaceRunResult.Failed).failure)
+        }
+        val active = checkNotNull(f.engine().loadPendingJob())
+        assertEquals(MoltRecoveryStage.CUT_INTENT, active.recoveryStage)
+        assertTrue(f.parent.isFile)
+        assertTrue(blocker.deleteRecursively())
+        val shortened = f.archive.readBytes()
+        val oldOutput = File(f.destination, name(f.count - 1))
+        assertTrue(oldOutput.delete())
+        val failed = f.engine().resumePendingJob(expectedGeneration = active.journalGeneration)
+        assertEquals(LowSpaceFailure.VERIFY_FAILED, (failed as LowSpaceRunResult.Failed).failure)
+        assertArrayEquals(shortened, f.archive.readBytes())
+        assertEquals(active, f.engine().loadPendingJob())
+        assertTrue(f.parent.isFile)
+        assertEquals(LowSpaceDiscardResult.Discarded, f.engine().quarantinePendingJob())
+        val backup = f.engine().listQuarantinedJobs(f.archive).single()
+        val activation = f.engine().activateQuarantinedJob(backup.id, f.archive, f.destination)
+        assertEquals(LowSpaceFailure.VERIFY_FAILED, (activation as LowSpaceRecoveryResult.Refused).failure)
+        assertArrayEquals(shortened, f.archive.readBytes())
+        assertEquals(LowSpacePendingStatus.None, f.engine().pendingJobStatus())
+        oldOutput.writeBytes(data(f.count - 1))
+        val restored = f.engine().activateQuarantinedJob(backup.id, f.archive, f.destination) as LowSpaceRecoveryResult.Activated
+        assertEquals(MoltRecoveryStage.COMMITTED_REMAINDER, restored.job.recoveryStage)
+        assertComplete(f, f.engine().resumePendingJob(expectedGeneration = restored.job.journalGeneration))
+    }
+
+    @Test fun predecessorStampChangeDuringActiveRecoveryPreventsRetirementOrHandoff() {
+        for (afterCut in listOf(false, true)) {
+            val f = fixture()
+            val prior = pauseAfterFirst(f)
+            DiskAccess(f.archive, tear = true, failWrite = true).use { source ->
+                assertTrue(f.engine(source).resumePendingJob(expectedGeneration = prior.journalGeneration) is LowSpaceRunResult.Failed)
+            }
+            val oldSize = f.archive.length()
+            val active = checkNotNull(f.engine().loadPendingJob())
+            val priorFile = File(f.destination, name(f.count - 1))
+            var removed = false
+            DiskAccess(f.archive).use { source ->
+                val remove = {
+                    if (!removed) {
+                        assertTrue(priorFile.delete())
+                        removed = true
+                    }
+                }
+                if (afterCut) source.afterTruncateSync = remove else source.afterNonTruncateSync = remove
+                val failed = f.engine(source).resumePendingJob(expectedGeneration = active.journalGeneration)
+                assertEquals(LowSpaceFailure.VERIFY_FAILED, (failed as LowSpaceRunResult.Failed).failure)
+            }
+            assertTrue(removed)
+            if (afterCut) assertTrue(f.archive.length() < oldSize) else assertEquals(oldSize, f.archive.length())
+            assertEquals(active, f.engine().loadPendingJob())
+            assertTrue(f.parent.isFile)
+            priorFile.writeBytes(data(f.count - 1))
+            assertComplete(f, f.engine().resumePendingJob(expectedGeneration = active.journalGeneration))
+        }
+    }
+
     @Test fun predecessorTamperCannotBeSubstitutedByAnotherValidGeneration() {
         val f = fixture()
         val prior = pauseAfterFirst(f)
@@ -428,6 +549,7 @@ class MoltCommittedCheckpointTest {
         override val length get() = file.length()
         private var truncated = false
         var afterTruncateSync: () -> Unit = {}
+        var afterNonTruncateSync: () -> Unit = {}
         override fun verifyNamedSource() = runCatching { directNamedIdentity(archive) == named }.getOrDefault(false)
         override fun readFully(offset: Long, buffer: ByteArray, dstOffset: Int, count: Int) {
             synchronized(file) { file.seek(offset); file.readFully(buffer, dstOffset, count) }
@@ -446,7 +568,7 @@ class MoltCommittedCheckpointTest {
         override fun truncate(newLength: Long) { file.setLength(newLength); truncated = true }
         override fun sync() {
             file.fd.sync()
-            if (truncated) afterTruncateSync()
+            if (truncated) afterTruncateSync() else afterNonTruncateSync()
         }
         override fun close() = file.close()
     }

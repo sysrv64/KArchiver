@@ -322,6 +322,22 @@ internal object LowSpaceRar5 {
         return ByteArray(4) { (crc ushr (it * 8)).toByte() }
     }
 
+    /** A redirected record contains no packed data: its keyed CRC is the
+     * MAC of empty data, not of the target's logical bytes. Reuse the exact
+     * native empty encrypted-directory verifier with a canonical in-memory
+     * empty-data envelope containing the original crypt record and MAC.
+     * No archive header is rewritten and this envelope never emits output;
+     * the original referenced ciphertext is authenticated separately. */
+    private fun copyVerifier(encryption: ByteArray, mac: Long): ByteArray {
+        val extra = vint(encryption.size.toLong()) + encryption
+        val fields = byteArrayOf(2, 1) + vint(extra.size.toLong()) +
+            byteArrayOf(5, 0) + vint(0x4000) +
+            ByteArray(4) { (mac ushr (8 * it)).toByte() } +
+            byteArrayOf(0, 1, 1, 118) + extra
+        val block = vint(fields.size.toLong()) + fields
+        return crcBytes(block) + block
+    }
+
     private fun recoveryHeader(payloadSize: Int, payloadCrc: ByteArray, percent: Int): ByteArray {
         val size = vint(payloadSize.toLong())
         val extra = byteArrayOf(2, 7, percent.toByte())
@@ -445,7 +461,8 @@ internal object LowSpaceRar5 {
         var copiedBytes = 0L
         // Bounded set of exact wire names, so a reference cannot resolve
         // through a separator-normalized or otherwise aliased target name.
-        val copyEligiblePaths = HashSet<String>()
+        val copyEligiblePaths = HashMap<String, Long>()
+        var encryptedCopies: Boolean? = null
         val entries = ArrayList<StoredMember>()
         val names = HashSet<String>()
         val indexBudget = MoltRarIndexBudget()
@@ -596,6 +613,7 @@ internal object LowSpaceRar5 {
             var kdfRounds = 0L
             var hasUsableCheckRecord = false
             var keyedChecksum = false
+            var copyEncryptionExtra: ByteArray? = null
             var hash = false
             var emptyHash = false
             var copyTarget: String? = null
@@ -615,13 +633,14 @@ internal object LowSpaceRar5 {
                         keyedChecksum = encryptionFlags and 2 != 0
                         val expected = 32 + if (hasPasswordCheck) 12 else 0
                         if (field.bytes.size - field.pos != expected) invalid()
-                        if (hasPasswordCheck && (directory || size == 0L)) {
+                        if (hasPasswordCheck) {
                             val checkAt = field.pos + 32
                             val check = field.bytes.copyOfRange(checkAt, checkAt + 8)
                             val checksum = sha256Digest().digest(check)
                             hasUsableCheckRecord = check.any { it != 0.toByte() } &&
                                 (0..<4).all { checksum[it] == field.bytes[checkAt + 8 + it] }
                         }
+                        if (hasUsableCheckRecord && keyedChecksum) copyEncryptionExtra = field.bytes
                         encrypted = true
                     }
                     2 -> {
@@ -678,23 +697,34 @@ internal object LowSpaceRar5 {
             }
             val copySource = copyTarget?.let { targetName ->
                 if (source is LowSpaceRar5Hidden.Projection || main.solid || main.quick != null ||
-                    main.recovery != null || directory || solidMember || encrypted || hash ||
-                    method != 0 || packed != 0L || crc != 0L || size <= 0L ||
+                    main.recovery != null || directory || solidMember || hash ||
+                    method != 0 || packed != 0L || crc == null || (!encrypted && crc != 0L) ||
+                    (encrypted && copyEncryptionExtra == null) || size <= 0L ||
                     source.length > MAX_COPY_ARCHIVE || entries.size >= MAX_COPY_ENTRIES ||
                     copyCount >= MAX_COPY_REFERENCES || size > MAX_COPY_OUTPUT - copiedBytes ||
-                    entries.any { it.encrypted } || targetName !in copyEligiblePaths) unsupported()
+                    entries.any { !it.isDirectory && it.encrypted != encrypted } ||
+                    (!encrypted && entries.any { it.encrypted }) || targetName !in copyEligiblePaths) unsupported()
                 val target = entries.firstOrNull { it.relativePath == targetName } ?: unsupported()
-                if (target.isDirectory || target.encrypted || target.rarCopySource != null ||
+                if (target.isDirectory || target.encrypted != encrypted || target.rarCopySource != null ||
                     target.rarReplayIndex >= 0 || target.size != size || target.memberEndOffset > offset ||
                     target.dataOffset > target.memberEndOffset ||
                     (!target.rar5Encoded && target.memberEndOffset - target.dataOffset != size)) unsupported()
-                val targetCrc = target.crc32 ?: unsupported()
+                if (!encrypted && target.crc32 == null) unsupported()
+                if (encryptedCopies != null && encryptedCopies != encrypted) unsupported()
+                encryptedCopies = encrypted
+                // Every encrypted redirected member authenticates its own
+                // password check + empty-data MAC AND independently decodes
+                // the earlier encrypted source. Charge both derivations.
+                if (encrypted) kdfRounds += copyEligiblePaths.getValue(targetName)
+                val verifier = copyEncryptionExtra?.let { copyVerifier(it, checkNotNull(crc)) }
                 ++copyCount
                 copiedBytes += size
-                RarCopySource(target.memberStartOffset, target.dataOffset, size, targetCrc,
-                    target.memberEndOffset, target.rar5Encoded)
+                RarCopySource(target.memberStartOffset, target.dataOffset, size, target.crc32,
+                    target.memberEndOffset, target.rar5Encoded, verifier)
             }
-            if (copyCount > 0 && (entries.size >= MAX_COPY_ENTRIES || encrypted)) unsupported()
+            if (copyCount > 0 && (entries.size >= MAX_COPY_ENTRIES ||
+                    (!directory && encrypted != encryptedCopies) ||
+                    (directory && encrypted && encryptedCopies != true))) unsupported()
             val native = encrypted || (!directory && (method != 0 || hash || solidMember))
             if (!native && copySource == null && size != packed) invalid()
             if (native && !RustBridge.isLoaded()) unsupported()
@@ -720,8 +750,10 @@ internal object LowSpaceRar5 {
                 rarReplayIndex = replay.index, rarReplayBytes = replay.bytes, rarReplayStart = replay.start,
                 modifiedMillis = if (directory) null else MoltFileTimes.rar5ModifiedMillis(mtime, extraTime),
                 rarCopySource = copySource)
-            if (entries.size <= MAX_COPY_ENTRIES && copySource == null && !directory && !encrypted && !solidMember &&
-                relative == name && size > 0L && crc != null) copyEligiblePaths.add(relative)
+            if (entries.size <= MAX_COPY_ENTRIES && copySource == null && !directory && !solidMember &&
+                (!encrypted || copyEncryptionExtra != null) && relative == name && size > 0L && crc != null) {
+                copyEligiblePaths[relative] = kdfRounds
+            }
             total += size
             offset = end
         }

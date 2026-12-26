@@ -54,6 +54,7 @@
     <string name="low_space_zip_err_verify">CRC-32 或大小校验失败，未缩减归档。</string>
     <string name="low_space_zip_err_journal">无法验证恢复日志。</string>
     <string name="low_space_zip_err_not_zip">无法读取归档结构，请使用常规解压。</string>
+    <string name="low_space_zip_err_staging_limit">Molt 的暂存记录已达到上限。未经验证的临时文件和记录已保留。请恢复原存储并重试同一任务；不要删除未知的 .kpart 文件。</string>
     <string name="low_space_zip_err_io">存储读写失败。</string>
     <string name="low_space_zip_open_subtitle">直接在归档解压对话框中使用</string>
     <string name="low_space_zip_err_job_pending">请先继续未完成的归档操作。</string>

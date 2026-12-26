@@ -812,6 +812,10 @@ fn encode_molt_folder(
 // Stock 7-Zip's Enhanced Deflate method ID is absent from the pinned
 // general-purpose decoder. Molt admits only an exact known stream graph.
 const MOLT_DEFLATE64_ID: &[u8] = &[0x04, 0x01, 0x09];
+// Standard 7-Zip byte-order filter IDs, not part of the pinned generic
+// decoder. They only participate in exact length-preserving linear graphs.
+const MOLT_SWAP2_ID: &[u8] = &[0x02, 0x03, 0x02];
+const MOLT_SWAP4_ID: &[u8] = &[0x02, 0x03, 0x04];
 const MOLT_SEVENZ_MAX_BLOCK: u64 = 8 * 1024 * 1024;
 const MOLT_SEVENZ_MAX_HEADER: u64 = 1024 * 1024;
 const MOLT_SEVENZ_MAX_PLAIN_HEADER: u64 = 4 * 1024 * 1024;
@@ -842,10 +846,11 @@ pub(crate) fn molt_filter_descriptor(spec: i64) -> Option<(i32, usize)> {
     let offset = ((spec as u64) >> 32) as u32;
     let alignment = match tag {
         1..=256 if offset == 0 => 1,
-        -1 => 1,                // x86
-        -2 | -4 | -5 | -6 => 4, // ARM, ARM64, PPC, SPARC
-        -3 | -8 => 2,           // Thumb, RISC-V
-        -7 => 16,               // IA-64
+        -1 => 1,                      // x86
+        -2 | -4 | -5 | -6 => 4,       // ARM, ARM64, PPC, SPARC
+        -3 | -8 => 2,                 // Thumb, RISC-V
+        -7 => 16,                     // IA-64
+        -9 | -10 if offset == 0 => 1, // Swap2 / Swap4 have no start position
         _ => return None,
     };
     if !offset.is_multiple_of(alignment) {
@@ -888,6 +893,13 @@ fn molt_stream_filter(id: &[u8], properties: &[u8]) -> Option<i64> {
             return None;
         };
         return Some(i64::from(*distance) + 1);
+    }
+    if id == MOLT_SWAP2_ID || id == MOLT_SWAP4_ID {
+        return properties
+            .is_empty()
+            .then_some(i64::from(
+                if id == MOLT_SWAP2_ID { -9i32 } else { -10i32 } as u32
+            ));
     }
     let tag: i32 = match id {
         method::BCJ_X86 => -1,
@@ -3354,6 +3366,92 @@ mod edit_tests {
     const PASSWORD: &str = "correct-horse-7";
 
     #[test]
+    fn molt_stock_swap_filters_keep_word_boundaries_and_exact_tail() {
+        use std::io::{BufReader, Read};
+        for (tag, expected) in [
+            (-9, vec![1, 0, 3, 2, 5, 4, 6]),
+            (-10, vec![3, 2, 1, 0, 4, 5, 6]),
+        ] {
+            let mut decoder = molt_codec::MoltSevenZDecoder::new(
+                BufReader::new(Cursor::new(b"\x00\x01\x02\x03\x04\x05\x06")),
+                -4,
+                &[],
+                7,
+            )
+            .unwrap()
+            .filter(i64::from(tag as u32))
+            .unwrap();
+            let mut actual = Vec::new();
+            let mut byte = [0];
+            while decoder.read(&mut byte).unwrap() != 0 {
+                actual.push(byte[0]);
+            }
+            assert_eq!(actual, expected);
+            assert!(decoder.verify_finished().is_some());
+            assert!(molt_filter_descriptor((1i64 << 32) | i64::from(tag as u32)).is_none());
+        }
+        assert!(molt_stream_filter(MOLT_SWAP2_ID, &[0]).is_none());
+        assert!(molt_stream_filter(MOLT_SWAP4_ID, &[0, 0, 0, 0]).is_none());
+        let fixture = include_bytes!("../../../app/src/test/resources/molt/swap2.7z");
+        let (_, header) = zesven::format::parser::read_archive_header(
+            &mut Cursor::new(fixture),
+            Some(ResourceLimits::default()),
+        )
+        .unwrap();
+        let folder = &header.folders()[0];
+        let packed = header.pack_info.as_ref().unwrap().pack_sizes[0];
+        let size = folder.final_unpack_size().unwrap();
+        assert_eq!(size, 8 * 1024 * 1024 + 3);
+        let plan = molt_stream_plan(folder, 1, packed).unwrap();
+        assert_eq!(plan.filters, [i64::from(-9i32 as u32)]);
+        assert!(molt_fallback_workspace(folder).is_none());
+        let end = 32 + packed as usize;
+        let mut decoder = molt_codec::MoltSevenZDecoder::new(
+            BufReader::new(Cursor::new(&fixture[32..end])),
+            plan.codec,
+            &plan.codec_properties,
+            size,
+        )
+        .unwrap()
+        .filter(i64::from(-9i32 as u32))
+        .unwrap();
+        let mut actual_crc = crc32fast::Hasher::new();
+        let mut output = [0; 4093]; // deliberately not a whole number of words
+        let mut total = 0u64;
+        loop {
+            let n = decoder.read(&mut output).unwrap();
+            if n == 0 {
+                break;
+            }
+            total += n as u64;
+            actual_crc.update(&output[..n]);
+        }
+        assert_eq!(total, size);
+        assert_eq!(actual_crc.finalize(), header.entries()[0].crc.unwrap());
+        assert!(decoder.input().buffer().is_empty());
+        assert_eq!(decoder.input().get_ref().position(), packed);
+        assert!(decoder.verify_finished().is_some());
+
+        let encrypted = include_bytes!("../../../app/src/test/resources/molt/swap4.7z");
+        let layout = |pw| {
+            molt_sevenz_layout_password(&encrypted[..32], &encrypted[32..], 32, 1 << 20, 4096, pw)
+        };
+        assert_eq!(layout("").as_deref(), Some(r#"{"password_required":true}"#));
+        assert_eq!(
+            layout("wrong").as_deref(),
+            Some(r#"{"wrong_password":true}"#)
+        );
+        let data: serde_json::Value =
+            serde_json::from_str(&layout("molt-swap-test").unwrap()).unwrap();
+        assert_eq!(data["header_kdf"], 19);
+        let entries = data["rows"].as_array().unwrap();
+        assert_eq!(entries.len(), 2);
+        assert!(entries.iter().all(|entry| entry["stream_codec"] == -15
+            && entry["stream_filters"] == serde_json::json!([i64::from(-10i32 as u32)])
+            && entry["encrypted"] == true));
+    }
+
+    #[test]
     fn molt_empty_sevenz_requires_no_unowned_payload() {
         let stock = include_bytes!("../../../app/src/test/resources/molt/empty-sevenZ-stock.7z");
         assert_eq!(stock.len(), 32);
@@ -3497,7 +3595,13 @@ mod edit_tests {
         let plan = molt_bcj2_plan(folder, packs, unpacked).unwrap();
         assert_eq!(plan.descriptors.len(), 20);
         assert_eq!(plan.aes.iter().filter(|a| a.is_some()).count(), 4);
-        assert!(plan.descriptors.as_chunks::<5>().0.iter().any(|d| d[3] == -15));
+        assert!(
+            plan.descriptors
+                .as_chunks::<5>()
+                .0
+                .iter()
+                .any(|d| d[3] == -15)
+        );
         assert!(molt_bcj2_plan(folder, packs, unpacked + 1).is_none());
         assert!(molt_bcj2_memory(-15, &[1]).is_none());
     }

@@ -45,7 +45,13 @@ pub(super) fn molt_fallback_workspace(folder: &Folder) -> Option<u64> {
             // Budget a legacy 8 MiB source block and up to two destination
             // blocks plus the 64 KiB history window, even across frames.
             (method::LZ4, _) => 25 * 1024 * 1024,
-            (method::ZSTD | super::MOLT_DEFLATE64_ID, _) => return None,
+            (
+                method::ZSTD
+                | super::MOLT_DEFLATE64_ID
+                | super::MOLT_SWAP2_ID
+                | super::MOLT_SWAP4_ID,
+                _,
+            ) => return None,
             (id, props) if molt_stream_filter(id, props).is_some() => 128 * 1024,
             _ => {
                 let (codec, properties) = molt_bcj2_codec(coder)?;

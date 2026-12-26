@@ -353,9 +353,37 @@ Generated with GNU tar 1.35, not edited archive headers:
   are emitted by that writer. Stock GNU tar extracted these exact bytes.
 - All outer .gz packaging uses stock gzip -n. Tests unpack these
   resources before testing raw TAR, or pass the compressed stream itself.
-  Labeled compressed streams deliberately remain outside this profile.
+  The actual gzip-wrapped labeled archives also exercise the indivisible gzip label-preservation profile. A stock bzip2 encoding of the same PAX labeled archive (pax-label-70.tar.bz2) checks that other labeled codecs remain expressly unsupported.
 
 Stock tar accepts both label-only remainders as valid empty archives.
 Its --test-label on a member-free PAX global label returns no matching
 label even for a stock-created empty PAX archive; the exact original
 label record is nevertheless retained, without re-encoding.
+
+### Swap2 / Swap4 byte-order filters
+
+Both original fixtures were written by stock 7-Zip 26.06 from
+`probe.bin` (8,388,611 bytes) and `tiny.bin` (bytes 0 through 6). The
+probe repeats the 65,537-byte pattern `((i * 137) XOR (i >> 4)) & 255`
+for i = 0…65,536, truncated to 8 MiB + 3 bytes. SHA-256:
+`b38026571d0d413a26ebafc1ebd5f40d0cfafe50a6eeca5758a49c10e8002d49`.
+
+```sh
+7zz a -t7z -m0=Swap2 -m1=LZMA2:d=64k -ms=off swap2.7z probe.bin tiny.bin
+7zz a -t7z -m0=Swap4 -m1=Deflate64 -ms=off -p'molt-swap-test' -mhe=on swap4.7z probe.bin tiny.bin
+```
+
+The fixture password is public. The native test verifies arbitrary
+chunk boundaries, unchanged short final words, real stock Swap2
+CRC/size and packed consumption, and the encrypted Swap4 coder plan.
+The filters reject nonempty coder properties or invented start
+positions. No third-party implementation code was copied.
+
+The encrypted companions use the same deterministic 65-file corpus
+and vendor command with `-pfixture-copy` and either `-m0` or `-m5`.
+The password is public and fixture-only. Each of the 64 encrypted copy
+records has its own CRC-checked header, password verifier, IV and keyed
+checksum of the empty packed stream; its earlier independent encrypted
+source supplies the authenticated logical bytes. Wrong or absent
+credentials and a damaged reference MAC with a valid header CRC must
+be refused without modifying the archive or output.

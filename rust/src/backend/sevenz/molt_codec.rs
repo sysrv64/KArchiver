@@ -26,6 +26,66 @@ impl<R: std::io::Read> std::io::Read for Ppmd7Input<R> {
     }
 }
 
+// Swap2/Swap4 reverse complete fixed-width words in the decoded stream.
+// A short final word stays byte-for-byte unchanged. Read-ahead is bounded
+// and independent of caller chunk boundaries (including a one-byte sink).
+pub(crate) struct SwapReader<R> {
+    inner: R,
+    width: usize,
+    buffer: Box<[u8; 65536]>,
+    position: usize,
+    end: usize,
+    eof: bool,
+}
+
+impl<R: std::io::Read> SwapReader<R> {
+    fn new(inner: R, width: usize) -> Self {
+        Self {
+            inner,
+            width,
+            buffer: Box::new([0; 65536]),
+            position: 0,
+            end: 0,
+            eof: false,
+        }
+    }
+}
+
+impl<R: std::io::Read> std::io::Read for SwapReader<R> {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        if out.is_empty() {
+            return Ok(0);
+        }
+        if self.position == self.end {
+            if self.eof {
+                return Ok(0);
+            }
+            self.position = 0;
+            self.end = 0;
+            // Full buffer length is divisible by either word width. An
+            // incomplete word can only appear after genuine decoder EOF.
+            while self.end < self.buffer.len() {
+                match self.inner.read(&mut self.buffer[self.end..]) {
+                    Ok(0) => {
+                        self.eof = true;
+                        break;
+                    }
+                    Ok(n) => self.end += n,
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(e) => return Err(e),
+                }
+            }
+            for word in self.buffer[..self.end].chunks_exact_mut(self.width) {
+                word.reverse();
+            }
+        }
+        let count = out.len().min(self.end - self.position);
+        out[..count].copy_from_slice(&self.buffer[self.position..self.position + count]);
+        self.position += count;
+        Ok(count)
+    }
+}
+
 pub(crate) enum MoltSevenZDecoder<R: std::io::Read> {
     Copy(Box<MoltBuf<R>>),
     Deflate(Box<flate2::bufread::DeflateDecoder<MoltBuf<R>>>),
@@ -37,6 +97,7 @@ pub(crate) enum MoltSevenZDecoder<R: std::io::Read> {
     Ppmd7(Box<ppmd_rust::Ppmd7Decoder<Ppmd7Input<MoltBuf<R>>>>, u64),
     Bcj(Box<lzma_rust2::filter::bcj::BcjReader<Box<Self>>>),
     Delta(Box<lzma_rust2::filter::delta::DeltaReader<Box<Self>>>),
+    Swap(Box<SwapReader<Box<Self>>>),
 }
 
 impl<R: std::io::Read> std::io::Read for MoltSevenZDecoder<R> {
@@ -65,6 +126,7 @@ impl<R: std::io::Read> std::io::Read for MoltSevenZDecoder<R> {
             }
             Self::Bcj(reader) => reader.read(out),
             Self::Delta(reader) => reader.read(out),
+            Self::Swap(reader) => reader.read(out),
         }
     }
 }
@@ -128,6 +190,7 @@ impl<R: std::io::Read> MoltSevenZDecoder<R> {
             Self::Ppmd7(reader, _) => &mut reader.get_mut().0,
             Self::Bcj(reader) => reader.inner_mut().input(),
             Self::Delta(reader) => reader.inner_mut().input(),
+            Self::Swap(reader) => reader.inner.input(),
         }
     }
 
@@ -145,6 +208,12 @@ impl<R: std::io::Read> MoltSevenZDecoder<R> {
             Self::Deflate64(mut reader) => reader.inner_mut().buffer().is_empty().then_some(()),
             Self::Bcj(reader) => reader.into_inner().verify_finished(),
             Self::Delta(reader) => reader.into_inner().verify_finished(),
+            Self::Swap(reader) => {
+                if !reader.eof || reader.position != reader.end {
+                    return None;
+                }
+                reader.inner.verify_finished()
+            }
             _ => Some(()), // pump_decoder_checked checked the outer buffer.
         }
     }
@@ -168,6 +237,12 @@ impl<R: std::io::Read> MoltSevenZDecoder<R> {
             -6 => BcjReader::new_sparc(reader, offset),
             -7 => BcjReader::new_ia64(reader, offset),
             -8 => BcjReader::new_riscv(reader, offset),
+            -9 | -10 => {
+                return Some(Self::Swap(Box::new(SwapReader::new(
+                    reader,
+                    if tag == -9 { 2 } else { 4 },
+                ))));
+            }
             _ => return None,
         };
         Some(Self::Bcj(Box::new(bcj)))

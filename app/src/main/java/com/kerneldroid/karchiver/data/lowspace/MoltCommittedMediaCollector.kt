@@ -41,6 +41,15 @@ internal class MoltCommittedMediaCollector(volumeRoots: List<File>, limit: Int =
                 path.getName(i).toString().equals("Android", ignoreCase = true) &&
                     path.getName(i + 1).toString().lowercase(java.util.Locale.ROOT) in setOf("data", "obb", "sandbox")
             }) return@runCatching false
+        // Do not ask a media provider to index files whose user explicitly
+        // excluded the enclosing directory. An unreadable marker is also not
+        // proof of absence. Repeat on pathsForScan in case one was added.
+        var ancestor = path.parent
+        while (ancestor != null && ancestor.startsWith(root)) {
+            if (!Files.notExists(ancestor.resolve(".nomedia"), LinkOption.NOFOLLOW_LINKS)) return@runCatching false
+            if (ancestor == root) break
+            ancestor = ancestor.parent
+        }
         true
     }.getOrDefault(false)
 }

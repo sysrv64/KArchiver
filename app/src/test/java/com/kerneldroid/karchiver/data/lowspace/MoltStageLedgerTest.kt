@@ -1,10 +1,14 @@
 package com.kerneldroid.karchiver.data.lowspace
 
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
+import java.util.Properties
+import java.util.UUID
 import java.util.zip.CRC32
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
@@ -124,6 +128,86 @@ class MoltStageLedgerTest {
         f.ledger().reclaim(f.scope())
         assertArrayEquals(snapshot, ticket.file.readBytes())
         assertTrue(record.exists())
+    }
+
+    @Test fun aMissingPathOnAnAbsentOrReplacedParentDoesNotDiscardOwnershipEvidence() {
+        val f = fixture()
+        val ticket = stage(f, "final", 64)
+        val bytes = ticket.file.readBytes()
+        val original = File(f.root.parentFile, "detached-${f.root.name}")
+        Files.move(f.root.toPath(), original.toPath(), StandardCopyOption.ATOMIC_MOVE)
+        val detached = File(original, ticket.file.name)
+        // Unmounted / absent root: the missing path is not proof the payload went away.
+        f.ledger().reclaim(f.scope())
+        assertEquals(1, f.records().size)
+        assertArrayEquals(bytes, detached.readBytes())
+        // Another directory on the *same device* can occupy the old mount path.
+        assertTrue(f.root.mkdir())
+        f.ledger().reclaim(f.scope())
+        assertEquals(1, f.records().size)
+        assertArrayEquals(bytes, detached.readBytes())
+        assertTrue(f.root.delete())
+        Files.move(original.toPath(), f.root.toPath(), StandardCopyOption.ATOMIC_MOVE)
+        f.ledger().reclaim(f.scope())
+        assertFalse(ticket.file.exists())
+        assertTrue(f.records().isEmpty())
+    }
+
+    @Test fun aSaturatedLedgerCanReclaimOnlyExactOwnedEvidenceAndNamesTheRemainingLimit() {
+        val f = fixture()
+        val genuine = stage(f, "owned", 64)
+        val malformed = File(f.records().single().parentFile, "${UUID.randomUUID()}.ticket").apply {
+            writeText("bad checksum; do not remove")
+        }
+        val unowned = File(f.root, ".karchiver-unowned.kpart").apply { writeText("preserve this") }
+        val small = MoltStageLedger(f.journal, 1)
+        small.reclaim(f.scope()) // two records exceed the cap, but one exact cleanup is safe
+        assertFalse(genuine.file.exists())
+        assertEquals(listOf(malformed), f.records())
+        assertEquals("preserve this", unowned.readText())
+        val refusal = assertThrows(LowSpaceException::class.java) {
+            small.create(f.scope(), File(f.root, "another"), 32).channel.close()
+        }
+        assertEquals(LowSpaceFailure.STAGING_EVIDENCE_LIMIT, refusal.failure)
+        assertEquals(listOf(unowned), f.root.listFiles()?.toList())
+        assertEquals("bad checksum; do not remove", malformed.readText())
+    }
+
+    @Test fun oldVersionOneTicketsStillReclaimProvedPayloadsInTheirExactScope() {
+        val f = fixture()
+        val ticket = stage(f, "legacy", 64)
+        downgradeToVersionOne(f.records().single())
+        f.ledger().reclaim(f.scope())
+        assertFalse(ticket.file.exists())
+        assertTrue(f.records().isEmpty())
+    }
+
+    @Test fun legacyMissingNameRetainsEvidenceOutsideExactScopeAndOnAnAbsentParent() {
+        val f = fixture()
+        val generation = "a".repeat(64)
+        val ticket = stage(f, "legacy", 64, generation)
+        val record = f.records().single()
+        downgradeToVersionOne(record)
+        assertTrue(ticket.file.delete()) // Model successful publication with an unretired private ticket.
+        f.ledger().reclaim(f.scope("b".repeat(64)))
+        assertTrue(record.exists()) // V1 lacks an independent parent binding across scopes.
+        val detached = File(f.root.parentFile, "detached-legacy-${f.root.name}")
+        Files.move(f.root.toPath(), detached.toPath(), StandardCopyOption.ATOMIC_MOVE)
+        f.ledger().reclaim(f.scope(generation))
+        assertTrue(record.exists()) // Even the exact scope cannot prove absence on an unavailable parent.
+        Files.move(detached.toPath(), f.root.toPath(), StandardCopyOption.ATOMIC_MOVE)
+        f.ledger().reclaim(f.scope(generation))
+        assertFalse(record.exists()) // Compatibility: exact scope and live same-device canonical parent.
+    }
+
+    private fun downgradeToVersionOne(file: File) {
+        val body = file.readBytes().copyOfRange(65, file.length().toInt())
+        val properties = Properties().apply { load(ByteArrayInputStream(body)) }
+        properties.setProperty("version", "1")
+        properties.remove("parentDevice")
+        properties.remove("parentInode")
+        val legacyBody = ByteArrayOutputStream().apply { properties.store(this, "legacy") }.toByteArray()
+        file.writeBytes((sha256Hex(legacyBody) + "\n").toByteArray(Charsets.US_ASCII) + legacyBody)
     }
 
     @Test fun exactMarkerOverheadNeverLeaksIntoRealZeroAlignedAndUnalignedZipFiles() {

@@ -71,7 +71,8 @@ enum class LowSpaceFailure {
     DIFFERENT_VOLUME,
     CANCELLED,
     IO_ERROR,
-    ARCHIVE_SERVICE_BUSY
+    ARCHIVE_SERVICE_BUSY,
+    STAGING_EVIDENCE_LIMIT
 }
 
 data class LowSpaceLimits(

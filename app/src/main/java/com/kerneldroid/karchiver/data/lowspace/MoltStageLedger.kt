@@ -1,5 +1,9 @@
 package com.kerneldroid.karchiver.data.lowspace
 
+import android.os.Build
+import android.system.Os
+import android.system.OsConstants
+
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -28,13 +32,17 @@ import java.util.UUID
  * operation lock against the exact selected job/actor/destination. External
  * writers that ignore this lock can still race any pathname operation.
  */
-internal class MoltStageLedger(private val journalDir: File) {
+internal class MoltStageLedger(private val journalDir: File, private val recordLimit: Int) {
+    constructor(journalDir: File) : this(journalDir, MAX_RECORDS)
+
+    init { require(recordLimit in 1..MAX_RECORDS) }
     internal data class Scope(
         val archive: File, val sourceId: String, val root: File, val generation: String?
     )
     internal data class Ticket(
         val id: String, val scope: Scope, val file: File, val target: File?,
-        val identity: DirectSourceIdentity, val length: Long, val marker: ByteArray
+        val identity: DirectSourceIdentity, val length: Long, val marker: ByteArray,
+        val parentIdentity: DirectSourceIdentity? = null // V1 records predate directory binding.
     )
     internal data class Created(val ticket: Ticket, val channel: FileChannel) {
         val file: File get() = ticket.file
@@ -57,16 +65,20 @@ internal class MoltStageLedger(private val journalDir: File) {
         }
         ensureDirectory()
         if (records < 0) records = boundedRecordCount()
-        if (records >= MAX_RECORDS) throw LowSpaceException(
-            LowSpaceFailure.IO_ERROR, "Molt staging evidence storage is full; resolve orphan staging files"
+        if (records >= recordLimit) evidenceLimit()
+        val parentIdentity = directoryIdentity(parent) ?: throw LowSpaceException(
+            LowSpaceFailure.UNSAFE_PATH, "Cannot identify the Molt staging directory"
         )
         val channel = FileChannel.open(file.toPath(), StandardOpenOption.CREATE_NEW,
             StandardOpenOption.READ, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS)
         var ticket: Ticket? = null
         try {
             val identity = directNamedIdentity(file)
+            if (identity.device != parentIdentity.device || directoryIdentity(parent) != parentIdentity) {
+                throw LowSpaceException(LowSpaceFailure.VERIFY_FAILED, "Molt staging directory changed before journaling")
+            }
             val marker = ByteArray(MARKER_BYTES).also(rng::nextBytes)
-            val recorded = Ticket(id, scope, file, target, identity, length, marker)
+            val recorded = Ticket(id, scope, file, target, identity, length, marker, parentIdentity)
             ticket = recorded
             persist(recorded)
             records++
@@ -119,7 +131,7 @@ internal class MoltStageLedger(private val journalDir: File) {
                 MoltFileTimes.NewFileTimestamp(ticket.identity, modifiedMillis).restore(ticket.file, ticket.length)
             }
             src.sync()
-            if (src.length != ticket.length || !src.verifyNamedSource()) {
+            if (src.length != ticket.length || !src.verifyNamedSource() || !parentMatches(ticket, allowLegacy = true)) {
                 throw LowSpaceException(LowSpaceFailure.VERIFY_FAILED, "Molt staged marker removal was not confirmed")
             }
         }
@@ -132,12 +144,13 @@ internal class MoltStageLedger(private val journalDir: File) {
     fun abort(ticket: Ticket) {
         val path = ticket.file.toPath()
         if (Files.notExists(path, LinkOption.NOFOLLOW_LINKS)) {
-            forget(ticket)
+            if (confirmedMissing(ticket, allowLegacy = true)) forget(ticket)
             return
         }
         if (!matches(ticket)) return
         withOwnedFile(ticket, writable = false) { src ->
-            if (!hasMarker(src, ticket) || !src.verifyNamedSource() || !validPaths(ticket.scope, ticket.file, ticket.target, ticket.id)) {
+            if (!hasMarker(src, ticket) || !src.verifyNamedSource() || !validPaths(ticket.scope, ticket.file, ticket.target, ticket.id) ||
+                !parentMatches(ticket, allowLegacy = true)) {
                 return@withOwnedFile
             }
             Files.delete(path)
@@ -148,7 +161,7 @@ internal class MoltStageLedger(private val journalDir: File) {
 
     @Synchronized
     fun forgetPublished(ticket: Ticket) {
-        if (Files.notExists(ticket.file.toPath(), LinkOption.NOFOLLOW_LINKS)) forget(ticket)
+        if (confirmedMissing(ticket, allowLegacy = true)) forget(ticket)
     }
 
     /** Scans only bounded private ledger files, never arbitrary output names.
@@ -156,40 +169,77 @@ internal class MoltStageLedger(private val journalDir: File) {
      * marker mismatch and unreadable paths preserve evidence without writes. */
     @Synchronized
     fun reclaim(scope: Scope) {
-        if (Files.notExists(directory.toPath(), LinkOption.NOFOLLOW_LINKS)) return
+        if (Files.notExists(directory.toPath(), LinkOption.NOFOLLOW_LINKS)) {
+            records = -1
+            return
+        }
         if (!privateDirectory()) throw LowSpaceException(LowSpaceFailure.JOURNAL_CORRUPT, "Unsafe Molt staging evidence folder")
         records = boundedRecordCount()
+        // A bounded pass can retire exact owned evidence even at capacity.
+        // Never enumerate beyond the cap or interpret arbitrary output names.
         val names = Files.newDirectoryStream(directory.toPath(), "*.ticket").use { stream ->
-            stream.asSequence().take(MAX_RECORDS + 1).toList()
+            stream.asSequence().take(recordLimit + 1).toList()
         }
-        if (names.size > MAX_RECORDS) throw LowSpaceException(LowSpaceFailure.IO_ERROR, "Oversized Molt staging evidence")
         for (path in names) {
             val ticket = runCatching { load(path.toFile()) }.getOrNull() ?: continue
-            // A missing temp name cannot conceal a live payload. Forget
-            // only this private record, not any output.
+            val sameScope = ticket.scope == scope
             if (Files.notExists(ticket.file.toPath(), LinkOption.NOFOLLOW_LINKS)) {
-                forget(ticket)
+                // A disconnected or replaced directory can make a live
+                // temporary appear absent. Keep that ownership evidence.
+                if (confirmedMissing(ticket, allowLegacy = sameScope)) runCatching { forget(ticket) }
                 continue
             }
-            if (ticket.scope.archive != scope.archive || ticket.scope.sourceId != scope.sourceId ||
-                ticket.scope.root != scope.root || ticket.scope.generation != scope.generation
-            ) continue
+            if (!sameScope) continue
             // Any I/O or ownership failure preserves the record.
             runCatching { abort(ticket) }
         }
+        if (Files.notExists(directory.toPath(), LinkOption.NOFOLLOW_LINKS)) {
+            records = -1
+            return
+        }
+        records = boundedRecordCount()
         removeEmptyDirectory()
+        if (records > recordLimit) evidenceLimit()
     }
+
+    private fun evidenceLimit(): Nothing = throw LowSpaceException(
+        LowSpaceFailure.STAGING_EVIDENCE_LIMIT, "Molt staging evidence is full; unknown payloads and records were preserved"
+    )
+
+    private fun directoryIdentity(parent: File): DirectSourceIdentity? = runCatching {
+        if (!canonical(parent)) return@runCatching null
+        if (Build.VERSION.SDK_INT > 0) {
+            val stat = Os.lstat(parent.path)
+            if (!OsConstants.S_ISDIR(stat.st_mode)) return@runCatching null
+            DirectSourceIdentity(stat.st_dev, stat.st_ino)
+        } else {
+            val stat = Files.readAttributes(parent.toPath(), "unix:dev,ino,isDirectory", LinkOption.NOFOLLOW_LINKS)
+            if (stat["isDirectory"] != true) return@runCatching null
+            DirectSourceIdentity((stat["dev"] as Number).toLong(), (stat["ino"] as Number).toLong())
+        }
+    }.getOrNull()
+
+    private fun parentMatches(ticket: Ticket, allowLegacy: Boolean): Boolean {
+        val parent = ticket.file.parentFile ?: return false
+        val actual = directoryIdentity(parent) ?: return false
+        if (actual.device != ticket.identity.device) return false
+        return ticket.parentIdentity?.let { it == actual } ?: allowLegacy
+    }
+
+    private fun confirmedMissing(ticket: Ticket, allowLegacy: Boolean): Boolean =
+        parentMatches(ticket, allowLegacy) && Files.notExists(ticket.file.toPath(), LinkOption.NOFOLLOW_LINKS) &&
+            parentMatches(ticket, allowLegacy)
 
     private fun matches(ticket: Ticket): Boolean = runCatching {
         withOwnedFile(ticket, writable = false) { it.verifyNamedSource() }
     }.getOrDefault(false)
 
     private inline fun <T> withOwnedFile(ticket: Ticket, writable: Boolean, action: (LowSpaceArchiveAccess) -> T): T {
-        if (!validPaths(ticket.scope, ticket.file, ticket.target, ticket.id)) throw LowSpaceException(
+        if (!validPaths(ticket.scope, ticket.file, ticket.target, ticket.id) || !parentMatches(ticket, allowLegacy = true)) throw LowSpaceException(
             LowSpaceFailure.UNSAFE_PATH, "Molt staging path changed"
         )
         return openDirectLowSpaceArchive(ticket.file, writable, ticket.identity.toString()).use { source ->
-            if (!hasMarker(source, ticket) || !source.verifyNamedSource()) throw LowSpaceException(
+            if (!hasMarker(source, ticket) || !source.verifyNamedSource() || !parentMatches(ticket, allowLegacy = true)) throw LowSpaceException(
                 LowSpaceFailure.VERIFY_FAILED, "Molt ownership marker changed"
             )
             action(source)
@@ -242,13 +292,13 @@ internal class MoltStageLedger(private val journalDir: File) {
         // The exact private namespace is bounded; malformed files still cost
         // a slot so an unbounded scan cannot be induced by a damaged ledger.
         return Files.newDirectoryStream(directory.toPath(), "*.ticket").use { stream ->
-            stream.asSequence().take(MAX_RECORDS + 1).count()
+            stream.asSequence().take(recordLimit + 1).count()
         }
     }
 
     private fun persist(ticket: Ticket) {
         val props = Properties().apply {
-            setProperty("version", "1")
+            setProperty("version", "2")
             setProperty("id", ticket.id)
             setProperty("archive", ticket.scope.archive.path)
             setProperty("sourceId", ticket.scope.sourceId)
@@ -260,6 +310,9 @@ internal class MoltStageLedger(private val journalDir: File) {
             // not persist a hidden archive member's unpublished name.
             setProperty("device", ticket.identity.device.toString())
             setProperty("inode", ticket.identity.inode.toString())
+            val parentIdentity = checkNotNull(ticket.parentIdentity)
+            setProperty("parentDevice", parentIdentity.device.toString())
+            setProperty("parentInode", parentIdentity.inode.toString())
             setProperty("length", ticket.length.toString())
             setProperty("marker", ticket.marker.toHex())
         }
@@ -297,7 +350,12 @@ internal class MoltStageLedger(private val journalDir: File) {
         val body = bytes.copyOfRange(65, bytes.size)
         if (String(bytes, 0, 64, StandardCharsets.US_ASCII) != sha256Hex(body)) throw IOException("Molt stage checksum mismatch")
         val p = Properties().apply { load(ByteArrayInputStream(body)) }
-        require(p.stringPropertyNames() == FIELDS && p.getProperty("version") == "1" && p.getProperty("id") == id)
+        val version = p.getProperty("version")
+        require(p.getProperty("id") == id && when (version) {
+            "1" -> p.stringPropertyNames() == FIELDS
+            "2" -> p.stringPropertyNames() == FIELDS + setOf("parentDevice", "parentInode")
+            else -> false
+        })
         val generation = p.getProperty("generation").let {
             if (it == "fresh:$id") null else it.takeIf { value -> value.length == 64 && value.all(::hex) }
                 ?: throw IOException("Invalid Molt stage generation")
@@ -308,9 +366,12 @@ internal class MoltStageLedger(private val journalDir: File) {
             ?: throw IOException("Invalid Molt stage payload size")
         val marker = p.getProperty("marker")
         require(marker.length == 2 * MARKER_BYTES && marker.all(::hex))
-        val ticket = Ticket(id, scope, File(p.getProperty("file")), null,
-            DirectSourceIdentity(p.getProperty("device").toLong(), p.getProperty("inode").toLong()), length,
-            ByteArray(MARKER_BYTES) { marker.substring(2 * it, 2 * it + 2).toInt(16).toByte() })
+        val identity = DirectSourceIdentity(p.getProperty("device").toLong(), p.getProperty("inode").toLong())
+        val parentIdentity = if (version == "2") DirectSourceIdentity(
+            p.getProperty("parentDevice").toLong(), p.getProperty("parentInode").toLong()
+        ).also { require(it.device == identity.device) } else null
+        val ticket = Ticket(id, scope, File(p.getProperty("file")), null, identity, length,
+            ByteArray(MARKER_BYTES) { marker.substring(2 * it, 2 * it + 2).toInt(16).toByte() }, parentIdentity)
         if (!validPaths(scope, ticket.file, ticket.target, id)) throw IOException("Invalid Molt staging paths")
         return ticket
     }

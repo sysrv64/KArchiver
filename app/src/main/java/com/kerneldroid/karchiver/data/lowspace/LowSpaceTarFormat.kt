@@ -41,9 +41,11 @@ internal data class RarCopySource(
     val memberStartOffset: Long,
     val dataOffset: Long,
     val size: Long,
-    val crc32: Long,
+    val crc32: Long?,
     val memberEndOffset: Long,
-    val encoded: Boolean
+    val encoded: Boolean,
+    /** Original reference's independently authenticated empty-data MAC and password record. */
+    val verifier: ByteArray? = null
 )
 
 internal class TarSparseLayout(
@@ -168,8 +170,8 @@ internal object LowSpaceTarFormat {
                     // GNU tar's single leading volume label is archive
                     // metadata, not a file or a path. Preserve its exact
                     // checksummed header, even after extracting every member.
-                    // A compressed stream cannot retain this physical prefix.
-                    if (forward != null || offset != 0L || headerSize != 0L ||
+                    // Only the verified gzip profile can retain its decoded prefix.
+                    if ((forward != null && !forward.permitsVolumeLabel) || offset != 0L || headerSize != 0L ||
                         header[0] == 0.toByte() || (157 until 257).any { header[it] != 0.toByte() } ||
                         (257 until 265).any { header[it] != 0.toByte() }
                     ) throw LowSpaceException(LowSpaceFailure.UNSUPPORTED_METHOD, "Unsupported TAR volume label layout")
@@ -201,12 +203,20 @@ internal object LowSpaceTarFormat {
                         if (typeFlag == 'x') pendingLocalHeaders++
                         val global = typeFlag == 'g'
                         val label = parsePaxRecords(data, global = global, out = if (global) paxGlobal else pendingPaxLocal,
-                            sparse00 = pendingPax00, allowLeadingLabel = forward == null && offset == 0L &&
-                                nextOffset <= MAX_LABEL_PREFIX)
+                            sparse00 = pendingPax00, allowLeadingLabel = (forward == null || forward.permitsVolumeLabel) &&
+                                offset == 0L && nextOffset <= MAX_LABEL_PREFIX)
                         if (label) {
                             // The actual GNU PAX writer emits this one global
                             // record on its own. Do not group it with a member.
-                            labelPrefix = LowSpaceZipFormat.readBytes(source, 0L, nextOffset.toInt())
+                            // Also works with the forward-only gzip view:
+                            // preserve header, exact record bytes and any
+                            // physical padding without rewinding the decoder.
+                            labelPrefix = ByteArray(nextOffset.toInt())
+                            header.copyInto(labelPrefix)
+                            data.copyInto(labelPrefix, TAR_BLOCK_INT)
+                            val padding = labelPrefix.size - TAR_BLOCK_INT - data.size
+                            if (padding != 0) source.readFully(dataOffset + data.size, labelPrefix,
+                                TAR_BLOCK_INT + data.size, padding)
                             pendingStartOffset = null
                             pendingMetadataHeaders = 0
                             pendingMetadataBytes = 0L
