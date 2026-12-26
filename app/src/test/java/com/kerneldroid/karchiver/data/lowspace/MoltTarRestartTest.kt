@@ -137,7 +137,7 @@ class MoltTarRestartTest {
         }
     }
 
-    @Test fun unalignedOrSizedZstdBlocksRemainIndivisible() {
+    @Test fun checkedOrOversizedCarryZstdBlocksNowRetireARealSuffix() {
         assumeTrue(LowSpaceRustBridge.isAvailable())
         for (name in listOf("unaligned-blocks.tar.zst", "sized-checksum-blocks.tar.zst")) {
             val archive = File(tmp.newFolder(), name).apply { writeBytes(fixture(name)) }
@@ -145,8 +145,22 @@ class MoltTarRestartTest {
             val engine = LowSpaceZipEngine(tmp.newFolder())
             val plan = engine.inspect(archive, dest)
             assertTrue("$name $plan", plan.eligible)
-            assertEquals(plan.normalRequiredBytes, plan.lowSpaceRequiredBytes)
-            assertTrue(engine.run(archive, dest, deleteEmptyZip = false) is LowSpaceRunResult.Completed)
+            if (name == "unaligned-blocks.tar.zst") {
+                // A real suffix cut is not automatically a smaller peak.
+                // This tiny fixture needs a large carried TAR record; both
+                // durable WAL windows must be charged before any retirement.
+                assertTrue("large carry must not advertise a false saving: $plan",
+                    plan.lowSpaceRequiredBytes >= plan.normalRequiredBytes)
+            } else {
+                assertTrue("$name $plan", plan.lowSpaceRequiredBytes < plan.normalRequiredBytes)
+            }
+            val pause = AtomicBoolean()
+            engine.committedOutputObserver = { pause.set(true) }
+            assertTrue(engine.run(archive, dest, deleteEmptyZip = false, isCancelled = pause::get) is LowSpaceRunResult.Paused)
+            val kept = if (name == "sized-checksum-blocks.tar.zst") 2 else 1
+            assertEquals(kept, engine.loadPendingJob()?.remainingEntries)
+            assertTrue(archive.length() < fixture(name).size)
+            assertTrue(engine.resumePendingJob() is LowSpaceRunResult.Completed)
             for (i in 0..2) assertArrayEquals(payload(i), File(dest, "part-$i.dat").readBytes())
         }
     }

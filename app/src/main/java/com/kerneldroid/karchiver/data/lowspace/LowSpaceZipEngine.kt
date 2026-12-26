@@ -806,7 +806,8 @@ class LowSpaceZipEngine(
                 val after = (cut?.boundary ?: 0L) + (cut?.marker?.size ?: markerBytes)
                 val costs = parsed.entries.subList(start, retained)
                     .map { if (it.isDirectory) 0L else blockBytes(it.size) }
-                peak.append(costs.sum(), (packedSize - after).coerceAtLeast(0), costs.max())
+                val wal = projectedTarWal(cut)
+                peak.append(costs.sum(), (packedSize - after).coerceAtLeast(0), costs.max(), temporary = wal)
                 packedSize = after
                 retained = start
             }
@@ -1914,11 +1915,12 @@ class LowSpaceZipEngine(
             val freeNow = queryFreeBytes(destCanonical)
             val oldSize = parsedSize
             requireUnchangedFile(archiveCanonical, sourceId, src, oldSize)
-            val reserve = computeReserveBytes(0L, oldSize)
+            val frameCut = frame?.frameCut(retained, oldSize)
+            val wal = projectedTarWal(frameCut)
+            val reserve = safeAdd(computeReserveBytes(0L, oldSize), wal)
             val window = MoltBatchWindow(freeNow, reserve)
             val batch = ArrayList<StoredMember>()
             var end = retained
-            val frameCut = frame?.frameCut(retained, oldSize)
             if (frame != null) {
                 // Stateful frames remain indivisible. A proved independent
                 // frame restart may retire only the complete TAR-record suffix.
@@ -1995,13 +1997,16 @@ class LowSpaceZipEngine(
             if (newSize >= oldSize) {
                 throw LowSpaceException(LowSpaceFailure.BAD_FORMAT, "$kind tail has no complete member to reclaim")
             }
+            val frameHeader = frameCut?.prefix ?: byteArrayOf()
             val oldPrefix = recoveryCut?.original ?:
-                if (sevenZ) LowSpaceZipFormat.readBytes(src, 0, LowSpaceSevenZ.PREFIX_SIZE)
+                if (frameHeader.isNotEmpty()) LowSpaceZipFormat.readBytes(src, 0, frameHeader.size)
+                else if (sevenZ) LowSpaceZipFormat.readBytes(src, 0, LowSpaceSevenZ.PREFIX_SIZE)
                 else if (kind == LowSpaceFormatKind.TAR) parsed.tarLabelPrefix else byteArrayOf()
             if (kind == LowSpaceFormatKind.TAR && parsed.tarLabelPrefix.isNotEmpty() && !prefixMatches(src, parsed.tarLabelPrefix)) {
                 throw LowSpaceException(LowSpaceFailure.SOURCE_CHANGED, "TAR volume label changed")
             }
-            if (hasRecoveryCut && queryFreeBytes(journalDir) < 2L * trailer.size + MIN_RESERVE_BYTES) {
+            if ((hasRecoveryCut || wal > 0L) &&
+                queryFreeBytes(journalDir) < maxOf(wal, 2L * trailer.size) + MIN_RESERVE_BYTES) {
                 throw LowSpaceException(LowSpaceFailure.INSUFFICIENT_SPACE, "Not enough space to journal the replacement recovery record")
             }
             // A file-copy reference depends on the earlier original packed
@@ -2037,7 +2042,7 @@ class LowSpaceZipEngine(
             // compressed byte for independently framed TAR cuts. This scan
             // proves complete old-source equality against decoded preflight.
             val framedSnapshot = if (frameCut != null) captureHiddenCutSource(
-                src, boundary, newSize, oldSize, trailer, checkNotNull(frame).packedDigest, isCancelled
+                src, boundary, newSize, oldSize, trailer, checkNotNull(frame).packedDigest, isCancelled, frameHeader
             ) else null
             val brotliSnapshot = expectedBrotliSha?.let {
                 captureSevenZRestartSource(src, boundary, newSize, oldSize, newRetained,
@@ -2362,7 +2367,7 @@ class LowSpaceZipEngine(
                     formatKind = kind,
                     outputs = evidence.values.toList(),
                     prefix = recoveryCut?.replacement ?: sevenZTrailer?.prefix ?:
-                        if (kind == LowSpaceFormatKind.TAR) parsed.tarLabelPrefix else byteArrayOf(),
+                        if (kind == LowSpaceFormatKind.TAR) parsed.tarLabelPrefix else frameHeader,
                     oldPrefix = oldPrefix,
                     historySha = snapshot.historySha,
                     historyStart = historyStart,
@@ -2781,6 +2786,14 @@ class LowSpaceZipEngine(
      * frame restart must coincide with the exact first removed TAR record;
      * all removed logical member hashes (including sparse zeros) must match.
      * Already-shortened sources cannot re-prove removed bytes retrospectively. */
+    private fun compressedMarkerLimit(kind: LowSpaceFormatKind): Int = when (kind) {
+        LowSpaceFormatKind.TAR_GZ -> maxOf(MoltFrame.maxLabelTrailer, MoltGzipProjection.markerLimit)
+        LowSpaceFormatKind.TAR_XZ -> MoltXzProjection.markerLimit
+        LowSpaceFormatKind.TAR_ZST -> MoltZstdProjection.markerLimit
+        LowSpaceFormatKind.TAR_BZ2 -> MoltBzipProjection.MARKER_LIMIT
+        else -> checkNotNull(MoltFrame.trailer(kind)).size
+    }
+
     private fun verifyFrameRecoveryMembers(
         original: RandomAccessSource, intent: CutIntent, archiveName: String, expectedLabel: ByteArray,
         isCancelled: () -> Boolean
@@ -2792,7 +2805,7 @@ class LowSpaceZipEngine(
             val retained = intent.remainingEntries
             if (retained !in 0 until layout.entries.size ||
                 (retained > 0 && !frame.provesFrameCut(retained, intent.boundary,
-                    checkNotNull(intent.replacement.smallBytes(MoltFrame.maxLabelTrailer))))) {
+                    checkNotNull(intent.replacement.smallBytes(compressedMarkerLimit(intent.formatKind))), intent.prefix))) {
                 throw LowSpaceException(LowSpaceFailure.JOURNAL_CORRUPT, "Compressed frame cut boundary or remaining member count")
             }
             verifyStoredOutputProofs(layout.entries.drop(retained), checkNotNull(intent.outputs), "Compressed frame",
@@ -2861,18 +2874,17 @@ class LowSpaceZipEngine(
                 intent.remainingEntries > 0 && intent.boundary > 0 &&
                 intent.historySha.isNotEmpty() && intent.historyStart == 0L && intent.historyHeaderBytes == 0
             if ((!partialTar && (intent.remainingEntries != 0 || intent.boundary != 0L)) ||
-                intent.prefix.isNotEmpty() || intent.oldPrefix.isNotEmpty())
+                ((intent.prefix.isNotEmpty() || intent.oldPrefix.isNotEmpty()) &&
+                    !(partialTar && intent.formatKind == LowSpaceFormatKind.TAR_ZST &&
+                        MoltZstdProjection.validTransition(intent.oldPrefix, intent.prefix))))
                 throw LowSpaceException(LowSpaceFailure.JOURNAL_CORRUPT, "Invalid compressed frame restart evidence")
-            val maximum = when (intent.formatKind) {
-                LowSpaceFormatKind.TAR_GZ -> MoltFrame.maxLabelTrailer
-                LowSpaceFormatKind.TAR_ZST -> MoltZstdProjection.markerLimit
-                else -> frameTrailer.size
-            }
-            val marker = intent.replacement.smallBytes(maximum) ?: throw LowSpaceException(
+            val marker = intent.replacement.smallBytes(compressedMarkerLimit(intent.formatKind)) ?: throw LowSpaceException(
                 LowSpaceFailure.JOURNAL_CORRUPT, "Oversized compressed frame remainder")
             if (partialTar) {
                 if (!marker.contentEquals(frameTrailer) &&
                     !(intent.formatKind == LowSpaceFormatKind.TAR_GZ && MoltGzipProjection.validMarker(marker)) &&
+                    !(intent.formatKind == LowSpaceFormatKind.TAR_BZ2 && MoltBzipProjection.validMarker(marker)) &&
+                    !(intent.formatKind == LowSpaceFormatKind.TAR_XZ && MoltXzProjection.validMarker(marker, intent.boundary)) &&
                     !(intent.formatKind == LowSpaceFormatKind.TAR_ZST && MoltZstdProjection.validMarker(marker)))
                     throw LowSpaceException(LowSpaceFailure.JOURNAL_CORRUPT, "Invalid compressed TAR projection marker")
                 byteArrayOf()
@@ -3105,7 +3117,8 @@ class LowSpaceZipEngine(
      * expected ciphertext image. No extra pass over a large removed member,
      * and no plaintext names/keys in the commitment or its journal fields. */
     private fun captureHiddenCutSource(src: MutableSource, boundary: Long, newSize: Long, oldSize: Long,
-                                       trailer: ByteArray, expectedSha: String, isCancelled: () -> Boolean): HiddenCutSnapshot {
+                                       trailer: ByteArray, expectedSha: String, isCancelled: () -> Boolean,
+                                       frameHeader: ByteArray = byteArrayOf()): HiddenCutSnapshot {
         require(boundary >= 0L && boundary < newSize && newSize < oldSize && newSize - boundary == trailer.size.toLong())
         val whole = sha256Digest()
         val prefix = sha256Digest()
@@ -3125,7 +3138,16 @@ class LowSpaceZipEngine(
                 at += n
             }
         }
-        scan(0, boundary, prefix, retained = true)
+        if (frameHeader.isNotEmpty()) {
+            // Bind the exact original header to the verified source. History
+            // always hashes the final canonical header, including after a torn
+            // prefix write; the WAL verifies the before/after bytes separately.
+            require(frameHeader.size <= boundary)
+            whole.update(LowSpaceZipFormat.readBytes(src, 0L, frameHeader.size))
+            prefix.update(frameHeader)
+            next.update(frameHeader)
+        }
+        scan(frameHeader.size.toLong(), boundary, prefix, retained = true)
         scan(boundary, newSize, oldPatch)
         // Raw split sources must retain independently authenticated physical
         // part tails as well as the logical suffix. Feed the same ascending
@@ -3298,6 +3320,8 @@ class LowSpaceZipEngine(
                 throw LowSpaceException(LowSpaceFailure.JOURNAL_CORRUPT, "Invalid 7z restart history geometry")
             }
             hashSourceRange(src, LowSpaceSevenZ.PREFIX_SIZE.toLong(), boundary)
+        } else if (formatKind == LowSpaceFormatKind.TAR_ZST && normalizedPrefix.isNotEmpty()) {
+            hashSourceRange(TrailerView(src, 0, byteArrayOf(), src.length, normalizedPrefix), 0, boundary)
         } else hashSourceRange(src, 0, boundary) // v4 full retained-prefix commitment.
         if (actual != historySha) {
             throw LowSpaceException(LowSpaceFailure.SOURCE_CHANGED, "Retained archive history changed before cut")
@@ -4468,6 +4492,14 @@ class LowSpaceZipEngine(
         return bytes
     }
 
+    // Larger projected TAR markers need both durable WAL patches (the new
+    // bytes and the overwritten original window) before any cut. Do not
+    // change the established reserve for historic small markers.
+    private fun projectedTarWal(cut: MoltFrame.FrameCut?): Long {
+        val bytes = cut?.marker?.size ?: return 0L
+        return if (bytes > MoltFrame.maxLabelTrailer) 2L * blockBytes(bytes.toLong()) else 0L
+    }
+
     private fun computeReserveBytes(cdSize: Long, archiveSize: Long): Long {
         val dynamic = (archiveSize / 100L).coerceAtMost(MAX_RESERVE_BYTES)
         return maxOf(MIN_RESERVE_BYTES, cdSize * 2L + dynamic)
@@ -4578,11 +4610,11 @@ class LowSpaceZipEngine(
             private set
         private var reclaimedBytes = 0L
 
-        fun append(output: Long, reclaimed: Long, copyBytes: Long = output) {
+        fun append(output: Long, reclaimed: Long, copyBytes: Long = output, temporary: Long = 0) {
             val rounded = blockBytes(output)
             outputBytes += rounded
-            peakBytes = maxOf(peakBytes, outputBytes - reclaimedBytes)
-            copyPeakBytes = maxOf(copyPeakBytes, outputBytes - reclaimedBytes + blockBytes(copyBytes))
+            peakBytes = maxOf(peakBytes, outputBytes - reclaimedBytes + temporary)
+            copyPeakBytes = maxOf(copyPeakBytes, outputBytes - reclaimedBytes + temporary + blockBytes(copyBytes))
             credit(reclaimed)
         }
 

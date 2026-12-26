@@ -682,6 +682,7 @@ dependencies = [
  "tar",
  "tempfile",
  "thiserror",
+ "twox-hash",
  "walkdir 3.1.1",
  "zesven",
  "zip",

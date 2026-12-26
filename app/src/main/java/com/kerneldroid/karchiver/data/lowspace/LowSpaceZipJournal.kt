@@ -603,14 +603,20 @@ internal class LowSpaceZipJournal(private val dir: File) {
         if (MoltFrame.hasTarRestarts(formatKind) &&
             (boundary != 0L || job.remainingEntries != 0) &&
             (version != "4" || boundary <= 0L || job.remainingEntries <= 0 || outputs == null ||
-                historySha.isEmpty() || prefix.isNotEmpty() || oldPrefix.isNotEmpty() ||
+                historySha.isEmpty() || ((prefix.isNotEmpty() || oldPrefix.isNotEmpty()) &&
+                    !(formatKind == LowSpaceFormatKind.TAR_ZST && MoltZstdProjection.validTransition(oldPrefix, prefix))) ||
                 (!(formatKind == LowSpaceFormatKind.TAR_GZ && patchLen in MoltGzipProjection.markerSize..MoltGzipProjection.markerLimit) &&
+                    !(formatKind == LowSpaceFormatKind.TAR_BZ2 && patchLen in 21..MoltBzipProjection.MARKER_LIMIT) &&
+                    !(formatKind == LowSpaceFormatKind.TAR_XZ && patchLen in MoltXzProjection.minMarker..MoltXzProjection.markerLimit) &&
                     !(formatKind == LowSpaceFormatKind.TAR_ZST &&
                         (patchLen in 8..MoltZstdProjection.markerLimit ||
                             patchLen == MoltZstdProjection.endBlock.size && newPatchSha == sha256Hex(MoltZstdProjection.endBlock))) &&
                     (patchLen != checkNotNull(MoltFrame.trailer(formatKind)).size ||
                         newPatchSha != sha256Hex(checkNotNull(MoltFrame.trailer(formatKind)))))))
             throw corrupt("compressed TAR retained-prefix evidence")
+        if (formatKind == LowSpaceFormatKind.TAR_ZST && (oldPrefix.isNotEmpty() || prefix.isNotEmpty()) &&
+            (job.remainingEntries <= 0 || boundary <= 0 || !MoltZstdProjection.validTransition(oldPrefix, prefix)))
+            throw corrupt("Zstandard header transition")
         if (formatKind == LowSpaceFormatKind.RAR && (oldPrefix.isNotEmpty() || prefix.isNotEmpty())) {
             if (version != "5" || outputs == null || historyHeaderBytes != LowSpaceRar5.PREFIX_SIZE.toInt() ||
                 props.getProperty("suffixSha")?.isSha256() != true) throw corrupt("RAR prefix transition proof")
@@ -1034,6 +1040,7 @@ internal class LowSpaceZipJournal(private val dir: File) {
         if (value == null && kind != LowSpaceFormatKind.SEVEN_Z) return byteArrayOf()
         val size = value?.length ?: throw corrupt("missing prefix field")
         val permitted = when (kind) {
+            LowSpaceFormatKind.TAR_ZST -> size in 12..2 * MoltZstdProjection.MAX_HEADER && size % 2 == 0
             LowSpaceFormatKind.SEVEN_Z -> size == LowSpaceSevenZ.PREFIX_SIZE * 2
             LowSpaceFormatKind.RAR -> size in 32..(LowSpaceRar5.MAX_QO_PREFIX * 2) && size % 2 == 0
             LowSpaceFormatKind.TAR -> size in 1024..(LowSpaceTarFormat.MAX_LABEL_PREFIX.toInt() * 2) && size % 1024 == 0

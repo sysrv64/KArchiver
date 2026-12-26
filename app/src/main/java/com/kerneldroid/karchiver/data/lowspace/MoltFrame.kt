@@ -24,8 +24,9 @@ internal class MoltFrame private constructor(
     private val restartTrailer: ByteArray? = null
 ) : Closeable {
     data class FrameRestart(val packedOffset: Long, val decodedOffset: Long)
-    data class Projection(val index: Int, val packed: Long, val decoded: Long, val digest: String, val marker: ByteArray, val carry: Int = 0)
-    data class FrameCut(val retained: Int, val boundary: Long, val marker: ByteArray)
+    data class Projection(val index: Int, val packed: Long, val decoded: Long, val digest: String, val marker: ByteArray, val carry: Int = 0,
+                          val prefix: ByteArray = byteArrayOf(), val zstdChecksum: Long? = null)
+    data class FrameCut(val retained: Int, val boundary: Long, val marker: ByteArray, val prefix: ByteArray = byteArrayOf())
 
     // The original TAR parser includes GNU/PAX prefix records in memberStartOffset.
     // Independent frames alone may cut only at a complete logical TAR record.
@@ -47,14 +48,14 @@ internal class MoltFrame private constructor(
     }
 
     fun frameCut(retained: Int, currentPackedSize: Long): FrameCut? {
-        val projected = projections.map { FrameCut(it.index, it.packed, it.marker) }
+        val projected = projections.map { FrameCut(it.index, it.packed, it.marker, it.prefix) }
         return (frameCuts + projected).filter { it.retained < retained && it.boundary < currentPackedSize - it.marker.size }
             .maxWithOrNull(compareBy<FrameCut> { it.retained }.thenByDescending { it.boundary + it.marker.size })
     }
 
-    fun provesFrameCut(retained: Int, boundary: Long, marker: ByteArray): Boolean =
-        frameCuts.any { it.retained == retained && it.boundary == boundary && it.marker.contentEquals(marker) } ||
-            projections.any { it.index == retained && it.packed == boundary && it.marker.contentEquals(marker) }
+    fun provesFrameCut(retained: Int, boundary: Long, marker: ByteArray, prefix: ByteArray = byteArrayOf()): Boolean =
+        frameCuts.any { it.retained == retained && it.boundary == boundary && it.marker.contentEquals(marker) && it.prefix.contentEquals(prefix) } ||
+            projections.any { it.index == retained && it.packed == boundary && it.marker.contentEquals(marker) && it.prefix.contentEquals(prefix) }
 
     fun memberDigest(entry: StoredMember): String =
         if (tarLayout == null) decodedDigest else memberDigests.getValue(entry.relativePath)
@@ -199,6 +200,8 @@ internal class MoltFrame private constructor(
                         val candidates = when {
                             proof.frameRestarts.size != 1 -> emptyList()
                             kind == LowSpaceFormatKind.TAR_GZ -> MoltGzipProjection.probe(source, layout, proof.length, isCancelled)
+                            kind == LowSpaceFormatKind.TAR_BZ2 -> MoltBzipProjection.probe(source, layout, proof.length, limits, isCancelled)
+                            kind == LowSpaceFormatKind.TAR_XZ -> MoltXzProjection.probe(source, layout, proof, limits, isCancelled)
                             kind == LowSpaceFormatKind.TAR_ZST -> MoltZstdProjection.probe(source, layout, proof.length, limits, isCancelled)
                             else -> emptyList()
                         }
@@ -248,15 +251,16 @@ internal class MoltFrame private constructor(
             return candidates.mapIndexedNotNull { i, c ->
                 if (offset < c.decoded + c.carry) return@mapIndexedNotNull null
                 val expected = digest[i].apply { update(eof) }.digest().toHex()
-                if (c.carry == 0) return@mapIndexedNotNull c.takeIf { it.digest == expected }
+                if (c.carry == 0 && c.digest.isNotEmpty()) return@mapIndexedNotNull c.takeIf { it.digest == expected }
                 val targetLength = c.decoded + c.carry + TAR_END_BYTES
                 val marker = when (kind) {
-                    LowSpaceFormatKind.TAR_GZ -> MoltGzipProjection.carriedMarker(carry[i],
+                    LowSpaceFormatKind.TAR_GZ -> MoltGzipProjection.carriedMarker(c.marker, carry[i],
                         checkNotNull(crc[i]).apply { update(eof) }.value, targetLength)
-                    LowSpaceFormatKind.TAR_ZST -> MoltZstdProjection.marker(carry[i])
+                    LowSpaceFormatKind.TAR_ZST -> MoltZstdProjection.marker(carry[i], c.zstdChecksum)
+                    LowSpaceFormatKind.TAR_BZ2 -> MoltBzipProjection.carriedMarker(c.marker, carry[i]) ?: return@mapIndexedNotNull null
                     else -> error("Unexpected carried projection")
                 }
-                val view = LowSpaceZipEngine.TrailerView(source, c.packed, marker, c.packed + marker.size)
+                val view = LowSpaceZipEngine.TrailerView(source, c.packed, marker, c.packed + marker.size, c.prefix)
                 try {
                     decode(kind, view, limits.copy(maxTotalBytes = minOf(limits.maxTotalBytes, targetLength)), isCancelled).use {
                         if (it.length == targetLength && it.decodedDigest == expected)

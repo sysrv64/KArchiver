@@ -14,6 +14,7 @@ pub mod lowspace;
 mod jni_bridge;
 #[cfg(any(target_os = "linux", target_os = "android"))]
 mod molt_reclaim;
+mod molt_zstd_blocks;
 mod strict_deflate64;
 mod time_util;
 

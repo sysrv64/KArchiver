@@ -2420,6 +2420,49 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceDe
     })
 }
 
+// Actual decoded offsets and the low 32 bits of XXH64(prefix + TAR EOF)
+// after a successful, bounded single-frame pass.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceZstdBlocks<'local>(
+    env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    source: jni::objects::JObject<'local>,
+    packed: jlong,
+    decoded: jlong,
+    targets: JLongArray<'local>,
+    results: JLongArray<'local>,
+) -> jboolean {
+    with_safe_env(env, |env| {
+        catch_unwind(AssertUnwindSafe(|| {
+            let count = targets.len(env).ok()?;
+            if !(1..=crate::molt_zstd_blocks::MAX_TARGETS).contains(&count)
+                || results.len(env).ok()? != count * 3
+            {
+                return None;
+            }
+            let mut offsets = vec![0; count];
+            targets.get_region(env, 0, &mut offsets).ok()?;
+            let input = MoltInput {
+                array: env.new_byte_array(MOLT_CHUNK).ok()?,
+                source,
+                env,
+                scratch: vec![0; MOLT_CHUNK],
+            };
+            let result = crate::molt_zstd_blocks::survey(
+                std::io::BufReader::with_capacity(MOLT_CHUNK, input),
+                packed.try_into().ok()?,
+                decoded.try_into().ok()?,
+                &offsets,
+            )?;
+            results.set_region(env, 0, &result).ok()?;
+            Some(())
+        }))
+        .ok()
+        .flatten()
+        .is_some()
+    })
+}
+
 // The next magic may straddle a chunk boundary. Keep the residual bytes
 // while ensuring a complete signature to distinguish data and metadata frames.
 struct FrameBuffered<'env, 'local> {
@@ -2756,6 +2799,37 @@ fn pump_frame<'env, 'local: 'env, D: std::io::Read>(
             )
             .ok()?;
     }
+}
+
+/// Encode only the bounded bytes between a verified BZIP2 block and a TAR
+/// member boundary, followed by the mandatory two zero TAR end records.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceBzipCarry<'local>(
+    env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    carry: JByteArray<'local>,
+) -> JByteArray<'local> {
+    use std::io::Write;
+    with_safe_env(env, |env| {
+        catch_unwind(AssertUnwindSafe(|| {
+            let len = carry.len(env).ok()?;
+            if !(1..=717_952).contains(&len) {
+                return None;
+            }
+            // RLE1 can expand groups of four identical bytes to five.
+            // Use a level guaranteed to fit all input in one block.
+            let level = u32::try_from((len + 2048).div_ceil(80_000)).ok()?;
+            let carry = WipedBytes(env.convert_byte_array(&carry).ok()?);
+            let mut encoder =
+                bzip2::write::BzEncoder::new(Vec::new(), bzip2::Compression::new(level));
+            encoder.write_all(&carry.0).ok()?;
+            encoder.write_all(&[0; 1024]).ok()?;
+            env.byte_array_from_slice(&encoder.finish().ok()?).ok()
+        }))
+        .ok()
+        .flatten()
+        .unwrap_or_default()
+    })
 }
 
 #[unsafe(no_mangle)]

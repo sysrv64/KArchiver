@@ -127,6 +127,11 @@ object MoltGzipRestartCrashChild {
             override fun writeFully(offset: Long, buffer: ByteArray, srcOffset: Int, count: Int) {
                 if (mode == "before-write") Runtime.getRuntime().halt(73)
                 raf.seek(offset)
+                if (mode == "torn-size" && offset == 0L) {
+                    // Write only the low two bytes of this fixture's 4-byte FCS.
+                    raf.write(buffer, srcOffset, minOf(8, count)); raf.fd.sync()
+                    Runtime.getRuntime().halt(73)
+                }
                 if (mode == "torn") {
                     raf.write(buffer, srcOffset, maxOf(1, count / 2)); raf.fd.sync()
                     Runtime.getRuntime().halt(73)
