@@ -4368,7 +4368,8 @@ class LowSpaceZipEngine(
             throw LowSpaceException(LowSpaceFailure.MULTI_VOLUME, "Select the final classic ZIP volume (.zip)")
         }
         if (MoltClassicZipAccess.isFinal(file.name) && Files.isSymbolicLink(file.toPath()) &&
-            (MoltClassicZipAccess.candidate(file.canonicalFile) || MoltClassicZipAccess.hasDataSibling(file.canonicalFile))) refuseSource()
+            (explicitVolumePaths != null || expectedDirectIdentity?.let(MoltClassicZipAccess::isClassicIdentity) == true ||
+                MoltClassicZipAccess.candidate(file.canonicalFile) || MoltClassicZipAccess.hasDataSibling(file.canonicalFile))) refuseSource()
         val selected = if (access == null) file.canonicalFile else {
             if (!access.archive.isAbsolute || file.absolutePath != access.archive.path) {
                 throw LowSpaceException(LowSpaceFailure.SOURCE_CHANGED, "Selection does not name the authorized archive")

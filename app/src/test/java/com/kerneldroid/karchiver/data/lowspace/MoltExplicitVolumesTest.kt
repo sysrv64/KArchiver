@@ -380,6 +380,21 @@ class MoltExplicitVolumesTest {
         }
     }
 
+    @Test fun explicitClassicSelectionRejectsSymlinkAnchorEvenWithoutSiblings() {
+        val parts = classicParts()
+        val anchor = parts.last()
+        val alias = File(tmp.newFolder("alias"), anchor.name)
+        Files.createSymbolicLink(alias.toPath(), anchor.toPath())
+        val before = parts.map { it.readBytes() }
+        val destination = tmp.newFolder("destination")
+        val engine = LowSpaceZipEngine(tmp.newFolder("journal"), explicitVolumePaths = parts)
+        val plan = engine.inspect(alias, destination)
+        assertFalse(plan.toString(), plan.eligible)
+        assertEquals(LowSpaceFailure.SOURCE_CHANGED, plan.failure)
+        parts.forEachIndexed { i, part -> assertArrayEquals(before[i], part.readBytes()) }
+        assertTrue(destination.listFiles().orEmpty().isEmpty())
+    }
+
     private fun classicParts(): List<File> {
         val raw = zipBytes(3)
         val b = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN)
