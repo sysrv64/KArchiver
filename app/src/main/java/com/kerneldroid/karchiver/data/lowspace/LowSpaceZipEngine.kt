@@ -1679,7 +1679,7 @@ class LowSpaceZipEngine(
                     val target = resolveSafeChild(destCanonical, entry.relativePath)
                     if (entry.relativePath !in preVerifiedFiles) {
                         val parent = target.parentFile
-                            ?: throw LowSpaceException(LowSpaceFailure.UNSAFE_PATH, "Missing parent dir")
+                            ?: throw LowSpaceException(LowSpaceFailure.UNSAFE_DESTINATION, "Missing parent dir")
                         if (!parent.exists() && !parent.mkdirs()) {
                             throw LowSpaceException(LowSpaceFailure.IO_ERROR, "Cannot create parent dir")
                         }
@@ -2324,7 +2324,7 @@ class LowSpaceZipEngine(
                         continue
                     }
                     val parent = target.parentFile
-                        ?: throw LowSpaceException(LowSpaceFailure.UNSAFE_PATH, "Missing parent dir")
+                        ?: throw LowSpaceException(LowSpaceFailure.UNSAFE_DESTINATION, "Missing parent dir")
                     if (!parent.exists() && !parent.mkdirs()) {
                         throw LowSpaceException(LowSpaceFailure.IO_ERROR, "Cannot create parent dir")
                     }
@@ -3798,7 +3798,7 @@ class LowSpaceZipEngine(
         isCancelled: () -> Boolean,
         onBytes: (Long) -> Unit
     ): StagedOutput {
-        if (target.parentFile == null) throw LowSpaceException(LowSpaceFailure.UNSAFE_PATH, "Invalid parent folder")
+        if (target.parentFile == null) throw LowSpaceException(LowSpaceFailure.UNSAFE_DESTINATION, "Invalid parent folder")
         val created = stageLedger.create(stageScope, target, entry.uncompressedSize)
         val tmpFile = created.file
         val stagedChannel = created.channel
@@ -4046,7 +4046,7 @@ class LowSpaceZipEngine(
         if (src.parentFile != dst.parentFile || resolveSafeChild(root, relative) != dst ||
             Files.isSymbolicLink(src.toPath())
         ) {
-            throw LowSpaceException(LowSpaceFailure.UNSAFE_PATH, "Destination changed while extracting")
+            throw LowSpaceException(LowSpaceFailure.UNSAFE_DESTINATION, "Destination changed while extracting")
         }
         requireDirectOutputVolume(checkNotNull(dst.parentFile), outputDevice)
         if (!Files.notExists(dst.toPath(), LinkOption.NOFOLLOW_LINKS)) {
@@ -4581,7 +4581,7 @@ class LowSpaceZipEngine(
                 Files.isSymbolicLink(it.toPath())
             }
         ) {
-            throw LowSpaceException(LowSpaceFailure.UNSAFE_PATH, "Path escapes destination: $relativePath")
+            throw LowSpaceException(LowSpaceFailure.UNSAFE_DESTINATION, "Path escapes destination: $relativePath")
         }
         return candidate
     }

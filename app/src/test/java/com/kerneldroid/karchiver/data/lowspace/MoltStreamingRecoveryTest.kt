@@ -209,7 +209,7 @@ class MoltStreamingRecoveryTest {
         writeArchive(archive, 1, "reserved source")
         val before = archive.readBytes()
         val result = LowSpaceZipEngine(journal).run(archive, tmp.newFolder(), deleteEmptyZip = false)
-        assertEquals(LowSpaceFailure.UNSAFE_PATH, (result as LowSpaceRunResult.Failed).failure)
+        assertEquals(LowSpaceFailure.RECOVERY_PATH_CONFLICT, (result as LowSpaceRunResult.Failed).failure)
         assertArrayEquals(before, archive.readBytes())
     }
 

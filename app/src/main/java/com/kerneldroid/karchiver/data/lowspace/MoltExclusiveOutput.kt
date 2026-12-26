@@ -52,7 +52,7 @@ internal abstract class MoltExclusiveOutput : Closeable {
     companion object {
         fun create(file: File): MoltExclusiveOutput {
             if (!file.isAbsolute || file.canonicalFile != file || Files.isSymbolicLink(file.toPath())) {
-                throw LowSpaceException(LowSpaceFailure.UNSAFE_PATH, "Unsafe exclusive output path")
+                throw LowSpaceException(LowSpaceFailure.UNSAFE_DESTINATION, "Unsafe exclusive output path")
             }
             return if (Build.VERSION.SDK_INT > 0) AndroidOutput.create(file) else HostOutput.create(file)
         }

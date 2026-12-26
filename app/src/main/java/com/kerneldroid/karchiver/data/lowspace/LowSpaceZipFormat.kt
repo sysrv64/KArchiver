@@ -72,7 +72,11 @@ enum class LowSpaceFailure {
     CANCELLED,
     IO_ERROR,
     ARCHIVE_SERVICE_BUSY,
-    STAGING_EVIDENCE_LIMIT
+    STAGING_EVIDENCE_LIMIT,
+    UNSAFE_DESTINATION,
+    UNSAFE_STAGING,
+    RECOVERY_PATH_CONFLICT,
+    UNSUPPORTED_ENTRY
 }
 
 data class LowSpaceLimits(
@@ -1157,7 +1161,7 @@ internal object LowSpaceZipFormat {
                 when (unixType) {
                     UNIX_SYMLINK -> throw LowSpaceException(LowSpaceFailure.SYMLINK, "Symbolic links inside ZIP are not supported")
                     UNIX_FIFO, UNIX_CHR, UNIX_BLK, UNIX_SOCK ->
-                        throw LowSpaceException(LowSpaceFailure.UNSAFE_PATH, "Special filesystem node inside ZIP is not supported")
+                        throw LowSpaceException(LowSpaceFailure.UNSUPPORTED_ENTRY, "Special filesystem node inside ZIP is not supported")
                 }
             }
             val isDir = rawName.endsWith('/') || rawName.endsWith('\\') ||

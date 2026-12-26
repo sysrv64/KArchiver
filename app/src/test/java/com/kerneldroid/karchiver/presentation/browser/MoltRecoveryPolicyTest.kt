@@ -1,6 +1,9 @@
 package com.kerneldroid.karchiver.presentation.browser
 
+import com.kerneldroid.karchiver.data.lowspace.LowSpaceFailure
 import com.kerneldroid.karchiver.data.lowspace.LowSpacePendingStatus
+import com.kerneldroid.karchiver.data.lowspace.LowSpacePhase
+import com.kerneldroid.karchiver.data.lowspace.LowSpaceProgress
 import com.kerneldroid.karchiver.data.lowspace.MoltRecoveryStage
 import com.kerneldroid.karchiver.data.lowspace.PendingLowSpaceJob
 import org.junit.Assert.assertEquals
@@ -21,6 +24,30 @@ class MoltRecoveryPolicyTest {
         sourceIdentity = "12:34", journalGeneration = "generation"
     )
     private val pending = LowSpacePendingStatus.Pending(job, discardCandidate = true)
+
+    @Test fun standardOptionsCanBeReviewedAfterAnUncommittedCompatibilityFailure() {
+        val failed = LowSpaceProgress(LowSpacePhase.FAILED, filesTotal = 31)
+        val noJournal = LowSpacePendingStatus.None
+        assertTrue(canReviewStandardAfterMoltFailure(LowSpaceFailure.UNSAFE_STAGING, failed, noJournal))
+        assertTrue(canReviewStandardAfterMoltFailure(LowSpaceFailure.UNSUPPORTED_METHOD, failed, noJournal))
+        assertFalse(canReviewStandardAfterMoltFailure(LowSpaceFailure.UNSAFE_PATH, failed, noJournal))
+        assertFalse(canReviewStandardAfterMoltFailure(LowSpaceFailure.SYMLINK, failed, noJournal))
+        assertFalse(canReviewStandardAfterMoltFailure(LowSpaceFailure.RECOVERY_PATH_CONFLICT, failed, noJournal))
+        assertFalse(canReviewStandardAfterMoltFailure(LowSpaceFailure.RATIO_LIMIT_EXCEEDED, failed, noJournal))
+    }
+
+    @Test fun standardOptionsNeedFreshEmptyRecoveryStatusAndNoCommittedProgress() {
+        val failure = LowSpaceFailure.UNSAFE_STAGING
+        val failed = LowSpaceProgress(LowSpacePhase.FAILED, filesTotal = 31)
+        val noJournal = LowSpacePendingStatus.None
+        for (status in listOf(null, LowSpacePendingStatus.Busy, LowSpacePendingStatus.Unreadable(null), pending)) {
+            assertFalse(canReviewStandardAfterMoltFailure(failure, failed, status))
+        }
+        for (progress in listOf(null, failed.copy(phase = LowSpacePhase.SCANNING), failed.copy(filesDone = 1),
+            failed.copy(bytesDone = 1L), failed.copy(reclaimedBytes = 1L))) {
+            assertFalse(canReviewStandardAfterMoltFailure(failure, progress, noJournal))
+        }
+    }
 
     @Test fun committedProgressCanResumeButNeverRollBackAlreadyRemovedData() {
         val saved = pending.copy(job = job.copy(recoveryStage = MoltRecoveryStage.COMMITTED_REMAINDER))

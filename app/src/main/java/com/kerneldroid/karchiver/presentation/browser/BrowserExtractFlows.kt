@@ -901,6 +901,7 @@ internal fun BrowserExtractFlows(
                 val watch = launch { process.progress.collect { lowSpaceProgress = it } }
                 try {
                     val finished = process.outcome.await()
+                    lowSpaceProgress = process.progress.value
                     if (finished.sourceIdentity != null) activeSourceIdentity = finished.sourceIdentity
                     if (finished.result !is LowSpaceRunResult.Paused && password.isNotEmpty()) {
                         password = ""
@@ -1468,7 +1469,7 @@ internal fun BrowserExtractFlows(
                                             UnifiedSpaceAndLowSpaceCard(
                                                 canCheckSpace = canCheck && checkDestination != null,
                                                 showLowSpaceToggle = optionSlots.showMolt,
-                                                lowSpaceToggleEnabled = optionSlots.enableMolt && lowSpacePlan?.eligible == true,
+                                                lowSpaceToggleEnabled = optionSlots.enableMolt && activeTaskCount == 0,
                                                 plan = lowSpacePlan,
                                                 lowSpaceEnabled = useLowSpaceMode,
                                                 onToggleLowSpace = { checked ->
@@ -1697,7 +1698,7 @@ internal fun BrowserExtractFlows(
                         }
                     }
                     ExtractDialogMode.LOW_SPACE_RUN -> {
-                        when (lowSpaceResult) {
+                        when (val result = lowSpaceResult) {
                             null -> TextButton(onClick = { lowSpaceTaskId?.let(TaskManager::cancel) }) {
                                 Text(stringResource(R.string.low_space_zip_pause))
                             }
@@ -1709,9 +1710,24 @@ internal fun BrowserExtractFlows(
                                     }
                                 }
                             ) { Text(stringResource(R.string.low_space_zip_resume)) }
-                            is LowSpaceRunResult.Failed -> TextButton(onClick = {
-                                mode = ExtractDialogMode.OPTIONS
-                            }) { Text(stringResource(R.string.archive_back)) }
+                            is LowSpaceRunResult.Failed -> {
+                                val reviewStandard = !recoveryPanel && !journalUpdating && !isSfx &&
+                                    explicitVolumePaths == null && displayAccess != null &&
+                                    recoveryControls.canExtractNormally &&
+                                    canReviewStandardAfterMoltFailure(result.failure, lowSpaceProgress, pendingStatus)
+                                TextButton(onClick = {
+                                    if (reviewStandard) {
+                                        useLowSpaceMode = false
+                                        extractDeleteAfter = false
+                                    }
+                                    mode = ExtractDialogMode.OPTIONS
+                                }) {
+                                    Text(stringResource(
+                                        if (reviewStandard) R.string.low_space_zip_standard_options
+                                        else R.string.archive_back
+                                    ))
+                                }
+                            }
                             else -> TextButton(onClick = { onPendingExtractChange(null) }) {
                                 Text(stringResource(R.string.action_ok))
                             }

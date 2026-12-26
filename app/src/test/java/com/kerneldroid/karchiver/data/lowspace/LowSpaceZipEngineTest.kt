@@ -2058,6 +2058,25 @@ class LowSpaceZipEngineTest {
     }
 
     @Test
+    fun outputPathFailureIsNotReportedAsAnUnsafeArchiveMember() {
+        val archive = tmp.newFile("valid.zip")
+        writeNestedZip(archive, linkedMapOf("sub/payload" to byteArrayOf(1, 2, 3)))
+        val before = archive.readBytes()
+        val dest = tmp.newFolder()
+        val unrelated = tmp.newFolder()
+        val link = Files.createSymbolicLink(File(dest, "sub").toPath(), unrelated.toPath())
+        val engine = LowSpaceZipEngine(tmp.newFolder())
+
+        val result = engine.run(archive, dest, deleteEmptyZip = false)
+
+        assertEquals(LowSpaceFailure.UNSAFE_DESTINATION, (result as LowSpaceRunResult.Failed).failure)
+        assertArrayEquals(before, archive.readBytes())
+        assertTrue(Files.isSymbolicLink(link))
+        assertTrue(unrelated.list().orEmpty().isEmpty())
+        assertEquals(LowSpacePendingStatus.None, engine.pendingJobStatus())
+    }
+
+    @Test
     fun journalSidecarsCannotBeSelectedAsTheInputEvenThroughAnAlias() {
         val journal = tmp.newFolder()
         val selected = File(journal, "low-space-zip.oldpatch")
@@ -2069,8 +2088,8 @@ class LowSpaceZipEngineTest {
         for (choice in listOf(selected, alias)) {
             val result = engine.run(choice, dest)
             assertArrayEquals(before, selected.readBytes())
-            assertEquals(LowSpaceFailure.UNSAFE_PATH, (result as LowSpaceRunResult.Failed).failure)
-            assertEquals(LowSpaceFailure.UNSAFE_PATH, engine.inspect(choice, dest).failure)
+            assertEquals(LowSpaceFailure.RECOVERY_PATH_CONFLICT, (result as LowSpaceRunResult.Failed).failure)
+            assertEquals(LowSpaceFailure.RECOVERY_PATH_CONFLICT, engine.inspect(choice, dest).failure)
             assertFalse(File(dest, "nested/payload").exists())
             assertEquals(LowSpacePendingStatus.None, engine.pendingJobStatus())
         }
@@ -2089,10 +2108,10 @@ class LowSpaceZipEngineTest {
             val archive = tmp.newFile("reserved-$i.zip")
             writeNestedZip(archive, linkedMapOf("private/$name" to "user data".toByteArray()))
             val before = archive.readBytes()
-            assertEquals(name, LowSpaceFailure.UNSAFE_PATH, engine.inspect(archive, dest).failure)
+            assertEquals(name, LowSpaceFailure.RECOVERY_PATH_CONFLICT, engine.inspect(archive, dest).failure)
             val result = engine.run(archive, dest)
             assertTrue("$name: $result", result is LowSpaceRunResult.Failed)
-            assertEquals("$name", LowSpaceFailure.UNSAFE_PATH, (result as LowSpaceRunResult.Failed).failure)
+            assertEquals(name, LowSpaceFailure.RECOVERY_PATH_CONFLICT, (result as LowSpaceRunResult.Failed).failure)
             assertArrayEquals(before, archive.readBytes())
             assertFalse(File(journal, name).exists())
             assertFalse(journal.exists())
@@ -2116,7 +2135,7 @@ class LowSpaceZipEngineTest {
         val old = f.intent.copy(destDir = f.journalDir.canonicalPath, outputs = listOf(output.copy(relativePath = name)))
         journal.saveIntent(old)
         val result = f.engine.resumePendingJob(expectedArchive = f.archive, expectedDestination = f.journalDir)
-        assertEquals(LowSpaceFailure.UNSAFE_PATH, (result as LowSpaceRunResult.Failed).failure)
+        assertEquals(LowSpaceFailure.RECOVERY_PATH_CONFLICT, (result as LowSpaceRunResult.Failed).failure)
         assertArrayEquals(f.archiveBefore, f.archive.readBytes())
         assertArrayEquals(f.outputBefore, redirected.readBytes())
         assertTrue(journal.hasPending())

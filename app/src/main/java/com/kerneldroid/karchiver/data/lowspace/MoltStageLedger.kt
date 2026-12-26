@@ -61,13 +61,13 @@ internal class MoltStageLedger(private val journalDir: File, private val recordL
         val id = UUID.randomUUID().toString()
         val file = File(parent, ".karchiver-$id.kpart")
         if (length !in 0..Long.MAX_VALUE - MARKER_BYTES || !validPaths(scope, file, target, id)) {
-            throw LowSpaceException(LowSpaceFailure.UNSAFE_PATH, "Invalid Molt staging path or length")
+            throw LowSpaceException(LowSpaceFailure.UNSAFE_STAGING, "Invalid Molt staging path or length")
         }
         ensureDirectory()
         if (records < 0) records = boundedRecordCount()
         if (records >= recordLimit) evidenceLimit()
         val parentIdentity = directoryIdentity(parent) ?: throw LowSpaceException(
-            LowSpaceFailure.UNSAFE_PATH, "Cannot identify the Molt staging directory"
+            LowSpaceFailure.UNSAFE_STAGING, "Cannot identify the Molt staging directory"
         )
         val channel = FileChannel.open(file.toPath(), StandardOpenOption.CREATE_NEW,
             StandardOpenOption.READ, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS)
@@ -248,7 +248,7 @@ internal class MoltStageLedger(private val journalDir: File, private val recordL
 
     fun <T> withOwnedFile(ticket: Ticket, writable: Boolean, action: (LowSpaceArchiveAccess) -> T): T {
         if (!validPaths(ticket.scope, ticket.file, ticket.target, ticket.id) || !parentMatches(ticket, allowLegacy = true)) throw LowSpaceException(
-            LowSpaceFailure.UNSAFE_PATH, "Molt staging path changed"
+            LowSpaceFailure.UNSAFE_STAGING, "Molt staging path changed"
         )
         return openDirectLowSpaceArchive(ticket.file, writable, ticket.identity.toString()).use { source ->
             if (!hasMarker(source, ticket) || !source.verifyNamedSource() || !parentMatches(ticket, allowLegacy = true)) throw LowSpaceException(
@@ -287,7 +287,7 @@ internal class MoltStageLedger(private val journalDir: File, private val recordL
 
     private fun ensureDirectory() {
         val root = journalDir.absoluteFile
-        if (!canonical(root)) throw LowSpaceException(LowSpaceFailure.UNSAFE_PATH, "Unsafe Molt staging journal directory")
+        if (!canonical(root)) throw LowSpaceException(LowSpaceFailure.UNSAFE_STAGING, "Unsafe Molt staging journal directory")
         val missing = generateSequence(root) { it.parentFile }.takeWhile {
             Files.notExists(it.toPath(), LinkOption.NOFOLLOW_LINKS)
         }.toList()

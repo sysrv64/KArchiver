@@ -349,6 +349,22 @@ internal fun UnifiedSpaceAndLowSpaceCard(
                             )
                         }
                     }
+                    val preflightMessage = when {
+                        plan != null && !plan.eligible -> stringResource(
+                            R.string.low_space_zip_preflight_refused, stringResource(lowSpaceFailureRes(plan.failure))
+                        )
+                        plan == null && lowSpaceToggleEnabled && !hasPendingJob ->
+                            stringResource(R.string.low_space_zip_preflight_checking)
+                        else -> null
+                    }
+                    if (preflightMessage != null) {
+                        Text(
+                            text = preflightMessage,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(start = 14.dp, end = 14.dp, bottom = 10.dp)
+                        )
+                    }
                     ExtractOptionVisibility(hasPendingJob) {
                         Column {
                             HorizontalDivider(
@@ -525,6 +541,10 @@ internal fun lowSpaceFailureRes(failure: LowSpaceFailure?): Int = when (failure)
     LowSpaceFailure.NON_CONTIGUOUS -> R.string.low_space_zip_err_non_contiguous
     LowSpaceFailure.SYMLINK -> R.string.low_space_zip_err_symlink
     LowSpaceFailure.UNSAFE_PATH -> R.string.low_space_zip_err_unsafe_path
+    LowSpaceFailure.UNSAFE_DESTINATION -> R.string.low_space_zip_err_destination_path
+    LowSpaceFailure.UNSAFE_STAGING -> R.string.low_space_zip_err_staging_path
+    LowSpaceFailure.RECOVERY_PATH_CONFLICT -> R.string.low_space_zip_err_recovery_path_conflict
+    LowSpaceFailure.UNSUPPORTED_ENTRY -> R.string.low_space_zip_err_unsupported_entry
     LowSpaceFailure.DUPLICATE_PATH -> R.string.low_space_zip_err_duplicate
     LowSpaceFailure.EMPTY -> R.string.low_space_zip_err_empty
     LowSpaceFailure.OVERWRITE_CONFLICT -> R.string.low_space_zip_err_conflict

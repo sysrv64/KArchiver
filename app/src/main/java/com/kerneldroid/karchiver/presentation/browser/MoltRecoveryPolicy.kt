@@ -2,7 +2,10 @@ package com.kerneldroid.karchiver.presentation.browser
 
 import android.os.Build
 import android.system.Os
+import com.kerneldroid.karchiver.data.lowspace.LowSpaceFailure
 import com.kerneldroid.karchiver.data.lowspace.LowSpacePendingStatus
+import com.kerneldroid.karchiver.data.lowspace.LowSpacePhase
+import com.kerneldroid.karchiver.data.lowspace.LowSpaceProgress
 import com.kerneldroid.karchiver.data.lowspace.MoltRecoveryStage
 import com.kerneldroid.karchiver.data.lowspace.PendingLowSpaceJob
 import com.kerneldroid.karchiver.data.lowspace.MoltSplitArchiveAccess
@@ -48,6 +51,26 @@ internal fun moltRecoveryControls(
         canDeleteOriginal = !supportsArchive ||
             moltJournalAllowsOriginalDeletion(status, protectedByPending, selectedPathKnown),
     )
+}
+
+/** This offers navigation, not permission to start Standard extraction. */
+internal fun canReviewStandardAfterMoltFailure(
+    failure: LowSpaceFailure,
+    terminal: LowSpaceProgress?,
+    status: LowSpacePendingStatus?
+): Boolean {
+    if (status != LowSpacePendingStatus.None || terminal?.phase != LowSpacePhase.FAILED ||
+        terminal.filesDone != 0 || terminal.bytesDone != 0L || terminal.reclaimedBytes != 0L
+    ) return false
+    return when (failure) {
+        LowSpaceFailure.UNSAFE_STAGING,
+        LowSpaceFailure.UNSUPPORTED_METHOD,
+        LowSpaceFailure.UNSUPPORTED_ENCRYPTION,
+        LowSpaceFailure.NON_CONTIGUOUS,
+        LowSpaceFailure.PUNCH_HOLE_UNSUPPORTED,
+        LowSpaceFailure.SOLID_ARCHIVE_UNSUPPORTED -> true
+        else -> false
+    }
 }
 
 
