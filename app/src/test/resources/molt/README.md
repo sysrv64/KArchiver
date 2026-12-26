@@ -439,3 +439,36 @@ for i, size in enumerate((4, 6)):
 7zz a -t7z -m0=Brotli -mx=5 -ms=on -mhc=off brotli-aligned-solid.7z member-*.bin
 7zz a -t7z -m0=Brotli -mx=5 -ms=on -mhc=off brotli-unaligned-solid.7z file-*.bin
 ```
+
+### Solid groups and the packed-size limit
+
+`MoltSevenZSolidGroupTest` changes only the index around the existing ten
+vendor frames: the first 5 MiB frame holds eighty 64 KiB files; the next two
+frames make one 10 MiB file. The other seven files each occupy a single frame.
+The test pauses after a real cut, reparses the remainder, resumes in a new
+engine instance, and checks all 88 output lengths and their combined SHA-256.
+The component CRCs come from the original plaintext, not the grouped decoder.
+Separate cases invalidate one file CRC and the original folder packed CRC.
+The unaligned 4/6 MiB control above still has no non-final legal cut.
+
+To reproduce a physically larger control with the same stock Linux 7-Zip ZS
+version, in an empty directory:
+
+```sh
+mkdir big-input
+python3 - <<'PY'
+import random
+from pathlib import Path
+for i, mib in enumerate([2, 3, 10] + [5] * 13):
+    (Path('big-input') / f'f{i:02}.bin').write_bytes(random.Random(71231+i).randbytes(mib << 20))
+PY
+7zz a -t7z -m0=Brotli -mx=5 -ms=on -mmt=2 -mhc=off -mtm=off -mta=off -mtc=off canonical.7z ./big-input/*
+7zz t canonical.7z
+```
+
+Use a **copy** as the Molt input. Total original plaintext is 80 MiB; the
+SHA-256 of the 16 files concatenated in filename order is
+`64f5632eafddd72e296695e4de851e1c0f4f04775c3510bcca24779f4f19db47`.
+Pause after the first shrink, run stock `7zz t` on the remainder, then resume
+and compare every restored file with the originals. A host-test free-space
+ceiling models admission, not a physically full disk or an Android device.
