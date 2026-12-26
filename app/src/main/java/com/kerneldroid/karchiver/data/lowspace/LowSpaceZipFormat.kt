@@ -1165,7 +1165,7 @@ internal object LowSpaceZipFormat {
             if (isDir && raw != 0L) {
                 throw LowSpaceException(LowSpaceFailure.BAD_FORMAT, "ZIP directory has a data payload")
             }
-            val normalized = sanitizeRelativePath(rawName, isDir)
+            val normalized = sanitizeZipRelativePath(rawName, isDir)
                 ?: throw LowSpaceException(LowSpaceFailure.UNSAFE_PATH, "Unsafe entry path: $rawName")
             // UTF-16 storage plus normalization/collision-key copies. Charge
             // this separately instead of treating a long opaque comment as a name.
@@ -1814,6 +1814,19 @@ internal object LowSpaceZipFormat {
     /** Canonical case-insensitive + Unicode NFC key to catch collisions on Android FUSE / FAT32 / exFAT. */
     internal fun collisionKey(normalizedPath: String): String =
         Normalizer.normalize(normalizedPath, Normalizer.Form.NFC).lowercase(Locale.ROOT)
+
+    /** ZIP tools can store paths relative to ".". Remove only complete leading
+     * current-directory components, never a parent or an empty component. The
+     * remainder passes through the complete cross-filesystem path policy.
+     * Raw names in local/central records and retained trailers do not change. */
+    private fun sanitizeZipRelativePath(raw: String, isDir: Boolean): String? {
+        var start = 0
+        while (start + 1 < raw.length && raw[start] == '.' &&
+            (raw[start + 1] == '/' || raw[start + 1] == '\\')) start += 2
+        val relative = raw.substring(start)
+        if (relative == "." || (start != 0 && relative.isEmpty())) return if (isDir) "" else null
+        return sanitizeRelativePath(relative, isDir)
+    }
 
     internal fun sanitizeRelativePath(rawName: String, isDir: Boolean): String? {
         if (rawName.isEmpty()) return null
