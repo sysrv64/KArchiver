@@ -75,7 +75,7 @@ class MoltCentralDirectoryTest {
                 assertArrayEquals(payload(index), left.getInputStream(entry).use { it.readBytes() })
             }
         }
-        val result = engine.run(archive, dest, deleteEmptyZip = false)
+        val result = engine.resumePendingJob(expectedArchive = archive, expectedDestination = dest)
         assertTrue(result.toString(), result is LowSpaceRunResult.Completed)
         assertEquals(22L, archive.length())
         for (index in 0 until count) assertArrayEquals(payload(index), File(dest, name(index)).readBytes())

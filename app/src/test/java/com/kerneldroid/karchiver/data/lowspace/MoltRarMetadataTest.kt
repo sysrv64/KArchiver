@@ -76,7 +76,7 @@ class MoltRarMetadataTest {
             assertArrayEquals(prefix, archive.readBytes().copyOf(prefix.size))
             val reopened = LowSpaceZipEngine(journal)
             assertEquals(6, reopened.inspect(archive, dest).fileCount)
-            val result = reopened.run(archive, dest, delete)
+            val result = reopened.resumePendingJob(expectedArchive = archive, expectedDestination = dest)
             assertTrue(result.toString(), result is LowSpaceRunResult.Completed)
             assertFalse((result as LowSpaceRunResult.Completed).deletedEmptyZip)
             assertArrayEquals(prefix + trailer, archive.readBytes())

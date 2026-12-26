@@ -11,6 +11,7 @@ import com.kerneldroid.karchiver.data.DirectoryListingResult
 import com.kerneldroid.karchiver.data.FormatRegistry
 import com.kerneldroid.karchiver.data.archive.TaskManager
 import com.kerneldroid.karchiver.data.archive.TaskStatus
+import com.kerneldroid.karchiver.data.lowspace.ordinaryArchiveMayExtract
 import com.kerneldroid.karchiver.data.conflictsAmong
 import com.kerneldroid.karchiver.data.nameWithoutArchiveExtension
 import com.kerneldroid.karchiver.data.normalizeArchiveName
@@ -25,6 +26,8 @@ import kotlinx.coroutines.CancellationException
 // A successful subset is intentionally not a full-extraction success: the
 // caller must keep the original archive when some entries were skipped.
 internal class PartialExtraction : Exception("Extraction completed with skipped entries")
+
+internal class MoltRecoveryBlocksExtraction : Exception("An active or unclassified Molt recovery prevents normal extraction")
 
 internal fun archiveTopLevelNames(names: List<String>): List<String> = names
     .map { normalizeArchiveEntryPath(it) }
@@ -49,6 +52,7 @@ internal fun archiveOpMessageImpl(
     return when {
         e == null -> successText
         e is PartialExtraction -> R.string.archive_partial_extraction
+        e is MoltRecoveryBlocksExtraction -> R.string.low_space_zip_pending_selected
         e is ExtractionDestinationUnavailable -> R.string.archive_destination_uncertain
         e is ExtractionWouldReplaceSource -> R.string.archive_would_replace_source
         e is java.nio.file.FileAlreadyExistsException -> R.string.browser_name_already_exists
@@ -231,24 +235,35 @@ internal fun BrowserViewModel.performExtract(
     onDone: (Result<Unit>, File) -> Unit,
     relaxLimits: Boolean = false
 ) {
-    val startRes = runCatching {
-        TaskManager.startExtract(
-            context,
-            file,
-            destDir,
-            password.ifEmpty { null },
-            _state.value.elevationMode,
-            onlyNames,
-            relaxLimits = relaxLimits
+    viewModelScope.launch {
+        // Conflict and password dialogs can outlive their first journal snapshot.
+        // Recheck at the final submit point, not only when rendering the button.
+        val allowed = withContext(Dispatchers.IO) {
+            ordinaryArchiveMayExtract(file, context.applicationContext.noBackupFilesDir)
+        }
+        if (!allowed) {
+            onDone(Result.failure(MoltRecoveryBlocksExtraction()), destDir)
+            return@launch
+        }
+        val startRes = runCatching {
+            TaskManager.startExtract(
+                context,
+                file,
+                destDir,
+                password.ifEmpty { null },
+                _state.value.elevationMode,
+                onlyNames,
+                relaxLimits = relaxLimits
+            )
+        }
+        startRes.fold(
+            onSuccess = { taskId ->
+                progressTaskId.value = taskId
+                observeTask(taskId) { r -> onDone(r, destDir) }
+            },
+            onFailure = { err -> onDone(Result.failure(err), destDir) }
         )
     }
-    startRes.fold(
-        onSuccess = { taskId ->
-            progressTaskId.value = taskId
-            observeTask(taskId) { r -> onDone(r, destDir) }
-        },
-        onFailure = { err -> onDone(Result.failure(err), destDir) }
-    )
 }
 
 internal fun BrowserViewModel.resolveExtractConflict(

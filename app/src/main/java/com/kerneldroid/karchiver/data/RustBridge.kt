@@ -80,6 +80,9 @@ object RustBridge {
     @JvmStatic external fun lowspaceSevenZLayoutBudgeted(
         start: ByteArray, tail: ByteArray, offset: Long, headerBudget: Int, entryBudget: Int
     ): String?
+    @JvmStatic external fun lowspaceSevenZLayoutPassword(
+        start: ByteArray, tail: ByteArray, offset: Long, headerBudget: Int, entryBudget: Int, password: ByteArray
+    ): String?
     @JvmStatic external fun lowspaceStreamLzma2(
         source: java.io.InputStream, sink: java.io.OutputStream, dictionary: Int, size: Long
     ): Boolean
@@ -96,16 +99,21 @@ object RustBridge {
     @JvmStatic external fun lowspaceStreamSevenZBcj2(
         source: Any, sink: java.io.OutputStream, plan: LongArray, packedLength: Long, size: Long
     ): Boolean
+    @JvmStatic external fun lowspaceSevenZAesDescriptor(properties: ByteArray): ByteArray?
     @JvmStatic external fun lowspaceSevenZAesKey(properties: ByteArray, password: ByteArray): ByteArray?
     @JvmStatic external fun lowspaceDecodeSevenZ(frame: ByteArray, size: Int, password: ByteArray): ByteArray?
     @JvmStatic external fun lowspaceStreamRarSource(source: java.io.InputStream, legacy: Boolean, frameLength: Long, headerOffset: Long, memberIndex: Int, replayBytes: Long, size: Long, password: ByteArray, sink: java.io.OutputStream): Boolean
     @JvmStatic external fun lowspaceStreamRar(block: ByteArray, size: Long, legacy: Boolean, sink: java.io.OutputStream): Boolean
+    @JvmStatic external fun lowspaceRar5RecoverySize(length: Long, percent: Int): Int
+    @JvmStatic external fun lowspaceBuildRar5Recovery(prefix: ByteArray, percent: Int): ByteArray?
+    @JvmStatic external fun lowspaceVerifyRar5Recovery(prefix: ByteArray, payload: ByteArray, percent: Int): Boolean
     @JvmStatic external fun lowspaceDecodeRar5(block: ByteArray, size: Int, password: ByteArray): ByteArray?
     @JvmStatic external fun lowspaceStreamFrame(source: java.io.InputStream, sink: java.io.OutputStream, codec: Int): Boolean
     @JvmStatic external fun lowspaceDecodeTar(block: ByteArray, codec: Int): ByteArray?
     @JvmStatic external fun lowspaceDecodeRar4(block: ByteArray, size: Int, password: ByteArray): ByteArray?
     @JvmStatic external fun lowspaceDecodeRar29(packed: ByteArray, size: Int, crc: Long): ByteArray?
     @JvmStatic external fun lowspaceRenameNoReplace(sourcePath: String, outputPath: String): Int
+    @JvmStatic external fun lowspaceSetNewFileMtime(path: String, device: Long, inode: Long, size: Long, modifiedMillis: Long): Boolean
     @JvmStatic external fun lowspaceInspectJson(archivePath: String): String
     @JvmStatic external fun lowspaceExtractJson(
         archivePath: String,

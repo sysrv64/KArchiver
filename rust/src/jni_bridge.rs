@@ -1726,6 +1726,40 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceSe
     })
 }
 
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceSevenZLayoutPassword<
+    'local,
+>(
+    env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    start: JByteArray<'local>,
+    tail: JByteArray<'local>,
+    offset: jlong,
+    header_budget: jint,
+    entry_budget: jint,
+    password: JByteArray<'local>,
+) -> JString<'local> {
+    with_safe_env(env, |env| {
+        catch_unwind(AssertUnwindSafe(|| {
+            let start = read_content_bytes(env, &start).ok()?;
+            let tail = read_content_bytes(env, &tail).ok()?;
+            let password = read_password(env, &password).ok()?;
+            let layout = backend::sevenz::molt_sevenz_layout_password(
+                &start.0,
+                &tail.0,
+                offset.try_into().ok()?,
+                header_budget.try_into().ok()?,
+                entry_budget.try_into().ok()?,
+                password_str(&password).ok()?,
+            )?;
+            env.new_string(layout).ok()
+        }))
+        .ok()
+        .flatten()
+        .unwrap_or_default()
+    })
+}
+
 const MOLT_CHUNK: usize = 64 * 1024;
 
 /// ppmd-rust treats UnexpectedEof as successful decoder termination. ZIP
@@ -2315,6 +2349,26 @@ fn pump_decoder_checked<'env, 'local: 'env, D: std::io::Read>(
 }
 
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceSevenZAesDescriptor<
+    'local,
+>(
+    env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    properties: JByteArray<'local>,
+) -> JByteArray<'local> {
+    with_safe_env(env, |env| {
+        catch_unwind(AssertUnwindSafe(|| {
+            let properties = read_content_bytes(env, &properties).ok()?;
+            let descriptor = backend::sevenz::molt_sevenz_key_descriptor(&properties.0)?;
+            env.byte_array_from_slice(&descriptor).ok()
+        }))
+        .ok()
+        .flatten()
+        .unwrap_or_default()
+    })
+}
+
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceSevenZAesKey<
     'local,
 >(
@@ -2859,6 +2913,75 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceSt
 }
 
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceRar5RecoverySize<
+    'local,
+>(
+    _env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    length: jlong,
+    percent: jint,
+) -> jint {
+    catch_unwind(AssertUnwindSafe(|| {
+        let size = crate::backend::rar::molt_rar5_recovery_size(
+            length.try_into().ok()?,
+            percent.try_into().ok()?,
+        )?;
+        size.try_into().ok()
+    }))
+    .ok()
+    .flatten()
+    .unwrap_or(-1)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceBuildRar5Recovery<
+    'local,
+>(
+    env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    prefix: JByteArray<'local>,
+    percent: jint,
+) -> JByteArray<'local> {
+    with_safe_env(env, |env| {
+        catch_unwind(AssertUnwindSafe(|| {
+            let prefix = read_content_bytes(env, &prefix).ok()?;
+            let data =
+                crate::backend::rar::build_molt_rar5_recovery(&prefix.0, percent.try_into().ok()?)?;
+            env.byte_array_from_slice(&data).ok()
+        }))
+        .ok()
+        .flatten()
+        .unwrap_or_default()
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceVerifyRar5Recovery<
+    'local,
+>(
+    env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    prefix: JByteArray<'local>,
+    payload: JByteArray<'local>,
+    percent: jint,
+) -> jboolean {
+    with_safe_env(env, |env| {
+        catch_unwind(AssertUnwindSafe(|| {
+            let prefix = read_content_bytes(env, &prefix).ok()?;
+            let payload = read_content_bytes(env, &payload).ok()?;
+            Some(crate::backend::rar::verify_molt_rar5_recovery(
+                &prefix.0,
+                &payload.0,
+                percent.try_into().ok()?,
+            ))
+        }))
+        .ok()
+        .flatten()
+        .unwrap_or(false)
+    })
+}
+
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceDecodeRar5<'local>(
     env: EnvUnowned<'local>,
     _class: JClass<'local>,
@@ -2951,6 +3074,35 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceRe
             crate::lowspace::rename_no_replace(Path::new(&source), Path::new(&output))
         }))
         .unwrap_or(3)
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceSetNewFileMtime<
+    'local,
+>(
+    env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    path: JString<'local>,
+    device: jlong,
+    inode: jlong,
+    size: jlong,
+    modified_millis: jlong,
+) -> jboolean {
+    with_safe_env(env, |env| {
+        let (Ok(path), Ok(size)) = (read_string(env, &path), u64::try_from(size)) else {
+            return false;
+        };
+        catch_unwind(AssertUnwindSafe(|| {
+            crate::lowspace::set_new_file_mtime(
+                Path::new(&path),
+                device as u64,
+                inode as u64,
+                size,
+                modified_millis,
+            )
+        }))
+        .unwrap_or(false)
     })
 }
 

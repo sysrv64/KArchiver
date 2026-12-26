@@ -20,6 +20,7 @@ import com.kerneldroid.karchiver.data.MediaScanHelper
 import com.kerneldroid.karchiver.data.RustBridge
 import com.kerneldroid.karchiver.data.SettingsRepository
 import com.kerneldroid.karchiver.data.elevation.elevationEngineFor
+import com.kerneldroid.karchiver.data.lowspace.ordinaryArchiveMayExtract
 import com.kerneldroid.karchiver.data.isSplitVolumeOf
 import com.kerneldroid.karchiver.data.normalizeArchiveName
 import com.kerneldroid.karchiver.data.storage.AppVolume
@@ -352,6 +353,11 @@ class ArchiveService : Service() {
     }
 
     private suspend fun executeOp(spec: OpSpec): OpOutcome {
+        // A queued extract may have been submitted before a Molt operation.
+        // Never open the selected source while its destructive recovery is pending.
+        if (spec.kind == OpKind.EXTRACT && !ordinaryArchiveMayExtract(spec.sources.single(), noBackupFilesDir)) {
+            return OpOutcome.Failed(getString(R.string.low_space_zip_pending_selected))
+        }
         // Volumes, grants and preferences are a per-operation snapshot.
         val repo = FileSystemRepository().apply {
             tempDir = cacheDir

@@ -83,6 +83,42 @@ class MoltSfxZipTest {
         override fun close() = Unit
     }
 
+    @Test fun preservesArchiveCommentsAndPrefixInBothSfxOffsetConventions() {
+        val prefix = stub()
+        val comment = "Archive metadata: словари/中文".toByteArray()
+        val count = MoltBatchWindow.MAX_FILES + 1
+        for (absolute in listOf(false, true)) for (zip64 in listOf(false, true)) {
+            val base = if (zip64) zip64Archive(prefix, count, absolute) else prefixedZip(prefix, count, absolute)
+            ByteBuffer.wrap(base).order(ByteOrder.LITTLE_ENDIAN).putShort(base.size - 2, comment.size.toShort())
+            val archive = tmp.newFile("sfx-comment-$absolute-$zip64.zip").apply { writeBytes(base + comment) }
+            val dest = tmp.newFolder()
+            val engine = LowSpaceZipEngine(tmp.newFolder())
+            var pause = false
+            val result = engine.run(archive, dest, deleteEmptyZip = true, onProgress = {
+                if (it.phase == LowSpacePhase.SHRINKING) pause = true
+            }, isCancelled = { pause })
+            assertTrue(result.toString(), result is LowSpaceRunResult.Paused)
+            val retained = archive.readBytes()
+            assertArrayEquals(prefix, retained.copyOf(prefix.size))
+            val parsed = LowSpaceZipFormat.parse(source(retained))
+            assertArrayEquals(comment, parsed.archiveComment)
+            assertEquals(1, parsed.physicalEntries.size)
+            assertEquals(zip64, parsed.usesZip64)
+            val done = engine.resumePendingJob(expectedArchive = archive, expectedDestination = dest)
+            assertTrue(done.toString(), done is LowSpaceRunResult.Completed)
+            assertFalse((done as LowSpaceRunResult.Completed).deletedEmptyZip)
+            val remainder = archive.readBytes()
+            assertArrayEquals(prefix, remainder.copyOf(prefix.size))
+            assertArrayEquals(comment, remainder.takeLast(comment.size).toByteArray())
+            assertEquals((prefix.size + 22 + comment.size).toLong(), archive.length())
+            ZipFile(archive).use { zip ->
+                assertEquals(0, zip.size())
+                assertEquals(comment.decodeToString(), zip.comment)
+            }
+            repeat(count) { index -> assertArrayEquals(payload(index), File(dest, "part-$index.txt").readBytes()) }
+        }
+    }
+
     @Test fun preservesTheExactPeStubAndBothZipOffsetConventionsAcrossCuts() {
         val prefix = stub()
         val count = MoltBatchWindow.MAX_FILES + 1
@@ -119,7 +155,7 @@ class MoltSfxZipTest {
                 assertEquals(1, zip.size())
                 assertArrayEquals(payload(0), zip.getInputStream(zip.getEntry("part-0.txt")).readBytes())
             }
-            val resumed = engine.run(archive, dest, deleteEmptyZip = true)
+            val resumed = engine.resumePendingJob(expectedArchive = archive, expectedDestination = dest)
             assertTrue(resumed.toString(), resumed is LowSpaceRunResult.Completed)
             assertFalse((resumed as LowSpaceRunResult.Completed).deletedEmptyZip)
             assertArrayEquals(prefix, archive.readBytes().copyOf(prefix.size))
@@ -133,7 +169,10 @@ class MoltSfxZipTest {
     @Test fun recoversOrRollsBackAnInterruptedFinalSfxCutWithoutDiscardingItsStub() {
         for (absolute in listOf(false, true)) for (rollback in listOf(false, true)) for (zip64 in listOf(false, true)) {
             val prefix = stub()
-            val original = if (zip64) zip64Archive(prefix, 1, absolute) else prefixedZip(prefix, 1, absolute)
+            val comment = "Archive note: сохранение".toByteArray()
+            val base = if (zip64) zip64Archive(prefix, 1, absolute) else prefixedZip(prefix, 1, absolute)
+            ByteBuffer.wrap(base).order(ByteOrder.LITTLE_ENDIAN).putShort(base.size - 2, comment.size.toShort())
+            val original = base + comment
             val archive = tmp.newFile("sfx-recovery-$absolute-$rollback-$zip64.zip").apply { writeBytes(original) }
             val dest = tmp.newFolder()
             val data = payload(0)
@@ -165,7 +204,10 @@ class MoltSfxZipTest {
                 assertTrue(recovered.toString(), recovered is LowSpaceRunResult.Completed)
                 assertFalse((recovered as LowSpaceRunResult.Completed).deletedEmptyZip)
                 assertArrayEquals(prefix + patch, archive.readBytes())
-                ZipFile(archive).use { assertEquals(0, it.size()) }
+                ZipFile(archive).use {
+                    assertEquals(0, it.size())
+                    assertEquals(comment.decodeToString(), it.comment)
+                }
             }
             assertEquals(LowSpacePendingStatus.None, engine.pendingJobStatus())
             assertArrayEquals(data, output.readBytes())

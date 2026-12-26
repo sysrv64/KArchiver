@@ -62,6 +62,10 @@
   <string name="low_space_zip_quarantine_title">Отложить журнал восстановления</string>
   <string name="low_space_zip_quarantine_detail">Журнал останется в приватной резервной копии, а другие архивы разблокируются. Это не чинит частично изменённый архив и не меняет извлечённые файлы.</string>
   <string name="low_space_zip_pending_blocked">Журнал другого архива или нечитаемый журнал блокирует новые операции.</string>
+  <string name="low_space_zip_pending_selected">Перед обычной распаковкой этого архива заверши восстановление, верни исходный архив или перемести журнал в резерв.</string>
+  <string name="low_space_zip_recovery_wait">Перед распаковкой нужно проверить состояние журнала. Дождись паузы или завершения активной операции Molt.</string>
+  <string name="low_space_zip_unreadable_normal">Журнал восстановления не читается. Обычная распаковка сохранит исходный архив. Автоматическое удаление недоступно, пока вопрос с журналом не решён.</string>
+  <string name="low_space_zip_recovery_disabled">Molt отключён для новых операций, но у этого архива есть журнал восстановления. Возобновление продолжит уменьшать исходный архив. Восстановление оригинала или перенос журнала в резерв доступны, когда это безопасно.</string>
   <string name="low_space_zip_direct_only">Для экономии места нужен прямой доступ. Обычная распаковка сохранит исходный архив.</string>
   <string name="low_space_zip_use_shizuku">Используй обычную распаковку с уже настроенным доступом Shizuku. Исходный архив останется без изменений.</string>
   <string name="low_space_zip_use_nightzuku">Используй обычную распаковку с уже настроенным доступом Nightzuku. Исходный архив останется без изменений.</string>
@@ -75,7 +79,8 @@
   <string name="low_space_zip_rollback_detail">Восстановить конец архива можно, только если файл ещё не укорочен и исходные данные на месте. Извлечённые файлы не изменятся.</string>
   <string name="low_space_zip_rollback_done">Исходный конец архива восстановлен. Извлечённые файлы не менялись.</string>
   <string name="low_space_zip_via_shizuku">Защищённый архив через разрешённый Shizuku. Выбери доступную папку на том же томе. Пустой архив сохранится.</string>
-  <string name="low_space_zip_via_uid_zero">Для low-space в режиме Root нужен уже разрешённый Shizuku с UID 0 и доступная папка на том же томе.</string>
+  <string name="low_space_zip_via_nightzuku">Защищённый архив через уже авторизованный Nightzuku. Выбери доступную для записи папку на том же томе. Пустой архив сохраняется.</string>
+  <string name="low_space_zip_via_uid_zero">Распаковка с нехваткой места в режиме Root использует уже авторизованную службу с UID 0. Выбери доступную для записи папку на том же томе.</string>
   <string name="low_space_zip_privileged_not_ready">Low-space недоступен для этого доступа или пути. Проверь выбранную папку и разрешённый Shizuku.</string>
   <string name="low_space_zip_minimize">Свернуть</string>
   <string name="low_space_check_contents">Файлов: %1$d, папок: %2$d</string>

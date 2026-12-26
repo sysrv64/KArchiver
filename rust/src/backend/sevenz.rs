@@ -1,6 +1,8 @@
 pub(crate) mod molt_codec;
 mod molt_index;
-use molt_index::{molt_fallback_workspace, molt_parse_plain_header, molt_read_encoded_index};
+use molt_index::{
+    ProtectedIndex, molt_fallback_workspace, molt_parse_plain_header, molt_read_encoded_index,
+};
 
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
@@ -1201,6 +1203,21 @@ fn molt_bcj2_plan(folder: &Folder, parts: &[u64], total: u64) -> Option<MoltBcj2
     })
 }
 
+/// Non-secret, canonical KDF identity followed by the padded per-stream IV.
+/// Keeping this parser in Rust avoids a second interpretation of malformed
+/// AES properties in the Android key-cache path.
+pub(crate) fn molt_sevenz_key_descriptor(properties: &[u8]) -> Option<Vec<u8>> {
+    let p = AesProperties::parse(properties).ok()?;
+    if p.num_cycles_power > MOLT_STREAM_KDF_MAX || p.salt.len() > 16 || p.iv.len() != 16 {
+        return None;
+    }
+    let mut result = Vec::with_capacity(2 + p.salt.len() + 16);
+    result.extend_from_slice(&[p.num_cycles_power, p.salt.len() as u8]);
+    result.extend_from_slice(&p.salt);
+    result.extend_from_slice(&p.iv);
+    Some(result)
+}
+
 pub(crate) fn molt_sevenz_key(properties: &[u8], password: &str) -> Option<[u8; 48]> {
     let properties = AesProperties::parse(properties).ok()?;
     if properties.num_cycles_power > MOLT_STREAM_KDF_MAX || password.is_empty() {
@@ -1252,7 +1269,15 @@ fn molt_empty_record(
 }
 
 pub(crate) fn molt_sevenz_layout(start: &[u8], tail: &[u8], boundary: u64) -> Option<String> {
-    molt_layout(start, tail, boundary, MOLT_SEVENZ_MAX_HEADER, 4096, false)
+    molt_layout(
+        start,
+        tail,
+        boundary,
+        MOLT_SEVENZ_MAX_HEADER,
+        4096,
+        false,
+        &mut ProtectedIndex::default(),
+    )
 }
 
 pub(crate) fn molt_sevenz_layout_budgeted(
@@ -1268,16 +1293,73 @@ pub(crate) fn molt_sevenz_layout_budgeted(
     {
         return None;
     }
-    molt_layout(start, tail, boundary, header_budget, entry_budget, true)
+    molt_layout(
+        start,
+        tail,
+        boundary,
+        header_budget,
+        entry_budget,
+        true,
+        &mut ProtectedIndex::default(),
+    )
+}
+
+/// The legacy layout APIs continue to reject hidden-name archives; only the
+/// explicit password-bearing operation can admit/rewrite them.
+pub(crate) fn molt_sevenz_layout_password(
+    start: &[u8],
+    tail: &[u8],
+    boundary: u64,
+    header_budget: u64,
+    entry_budget: u64,
+    password: &str,
+) -> Option<String> {
+    if !(MOLT_SEVENZ_MAX_HEADER..=MOLT_SEVENZ_MAX_PLAIN_HEADER).contains(&header_budget)
+        || entry_budget == 0
+        || entry_budget > header_budget / MOLT_SEVENZ_BYTES_PER_RECORD
+    {
+        return None;
+    }
+    let mut protection = ProtectedIndex {
+        password: Some(password),
+        ..ProtectedIndex::default()
+    };
+    let layout = molt_layout(
+        start,
+        tail,
+        boundary,
+        header_budget,
+        entry_budget,
+        true,
+        &mut protection,
+    );
+    if let Some(rows) = layout {
+        let cycles = protection
+            .cycles
+            .map(|p| p.to_string())
+            .unwrap_or_else(|| "null".into());
+        Some(format!(r#"{{"rows":{rows},"header_kdf":{cycles}}}"#))
+    } else if protection.awaiting {
+        // A malformed ciphertext or incorrect password are indistinguishable
+        // after the plaintext checksum fails. No file paths are returned.
+        Some(if password.is_empty() {
+            r#"{"password_required":true}"#.into()
+        } else {
+            r#"{"wrong_password":true}"#.into()
+        })
+    } else {
+        None
+    }
 }
 
 fn molt_layout(
     start: &[u8],
-    mut tail: &[u8],
-    mut boundary: u64,
-    mut header_budget: u64,
-    mut entry_budget: u64,
+    tail: &[u8],
+    boundary: u64,
+    header_budget: u64,
+    entry_budget: u64,
     compact: bool,
+    protection: &mut ProtectedIndex<'_>,
 ) -> Option<String> {
     if start.len() != 32
         || tail.len() as u64 > header_budget
@@ -1293,17 +1375,10 @@ fn molt_layout(
     {
         return None;
     }
-    // Larger metadata support is for plain indexes; a compressed index and
-    // every packed byte it references must fit in the bounded 1 MiB suffix.
-    let next_offset = start_header.next_header_position().checked_sub(boundary)?;
-    let encoded = *tail.get(usize::try_from(next_offset).ok()?)? == property_id::ENCODED_HEADER;
-    if encoded {
-        header_budget = MOLT_SEVENZ_MAX_HEADER;
-        entry_budget = entry_budget.min(4096);
-        let trim = tail.len().saturating_sub(header_budget as usize);
-        tail = &tail[trim..];
-        boundary += trim as u64;
-    }
+    // Both encoded and plain metadata use the caller's heap-scaled budget.
+    // Every metadata packed byte, decoded byte count, and coder workspace is
+    // still bounded before decoding. The legacy layout entry point supplies
+    // its original 1 MiB / 4096-record limits and never gains a larger budget.
     let limits = ResourceLimits::default()
         .max_header_bytes(header_budget)
         .max_entries(usize::try_from(entry_budget).ok()?);
@@ -1315,7 +1390,7 @@ fn molt_layout(
         return None;
     }
     let (header, packed_end) = if let [property_id::ENCODED_HEADER, desc @ ..] = bytes {
-        molt_read_encoded_index(desc, tail, boundary, next, &limits)?
+        molt_read_encoded_index(desc, tail, boundary, next, &limits, protection)?
     } else {
         (molt_parse_plain_header(bytes, &limits)?, next)
     };
@@ -3281,6 +3356,41 @@ mod edit_tests {
     }
 
     #[test]
+    fn molt_encoded_metadata_uses_the_explicit_budget_not_its_compressed_length() {
+        let fixture = include_bytes!("../../../app/src/test/resources/molt/large-encoded-index.7z");
+        assert!(fixture.len() < 1 << 20);
+        let layout = |budget| {
+            molt_sevenz_layout_budgeted(&fixture[..32], &fixture[32..], 32, budget, budget / 256)
+        };
+        assert!(layout(1 << 20).is_none()); // decoded metadata exceeds one MiB
+        let rows: serde_json::Value = serde_json::from_str(&layout(4 << 20).unwrap()).unwrap();
+        assert_eq!(rows.as_array().unwrap().len(), 3);
+        assert_eq!(rows[1]["members"].as_array().unwrap().len(), 2000);
+        assert_eq!(rows[2]["members"].as_array().unwrap().len(), 400);
+        assert!(molt_sevenz_layout(&fixture[..32], &fixture[32..], 32).is_none());
+    }
+
+    #[test]
+    fn molt_hidden_names_require_password_and_valid_plaintext_checksum() {
+        let fixture = include_bytes!("../../../app/src/test/resources/molt/hidden-names.7z");
+        let layout =
+            |pw| molt_sevenz_layout_password(&fixture[..32], &fixture[32..], 32, 1 << 20, 4096, pw);
+        assert_eq!(layout("").as_deref(), Some(r#"{"password_required":true}"#));
+        assert_eq!(
+            layout("wrong").as_deref(),
+            Some(r#"{"wrong_password":true}"#)
+        );
+        let data: serde_json::Value =
+            serde_json::from_str(&layout("Molt-hidden-test-λ").unwrap()).unwrap();
+        assert_eq!(data["header_kdf"], 19);
+        assert_eq!(data["rows"].as_array().unwrap().len(), 2);
+        assert!(
+            molt_sevenz_layout_budgeted(&fixture[..32], &fixture[32..], 32, 1 << 20, 4096)
+                .is_none()
+        );
+    }
+
+    #[test]
     fn molt_reads_official_bounded_compressed_index_but_not_nested_descriptors() {
         let fixture = include_bytes!("../../../app/src/test/resources/molt/bounded-index.7z");
         let rows =
@@ -3296,11 +3406,29 @@ mod edit_tests {
             .next_header_position();
         assert_eq!(fixture[next as usize], property_id::ENCODED_HEADER);
         let desc = &fixture[next as usize + 1..];
-        assert!(molt_read_encoded_index(desc, &fixture[32..], 32, next, &limits).is_some());
+        assert!(
+            molt_read_encoded_index(
+                desc,
+                &fixture[32..],
+                32,
+                next,
+                &limits,
+                &mut ProtectedIndex::default()
+            )
+            .is_some()
+        );
         // Sparse capture never reads earlier bytes, even when all descriptor
         // bytes are present. No guessed header or fallback path.
         assert!(
-            molt_read_encoded_index(desc, &fixture[next as usize..], next, next, &limits).is_none()
+            molt_read_encoded_index(
+                desc,
+                &fixture[next as usize..],
+                next,
+                next,
+                &limits,
+                &mut ProtectedIndex::default()
+            )
+            .is_none()
         );
         assert!(molt_parse_plain_header(&fixture[next as usize..], &limits).is_none());
         assert!(

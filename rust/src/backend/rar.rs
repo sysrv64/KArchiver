@@ -109,6 +109,101 @@ fn molt_member_checks_size_and_crc() {
     assert!(decode_molt_member(&packed[..2], data.len(), crc).is_none());
 }
 
+const MOLT_RR_PREFIX_LIMIT: usize = 8 * 1024 * 1024;
+const MOLT_RR_PAYLOAD_LIMIT: usize = 2 * 1024 * 1024 - 64 * 1024;
+
+/// Limit this independent recovery profile before calling the existing
+/// codec's public recovery APIs. No password or decoded file is involved.
+fn molt_rr_plan(
+    prefix_len: usize,
+    percent: u64,
+) -> Option<rars::recovery::rar5::InlineRecoveryPlan> {
+    if !(16..=MOLT_RR_PREFIX_LIMIT).contains(&prefix_len) || !(1..=20).contains(&percent) {
+        return None;
+    }
+    let plan = rars::recovery::rar5::plan_inline_recovery(prefix_len as u64, percent).ok()?;
+    let payload = plan.payload_size().ok()?;
+    (payload > 0 && payload <= MOLT_RR_PAYLOAD_LIMIT as u64).then_some(plan)
+}
+
+pub(crate) fn molt_rar5_recovery_size(prefix_len: usize, percent: u64) -> Option<usize> {
+    molt_rr_plan(prefix_len, percent)?
+        .payload_size()
+        .ok()?
+        .try_into()
+        .ok()
+}
+
+pub(crate) fn build_molt_rar5_recovery(prefix: &[u8], percent: u64) -> Option<Vec<u8>> {
+    let plan = molt_rr_plan(prefix.len(), percent)?;
+    let payload =
+        rars::recovery::rar5::build_structural_inline_recovery_data(prefix, percent).ok()?;
+    (payload.len() as u64 == plan.payload_size().ok()?).then_some(payload)
+}
+
+/// Admit only the writer's canonical geometry and parity. A healthy prefix
+/// alone is not enough: a malformed recovery record may still appear valid
+/// until the day its parity is actually needed. Recovery chunks contain a
+/// variable CRC64 and a writer-selected final eight-byte state; all other
+/// fields and parity must reproduce exactly for the same protected bytes.
+pub(crate) fn verify_molt_rar5_recovery(prefix: &[u8], payload: &[u8], percent: u64) -> bool {
+    use rars::recovery::rar5::{crc64_xz, repair_inline_recovery_prefix};
+    let Some(plan) = molt_rr_plan(prefix.len(), percent) else {
+        return false;
+    };
+    if plan.payload_size().ok() != Some(payload.len() as u64) {
+        return false;
+    }
+    let Some(expected) = build_molt_rar5_recovery(prefix, percent) else {
+        return false;
+    };
+    let shard_size = plan.shard_size as usize;
+    let header_size = plan.header_size as usize;
+    if shard_size < header_size || header_size < 20 {
+        return false;
+    }
+    let equivalent = payload
+        .chunks_exact(shard_size)
+        .zip(expected.chunks_exact(shard_size))
+        .all(|(actual, canonical)| {
+            actual[..4] == canonical[..4]
+                && actual[12..header_size - 8] == canonical[12..header_size - 8]
+                && actual[header_size..] == canonical[header_size..]
+                && crc64_xz(&actual[12..])
+                    == u64::from_le_bytes(actual[4..12].try_into().expect("CRC64"))
+        });
+    // The recovery reader now sees only the already-bounded canonical
+    // dimensions, and independently checks the protected prefix states.
+    equivalent
+        && repair_inline_recovery_prefix(prefix, payload).is_ok_and(|restored| restored == prefix)
+}
+
+#[cfg(test)]
+#[test]
+fn molt_rr_rejects_rechecksummed_wrong_parity_or_changed_source() {
+    use rars::recovery::rar5::crc64_xz;
+    let prefix: Vec<u8> = (0..32769).map(|n| (n % 251) as u8).collect();
+    let parity = build_molt_rar5_recovery(&prefix, 10).unwrap();
+    assert!(verify_molt_rar5_recovery(&prefix, &parity, 10));
+    let plan = molt_rr_plan(prefix.len(), 10).unwrap();
+    let mut corrupt = parity.clone();
+    let shard = &mut corrupt[..plan.shard_size as usize];
+    shard[plan.header_size as usize] ^= 1;
+    let repaired_crc = crc64_xz(&shard[12..]).to_le_bytes();
+    shard[4..12].copy_from_slice(&repaired_crc);
+    assert!(!verify_molt_rar5_recovery(&prefix, &corrupt, 10));
+    let mut changed = prefix.clone();
+    changed[1024] ^= 1;
+    assert!(!verify_molt_rar5_recovery(&changed, &parity, 10));
+    assert!(!verify_molt_rar5_recovery(
+        &prefix,
+        &parity[..parity.len() - 1],
+        10
+    ));
+    assert!(!verify_molt_rar5_recovery(&prefix, &parity, 0));
+    assert!(build_molt_rar5_recovery(&prefix, 21).is_none());
+}
+
 /// Decode a single original RAR 4 or 5 file block, including its encryption, hash
 /// and compression metadata. Molt retains the original archive descriptor.
 pub(crate) fn decode_molt_rar(

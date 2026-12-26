@@ -462,16 +462,18 @@ internal fun LowSpaceRunContent(
                     text = stringResource(R.string.low_space_zip_phase_paused),
                     style = MaterialTheme.typography.titleSmall
                 )
-                Text(
-                    text = stringResource(
-                        R.string.low_space_zip_stats,
-                        result.filesDone,
-                        result.filesTotal,
-                        formatBytes(result.bytesReclaimed)
-                    ),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                if (result.filesTotal > 0) {
+                    Text(
+                        text = stringResource(
+                            R.string.low_space_zip_stats,
+                            result.filesDone,
+                            result.filesTotal,
+                            formatBytes(result.bytesReclaimed)
+                        ),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
             is LowSpaceRunResult.Failed -> {
                 Text(

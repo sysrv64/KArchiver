@@ -649,6 +649,59 @@ pub(crate) fn rename_no_replace(source: &Path, target: &Path) -> i32 {
     }
 }
 
+/// Best-effort timestamp on a newly created regular output. Apply it to the
+/// reopened and identity-checked descriptor, never to an unchecked pathname.
+#[cfg(unix)]
+pub(crate) fn set_new_file_mtime(
+    path: &Path,
+    device: u64,
+    inode: u64,
+    size: u64,
+    modified_millis: i64,
+) -> bool {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    use std::time::{Duration, UNIX_EPOCH};
+
+    if !path.is_absolute() {
+        return false;
+    }
+    let duration = Duration::from_millis(modified_millis.unsigned_abs());
+    let target = if modified_millis < 0 {
+        UNIX_EPOCH.checked_sub(duration)
+    } else {
+        UNIX_EPOCH.checked_add(duration)
+    };
+    let Some(target) = target else {
+        return false;
+    };
+    let matches = |metadata: &fs::Metadata| {
+        metadata.is_file()
+            && metadata.dev() == device
+            && metadata.ino() == inode
+            && metadata.nlink() == 1
+            && metadata.len() == size
+    };
+    if !fs::symlink_metadata(path).is_ok_and(|metadata| matches(&metadata)) {
+        return false;
+    }
+    let Ok(file) = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
+        .open(path)
+    else {
+        return false;
+    };
+    let Ok(metadata) = file.metadata() else {
+        return false;
+    };
+    matches(&metadata) && file.set_modified(target).is_ok()
+}
+
+#[cfg(not(unix))]
+pub(crate) fn set_new_file_mtime(_: &Path, _: u64, _: u64, _: u64, _: i64) -> bool {
+    false
+}
+
 fn open_nofollow_read(path: &Path) -> Result<File, LowSpaceFailure> {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     {
@@ -3546,6 +3599,51 @@ mod tests {
         assert_eq!(rename_no_replace(&source, &target), 0);
         assert!(!source.exists());
         assert_eq!(fs::read(target).unwrap(), b"staged");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn new_output_timestamp_requires_exact_regular_single_link_identity() {
+        use std::os::unix::fs::{MetadataExt, symlink};
+        use std::time::{Duration, UNIX_EPOCH};
+
+        let temp = tempfile::tempdir().unwrap();
+        let staged = temp.path().join("staged");
+        let other = temp.path().join("other");
+        let link = temp.path().join("link");
+        fs::write(&staged, b"data").unwrap();
+        fs::write(&other, b"data").unwrap();
+        let info = fs::metadata(&staged).unwrap();
+        let original_other = fs::metadata(&other).unwrap().modified().unwrap();
+        let millis = 1_234_567_890_123;
+        let expected = UNIX_EPOCH + Duration::from_millis(millis as u64);
+        assert!(set_new_file_mtime(
+            &staged,
+            info.dev(),
+            info.ino(),
+            4,
+            millis
+        ));
+        assert_eq!(fs::metadata(&staged).unwrap().modified().unwrap(), expected);
+        assert!(!set_new_file_mtime(
+            &other,
+            info.dev(),
+            info.ino(),
+            4,
+            millis
+        ));
+        assert_eq!(
+            fs::metadata(&other).unwrap().modified().unwrap(),
+            original_other
+        );
+        assert!(!set_new_file_mtime(&staged, info.dev(), info.ino(), 3, 0));
+        symlink(&staged, &link).unwrap();
+        assert!(!set_new_file_mtime(&link, info.dev(), info.ino(), 4, 0));
+        fs::remove_file(&link).unwrap();
+        fs::hard_link(&staged, &link).unwrap();
+        assert!(!set_new_file_mtime(&staged, info.dev(), info.ino(), 4, 0));
+        assert_eq!(fs::metadata(&staged).unwrap().modified().unwrap(), expected);
+        assert_eq!(fs::read(staged).unwrap(), b"data");
     }
 
     #[test]

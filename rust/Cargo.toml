@@ -1,6 +1,6 @@
 [package]
 name = "karchiver_rs"
-version = "0.10.0"
+version = "0.11.0"
 edition = "2024"
 description = "KArchiver Rust core: secure archive compress/extract/list"
 license = "Apache-2.0"
@@ -23,7 +23,7 @@ ppmd-rust = "1.5"
 lz4_flex = "0.14"
 walkdir = "3.1"
 thiserror = "2.0"
-rars = { version = "0.13", default-features = false, features = ["parallel", "write", "encryption", "cjk-names"] }
+rars = { version = "0.13", default-features = false, features = ["parallel", "write", "encryption", "cjk-names", "recovery"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1.0.157"
 tempfile = "3.27"

@@ -16,6 +16,12 @@ internal object LowSpaceRar5 {
     const val MAX_QO_PREFIX = 256
     private const val MAX_QO_BYTES = 8L * 1024 * 1024
     private const val MAX_QO_MEMBERS = 4096
+    // RR renewals authenticate every packed byte of the retained prefix. Keep
+    // this first supported profile bounded in both workspace and redo work.
+    const val MAX_RR_PREFIX = 8L * 1024 * 1024
+    const val MAX_RR_TRAILER = 2 * 1024 * 1024
+    private const val MAX_RR_MEMBERS = 256
+    private const val MAX_RR_PERCENT = 20
     private const val MAX_COMMENT = 64 * 1024
     // Signature, at most three bounded headers, creator/comment payloads, and ENDARC.
     const val MAX_EMPTY_SIZE = PREFIX_SIZE + 3 * MAX_HEADER + 4096 + MAX_COMMENT + 8
@@ -81,7 +87,28 @@ internal object LowSpaceRar5 {
     }
 
     data class QuickOpen(val offset: Long, val original: ByteArray, val cleared: ByteArray)
-    private data class Main(val header: ByteArray, val solid: Boolean, val metadata: Boolean, val quick: QuickOpen?) {
+    data class RecoveryGroup(val start: Int, val end: Int, val reclaimed: Long)
+    data class Recovery(val offset: Long, val percent: Int, val groups: List<RecoveryGroup> = emptyList())
+    data class RecoveryCut(val original: ByteArray, val replacement: ByteArray, val trailer: ByteArray)
+    private class RecoveryLocator(val offset: Long, val original: ByteArray, val first: Int, val after: Int) {
+        fun relocate(boundary: Long): ByteArray {
+            if (boundary !in original.size.toLong()..offset || boundary > MAX_RR_PREFIX) unsupported()
+            var value = boundary - signature.size
+            val next = original.clone()
+            for (i in first until after) {
+                val b = (value and 127).toInt()
+                value = value ushr 7
+                next[i] = (if (i < after - 1) b or 128 else b).toByte()
+            }
+            if (value != 0L) unsupported()
+            // Main header CRC is stored after the 8-byte archive signature.
+            val crc = CRC32().apply { update(next, signature.size + 4, next.size - signature.size - 4) }.value
+            repeat(4) { next[signature.size + it] = (crc ushr (it * 8)).toByte() }
+            return next
+        }
+    }
+    private data class Main(val header: ByteArray, val solid: Boolean, val metadata: Boolean,
+                            val quick: QuickOpen?, val recovery: RecoveryLocator?) {
         val end: Long get() = 8L + header.size
     }
 
@@ -93,10 +120,11 @@ internal object LowSpaceRar5 {
         if (flags !in listOf(0, 1, 4, 5)) unsupported()
         val extra = if (flags and 1 != 0) main.small() else 0
         val archiveFlags = main.small()
-        if (archiveFlags !in listOf(0, 4) || extra != main.bytes.size - main.pos) unsupported()
+        if (archiveFlags !in listOf(0, 4, 8) || extra != main.bytes.size - main.pos) unsupported()
         var sawLocator = false
         var sawMetadata = false
         var quick: QuickOpen? = null
+        var recovery: RecoveryLocator? = null
         while (main.pos < main.bytes.size) {
             val length = main.small()
             val recordStart = main.pos
@@ -113,7 +141,7 @@ internal object LowSpaceRar5 {
                         val start = recordStart + field.pos
                         val distance = field.number()
                         if (distance != 0L) {
-                            if (archiveFlags != 0 || main.bytes.size + signature.size > MAX_QO_PREFIX ||
+                            if (main.bytes.size + signature.size > MAX_QO_PREFIX ||
                                 distance > Long.MAX_VALUE - signature.size) unsupported()
                             // Preserve the vint width; do not shift any original member.
                             val cleared = main.bytes.clone()
@@ -124,7 +152,16 @@ internal object LowSpaceRar5 {
                             quick = QuickOpen(signature.size + distance, signature + main.bytes, signature + cleared)
                         }
                     }
-                    if (present and 2 != 0 && field.number() != 0L) unsupported()
+                    if (present and 2 != 0) {
+                        val start = recordStart + field.pos + signature.size
+                        val distance = field.number()
+                        if (distance != 0L) {
+                            if (archiveFlags != 8 || main.bytes.size + signature.size > MAX_QO_PREFIX ||
+                                distance > MAX_RR_PREFIX - signature.size) unsupported()
+                            recovery = RecoveryLocator(signature.size + distance, signature + main.bytes,
+                                start, recordStart + field.pos + signature.size)
+                        }
+                    }
                 }
                 2 -> {
                     // Display-only original name/time: keep the bytes; never resolve this name.
@@ -144,7 +181,8 @@ internal object LowSpaceRar5 {
             }
             if (field.pos != field.bytes.size) invalid()
         }
-        return Main(main.bytes, archiveFlags == 4, sawMetadata, quick)
+        if (archiveFlags == 8 && (recovery == null || quick != null)) unsupported()
+        return Main(main.bytes, archiveFlags == 4, sawMetadata, quick, recovery)
     }
 
     /** Every discarded byte must belong to a verified cache record whose data
@@ -192,10 +230,132 @@ internal object LowSpaceRar5 {
         } catch (_: LowSpaceException) { false }
     }
 
+    private fun prefixView(bytes: ByteArray) = object : RandomAccessSource {
+        override val length = bytes.size.toLong()
+        override fun readFully(offset: Long, buffer: ByteArray, dstOffset: Int, count: Int) {
+            bytes.copyInto(buffer, dstOffset, offset.toInt(), offset.toInt() + count)
+        }
+        override fun close() = Unit
+    }
+
+    fun recoveryOffset(prefix: ByteArray): Long? {
+        if (prefix.size !in 16..MAX_QO_PREFIX) return null
+        return try {
+            val locator = mainHeader(prefixView(prefix)).recovery
+            locator?.takeIf { it.original.contentEquals(prefix) }?.offset
+        } catch (_: LowSpaceException) { null }
+    }
+
+    /** A recovery-record transaction may relocate only the existing locator;
+     * recreating a different main header would invalidate its original proof. */
+    fun validRecoveryTransition(old: ByteArray, replacement: ByteArray, boundary: Long, oldSize: Long): Boolean {
+        if (old.size !in 16..MAX_QO_PREFIX || old.size != replacement.size || boundary !in old.size.toLong()..MAX_RR_PREFIX) return false
+        return try {
+            val locator = mainHeader(prefixView(old)).recovery ?: return false
+            locator.original.contentEquals(old) && locator.offset in (boundary + 1) until oldSize &&
+                locator.relocate(boundary).contentEquals(replacement)
+        } catch (_: LowSpaceException) { false }
+    }
+
+    private fun readBounded(source: RandomAccessSource, at: Long, size: Int): ByteArray {
+        if (size < 0 || at < 0 || size > source.length - at) invalid()
+        val bytes = ByteArray(size)
+        var pos = 0
+        while (pos < size) {
+            val n = minOf(64 * 1024, size - pos)
+            source.readFully(at + pos, bytes, pos, n)
+            pos += n
+        }
+        return bytes
+    }
+
+    private fun vint(value: Long): ByteArray {
+        var n = value
+        return buildList<Byte> {
+            do {
+                val b = (n and 127).toInt()
+                n = n ushr 7
+                add((if (n != 0L) b or 128 else b).toByte())
+            } while (n != 0L)
+        }.toByteArray()
+    }
+
+    private fun crcBytes(data: ByteArray): ByteArray {
+        val crc = CRC32().apply { update(data) }.value
+        return ByteArray(4) { (crc ushr (it * 8)).toByte() }
+    }
+
+    private fun recoveryHeader(payloadSize: Int, payloadCrc: ByteArray, percent: Int): ByteArray {
+        val size = vint(payloadSize.toLong())
+        val extra = byteArrayOf(2, 7, percent.toByte())
+        val fields = byteArrayOf(3, 7) + vint(extra.size.toLong()) + size +
+            byteArrayOf(4) + size + byteArrayOf(0) + payloadCrc +
+            byteArrayOf(0, 0, 2, 82, 82) + extra
+        val block = vint(fields.size.toLong()) + fields
+        return crcBytes(block) + block
+    }
+
+    private fun residualSize(boundary: Long, percent: Int): Long {
+        val bytes = RustBridge.lowspaceRar5RecoverySize(boundary, percent)
+        if (bytes <= 0 || bytes > MAX_RR_TRAILER - MAX_HEADER) unsupported()
+        return boundary + recoveryHeader(bytes, ByteArray(4), percent).size + bytes + endHeader.size
+    }
+
+    /** Small records can increase parity overhead when the next shard starts.
+     * Drop those non-shrinking intermediate boundaries, grouping the adjacent
+     * outputs into a single positive-reclaim transaction. This plan is purely
+     * geometric; no parity is generated during inspection. */
+    private fun planRecoveryGroups(entries: List<StoredMember>, emptyBoundary: Long,
+                                   archiveSize: Long, percent: Int): List<RecoveryGroup> {
+        if (entries.isEmpty()) return emptyList()
+        data class Boundary(val count: Int, val size: Long)
+        val stack = ArrayList<Boundary>()
+        stack += Boundary(0, residualSize(emptyBoundary, percent))
+        for (i in 1..entries.size) {
+            val size = if (i == entries.size) archiveSize else residualSize(entries[i].memberStartOffset, percent)
+            if (size <= stack.first().size) {
+                if (i == entries.size) unsupported()
+                continue
+            }
+            while (stack.size > 1 && stack.last().size >= size) stack.removeAt(stack.lastIndex)
+            stack += Boundary(i, size)
+        }
+        return stack.zipWithNext { before, after ->
+            if (after.count - before.count > MoltBatchWindow.MAX_FILES) unsupported()
+            RecoveryGroup(before.count, after.count, after.size - before.size)
+        }
+    }
+
+    /** Build a new independent recovery record protecting the exact retained
+     * packed bytes, including the already-relocated main locator. The previous
+     * record is never used as parity for a new prefix. */
+    fun recoveryCut(source: RandomAccessSource, boundary: Long, percent: Int,
+                    checkCancelled: () -> Unit): RecoveryCut {
+        checkCancelled()
+        val locator = mainHeader(source).recovery ?: unsupported()
+        val normalized = locator.relocate(boundary)
+        val prefix = readBounded(source, 0, boundary.toInt())
+        normalized.copyInto(prefix)
+        val parity = try {
+            RustBridge.lowspaceBuildRar5Recovery(prefix, percent) ?: unsupported()
+        } finally {
+            prefix.fill(0)
+        }
+        if (parity.isEmpty() || parity.size > MAX_RR_TRAILER - MAX_HEADER) unsupported()
+        checkCancelled()
+        // Plain RR service with mandatory recovery-percent extra field.
+        val trailer = recoveryHeader(parity.size, crcBytes(parity), percent) + parity + endHeader
+        if (trailer.size > MAX_RR_TRAILER) unsupported()
+        return RecoveryCut(locator.original, normalized, trailer)
+    }
+
     fun solidPrefix(source: RandomAccessSource): ByteArray {
         val main = mainHeader(source)
         if (!main.solid) invalid()
-        return signature + main.header
+        // This virtual replay contains only the required dictionary history.
+        // Its main header preserves the original solid flag but must not point
+        // at a quick-open cache that is outside the virtual source.
+        return main.quick?.cleared ?: (signature + main.header)
     }
 
     fun parse(source: RandomAccessSource, limits: LowSpaceLimits, structureLimit: Long = Long.MAX_VALUE,
@@ -212,6 +372,11 @@ internal object LowSpaceRar5 {
         var commentEnd: Long? = null
         var creatorSeen = false
         var sawQuickOpen = false
+        var recovery: Recovery? = null
+        if (main.recovery != null && (!RustBridge.isLoaded() ||
+                main.recovery.offset > MAX_RR_PREFIX || source.length > MAX_RR_PREFIX + MAX_RR_TRAILER ||
+                source.length > Runtime.getRuntime().maxMemory() / 8L
+        )) unsupported()
         var total = 0L
         val entries = ArrayList<StoredMember>()
         val names = HashSet<String>()
@@ -224,15 +389,39 @@ internal object LowSpaceRar5 {
             val flags = h.small()
             if (kind == 5) {
                 if (flags !in listOf(0, 4) || h.number() != 0L || h.pos != h.bytes.size || data != source.length) unsupported()
-                if ((main.quick != null) != sawQuickOpen) invalid()
+                if ((main.quick != null) != sawQuickOpen || (main.recovery != null) != (recovery != null)) invalid()
                 break
             }
-            if (sawQuickOpen) unsupported() // QO must immediately precede ENDARC.
-            if (flags > 3 && !(kind == 3 && flags == 6)) unsupported()
+            if (sawQuickOpen || recovery != null) unsupported() // Derived services must be final.
+            if (flags > 3 && !(kind == 3 && (flags == 6 || main.recovery?.offset == offset && flags == 7))) unsupported()
             val extra = if (flags and 1 != 0) h.small() else 0
             val packed = if (flags and 2 != 0) h.number() else 0L
             if (packed > source.length - data) invalid()
             val end = data + packed
+            if (kind == 3 && main.recovery?.offset == offset) {
+                if (flags !in listOf(3, 7) || packed !in 1L..(MAX_RR_TRAILER - MAX_HEADER).toLong()) unsupported()
+                val fileFlags = h.small()
+                if (fileFlags !in listOf(0, 4) || h.number() != packed || h.small() != 0) unsupported()
+                val checksum = if (fileFlags == 4) h.word() else null
+                if (h.small() != 0 || h.small() !in 0..1 || !h.take(h.small()).contentEquals(byteArrayOf(82, 82))) unsupported()
+                if (extra != h.bytes.size - h.pos) invalid()
+                val field = Cursor(h.take(h.small()))
+                if (field.small() != 7) unsupported()
+                val percent = field.small()
+                if (percent !in 1..MAX_RR_PERCENT || field.pos != field.bytes.size || h.pos != h.bytes.size) unsupported()
+                val payload = readBounded(source, data, packed.toInt())
+                if (checksum != null && CRC32().apply { update(payload) }.value != checksum) invalid()
+                val prefix = readBounded(source, 0, offset.toInt())
+                val valid = try {
+                    RustBridge.lowspaceVerifyRar5Recovery(prefix, payload, percent)
+                } finally {
+                    prefix.fill(0)
+                }
+                if (!valid) throw LowSpaceException(LowSpaceFailure.VERIFY_FAILED, "RAR recovery record failed verification")
+                recovery = Recovery(offset, percent)
+                offset = end
+                continue
+            }
             if (kind == 3 && main.quick?.offset == offset) {
                 if (entries.isEmpty() || packed !in 1..MAX_QO_BYTES || flags !in listOf(2, 3, 6)) unsupported()
                 val fileFlags = h.small()
@@ -364,7 +553,8 @@ internal object LowSpaceRar5 {
             val native = encrypted || (!directory && (method != 0 || hash || solidMember))
             if (!native && size != packed) invalid()
             if (native && !RustBridge.isLoaded()) unsupported()
-            if (main.quick != null && entries.size >= MAX_QO_MEMBERS) unsupported()
+            if (main.quick != null && entries.size >= MAX_QO_MEMBERS ||
+                main.recovery != null && entries.size >= MAX_RR_MEMBERS) unsupported()
             if (entries.size >= limits.maxEntries || size > limits.maxEntryBytes || size > limits.maxTotalBytes - total) {
                 throw LowSpaceException(LowSpaceFailure.RATIO_LIMIT_EXCEEDED, "RAR5 exceeds extraction limits")
             }
@@ -382,6 +572,10 @@ internal object LowSpaceRar5 {
             offset = end
         }
         if (entries.isEmpty() && !allowEmpty) throw LowSpaceException(LowSpaceFailure.EMPTY, "Empty RAR5")
-        return StoredArchive(entries, source.length, rar5 = true, rarStructureSha = structure.finish(), rar5EmptyBoundary = commentEnd ?: main.end, rarUserMetadata = main.metadata || commentEnd != null, rarQuickOpen = main.quick)
+        val emptyBoundary = commentEnd ?: main.end
+        val plannedRecovery = recovery?.let {
+            it.copy(groups = planRecoveryGroups(entries, emptyBoundary, source.length, it.percent))
+        }
+        return StoredArchive(entries, source.length, rar5 = true, rarStructureSha = structure.finish(), rarEmptyBoundary = emptyBoundary, rarUserMetadata = main.metadata || commentEnd != null, rarQuickOpen = main.quick, rarRecovery = plannedRecovery)
     }
 }

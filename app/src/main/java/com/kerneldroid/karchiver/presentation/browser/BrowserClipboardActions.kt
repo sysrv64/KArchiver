@@ -19,6 +19,7 @@ import com.kerneldroid.karchiver.text.api.KArchiverTextRuntime
 import com.kerneldroid.karchiver.text.api.OwnProviderLaunchRegistry
 import com.kerneldroid.karchiver.text.api.TextAccessMode
 import com.kerneldroid.karchiver.text.api.TextDocumentSource
+import com.kerneldroid.karchiver.data.archive.CooperativeForeground
 import com.kerneldroid.karchiver.data.archive.TaskManager
 import com.kerneldroid.karchiver.data.archive.TaskStatus
 import com.kerneldroid.karchiver.data.buildCopyPlan
@@ -27,9 +28,12 @@ import com.kerneldroid.karchiver.data.isStillEmptyFile
 import com.kerneldroid.karchiver.data.transferCancellation
 import com.kerneldroid.karchiver.data.verifiedCopyTargets
 import com.kerneldroid.karchiver.data.elevation.ElevatedFS
+import com.kerneldroid.karchiver.data.lowspace.extractedOriginalsMayBeDeleted
 import com.kerneldroid.karchiver.data.trash.TrashEntry
 import java.io.File
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -240,31 +244,77 @@ internal fun BrowserViewModel.deleteFilesImpl(files: List<File>, onDone: (Result
         onDone(Result.success(Unit))
         return
     }
-    viewModelScope.launch {
-        val trash = trashRepo
-        val elevated = elevationEngine()
-        val r = if (_state.value.trashEnabled && trash != null) {
-            val report = trash.trash(files, elevated)
-            if (report.trashed.isNotEmpty()) {
-                recordOp(ReversibleFileOp.TrashDelete(report.trashed))
-            }
-            if (report.isComplete) Result.success(Unit)
-            else Result.failure(Exception("Could not move to Trash"))
-        } else {
-            val stage = runCatching { if (elevated == null) undoRedo.stageForUndoDelete(appCtx, files) else null }
-            val staged = stage.getOrNull()
-            if (stage.isFailure) {
-                Result.failure(stage.exceptionOrNull()!!)
-            } else if (staged != null && staged.isNotEmpty()) {
-                recordOp(ReversibleFileOp.StageDelete(staged))
-                Result.success(Unit)
-            } else {
-                repository.delete(files, elevated)
-            }
+    viewModelScope.launch { onDone(deleteFilesOnce(files)) }
+}
+
+private suspend fun BrowserViewModel.deleteFilesOnce(files: List<File>): Result<Unit> {
+    val trash = trashRepo
+    val elevated = elevationEngine()
+    val result = if (_state.value.trashEnabled && trash != null) {
+        val report = trash.trash(files, elevated)
+        if (report.trashed.isNotEmpty()) {
+            recordOp(ReversibleFileOp.TrashDelete(report.trashed))
         }
-        invalidateFolderSize(recompute = false)
-        refresh()
-        onDone(r)
+        if (report.isComplete) Result.success(Unit)
+        else Result.failure(Exception("Could not move to Trash"))
+    } else {
+        val stage = runCatching { if (elevated == null) undoRedo.stageForUndoDelete(appCtx, files) else null }
+        val staged = stage.getOrNull()
+        if (stage.isFailure) {
+            Result.failure(stage.exceptionOrNull()!!)
+        } else if (staged != null && staged.isNotEmpty()) {
+            recordOp(ReversibleFileOp.StageDelete(staged))
+            Result.success(Unit)
+        } else {
+            repository.delete(files, elevated)
+        }
+    }
+    invalidateFolderSize(recompute = false)
+    refresh()
+    return result
+}
+
+internal enum class ExtractedOriginalCleanup { REMOVED, KEPT, FAILED }
+
+/**
+ * The extraction task may finish just as a Molt transaction starts or a saved
+ * journal is reactivated. Hold admission through the entire already-authorized
+ * cleanup; never remove originals if the journal or their identity is uncertain.
+ */
+internal fun BrowserViewModel.cleanupExtractedOriginals(
+    context: Context,
+    plan: ArchiveDeletionPlan,
+    onDone: (ExtractedOriginalCleanup) -> Unit,
+) {
+    val journalDir = context.applicationContext.noBackupFilesDir
+    viewModelScope.launch {
+        var outcome: ExtractedOriginalCleanup? = null
+        // Task completion can be observed before its worker releases the
+        // reservation. Let that finalizer finish briefly; don't queue deletion
+        // behind arbitrary ongoing work or ever wait behind an active Molt.
+        for (attempt in 0..4) {
+            outcome = CooperativeForeground.withMaintenance {
+                val unchanged = withContext(Dispatchers.IO) {
+                    val files = plan.unchangedFiles()
+                    files.takeIf { extractedOriginalsMayBeDeleted(it, journalDir) }.orEmpty()
+                }
+                if (unchanged.isEmpty()) {
+                    ExtractedOriginalCleanup.KEPT
+                } else {
+                    try {
+                        if (deleteFilesOnce(unchanged).isSuccess) ExtractedOriginalCleanup.REMOVED
+                        else ExtractedOriginalCleanup.FAILED
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        ExtractedOriginalCleanup.FAILED
+                    }
+                }
+            }
+            if (outcome != null || CooperativeForeground.hasExclusiveWork) break
+            if (attempt < 4) delay(25L)
+        }
+        onDone(outcome ?: ExtractedOriginalCleanup.KEPT)
     }
 }
 

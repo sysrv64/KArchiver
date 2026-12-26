@@ -78,6 +78,8 @@ internal object LowSpaceRarFormat {
     private val marker = byteArrayOf(0x52, 0x61, 0x72, 0x21, 0x1a, 7, 0)
     val endHeader get() = byteArrayOf(0xc4.toByte(), 0x3d, 0x7b, 0, 0x40, 7, 0)
     const val PREFIX_SIZE = 20L
+    private const val MAX_LEGACY_COMMENT = 64 * 1024
+    private const val MAX_LEADING_SERVICE_BYTES = PREFIX_SIZE + 36 + 4096 + 35 + MAX_LEGACY_COMMENT
 
     private fun ByteArray.u8(at: Int) = this[at].toInt() and 255
     private fun ByteArray.u16(at: Int) = u8(at) or (u8(at + 1) shl 8)
@@ -123,8 +125,12 @@ internal object LowSpaceRarFormat {
             }
             return safe(name)
         }
-        // Older readers may select the legacy path. Reject unsafe aliases too.
-        safe(String(raw, 0, separator, Charsets.ISO_8859_1))
+        // Older readers may select the legacy path. Reject traversal and
+        // unsafe aliases too, but WinRAR's lossy ANSI fallback uses '?' for
+        // characters that do not exist in its code page. Validate those
+        // placeholders as ordinary components; never publish the fallback.
+        val legacy = String(raw, 0, separator, Charsets.ISO_8859_1)
+        safe(legacy.replace('?', '_'))
         var cursor = separator + 1
         fun next(): Int {
             if (cursor >= raw.size) invalid("Truncated RAR Unicode name")
@@ -155,7 +161,17 @@ internal object LowSpaceRarFormat {
             }
         }
         if (name.isEmpty() || !Charsets.UTF_8.newEncoder().canEncode(name)) invalid("Invalid RAR UTF-16 name")
-        return safe(name.toString())
+        val resolved = safe(name.toString())
+        if ('?' in legacy) {
+            // A placeholder is only meaningful in the corresponding Unicode
+            // component. It cannot disguise a second ASCII path or topology.
+            val fallback = legacy.replace('\\','/').trimEnd('/').split('/')
+            val decoded = resolved.split('/')
+            if (fallback.size != decoded.size || fallback.indices.any { index ->
+                    '?' in fallback[index] && decoded[index].all { it.code < 128 }
+                }) invalid("Ambiguous RAR Unicode fallback")
+        }
+        return resolved
     }
 
     // Keep the original codec version, dictionary flags and checksums. A fabricated
@@ -179,8 +195,48 @@ internal object LowSpaceRarFormat {
         if (end != block.size) invalid("Invalid RAR extended time size")
     }
 
-    fun parse(source: RandomAccessSource, limits: LowSpaceLimits, structureLimit: Long = Long.MAX_VALUE): StoredArchive {
-        if (LowSpaceRar5.matches(source)) return LowSpaceRar5.parse(source, limits, structureLimit)
+    /** Decode an archive comment only to authenticate its declared size/CRC.
+     * The service remains byte-for-byte in the original archive; the temporary
+     * virtual ordinary file is never written to disk and its text is not logged.
+     */
+    private fun verifyComment(block: ByteArray, packed: ByteArray) {
+        val size = block.u32(11)
+        if (size > MAX_LEGACY_COMMENT) unsupported()
+        val method = block.u8(25)
+        val plain = if (method == 0x30) {
+            if (packed.size.toLong() != size) invalid("Invalid stored RAR comment length")
+            packed
+        } else {
+            if (method !in 0x31..0x35 || block.u8(24) !in listOf(20, 26, 29) ||
+                packed.isEmpty() || size == 0L || !RustBridge.isLoaded()
+            ) unsupported()
+            // Service fields mirror a file header, but carry service-specific
+            // attributes. Frame only this independent stream as a regular file.
+            val framed = block.clone()
+            framed[2] = 0x74
+            framed[3] = 0
+            framed[4] = 0x80.toByte()
+            framed[15] = 2
+            framed[28] = 32
+            for (i in 29..31) framed[i] = 0
+            val headerCrc = CRC32().apply { update(framed, 2, framed.size - 2) }.value
+            framed[0] = headerCrc.toByte()
+            framed[1] = (headerCrc ushr 8).toByte()
+            RustBridge.lowspaceDecodeRar4(framed + packed, size.toInt(), byteArrayOf())
+                ?: invalid("RAR comment decompression or checksum failed")
+        }
+        try {
+            if (plain.size.toLong() != size || CRC32().apply { update(plain) }.value != block.u32(16)) {
+                invalid("Invalid RAR comment checksum")
+            }
+        } finally {
+            if (plain !== packed) plain.fill(0)
+        }
+    }
+
+    fun parse(source: RandomAccessSource, limits: LowSpaceLimits, structureLimit: Long = Long.MAX_VALUE,
+              allowEmpty: Boolean = false): StoredArchive {
+        if (LowSpaceRar5.matches(source)) return LowSpaceRar5.parse(source, limits, structureLimit, allowEmpty)
         val length = source.length
         if (length < PREFIX_SIZE || !LowSpaceZipFormat.readBytes(source, 0, 7).contentEquals(marker)) unsupported()
         val main = header(source, 7)
@@ -194,6 +250,7 @@ internal object LowSpaceRarFormat {
         val entries = ArrayList<StoredMember>()
         val names = HashSet<String>()
         var offset = PREFIX_SIZE
+        var commentEnd: Long? = null
         var total = 0L
         while (true) {
             val block = header(source, offset)
@@ -218,6 +275,25 @@ internal object LowSpaceRarFormat {
                     !payload.decodeToString().startsWith("rars/")
                 ) invalid("Invalid RARS marker")
                 offset = data + count
+                continue
+            }
+            // A single leading CMT is archive-level metadata, not a user file.
+            // Never admit attached per-file services or protected auxiliary data.
+            if (entries.isEmpty() && block.u8(2) == 0x7a && block.size == 35 &&
+                block.u16(3) == 0x8000 && block.u16(26) == 3 &&
+                block.copyOfRange(32, 35).contentEquals("CMT".toByteArray())
+            ) {
+                if (commentEnd != null || block.u8(15) !in 0..3) unsupported()
+                val count = block.u32(7)
+                if (count > MAX_LEGACY_COMMENT || count > length - data ||
+                    data + count > MAX_LEADING_SERVICE_BYTES
+                ) unsupported()
+                val payload = LowSpaceZipFormat.readBytes(source, data, count.toInt())
+                verifyComment(block, payload)
+                structure.add(data, payload)
+                replayWindow.metadata(payload.size)
+                offset = data + count
+                commentEnd = offset
                 continue
             }
             if (block.u8(2) != 0x74 || block.size < 33) unsupported()
@@ -286,24 +362,21 @@ internal object LowSpaceRarFormat {
             total += size
             offset = data + packed
         }
-        if (entries.isEmpty()) throw LowSpaceException(LowSpaceFailure.EMPTY, "Empty RAR")
-        return StoredArchive(entries, length, rarStructureSha = structure.finish())
+        if (entries.isEmpty() && !allowEmpty) throw LowSpaceException(LowSpaceFailure.EMPTY, "Empty RAR")
+        return StoredArchive(entries, length, rarStructureSha = structure.finish(),
+            rarEmptyBoundary = commentEnd ?: PREFIX_SIZE, rarUserMetadata = commentEnd != null)
     }
 
     /** Bounded empty-container check shared by recovery and deletion. Also rejects
      * a forged legacy prefix or a claimed empty cut which actually retains a file. */
     fun isEmptyRemainder(source: RandomAccessSource, boundary: Long, patch: ByteArray): Boolean {
         if (source.length != boundary + patch.size || source.length > LowSpaceRar5.MAX_EMPTY_SIZE) return false
-        return if (LowSpaceRar5.matches(source)) {
-            if (!patch.contentEquals(LowSpaceRar5.endHeader)) return false
-            val empty = LowSpaceRar5.parse(source, LowSpaceLimits(maxEntries = 0), allowEmpty = true)
-            empty.entries.isEmpty() && boundary == empty.rar5EmptyBoundary
-        } else {
-            if (boundary != PREFIX_SIZE || !patch.contentEquals(endHeader) ||
-                !LowSpaceZipFormat.readBytes(source, 0, marker.size).contentEquals(marker)) return false
-            val main = header(source, marker.size.toLong())
-            main.size == 13 && main.u8(2) == 0x73 && main.u16(3) in listOf(0, 8)
-        }
+        val expected = if (LowSpaceRar5.matches(source)) LowSpaceRar5.endHeader else endHeader
+        val empty = parse(source, LowSpaceLimits(maxEntries = 0), allowEmpty = true)
+        val recovery = empty.rarRecovery
+        val trailerMatches = if (recovery == null) patch.contentEquals(expected) else
+            recovery.offset == boundary && patch.size <= LowSpaceRar5.MAX_RR_TRAILER
+        return trailerMatches && empty.entries.isEmpty() && boundary == empty.rarEmptyBoundary
     }
 
     fun needsSeekableStream(entry: StoredMember): Boolean =

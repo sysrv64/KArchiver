@@ -4,8 +4,8 @@ import android.system.Os
 import android.system.OsConstants
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.Closeable
 import java.io.File
-import java.io.FileOutputStream
 import java.nio.channels.Channels
 import java.nio.channels.FileChannel
 import java.nio.charset.StandardCharsets
@@ -49,8 +49,15 @@ internal data class CutIntent(
     /** Optional progress only. Old journals can prove bytes for the last recorded batch. */
     val cumulativeOutputBytes: Long? = null,
     /** Validated checksum of the loaded serialized journal, including its save nonce. */
-    val journalGeneration: String? = null
-) {
+    val journalGeneration: String? = null,
+    // The old array constructor remains available for fresh in-process cuts/test fixtures;
+    // loaded recovery uses pinned windows instead of allocating both payloads.
+    private val windows: MoltJournalWindows? = null
+) : Closeable {
+    val replacement: MoltCutWindow get() = windows?.replacement ?: HeapCutWindow(patch)
+    val before: MoltCutWindow get() = windows?.before ?: HeapCutWindow(oldPatch)
+    override fun close() { windows?.close() }
+
     val knownOutputBytes: Long get() = cumulativeOutputBytes ?: outputs.orEmpty().sumOf { it.length }
 }
 
@@ -91,7 +98,12 @@ internal class LowSpaceZipJournal(private val dir: File) {
     fun hasPending(): Boolean = Files.exists(stateFile.toPath(), LinkOption.NOFOLLOW_LINKS)
 
     fun saveIntent(intent: CutIntent): String {
-        if (hasPending()) throw LowSpaceException(LowSpaceFailure.JOB_PENDING, "An active cut already exists")
+        if (!Files.notExists(stateFile.toPath(), LinkOption.NOFOLLOW_LINKS)) {
+            throw LowSpaceException(LowSpaceFailure.JOB_PENDING, "An active or unreadable cut already exists")
+        }
+        if (intent.replacement.size != intent.before.size || intent.replacement.size > MAX_PATCH_BYTES ||
+            !intent.newFileSha.isSha256() || !intent.oldFileSha.isSha256()
+        ) throw corrupt("patch geometry or digest")
         intent.outputs?.let { requireAtomicOutputBudget(it.asSequence().map(CutOutput::relativePath)) }
         val props = Properties().apply {
             setProperty("version", when {
@@ -131,9 +143,9 @@ internal class LowSpaceZipJournal(private val dir: File) {
             setProperty("filesTotal", intent.filesTotal.toString())
             setProperty("reclaimed", intent.reclaimedBytes.toString())
             intent.cumulativeOutputBytes?.let { setProperty("outputBytes", it.toString()) }
-            setProperty("patchLen", intent.patch.size.toString())
-            setProperty("patchSha", sha256Hex(intent.patch))
-            setProperty("oldPatchSha", sha256Hex(intent.oldPatch))
+            setProperty("patchLen", intent.replacement.size.toString())
+            setProperty("patchSha", intent.newFileSha)
+            setProperty("oldPatchSha", intent.oldFileSha)
             intent.outputs?.let { outputs ->
                 setProperty("outputs", outputs.size.toString())
                 outputs.forEachIndexed { index, output ->
@@ -158,24 +170,31 @@ internal class LowSpaceZipJournal(private val dir: File) {
             .takeWhile { !it.exists() }.toList()
         Files.createDirectories(dir.toPath())
         for (created in missing) created.parentFile?.let(::fsyncDir)
-        writeAtomic(patchFile, intent.patch)
-        writeAtomic(oldPatchFile, intent.oldPatch)
+        writeAtomic(patchFile, intent.replacement, intent.newFileSha)
+        writeAtomic(oldPatchFile, intent.before, intent.oldFileSha)
         // Make both dependencies durable before publishing a state that references them.
         fsyncDir(dir)
-        FileOutputStream(tmpStateFile).use { out ->
+        Files.deleteIfExists(tmpStateFile.toPath())
+        FileChannel.open(tmpStateFile.toPath(), StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE,
+            LinkOption.NOFOLLOW_LINKS).use { channel ->
+            val out = Channels.newOutputStream(channel)
             out.write(payload)
             out.flush()
-            out.fd.sync()
+            channel.force(true)
         }
         moveAtomic(tmpStateFile, stateFile)
         fsyncDir(dir)
         return generation
     }
 
-    fun loadIntent(): CutIntent? = loadIntent(dir)
+    // Array-backed compatibility reader for small test fixtures.
+    fun loadIntent(): CutIntent? = loadIntent(dir, streaming = false)
 
-    fun loadQuarantinedIntent(id: String): CutIntent =
-        loadIntent(quarantineDirectory(id)) ?: throw corrupt("missing archived state")
+    /** Production readers own the pinned sidecars until the recovery step completes. */
+    fun openIntent(): CutIntent? = loadIntent(dir, streaming = true)
+
+    fun openQuarantinedIntent(id: String): CutIntent =
+        loadIntent(quarantineDirectory(id), streaming = true) ?: throw corrupt("missing archived state")
 
     /** This preview only reads bounded private state metadata, never archive or patch contents. */
     fun listQuarantinedJobs(archivePath: String): List<QuarantinedLowSpaceJob> {
@@ -345,6 +364,9 @@ internal class LowSpaceZipJournal(private val dir: File) {
                 CutOutput(path, directory, length, digest)
             }
         } else null
+        if (outputs != null && (outputs.map(CutOutput::relativePath).toSet().size != outputs.size ||
+                job.filesDone < outputs.count { !it.isDirectory } || job.reclaimedBytes < oldSize - newSize)
+        ) throw corrupt("output evidence counters or duplicate records")
         val prefix = readPrefix(props, "prefix", formatKind)
         val oldPrefix = readPrefix(props, "oldPrefix", formatKind)
         if (prefix.isNotEmpty() && (boundary < prefix.size || outputs == null)) throw corrupt("prefix dimensions")
@@ -373,11 +395,18 @@ internal class LowSpaceZipJournal(private val dir: File) {
             ""
         }
         if (formatKind == LowSpaceFormatKind.RAR && (oldPrefix.isNotEmpty() || prefix.isNotEmpty())) {
-            if (version != "5" || outputs == null || outputs.isNotEmpty() || job.remainingEntries <= 0 ||
-                historyHeaderBytes != LowSpaceRar5.PREFIX_SIZE.toInt() || historyStart != boundary ||
-                patchLen != LowSpaceRar5.endHeader.size || newPatchSha != sha256Hex(LowSpaceRar5.endHeader) ||
-                props.getProperty("suffixSha")?.isSha256() != true || !LowSpaceRar5.validQuickTransition(oldPrefix, prefix, boundary)
-            ) throw corrupt("RAR quick-open transition")
+            if (version != "5" || outputs == null || historyHeaderBytes != LowSpaceRar5.PREFIX_SIZE.toInt() ||
+                props.getProperty("suffixSha")?.isSha256() != true) throw corrupt("RAR prefix transition proof")
+            if (LowSpaceRar5.validQuickTransition(oldPrefix, prefix, boundary)) {
+                if (outputs.isNotEmpty() || job.remainingEntries <= 0 || historyStart != boundary ||
+                    patchLen != LowSpaceRar5.endHeader.size || newPatchSha != sha256Hex(LowSpaceRar5.endHeader)
+                ) throw corrupt("RAR quick-open transition")
+            } else if (LowSpaceRar5.validRecoveryTransition(oldPrefix, prefix, boundary, oldSize)) {
+                if (outputs.isEmpty() || historyStart != LowSpaceRar5.PREFIX_SIZE ||
+                    patchLen !in 32..LowSpaceRar5.MAX_RR_TRAILER ||
+                    oldSize > LowSpaceRar5.MAX_RR_PREFIX + LowSpaceRar5.MAX_RR_TRAILER
+                ) throw corrupt("RAR recovery-record transition")
+            } else throw corrupt("Unknown RAR prefix transition")
         }
         val batchBytes = outputs.orEmpty().fold(0L) { total, output ->
             if (output.length > Long.MAX_VALUE - total) throw corrupt("output lengths")
@@ -396,15 +425,30 @@ internal class LowSpaceZipJournal(private val dir: File) {
         )
     }
 
-    private fun loadIntent(location: File): CutIntent? {
+    private fun loadIntent(location: File, streaming: Boolean): CutIntent? {
         val m = readMetadata(location) ?: return null
-        // Explicit restore is bounded even on a process with a small Android heap.
-        if (location != dir &&
-            m.patchLen.toLong() * 2L > minOf(MAX_QUARANTINE_PAYLOAD_BYTES, Runtime.getRuntime().maxMemory() / 8L)
-        ) throw corrupt("archived patches exceed the restore memory budget")
-        requireTrailerMemory(m.patchLen, fresh = false)
-        val patch = checkNotNull(checkPatch(File(location, patchFile.name), m.patchLen, m.newSha, capture = true))
-        val oldPatch = checkNotNull(checkPatch(File(location, oldPatchFile.name), m.patchLen, m.oldSha, capture = true))
+        val patchPath = File(location, patchFile.name)
+        val oldPatchPath = File(location, oldPatchFile.name)
+        val windows: MoltJournalWindows?
+        val patch: ByteArray
+        val oldPatch: ByteArray
+        if (streaming) {
+            val replacement = VerifiedCutWindow.open(patchPath, m.patchLen, m.newSha)
+            val before = try {
+                VerifiedCutWindow.open(oldPatchPath, m.patchLen, m.oldSha)
+            } catch (failure: Throwable) {
+                runCatching { replacement.close() }.exceptionOrNull()?.let(failure::addSuppressed)
+                throw failure
+            }
+            windows = MoltJournalWindows(replacement, before)
+            patch = byteArrayOf()
+            oldPatch = byteArrayOf()
+        } else {
+            requireTrailerMemory(m.patchLen, fresh = false)
+            patch = checkNotNull(checkPatch(patchPath, m.patchLen, m.newSha, capture = true))
+            oldPatch = checkNotNull(checkPatch(oldPatchPath, m.patchLen, m.oldSha, capture = true))
+            windows = null
+        }
         return CutIntent(
             archivePath = m.job.archivePath,
             destDir = m.job.destDir,
@@ -430,7 +474,8 @@ internal class LowSpaceZipJournal(private val dir: File) {
             historyStart = m.historyStart,
             historyHeaderBytes = m.historyHeaderBytes,
             cumulativeOutputBytes = m.cumulativeOutputBytes,
-            journalGeneration = m.job.journalGeneration
+            journalGeneration = m.job.journalGeneration,
+            windows = windows
         )
     }
 
@@ -556,6 +601,31 @@ internal class LowSpaceZipJournal(private val dir: File) {
         clear()
     }
 
+    /**
+     * Reserved .tmp files are never referenced by a published WAL. A process
+     * killed during saveIntent can leave a trailer-sized one and make the next
+     * low-space job fail before it gets far enough to replace the temp.
+     *
+     * Only an explicitly absent active state, a canonical private directory
+     * and known regular temp names are eligible. Keep all final sidecars and
+     * backup staging evidence when their provenance is uncertain.
+     * Caller holds the engine operation lock and has checked source/dest paths.
+     */
+    fun clearUnusedTemporaryFiles() {
+        val root = dir.absoluteFile
+        if (root.canonicalFile != root || !Files.isDirectory(root.toPath(), LinkOption.NOFOLLOW_LINKS) ||
+            !Files.notExists(stateFile.toPath(), LinkOption.NOFOLLOW_LINKS)
+        ) return
+        val temps = listOf(tmpStateFile, File(dir, "${patchFile.name}.tmp"), File(dir, "${oldPatchFile.name}.tmp"))
+        var changed = false
+        for (temp in temps) {
+            if (Files.isRegularFile(temp.toPath(), LinkOption.NOFOLLOW_LINKS)) {
+                changed = Files.deleteIfExists(temp.toPath()) || changed
+            }
+        }
+        if (changed) fsyncDir(dir)
+    }
+
     fun clear() {
         if (!dir.isDirectory) return
         Files.deleteIfExists(stateFile.toPath())
@@ -563,12 +633,14 @@ internal class LowSpaceZipJournal(private val dir: File) {
         fsyncDir(dir)
         Files.deleteIfExists(patchFile.toPath())
         Files.deleteIfExists(oldPatchFile.toPath())
-        Files.deleteIfExists(tmpStateFile.toPath())
+        clearUnusedTemporaryFiles()
     }
 
     companion object {
         private const val MAX_STATE_BYTES = 2 * 1024 * 1024
-        private const val MAX_PATCH_BYTES = 128 * 1024 * 1024 + 1024
+        // Maximum ZIP central directory plus opaque 16-bit archive comment,
+        // classic/ZIP64 end records and a small framing allowance.
+        private const val MAX_PATCH_BYTES = 128 * 1024 * 1024 + 65535 + 1024
         // Sequential wrappers may require one indivisible transaction. Ordinary
         // ZIP/TAR/RAR batches retain their independent 64-item scheduling window.
         // Short names use more records; long or heavily escaped names hit the
@@ -590,12 +662,11 @@ internal class LowSpaceZipJournal(private val dir: File) {
         private val QUARANTINE_ID = Regex("low-space-quarantine-[a-zA-Z0-9_-]{1,80}")
         private const val MAX_QUARANTINES_SCANNED = 128
         private const val MAX_QUARANTINES_SHOWN = 20
-        private const val MAX_QUARANTINE_PAYLOAD_BYTES = 32L * 1024L * 1024L
 
-        /** Fresh work already holds the replacement trailer but still needs the original.
-         * Recovery loads both after restart. Do not start a cut the process's heap can
-         * never replay. Reserve space for parsing, verification and app/UI allocations.
-         * An intact WAL is retained if a busy process lacks working memory at resume.
+        /** Fresh work currently holds the replacement trailer and captures the old
+         * source window into an array. Keep heap headroom for that pair and the
+         * index, decoding and app/UI allocations. Only the array-based fixture
+         * reader, not actual restart recovery, loads two arrays at once.
          */
         fun requireTrailerMemory(length: Int, fresh: Boolean) {
             // Normal end markers are tiny; skip runtime accounting for them.
@@ -643,12 +714,27 @@ internal class LowSpaceZipJournal(private val dir: File) {
     private fun corrupt(field: String) =
         LowSpaceException(LowSpaceFailure.JOURNAL_CORRUPT, "Missing journal field: $field")
 
-    private fun writeAtomic(target: File, data: ByteArray) {
+    private fun writeAtomic(target: File, data: MoltCutWindow, expectedSha: String) {
         val tmp = File(dir, "${target.name}.tmp")
-        FileOutputStream(tmp).use { out ->
-            out.write(data)
+        // A stale unpublished temp has no active reference. Never follow or
+        // truncate a name that could have been substituted for it.
+        Files.deleteIfExists(tmp.toPath())
+        FileChannel.open(tmp.toPath(), StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE,
+            LinkOption.NOFOLLOW_LINKS).use { channel ->
+            val out = Channels.newOutputStream(channel)
+            val digest = sha256Digest()
+            val buffer = ByteArray(minOf(data.size, CUT_WINDOW_BLOCK_BYTES))
+            var at = 0
+            while (at < data.size) {
+                val count = minOf(buffer.size, data.size - at)
+                data.readFully(at, buffer, 0, count)
+                digest.update(buffer, 0, count)
+                out.write(buffer, 0, count)
+                at += count
+            }
+            if (digest.digest().toHex() != expectedSha) throw corrupt("patch checksum while saving")
             out.flush()
-            out.fd.sync()
+            channel.force(true)
         }
         moveAtomic(tmp, target)
     }

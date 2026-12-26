@@ -62,6 +62,10 @@
   <string name="low_space_zip_quarantine_title">Move recovery journal aside</string>
   <string name="low_space_zip_quarantine_detail">Keep a private backup of the journal and unblock other archives. This does not repair a partly modified archive or change any extracted files.</string>
   <string name="low_space_zip_pending_blocked">Another or unreadable recovery journal is blocking new low-space jobs.</string>
+  <string name="low_space_zip_pending_selected">Finish, restore, or move the recovery journal aside before normal extraction of this archive.</string>
+  <string name="low_space_zip_recovery_wait">Check the recovery state before extracting this archive. Wait for an active Molt operation to pause or finish.</string>
+  <string name="low_space_zip_unreadable_normal">The recovery journal is unreadable. Normal extraction keeps the original archive; automatic deletion stays unavailable until the journal is resolved.</string>
+  <string name="low_space_zip_recovery_disabled">Molt is off for new operations, but this archive has recovery evidence. Resume explicitly continues shrinking the original; restoring the original or keeping the journal aside remains available when safe.</string>
   <string name="low_space_zip_direct_only">Low-space extraction needs direct access. Use normal extraction to keep the original archive.</string>
   <string name="low_space_zip_use_shizuku">Use normal extraction with your existing Shizuku access. It leaves the original archive intact.</string>
   <string name="low_space_zip_use_nightzuku">Use normal extraction with your existing Nightzuku access. It leaves the original archive intact.</string>
@@ -75,7 +79,8 @@
   <string name="low_space_zip_rollback_detail">Restore the previous archive ending only if truncation has not started and all original data is still present. Extracted files stay as they are.</string>
   <string name="low_space_zip_rollback_done">Original archive ending restored. Extracted files were left unchanged.</string>
   <string name="low_space_zip_via_shizuku">Protected archive via authorized Shizuku. Choose a writable output on the same volume. The empty archive is kept.</string>
-  <string name="low_space_zip_via_uid_zero">Root low-space uses an already authorized Shizuku session running as UID 0. Choose a writable output on the same volume.</string>
+  <string name="low_space_zip_via_nightzuku">Protected archive via authorized Nightzuku. Choose a writable output on the same volume. The empty archive is kept.</string>
+  <string name="low_space_zip_via_uid_zero">Root low-space uses an already authorized broker running as UID 0. Choose a writable output on the same volume.</string>
   <string name="low_space_zip_privileged_not_ready">This path or storage capability is not available for low-space. Check the selected output and the already authorized broker.</string>
   <string name="low_space_zip_minimize">Minimize</string>
   <string name="low_space_check_contents">%1$d files, %2$d folders</string>

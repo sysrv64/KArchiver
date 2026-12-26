@@ -81,7 +81,7 @@ class MoltZipCodecTest {
         assertEquals(methods.size, engine.inspect(file, dest).fileCount)
         for (i in methods.size until members.size) assertArrayEquals(content, File(dest, "part-$i").readBytes())
         for (i in methods.indices) assertFalse(File(dest, "part-$i").exists())
-        val resumed = engine.run(file, dest)
+        val resumed = engine.resumePendingJob(expectedArchive = file, expectedDestination = dest)
         assertTrue(resumed.toString(), resumed is LowSpaceRunResult.Completed)
         for (i in members.indices) assertArrayEquals(content, File(dest, "part-$i").readBytes())
     }

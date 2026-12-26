@@ -36,6 +36,7 @@ internal object LowSpaceProcessRunner {
         genericError: String,
         cleanup: () -> Unit,
         attachForeground: suspend (Long) -> Unit,
+        formatFailure: (LowSpaceFailure) -> String = { genericError },
         run: suspend (progress: (LowSpaceProgress) -> Unit, shouldPause: () -> Boolean) -> LowSpaceProcessOutcome,
     ): LowSpaceProcess {
         val id = TaskManager.createCooperativeExtract(title, destination)
@@ -47,31 +48,51 @@ internal object LowSpaceProcessRunner {
             var result = LowSpaceProcessOutcome(LowSpaceRunResult.Failed(LowSpaceFailure.IO_ERROR))
             var cancelled: CancellationException? = null
             try {
-                attachForeground(id)
-                TaskManager.markRunning(id)
-                val completed = run(
-                    { step ->
-                        progress.value = step
-                        if (step.bytesTotal > 0L) {
-                            TaskManager.updateProgress(
-                                id, step.bytesDone.coerceIn(0L, step.bytesTotal), step.bytesTotal
-                            )
-                        }
-                    },
-                    { TaskManager.isCancelled(id) },
-                )
+                fun pausedBeforeRun(): LowSpaceProcessOutcome {
+                    progress.value = initial.copy(phase = LowSpacePhase.PAUSED)
+                    return LowSpaceProcessOutcome(LowSpaceRunResult.Paused(
+                        initial.filesDone, initial.filesTotal, initial.reclaimedBytes
+                    ))
+                }
+                // A pause can arrive before the coroutine is dispatched or while
+                // Android starts the foreground service. Do not enter source setup
+                // (which may wait on an authorized broker) after acknowledging it.
+                val completed = if (TaskManager.isCancelled(id)) {
+                    pausedBeforeRun()
+                } else {
+                    attachForeground(id)
+                    if (TaskManager.isCancelled(id)) {
+                        pausedBeforeRun()
+                    } else {
+                        TaskManager.markRunning(id)
+                        run(
+                            { step ->
+                                progress.value = step
+                                if (step.bytesTotal > 0L) {
+                                    TaskManager.updateProgress(
+                                        id, step.bytesDone.coerceIn(0L, step.bytesTotal), step.bytesTotal
+                                    )
+                                }
+                            },
+                            { TaskManager.isCancelled(id) },
+                        )
+                    }
+                }
                 status = when (completed.result) {
                     is LowSpaceRunResult.Completed -> TaskStatus.DONE
                     is LowSpaceRunResult.Paused -> TaskStatus.PAUSED
                     is LowSpaceRunResult.Failed -> TaskStatus.FAILED
                 }
-                message = if (status == TaskStatus.FAILED) genericError else null
                 result = completed
+                message = (completed.result as? LowSpaceRunResult.Failed)?.let {
+                    runCatching { formatFailure(it.failure) }.getOrDefault(genericError)
+                }
             } catch (e: CancellationException) {
                 status = TaskStatus.CANCELLED
                 message = null
                 cancelled = e
             } catch (_: CooperativeArchiveBusyException) {
+                message = runCatching { formatFailure(LowSpaceFailure.ARCHIVE_SERVICE_BUSY) }.getOrDefault(genericError)
                 result = LowSpaceProcessOutcome(LowSpaceRunResult.Failed(LowSpaceFailure.ARCHIVE_SERVICE_BUSY))
             } catch (_: Exception) {
                 // Do not publish a raw local path or password-related exception in Processes.

@@ -7,6 +7,11 @@ import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.zip.CRC32
+import java.util.zip.Deflater
+import java.security.SecureRandom
+import javax.crypto.Cipher
+import javax.crypto.spec.IvParameterSpec
+import javax.crypto.spec.SecretKeySpec
 
 internal data class SevenZMetadata(
     val created: Long?,
@@ -16,6 +21,11 @@ internal data class SevenZMetadata(
 )
 
 internal data class SevenZBcj2Aes(val compressedSize: Long, val properties: ByteArray)
+
+/** Exact on-disk framing bytes that the parser used to derive the layout. */
+internal data class SevenZIndexProof(
+    val prefix: ByteArray, val metadataOffset: Long, val sourceSize: Long, val metadataSha: String
+)
 
 internal data class SevenZFolder(
     val definition: ByteArray,
@@ -41,9 +51,9 @@ internal object LowSpaceSevenZ {
     private const val MIN_INDEX = 1024 * 1024
     private const val MAX_INDEX = 4 * 1024 * 1024
 
-    // Scale only the plain index/record budget. The native decoder retains
-    // the previous compressed-index bound and enforces a separate transport
-    // limit. Keep metadata a small fraction of the actual Dalvik heap cap.
+    // Scale the complete encoded/plain index and record budgets by heap,
+    // not by the compression ratio claimed by untrusted metadata. Native
+    // decoding has a separate bounded codec workspace and transport limit.
     internal fun indexBudget(): Int =
         (Runtime.getRuntime().maxMemory() / 128L).coerceIn(MIN_INDEX.toLong(), MAX_INDEX.toLong()).toInt()
     private val signature = byteArrayOf(0x37, 0x7a, 0xbc.toByte(), 0xaf.toByte(), 0x27, 0x1c, 0, 4)
@@ -53,14 +63,25 @@ internal object LowSpaceSevenZ {
         LowSpaceFailure.SOLID_ARCHIVE_UNSUPPORTED, "7z block layout or size is unsupported for in-place extraction"
     )
 
-    fun parse(source: RandomAccessSource, limits: LowSpaceLimits): StoredArchive {
+    fun parse(source: RandomAccessSource, limits: LowSpaceLimits, password: ByteArray? = null): StoredArchive {
         if (source.length < PREFIX_SIZE || !RustBridge.isLoaded()) unsupported()
         val start = LowSpaceZipFormat.readBytes(source, 0, PREFIX_SIZE)
         val budget = indexBudget()
         val offset = maxOf(PREFIX_SIZE.toLong(), source.length - budget)
         val tail = LowSpaceZipFormat.readBytes(source, offset, (source.length - offset).toInt())
-        val plan = RustBridge.lowspaceSevenZLayoutBudgeted(start, tail, offset, budget, budget / 256) ?: unsupported()
-        val rows = JSONArray(plan)
+        val plan = JSONObject(RustBridge.lowspaceSevenZLayoutPassword(
+            start, tail, offset, budget, budget / 256, password ?: byteArrayOf()
+        ) ?: unsupported())
+        if (plan.optBoolean("password_required")) throw LowSpaceException(
+            LowSpaceFailure.PASSWORD_REQUIRED, "7z filename encryption requires a password"
+        )
+        if (plan.optBoolean("wrong_password")) throw LowSpaceException(
+            LowSpaceFailure.WRONG_PASSWORD, "Wrong password or damaged 7z encrypted header"
+        )
+        val protection = if (plan.isNull("header_kdf")) null else plan.getInt("header_kdf").also {
+            if (it !in 0..22) unsupported()
+        }
+        val rows = plan.getJSONArray("rows")
         if (rows.length() == 0) throw LowSpaceException(LowSpaceFailure.EMPTY, "Empty 7z archive")
         val entries = ArrayList<StoredMember>(rows.length())
         val names = HashSet<String>()
@@ -123,7 +144,16 @@ internal object LowSpaceSevenZ {
             }
             at += packed
         }
-        return StoredArchive(entries, source.length)
+        // The native layout accounts for every payload extent and verifies
+        // that their end exactly meets the packed/ordinary metadata. Bind
+        // those very bytes from the already-read index, not a later reread.
+        val metadataInTail = at - offset
+        if (metadataInTail !in 0L..tail.size.toLong()) unsupported()
+        val sha = sha256Digest().apply {
+            update(tail, metadataInTail.toInt(), tail.size - metadataInTail.toInt())
+        }.digest().toHex()
+        return StoredArchive(entries, source.length, sevenZHeaderKdf = protection,
+            sevenZIndexProof = SevenZIndexProof(start, at, offset + tail.size, sha))
     }
 
     /** PackInfo covers on-disk bytes (including encrypted padding), not the
@@ -298,6 +328,125 @@ internal object LowSpaceSevenZ {
         out.write(byteArrayOf(0, 0)) // end SubStreamsInfo, end streams
     }
 
+
+    /** Ciphertext payload followed by a 7z EncodedHeader descriptor.
+     * The start header addresses and hashes the descriptor only. Neither the
+     * names nor the derived key are included in the replacement/undo journal.
+     */
+    data class Trailer(val bytes: ByteArray, val prefix: ByteArray) {
+        fun proof(boundary: Long) = SevenZIndexProof(
+            prefix, boundary, Math.addExact(boundary, bytes.size.toLong()), sha256Hex(bytes)
+        )
+    }
+
+    fun trailer(
+        entries: List<StoredMember>, boundary: Long, protection: Int?, password: ByteArray?,
+        checkCancelled: () -> Unit, maxPlainBytes: Long = Long.MAX_VALUE
+    ): Trailer {
+        val raw = index(entries)
+        // A large plain index may turn a successful low-space cut into an
+        // allocation regression. For large retained metadata, or where the
+        // plain index would not shrink the source, try a bounded compressed
+        // index even without filename encryption.
+        if (entries.isEmpty() || (protection == null && raw.size < 64 * 1024 && raw.size <= maxPlainBytes)) {
+            return Trailer(raw, prefix(boundary, raw))
+        }
+        if (protection != null && (password == null || password.isEmpty())) {
+            raw.fill(0)
+            throw LowSpaceException(LowSpaceFailure.PASSWORD_REQUIRED, "7z filename encryption requires a password")
+        }
+        val compressed = ByteArray(raw.size)
+        var padded = byteArrayOf()
+        var keyIv = byteArrayOf()
+        try {
+            val budget = indexBudget()
+            if (raw.size > budget || (protection != null && protection !in 0..22)) unsupported()
+            checkCancelled()
+            // The input and output are both bounded by the metadata budget;
+            // raw Deflate uses a fixed, small encoder workspace.
+            val deflater = Deflater(6, true)
+            val compressedSize = try {
+                deflater.setInput(raw)
+                deflater.finish()
+                val n = deflater.deflate(compressed)
+                // The encoded descriptor also consumes space. Do not replace
+                // a plain index with a larger representation.
+                if (deflater.finished() && n + (if (protection == null) 64 else 12) < raw.size) n else 0
+            } finally {
+                deflater.end()
+            }
+            if (protection == null && compressedSize == 0) {
+                return Trailer(raw.copyOf(), prefix(boundary, raw))
+            }
+            val source = if (compressedSize == 0) raw else compressed
+            val meaningful = if (compressedSize == 0) raw.size else compressedSize
+            val properties: ByteArray?
+            val packed = if (protection != null) {
+                padded = ByteArray((meaningful + 15) and -16)
+                source.copyInto(padded, endIndex = meaningful)
+                val saltIv = ByteArray(32).also { SecureRandom().nextBytes(it) }
+                // Fresh 16-byte salt/IV; retain (or upgrade) original cost.
+                properties = byteArrayOf((maxOf(protection, 19) or 0xc0).toByte(), 0xff.toByte()) + saltIv
+                keyIv = RustBridge.lowspaceSevenZAesKey(properties, checkNotNull(password)) ?: unsupported()
+                if (keyIv.size != 48) unsupported()
+                checkCancelled()
+                Cipher.getInstance("AES/CBC/NoPadding").run {
+                    init(Cipher.ENCRYPT_MODE, SecretKeySpec(keyIv, 0, 32, "AES"), IvParameterSpec(keyIv, 32, 16))
+                    doFinal(padded)
+                }
+            } else {
+                properties = null
+                source.copyOf(meaningful)
+            }
+            try {
+                val descriptor = ByteArrayOutputStream().apply {
+                    write(byteArrayOf(0x17, 6)) // EncodedHeader, PackInfo
+                    number(boundary - PREFIX_SIZE)
+                    number(1)
+                    write(9)
+                    number(packed.size.toLong())
+                    write(byteArrayOf(10, 1))
+                    crc(packed)
+                    write(byteArrayOf(0, 7, 11, 1, 0)) // one inline folder
+                    number(if (properties != null && compressedSize != 0) 2 else 1)
+                    if (properties != null) {
+                        write(byteArrayOf(0x24, 6, 0xf1.toByte(), 7, 1)) // AES
+                        number(properties.size.toLong())
+                        write(properties)
+                    }
+                    if (compressedSize != 0) {
+                        write(byteArrayOf(3, 4, 1, 8)) // raw Deflate
+                        if (properties != null) write(byteArrayOf(1, 0)) // AES -> Deflate
+                    }
+                    write(12) // unpack sizes in coder order
+                    if (properties != null) number(meaningful.toLong())
+                    if (compressedSize != 0) number(raw.size.toLong())
+                    write(byteArrayOf(10, 1))
+                    crc(raw)
+                    write(byteArrayOf(0, 0)) // end UnpackInfo and streams
+                }.toByteArray()
+                if (packed.size + descriptor.size > budget) {
+                    if (protection == null) return Trailer(raw.copyOf(), prefix(boundary, raw))
+                    unsupported()
+                }
+                checkCancelled()
+                return Trailer(packed + descriptor, prefix(boundary + packed.size, descriptor))
+            } finally {
+                packed.fill(0)
+            }
+        } finally {
+            raw.fill(0)
+            compressed.fill(0)
+            padded.fill(0)
+            keyIv.fill(0)
+        }
+    }
+
+    private fun ByteArrayOutputStream.crc(bytes: ByteArray) {
+        val value = CRC32().apply { update(bytes) }.value
+        repeat(4) { write((value ushr (it * 8)).toInt() and 255) }
+    }
+
     fun prefix(indexOffset: Long, index: ByteArray): ByteArray {
         val buffer = ByteBuffer.allocate(PREFIX_SIZE).order(ByteOrder.LITTLE_ENDIAN)
         buffer.put(signature).putInt(0).putLong(indexOffset - PREFIX_SIZE).putLong(index.size.toLong())
@@ -326,7 +475,7 @@ internal object LowSpaceSevenZ {
     fun streamMembers(
         source: RandomAccessSource,
         entries: List<StoredMember>,
-        password: ByteArray?,
+        keys: SevenZKeys,
         checkCancelled: () -> Unit,
         begin: (StoredMember) -> Unit,
         write: (StoredMember, ByteArray, Int, Int) -> Unit,
@@ -382,17 +531,13 @@ internal object LowSpaceSevenZ {
         try {
             if (codec == -21) {
                 if (encrypted != null) unsupported()
-                decodeBcj2(source, first.dataOffset, first.memberEndOffset, size, crc, folder, password,
+                decodeBcj2(source, first.dataOffset, first.memberEndOffset, size, crc, folder, keys,
                     checkCancelled, ::consume)
             } else if (encrypted == null) {
                 MoltStream.decode(source, first.dataOffset, first.memberEndOffset, size, crc, codec, checkCancelled,
                     sevenZ = folder, consume = ::consume)
             } else {
-                if (password == null || password.isEmpty()) {
-                    throw LowSpaceException(LowSpaceFailure.PASSWORD_REQUIRED, "7z password required")
-                }
-                val key = RustBridge.lowspaceSevenZAesKey(encrypted, password)
-                    ?: throw LowSpaceException(LowSpaceFailure.WRONG_PASSWORD, "7z key derivation failed")
+                val key = keys.keyIv(encrypted)
                 val decrypted = try {
                     SevenZAesSource(source, first.dataOffset, first.memberEndOffset, checkNotNull(folder.compressedSize),
                         key, checkCancelled)
@@ -423,7 +568,7 @@ internal object LowSpaceSevenZ {
         size: Long,
         expectedCrc: Long?,
         folder: SevenZFolder,
-        password: ByteArray?,
+        keys: SevenZKeys,
         checkCancelled: () -> Unit,
         consume: (ByteArray, Int, Int) -> Unit
     ) {
@@ -440,13 +585,11 @@ internal object LowSpaceSevenZ {
                 written += len
             }
         }
-        if (folder.bcj2Aes.isNotEmpty() && (password == null || password.isEmpty())) {
-            throw LowSpaceException(LowSpaceFailure.PASSWORD_REQUIRED, "7z password required")
-        }
+        if (folder.bcj2Aes.isNotEmpty()) keys.requirePassword()
         val input = SevenZBcj2Source(source, offset, packedLength, checkCancelled)
         input.use {
             if (folder.bcj2Aes.isNotEmpty()) {
-                input.configureDecryption(folder.packedParts, folder.bcj2Aes, checkNotNull(password))
+                input.configureDecryption(folder.packedParts, folder.bcj2Aes, keys)
             }
             if (!RustBridge.lowspaceStreamSevenZBcj2(input, sink, folder.bcj2Plan, input.length, size) ||
                 written != size || crc.value != expectedCrc
@@ -495,7 +638,7 @@ private class SevenZBcj2Source(
     // JNI may interleave reads from the four packed roots. Each encrypted
     // root has its own forward-only cipher; offsets seen by Rust exclude
     // that root's private AES padding and never refer back to a file path.
-    fun configureDecryption(sizes: List<Long>, encryption: List<SevenZBcj2Aes?>, password: ByteArray) {
+    fun configureDecryption(sizes: List<Long>, encryption: List<SevenZBcj2Aes?>, keys: SevenZKeys) {
         if (sizes.size != 4 || encryption.size != 4) invalid()
         var physical = 0L
         var logical = 0L
@@ -507,8 +650,7 @@ private class SevenZBcj2Source(
             if (n !in 0..packed || (spec != null && (packed - n > 15 || packed % 16L != 0L))) invalid()
             val start = offset + physical
             val aes = if (spec == null || n == 0L) null else {
-                val key = RustBridge.lowspaceSevenZAesKey(spec.properties, password)
-                    ?: throw LowSpaceException(LowSpaceFailure.WRONG_PASSWORD, "7z key derivation failed")
+                val key = keys.keyIv(spec.properties)
                 try { SevenZAesSource(source, start, start + packed, n, key, checkCancelled) }
                 finally { key.fill(0) }
             }
@@ -623,8 +765,71 @@ private class SevenZAesSource(
     }
 }
 
+/**
+ * One synchronous operation, one copied password, at most 32 derived keys.
+ * 7z archives commonly reuse the KDF salt/cycles but vary the cipher IV per
+ * folder. Only the KDF result is reusable; every stream has its own IV and
+ * cipher state, and all the existing CRC/digest checks still run.
+ */
+internal class SevenZKeys(
+    password: ByteArray?,
+    private val derive: (ByteArray, ByteArray) -> ByteArray? = RustBridge::lowspaceSevenZAesKey
+) : java.io.Closeable {
+    private val password = password?.copyOf()
+    private val cache = LinkedHashMap<String, ByteArray>(32, 0.75f, true)
+    private var closed = false
+
+    fun requirePassword() {
+        check(!closed)
+        if (password == null || password.isEmpty()) {
+            throw LowSpaceException(LowSpaceFailure.PASSWORD_REQUIRED, "7z password required")
+        }
+    }
+
+    fun keyIv(properties: ByteArray): ByteArray {
+        requirePassword()
+        // Format/property limits are checked by the same native parser used
+        // for key derivation. A malformed descriptor cannot hit the cache.
+        val descriptor = RustBridge.lowspaceSevenZAesDescriptor(properties)
+            ?: throw LowSpaceException(LowSpaceFailure.UNSUPPORTED_ENCRYPTION, "Invalid 7z AES properties")
+        if (descriptor.size !in 18..34 || (descriptor[1].toInt() and 255) != descriptor.size - 18) {
+            throw LowSpaceException(LowSpaceFailure.UNSUPPORTED_ENCRYPTION, "Invalid 7z key descriptor")
+        }
+        val keyTag = descriptor.copyOfRange(0, descriptor.size - 16).joinToString(",")
+        val ivOffset = descriptor.size - 16
+        val cached = cache[keyTag]
+        if (cached != null) {
+            return ByteArray(48).also {
+                cached.copyInto(it)
+                descriptor.copyInto(it, 32, ivOffset)
+            }
+        }
+        val derived = derive(properties, checkNotNull(password))
+            ?: throw LowSpaceException(LowSpaceFailure.WRONG_PASSWORD, "7z key derivation failed")
+        if (derived.size != 48 || !derived.copyOfRange(32, 48).contentEquals(descriptor.copyOfRange(ivOffset, descriptor.size))) {
+            derived.fill(0)
+            throw LowSpaceException(LowSpaceFailure.UNSUPPORTED_ENCRYPTION, "Inconsistent 7z AES properties")
+        }
+        if (cache.size == 32) {
+            val entries = cache.entries.iterator()
+            entries.next().value.fill(0)
+            entries.remove()
+        }
+        cache[keyTag] = derived.copyOfRange(0, 32)
+        return derived
+    }
+
+    override fun close() {
+        closed = true
+        cache.values.forEach { it.fill(0) }
+        cache.clear()
+        password?.fill(0)
+    }
+}
+
 /** Lives for one run. The shared plaintext is wiped on folder changes, pause and failure. */
-internal class SevenZDecoder : java.io.Closeable {
+internal class SevenZDecoder(password: ByteArray?) : java.io.Closeable {
+    val keys = SevenZKeys(password)
     private var current: SevenZFolder? = null
     private var block = byteArrayOf()
 
@@ -632,7 +837,7 @@ internal class SevenZDecoder : java.io.Closeable {
         val folder = checkNotNull(entry.sevenZ)
         if (folder.sizes.isEmpty()) return LowSpaceSevenZ.decode(source, entry, password)
         if (current !== folder) {
-            close()
+            clearDecodedBlock()
             // A single synthetic stream lets zesven decode the shared dictionary once.
             val whole = entry.copy(size = folder.sizes.sum(), crc32 = folder.blockCrc,
                 sevenZ = folder.copy(sizes = emptyList()), substream = 0)
@@ -647,9 +852,14 @@ internal class SevenZDecoder : java.io.Closeable {
         return block.copyOfRange(start, start + length)
     }
 
-    override fun close() {
+    fun clearDecodedBlock() {
         block.fill(0)
         block = byteArrayOf()
         current = null
+    }
+
+    override fun close() {
+        clearDecodedBlock()
+        keys.close()
     }
 }

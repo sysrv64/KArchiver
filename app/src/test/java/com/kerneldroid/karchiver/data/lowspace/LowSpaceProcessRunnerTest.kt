@@ -103,6 +103,7 @@ class LowSpaceProcessRunnerTest {
                 if (admission == CooperativeAdmission.BUSY) throw CooperativeArchiveBusyException()
                 error("Expected the active regular queue to block this request")
             },
+            formatFailure = { "Failure: ${it.name}" },
         ) { _, _ ->
             opened = true
             error("Must not enter the archive engine")
@@ -111,9 +112,63 @@ class LowSpaceProcessRunnerTest {
             val result = withTimeout(2_000) { entry.outcome.await() }.result as LowSpaceRunResult.Failed
             assertEquals(LowSpaceFailure.ARCHIVE_SERVICE_BUSY, result.failure)
             assertEquals(TaskStatus.FAILED, TaskManager.await(entry.id).status)
+            assertEquals("Failure: ARCHIVE_SERVICE_BUSY", TaskManager.await(entry.id).message)
             assertFalse(opened)
             assertTrue(wiped)
             assertNull(CooperativeForeground.activeTaskId)
+        } finally {
+            TaskManager.remove(entry.id)
+        }
+    }
+
+    @Test
+    fun pauseDuringForegroundPromotionDoesNotEnterSourceSetup() = runBlocking {
+        var opened = false
+        var cleaned = false
+        val entry = LowSpaceProcessRunner.start(
+            "Molt", "/output", LowSpaceProgress(LowSpacePhase.SCANNING), "Unavailable",
+            cleanup = { cleaned = true },
+            attachForeground = { id ->
+                val admission = CooperativeForeground.awaitPromotion(id) {
+                    check(CooperativeForeground.acknowledge(id, promoted = true))
+                }
+                check(admission == CooperativeAdmission.READY)
+                TaskManager.cancel(id)
+            },
+        ) { _, _ ->
+            opened = true
+            error("A queued pause must prevent source setup")
+        }
+        try {
+            val result = withTimeout(2_000) { entry.outcome.await() }.result
+            assertTrue(result is LowSpaceRunResult.Paused)
+            assertEquals(LowSpacePhase.PAUSED, entry.progress.value.phase)
+            assertEquals(TaskStatus.PAUSED, TaskManager.await(entry.id).status)
+            assertFalse(opened)
+            assertTrue(cleaned)
+            assertNull(CooperativeForeground.activeTaskId)
+        } finally {
+            TaskManager.remove(entry.id)
+        }
+    }
+
+    @Test
+    fun processReportsMappedFailureWithoutRawArchiveDetail() = runBlocking {
+        val entry = LowSpaceProcessRunner.start(
+            "Molt", "/output", LowSpaceProgress(LowSpacePhase.SCANNING), "Unavailable",
+            cleanup = {},
+            attachForeground = { id ->
+                check(CooperativeForeground.awaitPromotion(id) {
+                    check(CooperativeForeground.acknowledge(id, promoted = true))
+                } == CooperativeAdmission.READY)
+            },
+            formatFailure = { "Mapped: ${it.name}" },
+        ) { _, _ ->
+            LowSpaceProcessOutcome(LowSpaceRunResult.Failed(LowSpaceFailure.SOURCE_CHANGED, "/private/archive.zip"))
+        }
+        try {
+            assertTrue(withTimeout(2_000) { entry.outcome.await() }.result is LowSpaceRunResult.Failed)
+            assertEquals("Mapped: SOURCE_CHANGED", TaskManager.await(entry.id).message)
         } finally {
             TaskManager.remove(entry.id)
         }

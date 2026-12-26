@@ -42,6 +42,44 @@ class LowSpaceRarFormatTest {
         assertEquals("world", File(dest, "файл").readText())
     }
 
+    @Test fun acceptsLossyAnsiPlaceholdersOnlyForAnAuthoritativeSafeUnicodeName() {
+        fun archive(legacy: String, unicode: String): ByteArray {
+            val wide = unicode.chunked(4).fold(byteArrayOf()) { out, chars ->
+                out + byteArrayOf(0xaa.toByte()) + chars.toByteArray(Charsets.UTF_16LE)
+            }
+            val name = legacy.toByteArray(Charsets.ISO_8859_1) + byteArrayOf(0,0) + wide
+            val h = sample.copyOfRange(20,52) + name
+            h[4] = (h[4].toInt() or 2).toByte() // Unicode header.
+            h[5] = h.size.toByte()
+            h[6] = (h.size ushr 8).toByte()
+            h[26] = name.size.toByte()
+            h[27] = (name.size ushr 8).toByte()
+            val crc = CRC32().apply { update(h,2,h.size-2) }.value
+            h[0] = crc.toByte()
+            h[1] = (crc ushr 8).toByte()
+            return sample.copyOf(20) + h + "hello".toByteArray() + LowSpaceRarFormat.endHeader
+        }
+        val source = tmp.newFile()
+        val dest = tmp.newFolder()
+        val e = LowSpaceZipEngine(tmp.newFolder())
+        for ((ansi,unicode) in listOf("../2??.txt" to "2中文.txt", "C:\\2??.txt" to "2中文.txt",
+            "2??.txt" to "../2中文.txt", "2??.txt" to "literal?.txt",
+            "2??.txt" to "ascii.txt", "??/safe.txt" to "ascii/中文.txt",
+            "2??.txt" to "folder/中文.txt")) {
+            val bad = archive(ansi,unicode)
+            source.writeBytes(bad)
+            assertFalse(e.inspect(source,dest).eligible)
+            assertTrue(e.run(source,dest) is LowSpaceRunResult.Failed)
+            assertArrayEquals(bad,source.readBytes())
+            assertTrue(dest.listFiles()!!.isEmpty())
+        }
+        source.writeBytes(archive("2??.txt","2中文.txt"))
+        assertTrue(e.inspect(source,dest).eligible)
+        assertTrue(e.run(source,dest,false) is LowSpaceRunResult.Completed)
+        assertEquals("hello",File(dest,"2中文.txt").readText())
+        assertFalse(File(dest,"2??.txt").exists())
+    }
+
     @Test fun validatesHighSizeWordsAndBothRarNamesBeforeWriting() {
         val start = 20 + 35
         val file = tmp.newFile("invalid.rar")
@@ -129,6 +167,129 @@ class LowSpaceRarFormatTest {
         assertEquals("hello", File(dest, "a.txt").readText())
         assertEquals("world", File(dest, "b.txt").readText())
         assertArrayEquals(sample.take(20).toByteArray() + sample.takeLast(7).toByteArray(), source.readBytes())
+    }
+
+    /** Independently framed service over the same compressed literal payload
+     * used by our ordinary file decoder regression. Archive comments are not outputs. */
+    private fun comment4(plain: ByteArray = "hello".toByteArray(), compressed: Boolean = false): ByteArray {
+        val packed = if (compressed) "08ccc00000000000000c9b5837142bffbadb8a1f8190"
+            .chunked(2).map { it.toInt(16).toByte() }.toByteArray() else plain
+        val h = ByteArray(35)
+        h[2] = 0x7a
+        h[4] = 0x80.toByte()
+        h[5] = 35
+        fun word(at: Int, value: Long) { repeat(4) { h[at + it] = (value ushr (it * 8)).toByte() } }
+        word(7, packed.size.toLong())
+        word(11, plain.size.toLong())
+        h[15] = 2
+        word(16, CRC32().apply { update(plain) }.value)
+        h[24] = 29
+        h[25] = if (compressed) 0x33 else 0x30
+        h[26] = 3
+        "CMT".toByteArray().copyInto(h, 32)
+        val crc = CRC32().apply { update(h, 2, h.size - 2) }.value
+        h[0] = crc.toByte()
+        h[1] = (crc ushr 8).toByte()
+        return h + packed
+    }
+
+    @Test fun leavesLegacyCommentIntactInsteadOfDeletingMetadataOnlyArchive() {
+        for (compressed in listOf(false, true)) {
+            if (compressed && !LowSpaceRustBridge.isAvailable()) continue
+            val prefix = sample.copyOf(20) + comment4(compressed = compressed)
+            val full = prefix + sample.copyOfRange(20, sample.size)
+            val archive = tmp.newFile().apply { writeBytes(full) }
+            val dest = tmp.newFolder()
+            val engine = LowSpaceZipEngine(tmp.newFolder())
+            val plan = engine.inspect(archive, dest)
+            assertTrue(plan.toString(), plan.eligible)
+            assertEquals(2, plan.fileCount)
+            val result = engine.run(archive, dest, true)
+            assertTrue(result.toString(), result is LowSpaceRunResult.Completed)
+            assertFalse((result as LowSpaceRunResult.Completed).deletedEmptyZip)
+            assertArrayEquals(prefix + LowSpaceRarFormat.endHeader, archive.readBytes())
+            assertEquals("hello", File(dest, "a.txt").readText())
+            assertEquals("world", File(dest, "b.txt").readText())
+            assertFalse(File(dest, "CMT").exists())
+        }
+    }
+
+    @Test fun legacyCommentSurvivesCrashAndChangedValidCommentBlocksRecovery() {
+        for (action in listOf("resume", "rollback", "tamper")) {
+            val prefix = sample.copyOf(20) + comment4()
+            val full = prefix + sample.copyOfRange(20, sample.size)
+            val dest = tmp.newFolder()
+            val source = File(tmp.root, "comment-$action.rar")
+            val journal = tmp.newFolder()
+            val access = object : LowSpaceArchiveAccess {
+                var raw = full.clone()
+                var interrupt = true
+                override val archive = source
+                override val inode = 123L
+                override val device = (java.nio.file.Files.getAttribute(dest.toPath(), "unix:dev") as Number).toLong()
+                override val identity = "metadata:$device:$inode"
+                override val length get() = raw.size.toLong()
+                override fun verifyNamedSource() = true
+                override fun close() = Unit
+                override fun sync() = Unit
+                override fun truncate(newLength: Long) { raw = raw.copyOf(newLength.toInt()) }
+                override fun readFully(offset: Long, buffer: ByteArray, dstOffset: Int, count: Int) {
+                    raw.copyInto(buffer, dstOffset, offset.toInt(), offset.toInt() + count)
+                }
+                override fun writeFully(offset: Long, buffer: ByteArray, srcOffset: Int, count: Int) {
+                    val n = if (interrupt) minOf(3, count) else count
+                    buffer.copyInto(raw, offset.toInt(), srcOffset, srcOffset + n)
+                    if (interrupt) {
+                        interrupt = false
+                        throw java.io.IOException("Injected partial trailer write")
+                    }
+                }
+            }
+            val e = LowSpaceZipEngine(journal, archiveAccess = access)
+            assertTrue(e.run(source, dest, true) is LowSpaceRunResult.Failed)
+            assertFalse(access.interrupt)
+            val restart = LowSpaceZipEngine(journal, archiveAccess = access)
+            when (action) {
+                "rollback" -> {
+                    assertEquals(LowSpaceRecoveryResult.RolledBack, restart.rollbackPendingCut(source,dest))
+                    assertArrayEquals(full, access.raw)
+                }
+                "resume" -> {
+                    assertTrue(restart.resumePendingJob(expectedArchive=source,expectedDestination=dest) is LowSpaceRunResult.Completed)
+                    assertArrayEquals(prefix + LowSpaceRarFormat.endHeader, access.raw)
+                }
+                else -> {
+                    // A different, CRC-valid comment of the same length.
+                    comment4("world".toByteArray()).copyInto(access.raw, 20)
+                    val before = access.raw.clone()
+                    assertTrue(restart.resumePendingJob(expectedArchive=source,expectedDestination=dest) is LowSpaceRunResult.Failed)
+                    assertArrayEquals(before, access.raw)
+                }
+            }
+            assertEquals("hello", File(dest, "a.txt").readText())
+            assertEquals("world", File(dest, "b.txt").readText())
+        }
+    }
+
+    @Test fun rejectsInvalidLegacyCommentsAndUnboundServicesWithoutWrites() {
+        val cmt = comment4()
+        val body = sample.copyOfRange(20, sample.size)
+        val invalidPayload = cmt.clone().apply { this[lastIndex] = 55 }
+        val archive = tmp.newFile()
+        val dest = tmp.newFolder()
+        val engine = LowSpaceZipEngine(tmp.newFolder())
+        for (full in listOf(
+            sample.copyOf(20) + invalidPayload + body,
+            sample.copyOf(20) + cmt + cmt + body,
+            sample.copyOf(sample.size - 7) + cmt + LowSpaceRarFormat.endHeader,
+            sample.copyOf(20) + comment4(ByteArray(65537)) + body
+        )) {
+            archive.writeBytes(full)
+            assertFalse(engine.inspect(archive,dest).eligible)
+            assertTrue(engine.run(archive,dest) is LowSpaceRunResult.Failed)
+            assertArrayEquals(full, archive.readBytes())
+            assertTrue(dest.listFiles()!!.isEmpty())
+        }
     }
 
     @Test fun rejectsBadCrcEvenWhenAnExistingOutputMatchesTheDamagedBytes() {
@@ -787,7 +948,7 @@ class LowSpaceRarFormatTest {
         }, isCancelled = { pause })
         assertTrue(result.toString(), result is LowSpaceRunResult.Paused)
         assertEquals(6, engine.inspect(source, dest).fileCount)
-        assertTrue(engine.run(source, dest) is LowSpaceRunResult.Completed)
+        assertTrue(engine.resumePendingJob(expectedArchive = source, expectedDestination = dest) is LowSpaceRunResult.Completed)
         assertEquals(70, dest.listFiles()!!.count { it.readText() == "abc" })
     }
 

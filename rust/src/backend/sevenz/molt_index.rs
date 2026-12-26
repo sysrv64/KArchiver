@@ -74,15 +74,35 @@ pub(super) fn molt_parse_plain_header(
     (cursor.position() == bytes.len() as u64).then_some(header)
 }
 
+/// An encrypted index is admitted only through the explicit password-bearing
+/// entry point. The original KDF cost is retained when names are rewritten.
+#[derive(Default)]
+pub(super) struct ProtectedIndex<'a> {
+    pub password: Option<&'a str>,
+    pub awaiting: bool,
+    pub cycles: Option<u8>,
+}
+
+/// Ensure temporary raw/decompressed header bytes are wiped on both success
+/// and error. Names in the parsed layout only live in the current operation.
+struct HeaderBytes(Vec<u8>);
+
+impl Drop for HeaderBytes {
+    fn drop(&mut self) {
+        crate::io_util::wipe_bytes(&mut self.0);
+    }
+}
+
 /// Decode a single bounded metadata stream using the same stateful codecs
-/// and end-of-stream checks as the payload path. Parse its result as plain
-/// metadata only: neither nested descriptors nor hidden names are followed.
+/// and end-of-stream checks as the payload path. Nested descriptors and
+/// encrypted metadata without a plaintext CRC are intentionally refused.
 pub(super) fn molt_read_encoded_index(
     descriptor: &[u8],
     tail: &[u8],
     boundary: u64,
     next: u64,
     limits: &ResourceLimits,
+    protection: &mut ProtectedIndex<'_>,
 ) -> Option<(ArchiveHeader, u64)> {
     use super::molt_codec::MoltSevenZDecoder;
     use zesven::format::reader::read_u8;
@@ -144,6 +164,7 @@ pub(super) fn molt_read_encoded_index(
     if end_marker != property_id::END || c.position() != descriptor.len() as u64 {
         return None;
     }
+    let mut verified_cycles = None;
     let data = if matches!(folder.coders.as_slice(), [coder]
         if coder.method_id.as_slice() == zesven::codec::method::COPY && coder.num_in_streams == 1
         && coder.num_out_streams == 1 && coder.properties.as_deref().unwrap_or_default().is_empty())
@@ -151,22 +172,55 @@ pub(super) fn molt_read_encoded_index(
         && folder.bind_pairs.is_empty()
         && size == *packed_len
     {
-        packed.to_vec()
+        HeaderBytes(packed.to_vec())
     } else {
         let plan = molt_stream_plan(folder, 1, *packed_len)?;
-        if plan.aes.is_some() {
-            return None;
+        // Header ciphertext is bounded by the existing 1 MiB envelope
+        // admission. AES is the outermost coder; compression is downstream.
+        // Require a plaintext checksum, not just plausible decrypted bytes.
+        let mut temporary = HeaderBytes(Vec::new());
+        let mut decoded_input = packed;
+        if let Some(properties) = plan.aes.as_deref() {
+            let props = AesProperties::parse(properties).ok()?;
+            if folder.unpack_crc.is_none() && sub_crc.is_none() {
+                return None;
+            }
+            protection.awaiting = true;
+            let password = protection
+                .password
+                .filter(|p| !p.is_empty() && p.len() <= 1024)?;
+            let mut key_iv = super::molt_sevenz_key(properties, password)?;
+            let mut aes = zesven::crypto::Aes256Decoder::with_key_iv(
+                Cursor::new(packed),
+                key_iv[..32].try_into().ok()?,
+                key_iv[32..].try_into().ok()?,
+            );
+            crate::io_util::wipe_bytes(&mut key_iv);
+            (&mut aes)
+                .take(packed.len() as u64 + 1)
+                .read_to_end(&mut temporary.0)
+                .ok()?;
+            if temporary.0.len() != packed.len() {
+                return None;
+            }
+            decoded_input = temporary
+                .0
+                .get(..usize::try_from(plan.compressed_size).ok()?)?;
+            verified_cycles = Some(props.num_cycles_power);
         }
-        let cursor = BufReader::new(Cursor::new(packed));
+        let cursor = BufReader::new(Cursor::new(decoded_input));
         let mut decoder = MoltSevenZDecoder::new(cursor, plan.codec, &plan.codec_properties, size)?;
         for spec in plan.filters {
             decoder = decoder.filter(spec)?;
         }
-        let mut bytes = Vec::with_capacity(usize::try_from(size).ok()?);
-        (&mut decoder).take(size + 1).read_to_end(&mut bytes).ok()?;
-        if bytes.len() as u64 != size
+        let mut bytes = HeaderBytes(Vec::with_capacity(usize::try_from(size).ok()?));
+        (&mut decoder)
+            .take(size + 1)
+            .read_to_end(&mut bytes.0)
+            .ok()?;
+        if bytes.0.len() as u64 != size
             || !decoder.input().buffer().is_empty()
-            || decoder.input().get_ref().position() != *packed_len
+            || decoder.input().get_ref().position() != decoded_input.len() as u64
         {
             return None;
         }
@@ -176,9 +230,12 @@ pub(super) fn molt_read_encoded_index(
     if [folder.unpack_crc, sub_crc]
         .into_iter()
         .flatten()
-        .any(|crc| crc != crc32fast::hash(&data))
+        .any(|crc| crc != crc32fast::hash(&data.0))
     {
         return None;
     }
-    Some((molt_parse_plain_header(&data, limits)?, start))
+    let header = molt_parse_plain_header(&data.0, limits)?;
+    protection.awaiting = false;
+    protection.cycles = verified_cycles;
+    Some((header, start))
 }
