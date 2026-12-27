@@ -73,6 +73,7 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
@@ -508,7 +509,7 @@ internal fun FileList(
     flashingFilePath: String? = null
 ) {
     val extra = if (onNavigateUp != null) 1 else 0
-    val dragOffset = extra + (if (headerContent != null) 1 else 0)
+    val dragOffset = browserFileRowPrefix(headerContent != null, onNavigateUp != null)
     val longPressTick = remember { mutableIntStateOf(0) }
     val anchorIndex = remember { mutableIntStateOf(0) }
     val baseSelection = remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -533,6 +534,7 @@ internal fun FileList(
             state = tabletGridState,
             modifier = Modifier
                 .fillMaxSize()
+                .testTag(BrowserFilesScrollTag)
                 .then(containerDropModifier)
                 .onGloballyPositioned { listCoords.value = it }
                 .dragSelectGrid(
@@ -613,6 +615,7 @@ internal fun FileList(
         state = listState,
         modifier = Modifier
             .fillMaxSize()
+            .testTag(BrowserFilesScrollTag)
             .then(containerDropModifier)
             .onGloballyPositioned { listCoords.value = it }
             .dragSelectList(
@@ -705,8 +708,7 @@ internal fun FileGrid(
     onDropUris: ((List<Uri>, File, () -> Unit) -> Unit)? = null,
     flashingFilePath: String? = null
 ) {
-    val extra = if (onNavigateUp != null) 1 else 0
-    val dragOffset = extra + (if (headerContent != null) 1 else 0)
+    val dragOffset = browserFileRowPrefix(headerContent != null, onNavigateUp != null)
     val longPressTick = remember { mutableIntStateOf(0) }
     val anchorIndex = remember { mutableIntStateOf(0) }
     val baseSelection = remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -730,6 +732,7 @@ internal fun FileGrid(
         state = gridState,
         modifier = Modifier
             .fillMaxSize()
+            .testTag(BrowserFilesScrollTag)
             .then(containerDropModifier)
             .onGloballyPositioned { gridCoords.value = it }
             .dragSelectGrid(

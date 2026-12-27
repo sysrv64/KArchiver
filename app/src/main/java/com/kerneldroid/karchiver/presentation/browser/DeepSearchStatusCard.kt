@@ -2,19 +2,31 @@
 
 package com.kerneldroid.karchiver.presentation.browser
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.kerneldroid.karchiver.R
 import com.kerneldroid.karchiver.data.search.DeepSearchPhase
+import com.kerneldroid.karchiver.presentation.components.AppSymbols
+import com.kerneldroid.karchiver.presentation.components.SymbolIcon
 
-/** Remains reachable while scrolling results; counts are measured, not estimated percentages. */
+/** A normal lazy header, not a sticky toolbar. Counts are measured, never fake percentages. */
 @Composable
 internal fun DeepSearchStatusCard(
     state: BrowserUiState,
@@ -31,34 +43,88 @@ internal fun DeepSearchStatusCard(
     )
     val counts = if (state.searchSkippedEncrypted == 0 && state.searchSkippedLimited == 0) scanned
     else stringResource(R.string.browser_sift_progress_skipped, scanned, state.searchSkippedEncrypted, state.searchSkippedLimited)
-    Surface(modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh) {
-        Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+    Surface(
+        modifier.fillMaxWidth().testTag(BrowserSiftHeaderTag),
+        shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh
+    ) {
+        Column(Modifier.padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                Text(
-                    text = stringResource(when {
-                        phase == DeepSearchPhase.PAUSED -> R.string.browser_deep_search_paused
-                        phase != null -> R.string.browser_deep_search_running
-                        state.searchFailed -> R.string.browser_deep_search_failed
-                        state.searchStopped -> R.string.browser_deep_search_stopped
-                        else -> R.string.browser_deep_search_complete
-                    }),
-                    style = MaterialTheme.typography.titleSmall,
-                    modifier = Modifier.weight(1f)
-                )
+                Column(Modifier.weight(1f).padding(end = 4.dp)) {
+                    Text(
+                        text = stringResource(when {
+                            phase == DeepSearchPhase.PAUSED -> R.string.browser_deep_search_paused
+                            phase != null -> R.string.browser_deep_search_running
+                            state.searchFailed -> R.string.browser_deep_search_failed
+                            state.searchStopped -> R.string.browser_deep_search_stopped
+                            else -> R.string.browser_deep_search_complete
+                        }),
+                        style = MaterialTheme.typography.titleSmall,
+                    )
+                    Text(counts, style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        minLines = if (phase != null) 2 else 1)
+                }
                 if (phase != null) {
-                    TextButton(onClick = if (phase == DeepSearchPhase.PAUSED) onContinue else onPause) {
-                        Text(stringResource(if (phase == DeepSearchPhase.PAUSED) R.string.browser_deep_search_continue else R.string.browser_deep_search_pause))
+                    val paused = phase == DeepSearchPhase.PAUSED
+                    SearchIconAction(
+                        label = stringResource(if (paused) R.string.browser_deep_search_continue else R.string.browser_deep_search_pause),
+                        onClick = if (paused) onContinue else onPause
+                    ) { SearchTransportIcon(if (paused) TransportIcon.PLAY else TransportIcon.PAUSE) }
+                    SearchIconAction(stringResource(R.string.browser_deep_search_stop), onStop) {
+                        SearchTransportIcon(TransportIcon.STOP)
                     }
-                    TextButton(onClick = onStop) { Text(stringResource(R.string.browser_deep_search_stop)) }
                 } else if (state.searchStopped || state.searchFailed) {
-                    TextButton(onClick = onRestart) { Text(stringResource(R.string.browser_deep_search_restart)) }
+                    SearchIconAction(stringResource(R.string.browser_deep_search_restart), onRestart) {
+                        SymbolIcon(AppSymbols.Refresh, null, Modifier.size(24.dp))
+                    }
                 }
             }
-            Text(counts, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (phase != null) {
-                Spacer(Modifier.height(8.dp))
-                if (phase == DeepSearchPhase.RUNNING) LinearWavyProgressIndicator(Modifier.fillMaxWidth())
-                else Spacer(Modifier.height(10.dp)) // Match the wavy indicator container.
+                // Material3 1.5's indeterminate wavy indicator measures 10dp. Reserve
+                // the identical slot while paused so the first result never shifts.
+                Box(Modifier.fillMaxWidth().padding(end = 8.dp).height(10.dp), contentAlignment = Alignment.Center) {
+                    if (phase == DeepSearchPhase.RUNNING) LinearWavyProgressIndicator(Modifier.fillMaxWidth())
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SearchIconAction(label: String, onClick: () -> Unit, icon: @Composable () -> Unit) {
+    IconButton(
+        onClick = onClick,
+        modifier = Modifier.size(48.dp).semantics { contentDescription = label }
+    ) { icon() }
+}
+
+private enum class TransportIcon { PAUSE, PLAY, STOP }
+
+/** The bundled symbol font doesn't include transport glyphs. Draw these three
+ * standard geometric symbols instead of silently rendering missing ligatures. */
+@Composable
+private fun SearchTransportIcon(icon: TransportIcon) {
+    val tint = LocalContentColor.current
+    Canvas(Modifier.size(24.dp)) {
+        val u = size.minDimension / 24f
+        fun rect(x: Float, y: Float, w: Float, h: Float, radius: Float) = drawRoundRect(
+            tint, Offset(x * u, y * u), Size(w * u, h * u), CornerRadius(radius * u)
+        )
+        when (icon) {
+            TransportIcon.PAUSE -> {
+                rect(6f, 5f, 4f, 14f, 1f)
+                rect(14f, 5f, 4f, 14f, 1f)
+            }
+            TransportIcon.STOP -> rect(6f, 6f, 12f, 12f, 2f)
+            TransportIcon.PLAY -> {
+                val triangle = Path().apply {
+                    moveTo(8f * u, 5.5f * u)
+                    lineTo(19f * u, 12f * u)
+                    lineTo(8f * u, 18.5f * u)
+                    close()
+                }
+                drawPath(triangle, tint)
+                drawPath(triangle, tint, style = Stroke(width = 1.3f * u, join = StrokeJoin.Round))
             }
         }
     }

@@ -83,6 +83,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
@@ -809,21 +810,20 @@ fun BrowserScreen(
                 (state.searchPhase != null || !state.isLoading)
             val accessBannerIssue = state.accessIssue
             val hasAccessBanner = accessBannerIssue != null && state.items.isNotEmpty()
-            if (hasSearchStatus) {
-                DeepSearchStatusCard(
-                    state = state,
-                    onPause = vm::pauseDeepSearch,
-                    onContinue = vm::continueDeepSearch,
-                    onStop = vm::stopDeepSearch,
-                    onRestart = { vm.refresh() },
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-                )
-            }
             val listHeaderContent: (@Composable () -> Unit)? = when {
-                chipMode != 2 || hasAccessBanner -> {
+                browserHasListHeader(chipMode != 2, hasSearchStatus, hasAccessBanner) -> {
                     {
                         Column(Modifier.fillMaxWidth()) {
                             if (chipMode != 2) browserChipsHeader()
+                            if (hasSearchStatus) {
+                                DeepSearchStatusCard(
+                                    state = state,
+                                    onPause = vm::pauseDeepSearch,
+                                    onContinue = vm::continueDeepSearch,
+                                    onStop = vm::stopDeepSearch,
+                                    onRestart = { vm.refresh() }
+                                )
+                            }
                             if (hasAccessBanner && accessBannerIssue != null) {
                                 AccessIssueBanner(
                                     issue = accessBannerIssue,
@@ -917,7 +917,7 @@ fun BrowserScreen(
                         isCalculatingSize = !matchingSize || folderSize.isCalculating,
                         skipped = if (matchingSize) folderSize.skipped else 0,
                         limited = matchingSize && folderSize.limited,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp).testTag(BrowserPullInfoTag)
                     )
                 }
             }
@@ -939,11 +939,11 @@ fun BrowserScreen(
                         val upAction: (() -> Unit)? = if (vm.canGoUp()) { { vm.navigateUp() } } else null
                         val accessIssue = state.accessIssue
                         when {
-                            state.items.isEmpty() && (showLoadingUi || (state.isLoading && state.searchDeep)) -> {
+                            !hasSearchStatus && state.items.isEmpty() && (showLoadingUi || (state.isLoading && state.searchDeep)) -> {
                             }
-                            state.items.isEmpty() && upAction == null && accessIssue != null ->
+                            !hasSearchStatus && state.items.isEmpty() && upAction == null && accessIssue != null ->
                                 AccessBlockedState(issue = accessIssue)
-                            state.items.isEmpty() && upAction == null -> Column(Modifier.fillMaxSize()) {
+                            !hasSearchStatus && state.items.isEmpty() && upAction == null -> Column(Modifier.fillMaxSize()) {
                                 if (listHeaderContent != null) {
                                     Box(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)) {
                                         listHeaderContent()

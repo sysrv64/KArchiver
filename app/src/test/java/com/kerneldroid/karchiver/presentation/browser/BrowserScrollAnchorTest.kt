@@ -34,4 +34,17 @@ class BrowserScrollAnchorTest {
         val anchor = captureBrowserAnchor(original, -1, 24, BrowserScrollLayout.LIST)
         assertEquals(BrowserScrollTarget(0, 0), resolveBrowserAnchor(anchor, original, 1, BrowserScrollLayout.TILE_GRID))
     }
+    @Test fun siftAndChipAndAccessContentOccupyExactlyOneHeaderIndex() {
+        val anchor = captureBrowserAnchor(original, 40, 12, BrowserScrollLayout.LIST)
+        val siftOnly = browserHasListHeader(false, true, false)
+        val allHeaderContent = browserHasListHeader(true, true, true)
+        assertEquals(true, siftOnly)
+        assertEquals(true, allHeaderContent)
+        assertEquals(false, browserHasListHeader(false, false, false))
+        assertEquals(1, browserFileRowPrefix(siftOnly, false))
+        assertEquals(2, browserFileRowPrefix(allHeaderContent, true))
+        assertEquals(BrowserScrollTarget(42, 12), resolveBrowserAnchor(
+            anchor, original, browserFileRowPrefix(siftOnly, true), BrowserScrollLayout.LIST
+        ))
+    }
 }

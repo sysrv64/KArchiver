@@ -1,0 +1,121 @@
+package com.kerneldroid.karchiver
+
+import android.content.Context
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.ViewModelStoreOwner
+import androidx.test.core.app.ApplicationProvider
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.kerneldroid.karchiver.data.search.DeepSearchPhase
+import com.kerneldroid.karchiver.presentation.browser.BrowserFilesScrollTag
+import com.kerneldroid.karchiver.presentation.browser.BrowserPullInfoTag
+import com.kerneldroid.karchiver.presentation.browser.BrowserSiftHeaderTag
+import com.kerneldroid.karchiver.presentation.browser.BrowserScreen
+import com.kerneldroid.karchiver.presentation.browser.BrowserUiState
+import com.kerneldroid.karchiver.presentation.browser.BrowserViewModel
+import com.kerneldroid.karchiver.presentation.browser.DeepSearchStatusCard
+import com.kerneldroid.karchiver.presentation.browser.ViewMode
+import com.kerneldroid.karchiver.ui.theme.KArchiverTheme
+import java.io.File
+import java.util.UUID
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+
+@OptIn(ExperimentalTestApi::class)
+@RunWith(AndroidJUnit4::class)
+class SiftHeaderLayoutInstrumentedTest {
+    @get:Rule val compose = createComposeRule()
+
+    @Test fun searchHeaderScrollsOffScreenInListAndGridAndPullInfoIsAboveIt() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val root = File(requireNotNull(context.getExternalFilesDir(null)), "sift-header-${UUID.randomUUID()}")
+        val owner = object : ViewModelStoreOwner { override val viewModelStore = ViewModelStore() }
+        try {
+            assertTrue(root.mkdir())
+            repeat(80) { File(root, "match-$it.txt").writeText("fixture needle") }
+            val vm = runBlocking {
+                withContext(Dispatchers.Main) {
+                    ViewModelProvider(owner, ViewModelProvider.NewInstanceFactory())[BrowserViewModel::class.java].also {
+                        it.initialize(root.absolutePath, hideHidden = false, appContext = context)
+                        withTimeout(10_000) { it.state.first { state -> !state.isLoading && state.items.size == 80 } }
+                    }
+                }
+            }
+            compose.setContent {
+                KArchiverTheme(dynamicColor = false, microAnimations = false) {
+                    BrowserScreen(vm = vm, barLifted = false, onOpenDrawer = {})
+                }
+            }
+            // Enter through the actual browser search field, not a replica of its list.
+            compose.onNodeWithContentDescription(context.getString(R.string.action_search)).performClick()
+            compose.onNode(hasSetTextAction()).performTextInput("content:needle")
+            compose.onNode(hasSetTextAction()).performImeAction()
+            compose.waitUntil(10_000) { vm.state.value.searchDeep && !vm.state.value.isLoading && vm.state.value.items.size == 80 }
+            val list = compose.onNodeWithTag(BrowserFilesScrollTag)
+            val sift = compose.onNodeWithTag(BrowserSiftHeaderTag)
+            for (mode in listOf(ViewMode.LIST, ViewMode.GRID)) {
+                compose.runOnIdle { vm.setViewMode(mode) }
+                list.performScrollToIndex(0)
+                sift.assertIsDisplayed()
+                list.performScrollToIndex(45)
+                sift.assertIsNotDisplayed()
+                list.performScrollToIndex(0)
+                sift.assertIsDisplayed()
+            }
+            // Pull from the collection's top. The retained P2R result must appear
+            // above the Sift lazy header, not occupy an extra lazy row.
+            list.performTouchInput { swipeDown(startY = height * 0.12f, endY = height * 0.9f, durationMillis = 500) }
+            compose.waitUntil(5_000) {
+                compose.onAllNodesWithTag(BrowserPullInfoTag).fetchSemanticsNodes().isNotEmpty() &&
+                    compose.onAllNodesWithTag(BrowserSiftHeaderTag).fetchSemanticsNodes().isNotEmpty()
+            }
+            val p2r = compose.onNodeWithTag(BrowserPullInfoTag).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+            val search = sift.assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+            assertTrue("P2R must be above Sift", p2r.bottom <= search.top + 1f)
+        } finally {
+            runBlocking { withContext(Dispatchers.Main) { owner.viewModelStore.clear() } }
+            root.deleteRecursively()
+        }
+    }
+
+    @Test fun iconControlsKeepTheirLabelsAndCardHeightAcrossPause() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val phase = mutableStateOf(DeepSearchPhase.RUNNING)
+        val pause = context.getString(R.string.browser_deep_search_pause)
+        val resume = context.getString(R.string.browser_deep_search_continue)
+        val stop = context.getString(R.string.browser_deep_search_stop)
+        var stopped = false
+        compose.setContent {
+            KArchiverTheme(dynamicColor = false) {
+                DeepSearchStatusCard(
+                    state = BrowserUiState(currentDir = File("/fixture"), searchPhase = phase.value, searchScanned = 319),
+                    onPause = { phase.value = DeepSearchPhase.PAUSED },
+                    onContinue = { phase.value = DeepSearchPhase.RUNNING },
+                    onStop = { stopped = true },
+                    onRestart = {}
+                )
+            }
+        }
+        val bounds = compose.onNodeWithTag(BrowserSiftHeaderTag).fetchSemanticsNode().boundsInRoot
+        compose.onNodeWithText(pause).assertDoesNotExist()
+        compose.onNodeWithText(stop).assertDoesNotExist()
+        compose.onNodeWithContentDescription(pause).assertIsDisplayed().performClick()
+        compose.onNodeWithContentDescription(resume).assertIsDisplayed()
+        val paused = compose.onNodeWithTag(BrowserSiftHeaderTag).fetchSemanticsNode().boundsInRoot
+        assertEquals(bounds.height, paused.height, 1f)
+        compose.onNodeWithContentDescription(resume).performClick()
+        compose.onNodeWithContentDescription(stop).performClick()
+        compose.runOnIdle { assertTrue(stopped) }
+    }
+}

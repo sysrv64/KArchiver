@@ -59,7 +59,7 @@ internal fun KeepBrowserScrollAnchor(
     val scope = BrowserScrollScope(state.currentDir.absolutePath, state.query)
     val context = BrowserScrollContext(scope, layout, state.typeFilter, state.quickFilter, state.sortBy,
         state.ascending, state.foldersFirst, state.hideHidden)
-    val prefix = (if (hasHeader) 1 else 0) + (if (hasParent) 1 else 0)
+    val prefix = browserFileRowPrefix(hasHeader, hasParent)
     // A normal refresh temporarily displays the old dataset; a deep search publishes valid partial rows.
     val ready = !state.isLoading || (state.searchDeep && state.searchPhase != null && paths.isNotEmpty())
     val explicitReveal = state.fileReveal?.pending == true
