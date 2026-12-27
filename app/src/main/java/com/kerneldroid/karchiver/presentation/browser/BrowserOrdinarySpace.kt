@@ -109,6 +109,22 @@ internal fun directMoltSpaceLease(archive: File, identity: String): (() -> Boole
         snapshot::isCurrent
     }.getOrNull()
 
+/**
+ * Android can return the app's cache with a framework-owned /data/user/0 alias.
+ * Resolve only that known ancestor. Never normalize a user-provided symlink or
+ * open a different leaf while computing an estimate.
+ */
+internal fun resolveSpaceCacheAlias(file: File, frameworkCache: File): File? {
+    val path = file.toPath()
+    val cache = frameworkCache.toPath()
+    if (!file.isAbsolute || path.normalize() != path || !cache.isAbsolute) return null
+    val canonical = file.canonicalFile
+    if (canonical == file) return file
+    if (!path.startsWith(cache)) return null
+    val expected = frameworkCache.canonicalFile.toPath().resolve(cache.relativize(path))
+    return canonical.takeIf { it.toPath() == expected }
+}
+
 private fun OrdinarySpaceQuote.sameStorageAs(other: OrdinarySpaceQuote): Boolean =
     sharedUpperBound == other.sharedUpperBound &&
         destination.directory == other.destination.directory && destination.identity == other.destination.identity &&
@@ -142,11 +158,14 @@ internal suspend fun inspectBrowserOrdinarySpace(
             (!destination.exists() && destination.parentFile?.canWrite() == true)
         val sourceDirect = readable()
         val targetDirect = writable()
-        // A protected path is checked by the actor, not canonicalized under an
-        // app UID which may not even be allowed to traverse its ancestors.
-        if ((sourceDirect && archive != archive.canonicalFile) ||
-            (targetDirect && destination != destination.canonicalFile)
-        ) return@inspect BrowserOrdinarySpaceResult.Unavailable
+        // Only the framework's own cache alias is safe to resolve here. A
+        // protected source still belongs to its selected actor.
+        val directArchive = if (sourceDirect) {
+            resolveSpaceCacheAlias(archive, context.cacheDir) ?: return@inspect BrowserOrdinarySpaceResult.Unavailable
+        } else null
+        if (targetDirect && destination != destination.canonicalFile) return@inspect BrowserOrdinarySpaceResult.Unavailable
+        val requestedStage = stagingDirectory.takeUnless { sourceDirect && targetDirect }
+        val directStage = requestedStage?.let { resolveSpaceCacheAlias(it, context.cacheDir) }
         if (ordinarySpaceRoute(
                 sourceDirect, targetDirect, hasPossibleSafGrant(archive), hasPossibleSafGrant(destination), mode,
                 canUseElevatedForPath(archive.absolutePath, write = false),
@@ -154,10 +173,10 @@ internal suspend fun inspectBrowserOrdinarySpace(
             ) == OrdinarySpaceRoute.UNAVAILABLE
         ) return@inspect BrowserOrdinarySpaceResult.Unavailable
 
-        val initialNamed = if (sourceDirect) namedArchiveSpaceSnapshot(archive) else null
+        val initialNamed = directArchive?.let { namedArchiveSpaceSnapshot(it) }
         suspend fun budgets(contents: NormalArchiveContents?) = inspectOrdinarySpaceBudgets(
             destination = destination,
-            stagingDirectory = stagingDirectory,
+            stagingDirectory = directStage,
             elevationMode = mode,
             elevatedDestination = !targetDirect,
             stagedSource = !sourceDirect,
@@ -170,15 +189,18 @@ internal suspend fun inspectBrowserOrdinarySpace(
                 .inspectNormalContents(source.archive, { !caller.isActive }, password))
         } else null
         val rootSource = if (!sourceDirect && mode == "root" && broker == null) RootEngine.spaceSource(archive) else null
-        val contents = if (initialNamed != null) {
+        val contents = if (directArchive != null && initialNamed != null) {
             LowSpaceZipEngine(journalDirectory, expectedDirectIdentity = initialNamed.identity)
-                .inspectNormalContents(archive, { !caller.isActive }, password)
+                .inspectNormalContents(directArchive, { !caller.isActive }, password)
         } else broker?.contents
 
         suspend fun sourceIsCurrent(): Boolean {
             currentCoroutineContext().ensureActive()
             if (!routeIsCurrent() || sourceDirect != readable() || targetDirect != writable()) return false
-            if (initialNamed != null && !initialNamed.isCurrent()) return false
+            if (initialNamed != null &&
+                (resolveSpaceCacheAlias(archive, context.cacheDir) != directArchive || !initialNamed.isCurrent())
+            ) return false
+            if (requestedStage?.let { resolveSpaceCacheAlias(it, context.cacheDir) } != directStage) return false
             val stamp = broker?.stamp
             if (stamp != null && withSpaceCheckBrokerSource(archive, mode) { _, observed ->
                     observed == stamp

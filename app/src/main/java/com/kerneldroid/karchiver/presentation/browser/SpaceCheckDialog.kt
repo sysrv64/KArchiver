@@ -1,26 +1,12 @@
 package com.kerneldroid.karchiver.presentation.browser
 
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.EnterTransition
-import androidx.compose.animation.ExitTransition
-import androidx.compose.animation.SizeTransform
-import androidx.compose.animation.core.CubicBezierEasing
-import androidx.compose.animation.core.snap
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
@@ -42,21 +28,16 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LifecycleEventEffect
 import com.kerneldroid.karchiver.R
 import com.kerneldroid.karchiver.data.space.SpaceCheckRequest
 import com.kerneldroid.karchiver.data.space.SpaceCheckResult
 import com.kerneldroid.karchiver.data.space.inspectLocalArchive
 import com.kerneldroid.karchiver.presentation.components.AppSymbols
 import com.kerneldroid.karchiver.presentation.components.Icon
-import com.kerneldroid.karchiver.ui.theme.KArchiverMotion
 import java.math.BigDecimal
 import java.math.RoundingMode
 import java.text.NumberFormat
 import java.util.Locale
-
-private val DialogEmphasizedDecelerate = CubicBezierEasing(0.05f, 0.7f, 0.1f, 1.0f)
 
 private val units = intArrayOf(R.string.bridge_bytes, R.string.bridge_kib, R.string.bridge_mib,
     R.string.bridge_gib, R.string.bridge_tib)
@@ -97,22 +78,21 @@ private fun spaceAmount(bytes: Long, up: Boolean, exact: Boolean = false): Strin
 @Composable
 internal fun SpaceCheckContent(
     request: SpaceCheckRequest,
-    onPauseDismiss: () -> Unit,
     inspect: suspend (SpaceCheckRequest) -> SpaceCheckResult = ::inspectLocalArchive
 ) {
     var attempt by remember(request) { mutableIntStateOf(0) }
     // Synchronous key reset: never render the previous destination during recomposition.
     var result by remember(request, attempt) { mutableStateOf<SpaceCheckResult?>(null) }
-    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { onPauseDismiss() }
+    RefreshSpaceOnForeground(active = true, onRefresh = { attempt++ })
     LaunchedEffect(request, attempt) {
         observeSpaceCheck(
             inspect = { if (request.eligible()) inspect(request) else SpaceCheckResult.Unavailable() },
             publish = { result = it }
         )
     }
-    Column(
-        modifier = Modifier.verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+    SpaceCheckViewport(
+        refreshEnabled = result != null && request.eligible(),
+        onRefresh = { attempt++ }
     ) {
         Surface(
             shape = RoundedCornerShape(14.dp),
@@ -258,16 +238,6 @@ internal fun SpaceCheckContent(
                 )
             }
         }
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.End
-        ) {
-            TextButton(onClick = { attempt++ }, enabled = current != null) {
-                Icon(AppSymbols.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text(stringResource(R.string.bridge_refresh))
-            }
-        }
     }
 }
 
@@ -284,7 +254,6 @@ internal fun SpaceCheckDialog(
         text = {
             SpaceCheckContent(
                 request = request,
-                onPauseDismiss = onDismiss,
                 inspect = inspect
             )
         },

@@ -216,7 +216,11 @@ fun BrowserScreen(
     var openWithFile by remember { mutableStateOf<File?>(null) }
     var openWithOriginalFile by remember { mutableStateOf<File?>(null) }
     var openWithApps by remember { mutableStateOf<List<ResolveInfo>>(emptyList()) }
-    var pendingExtract by remember { mutableStateOf<File?>(null) }
+    // Preserve a regular dialog after Activity recreation. Recovery and SFX
+    // authorizations are transient proofs and must never be saved as a plain path.
+    var regularExtract by rememberSaveable { mutableStateOf<File?>(null) }
+    var specialExtract by remember { mutableStateOf<File?>(null) }
+    val pendingExtract = specialExtract ?: regularExtract
     var pendingMoltRecovery by remember { mutableStateOf<PendingLowSpaceJob?>(null) }
     var pendingMoltSavedRecovery by remember { mutableStateOf<QuarantinedLowSpaceJob?>(null) }
     var pendingMoltSfx by remember { mutableStateOf<MoltSfxSelection?>(null) }
@@ -230,7 +234,9 @@ fun BrowserScreen(
         pendingMoltRecovery = recovery
         pendingMoltSavedRecovery = savedRecovery
         pendingMoltSfx = sfx
-        pendingExtract = file
+        val hasTransientProof = recovery != null || savedRecovery != null || sfx != null
+        regularExtract = file.takeUnless { hasTransientProof }
+        specialExtract = file.takeIf { hasTransientProof }
     }
     LaunchedEffect(sfxProbeRequest, state.currentDir, state.selected, volumes, forcedProviders) {
         val requested = sfxProbeRequest ?: return@LaunchedEffect

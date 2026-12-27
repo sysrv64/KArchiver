@@ -3,12 +3,47 @@ package com.kerneldroid.karchiver.presentation.browser
 import com.kerneldroid.karchiver.data.elevation.OrdinarySpaceQuote
 import com.kerneldroid.karchiver.data.elevation.OrdinarySpaceRow
 import java.io.File
+import java.nio.file.Files
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Rule
+import org.junit.rules.TemporaryFolder
 import org.junit.Test
 
 class BrowserOrdinarySpaceTest {
+    @get:Rule val temporaryFolder = TemporaryFolder()
+
+    @Test fun onlyTheFrameworkCacheAncestorMayBeAnAlias() {
+        val root = temporaryFolder.root.canonicalFile
+        val real = File(root, "real-cache").apply { mkdir() }
+        val ordinaryArchive = File(real, "incoming.zip").apply { writeText("archive") }
+        val framework = File(root, "framework-cache")
+        Files.createSymbolicLink(framework.toPath(), real.toPath())
+        val substituted = File(real, "other.zip")
+        Files.createSymbolicLink(substituted.toPath(), ordinaryArchive.toPath())
+        val unrelated = File(root, "unrelated.zip")
+        Files.createSymbolicLink(unrelated.toPath(), ordinaryArchive.toPath())
+
+        assertEquals(ordinaryArchive, resolveSpaceCacheAlias(File(framework, "incoming.zip"), framework))
+        assertEquals(real, resolveSpaceCacheAlias(framework, framework))
+        assertNull(resolveSpaceCacheAlias(File(framework, "other.zip"), framework))
+        assertNull(resolveSpaceCacheAlias(unrelated, framework))
+        assertNull(resolveSpaceCacheAlias(File(framework, "../real-cache/incoming.zip"), framework))
+    }
+
+    @Test fun staleFirstProbeIsRetriedWithoutPublishingUnverifiedNumbers() = runTest {
+        var invocations = 0
+        val seen = mutableListOf<BrowserOrdinarySpaceResult>()
+        observeBrowserOrdinarySpace(inspect = {
+            if (++invocations == 1) BrowserOrdinarySpaceResult.Stale
+            else BrowserOrdinarySpaceResult.Unavailable
+        }, publish = seen::add)
+        assertEquals(2, invocations)
+        assertEquals(listOf(BrowserOrdinarySpaceResult.Unavailable), seen)
+    }
+
     @Test fun settingAloneDoesNotMakeDirectExtractionElevated() {
         for (mode in listOf("off", "shizuku", "nightzuku", "root")) {
             assertEquals(OrdinarySpaceRoute.DIRECT, ordinarySpaceRoute(

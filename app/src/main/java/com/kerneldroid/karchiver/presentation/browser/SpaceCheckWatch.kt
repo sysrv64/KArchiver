@@ -48,7 +48,12 @@ internal suspend fun observeBrowserOrdinarySpace(
     inspect: suspend () -> BrowserOrdinarySpaceResult,
     publish: (BrowserOrdinarySpaceResult) -> Unit
 ) = observeSpaceLease(
-    inspect = inspect,
+    inspect = {
+        val first = inspect()
+        // Android may settle the source timestamp on its first read. Retry only
+        // a stale proof, once within the same deadline, and recheck every stamp.
+        if (first == BrowserOrdinarySpaceResult.Stale) inspect() else first
+    },
     publish = publish,
     stale = BrowserOrdinarySpaceResult.Stale,
     unavailable = BrowserOrdinarySpaceResult.Unavailable,

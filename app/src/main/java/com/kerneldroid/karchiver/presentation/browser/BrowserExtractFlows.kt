@@ -21,7 +21,6 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -39,12 +38,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -53,6 +50,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -62,8 +61,6 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -145,6 +142,11 @@ private val ExtractDialogEasing = CubicBezierEasing(0.05f, 0.7f, 0.1f, 1.0f)
 internal enum class ExtractDest { HERE, NEW_FOLDER, CUSTOM }
 private enum class ExtractDialogMode { OPTIONS, SPACE_CHECK, LOW_SPACE_RUN, VERIFY }
 
+private val ExtractDialogModeSaver = Saver<ExtractDialogMode, Boolean>(
+    save = { it == ExtractDialogMode.SPACE_CHECK },
+    restore = { if (it) ExtractDialogMode.SPACE_CHECK else ExtractDialogMode.OPTIONS }
+)
+
 internal fun buildSpaceCheckRequest(
     archive: File,
     destination: File,
@@ -215,16 +217,20 @@ internal fun BrowserExtractFlows(
 
     var extractPasswordRetry by remember { mutableStateOf<ExtractPasswordRetry?>(null) }
     var extractLimitRetry by remember { mutableStateOf<ExtractLimitRetry?>(null) }
-    var extractDest by remember(pendingExtract?.absolutePath) { mutableStateOf(ExtractDest.NEW_FOLDER) }
-    var extractCustomDir by remember(pendingExtract?.absolutePath) { mutableStateOf<File?>(null) }
+    var extractDest by rememberSaveable(pendingExtract?.absolutePath) { mutableStateOf(ExtractDest.NEW_FOLDER) }
+    var extractCustomDir by rememberSaveable(pendingExtract?.absolutePath) { mutableStateOf<File?>(null) }
     var extractDeleteAfter by remember(pendingExtract?.absolutePath) { mutableStateOf(false) }
     var useLowSpaceMode by remember(pendingExtract?.absolutePath) { mutableStateOf(false) }
     var showLowSpaceBetaAlert by remember(pendingExtract?.absolutePath) { mutableStateOf(false) }
     var deleteEmptyZip by remember(pendingExtract?.absolutePath) { mutableStateOf(false) }
-    var showFolderPicker by remember(pendingExtract?.absolutePath) { mutableStateOf(false) }
+    var showFolderPicker by rememberSaveable(pendingExtract?.absolutePath) { mutableStateOf(false) }
 
     pendingExtract?.let { file ->
-        var mode by remember(file.absolutePath) { mutableStateOf(ExtractDialogMode.OPTIONS) }
+        // Only a passive pane is restorable. A recreated Activity must never
+        // resume an archive mutation or reuse a password from saved state.
+        var mode by rememberSaveable(file.absolutePath, stateSaver = ExtractDialogModeSaver) {
+            mutableStateOf(ExtractDialogMode.OPTIONS)
+        }
         var password by remember(file.absolutePath) { mutableStateOf("") }
         var passwordRevision by remember(file.absolutePath) { mutableStateOf(0) }
         var verifyPassword by remember(file.absolutePath, verify.passwordUsed) { mutableStateOf("") }
@@ -359,8 +365,15 @@ internal fun BrowserExtractFlows(
             if (descriptorSource || isSfx || isSplitPart) deleteEmptyZip = false
         }
 
-        val checkMoltSpace = (mode == ExtractDialogMode.OPTIONS || mode == ExtractDialogMode.SPACE_CHECK) &&
+        val showSpaceCheck = mode == ExtractDialogMode.SPACE_CHECK && canCheck && checkDestination != null
+        var requestedMoltBudget by remember(file.absolutePath) { mutableStateOf(mode == ExtractDialogMode.SPACE_CHECK) }
+        val checkMoltSpace = requestedMoltBudget &&
+            (mode == ExtractDialogMode.OPTIONS || mode == ExtractDialogMode.SPACE_CHECK) &&
             canCheck && inspectSpace === defaultInspectSpace
+        RefreshSpaceOnForeground(
+            active = showSpaceCheck && inspectSpace === defaultInspectSpace,
+            onRefresh = { spaceRefreshTick++ }
+        )
         val inspectionRequest = remember(
             routeRequest, access, isLowSpaceArchive, canCheck, showLowSpaceOption, spaceRefreshTick, passwordRevision,
             isLowSpaceRunning, activeTaskCount, elevationScopes, checkMoltSpace
@@ -930,9 +943,6 @@ internal fun BrowserExtractFlows(
             }
         }
 
-        val showSpaceCheck = mode == ExtractDialogMode.SPACE_CHECK && canCheck && checkDestination != null
-        val prewarmSpaceCheck = (mode == ExtractDialogMode.OPTIONS || mode == ExtractDialogMode.SPACE_CHECK) &&
-            canCheck && checkDestination != null
         val spaceRequest = if (showSpaceCheck && inspectSpace !== defaultInspectSpace) {
             buildSpaceCheckRequest(
                 archive = file,
@@ -948,13 +958,13 @@ internal fun BrowserExtractFlows(
         // The ordinary worker picks a different storage route from destructive
         // Molt. Calculate each independently and bind both to the selected folder.
         val ordinaryRequest = remember(
-            prewarmSpaceCheck, file, checkDestination, storageVolumes, forcedProviderVolumes,
+            showSpaceCheck, file, checkDestination, storageVolumes, forcedProviderVolumes,
             grantedTrees, safAutoFallback, elevationMode, elevationScopes, passwordRevision,
             activeTaskCount, explicitVolumePaths, recoveryPanel, spaceRefreshTick
         ) { Any() }
         val observedOrdinarySpace by produceState<RoutedOrdinarySpace?>(null, ordinaryRequest) {
             val dest = checkDestination
-            if (!prewarmSpaceCheck || inspectSpace !== defaultInspectSpace || dest == null) return@produceState
+            if (!showSpaceCheck || inspectSpace !== defaultInspectSpace || dest == null) return@produceState
             val cacheDirectory = vm.repository.tempDir
             observeBrowserOrdinarySpace(
                 inspect = {
@@ -1001,11 +1011,11 @@ internal fun BrowserExtractFlows(
             )
         }
         val currentOrdinarySpace = observedOrdinarySpace?.takeIf { it.request === ordinaryRequest }?.result
-        val observedMoltSpace by produceState<RoutedMoltSpace?>(null, prewarmSpaceCheck, activeMoltInspection) {
+        val observedMoltSpace by produceState<RoutedMoltSpace?>(null, showSpaceCheck, activeMoltInspection) {
             val inspected = activeMoltInspection
             val budget = inspected?.checkerBudget
             val dest = checkDestination
-            if (!checkMoltSpace || !prewarmSpaceCheck || inspected == null || budget == null || dest == null) return@produceState
+            if (!checkMoltSpace || !showSpaceCheck || inspected == null || budget == null || dest == null) return@produceState
             observeSpaceCheck(
                 inspect = {
                     val need = inspected.plan.lowSpaceRequiredBytes
@@ -1190,7 +1200,8 @@ internal fun BrowserExtractFlows(
         // Preview is a child of these options. Retain destination and other draft choices
         // without stacking a second dialog window above the preview.
         if (!previewVisible) AlertDialog(
-            onDismissRequest = {
+            onDismissRequest = dismiss@{
+                if (vm.preview.value.file == file) return@dismiss
                 when (mode) {
                     ExtractDialogMode.SPACE_CHECK -> mode = ExtractDialogMode.OPTIONS
                     ExtractDialogMode.VERIFY -> {
@@ -1271,7 +1282,6 @@ internal fun BrowserExtractFlows(
                             } else if (spaceRequest != null) {
                                 SpaceCheckContent(
                                     request = spaceRequest,
-                                    onPauseDismiss = { mode = ExtractDialogMode.OPTIONS },
                                     inspect = inspectSpace
                                 )
                             }
@@ -1486,12 +1496,8 @@ internal fun BrowserExtractFlows(
                                                     }
                                                 },
                                                 onOpenSpaceCheck = {
-                                                    if (currentOrdinarySpace == null ||
-                                                        currentOrdinarySpace == BrowserOrdinarySpaceResult.Stale ||
-                                                        currentMoltSpace is SpaceCheckResult.Unavailable
-                                                    ) {
-                                                        spaceRefreshTick++
-                                                    }
+                                                    requestedMoltBudget = true
+                                                    spaceRefreshTick++
                                                     mode = ExtractDialogMode.SPACE_CHECK
                                                 },
                                                 hasPendingJob = canResumeHere && !journalUpdating,
@@ -1634,8 +1640,7 @@ internal fun BrowserExtractFlows(
                                             Text(
                                                 text = stringResource(R.string.low_space_zip_confirm_hint),
                                                 style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                modifier = Modifier.padding(horizontal = 4.dp)
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
                                         } else {
                                             Row(

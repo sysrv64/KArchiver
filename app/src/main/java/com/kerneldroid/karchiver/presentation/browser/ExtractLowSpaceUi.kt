@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -24,11 +25,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -50,7 +46,6 @@ import com.kerneldroid.karchiver.data.lowspace.PendingLowSpaceJob
 import com.kerneldroid.karchiver.presentation.components.AppSymbols
 import com.kerneldroid.karchiver.presentation.components.Icon
 import java.io.File
-import kotlinx.coroutines.delay
 
 private const val PLACEHOLDER_METRIC = "—"
 
@@ -98,10 +93,7 @@ internal fun EngineSpaceCheckContent(
     onRefresh: () -> Unit
 ) {
     val isScanning = !activeWork && (ordinary == null || (moltSupported && !moltExpired && !moltBudgetUnavailable && plan == null))
-    Column(
-        modifier = Modifier.verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
+    SpaceCheckViewport(refreshEnabled = !activeWork && !isScanning, onRefresh = onRefresh) {
         Surface(
             shape = RoundedCornerShape(14.dp),
             color = MaterialTheme.colorScheme.surfaceContainerHighest,
@@ -254,13 +246,27 @@ internal fun EngineSpaceCheckContent(
             }
             SpaceCheckDetail(stringResource(R.string.low_space_check_estimate_note))
         }
-        if (!activeWork) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                TextButton(onClick = onRefresh, enabled = !isScanning) {
-                    Icon(AppSymbols.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text(stringResource(R.string.bridge_refresh))
-                }
+    }
+}
+
+/** The dialog and retry control keep their bounds when the result is loading, stale or long. */
+@Composable
+internal fun SpaceCheckViewport(
+    refreshEnabled: Boolean,
+    onRefresh: () -> Unit,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    Column(Modifier.fillMaxWidth().height(360.dp)) {
+        Column(
+            modifier = Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            content = content
+        )
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            TextButton(onClick = onRefresh, enabled = refreshEnabled) {
+                Icon(AppSymbols.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(stringResource(R.string.bridge_refresh))
             }
         }
     }
@@ -319,17 +325,8 @@ internal fun UnifiedSpaceAndLowSpaceCard(
     pendingJobTotal: Int,
     onResumePending: () -> Unit
 ) {
-    // Debounce transient background re-checks (e.g. when switching Extract here / New folder)
-    // so the card never flashes "Checking Molt compatibility..." and bounces the dialog.
-    var showDelayedChecking by remember { mutableStateOf(false) }
-    LaunchedEffect(plan == null, lowSpaceToggleEnabled, hasPendingJob) {
-        if (plan == null && lowSpaceToggleEnabled && !hasPendingJob) {
-            delay(220)
-            showDelayedChecking = true
-        } else {
-            showDelayedChecking = false
-        }
-    }
+    // The disabled Molt segment is enough while preflight is pending. A progress
+    // caption belongs in the explicit space check, not in a resizable option row.
     Surface(
         shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surfaceContainerHighest,
@@ -416,16 +413,12 @@ internal fun UnifiedSpaceAndLowSpaceCard(
                             )
                         }
                     }
-                    val preflightMessage = when {
-                        plan != null && !plan.eligible -> stringResource(
-                            R.string.low_space_zip_preflight_refused, stringResource(lowSpaceFailureRes(plan.failure))
-                        )
-                        showDelayedChecking -> stringResource(R.string.low_space_zip_preflight_checking)
-                        else -> null
-                    }
-                    ExtractOptionVisibility(preflightMessage != null) {
+                    val failure = plan?.takeUnless { it.eligible }?.failure
+                    ExtractOptionVisibility(failure != null) {
                         Text(
-                            text = preflightMessage.orEmpty(),
+                            text = failure?.let {
+                                stringResource(R.string.low_space_zip_preflight_refused, stringResource(lowSpaceFailureRes(it)))
+                            }.orEmpty(),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(start = 14.dp, end = 14.dp, bottom = 10.dp)
