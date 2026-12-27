@@ -631,9 +631,11 @@ class BrowserViewModel(
                         if (token != loadToken) return
                         val rows = visible(result.items)
                         _state.update {
-                            val selected = selectionFor(it, rows)
+                            // An incomplete batch cannot determine which selected files still match.
+                            val keepSelection = !finished && it.isSelectionMode
+                            val selected = if (keepSelection) it.selected else selectionFor(it, rows)
                             it.copy(
-                                items = rows,
+                                items = if (keepSelection) it.items else rows,
                                 isLoading = !finished,
                                 searchDeep = true,
                                 searchPhase = if (finished) null else gate.phase.value,
