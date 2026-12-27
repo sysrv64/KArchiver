@@ -785,6 +785,15 @@ object RootEngine : ElevatedFS {
         }
     }
 
+    override suspend fun listForMeasurement(dir: File): List<ElevatedEntry>? {
+        if (isFreshNegative() || !canUseElevatedForPath(dir.absolutePath, write = false)) return null
+        val command = rootFolderMeasurementCommand(dir) ?: return null
+        return when (val result = runInteractive("export PATH=/system/bin; $command", readOnly = true)) {
+            is ExecOutcome.Done -> if (result.exitCode == 0) decodeRootFolderMeasurement(dir, result.stdout) else null
+            else -> null
+        }
+    }
+
     override suspend fun listDetailed(dir: File): List<ElevatedEntry>? {
         return try {
             if (isFreshNegative()) return null

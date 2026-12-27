@@ -24,8 +24,8 @@ class PrivilegedFSService @JvmOverloads constructor(owner: Context? = null) : IP
     private val ownerUid = owner?.applicationInfo?.uid
 
     companion object {
-        // Rebind for the read-only space observation transaction.
-        const val VERSION: Int = 11
+        // Rebind so folder measurements can distinguish symlinks from their targets.
+        const val VERSION: Int = 12
 
         const val OPEN_MODE_READ = 0
         const val OPEN_MODE_WRITE_TRUNCATE = 1
@@ -81,10 +81,35 @@ class PrivilegedFSService @JvmOverloads constructor(owner: Context? = null) : IP
     override fun openDirectory(path: String?, namesOnly: Boolean): IDirectoryCursor? {
         if (path == null || !path.startsWith('/')) return null
         val dir = File(path)
-        val names = dir.list() ?: return null
-        val cursor = DirectoryListing(names, PAGE_SIZE) { name ->
+        return openCursor(dir) { name ->
             if (namesOnly) name else encodeEntry(File(dir, name))
         }
+    }
+
+    override fun openMeasurementDirectory(path: String?): IDirectoryCursor? {
+        if (path == null || !path.startsWith('/')) return null
+        val dir = File(path)
+        // The app UID need not be able to resolve protected paths. Verify their spelling
+        // and link identity in the namespace that will actually perform the listing.
+        if (runCatching { dir.canonicalFile != dir }.getOrDefault(true)) return null
+        return openCursor(dir) { name ->
+            val stat = try { Os.lstat(File(dir, name).path) } catch (_: Exception) { null }
+            if (stat == null) {
+                listOf(name, "0", "-1", "0", "0", "?").joinToString(FIELD_SEPARATOR.toString())
+            } else {
+                val isDir = OsConstants.S_ISDIR(stat.st_mode)
+                val link = OsConstants.S_ISLNK(stat.st_mode)
+                listOf(name, if (isDir) "1" else "0",
+                    if (OsConstants.S_ISREG(stat.st_mode)) stat.st_size.toString() else "0",
+                    "0", (stat.st_mode and PERMISSION_MASK).toString(), if (link) "1" else "0"
+                ).joinToString(FIELD_SEPARATOR.toString())
+            }
+        }
+    }
+
+    private fun openCursor(dir: File, encode: (String) -> String?): IDirectoryCursor? {
+        val names = dir.list() ?: return null
+        val cursor = DirectoryListing(names, PAGE_SIZE, encode)
         val caller = Binder.getCallingUid()
         return object : IDirectoryCursor.Stub() {
             override fun nextPage(): List<String>? =

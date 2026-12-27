@@ -167,11 +167,19 @@ internal class BinderFileSystem(
     override suspend fun listDetailed(dir: File): List<ElevatedEntry>? =
         list(dir, namesOnly = false) { decodeEntry(dir, it) }
 
-    private suspend fun <T : Any> list(dir: File, namesOnly: Boolean, decode: (String) -> T?): List<T>? =
+    override suspend fun listForMeasurement(dir: File): List<ElevatedEntry>? {
+        if (!canUseElevatedForPath(dir.absolutePath, write = false)) return null
+        return list(dir, namesOnly = false, measurement = true) { decodeEntry(dir, it) }
+    }
+
+    private suspend fun <T : Any> list(
+        dir: File, namesOnly: Boolean, measurement: Boolean = false, decode: (String) -> T?
+    ): List<T>? =
         withContext(Dispatchers.IO) {
             val job = currentCoroutineContext()
-            call("openDirectory", readOnly = true) { service ->
-                val cursor = service.openDirectory(dir.absolutePath, namesOnly) ?: return@call null
+            call(if (measurement) "openMeasurementDirectory" else "openDirectory", readOnly = true) { service ->
+                val cursor = (if (measurement) service.openMeasurementDirectory(dir.absolutePath)
+                    else service.openDirectory(dir.absolutePath, namesOnly)) ?: return@call null
                 val result = ArrayList<T>()
                 do {
                     job.ensureActive()
@@ -276,7 +284,13 @@ private fun validChildName(name: String): Boolean =
 
 internal fun decodeEntry(dir: File, encoded: String): ElevatedEntry? {
     val parts = encoded.split('\u0000')
-    if (parts.size != 5) return null
+    if (parts.size !in 5..6) return null
+    val link = when (parts.getOrNull(5)) {
+        null, "?" -> null
+        "0" -> false
+        "1" -> true
+        else -> return null
+    }
     val name = parts[0]
     if (!validChildName(name)) return null
     if (parts[1] != "0" && parts[1] != "1") return null
@@ -285,6 +299,7 @@ internal fun decodeEntry(dir: File, encoded: String): ElevatedEntry? {
         isDirectory = parts[1] == "1",
         size = parts[2].toLongOrNull() ?: return null,
         modified = parts[3].toLongOrNull() ?: return null,
-        mode = parts[4].toIntOrNull() ?: return null
+        mode = parts[4].toIntOrNull() ?: return null,
+        symbolicLink = link
     )
 }
