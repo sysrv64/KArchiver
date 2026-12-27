@@ -837,8 +837,8 @@ internal fun ParentFolderRow(
         colors = ListItemDefaults.segmentedColors(
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
         ),
-        modifier = modifier,
-        contentPadding = if (compact) PaddingValues(horizontal = 16.dp, vertical = 6.dp) else ListItemDefaults.ContentPadding,
+        modifier = if (compact) modifier.heightIn(min = CompactBrowserMinimumRow) else modifier,
+        contentPadding = if (compact) CompactBrowserListPadding else ListItemDefaults.ContentPadding,
         leadingContent = {
             Box(
                 modifier = Modifier
@@ -863,7 +863,10 @@ internal fun ParentFolderRow(
             )
         }
     ) {
-        if (compact) Column { title(); details() } else title()
+        if (compact) Column(verticalArrangement = Arrangement.spacedBy(CompactBrowserTextGap)) {
+            title()
+            details()
+        } else title()
     }
 }
 
@@ -882,7 +885,7 @@ internal fun ParentFolderCard(
         modifier = modifier
             .fillMaxWidth()
             .then(when {
-                equalShapes && compact -> Modifier.heightIn(min = 104.dp)
+                equalShapes && compact -> Modifier.heightIn(min = CompactBrowserGridMinimum)
                 equalShapes -> Modifier.height(120.dp)
                 else -> Modifier
             })
@@ -906,7 +909,7 @@ internal fun ParentFolderCard(
         ) {
             Box(
                 modifier = Modifier
-                    .size(if (compact) 40.dp else 52.dp)
+                    .size(if (compact) CompactBrowserGridIcon else 52.dp)
                     .clip(CircleShape)
                     .background(MaterialTheme.colorScheme.surfaceContainerHighest),
                 contentAlignment = Alignment.Center
@@ -1036,11 +1039,12 @@ internal fun FileRow(
             containerColor = containerColor
         ),
         contentPadding = when {
-            compact -> PaddingValues(horizontal = 16.dp, vertical = 6.dp)
+            compact -> CompactBrowserListPadding
             snippet != null -> PaddingValues(horizontal = 16.dp, vertical = 8.dp)
             else -> ListItemDefaults.ContentPadding
         },
         modifier = Modifier
+            .then(if (compact) Modifier.heightIn(min = CompactBrowserMinimumRow) else Modifier)
             .hoverable(interactionSource)
             .desktopFileDragSource(
                 context = context,
@@ -1128,7 +1132,11 @@ internal fun FileRow(
                 // Measure the real text instead of reserving the two/three-line
                 // token height. Keep typography, horizontal insets and the 40dp
                 // leading target; the interactive list item still grows for font scale.
-                Column { headline(); details() }
+                Column(verticalArrangement = if (compact) Arrangement.spacedBy(CompactBrowserTextGap)
+                    else Arrangement.Top) {
+                    headline()
+                    details()
+                }
             }
         }
     }
@@ -1197,7 +1205,7 @@ private fun FileGridCard(
         modifier = Modifier
             .fillMaxWidth()
             .then(when {
-                equalShapes && compact -> Modifier.heightIn(min = 104.dp)
+                equalShapes && compact -> Modifier.heightIn(min = CompactBrowserGridMinimum)
                 equalShapes -> Modifier.height(120.dp)
                 else -> Modifier
             })
@@ -1228,7 +1236,7 @@ private fun FileGridCard(
         ) {
             Box(
                 modifier = Modifier
-                    .size(if (compact) 40.dp else 52.dp)
+                    .size(if (compact) CompactBrowserGridIcon else 52.dp)
                     .clip(CircleShape)
                     .background(MaterialTheme.colorScheme.surfaceContainerHighest),
                 contentAlignment = Alignment.Center

@@ -3,6 +3,10 @@ package com.kerneldroid.karchiver
 import android.content.Context
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.width
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
@@ -62,6 +66,31 @@ class CompactBrowserDensityInstrumentedTest {
         assertTrue(compactFile >= minimumTouchHeight - 1f)
         compose.onNodeWithText("example.txt").assertIsDisplayed().performClick()
         compose.runOnIdle { assertTrue(clicked) }
+    }
+
+    @Test fun compactRowsGrowNaturallyForLargeSystemText() {
+        val scale = mutableStateOf(1f)
+        compose.setContent {
+            KArchiverTheme(dynamicColor = false, microAnimations = false) {
+                val density = LocalDensity.current.density
+                CompositionLocalProvider(
+                    LocalCompactBrowserRows provides true,
+                    LocalDensity provides Density(density, scale.value)
+                ) {
+                    Box(Modifier.width(240.dp).testTag("scaled-compact-row")) {
+                        ParentFolderRow(index = 0, count = 1, onClick = {})
+                    }
+                }
+            }
+        }
+        val row = compose.onNodeWithTag("scaled-compact-row")
+        val initial = row.fetchSemanticsNode().boundsInRoot.height
+        compose.runOnIdle { scale.value = 1.8f }
+        val larger = row.fetchSemanticsNode().boundsInRoot.height
+        assertTrue(larger > initial)
+        val label = ApplicationProvider.getApplicationContext<Context>()
+            .getString(R.string.browser_parent_folder)
+        compose.onNodeWithText(label).assertIsDisplayed()
     }
 
     @Test fun compactPreferenceDefaultsOffAndRoundTrips() = runBlocking {
