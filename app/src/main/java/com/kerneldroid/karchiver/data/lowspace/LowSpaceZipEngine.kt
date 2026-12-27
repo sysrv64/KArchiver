@@ -11,7 +11,8 @@ import java.nio.channels.FileChannel
 import java.nio.file.FileAlreadyExistsException
 import java.nio.file.LinkOption
 import java.nio.file.StandardOpenOption
-import java.util.concurrent.locks.ReentrantLock
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.locks.ReentrantReadWriteLock
 import java.util.zip.CRC32
 import java.util.zip.DataFormatException
 import java.util.zip.Inflater
@@ -193,10 +194,9 @@ class LowSpaceZipEngine(
     fun loadPendingJob(): PendingLowSpaceJob? =
         (pendingJobStatus() as? LowSpacePendingStatus.Pending)?.job
 
-    fun pendingJobStatus(): LowSpacePendingStatus {
-        if (operationLock.isHeldByCurrentThread || !operationLock.tryLock()) return LowSpacePendingStatus.Busy
-        return try {
-            if (partialJournal.recognizes()) return LowSpacePendingStatus.Pending(partialPending(), false)
+    fun pendingJobStatus(): LowSpacePendingStatus = withStatusReadLock({ LowSpacePendingStatus.Busy }) {
+        try {
+            if (partialJournal.recognizes()) return@withStatusReadLock LowSpacePendingStatus.Pending(partialPending(), false)
             val active = journal.pendingRecord()
             if (active != null) {
                 val job = active.job
@@ -207,7 +207,7 @@ class LowSpaceZipEngine(
                 }.getOrDefault(false)
                 LowSpacePendingStatus.Pending(job, discardCandidate)
             } else {
-                val committed = journal.committedRecord() ?: return LowSpacePendingStatus.None
+                val committed = journal.committedRecord() ?: return@withStatusReadLock LowSpacePendingStatus.None
                 val job = committed.job
                 val archive = File(job.archivePath)
                 val discardCandidate = runCatching {
@@ -218,8 +218,6 @@ class LowSpaceZipEngine(
             }
         } catch (e: Exception) {
             LowSpacePendingStatus.Unreadable(e.message, runCatching { partialJournal.recognizes() }.getOrDefault(true))
-        } finally {
-            operationLock.unlock()
         }
     }
 
@@ -228,16 +226,13 @@ class LowSpaceZipEngine(
      * without hashing potentially large patch sidecars for unrelated work.
      * No discard/rollback eligibility is inferred from this metadata.
      */
-    internal fun pendingConflictStatus(): LowSpacePendingStatus {
-        if (operationLock.isHeldByCurrentThread || !operationLock.tryLock()) return LowSpacePendingStatus.Busy
-        return try {
-            if (partialJournal.recognizes()) return LowSpacePendingStatus.Pending(partialPending(), false)
+    internal fun pendingConflictStatus(): LowSpacePendingStatus = withStatusReadLock({ LowSpacePendingStatus.Busy }) {
+        try {
+            if (partialJournal.recognizes()) return@withStatusReadLock LowSpacePendingStatus.Pending(partialPending(), false)
             journal.conflictJob()?.let { LowSpacePendingStatus.Pending(it, discardCandidate = false) }
                 ?: LowSpacePendingStatus.None
         } catch (e: Exception) {
             LowSpacePendingStatus.Unreadable(e.message, runCatching { partialJournal.recognizes() }.getOrDefault(true))
-        } finally {
-            operationLock.unlock()
         }
     }
 
@@ -308,16 +303,14 @@ class LowSpaceZipEngine(
         journal.quarantine()
     }
 
-    fun listQuarantinedJobs(expectedArchive: File? = null): List<QuarantinedLowSpaceJob> {
-        if (operationLock.isHeldByCurrentThread || !operationLock.tryLock()) return emptyList()
-        return try {
-            journal.listQuarantinedJobs(expectedArchive?.let { selectedArchive(it).path })
-        } catch (_: java.io.IOException) {
-            emptyList()
-        } finally {
-            operationLock.unlock()
+    fun listQuarantinedJobs(expectedArchive: File? = null): List<QuarantinedLowSpaceJob> =
+        withStatusReadLock({ emptyList() }) {
+            try {
+                journal.listQuarantinedJobs(expectedArchive?.let { selectedArchive(it).path })
+            } catch (_: java.io.IOException) {
+                emptyList()
+            }
         }
-    }
 
     /** Verify the original paths, remainder and outputs without opening the archive for writing. */
     fun activateQuarantinedJob(
@@ -448,7 +441,7 @@ class LowSpaceZipEngine(
     }
 
     private inline fun recoverExclusive(action: () -> LowSpaceRecoveryResult): LowSpaceRecoveryResult {
-        if (operationLock.isHeldByCurrentThread || !operationLock.tryLock()) {
+        if (!tryAcquireExclusive()) {
             return LowSpaceRecoveryResult.Refused(LowSpaceFailure.JOB_PENDING, "An archive operation is active")
         }
         return try {
@@ -458,7 +451,7 @@ class LowSpaceZipEngine(
         } catch (e: Exception) {
             LowSpaceRecoveryResult.Refused(LowSpaceFailure.IO_ERROR, e.message)
         } finally {
-            operationLock.unlock()
+            releaseExclusive()
         }
     }
 
@@ -497,7 +490,7 @@ class LowSpaceZipEngine(
     )
 
     private inline fun editPendingJob(action: () -> Unit): LowSpaceDiscardResult {
-        if (operationLock.isHeldByCurrentThread || !operationLock.tryLock()) {
+        if (!tryAcquireExclusive()) {
             return LowSpaceDiscardResult.Refused(LowSpaceFailure.JOB_PENDING, "An archive operation is active")
         }
         return try {
@@ -508,7 +501,7 @@ class LowSpaceZipEngine(
         } catch (e: Exception) {
             LowSpaceDiscardResult.Refused(LowSpaceFailure.IO_ERROR, e.message)
         } finally {
-            operationLock.unlock()
+            releaseExclusive()
         }
     }
 
@@ -1346,13 +1339,13 @@ class LowSpaceZipEngine(
     }
 
     private inline fun runExclusive(block: () -> LowSpaceRunResult): LowSpaceRunResult {
-        if (operationLock.isHeldByCurrentThread || !operationLock.tryLock()) {
+        if (!tryAcquireExclusive()) {
             return LowSpaceRunResult.Failed(LowSpaceFailure.JOB_PENDING, "An archive operation is already active")
         }
         return try {
             block()
         } finally {
-            operationLock.unlock()
+            releaseExclusive()
         }
     }
 
@@ -4963,7 +4956,40 @@ class LowSpaceZipEngine(
     }
 
     private companion object {
-        val operationLock = ReentrantLock()
+        val operationLock = ReentrantReadWriteLock()
+        val exclusiveClaim = AtomicBoolean(false)
+
+        fun tryAcquireExclusive(): Boolean {
+            if (operationLock.isWriteLockedByCurrentThread || operationLock.readHoldCount > 0) return false
+            if (!exclusiveClaim.compareAndSet(false, true)) return false
+            return try {
+                operationLock.writeLock().lock()
+                true
+            } catch (t: Throwable) {
+                exclusiveClaim.set(false)
+                throw t
+            }
+        }
+
+        fun releaseExclusive() {
+            try {
+                operationLock.writeLock().unlock()
+            } finally {
+                exclusiveClaim.set(false)
+            }
+        }
+
+        inline fun <T> withStatusReadLock(onBusy: () -> T, block: () -> T): T {
+            if (operationLock.isWriteLockedByCurrentThread || exclusiveClaim.get() ||
+                !operationLock.readLock().tryLock()
+            ) return onBusy()
+            return try {
+                block()
+            } finally {
+                operationLock.readLock().unlock()
+            }
+        }
+
         const val RENAME_OK = 0
         const val RENAME_EXISTS = 1
         const val RENAME_UNAVAILABLE = 2

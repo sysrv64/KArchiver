@@ -237,4 +237,36 @@ class MoltMutationGuardTest {
         assertEquals("updated", target.readText())
         assertTrue(withMoltOpaqueFileMutation(journal) { Result.success(Unit) }.isSuccess)
     }
+
+    @Test fun concurrentStatusChecksAndOrdinaryMutationsNeverSpuriouslyReportBusy() = runBlocking {
+        val journal = tmp.newFolder().canonicalFile
+        val workDir = tmp.newFolder().canonicalFile
+        val workers = 12
+        val iterations = 150
+        val barrier = java.util.concurrent.CyclicBarrier(workers)
+        val pool = java.util.concurrent.Executors.newFixedThreadPool(workers)
+        try {
+            val futures = (0 until workers).map { worker ->
+                pool.submit<Unit> {
+                    val target = File(workDir, "copy-$worker.txt")
+                    barrier.await()
+                    repeat(iterations) { step ->
+                        val engine = LowSpaceZipEngine(journal)
+                        assertEquals("worker=$worker step=$step", LowSpacePendingStatus.None, engine.pendingConflictStatus())
+                        assertEquals("worker=$worker step=$step", LowSpacePendingStatus.None, engine.pendingJobStatus())
+                        assertTrue(engine.listQuarantinedJobs().isEmpty())
+                        val outcome = runBlocking {
+                            withMoltFileMutation(journal, listOf(target)) {
+                                Result.success(step)
+                            }
+                        }
+                        assertTrue(outcome.toString(), outcome.isSuccess)
+                    }
+                }
+            }
+            futures.forEach { it.get() }
+        } finally {
+            pool.shutdownNow()
+        }
+    }
 }
