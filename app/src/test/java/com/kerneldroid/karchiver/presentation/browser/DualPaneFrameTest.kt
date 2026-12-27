@@ -12,7 +12,7 @@ class DualPaneFrameTest {
             for (active in BrowserPane.entries) {
                 val frame = dualPaneFrame(400, 600, horizontal, 0f, active, .5f, 48)
                 val visible = if (active == BrowserPane.A) frame.a else frame.b
-                assertEquals(PaneRect(0, 0, 400, 552), visible)
+                assertEquals(PaneRect(0, 0, 400, 600), visible)
                 assertEquals(PaneRect(0, 552, 400, 48), frame.dock)
             }
         }
@@ -40,7 +40,7 @@ class DualPaneFrameTest {
             lastY = frame.b.y
             assertEquals(frame.a.height, frame.seam.y)
             assertEquals(frame.seam.y + frame.seam.height, frame.b.y)
-            assertEquals(frame.b.y + frame.b.height, frame.dock.y)
+            assertEquals(633, frame.b.y + frame.b.height)
             assertEquals(633, frame.dock.y + frame.dock.height)
         }
         for (i in 0..100) {
@@ -48,7 +48,8 @@ class DualPaneFrameTest {
             assertEquals(frame.a.width, frame.seam.x)
             assertEquals(frame.seam.x + frame.seam.width, frame.b.x)
             assertEquals(847, frame.b.x + frame.b.width)
-            assertEquals(401, frame.a.height + frame.dock.height)
+            assertEquals(401, frame.a.height)
+            assertEquals(401, frame.dock.y + frame.dock.height)
         }
     }
 

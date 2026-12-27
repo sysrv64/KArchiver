@@ -25,6 +25,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.Layout
@@ -60,6 +63,7 @@ internal fun DualPaneLayout(
     pair: DualBrowserState,
     volumes: List<AppVolume> = emptyList(),
     canSwitch: Boolean,
+    hideDock: Boolean = false,
     onActivate: (BrowserPane) -> Boolean,
     activeContent: @Composable () -> Unit,
     inactiveContent: @Composable (BrowserUiState) -> Unit
@@ -72,7 +76,8 @@ internal fun DualPaneLayout(
     val motion = LocalMicroAnimationsEnabled.current
     val haptics = LocalHapticFeedback.current
     BoxWithConstraints(modifier) {
-        val metrics = dualPaneMetrics(maxWidth.value, maxHeight.value, LocalDensity.current.fontScale)
+        val rootMaxWidth = maxWidth
+        val metrics = dualPaneMetrics(rootMaxWidth.value, maxHeight.value, LocalDensity.current.fontScale)
         val horizontal = metrics.horizontal
         val usable = ((if (horizontal) maxWidth else maxHeight) - DualControlExtent).coerceAtLeast(1.dp)
         val expanded = requested && metrics.canExpand
@@ -110,15 +115,17 @@ internal fun DualPaneLayout(
         )
         val latestRatio by rememberUpdatedState(dualSplitRatio(animatedRatio, minimumRatio))
         val seamReady = expanded && expansion >= 0.999f
-        val dockReady = !expanded && expansion <= 0.001f
+        val dockReady = !expanded && !hideDock && expansion <= 0.001f
+        val dockVisibility by animateFloatAsState(
+            targetValue = if (hideDock) 0f else (1f - expansion),
+            animationSpec = if (motion) KArchiverMotion.snappyFloat else snap(),
+            label = "dualDockVisibility"
+        )
+        val dockSlidePx = with(density) { (48.dp + WindowInsets.navigationBars.getBottom(this).toDp()).toPx() }
         val latestSeamReady by rememberUpdatedState(seamReady)
         LaunchedEffect(seamReady) { if (!seamReady) resizing = false }
-        val activeMarker by animateFloatAsState(
-            if (pair.active == BrowserPane.A) -1f else 1f,
-            if (motion) KArchiverMotion.snappyFloat else snap(), label = "dualActiveMarker"
-        )
         val gripLength by animateDpAsState(
-            if (resizing) 34.dp else 26.dp,
+            if (resizing) 52.dp else 40.dp,
             if (motion) KArchiverMotion.liquidCorner else snap(), label = "dualGripLength"
         )
         val gripTint by animateColorAsState(
@@ -163,9 +170,11 @@ internal fun DualPaneLayout(
         val activeBody = remember { movableContentOf { latestActiveBody() } }
         val inactiveBody = remember { movableContentOf { pane: BrowserUiState -> latestInactiveBody(pane) } }
 
+        val paneCorner = (14f * expansion).dp
         val paneContent: @Composable (BrowserPane) -> Unit = { pane ->
             val active = pane == pair.active
-            Box(Modifier.fillMaxSize().clipToBounds()
+            Box(Modifier.fillMaxSize()
+                .then(if (expansion > 0.001f) Modifier.clip(RoundedCornerShape(paneCorner)) else Modifier.clipToBounds())
                 .testTag(if (pane == BrowserPane.A) DualPaneATag else DualPaneBTag)
                 .then(if (active) Modifier.graphicsLayer {
                     val v = swap.value.coerceIn(0f, 1f)
@@ -183,16 +192,19 @@ internal fun DualPaneLayout(
             pair.active == BrowserPane.A -> AppSymbols.ArrowDownward
             else -> AppSymbols.ArrowUpward
         }
-        val foldArrow = when {
-            horizontal && pair.active == BrowserPane.A -> AppSymbols.ArrowBack
-            horizontal -> AppSymbols.ChevronRight
-            pair.active == BrowserPane.A -> AppSymbols.ArrowUpward
-            else -> AppSymbols.ArrowDownward
-        }
+        val navBottom = with(density) { WindowInsets.navigationBars.getBottom(this).toDp() }
         val seamSwitch: @Composable (Modifier) -> Unit = { base ->
             if (horizontal) DualIconAction(otherArrow, switchTitle, seamReady && canSwitch, base) {
                 switchPane(pair.active.other())
-            } else FolderSwitch(folderName, switchTitle, otherArrow, seamReady && canSwitch, base) {
+            } else FolderSwitch(
+                name = folderName,
+                label = switchTitle,
+                symbol = null,
+                enabled = seamReady && canSwitch,
+                modifier = base,
+                compact = true,
+                alignStart = true
+            ) {
                 switchPane(pair.active.other())
             }
         }
@@ -233,50 +245,94 @@ internal fun DualPaneLayout(
                     ).clickable(enabled = seamReady, onClickLabel = collapseTitle, onClick = ::fold),
                 contentAlignment = Alignment.Center
             ) {
-                // A tiny rounded grabber plus a dot indicating the active side.
-                // The 48dp target is transparent, not a full-width surface.
-                Box(Modifier.size(if (horizontal) 4.dp else gripLength,
-                    if (horizontal) gripLength else 4.dp).clip(CircleShape).background(gripTint))
-                Box(Modifier.offset(
-                    x = if (horizontal) (10 * activeMarker).dp else 0.dp,
-                    y = if (horizontal) 0.dp else (10 * activeMarker).dp
-                ).size(5.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary))
+                // A clean rounded grabber bar without decorative dots or fold arrow buttons.
+                Box(
+                    Modifier.size(
+                        if (horizontal) 4.dp else gripLength,
+                        if (horizontal) gripLength else 4.dp
+                    )
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(gripTint)
+                )
             }
         }
         val seamBody: @Composable () -> Unit = {
-            if (horizontal) Column(Modifier.requiredWidth(DualControlExtent).fillMaxHeight(),
-                horizontalAlignment = Alignment.CenterHorizontally) {
-                seamSwitch(Modifier.size(DualControlExtent))
-                Box(Modifier.weight(1f), contentAlignment = Alignment.Center) { handle() }
-                DualIconAction(foldArrow, collapseTitle, seamReady) { fold() }
-            } else Row(Modifier.fillMaxWidth().requiredHeight(DualControlExtent),
-                verticalAlignment = Alignment.CenterVertically) {
-                seamSwitch(Modifier.weight(1f))
-                handle()
-                Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
-                    DualIconAction(foldArrow, collapseTitle, seamReady) { fold() }
+            if (horizontal) Box(Modifier.requiredWidth(DualControlExtent).fillMaxHeight()) {
+                Box(Modifier.align(Alignment.TopCenter)) { seamSwitch(Modifier.size(DualControlExtent)) }
+                Box(Modifier.align(Alignment.Center)) { handle() }
+            } else Box(Modifier.fillMaxWidth().requiredHeight(DualControlExtent)) {
+                val maxLabelWidth = ((rootMaxWidth - DualControlExtent) / 2f - 16.dp).coerceAtLeast(64.dp)
+                Box(Modifier.align(Alignment.CenterStart).padding(start = 12.dp).widthIn(max = maxLabelWidth)) {
+                    seamSwitch(Modifier)
                 }
+                Box(Modifier.align(Alignment.Center)) { handle() }
             }
         }
+        val tabShape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 0.dp, bottomEnd = 0.dp)
+        val surfaceColor = MaterialTheme.colorScheme.surface
+        val scrimColor = MaterialTheme.colorScheme.scrim
         val dockBody: @Composable () -> Unit = {
-            Row(Modifier.fillMaxWidth().requiredHeight(DualControlExtent).padding(horizontal = 8.dp),
-                horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
-                // One modest tonal capsule instead of a second app bar.
-                Surface(shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    modifier = Modifier.widthIn(max = 280.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        FolderSwitch(folderName, switchTitle, AppSymbols.FolderOpen,
-                            dockReady && canSwitch, Modifier.weight(1f, fill = false)) {
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .background(
+                        Brush.verticalGradient(
+                            0f to Color.Transparent,
+                            0.45f to surfaceColor.copy(alpha = 0.55f),
+                            1f to surfaceColor
+                        )
+                    )
+                    .padding(top = 20.dp),
+                contentAlignment = Alignment.BottomCenter
+            ) {
+                // Bottom-anchored drawer tab with rounded top corners only and a theme shadow.
+                Surface(
+                    shape = tabShape,
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    modifier = Modifier
+                        .widthIn(min = 212.dp, max = 296.dp)
+                        .shadow(
+                            elevation = 10.dp,
+                            shape = tabShape,
+                            clip = false,
+                            ambientColor = scrimColor.copy(alpha = 0.4f),
+                            spotColor = scrimColor.copy(alpha = 0.4f)
+                        )
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .padding(start = 12.dp, end = 6.dp, top = 2.dp, bottom = navBottom.coerceAtLeast(2.dp))
+                            .height(36.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center
+                    ) {
+                        FolderSwitch(
+                            name = folderName,
+                            label = switchTitle,
+                            symbol = AppSymbols.FolderOpen,
+                            enabled = dockReady && canSwitch,
+                            modifier = Modifier.weight(1f, fill = false),
+                            compact = true
+                        ) {
                             switchPane(pair.active.other())
                         }
                         if (metrics.canExpand) {
                             var travel by remember { mutableFloatStateOf(0f) }
                             val threshold = with(density) { 24.dp.toPx() }
                             val drag = rememberDraggableState { travel += it }
-                            DualIconAction(AppSymbols.KeyboardArrowUp, expandTitle, dockReady,
-                                Modifier.draggable(drag, Orientation.Vertical, enabled = dockReady,
+                            DualIconAction(
+                                AppSymbols.KeyboardArrowUp,
+                                expandTitle,
+                                dockReady,
+                                Modifier.draggable(
+                                    drag,
+                                    Orientation.Vertical,
+                                    enabled = dockReady,
                                     onDragStarted = { travel = 0f },
-                                    onDragStopped = { if (travel < -threshold) expand() })) { expand() }
+                                    onDragStopped = { if (travel < -threshold) expand() }
+                                ),
+                                compact = true
+                            ) { expand() }
                         }
                     }
                 }
@@ -295,22 +351,37 @@ internal fun DualPaneLayout(
                     contentAlignment = Alignment.Center) {
                     if (expansion > 0.001f) seamBody()
                 }
-                Box(Modifier.fillMaxSize().clipToBounds().testTag(DualDockTag)
-                    .graphicsLayer { alpha = 1f - expansion }
+                Box(Modifier.testTag(DualDockTag)
+                    .graphicsLayer {
+                        alpha = dockVisibility.coerceIn(0f, 1f)
+                        translationY = (1f - dockVisibility.coerceIn(0f, 1f)) * dockSlidePx
+                    }
                     .then(if (!dockReady) Modifier.clearAndSetSemantics { } else Modifier),
-                    contentAlignment = Alignment.Center) {
-                    if (expansion < 0.999f) dockBody()
+                    contentAlignment = Alignment.BottomCenter) {
+                    if (dockVisibility > 0.001f) dockBody()
                 }
             }, modifier = Modifier.fillMaxSize()
         ) { measurables, constraints ->
             val frame = dualPaneFrame(constraints.maxWidth, constraints.maxHeight, horizontal,
                 expansion, pair.active, dualSplitRatio(animatedRatio, minimumRatio), DualControlExtent.roundToPx())
-            val slots = listOf(frame.a, frame.b, frame.seam, frame.dock)
-            val placeables = measurables.zip(slots).map { (measurable, slot) ->
-                measurable.measure(Constraints.fixed(slot.width, slot.height))
-            }
+            val aPlaceable = measurables[0].measure(Constraints.fixed(frame.a.width, frame.a.height))
+            val bPlaceable = measurables[1].measure(Constraints.fixed(frame.b.width, frame.b.height))
+            val seamPlaceable = measurables[2].measure(Constraints.fixed(frame.seam.width, frame.seam.height))
+            val dockPlaceable = measurables[3].measure(
+                Constraints(minWidth = constraints.maxWidth, maxWidth = constraints.maxWidth, minHeight = 0, maxHeight = constraints.maxHeight)
+            )
             layout(constraints.maxWidth, constraints.maxHeight) {
-                placeables.zip(slots).forEach { (placeable, slot) -> placeable.placeRelative(slot.x, slot.y) }
+                if (hideDock) {
+                    dockPlaceable.placeRelative(0, constraints.maxHeight - dockPlaceable.height, zIndex = -1f)
+                    aPlaceable.placeRelative(frame.a.x, frame.a.y)
+                    bPlaceable.placeRelative(frame.b.x, frame.b.y)
+                    seamPlaceable.placeRelative(frame.seam.x, frame.seam.y)
+                } else {
+                    aPlaceable.placeRelative(frame.a.x, frame.a.y)
+                    bPlaceable.placeRelative(frame.b.x, frame.b.y)
+                    seamPlaceable.placeRelative(frame.seam.x, frame.seam.y)
+                    dockPlaceable.placeRelative(0, constraints.maxHeight - dockPlaceable.height, zIndex = 1f)
+                }
             }
         }
     }
@@ -318,32 +389,44 @@ internal fun DualPaneLayout(
 
 @Composable
 private fun DualIconAction(symbol: AppSymbol, label: String, enabled: Boolean,
-    modifier: Modifier = Modifier, onClick: () -> Unit) {
+    modifier: Modifier = Modifier, compact: Boolean = false, onClick: () -> Unit) {
+    val size = if (compact) 34.dp else DualControlExtent
     TooltipBox(
         positionProvider = TooltipDefaults.rememberTooltipPositionProvider(TooltipAnchorPosition.Below),
         tooltip = { PlainTooltip { Text(label) } }, state = rememberTooltipState()
     ) {
-        IconButton(onClick = onClick, enabled = enabled, modifier = modifier.size(DualControlExtent)) {
-            Icon(symbol, label, Modifier.size(20.dp))
+        IconButton(onClick = onClick, enabled = enabled, modifier = modifier.size(size)) {
+            Icon(symbol, label, Modifier.size(if (compact) 18.dp else 20.dp))
         }
     }
 }
 
 @Composable
-private fun FolderSwitch(name: String, label: String, symbol: AppSymbol, enabled: Boolean,
-    modifier: Modifier = Modifier, onClick: () -> Unit) {
+private fun FolderSwitch(name: String, label: String, symbol: AppSymbol?, enabled: Boolean,
+    modifier: Modifier = Modifier, compact: Boolean = false, alignStart: Boolean = false, onClick: () -> Unit) {
     TooltipBox(
         positionProvider = TooltipDefaults.rememberTooltipPositionProvider(TooltipAnchorPosition.Below),
         tooltip = { PlainTooltip { Text(label) } }, state = rememberTooltipState(), modifier = modifier
     ) {
         TextButton(
             onClick = onClick, enabled = enabled,
-            modifier = Modifier.heightIn(min = DualControlExtent).semantics { contentDescription = label },
+            modifier = Modifier.heightIn(min = if (compact) 34.dp else DualControlExtent)
+                .semantics { contentDescription = label },
+            shape = RoundedCornerShape(8.dp),
             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
         ) {
-            Icon(symbol, null, Modifier.size(18.dp))
-            Spacer(Modifier.width(6.dp))
-            Text(name, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (symbol != null) {
+                Icon(symbol, null, Modifier.size(if (compact) 16.dp else 18.dp))
+                Spacer(Modifier.width(6.dp))
+            }
+            Text(
+                name,
+                style = MaterialTheme.typography.labelMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = if (alignStart) androidx.compose.ui.text.style.TextAlign.Start
+                else androidx.compose.ui.text.style.TextAlign.Unspecified
+            )
         }
     }
 }

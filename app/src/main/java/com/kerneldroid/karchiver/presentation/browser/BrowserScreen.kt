@@ -1202,6 +1202,7 @@ fun BrowserScreen(
                 pair = pair,
                 volumes = volumes,
                 canSwitch = canSwitchPane,
+                hideDock = state.isSelectionMode || vm.clipboard != null || fabMenuExpanded,
                 onActivate = ::activatePane,
                 activeContent = activeContent,
                 inactiveContent = { pane ->

@@ -3,7 +3,8 @@ package com.kerneldroid.karchiver.presentation.browser
 import kotlin.math.roundToInt
 
 /** A single geometry model for collapsed, expanding, resized and folded panes.
- * Every pixel belongs to one slot; the divider never overlays a scrolling file list. */
+ * Collapsed panes extend to the full viewport so the bottom fold tab floats over
+ * a soft theme gradient instead of cutting off the scrolling list. */
 internal data class PaneRect(val x: Int, val y: Int, val width: Int, val height: Int)
 internal data class DualPaneFrame(val a: PaneRect, val b: PaneRect, val seam: PaneRect, val dock: PaneRect)
 
@@ -17,21 +18,19 @@ internal fun dualPaneFrame(
     val ratio = split.takeIf(Float::isFinite)?.coerceIn(0f, 1f) ?: 0.5f
     val aFraction = if (active == BrowserPane.A) 1f - t * (1f - ratio) else t * ratio
     val dockMax = controlExtent.coerceIn(0, h)
+    val dock = (dockMax * (1f - t)).roundToInt().coerceIn(0, dockMax)
     if (horizontal) {
-        val dock = (dockMax * (1f - t)).roundToInt().coerceIn(0, dockMax)
-        val paneHeight = h - dock
         val seamMax = controlExtent.coerceIn(0, w)
         val seam = (seamMax * t).roundToInt().coerceIn(0, seamMax)
         val usable = w - seam
         val a = (usable * aFraction).roundToInt().coerceIn(0, usable)
         return DualPaneFrame(
-            PaneRect(0, 0, a, paneHeight), PaneRect(a + seam, 0, usable - a, paneHeight),
-            PaneRect(a, 0, seam, paneHeight), PaneRect(0, paneHeight, w, dock)
+            PaneRect(0, 0, a, h), PaneRect(a + seam, 0, usable - a, h),
+            PaneRect(a, 0, seam, h), PaneRect(0, h - dock, w, dock)
         )
     }
     val seam = (dockMax * t).roundToInt().coerceIn(0, dockMax)
-    val dock = dockMax - seam
-    val usable = h - dockMax
+    val usable = h - seam
     val a = (usable * aFraction).roundToInt().coerceIn(0, usable)
     return DualPaneFrame(
         PaneRect(0, 0, w, a), PaneRect(0, a + seam, w, usable - a),
