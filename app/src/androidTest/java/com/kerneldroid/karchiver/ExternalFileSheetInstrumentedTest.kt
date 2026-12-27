@@ -226,7 +226,12 @@ class ExternalFileSheetInstrumentedTest {
         assumeStorageGranted()
         assumeTrue(BuildConfig.BRIDGE_SPACE_CHECK && Build.VERSION.SDK_INT >= 27)
         val archive = archiveFixture()
-        ActivityScenario.launch<MainActivity>(incomingViewIntent(archive, "application/zip")).use { scenario ->
+        ActivityScenario.launch<MainActivity>(Intent(context, MainActivity::class.java)).use { scenario ->
+            // MainActivity clears the archive intent after consuming it.
+            scenario.onActivity { activity ->
+                val incoming = incomingViewIntent(archive, "application/zip").addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                activity.startActivity(incoming)
+            }
             awaitText(context.getString(R.string.action_open_with))
             compose.onNodeWithText(context.getString(R.string.action_extract)).performClick()
             val check = context.getString(R.string.bridge_check_space)
