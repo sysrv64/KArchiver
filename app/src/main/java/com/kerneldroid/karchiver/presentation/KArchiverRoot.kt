@@ -188,6 +188,8 @@ private val DrawerSheetWidth = 280.dp
 private val DeviceUsageBarWidth = 168.dp
 private val DrawerTabHeight = 56.dp
 private val DrawerTabSpacing = 4.dp
+// Keep the separator centered in a real gap between primary tab pills.
+private val PrimaryDrawerSlotPadding = 2.dp
 
 private enum class DrawerTab(
     val id: String,
@@ -647,7 +649,7 @@ internal fun AppShell(
                             items = drawerTabs,
                             itemKey = { it.id },
                             itemHeight = DrawerTabHeight,
-                            itemSpacing = DrawerTabSpacing,
+                            itemSpacing = DrawerTabSpacing + PrimaryDrawerSlotPadding * 2,
                             onMove = { from, to ->
                                 if (from in drawerTabs.indices && to in drawerTabs.indices) {
                                     val moved = drawerTabs.removeAt(from)
@@ -675,6 +677,7 @@ internal fun AppShell(
                             }
                             DrawerTabRow(
                                 tab = tab,
+                                modifier = Modifier.padding(vertical = PrimaryDrawerSlotPadding),
                                 selected = backStack?.destination?.route == tab.route ||
                                     (tab == DrawerTab.SETTINGS && backStack?.destination?.route?.startsWith("${RootRoute.SETTINGS}/") == true),
                                 onSelected = { selectDestination(tab.route) },
@@ -1490,9 +1493,10 @@ private fun DrawerTabRow(
     onMenuDismiss: () -> Unit,
     onRemove: () -> Unit,
     onTouchBounds: ((LayoutCoordinates) -> Unit)? = null,
-    onLabelBounds: ((LayoutCoordinates) -> Unit)? = null
+    onLabelBounds: ((LayoutCoordinates) -> Unit)? = null,
+    modifier: Modifier = Modifier
 ) {
-    Box(Modifier.fillMaxWidth()) {
+    Box(modifier.fillMaxWidth()) {
         val tabTitle = stringResource(tab.titleRes)
         CustomNavigationDrawerItem(
             selected = selected,
