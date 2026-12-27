@@ -99,7 +99,10 @@ data class BrowserUiState(
     val accessIssue: DirectoryAccessIssue? = null,
     val searchSkippedEncrypted: Int = 0,
     val searchSkippedLimited: Int = 0,
-    val fileReveal: BrowserFileReveal? = null
+    val fileReveal: BrowserFileReveal? = null,
+    val searchPhase: com.kerneldroid.karchiver.data.search.DeepSearchPhase? = null,
+    val searchStopped: Boolean = false,
+    val searchFailed: Boolean = false
 )
 
 @StringRes

@@ -327,4 +327,13 @@
     <string name="browser_batch_extract_partial">Распаковано %1$d из %2$d архивов (ошибок: %3$d)</string>
     <string name="browser_batch_extract_partial_pw">Распаковано %1$d из %2$d архивов (нужен пароль: %3$d)</string>
     <string name="browser_batch_extract_failed_all">Не удалось распаковать архивов: %1$d</string>
+    <string name="browser_deep_search_running">Поиск внутри файлов</string>
+    <string name="browser_deep_search_paused">Поиск приостановлен</string>
+    <string name="browser_deep_search_stopped">Поиск остановлен</string>
+    <string name="browser_deep_search_complete">Поиск завершён</string>
+    <string name="browser_deep_search_failed">Поиск не завершён</string>
+    <string name="browser_deep_search_pause">Пауза</string>
+    <string name="browser_deep_search_continue">Продолжить</string>
+    <string name="browser_deep_search_stop">Стоп</string>
+    <string name="browser_deep_search_restart">Искать снова</string>
 </resources>

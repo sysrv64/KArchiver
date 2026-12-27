@@ -17,6 +17,8 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -57,6 +59,7 @@ class DeepSearch @JvmOverloads constructor(
     }
     private val archives = SiftArchiveScanner(repo, SiftIndexCache())
     private data class Evaluation(val item: FileItem? = null, val encrypted: Int = 0, val limited: Int = 0)
+    private val EvaluationPulse = Evaluation() // unique identity, not a scanned item
 
     suspend fun run(root: File, query: SearchQuery, options: SearchOptions, elevated: ElevatedFS?, onProgress: (Int) -> Unit): DeepSearchResult =
         runStreaming(root, query, options, elevated, {}, { onProgress(it) })
@@ -64,6 +67,17 @@ class DeepSearch @JvmOverloads constructor(
     suspend fun runStreaming(
         root: File, query: SearchQuery, options: SearchOptions, elevated: ElevatedFS?,
         onPartial: suspend (List<FileItem>) -> Unit, onProgress: suspend (Int) -> Unit
+    ): DeepSearchResult = scan(root, query, options, elevated, null, onPartial, onProgress, {})
+
+    internal suspend fun runInteractive(
+        root: File, query: SearchQuery, options: SearchOptions, elevated: ElevatedFS?,
+        gate: SearchRoundGate, onUpdate: suspend (DeepSearchResult) -> Unit
+    ): DeepSearchResult = scan(root, query, options, elevated, gate, {}, {}, onUpdate)
+
+    private suspend fun scan(
+        root: File, query: SearchQuery, options: SearchOptions, elevated: ElevatedFS?,
+        gate: SearchRoundGate?, onPartial: suspend (List<FileItem>) -> Unit,
+        onProgress: suspend (Int) -> Unit, onUpdate: suspend (DeepSearchResult) -> Unit
     ): DeepSearchResult = withContext(Dispatchers.IO) {
         coroutineScope {
             val work = Channel<FileItem>(2)
@@ -81,6 +95,7 @@ class DeepSearch @JvmOverloads constructor(
                     if (!excludedPath(root.toPath().toAbsolutePath().normalize())) stack.addLast(root)
                     while (stack.isNotEmpty() && admitted < options.maxScanned) {
                         ensureActive()
+                        gate?.checkpoint()
                         val dir = stack.removeLast()
                         val canonical = try { dir.canonicalFile } catch (_: java.io.IOException) { continue }
                         val path = canonical.path
@@ -93,6 +108,7 @@ class DeepSearch @JvmOverloads constructor(
                         } catch (e: CancellationException) { throw e } catch (_: Exception) { continue }
                         for (entry in entries) {
                             ensureActive()
+                            gate?.checkpoint()
                             if (excludedName(entry.name)) continue
                             if (privateTrash != null && dirPath.resolve(entry.name) == privateTrash) continue
                             // A visible alias must not expose a hidden or trashed target.
@@ -112,6 +128,7 @@ class DeepSearch @JvmOverloads constructor(
                 launch {
                     for (item in work) {
                         ensureActive()
+                        gate?.checkpoint()
                         done.send(evaluate(item, root, query, options, scanner, elevated))
                     }
                 }
@@ -124,27 +141,59 @@ class DeepSearch @JvmOverloads constructor(
             var capped = false
             var lastEmit = Long.MIN_VALUE
             var emitted = 0
+            // A phase change wakes the collector even with no completed file in the
+            // channel, so a pause always flushes the latest partial results and counts.
+            val phasePulse = Channel<Unit>(Channel.CONFLATED)
+            val phaseObserver = gate?.let { control ->
+                launch { control.phase.collect { phasePulse.trySend(Unit) } }
+            }
+            fun snapshot() = DeepSearchResult(
+                results.sortedWith(compareBy<FileItem> { it.name.lowercase() }.thenBy { it.name }),
+                scanned, capped, encrypted, limited
+            )
             try {
-                for (evaluation in done) {
+                while (true) {
+                    val evaluation = if (gate == null) done.receiveCatching().getOrNull() else {
+                        select<Evaluation?> {
+                            done.onReceiveCatching { it.getOrNull() }
+                            phasePulse.onReceive {
+                                onUpdate(snapshot())
+                                EvaluationPulse
+                            }
+                        }
+                    }
+                    if (evaluation == null) break
+                    if (evaluation === EvaluationPulse) continue
                     scanned++
                     encrypted = (encrypted.toLong() + evaluation.encrypted).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
                     limited = (limited.toLong() + evaluation.limited).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
                     evaluation.item?.let(results::add)
+                    capped = results.size >= options.maxResults || scanned >= options.maxScanned
                     val now = System.nanoTime()
-                    if (results.size != emitted && (emitted == 0 || now - lastEmit >= 100_000_000L)) {
-                        onPartial(results.toList())
-                        lastEmit = now
-                        emitted = results.size
+                    if (gate != null) {
+                        if (scanned == 1 || now - lastEmit >= 100_000_000L ||
+                            gate.phase.value == DeepSearchPhase.PAUSED || capped) {
+                            onUpdate(snapshot())
+                            lastEmit = now
+                        }
+                    } else {
+                        if (results.size != emitted && (emitted == 0 || now - lastEmit >= 100_000_000L)) {
+                            onPartial(results.toList())
+                            lastEmit = now
+                            emitted = results.size
+                        }
+                        if (scanned % 25 == 0) onProgress(scanned)
                     }
-                    if (scanned % 25 == 0) onProgress(scanned)
-                    if (results.size >= options.maxResults || scanned >= options.maxScanned) { capped = true; break }
+                    if (capped) break
                 }
             } finally {
+                phaseObserver?.cancel()
+                phasePulse.cancel()
                 producer.cancel()
                 workers.forEach { it.cancel() }
             }
             onProgress(scanned)
-            DeepSearchResult(results.sortedWith(compareBy<FileItem> { it.name.lowercase() }.thenBy { it.name }), scanned, capped, encrypted, limited)
+            snapshot()
         }
     }
 

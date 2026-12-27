@@ -282,4 +282,13 @@
     <string name="browser_batch_extract_partial">已解压 %1$d / %2$d 个压缩包（失败 %3$d 个）</string>
     <string name="browser_batch_extract_partial_pw">已解压 %1$d / %2$d 个压缩包（%3$d 个需要密码）</string>
     <string name="browser_batch_extract_failed_all">无法解压 %1$d 个压缩包</string>
+    <string name="browser_deep_search_running">正在搜索文件内容</string>
+    <string name="browser_deep_search_paused">搜索已暂停</string>
+    <string name="browser_deep_search_stopped">搜索已停止</string>
+    <string name="browser_deep_search_complete">搜索已完成</string>
+    <string name="browser_deep_search_failed">搜索未完成</string>
+    <string name="browser_deep_search_pause">暂停</string>
+    <string name="browser_deep_search_continue">继续</string>
+    <string name="browser_deep_search_stop">停止</string>
+    <string name="browser_deep_search_restart">重新搜索</string>
 </resources>

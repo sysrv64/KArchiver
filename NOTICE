@@ -38,7 +38,8 @@ workflows. KArchiver implements these features independently:
 
 - XFiles (https://github.com/Local1stDotApp/XFiles) (GPL-3.0)
   Informed passive Root checks, numeric file metadata, and Binder lifecycle
-  handling.
+  handling. The documented time-boxed search interaction also inspired
+  Deep Search pause/continue rounds; implemented independently.
 
 Rust Brotli Dependencies
 ------------------------

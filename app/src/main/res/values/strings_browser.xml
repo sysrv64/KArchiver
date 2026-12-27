@@ -297,4 +297,13 @@
     <string name="browser_batch_extract_partial">Extracted %1$d of %2$d archives (%3$d failed)</string>
     <string name="browser_batch_extract_partial_pw">Extracted %1$d of %2$d archives (%3$d need a password)</string>
     <string name="browser_batch_extract_failed_all">Could not extract %1$d archives</string>
+    <string name="browser_deep_search_running">Searching inside files</string>
+    <string name="browser_deep_search_paused">Search paused</string>
+    <string name="browser_deep_search_stopped">Search stopped</string>
+    <string name="browser_deep_search_complete">Search finished</string>
+    <string name="browser_deep_search_failed">Search incomplete</string>
+    <string name="browser_deep_search_pause">Pause</string>
+    <string name="browser_deep_search_continue">Continue</string>
+    <string name="browser_deep_search_stop">Stop</string>
+    <string name="browser_deep_search_restart">Search again</string>
 </resources>

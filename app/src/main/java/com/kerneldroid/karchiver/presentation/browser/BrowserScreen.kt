@@ -85,7 +85,6 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -802,34 +801,27 @@ fun BrowserScreen(
                     showLoadingUi = false
                 }
             }
-            if (showLoadingUi) {
+            if (showLoadingUi && !state.searchDeep) {
                 LinearWavyProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 6.dp))
             }
             val hasSearchStatus = state.searchDeep && state.query.isNotBlank()
             val accessBannerIssue = state.accessIssue
             val hasAccessBanner = accessBannerIssue != null && state.items.isNotEmpty()
-            val searchStatusBanner: @Composable () -> Unit = {
-                val scanned = pluralStringResource(
-                    if (state.searchCapped) R.plurals.browser_scanned_files_limit else R.plurals.browser_scanned_files,
-                    state.searchScanned, state.searchScanned
-                )
-                Text(
-                    text = if (state.searchSkippedEncrypted == 0 && state.searchSkippedLimited == 0) scanned
-                    else stringResource(
-                        R.string.browser_sift_progress_skipped, scanned,
-                        state.searchSkippedEncrypted, state.searchSkippedLimited
-                    ),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)
+            if (hasSearchStatus) {
+                DeepSearchStatusCard(
+                    state = state,
+                    onPause = vm::pauseDeepSearch,
+                    onContinue = vm::continueDeepSearch,
+                    onStop = vm::stopDeepSearch,
+                    onRestart = { vm.refresh() },
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
                 )
             }
             val listHeaderContent: (@Composable () -> Unit)? = when {
-                chipMode != 2 || hasSearchStatus || hasAccessBanner -> {
+                chipMode != 2 || hasAccessBanner -> {
                     {
                         Column(Modifier.fillMaxWidth()) {
                             if (chipMode != 2) browserChipsHeader()
-                            if (hasSearchStatus) searchStatusBanner()
                             if (hasAccessBanner && accessBannerIssue != null) {
                                 AccessIssueBanner(
                                     issue = accessBannerIssue,
@@ -936,11 +928,6 @@ fun BrowserScreen(
                         val accessIssue = state.accessIssue
                         when {
                             state.items.isEmpty() && (showLoadingUi || (state.isLoading && state.searchDeep)) -> {
-                                if (hasSearchStatus) {
-                                    Box(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
-                                        searchStatusBanner()
-                                    }
-                                }
                             }
                             state.items.isEmpty() && upAction == null && accessIssue != null ->
                                 AccessBlockedState(issue = accessIssue)

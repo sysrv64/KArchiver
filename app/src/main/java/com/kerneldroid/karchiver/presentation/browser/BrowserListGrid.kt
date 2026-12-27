@@ -992,6 +992,17 @@ internal fun FileRow(
         )
         RoundedCornerShape(leadingRadius)
     }
+    val snippet = item.snippet
+    val headline: @Composable () -> Unit = {
+        Text(
+            item.name,
+            style = MaterialTheme.typography.titleMedium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = if (equalShapes) Modifier.basicMarquee(initialDelayMillis = 1200, repeatDelayMillis = 2200)
+                       else Modifier
+        )
+    }
     FileActionMenuHost(item, contextActions, modifier) {
     SegmentedListItem(
         onClick = onClick,
@@ -1000,6 +1011,7 @@ internal fun FileRow(
         colors = ListItemDefaults.segmentedColors(
             containerColor = containerColor
         ),
+        contentPadding = if (snippet == null) ListItemDefaults.ContentPadding else PaddingValues(horizontal = 16.dp, vertical = 8.dp),
         modifier = Modifier
             .hoverable(interactionSource)
             .desktopFileDragSource(
@@ -1031,15 +1043,15 @@ internal fun FileRow(
                     )
                 }
             },
-            supportingContent = {
+            supportingContent = if (snippet != null) null else ({
                 Text(
-                    item.snippet ?: metaText(item),
+                    metaText(item),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = if (item.snippet == null) 1 else 2,
+                    maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-            },
+            }),
             trailingContent = {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -1092,17 +1104,17 @@ internal fun FileRow(
                 }
             }
         ) {
-            Text(
-                item.name,
-                style = MaterialTheme.typography.titleMedium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = if (equalShapes) {
-                    Modifier.basicMarquee(initialDelayMillis = 1200, repeatDelayMillis = 2200)
-                } else {
-                    Modifier
+            if (snippet == null) headline() else {
+                // The default three-line list token reserves a fixed 88dp even
+                // for a compact excerpt. Measure the actual title and two lines
+                // together instead, retaining the normal touch target and shapes.
+                Column {
+                    headline()
+                    Text(snippet, style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
-            )
+            }
         }
     }
 }

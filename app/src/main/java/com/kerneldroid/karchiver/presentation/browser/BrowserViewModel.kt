@@ -38,6 +38,9 @@ import com.kerneldroid.karchiver.data.isOwnAppExternalDataPath
 import com.kerneldroid.karchiver.data.useSafFirst
 import com.kerneldroid.karchiver.data.safItemsFor
 import com.kerneldroid.karchiver.data.search.DeepSearch
+import com.kerneldroid.karchiver.data.search.DeepSearchPhase
+import com.kerneldroid.karchiver.data.search.SearchRoundGate
+import com.kerneldroid.karchiver.data.search.DeepSearchResult
 import com.kerneldroid.karchiver.data.search.SearchOptions
 import com.kerneldroid.karchiver.data.search.matchesSearch
 import com.kerneldroid.karchiver.data.search.parseSearchQuery
@@ -231,6 +234,7 @@ class BrowserViewModel(
     private var revealRevision = 0L
     private val deepSearch = DeepSearch(repo) { appCtx?.filesDir?.let(::privateTrashRoot) }
     private var searchJob: Job? = null
+    private var searchGate: SearchRoundGate? = null
     private var searchDebounce: Job? = null
     private var searchSettings = SearchSettings()
 
@@ -583,6 +587,7 @@ class BrowserViewModel(
         val token = ++loadToken
         searchJob?.cancel()
         searchJob = null
+        searchGate = null
         val options = searchOptions(s)
         val parsed = parseSearchQuery(s.query)
         val search = if (!options.searchInArchives && parsed.archiveParts.isNotEmpty()) {
@@ -591,10 +596,15 @@ class BrowserViewModel(
             parsed
         }
         val deep = search.requiresDeepSearch(options)
+        val gate = if (deep) SearchRoundGate() else null
+        searchGate = gate
         _state.value = s.copy(
-            isLoading = if (silent) s.isLoading else true,
+            isLoading = deep || !silent || s.isLoading,
             items = if (deep && !s.isSelectionMode) emptyList() else s.items,
             searchDeep = deep,
+            searchPhase = gate?.phase?.value,
+            searchStopped = false,
+            searchFailed = false,
             searchScanned = 0,
             searchCapped = false,
             searchSkippedEncrypted = 0,
@@ -616,42 +626,31 @@ class BrowserViewModel(
                     fun visible(items: List<FileItem>) = items.filter {
                         matchesTypeFilter(it, s.typeFilter) && it.matchesQuickFilter(s.quickFilter)
                     }
-                    val result = withContext(Dispatchers.IO) {
-                        deepSearch.runStreaming(
-                            s.currentDir, search, options, elevated,
-                            onPartial = { snapshot ->
-                                val rows = visible(snapshot)
-                                withContext(Dispatchers.Main.immediate) {
-                                    if (token == loadToken) _state.update {
-                                        // Keep selected rows stable until all matching paths are known.
-                                        if (it.isSelectionMode) it else it.copy(items = rows, accessIssue = null)
-                                    }
-                                }
-                            },
-                            onProgress = { scanned ->
-                                withContext(Dispatchers.Main.immediate) {
-                                    if (token == loadToken) _state.update { it.copy(searchScanned = scanned) }
-                                }
-                            }
-                        )
+                    checkNotNull(gate)
+                    fun publish(result: DeepSearchResult, finished: Boolean) {
+                        if (token != loadToken) return
+                        val rows = visible(result.items)
+                        _state.update {
+                            val selected = selectionFor(it, rows)
+                            it.copy(
+                                items = rows,
+                                isLoading = !finished,
+                                searchDeep = true,
+                                searchPhase = if (finished) null else gate.phase.value,
+                                searchScanned = result.scanned,
+                                searchCapped = result.capped,
+                                searchSkippedEncrypted = result.skippedEncrypted,
+                                searchSkippedLimited = result.skippedLimited,
+                                selected = selected,
+                                isSelectionMode = selected.isNotEmpty(),
+                                accessIssue = null
+                            )
+                        }
                     }
-                    if (token != loadToken) return@launch
-                    val filteredDeep = visible(result.items)
-                    _state.update {
-                        val selected = selectionFor(it, filteredDeep)
-                        it.copy(
-                            items = filteredDeep,
-                            isLoading = false,
-                            searchDeep = true,
-                            searchScanned = result.scanned,
-                            searchCapped = result.capped,
-                            searchSkippedEncrypted = result.skippedEncrypted,
-                            searchSkippedLimited = result.skippedLimited,
-                            selected = selected,
-                            isSelectionMode = selected.isNotEmpty(),
-                            accessIssue = null
-                        )
+                    val result = deepSearch.runInteractive(s.currentDir, search, options, elevated, gate) { snapshot ->
+                        withContext(Dispatchers.Main.immediate) { publish(snapshot, finished = false) }
                     }
+                    publish(result, finished = true)
                 } else {
                     val listing = listBrowserDirectory(s.currentDir, s)
                     val items = listing.items
@@ -685,11 +684,39 @@ class BrowserViewModel(
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                if (token == loadToken) _state.update { it.copy(isLoading = false) }
+                if (token == loadToken) _state.update {
+                    it.copy(isLoading = false, searchPhase = null, searchFailed = deep)
+                }
             } finally {
-                if (token == loadToken) _refreshing.value = false
+                if (token == loadToken) {
+                    searchGate = null
+                    _refreshing.value = false
+                }
             }
         }
+    }
+
+    fun pauseDeepSearch() {
+        val gate = searchGate ?: return
+        gate.pause()
+        _state.update { it.copy(searchPhase = DeepSearchPhase.PAUSED) }
+    }
+
+    fun continueDeepSearch() {
+        val gate = searchGate ?: return
+        gate.resume()
+        _state.update { it.copy(searchPhase = gate.phase.value) }
+    }
+
+    fun stopDeepSearch() {
+        if (searchGate == null) return
+        ++loadToken
+        searchGate = null
+        searchJob?.cancel()
+        searchJob = null
+        _refreshing.value = false
+        // Partial results remain available; cancellation invalidates all late callbacks.
+        _state.update { it.copy(isLoading = false, searchPhase = null, searchStopped = true) }
     }
 
     private suspend fun listBrowserDirectory(dir: File, snapshot: BrowserUiState): DirectoryListingResult {
@@ -942,6 +969,7 @@ class BrowserViewModel(
         ++loadToken
         searchJob?.cancel()
         searchJob = null
+        searchGate = null
         _refreshing.value = false
         if (q.isEmpty()) {
             val currentPath = _state.value.currentDir.absolutePath
@@ -953,6 +981,9 @@ class BrowserViewModel(
                     items = cached ?: if (s.searchDeep && !s.isSelectionMode) emptyList() else s.items,
                     isLoading = cached == null && s.searchDeep,
                     searchDeep = false,
+                    searchPhase = null,
+                    searchStopped = false,
+                    searchFailed = false,
                     searchScanned = 0,
                     searchCapped = false,
                     searchSkippedEncrypted = 0,
@@ -968,6 +999,9 @@ class BrowserViewModel(
                 fileReveal = null,
                 items = if (s.searchDeep && !s.isSelectionMode) emptyList() else s.items,
                 isLoading = s.searchDeep || s.isLoading,
+                searchPhase = null,
+                searchStopped = false,
+                searchFailed = false,
                 searchScanned = 0,
                 searchCapped = false,
                 searchSkippedEncrypted = 0,
