@@ -1,15 +1,21 @@
 package com.kerneldroid.karchiver
 
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.unit.dp
@@ -17,6 +23,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.kerneldroid.karchiver.data.lowspace.LowSpacePlan
 import com.kerneldroid.karchiver.presentation.browser.BrowserOrdinarySpaceResult
 import com.kerneldroid.karchiver.presentation.browser.EngineSpaceCheckContent
+import com.kerneldroid.karchiver.presentation.browser.SpaceCheckRefreshButton
 import com.kerneldroid.karchiver.presentation.browser.UnifiedSpaceAndLowSpaceCard
 import org.junit.Assert.assertEquals
 import org.junit.Rule
@@ -71,7 +78,9 @@ class ExtractOptionLayoutInstrumentedTest {
     @Test fun retryStartsInItsFinalPositionAndSurvivesStaleAndBusyStates() {
         val ordinary = mutableStateOf<BrowserOrdinarySpaceResult?>(null)
         val active = mutableStateOf(false)
-        val refresh = InstrumentationRegistry.getInstrumentation().targetContext.getString(R.string.bridge_refresh)
+        val ctx = InstrumentationRegistry.getInstrumentation().targetContext
+        val refresh = ctx.getString(R.string.bridge_refresh)
+        val choose = ctx.getString(R.string.bridge_choose_folder)
         compose.setContent {
             MaterialTheme {
                 Column(Modifier.width(280.dp).testTag("space-check")) {
@@ -81,10 +90,20 @@ class ExtractOptionLayoutInstrumentedTest {
                         moltSupported = false, moltExpired = false, moltBudgetUnavailable = false,
                         activeWork = active.value, onRefresh = {}
                     )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        TextButton(onClick = {}) { Text(choose) }
+                        SpaceCheckRefreshButton(
+                            enabled = !active.value && ordinary.value != null,
+                            onClick = {}
+                        )
+                    }
                 }
             }
         }
-        val button = compose.onNodeWithText(refresh).assertIsDisplayed().assertIsNotEnabled()
+        val button = compose.onNodeWithContentDescription(refresh).assertIsDisplayed().assertIsNotEnabled()
         val bounds = button.fetchSemanticsNode().boundsInRoot
         val height = compose.onNodeWithTag("space-check").fetchSemanticsNode().boundsInRoot.height
         compose.runOnIdle { ordinary.value = BrowserOrdinarySpaceResult.Stale }

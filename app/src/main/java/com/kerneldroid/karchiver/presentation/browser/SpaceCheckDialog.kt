@@ -78,22 +78,21 @@ private fun spaceAmount(bytes: Long, up: Boolean, exact: Boolean = false): Strin
 @Composable
 internal fun SpaceCheckContent(
     request: SpaceCheckRequest,
+    attempt: Int = 0,
+    onRefreshEnabledChange: (Boolean) -> Unit = {},
     inspect: suspend (SpaceCheckRequest) -> SpaceCheckResult = ::inspectLocalArchive
 ) {
-    var attempt by remember(request) { mutableIntStateOf(0) }
     // Synchronous key reset: never render the previous destination during recomposition.
     var result by remember(request, attempt) { mutableStateOf<SpaceCheckResult?>(null) }
-    RefreshSpaceOnForeground(active = true, onRefresh = { attempt++ })
+    val refreshEnabled = result != null && request.eligible()
+    LaunchedEffect(refreshEnabled) { onRefreshEnabledChange(refreshEnabled) }
     LaunchedEffect(request, attempt) {
         observeSpaceCheck(
             inspect = { if (request.eligible()) inspect(request) else SpaceCheckResult.Unavailable() },
             publish = { result = it }
         )
     }
-    SpaceCheckViewport(
-        refreshEnabled = result != null && request.eligible(),
-        onRefresh = { attempt++ }
-    ) {
+    SpaceCheckViewport {
         Surface(
             shape = RoundedCornerShape(14.dp),
             color = MaterialTheme.colorScheme.surfaceContainerHighest,
@@ -248,17 +247,28 @@ internal fun SpaceCheckDialog(
     onChooseFolder: () -> Unit,
     inspect: suspend (SpaceCheckRequest) -> SpaceCheckResult = ::inspectLocalArchive
 ) {
+    var attempt by remember(request) { mutableIntStateOf(0) }
+    var refreshEnabled by remember(request) { mutableStateOf(false) }
+    RefreshSpaceOnForeground(active = true, onRefresh = { attempt++ })
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.bridge_check_space)) },
         text = {
             SpaceCheckContent(
                 request = request,
+                attempt = attempt,
+                onRefreshEnabledChange = { refreshEnabled = it },
                 inspect = inspect
             )
         },
         confirmButton = {
-            TextButton(onClick = onChooseFolder) { Text(stringResource(R.string.bridge_choose_folder)) }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                TextButton(onClick = onChooseFolder) { Text(stringResource(R.string.bridge_choose_folder)) }
+                SpaceCheckRefreshButton(enabled = refreshEnabled, onClick = { attempt++ })
+            }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text(stringResource(R.string.bridge_back)) }

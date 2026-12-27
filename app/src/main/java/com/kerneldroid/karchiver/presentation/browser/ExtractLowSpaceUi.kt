@@ -15,15 +15,22 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.PlainTooltip
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TooltipAnchorPosition
+import androidx.compose.material3.TooltipBox
+import androidx.compose.material3.TooltipDefaults
+import androidx.compose.material3.rememberTooltipState
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -93,7 +100,7 @@ internal fun EngineSpaceCheckContent(
     onRefresh: () -> Unit
 ) {
     val isScanning = !activeWork && (ordinary == null || (moltSupported && !moltExpired && !moltBudgetUnavailable && plan == null))
-    SpaceCheckViewport(refreshEnabled = !activeWork && !isScanning, onRefresh = onRefresh) {
+    SpaceCheckViewport {
         Surface(
             shape = RoundedCornerShape(14.dp),
             color = MaterialTheme.colorScheme.surfaceContainerHighest,
@@ -249,25 +256,32 @@ internal fun EngineSpaceCheckContent(
     }
 }
 
-/** The dialog and retry control keep their bounds when the result is loading, stale or long. */
+/** The dialog viewport keeps its bounds when the result is loading, stale or long. */
 @Composable
 internal fun SpaceCheckViewport(
-    refreshEnabled: Boolean,
-    onRefresh: () -> Unit,
     content: @Composable ColumnScope.() -> Unit
 ) {
-    Column(Modifier.fillMaxWidth().height(360.dp)) {
-        Column(
-            modifier = Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-            content = content
-        )
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-            TextButton(onClick = onRefresh, enabled = refreshEnabled) {
-                Icon(AppSymbols.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text(stringResource(R.string.bridge_refresh))
-            }
+    Column(
+        modifier = Modifier.fillMaxWidth().height(360.dp).verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+        content = content
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun SpaceCheckRefreshButton(
+    enabled: Boolean,
+    onClick: () -> Unit
+) {
+    val label = stringResource(R.string.bridge_refresh)
+    TooltipBox(
+        positionProvider = TooltipDefaults.rememberTooltipPositionProvider(TooltipAnchorPosition.Above),
+        tooltip = { PlainTooltip { Text(label) } },
+        state = rememberTooltipState()
+    ) {
+        IconButton(onClick = onClick, enabled = enabled) {
+            Icon(AppSymbols.Refresh, contentDescription = label, modifier = Modifier.size(20.dp))
         }
     }
 }

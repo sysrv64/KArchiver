@@ -11,7 +11,9 @@ import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.assertIsDisplayed
@@ -240,11 +242,15 @@ class ExternalFileSheetInstrumentedTest {
             val here = compose.onNodeWithText(context.getString(R.string.browser_extract_here))
             here.performClick()
             compose.onNodeWithText(check).performClick()
-            awaitText(retry)
+            compose.waitUntil(10_000) {
+                compose.onAllNodesWithContentDescription(retry).fetchSemanticsNodes().isNotEmpty()
+            }
             scenario.moveToState(Lifecycle.State.CREATED)
             scenario.moveToState(Lifecycle.State.RESUMED)
-            awaitText(retry)
-            compose.onNodeWithText(retry).assertIsDisplayed()
+            compose.waitUntil(10_000) {
+                compose.onAllNodesWithContentDescription(retry).fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNodeWithContentDescription(retry).assertIsDisplayed()
             pressBack()
             awaitText(context.getString(R.string.browser_destination))
             here.assertIsSelected()

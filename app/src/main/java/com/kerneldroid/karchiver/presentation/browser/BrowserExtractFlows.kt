@@ -359,6 +359,7 @@ internal fun BrowserExtractFlows(
             hasDeletionPlan = deletionPlan != null
         )
         var spaceRefreshTick by remember(file.absolutePath, checkDestination?.absolutePath) { mutableStateOf(0) }
+        var injectedSpaceRefreshEnabled by remember(file.absolutePath, checkDestination?.absolutePath) { mutableStateOf(false) }
         LaunchedEffect(needsExistingAccess, descriptorSource, isSfx, isSplitPart) {
             if (needsExistingAccess) useLowSpaceMode = false
             if (needsExistingAccess || descriptorSource || isSfx) extractDeleteAfter = false
@@ -1282,6 +1283,8 @@ internal fun BrowserExtractFlows(
                             } else if (spaceRequest != null) {
                                 SpaceCheckContent(
                                     request = spaceRequest,
+                                    attempt = spaceRefreshTick,
+                                    onRefreshEnabledChange = { injectedSpaceRefreshEnabled = it },
                                     inspect = inspectSpace
                                 )
                             }
@@ -1703,8 +1706,27 @@ internal fun BrowserExtractFlows(
             confirmButton = {
                 when (mode) {
                     ExtractDialogMode.SPACE_CHECK -> {
-                        TextButton(onClick = { showFolderPicker = true }) {
-                            Text(stringResource(R.string.bridge_choose_folder))
+                        val dest = checkDestination
+                        val refreshEnabled = if (inspectSpace === defaultInspectSpace && dest != null) {
+                            val isScanning = activeTaskCount == 0 && (
+                                currentOrdinarySpace == null || (
+                                    isLowSpaceArchive && !recoveryPanel &&
+                                        currentMoltSpace !is SpaceCheckResult.Unavailable &&
+                                        !moltBudgetUnavailable && moltQuote == null
+                                    )
+                                )
+                            activeTaskCount == 0 && !isScanning
+                        } else {
+                            injectedSpaceRefreshEnabled
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            TextButton(onClick = { showFolderPicker = true }) {
+                                Text(stringResource(R.string.bridge_choose_folder))
+                            }
+                            SpaceCheckRefreshButton(enabled = refreshEnabled, onClick = { spaceRefreshTick++ })
                         }
                     }
                     ExtractDialogMode.VERIFY -> {
