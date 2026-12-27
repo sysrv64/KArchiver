@@ -193,4 +193,6 @@
     <string name="settings_use_karchiver_text_default_subtitle">Open text files directly in KArchiver Text instead of Open with.</string>
     <string name="settings_smart_browser_scroll">Keep scroll position</string>
     <string name="settings_smart_browser_scroll_subtitle">Keep the visible item when changing filters or views, and return to where you were in recently visited folders.</string>
+    <string name="settings_compact_browser_rows">Compact mode</string>
+    <string name="settings_compact_browser_rows_subtitle">Fit more files on screen with denser list rows and grid cards.</string>
 </resources>

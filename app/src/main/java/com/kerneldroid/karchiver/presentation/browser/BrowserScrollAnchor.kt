@@ -21,6 +21,7 @@ private data class BrowserScrollContext(
     val ascending: Boolean,
     val foldersFirst: Boolean,
     val hideHidden: Boolean,
+    val compactRows: Boolean,
 )
 
 private class BrowserScrollMemory {
@@ -58,7 +59,7 @@ internal fun KeepBrowserScrollAnchor(
     }
     val scope = BrowserScrollScope(state.currentDir.absolutePath, state.query)
     val context = BrowserScrollContext(scope, layout, state.typeFilter, state.quickFilter, state.sortBy,
-        state.ascending, state.foldersFirst, state.hideHidden)
+        state.ascending, state.foldersFirst, state.hideHidden, LocalCompactBrowserRows.current)
     val prefix = browserFileRowPrefix(hasHeader, hasParent)
     // A normal refresh temporarily displays the old dataset; a deep search publishes valid partial rows.
     val ready = !state.isLoading || (state.searchDeep && state.searchPhase != null && paths.isNotEmpty())
@@ -72,7 +73,9 @@ internal fun KeepBrowserScrollAnchor(
         if (context != memory.active) {
             val previous = memory.active
             if (previous != null && paths.isNotEmpty() && !explicitReveal) {
-                val target = resolveBrowserAnchor(memory.anchor(scope), paths, prefix, layout)
+                val saved = memory.anchor(scope)
+                val densityChanged = previous.scope == scope && previous.compactRows != context.compactRows
+                val target = resolveBrowserAnchor(if (densityChanged) saved?.copy(offset = 0) else saved, paths, prefix, layout)
                 when (layout) {
                     BrowserScrollLayout.LIST -> list.scrollToItem(target.index, target.offset)
                     BrowserScrollLayout.TILE_GRID -> grid.scrollToItem(target.index, target.offset)

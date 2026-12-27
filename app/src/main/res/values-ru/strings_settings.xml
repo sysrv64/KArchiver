@@ -193,4 +193,6 @@
     <string name="settings_use_karchiver_text_default_subtitle">Открывать текстовые файлы сразу в KArchiver Text вместо диалога «Открыть с помощью».</string>
     <string name="settings_smart_browser_scroll">Запоминать позицию прокрутки</string>
     <string name="settings_smart_browser_scroll_subtitle">Сохранять видимый элемент при смене фильтров или вида и возвращаться к прежней позиции в недавно открытых папках.</string>
+    <string name="settings_compact_browser_rows">Компактный режим</string>
+    <string name="settings_compact_browser_rows_subtitle">Больше файлов на экране благодаря компактным строкам списка и карточкам сетки.</string>
 </resources>

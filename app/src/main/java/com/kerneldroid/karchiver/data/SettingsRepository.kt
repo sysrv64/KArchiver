@@ -115,7 +115,8 @@ data class AppSettings(
     val lowSpaceZipEnabled: Boolean = false,
     val searchHistory: List<String> = emptyList(),
     val hideMissingHomeFolders: Boolean = false,
-    val smartBrowserScroll: Boolean = true
+    val smartBrowserScroll: Boolean = true,
+    val compactBrowserRows: Boolean = false
 ) {
     val trashEnabled: Boolean get() = drawerTabs.contains(DRAWER_TAB_TRASH)
     val historyEnabled: Boolean get() = drawerTabs.contains(DRAWER_TAB_HISTORY)
@@ -141,6 +142,7 @@ class SettingsRepository(private val appContext: Context) {
     private object Keys {
         val OPEN_LAST_FOLDER = booleanPreferencesKey("open_last_folder")
         val SMART_BROWSER_SCROLL = booleanPreferencesKey("smart_browser_scroll")
+        val COMPACT_BROWSER_ROWS = booleanPreferencesKey("compact_browser_rows")
         val USE_KARCHIVER_TEXT_DEFAULT = booleanPreferencesKey("use_karchiver_text_default")
         val SAVE_INCOMING_ARCHIVES = booleanPreferencesKey("save_incoming_archives")
         val LOW_SPACE_ZIP_ENABLED = booleanPreferencesKey("low_space_zip_enabled")
@@ -296,6 +298,7 @@ class SettingsRepository(private val appContext: Context) {
         AppSettings(
             openLastFolder = p[Keys.OPEN_LAST_FOLDER] ?: true,
             smartBrowserScroll = p[Keys.SMART_BROWSER_SCROLL] ?: true,
+            compactBrowserRows = p[Keys.COMPACT_BROWSER_ROWS] ?: false,
             useKarchiverTextDefault = p[Keys.USE_KARCHIVER_TEXT_DEFAULT] ?: false,
             saveIncomingArchives = p[Keys.SAVE_INCOMING_ARCHIVES] ?: false,
             lowSpaceZipEnabled = p[Keys.LOW_SPACE_ZIP_ENABLED] ?: false,
@@ -354,6 +357,9 @@ class SettingsRepository(private val appContext: Context) {
             searchHistory = parseSearchHistory(p[Keys.SEARCH_HISTORY])
         )
     }
+
+    suspend fun setCompactBrowserRows(value: Boolean) =
+        appContext.dataStore.edit { it[Keys.COMPACT_BROWSER_ROWS] = value }
 
     suspend fun setSmartBrowserScroll(value: Boolean) =
         appContext.dataStore.edit { it[Keys.SMART_BROWSER_SCROLL] = value }

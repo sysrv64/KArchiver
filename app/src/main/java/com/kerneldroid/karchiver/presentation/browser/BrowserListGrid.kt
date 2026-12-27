@@ -811,6 +811,18 @@ internal fun ParentFolderRow(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val compact = LocalCompactBrowserRows.current
+    val title: @Composable () -> Unit = {
+        Text(stringResource(R.string.browser_parent_folder_symbol),
+            style = MaterialTheme.typography.titleMedium,
+            maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+    val details: @Composable () -> Unit = {
+        Text(stringResource(R.string.browser_parent_folder),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
     SegmentedListItem(
         onClick = onClick,
         shapes = ListItemDefaults.segmentedShapes(index = index, count = count),
@@ -818,6 +830,7 @@ internal fun ParentFolderRow(
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
         ),
         modifier = modifier,
+        contentPadding = if (compact) PaddingValues(horizontal = 16.dp, vertical = 6.dp) else ListItemDefaults.ContentPadding,
         leadingContent = {
             Box(
                 modifier = Modifier
@@ -833,15 +846,7 @@ internal fun ParentFolderRow(
                 )
             }
         },
-        supportingContent = {
-            Text(
-                stringResource(R.string.browser_parent_folder),
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        },
+        supportingContent = if (compact) null else details,
         trailingContent = {
             Icon(
                 AppSymbols.ChevronRight,
@@ -850,12 +855,7 @@ internal fun ParentFolderRow(
             )
         }
     ) {
-        Text(
-            stringResource(R.string.browser_parent_folder_symbol),
-            style = MaterialTheme.typography.titleMedium,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
+        if (compact) Column { title(); details() } else title()
     }
 }
 
@@ -865,6 +865,7 @@ internal fun ParentFolderCard(
     equalShapes: Boolean = false,
     modifier: Modifier = Modifier
 ) {
+    val compact = LocalCompactBrowserRows.current
     val shape = RoundedCornerShape(16.dp)
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -872,7 +873,11 @@ internal fun ParentFolderCard(
         shape = shape,
         modifier = modifier
             .fillMaxWidth()
-            .then(if (equalShapes) Modifier.height(120.dp) else Modifier)
+            .then(when {
+                equalShapes && compact -> Modifier.heightIn(min = 104.dp)
+                equalShapes -> Modifier.height(120.dp)
+                else -> Modifier
+            })
             .clip(shape)
             .combinedClickable(onClick = onClick)
     ) {
@@ -880,20 +885,20 @@ internal fun ParentFolderCard(
             modifier = if (equalShapes) {
                 Modifier
                     .fillMaxSize()
-                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                    .padding(horizontal = 12.dp, vertical = if (compact) 6.dp else 10.dp)
             } else {
-                Modifier.padding(14.dp)
+                Modifier.padding(if (compact) 10.dp else 14.dp)
             },
             verticalArrangement = if (equalShapes) {
-                Arrangement.spacedBy(6.dp, Alignment.CenterVertically)
+                Arrangement.spacedBy(if (compact) 4.dp else 6.dp, Alignment.CenterVertically)
             } else {
-                Arrangement.spacedBy(8.dp)
+                Arrangement.spacedBy(if (compact) 4.dp else 8.dp)
             },
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Box(
                 modifier = Modifier
-                    .size(52.dp)
+                    .size(if (compact) 40.dp else 52.dp)
                     .clip(CircleShape)
                     .background(MaterialTheme.colorScheme.surfaceContainerHighest),
                 contentAlignment = Alignment.Center
@@ -901,7 +906,7 @@ internal fun ParentFolderCard(
                 Icon(
                     AppSymbols.ArrowUpward,
                     null,
-                    modifier = Modifier.size(26.dp),
+                    modifier = Modifier.size(if (compact) 24.dp else 26.dp),
                     tint = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
@@ -940,6 +945,7 @@ internal fun FileRow(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val compact = LocalCompactBrowserRows.current
     val quickIconSelect = LocalQuickIconSelect.current
     val interactionSource = remember { MutableInteractionSource() }
     val hovered by interactionSource.collectIsHoveredAsState()
@@ -1006,6 +1012,13 @@ internal fun FileRow(
                        else Modifier
         )
     }
+    val details: @Composable () -> Unit = {
+        Text(snippet ?: metaText(item),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = if (snippet == null) 1 else 2,
+            overflow = TextOverflow.Ellipsis)
+    }
     FileActionMenuHost(item, contextActions, modifier) {
     SegmentedListItem(
         onClick = onClick,
@@ -1014,7 +1027,11 @@ internal fun FileRow(
         colors = ListItemDefaults.segmentedColors(
             containerColor = containerColor
         ),
-        contentPadding = if (snippet == null) ListItemDefaults.ContentPadding else PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+        contentPadding = when {
+            compact -> PaddingValues(horizontal = 16.dp, vertical = 6.dp)
+            snippet != null -> PaddingValues(horizontal = 16.dp, vertical = 8.dp)
+            else -> ListItemDefaults.ContentPadding
+        },
         modifier = Modifier
             .hoverable(interactionSource)
             .desktopFileDragSource(
@@ -1046,15 +1063,7 @@ internal fun FileRow(
                     )
                 }
             },
-            supportingContent = if (snippet != null) null else ({
-                Text(
-                    metaText(item),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }),
+            supportingContent = if (compact || snippet != null) null else details,
             trailingContent = {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -1107,16 +1116,11 @@ internal fun FileRow(
                 }
             }
         ) {
-            if (snippet == null) headline() else {
-                // The default three-line list token reserves a fixed 88dp even
-                // for a compact excerpt. Measure the actual title and two lines
-                // together instead, retaining the normal touch target and shapes.
-                Column {
-                    headline()
-                    Text(snippet, style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 2, overflow = TextOverflow.Ellipsis)
-                }
+            if (!compact && snippet == null) headline() else {
+                // Measure the real text instead of reserving the two/three-line
+                // token height. Keep typography, horizontal insets and the 40dp
+                // leading target; the interactive list item still grows for font scale.
+                Column { headline(); details() }
             }
         }
     }
@@ -1135,6 +1139,7 @@ private fun FileGridCard(
     onDropUris: ((List<Uri>, File, () -> Unit) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
+    val compact = LocalCompactBrowserRows.current
     val context = LocalContext.current
     val interactionSource = remember { MutableInteractionSource() }
     val hovered by interactionSource.collectIsHoveredAsState()
@@ -1183,7 +1188,11 @@ private fun FileGridCard(
         shape = shape,
         modifier = Modifier
             .fillMaxWidth()
-            .then(if (equalShapes) Modifier.height(120.dp) else Modifier)
+            .then(when {
+                equalShapes && compact -> Modifier.heightIn(min = 104.dp)
+                equalShapes -> Modifier.height(120.dp)
+                else -> Modifier
+            })
             .clip(shape)
             .hoverable(interactionSource)
             .desktopFileDragSource(
@@ -1198,20 +1207,20 @@ private fun FileGridCard(
             modifier = if (equalShapes) {
                 Modifier
                     .fillMaxSize()
-                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                    .padding(horizontal = 12.dp, vertical = if (compact) 6.dp else 10.dp)
             } else {
-                Modifier.padding(14.dp)
+                Modifier.padding(if (compact) 10.dp else 14.dp)
             },
             verticalArrangement = if (equalShapes) {
-                Arrangement.spacedBy(6.dp, Alignment.CenterVertically)
+                Arrangement.spacedBy(if (compact) 4.dp else 6.dp, Alignment.CenterVertically)
             } else {
-                Arrangement.spacedBy(8.dp)
+                Arrangement.spacedBy(if (compact) 4.dp else 8.dp)
             },
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Box(
                 modifier = Modifier
-                    .size(52.dp)
+                    .size(if (compact) 40.dp else 52.dp)
                     .clip(CircleShape)
                     .background(MaterialTheme.colorScheme.surfaceContainerHighest),
                 contentAlignment = Alignment.Center
@@ -1219,7 +1228,7 @@ private fun FileGridCard(
                 FileLeadingContent(
                     item = item,
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    iconModifier = Modifier.size(26.dp),
+                    iconModifier = Modifier.size(if (compact) 24.dp else 26.dp),
                     enableThumbnails = enableThumbnails
                 )
             }

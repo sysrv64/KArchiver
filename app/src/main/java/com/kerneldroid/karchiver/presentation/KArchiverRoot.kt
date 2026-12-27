@@ -143,6 +143,7 @@ import com.kerneldroid.karchiver.presentation.browser.LocalOpenElevation
 import com.kerneldroid.karchiver.presentation.browser.LocalApkSvgPreviews
 import com.kerneldroid.karchiver.presentation.browser.GlimpseReadAccess
 import com.kerneldroid.karchiver.presentation.browser.LocalGlimpseReadAccess
+import com.kerneldroid.karchiver.presentation.browser.LocalCompactBrowserRows
 import com.kerneldroid.karchiver.presentation.browser.LocalQuickIconSelect
 import com.kerneldroid.karchiver.presentation.browser.BrowserViewModel
 import com.kerneldroid.karchiver.presentation.browser.SearchSettings
@@ -1071,6 +1072,7 @@ internal fun AppShell(
         LocalApkSvgPreviews provides (settings?.apkSvgPreviews != false),
         LocalGlimpseReadAccess provides glimpseAccess,
         LocalQuickIconSelect provides (settings?.quickIconSelect == true),
+        LocalCompactBrowserRows provides (settings?.compactBrowserRows == true),
         com.kerneldroid.karchiver.presentation.components.LocalTranslucentFab provides (settings?.translucentFab == true)
     ) {
     Surface(
