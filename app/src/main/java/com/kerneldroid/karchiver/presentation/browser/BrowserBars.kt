@@ -68,7 +68,7 @@ internal fun BrowserTopBar(
     current: File,
     itemCount: Int,
     canGoUp: Boolean,
-    paneLabel: String? = null,
+    volumes: List<AppVolume> = emptyList(),
     onNavigateUp: () -> Unit,
     showMenuButton: Boolean = true,
     onOpenDrawer: () -> Unit,
@@ -100,8 +100,8 @@ internal fun BrowserTopBar(
                     .padding(end = 8.dp)
             ) {
                 Text(
-                    text = if (paneLabel == null) current.name.ifEmpty { "/" }
-                    else stringResource(R.string.dual_pane_title, paneLabel, current.name.ifEmpty { "/" }),
+                    text = browserFolderTitle(current, volumes, Environment.getExternalStorageDirectory(),
+                        stringResource(R.string.browser_internal_storage)),
                     style = MaterialTheme.typography.titleLarge,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis

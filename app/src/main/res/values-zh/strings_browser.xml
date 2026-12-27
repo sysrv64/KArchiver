@@ -301,4 +301,5 @@
     <string name="dual_resize">调整分栏大小</string>
     <string name="dual_pane_title">%1$s · %2$s</string>
     <string name="dual_search_stopped">搜索已停止。切换到该文件夹后重新搜索。</string>
+    <string name="dual_switch_folder">切换到 %1$s</string>
 </resources>

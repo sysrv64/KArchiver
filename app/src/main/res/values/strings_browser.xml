@@ -316,4 +316,5 @@
     <string name="dual_resize">Resize folders</string>
     <string name="dual_pane_title">%1$s · %2$s</string>
     <string name="dual_search_stopped">Search stopped. Activate this folder to search again.</string>
+    <string name="dual_switch_folder">Switch to %1$s</string>
 </resources>

@@ -73,7 +73,9 @@ internal fun dualPaneMetrics(width: Float, height: Float, fontScale: Float): Dua
     val horizontal = width >= 680f * font.coerceAtMost(1.4f) && height >= 224f * font
     val minimum = if (horizontal) 260f * font.coerceAtMost(1.4f) else 190f * font
     val available = ((if (horizontal) width else height) - 48f).coerceAtLeast(1f)
-    return DualPaneMetrics(horizontal, available >= minimum * 2f,
+    val crossAxis = if (horizontal) height else width
+    // The two actions and the grabber must keep real 48dp targets.
+    return DualPaneMetrics(horizontal, available >= minimum * 2f && crossAxis >= 144f,
         (minimum / available).coerceIn(DUAL_SPLIT_MIN, 0.5f))
 }
 

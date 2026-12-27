@@ -626,7 +626,7 @@ fun BrowserScreen(
                             Column {
                                 BrowserTopBar(
                                     current = state.currentDir,
-                                    paneLabel = if (splitEnabled) pair.active.name else null,
+                                    volumes = volumes,
                                     itemCount = state.items.size,
                                     canGoUp = vm.showsUpArrow(),
                                     onNavigateUp = { vm.navigateUp() },
@@ -708,8 +708,8 @@ fun BrowserScreen(
             state.query.isBlank() && searchHistory.isNotEmpty() -> 1 // Search history chips
             else -> 2 // Collapsed during active search query
         }
-        LaunchedEffect(chipMode) {
-            if (chipMode == 1) {
+        LaunchedEffect(chipMode, splitEnabled) {
+            if (!splitEnabled && chipMode == 1) {
                 when {
                     state.viewMode == ViewMode.LIST && adaptive.isExpanded ->
                         tabletGridState.scrollToItem(0)
@@ -854,10 +854,10 @@ fun BrowserScreen(
             val accessBannerIssue = state.accessIssue
             val hasAccessBanner = accessBannerIssue != null && state.items.isNotEmpty()
             val listHeaderContent: (@Composable () -> Unit)? = when {
-                browserHasListHeader(chipMode != 2, hasSearchStatus, hasAccessBanner) -> {
+                browserHasListHeader(!splitEnabled && chipMode != 2, hasSearchStatus, hasAccessBanner) -> {
                     {
                         Column(Modifier.fillMaxWidth()) {
-                            if (chipMode != 2) browserChipsHeader()
+                            if (!splitEnabled && chipMode != 2) browserChipsHeader()
                             if (hasAccessBanner && accessBannerIssue != null) {
                                 AccessIssueBanner(
                                     issue = accessBannerIssue,
@@ -1192,10 +1192,15 @@ fun BrowserScreen(
         }
         }
         if (splitEnabled) {
-            DualPaneLayout(
-                modifier = Modifier.fillMaxSize().padding(padding),
+            Column(Modifier.fillMaxSize().padding(padding)) {
+                // The standard filter/history strip belongs to the one app bar,
+                // never to whichever of the two folders happens to be active.
+                Box(Modifier.fillMaxWidth().padding(horizontal = 12.dp).testTag(DualGlobalChipsTag)) { browserChipsHeader() }
+                DualPaneLayout(
+                modifier = Modifier.weight(1f).fillMaxWidth(),
                 state = state,
                 pair = pair,
+                volumes = volumes,
                 canSwitch = canSwitchPane,
                 onActivate = ::activatePane,
                 activeContent = activeContent,
@@ -1275,7 +1280,8 @@ fun BrowserScreen(
                         }
                     }
                 }
-            )
+                )
+            }
         } else Box(Modifier.fillMaxSize().padding(padding)) { activeContent() }
     }
 

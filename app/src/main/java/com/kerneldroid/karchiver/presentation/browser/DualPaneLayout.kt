@@ -1,37 +1,64 @@
+@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class, androidx.compose.material3.ExperimentalMaterial3ExpressiveApi::class)
+
 package com.kerneldroid.karchiver.presentation.browser
 
+import android.os.Environment
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.material3.IconButton
+import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
-import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.kerneldroid.karchiver.R
+import com.kerneldroid.karchiver.data.storage.AppVolume
+import com.kerneldroid.karchiver.presentation.components.AppSymbol
 import com.kerneldroid.karchiver.presentation.components.AppSymbols
 import com.kerneldroid.karchiver.presentation.components.Icon
+import com.kerneldroid.karchiver.ui.theme.KArchiverMotion
+import com.kerneldroid.karchiver.ui.theme.LocalMicroAnimationsEnabled
+
+private val DualControlExtent = 48.dp
+internal const val DualGripTag = "dual-grip"
+internal const val DualDockTag = "dual-dock"
+internal const val DualGlobalChipsTag = "dual-global-chips"
+internal const val DualPaneATag = "dual-pane-a"
+internal const val DualPaneBTag = "dual-pane-b"
 
 @Composable
 internal fun DualPaneLayout(
     modifier: Modifier,
     state: BrowserUiState,
     pair: DualBrowserState,
+    volumes: List<AppVolume> = emptyList(),
     canSwitch: Boolean,
     onActivate: (BrowserPane) -> Boolean,
     activeContent: @Composable () -> Unit,
@@ -41,13 +68,14 @@ internal fun DualPaneLayout(
     var requested by rememberSaveable { mutableStateOf(false) }
     var ratio by rememberSaveable { mutableStateOf(0.5f) }
     var dragRatio by remember { mutableFloatStateOf(0.5f) }
+    var resizing by remember { mutableStateOf(false) }
+    val motion = LocalMicroAnimationsEnabled.current
+    val haptics = LocalHapticFeedback.current
     BoxWithConstraints(modifier) {
         val metrics = dualPaneMetrics(maxWidth.value, maxHeight.value, LocalDensity.current.fontScale)
         val horizontal = metrics.horizontal
-        val divider = 48.dp
-        val usable = ((if (horizontal) maxWidth else maxHeight) - divider).coerceAtLeast(1.dp)
-        val canExpand = metrics.canExpand
-        val expanded = requested && canExpand
+        val usable = ((if (horizontal) maxWidth else maxHeight) - DualControlExtent).coerceAtLeast(1.dp)
+        val expanded = requested && metrics.canExpand
         val minimumRatio = metrics.minRatio
         val effectiveRatio = dualSplitRatio(ratio, minimumRatio)
         val density = LocalDensity.current
@@ -56,128 +84,266 @@ internal fun DualPaneLayout(
         val latestActivate by rememberUpdatedState(onActivate)
         val latestActive by rememberUpdatedState(pair.active)
         val latestCanSwitch by rememberUpdatedState(canSwitch)
-        val latestRatio by rememberUpdatedState(effectiveRatio)
         val activeTitle = stringResource(R.string.dual_active_pane)
-        val otherTitle = stringResource(R.string.dual_inactive_pane)
         val expandTitle = stringResource(R.string.dual_expand)
         val collapseTitle = stringResource(R.string.dual_collapse)
         val resizeTitle = stringResource(R.string.dual_resize)
+        val switchTitle = stringResource(R.string.dual_switch_folder, other.currentDir.absolutePath)
+        val internalRoot = Environment.getExternalStorageDirectory()
+        val internalLabel = stringResource(R.string.browser_internal_storage)
+        val folderName = browserFolderTitle(other.currentDir, volumes, internalRoot, internalLabel)
+        val activeLocation = browserFolderTitle(state.currentDir, volumes, internalRoot, internalLabel)
+        val activeDescription = stringResource(R.string.dual_pane_title, activeTitle, activeLocation)
 
-        fun activateAndFold(pane: BrowserPane) {
-            if (pane == latestActive || latestCanSwitch && latestActivate(pane)) requested = false
+        // Geometry is intentionally calm/non-overshooting; the smaller color and
+        // grip effects use the same expressive motion tokens as the rest of the app.
+        val rawExpansion by animateFloatAsState(
+            targetValue = if (expanded) 1f else 0f,
+            animationSpec = if (motion) spring(dampingRatio = Spring.DampingRatioNoBouncy,
+                stiffness = 520f, visibilityThreshold = 0.001f) else snap(), label = "dualExpansion"
+        )
+        val expansion = rawExpansion.coerceIn(0f, 1f)
+        val animatedRatio by animateFloatAsState(
+            targetValue = effectiveRatio,
+            animationSpec = if (motion && !resizing) KArchiverMotion.snappyFloat else snap(),
+            label = "dualRatio"
+        )
+        val latestRatio by rememberUpdatedState(dualSplitRatio(animatedRatio, minimumRatio))
+        val seamReady = expanded && expansion >= 0.999f
+        val dockReady = !expanded && expansion <= 0.001f
+        val latestSeamReady by rememberUpdatedState(seamReady)
+        LaunchedEffect(seamReady) { if (!seamReady) resizing = false }
+        val activeMarker by animateFloatAsState(
+            if (pair.active == BrowserPane.A) -1f else 1f,
+            if (motion) KArchiverMotion.snappyFloat else snap(), label = "dualActiveMarker"
+        )
+        val gripLength by animateDpAsState(
+            if (resizing) 34.dp else 26.dp,
+            if (motion) KArchiverMotion.liquidCorner else snap(), label = "dualGripLength"
+        )
+        val gripTint by animateColorAsState(
+            if (resizing) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+            if (motion) KArchiverMotion.liquidColor else snap(), label = "dualGripTint"
+        )
+
+        fun switchPane(pane: BrowserPane): Boolean {
+            if (pane == latestActive) return true
+            if (!latestCanSwitch || !latestActivate(pane)) return false
+            haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
+            return true
+        }
+        fun fold() {
+            requested = false
+            haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
+        }
+        fun expand() {
+            if (metrics.canExpand) {
+                requested = true
+                haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
+            }
         }
 
+        // A collapsed switch has a restrained enter effect; never duplicate an
+        // active list or its VM callbacks in an AnimatedContent outgoing subtree.
+        val swap = remember { Animatable(1f) }
+        var previousActive by remember { mutableStateOf(pair.active) }
+        LaunchedEffect(pair.active, motion) {
+            val changed = previousActive != pair.active
+            previousActive = pair.active
+            if (changed && motion && !expanded && expansion < 0.05f) {
+                swap.snapTo(0f)
+                swap.animateTo(1f, KArchiverMotion.snappyFloat)
+            } else swap.snapTo(1f)
+        }
+        val swapDirection = (if (pair.active == BrowserPane.A) -1f else 1f) *
+            (if (LocalLayoutDirection.current == LayoutDirection.Rtl) -1f else 1f)
+        val swapDistance = with(density) { 12.dp.toPx() }
         val latestActiveBody by rememberUpdatedState(activeContent)
         val latestInactiveBody by rememberUpdatedState(inactiveContent)
-        // Preserve the actual composed list/selection state while changing physical placement.
         val activeBody = remember { movableContentOf { latestActiveBody() } }
         val inactiveBody = remember { movableContentOf { pane: BrowserUiState -> latestInactiveBody(pane) } }
-        val header: @Composable (BrowserPane, BrowserUiState, Boolean) -> Unit = { pane, snapshot, active ->
-            Surface(
-                color = if (active) MaterialTheme.colorScheme.secondaryContainer
-                    else MaterialTheme.colorScheme.surfaceContainer,
-                contentColor = if (active) MaterialTheme.colorScheme.onSecondaryContainer
-                    else MaterialTheme.colorScheme.onSurface,
-                shape = RoundedCornerShape(16.dp),
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp)
-                    .semantics { selected = active; stateDescription = if (active) activeTitle else otherTitle }
-                    .clickable(enabled = !active && canSwitch) { onActivate(pane) }
-            ) {
-                Row(Modifier.heightIn(min = 48.dp).padding(horizontal = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically) {
-                    Text(pane.name, style = MaterialTheme.typography.labelLarge)
-                    Spacer(Modifier.width(10.dp))
-                    Column(Modifier.weight(1f).padding(vertical = 4.dp)) {
-                        Text(snapshot.currentDir.name.ifBlank { "/" },
-                            style = MaterialTheme.typography.titleSmall, maxLines = 1,
-                            overflow = TextOverflow.Ellipsis)
-                        Text(snapshot.query.takeIf { it.isNotBlank() } ?: snapshot.currentDir.absolutePath,
-                            style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                    if (active && expanded) IconButton(onClick = { requested = false }) {
-                        Icon(AppSymbols.Close, collapseTitle)
-                    }
-                }
-            }
-        }
-        val paneContent: @Composable (BrowserPane, Modifier) -> Unit = { pane, paneModifier ->
+
+        val paneContent: @Composable (BrowserPane) -> Unit = { pane ->
             val active = pane == pair.active
-            Column(paneModifier.clip(RoundedCornerShape(16.dp))) {
-                header(pane, if (active) state else other, active)
-                Box(Modifier.weight(1f).fillMaxWidth()) {
-                    if (active) activeBody() else inactiveBody(other)
-                }
+            Box(Modifier.fillMaxSize().clipToBounds()
+                .testTag(if (pane == BrowserPane.A) DualPaneATag else DualPaneBTag)
+                .then(if (active) Modifier.graphicsLayer {
+                    val v = swap.value.coerceIn(0f, 1f)
+                    alpha = 0.78f + 0.22f * v
+                    translationX = swapDistance * swapDirection * (1f - v)
+                } else if (expansion < 0.999f) Modifier.clearAndSetSemantics { }
+                    .graphicsLayer { alpha = expansion } else Modifier)) {
+                if (active) activeBody()
+                else if (expansion > 0.001f) inactiveBody(other)
             }
         }
-        val handle: @Composable (Modifier) -> Unit = { base ->
+        val otherArrow = when {
+            horizontal && pair.active == BrowserPane.A -> AppSymbols.ChevronRight
+            horizontal -> AppSymbols.ArrowBack
+            pair.active == BrowserPane.A -> AppSymbols.ArrowDownward
+            else -> AppSymbols.ArrowUpward
+        }
+        val foldArrow = when {
+            horizontal && pair.active == BrowserPane.A -> AppSymbols.ArrowBack
+            horizontal -> AppSymbols.ChevronRight
+            pair.active == BrowserPane.A -> AppSymbols.ArrowUpward
+            else -> AppSymbols.ArrowDownward
+        }
+        val seamSwitch: @Composable (Modifier) -> Unit = { base ->
+            if (horizontal) DualIconAction(otherArrow, switchTitle, seamReady && canSwitch, base) {
+                switchPane(pair.active.other())
+            } else FolderSwitch(folderName, switchTitle, otherArrow, seamReady && canSwitch, base) {
+                switchPane(pair.active.other())
+            }
+        }
+        val handle: @Composable () -> Unit = {
             val drag = rememberDraggableState { delta ->
-                dragRatio = (dragRatio + delta / maxPx).coerceIn(0f, 1f)
-                ratio = dualSplitRatio(dragRatio, minimumRatio)
+                val next = dualDragPosition(dragRatio, delta, maxPx, minimumRatio)
+                dragRatio = next.raw
+                ratio = next.visible
             }
             Box(
-                base.clip(RoundedCornerShape(24.dp)).background(MaterialTheme.colorScheme.surfaceContainer)
+                Modifier.size(DualControlExtent).testTag(DualGripTag)
+                    .clip(CircleShape)
+                    .then(if (resizing) Modifier.background(MaterialTheme.colorScheme.surfaceContainerHigh) else Modifier)
                     .semantics {
                         contentDescription = resizeTitle
+                        stateDescription = activeDescription
                         progressBarRangeInfo = ProgressBarRangeInfo(effectiveRatio, minimumRatio..(1f - minimumRatio))
-                        setProgress { ratio = dualSplitRatio(it, minimumRatio); true }
-                        customActions = listOf(
-                            CustomAccessibilityAction(collapseTitle) { requested = false; true }
-                        )
+                        if (seamReady) {
+                            setProgress { ratio = dualSplitRatio(it, minimumRatio); true }
+                            customActions = listOf(CustomAccessibilityAction(collapseTitle) { fold(); true }) +
+                                if (canSwitch) listOf(CustomAccessibilityAction(switchTitle) { switchPane(pair.active.other()) }) else emptyList()
+                        } else disabled()
                     }
                     .draggable(
                         drag, if (horizontal) Orientation.Horizontal else Orientation.Vertical,
-                        reverseDirection = reverse,
-                        onDragStarted = { dragRatio = latestRatio },
-                        onDragStopped = { dualCollapseTarget(dragRatio)?.let(::activateAndFold) }
-                    ).clickable { requested = false },
+                        enabled = seamReady, reverseDirection = reverse,
+                        onDragStarted = {
+                            dragRatio = latestRatio
+                            ratio = dragRatio
+                            resizing = true
+                        },
+                        onDragStopped = {
+                            resizing = false
+                            if (latestSeamReady) dualCollapseTarget(dragRatio)?.let { target ->
+                                if (switchPane(target)) fold()
+                            }
+                        }
+                    ).clickable(enabled = seamReady, onClickLabel = collapseTitle, onClick = ::fold),
                 contentAlignment = Alignment.Center
             ) {
-                Box(Modifier.size(if (horizontal) 4.dp else 30.dp, if (horizontal) 30.dp else 4.dp)
-                    .clip(RoundedCornerShape(50)).background(MaterialTheme.colorScheme.onSurfaceVariant))
+                // A tiny rounded grabber plus a dot indicating the active side.
+                // The 48dp target is transparent, not a full-width surface.
+                Box(Modifier.size(if (horizontal) 4.dp else gripLength,
+                    if (horizontal) gripLength else 4.dp).clip(CircleShape).background(gripTint))
+                Box(Modifier.offset(
+                    x = if (horizontal) (10 * activeMarker).dp else 0.dp,
+                    y = if (horizontal) 0.dp else (10 * activeMarker).dp
+                ).size(5.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary))
             }
         }
-        if (expanded) {
-            if (horizontal) Row(Modifier.fillMaxSize()) {
-                paneContent(BrowserPane.A, Modifier.weight(effectiveRatio).fillMaxHeight())
-                handle(Modifier.width(divider).fillMaxHeight())
-                paneContent(BrowserPane.B, Modifier.weight(1f - effectiveRatio).fillMaxHeight())
-            } else Column(Modifier.fillMaxSize()) {
-                paneContent(BrowserPane.A, Modifier.weight(effectiveRatio).fillMaxWidth())
-                handle(Modifier.height(divider).fillMaxWidth())
-                paneContent(BrowserPane.B, Modifier.weight(1f - effectiveRatio).fillMaxWidth())
+        val seamBody: @Composable () -> Unit = {
+            if (horizontal) Column(Modifier.requiredWidth(DualControlExtent).fillMaxHeight(),
+                horizontalAlignment = Alignment.CenterHorizontally) {
+                seamSwitch(Modifier.size(DualControlExtent))
+                Box(Modifier.weight(1f), contentAlignment = Alignment.Center) { handle() }
+                DualIconAction(foldArrow, collapseTitle, seamReady) { fold() }
+            } else Row(Modifier.fillMaxWidth().requiredHeight(DualControlExtent),
+                verticalAlignment = Alignment.CenterVertically) {
+                seamSwitch(Modifier.weight(1f))
+                handle()
+                Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
+                    DualIconAction(foldArrow, collapseTitle, seamReady) { fold() }
+                }
             }
-        } else Column(Modifier.fillMaxSize()) {
-            Box(Modifier.weight(1f).fillMaxWidth()) { activeBody() }
-            Surface(
-                shape = RoundedCornerShape(22.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)
-            ) {
-                Row(Modifier.heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Row(Modifier.weight(1f).clickable(enabled = canSwitch) { onActivate(pair.active.other()) }
-                        .semantics { stateDescription = otherTitle }
-                        .padding(horizontal = 14.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text(pair.active.other().name, style = MaterialTheme.typography.labelLarge)
-                        Spacer(Modifier.width(12.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(other.currentDir.name.ifBlank { "/" },
-                                style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(other.currentDir.absolutePath,
-                                style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        val dockBody: @Composable () -> Unit = {
+            Row(Modifier.fillMaxWidth().requiredHeight(DualControlExtent).padding(horizontal = 8.dp),
+                horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+                // One modest tonal capsule instead of a second app bar.
+                Surface(shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    modifier = Modifier.widthIn(max = 280.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        FolderSwitch(folderName, switchTitle, AppSymbols.FolderOpen,
+                            dockReady && canSwitch, Modifier.weight(1f, fill = false)) {
+                            switchPane(pair.active.other())
                         }
-                    }
-                    if (canExpand) {
-                        var travel by remember { mutableFloatStateOf(0f) }
-                        val drag = rememberDraggableState { travel += it }
-                        IconButton(onClick = { requested = true },
-                            modifier = Modifier.draggable(drag, Orientation.Vertical,
-                                onDragStarted = { travel = 0f },
-                                onDragStopped = { if (travel < -16f) requested = true })) {
-                            Icon(AppSymbols.KeyboardArrowUp, expandTitle)
+                        if (metrics.canExpand) {
+                            var travel by remember { mutableFloatStateOf(0f) }
+                            val threshold = with(density) { 24.dp.toPx() }
+                            val drag = rememberDraggableState { travel += it }
+                            DualIconAction(AppSymbols.KeyboardArrowUp, expandTitle, dockReady,
+                                Modifier.draggable(drag, Orientation.Vertical, enabled = dockReady,
+                                    onDragStarted = { travel = 0f },
+                                    onDragStopped = { if (travel < -threshold) expand() })) { expand() }
                         }
                     }
                 }
             }
+        }
+
+        // A/B, seam and bottom dock stay in one layout. Taking space from the
+        // dock while revealing the seam lets both physical active panes expand
+        // from the same full viewport, including B in a vertical split.
+        Layout(
+            content = {
+                paneContent(BrowserPane.A)
+                paneContent(BrowserPane.B)
+                Box(Modifier.fillMaxSize().clipToBounds().graphicsLayer { alpha = expansion }
+                    .then(if (!seamReady) Modifier.clearAndSetSemantics { } else Modifier),
+                    contentAlignment = Alignment.Center) {
+                    if (expansion > 0.001f) seamBody()
+                }
+                Box(Modifier.fillMaxSize().clipToBounds().testTag(DualDockTag)
+                    .graphicsLayer { alpha = 1f - expansion }
+                    .then(if (!dockReady) Modifier.clearAndSetSemantics { } else Modifier),
+                    contentAlignment = Alignment.Center) {
+                    if (expansion < 0.999f) dockBody()
+                }
+            }, modifier = Modifier.fillMaxSize()
+        ) { measurables, constraints ->
+            val frame = dualPaneFrame(constraints.maxWidth, constraints.maxHeight, horizontal,
+                expansion, pair.active, dualSplitRatio(animatedRatio, minimumRatio), DualControlExtent.roundToPx())
+            val slots = listOf(frame.a, frame.b, frame.seam, frame.dock)
+            val placeables = measurables.zip(slots).map { (measurable, slot) ->
+                measurable.measure(Constraints.fixed(slot.width, slot.height))
+            }
+            layout(constraints.maxWidth, constraints.maxHeight) {
+                placeables.zip(slots).forEach { (placeable, slot) -> placeable.placeRelative(slot.x, slot.y) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DualIconAction(symbol: AppSymbol, label: String, enabled: Boolean,
+    modifier: Modifier = Modifier, onClick: () -> Unit) {
+    TooltipBox(
+        positionProvider = TooltipDefaults.rememberTooltipPositionProvider(TooltipAnchorPosition.Below),
+        tooltip = { PlainTooltip { Text(label) } }, state = rememberTooltipState()
+    ) {
+        IconButton(onClick = onClick, enabled = enabled, modifier = modifier.size(DualControlExtent)) {
+            Icon(symbol, label, Modifier.size(20.dp))
+        }
+    }
+}
+
+@Composable
+private fun FolderSwitch(name: String, label: String, symbol: AppSymbol, enabled: Boolean,
+    modifier: Modifier = Modifier, onClick: () -> Unit) {
+    TooltipBox(
+        positionProvider = TooltipDefaults.rememberTooltipPositionProvider(TooltipAnchorPosition.Below),
+        tooltip = { PlainTooltip { Text(label) } }, state = rememberTooltipState(), modifier = modifier
+    ) {
+        TextButton(
+            onClick = onClick, enabled = enabled,
+            modifier = Modifier.heightIn(min = DualControlExtent).semantics { contentDescription = label },
+            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+        ) {
+            Icon(symbol, null, Modifier.size(18.dp))
+            Spacer(Modifier.width(6.dp))
+            Text(name, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }

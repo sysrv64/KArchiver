@@ -1,0 +1,111 @@
+package com.kerneldroid.karchiver
+
+import android.content.Context
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.ViewModelStoreOwner
+import androidx.test.core.app.ApplicationProvider
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.kerneldroid.karchiver.presentation.browser.*
+import com.kerneldroid.karchiver.ui.theme.KArchiverTheme
+import java.io.File
+import java.util.UUID
+import kotlin.math.abs
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import org.junit.Assert.*
+import org.junit.Assume.assumeTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/** Real browser entry point: the same toolbar/chips and lists, with isolated pane navigation. */
+@OptIn(ExperimentalTestApi::class)
+@RunWith(AndroidJUnit4::class)
+class DualLayoutInstrumentedTest {
+    @get:Rule val compose = createComposeRule()
+
+    @Test fun ordinaryToolbarAndGlobalChipsSurviveSwitchResizeAndBothEdgeFolds() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val root = File(requireNotNull(context.getExternalFilesDir(null)), "dual-layout-${UUID.randomUUID()}")
+        val a = File(root, "first")
+        val b = File(root, "second")
+        val owner = object : ViewModelStoreOwner { override val viewModelStore = ViewModelStore() }
+        try {
+            assertTrue(a.mkdirs())
+            assertTrue(b.mkdir())
+            repeat(25) { File(a, "first-$it.txt").writeText("a"); File(b, "second-$it.txt").writeText("b") }
+            val vm = runBlocking { withContext(Dispatchers.Main) {
+                ViewModelProvider(owner, ViewModelProvider.NewInstanceFactory())[BrowserViewModel::class.java].also {
+                    it.initialize(root.absolutePath, hideHidden = false, appContext = context)
+                    withTimeout(10_000) { it.state.first { state -> !state.isLoading && state.items.size == 2 } }
+                }
+            } }
+            compose.setContent { KArchiverTheme(dynamicColor = false, microAnimations = false) {
+                BrowserScreen(vm = vm, dualMode = true, barLifted = false, onOpenDrawer = {})
+            } }
+            compose.waitUntil(10_000) { vm.dualBrowser.value.inactive?.isLoading == false }
+            compose.onNodeWithText(a.name).performClick()
+            compose.waitUntil(10_000) { vm.state.value.currentDir == a && !vm.state.value.isLoading }
+            compose.onNodeWithContentDescription(context.getString(R.string.dual_switch_folder, root.absolutePath)).performClick()
+            compose.waitUntil(10_000) { vm.state.value.currentDir == root && !vm.state.value.isLoading }
+            compose.onNodeWithText(b.name).performClick()
+            compose.waitUntil(10_000) { vm.state.value.currentDir == b && !vm.state.value.isLoading }
+            val expand = context.getString(R.string.dual_expand)
+            assumeTrue("Viewport too small for accessible split", compose.onAllNodesWithContentDescription(expand).fetchSemanticsNodes().isNotEmpty())
+            compose.onNodeWithContentDescription(expand).performClick()
+            val paneA = compose.onNodeWithTag(DualPaneATag).assertIsDisplayed()
+            val paneB = compose.onNodeWithTag(DualPaneBTag).assertIsDisplayed()
+            val chips = compose.onNodeWithTag(DualGlobalChipsTag).assertIsDisplayed()
+            val chipBottom = chips.fetchSemanticsNode().boundsInRoot.bottom
+            assertTrue(chipBottom <= minOf(paneA.fetchSemanticsNode().boundsInRoot.top, paneB.fetchSemanticsNode().boundsInRoot.top) + 1f)
+            compose.onNodeWithText(b.name).assertIsDisplayed()
+            compose.onNodeWithText("B · ${b.name}").assertDoesNotExist()
+            assertEquals(1, compose.onAllNodesWithText(context.getString(R.string.library_filter_archives)).fetchSemanticsNodes().size)
+
+            val grip = compose.onNodeWithTag(DualGripTag).assertIsDisplayed()
+            val initialA = paneA.fetchSemanticsNode().boundsInRoot
+            val initialB = paneB.fetchSemanticsNode().boundsInRoot
+            val horizontal = abs(initialA.top - initialB.top) < 1f
+            val usable = if (horizontal) initialA.width + initialB.width else initialA.height + initialB.height
+            val rtl = horizontal && context.resources.configuration.layoutDirection == android.view.View.LAYOUT_DIRECTION_RTL
+            fun sizeA(): Float = paneA.fetchSemanticsNode().boundsInRoot.run { if (horizontal) width else height }
+            fun drag(logicalDelta: Float) {
+                val d = if (rtl) -logicalDelta else logicalDelta
+                grip.performTouchInput {
+                    val end = if (horizontal) Offset(center.x + d, center.y) else Offset(center.x, center.y + d)
+                    swipe(center, end, durationMillis = 500)
+                }
+                compose.waitForIdle()
+            }
+            val initial = sizeA()
+            // A modest drag should resize in both directions, without folding.
+            drag(-usable * .08f)
+            val smaller = sizeA()
+            assertTrue("Dragging up/left must move the divider", smaller < initial)
+            drag(usable * .16f)
+            assertTrue("Dragging down/right must move the divider", sizeA() > smaller)
+            // Both edge folds: first keep B, then activate A and fold there.
+            drag((.08f - sizeA() / usable) * usable)
+            compose.onNodeWithTag(DualDockTag).assertIsDisplayed()
+            assertEquals(BrowserPane.B, vm.dualBrowser.value.active)
+            compose.onNodeWithContentDescription(expand).performClick()
+            grip.assertIsDisplayed()
+            drag((.92f - sizeA() / usable) * usable)
+            compose.onNodeWithTag(DualDockTag).assertIsDisplayed()
+            assertEquals(BrowserPane.A, vm.dualBrowser.value.active)
+            assertEquals(a, vm.state.value.currentDir)
+            compose.onNodeWithText("A · ${a.name}").assertDoesNotExist()
+            chips.assertIsDisplayed()
+        } finally {
+            runBlocking { withContext(Dispatchers.Main) { owner.viewModelStore.clear() } }
+            root.deleteRecursively()
+        }
+    }
+}
