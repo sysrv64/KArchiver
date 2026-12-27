@@ -232,6 +232,8 @@ class FileSystemRepositoryAuditFixesTest {
             override suspend fun deleteRecursively(targets: List<File>): Boolean = false
             override suspend fun copyInto(src: File, dst: File): Boolean {
                 stagingObservedDuringCopy = TaskManager.isStaging(taskId)
+                // A successful elevated stage must actually contain the incoming payload.
+                dst.writeText("content")
                 return true
             }
             override suspend fun mkdirs(dir: File): Boolean = true
@@ -239,6 +241,7 @@ class FileSystemRepositoryAuditFixesTest {
         }
         val repo = FileSystemRepository().apply {
             elevatedScopes = ElevatedScopes(androidData = true, systemPaths = true, writeAccess = true)
+            tempDir = tmp.newFolder("staging-cache")
         }
 
         // Force nativeCopy to fail by pointing at a non-existent source so elevated fallback runs
@@ -252,6 +255,7 @@ class FileSystemRepositoryAuditFixesTest {
                 taskId = taskId
             )
             assertTrue(res.isSuccess)
+            assertEquals("content", File(dstDir, missingSrc.name).readText())
             assertTrue("TaskManager.isStaging must be true during elevated copy", stagingObservedDuringCopy)
             assertFalse("TaskManager.isStaging must clear after elevated copy", TaskManager.isStaging(taskId))
         } finally {
