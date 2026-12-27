@@ -7,14 +7,16 @@
 package com.kerneldroid.karchiver.presentation.trash
 
 import com.kerneldroid.karchiver.presentation.components.AppSymbols
+import com.kerneldroid.karchiver.presentation.components.FluidSelectionBadge
+import com.kerneldroid.karchiver.presentation.components.GridCornerMenuButton
 import com.kerneldroid.karchiver.presentation.components.Icon
 import com.kerneldroid.karchiver.presentation.components.LibraryOpenFolderItem
-import com.kerneldroid.karchiver.presentation.components.LibraryOpenFolderMenu
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
@@ -69,8 +71,19 @@ import androidx.compose.material3.Surface
 import com.kerneldroid.karchiver.presentation.components.DismissibleSnackbarHost
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import com.kerneldroid.karchiver.presentation.browser.CompactBrowserGridMinimum
+import com.kerneldroid.karchiver.presentation.browser.CompactBrowserListPadding
+import com.kerneldroid.karchiver.presentation.browser.CompactBrowserMinimumRow
+import com.kerneldroid.karchiver.presentation.browser.CompactBrowserTextGap
+import com.kerneldroid.karchiver.presentation.browser.CompactChipStrip
+import com.kerneldroid.karchiver.presentation.browser.LocalCompactBrowserRows
+import com.kerneldroid.karchiver.presentation.browser.chipIconSize
+import com.kerneldroid.karchiver.presentation.browser.chipSpacing
+import com.kerneldroid.karchiver.presentation.browser.compactChipModifier
+import com.kerneldroid.karchiver.presentation.browser.compactChipTextStyle
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -243,7 +256,9 @@ fun TrashScreen(
                     }
                 },
                 onFailure = { e ->
-                    val message = e.message ?: resources.getString(R.string.library_trash_restore_failed)
+                    val message = if (e is com.kerneldroid.karchiver.data.lowspace.MoltMutationDenied)
+                        resources.getString(com.kerneldroid.karchiver.data.archive.moltMutationMessageRes(e))
+                    else e.message ?: resources.getString(R.string.library_trash_restore_failed)
                     scope.launch { snackbar.showSnackbar(message) }
                 }
             )
@@ -277,7 +292,11 @@ fun TrashScreen(
         vm.deleteForever(entry, elevationMode) { result ->
             val message = result.fold(
                 onSuccess = { resources.getString(R.string.library_trash_deleted) },
-                onFailure = { e -> e.message ?: resources.getString(R.string.library_trash_delete_failed) }
+                onFailure = { e ->
+                    if (e is com.kerneldroid.karchiver.data.lowspace.MoltMutationDenied)
+                        resources.getString(com.kerneldroid.karchiver.data.archive.moltMutationMessageRes(e))
+                    else e.message ?: resources.getString(R.string.library_trash_delete_failed)
+                }
             )
             scope.launch {
                 snackbar.showSnackbar(message)
@@ -486,55 +505,64 @@ fun TrashScreen(
                         // Intentional single-line horizontal scroll keeps the filter strip compact
                         // while edge fades signal additional Trash quick filters off-screen.
                         val chipScroll = rememberScrollState()
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalEdgeFade(chipScroll)
-                                .horizontalScroll(chipScroll)
-                                .padding(vertical = 4.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            FilterChip(
-                                shapes = FilterChipDefaults.shapes(),
-                                selected = selectedChip == TrashChipFilter.LARGE,
-                                onClick = {
-                                    haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
-                                    selectedChip = if (selectedChip == TrashChipFilter.LARGE) null else TrashChipFilter.LARGE
-                                },
-                                label = { Text(stringResource(R.string.library_filter_large), maxLines = 1) },
-                                leadingIcon = { Icon(AppSymbols.Storage, null, Modifier.size(18.dp)) }
-                            )
-                            FilterChip(
-                                shapes = FilterChipDefaults.shapes(),
-                                selected = selectedChip == TrashChipFilter.ARCHIVES,
-                                onClick = {
-                                    haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
-                                    selectedChip = if (selectedChip == TrashChipFilter.ARCHIVES) null else TrashChipFilter.ARCHIVES
-                                },
-                                label = { Text(stringResource(R.string.library_filter_archives), maxLines = 1) },
-                                leadingIcon = { Icon(AppSymbols.FolderZip, null, Modifier.size(18.dp)) }
-                            )
-                            FilterChip(
-                                shapes = FilterChipDefaults.shapes(),
-                                selected = todayOnly,
-                                onClick = {
-                                    haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
-                                    todayOnly = !todayOnly
-                                },
-                                label = { Text(stringResource(R.string.library_recents_filter_today), maxLines = 1) },
-                                leadingIcon = { Icon(AppSymbols.Schedule, null, Modifier.size(18.dp)) }
-                            )
-                            FilterChip(
-                                shapes = FilterChipDefaults.shapes(),
-                                selected = selectedChip == TrashChipFilter.MISSING,
-                                onClick = {
-                                    haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
-                                    selectedChip = if (selectedChip == TrashChipFilter.MISSING) null else TrashChipFilter.MISSING
-                                },
-                                label = { Text(stringResource(R.string.library_trash_filter_missing), maxLines = 1) },
-                                leadingIcon = { Icon(AppSymbols.ErrorOutline, null, Modifier.size(18.dp)) }
-                            )
+                        val compact = LocalCompactBrowserRows.current
+                        CompactChipStrip {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalEdgeFade(chipScroll)
+                                    .horizontalScroll(chipScroll)
+                                    .padding(vertical = if (compact) 0.dp else 4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(chipSpacing(compact)),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                val chipMod = compactChipModifier(compact)
+                                val chipStyle = compactChipTextStyle(compact)
+                                FilterChip(
+                                    modifier = chipMod,
+                                    shapes = FilterChipDefaults.shapes(),
+                                    selected = selectedChip == TrashChipFilter.LARGE,
+                                    onClick = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
+                                        selectedChip = if (selectedChip == TrashChipFilter.LARGE) null else TrashChipFilter.LARGE
+                                    },
+                                    label = { Text(stringResource(R.string.library_filter_large), style = chipStyle, maxLines = 1) },
+                                    leadingIcon = { Icon(AppSymbols.Storage, null, Modifier.size(chipIconSize(compact))) }
+                                )
+                                FilterChip(
+                                    modifier = chipMod,
+                                    shapes = FilterChipDefaults.shapes(),
+                                    selected = selectedChip == TrashChipFilter.ARCHIVES,
+                                    onClick = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
+                                        selectedChip = if (selectedChip == TrashChipFilter.ARCHIVES) null else TrashChipFilter.ARCHIVES
+                                    },
+                                    label = { Text(stringResource(R.string.library_filter_archives), style = chipStyle, maxLines = 1) },
+                                    leadingIcon = { Icon(AppSymbols.FolderZip, null, Modifier.size(chipIconSize(compact))) }
+                                )
+                                FilterChip(
+                                    modifier = chipMod,
+                                    shapes = FilterChipDefaults.shapes(),
+                                    selected = todayOnly,
+                                    onClick = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
+                                        todayOnly = !todayOnly
+                                    },
+                                    label = { Text(stringResource(R.string.library_recents_filter_today), style = chipStyle, maxLines = 1) },
+                                    leadingIcon = { Icon(AppSymbols.Schedule, null, Modifier.size(chipIconSize(compact))) }
+                                )
+                                FilterChip(
+                                    modifier = chipMod,
+                                    shapes = FilterChipDefaults.shapes(),
+                                    selected = selectedChip == TrashChipFilter.MISSING,
+                                    onClick = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
+                                        selectedChip = if (selectedChip == TrashChipFilter.MISSING) null else TrashChipFilter.MISSING
+                                    },
+                                    label = { Text(stringResource(R.string.library_trash_filter_missing), style = chipStyle, maxLines = 1) },
+                                    leadingIcon = { Icon(AppSymbols.ErrorOutline, null, Modifier.size(chipIconSize(compact))) }
+                                )
+                            }
                         }
                         if (filteredEntries.isNotEmpty()) {
                             val summaryText = buildString {
@@ -584,10 +612,12 @@ fun TrashScreen(
                                     entry = entry,
                                     missing = missing.contains(entry.id),
                                     selected = isSelected,
+                                    selectionMode = selectionMode,
                                     equalShapes = equalShapes,
                                     enabled = !busy,
-                                    showOpenInFolder = !selectionMode && !entry.isDirectory,
                                     onOpenInFolder = { reveal(entry) },
+                                    onRestore = { restore(entry) },
+                                    onDelete = { pendingDelete = entry },
                                     onClick = {
                                         if (selectionMode) {
                                             haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
@@ -800,9 +830,10 @@ private fun TrashItemRow(
     val containerColor by animateColorAsState(
         targetValue = if (selected) MaterialTheme.colorScheme.secondaryContainer
         else MaterialTheme.colorScheme.surfaceContainerHigh,
-        animationSpec = if (KArchiverMotion.enabled) androidx.compose.animation.core.tween(140) else androidx.compose.animation.core.snap(),
+        animationSpec = KArchiverMotion.liquidColor,
         label = "trashRowColor"
     )
+    val compact = LocalCompactBrowserRows.current
     SegmentedListItem(
         onClick = onClick,
         onLongClick = onLongClick,
@@ -811,6 +842,8 @@ private fun TrashItemRow(
         colors = ListItemDefaults.segmentedColors(
             containerColor = containerColor
         ),
+        modifier = if (compact) Modifier.heightIn(min = CompactBrowserMinimumRow) else Modifier,
+        contentPadding = if (compact) CompactBrowserListPadding else ListItemDefaults.ContentPadding,
         leadingContent = {
             Box(
                 modifier = Modifier
@@ -837,36 +870,31 @@ private fun TrashItemRow(
                 )
             }
         },
-        supportingContent = {
-            Text(
-                text = entry.originalPath,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+        supportingContent = if (compact) null else {
+            {
+                Text(
+                    text = entry.originalPath,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         },
         trailingContent = {
             AnimatedContent(
                 targetState = selectionMode,
                 transitionSpec = {
-                    (fadeIn(KArchiverMotion.fastFade) + scaleIn(KArchiverMotion.fastFade, initialScale = 0.72f)) togetherWith
-                        (fadeOut(KArchiverMotion.fastFade) + scaleOut(KArchiverMotion.fastFade, targetScale = 0.72f))
+                    (fadeIn(KArchiverMotion.fastFade) + scaleIn(KArchiverMotion.liquidBadgeIn, initialScale = 0.72f)) togetherWith
+                        (fadeOut(KArchiverMotion.fastFade) + scaleOut(KArchiverMotion.liquidBadgeOut, targetScale = 0.72f))
                 },
                 label = "trashRowTrailing"
             ) { inSelection ->
                 if (inSelection) {
                     Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) {
-                        AnimatedVisibility(
-                            visible = selected,
-                            enter = fadeIn(KArchiverMotion.fastFade) + scaleIn(KArchiverMotion.fastFade, initialScale = 0.6f),
-                            exit = fadeOut(KArchiverMotion.fastFade) + scaleOut(KArchiverMotion.fastFade, targetScale = 0.6f)
-                        ) {
-                            Icon(
-                                AppSymbols.CheckCircle,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(22.dp)
-                            )
-                        }
+                        FluidSelectionBadge(
+                            selected = selected,
+                            contentDescription = stringResource(R.string.browser_selected),
+                            size = 22.dp
+                        )
                     }
                 } else {
                     var menuOpen by remember(entry.id) { mutableStateOf(false) }
@@ -924,7 +952,7 @@ private fun TrashItemRow(
             }
         }
     ) {
-        Column {
+        Column(verticalArrangement = if (compact) Arrangement.spacedBy(CompactBrowserTextGap) else Arrangement.Top) {
             Text(
                 text = entry.name,
                 maxLines = 1,
@@ -940,6 +968,7 @@ private fun TrashItemRow(
                     if (missing) append(missingLabel).append(" • ")
                     if (!entry.isDirectory) append(formatBytes(entry.size)).append(" • ")
                     append(timeLabel)
+                    if (compact) append(" • ").append(entry.originalPath)
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = if (missing) MaterialTheme.colorScheme.error
@@ -956,22 +985,34 @@ private fun TrashGridCard(
     entry: TrashEntry,
     missing: Boolean,
     selected: Boolean,
+    selectionMode: Boolean,
     equalShapes: Boolean,
     enabled: Boolean,
-    showOpenInFolder: Boolean,
     onOpenInFolder: () -> Unit,
+    onRestore: () -> Unit,
+    onDelete: () -> Unit,
     onClick: () -> Unit,
     onLongClick: () -> Unit
 ) {
     val folderLabel = stringResource(R.string.word_folder)
     val missingLabel = stringResource(R.string.library_trash_missing)
-    val shape = RoundedCornerShape(16.dp)
+    var menuOpen by remember(entry.id) { mutableStateOf(false) }
+    LaunchedEffect(selectionMode, enabled) {
+        if (selectionMode || !enabled) menuOpen = false
+    }
+    val cornerRadius by animateDpAsState(
+        targetValue = if (selected) 22.dp else 16.dp,
+        animationSpec = KArchiverMotion.liquidCorner,
+        label = "trashGridCorner"
+    )
+    val shape = RoundedCornerShape(cornerRadius)
     val containerColor by animateColorAsState(
         targetValue = if (selected) MaterialTheme.colorScheme.secondaryContainer
         else MaterialTheme.colorScheme.surfaceContainerHigh,
-        animationSpec = if (KArchiverMotion.enabled) androidx.compose.animation.core.tween(140) else androidx.compose.animation.core.snap(),
+        animationSpec = KArchiverMotion.liquidColor,
         label = "trashGridColor"
     )
+    val compact = LocalCompactBrowserRows.current
     Box {
         Surface(
             color = containerColor,
@@ -979,20 +1020,24 @@ private fun TrashGridCard(
             shape = shape,
             modifier = Modifier
                 .fillMaxWidth()
-                .then(if (equalShapes) Modifier.height(120.dp) else Modifier)
+                .then(when {
+                    equalShapes && compact -> Modifier.heightIn(min = CompactBrowserGridMinimum)
+                    equalShapes -> Modifier.height(120.dp)
+                    else -> Modifier
+                })
                 .clip(shape)
                 .combinedClickable(enabled = enabled, onClick = onClick, onLongClick = onLongClick)
         ) {
             Column(
                 modifier = if (equalShapes) {
-                    Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 10.dp)
+                    Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = if (compact) 6.dp else 10.dp)
                 } else {
-                    Modifier.padding(14.dp)
+                    Modifier.padding(if (compact) 10.dp else 14.dp)
                 },
                 verticalArrangement = if (equalShapes) {
-                    Arrangement.spacedBy(6.dp, Alignment.CenterVertically)
+                    Arrangement.spacedBy(if (compact) 4.dp else 6.dp, Alignment.CenterVertically)
                 } else {
-                    Arrangement.spacedBy(8.dp)
+                    Arrangement.spacedBy(if (compact) 4.dp else 8.dp)
                 },
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
@@ -1036,22 +1081,62 @@ private fun TrashGridCard(
                 )
             }
         }
-        if (showOpenInFolder) {
-            LibraryOpenFolderMenu(onOpenInFolder, Modifier.align(Alignment.TopEnd), enabled && !missing)
-        }
-        AnimatedVisibility(
-            visible = selected,
-            enter = fadeIn(KArchiverMotion.fastFade) + scaleIn(KArchiverMotion.fastFade, initialScale = 0.6f),
-            exit = fadeOut(KArchiverMotion.fastFade) + scaleOut(KArchiverMotion.fastFade, targetScale = 0.6f),
-            modifier = Modifier.align(Alignment.TopStart).padding(8.dp)
+        GridCornerMenuButton(
+            visible = !selectionMode,
+            expanded = menuOpen,
+            onExpandChange = { menuOpen = it },
+            contentDescription = stringResource(R.string.library_desc_more_options),
+            modifier = Modifier.align(Alignment.TopEnd),
+            enabled = enabled
         ) {
-            Icon(
-                AppSymbols.CheckCircle,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(18.dp)
-            )
+            DropdownMenuGroup(
+                shapes = MenuDefaults.groupShape(index = 0, count = 1)
+            ) {
+                if (!entry.isDirectory) {
+                    LibraryOpenFolderItem(enabled && !missing) {
+                        menuOpen = false
+                        onOpenInFolder()
+                    }
+                }
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.library_desc_restore)) },
+                    leadingIcon = { Icon(AppSymbols.Restore, null, Modifier.size(20.dp)) },
+                    enabled = enabled && !missing,
+                    onClick = {
+                        menuOpen = false
+                        onRestore()
+                    }
+                )
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            stringResource(R.string.library_desc_delete_forever),
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    },
+                    leadingIcon = {
+                        Icon(
+                            AppSymbols.Delete,
+                            null,
+                            Modifier.size(20.dp),
+                            tint = MaterialTheme.colorScheme.error
+                        )
+                    },
+                    enabled = enabled,
+                    onClick = {
+                        menuOpen = false
+                        onDelete()
+                    }
+                )
+            }
         }
+        FluidSelectionBadge(
+            selected = selected,
+            contentDescription = stringResource(R.string.browser_selected),
+            size = 22.dp,
+            haloBorder = true,
+            modifier = Modifier.align(Alignment.TopStart).padding(7.dp)
+        )
     }
 }
 

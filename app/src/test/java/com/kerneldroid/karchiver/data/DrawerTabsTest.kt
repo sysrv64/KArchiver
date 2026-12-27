@@ -83,12 +83,9 @@ class DrawerTabsTest {
     }
 
     @Test
-    fun createButtonAndMenuDimmingHaveIndependentDefaults() {
+    fun createButtonDefaultsOpaque() {
         val defaults = AppSettings()
         assertFalse(defaults.translucentFab)
-        assertTrue(defaults.dimFabMenu)
-        assertTrue(defaults.copy(translucentFab = true).dimFabMenu)
-        assertFalse(defaults.copy(dimFabMenu = false).translucentFab)
     }
 
     @Test

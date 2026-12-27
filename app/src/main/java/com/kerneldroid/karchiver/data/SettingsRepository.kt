@@ -81,12 +81,12 @@ data class AppSettings(
     val barLifted: Boolean = true,
     val microAnimations: Boolean = true,
     val translucentFab: Boolean = false,
-    val dimFabMenu: Boolean = true,
     val apkSvgPreviews: Boolean = true,
     val elevationMode: String = "off",
     val elevatedAndroidData: Boolean = true,
     val elevatedSystemPaths: Boolean = false,
     val elevatedWriteAccess: Boolean = true,
+    val elevatedExcludeFromSearch: Boolean = false,
     val safAutoFallback: Boolean = true,
     val seeDevicesInUi: Boolean = false,
     val autoRefresh: Boolean = false,
@@ -114,7 +114,10 @@ data class AppSettings(
     val saveIncomingArchives: Boolean = false,
     val lowSpaceZipEnabled: Boolean = false,
     val searchHistory: List<String> = emptyList(),
-    val hideMissingHomeFolders: Boolean = false
+    val hideMissingHomeFolders: Boolean = false,
+    val smartBrowserScroll: Boolean = true,
+    val compactBrowserRows: Boolean = false,
+    val dualMode: Boolean = false
 ) {
     val trashEnabled: Boolean get() = drawerTabs.contains(DRAWER_TAB_TRASH)
     val historyEnabled: Boolean get() = drawerTabs.contains(DRAWER_TAB_HISTORY)
@@ -123,7 +126,8 @@ data class AppSettings(
         get() = ElevatedScopes(
             androidData = elevatedAndroidData,
             systemPaths = elevatedSystemPaths,
-            writeAccess = elevatedWriteAccess
+            writeAccess = elevatedWriteAccess,
+            excludeFromSearch = elevatedExcludeFromSearch
         )
 }
 
@@ -139,6 +143,9 @@ class SettingsRepository(private val appContext: Context) {
 
     private object Keys {
         val OPEN_LAST_FOLDER = booleanPreferencesKey("open_last_folder")
+        val DUAL_MODE = booleanPreferencesKey("dual_mode")
+        val SMART_BROWSER_SCROLL = booleanPreferencesKey("smart_browser_scroll")
+        val COMPACT_BROWSER_ROWS = booleanPreferencesKey("compact_browser_rows")
         val USE_KARCHIVER_TEXT_DEFAULT = booleanPreferencesKey("use_karchiver_text_default")
         val SAVE_INCOMING_ARCHIVES = booleanPreferencesKey("save_incoming_archives")
         val LOW_SPACE_ZIP_ENABLED = booleanPreferencesKey("low_space_zip_enabled")
@@ -160,9 +167,9 @@ class SettingsRepository(private val appContext: Context) {
         val ELEVATED_ANDROID_DATA = booleanPreferencesKey("elevated_android_data")
         val ELEVATED_SYSTEM_PATHS = booleanPreferencesKey("elevated_system_paths")
         val ELEVATED_WRITE_ACCESS = booleanPreferencesKey("elevated_write_access")
+        val ELEVATED_EXCLUDE_FROM_SEARCH = booleanPreferencesKey("elevated_exclude_from_search")
         val BAR_LIFTED = booleanPreferencesKey("bar_lifted")
         val TRANSLUCENT_FAB = booleanPreferencesKey("translucent_fab")
-        val DIM_FAB_MENU = booleanPreferencesKey("dim_fab_menu")
         val MICRO_ANIMATIONS = booleanPreferencesKey("micro_animations")
         val APK_SVG_PREVIEWS = booleanPreferencesKey("apk_svg_previews")
         val SAF_AUTO_FALLBACK = booleanPreferencesKey("saf_auto_fallback")
@@ -293,6 +300,9 @@ class SettingsRepository(private val appContext: Context) {
     val settings: Flow<AppSettings> = appContext.dataStore.data.map { p ->
         AppSettings(
             openLastFolder = p[Keys.OPEN_LAST_FOLDER] ?: true,
+            dualMode = p[Keys.DUAL_MODE] ?: false,
+            smartBrowserScroll = p[Keys.SMART_BROWSER_SCROLL] ?: true,
+            compactBrowserRows = p[Keys.COMPACT_BROWSER_ROWS] ?: false,
             useKarchiverTextDefault = p[Keys.USE_KARCHIVER_TEXT_DEFAULT] ?: false,
             saveIncomingArchives = p[Keys.SAVE_INCOMING_ARCHIVES] ?: false,
             lowSpaceZipEnabled = p[Keys.LOW_SPACE_ZIP_ENABLED] ?: false,
@@ -313,7 +323,6 @@ class SettingsRepository(private val appContext: Context) {
             barLifted = p[Keys.BAR_LIFTED] ?: true,
             microAnimations = p[Keys.MICRO_ANIMATIONS] ?: true,
             translucentFab = p[Keys.TRANSLUCENT_FAB] ?: false,
-            dimFabMenu = p[Keys.DIM_FAB_MENU] ?: true,
             apkSvgPreviews = p[Keys.APK_SVG_PREVIEWS] ?: true,
             elevationMode = run {
                 val stored = p[Keys.ELEVATION_MODE] ?: "off"
@@ -322,6 +331,7 @@ class SettingsRepository(private val appContext: Context) {
             elevatedAndroidData = p[Keys.ELEVATED_ANDROID_DATA] ?: true,
             elevatedSystemPaths = p[Keys.ELEVATED_SYSTEM_PATHS] ?: p[Keys.SYSTEM_BROWSING] ?: false,
             elevatedWriteAccess = p[Keys.ELEVATED_WRITE_ACCESS] ?: true,
+            elevatedExcludeFromSearch = p[Keys.ELEVATED_EXCLUDE_FROM_SEARCH] ?: false,
             safAutoFallback = p[Keys.SAF_AUTO_FALLBACK] ?: true,
             seeDevicesInUi = p[Keys.SEE_DEVICES_IN_UI] ?: false,
             autoRefresh = p[Keys.AUTO_REFRESH] ?: false,
@@ -351,6 +361,15 @@ class SettingsRepository(private val appContext: Context) {
             searchHistory = parseSearchHistory(p[Keys.SEARCH_HISTORY])
         )
     }
+
+    suspend fun setCompactBrowserRows(value: Boolean) =
+        appContext.dataStore.edit { it[Keys.COMPACT_BROWSER_ROWS] = value }
+
+    suspend fun setDualMode(value: Boolean) =
+        appContext.dataStore.edit { it[Keys.DUAL_MODE] = value }
+
+    suspend fun setSmartBrowserScroll(value: Boolean) =
+        appContext.dataStore.edit { it[Keys.SMART_BROWSER_SCROLL] = value }
 
     suspend fun setOpenLastFolder(value: Boolean) =
         appContext.dataStore.edit { it[Keys.OPEN_LAST_FOLDER] = value }
@@ -439,6 +458,9 @@ class SettingsRepository(private val appContext: Context) {
     suspend fun setElevatedWriteAccess(value: Boolean) =
         appContext.dataStore.edit { it[Keys.ELEVATED_WRITE_ACCESS] = value }
 
+    suspend fun setElevatedExcludeFromSearch(value: Boolean) =
+        appContext.dataStore.edit { it[Keys.ELEVATED_EXCLUDE_FROM_SEARCH] = value }
+
     suspend fun setSafAutoFallback(value: Boolean) =
         appContext.dataStore.edit { it[Keys.SAF_AUTO_FALLBACK] = value }
 
@@ -500,8 +522,6 @@ class SettingsRepository(private val appContext: Context) {
     suspend fun setBarLifted(value: Boolean) = appContext.dataStore.edit { it[Keys.BAR_LIFTED] = value }
 
     suspend fun setTranslucentFab(value: Boolean) = appContext.dataStore.edit { it[Keys.TRANSLUCENT_FAB] = value }
-
-    suspend fun setDimFabMenu(value: Boolean) = appContext.dataStore.edit { it[Keys.DIM_FAB_MENU] = value }
 
     suspend fun setMicroAnimations(value: Boolean) = appContext.dataStore.edit { it[Keys.MICRO_ANIMATIONS] = value }
 

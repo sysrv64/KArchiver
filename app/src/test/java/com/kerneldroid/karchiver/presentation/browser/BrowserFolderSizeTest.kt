@@ -3,7 +3,9 @@ package com.kerneldroid.karchiver.presentation.browser
 import java.io.File
 import java.nio.file.Files
 import java.util.concurrent.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Rule
@@ -12,6 +14,99 @@ import org.junit.rules.TemporaryFolder
 
 class BrowserFolderSizeTest {
     @get:Rule val tmp = TemporaryFolder()
+
+    private suspend fun measureBrowserFolder(
+        root: File,
+        isScoped: (File) -> Boolean,
+        readGranted: suspend (File) -> Sequence<FolderSizeChild>?,
+        maxEntries: Int = 50_000,
+        timeoutMs: Long = 10_000
+    ): Long? = scanBrowserFolder(root,
+        { if (isScoped(it)) SizeReadRoute.SCOPED else SizeReadRoute.LOCAL },
+        { file, _ -> readGranted(file) }, maxEntries, timeoutMs).exactBytes
+
+    @Test fun storageRootKeepsDownloadAndMediaWhenDataAndObbAreBlocked() = runBlocking {
+        val root = tmp.newFolder("storage", "emulated", "0").canonicalFile
+        val download = File(root, "Download").apply { mkdir() }
+        File(download, "package.zip").writeBytes(ByteArray(57))
+        val android = File(root, "Android").apply { mkdir() }
+        File(android, "media/com.example").apply { mkdirs() }.resolve("song").writeBytes(ByteArray(32))
+        val data = File(android, "data").apply { mkdir() }
+        val obb = File(android, "obb").apply { mkdir() }
+        File(data, ".nomedia").createNewFile()
+        val route = { f: File -> if (f == data || f == obb) SizeReadRoute.SCOPED else SizeReadRoute.LOCAL }
+        val denied: suspend (File, SizeReadRoute) -> Sequence<FolderSizeChild>? = { _,_ -> null }
+        assertEquals(FolderMeasurement(89, skipped = 2), scanBrowserFolder(root, route, denied))
+        assertEquals(FolderMeasurement(32, skipped = 2), scanBrowserFolder(android, route, denied))
+        assertEquals(FolderMeasurement(0, skipped = 1), scanBrowserFolder(data, route, denied))
+        assertEquals(FolderMeasurement(57), scanBrowserFolder(download, route, denied))
+    }
+
+    @Test fun partialOrThrowingGrantNeverErasesAlreadyMeasuredSiblings() = runBlocking {
+        val root = tmp.newFolder("data").canonicalFile
+        val result = scanBrowserFolder(root, { SizeReadRoute.SCOPED }, { dir, _ ->
+            if (dir == root) sequenceOf(
+                FolderSizeChild(File(dir, "readable"), 256),
+                FolderSizeChild(File(dir, "gone"), null),
+                FolderSizeChild(File(dir, "unmeasured"), -1L),
+                FolderSizeChild(File(dir, "linked-folder"), null, skipLink = true)
+            ) else if (dir.name == "gone") throw IllegalStateException("provider disconnected")
+            else error("followed a remote symlink")
+        })
+        assertEquals(FolderMeasurement(256, skipped = 2), result)
+        assertNull(result.exactBytes)
+    }
+
+    @Test fun scopedFuseSubsetIsStillUsefulWhenNoGrantCanSeeTheWholeDirectory() = runBlocking {
+        val root = tmp.newFolder("Android", "data").canonicalFile
+        File(root, "visible.pkg").apply { mkdir() }.resolve("visible.bin").writeBytes(ByteArray(42))
+        val result = scanBrowserFolder(root, { SizeReadRoute.SCOPED }, { _, _ -> null })
+        assertEquals(42L, result.bytes)
+        assertEquals(2, result.skipped)
+        assertNull(result.exactBytes)
+    }
+
+    @Test fun forcedSafUsesProviderNotLocalFacadeEvenWhenLocallyReadable() = runBlocking {
+        val root = tmp.newFolder("ABCD-1234").canonicalFile
+        File(root, "facade").writeBytes(ByteArray(123))
+        assertEquals(FolderMeasurement(9), scanBrowserFolder(root, { SizeReadRoute.SAF }, { dir, route ->
+            assertEquals(SizeReadRoute.SAF, route)
+            sequenceOf(FolderSizeChild(File(dir, "actual.bin"), 9))
+        }))
+    }
+
+    @Test fun slowGrantCompletesAfterPublishingAnExplicitLowerBound() = runBlocking {
+        val root = tmp.newFolder("slow").canonicalFile
+        val snapshots = mutableListOf<FolderMeasurement>()
+        val result = scanBrowserFolder(root, { SizeReadRoute.SCOPED }, { dir, _ ->
+            if (dir == root) sequenceOf(FolderSizeChild(File(dir, "one"), 9), FolderSizeChild(File(dir, "child"), null))
+            else {
+                delay(260)
+                sequenceOf(FolderSizeChild(File(dir, "two"), 11))
+            }
+        }, onProgress = snapshots::add)
+        assertEquals(FolderMeasurement(20), result)
+        assertEquals(9L, snapshots.last().bytes)
+    }
+
+    @Test fun validSlowProtectedScanSurvivesThePreviousTenSecondDeadline() = runTest {
+        val root = tmp.newFolder("slow-root").canonicalFile
+        val measured = scanBrowserFolder(root, { SizeReadRoute.SCOPED }, { dir, _ ->
+            delay(12_000) // virtual time: the former outer 10s timeout returned null here
+            sequenceOf(FolderSizeChild(File(dir, "readable"), 4_194_304L))
+        })
+        assertEquals(FolderMeasurement(4_194_304L), measured)
+    }
+
+    @Test fun timeoutRetainsKnownBytesAndMarksLimitInsteadOfCachingUnknown() = runBlocking {
+        val root = tmp.newFolder("budget").canonicalFile
+        val result = scanBrowserFolder(root, { SizeReadRoute.SCOPED }, { dir, _ ->
+            if (dir != root) delay(2_000)
+            sequenceOf(FolderSizeChild(File(dir, "one"), 99), FolderSizeChild(File(dir, "slow"), null))
+        }, timeoutMs = 100)
+        assertEquals(FolderMeasurement(99, limited = true), result)
+        assertNull(result.exactBytes)
+    }
 
     @Test fun partiallyVisibleScopedRootUsesGrantedMetadataForPackagesAndTheirContents() = runBlocking {
         val data = tmp.newFolder("Android", "data").canonicalFile

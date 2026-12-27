@@ -22,7 +22,7 @@ internal fun BrowserFileReveal.lazyIndex(
 ): Int {
     val index = items.indexOfFirst { matches(it, directory) }
     if (index < 0) return -1
-    return index + (if (hasHeader) 1 else 0) + (if (hasParentRow) 1 else 0)
+    return index + browserFileRowPrefix(hasHeader, hasParentRow)
 }
 
 internal fun BrowserFileReveal?.afterCompletion(revision: Long, found: Boolean): BrowserFileReveal? =

@@ -20,6 +20,13 @@ import com.kerneldroid.karchiver.data.MediaScanHelper
 import com.kerneldroid.karchiver.data.RustBridge
 import com.kerneldroid.karchiver.data.SettingsRepository
 import com.kerneldroid.karchiver.data.elevation.elevationEngineFor
+import com.kerneldroid.karchiver.data.lowspace.moltPrivateJournalDirectory
+import com.kerneldroid.karchiver.data.lowspace.ordinaryArchiveMayExtract
+import com.kerneldroid.karchiver.data.lowspace.LowSpacePendingStatus
+import com.kerneldroid.karchiver.data.lowspace.LowSpaceZipEngine
+import com.kerneldroid.karchiver.data.lowspace.moltMutationMayTouch
+import com.kerneldroid.karchiver.data.lowspace.moltOrdinaryExtractionDestinationAllowed
+import com.kerneldroid.karchiver.data.buildCopyPlan
 import com.kerneldroid.karchiver.data.isSplitVolumeOf
 import com.kerneldroid.karchiver.data.normalizeArchiveName
 import com.kerneldroid.karchiver.data.storage.AppVolume
@@ -58,9 +65,13 @@ class ArchiveService : Service() {
             val intent = Intent(context, ArchiveService::class.java)
                 .setAction(ACTION_ATTACH_COOPERATIVE)
                 .putExtra(EXTRA_TASK_ID, taskId)
-            check(CooperativeForeground.awaitPromotion(taskId) {
+            when (CooperativeForeground.awaitPromotion(taskId) {
                 checkNotNull(context.startForegroundService(intent)) { "Archive service unavailable" }
-            }) { "Archive service did not enter the foreground" }
+            }) {
+                CooperativeAdmission.READY -> Unit
+                CooperativeAdmission.BUSY -> throw CooperativeArchiveBusyException()
+                CooperativeAdmission.UNAVAILABLE -> error("Archive service did not enter the foreground")
+            }
         }
 
         fun startExtractTask(
@@ -211,7 +222,8 @@ class ArchiveService : Service() {
                     false
                 }
                 val ready = promoted && id > 0L && TaskManager.isActive(id) && TaskManager.isCooperative(id)
-                if (CooperativeForeground.acknowledge(id, ready)) {
+                val regularWorkPending = synchronized(lock) { jobs.isNotEmpty() || queue.isNotEmpty() }
+                if (CooperativeForeground.acknowledge(id, ready, regularWorkPending)) {
                     synchronized(lock) { cooperativeIds.add(id) }
                     startPolling()
                     acquireWakeLock()
@@ -262,7 +274,11 @@ class ArchiveService : Service() {
 
     private fun pump() {
         synchronized(lock) {
-            while (jobs.size < TaskManager.MAX_PARALLEL && queue.isNotEmpty()) {
+            // Molt writes both its input and destination. Path aliases across storage
+            // backends cannot be compared safely by the ordinary lexical scope checks.
+            while (!CooperativeForeground.hasExclusiveWork &&
+                jobs.size < TaskManager.MAX_PARALLEL && queue.isNotEmpty()
+            ) {
                 val id = queue.first()
                 val spec = specs[id]
                 if (spec == null) {
@@ -272,8 +288,14 @@ class ArchiveService : Service() {
                 // Preserve FIFO for overlapping work. Independent tasks can
                 // still use both worker slots without racing on the same tree.
                 if (jobs.keys.any { running -> specs[running]?.conflictsWith(spec) == true }) break
+                if (!CooperativeForeground.reserveRegular(id)) break
                 queue.removeFirst()
-                launchOpLocked(spec)
+                try {
+                    launchOpLocked(spec)
+                } catch (e: Throwable) {
+                    CooperativeForeground.releaseRegular(id)
+                    throw e
+                }
             }
         }
         ArchiveNotifications.updateAggregateNotification(this, foregroundStarted)
@@ -330,6 +352,7 @@ class ArchiveService : Service() {
                 stalledIds.remove(id)
                 cancelledIds.remove(id)
             }
+            CooperativeForeground.releaseRegular(id)
             // Serialize service start/stop and notification lifecycle on the main thread.
             scope.launch(Dispatchers.Main.immediate) { pump() }
         }
@@ -351,6 +374,35 @@ class ArchiveService : Service() {
             repo.safAutoFallback = appSettings.safAutoFallback
         }
         val engine = elevationEngineFor(spec.elevationMode)
+        // The existing regular-worker reservation prevents concurrent Molt
+        // admission/maintenance. Recheck the journal at actual worker start
+        // (a queued operation may predate the saved recovery), and bind the
+        // exact transfer destination plan passed to the repository.
+        val journalDir = moltPrivateJournalDirectory()
+        val recovery = LowSpaceZipEngine(journalDir).pendingConflictStatus()
+        var transferNames = spec.existingNames
+        val permitsOperation = when (spec.kind) {
+            OpKind.EXTRACT -> ordinaryArchiveMayExtract(spec.sources.single(), recovery) &&
+                moltOrdinaryExtractionDestinationAllowed(recovery, spec.dest)
+            OpKind.COMPRESS -> {
+                val normalized = File(spec.dest.parentFile, normalizeArchiveName(spec.dest.name, spec.format))
+                val outputPaths = if (spec.splitSizeBytes > 0L) {
+                    listOf(normalized, File(normalized.parentFile, normalized.name + ".001"))
+                } else listOf(normalized)
+                moltMutationMayTouch(recovery, outputPaths, journalDir)
+            }
+            OpKind.COPY, OpKind.MOVE -> {
+                if (recovery == LowSpacePendingStatus.None) true else {
+                    val names = transferNames ?: repo.listNames(spec.dest, engine)
+                    transferNames = names
+                    val plan = buildCopyPlan(spec.sources, names, spec.policy, spec.dest)
+                    val paths = plan.map { File(spec.dest, it.destName) } +
+                        if (spec.kind == OpKind.MOVE) plan.map { it.source } else emptyList()
+                    moltMutationMayTouch(recovery, paths, journalDir)
+                }
+            }
+        }
+        if (!permitsOperation) return OpOutcome.Failed(getString(R.string.low_space_zip_mutation_blocked))
         val passwordChars = PasswordVault.take(spec.taskId)
         val coroutineCtx = currentCoroutineContext()
         val result = try {
@@ -392,12 +444,12 @@ class ArchiveService : Service() {
                     try {
                         if (spec.kind == OpKind.MOVE) {
                             repo.cut(
-                                spec.sources, spec.dest, spec.policy, spec.existingNames, engine,
+                                spec.sources, spec.dest, spec.policy, transferNames, engine,
                                 cancelled, progress, spec.taskId
                             )
                         } else {
                             repo.copy(
-                                spec.sources, spec.dest, spec.policy, spec.existingNames, engine,
+                                spec.sources, spec.dest, spec.policy, transferNames, engine,
                                 cancelled, progress, spec.taskId
                             )
                         }
@@ -485,11 +537,12 @@ class ArchiveService : Service() {
         }
         val hasCoop = synchronized(lock) { cooperativeIds.isNotEmpty() }
         if (ids.isEmpty() && !hasCoop) {
-            if (coopDone) {
-                scope.launch(Dispatchers.Main.immediate) {
-                    ArchiveNotifications.updateAggregateNotification(this@ArchiveService, foregroundStarted)
-                    maybeStopIfIdle()
-                }
+            val queueReady = !CooperativeForeground.hasExclusiveWork &&
+                synchronized(lock) { queue.isNotEmpty() }
+            if (coopDone || queueReady) {
+                // Resume queued work after release, including when the cooperative
+                // task outlived an earlier ArchiveService instance.
+                scope.launch(Dispatchers.Main.immediate) { pump() }
             }
             return
         }
@@ -580,7 +633,7 @@ class ArchiveService : Service() {
             queue.clear()
             running = jobs.keys.toList()
             cancelledIds.addAll(running)
-            coop = cooperativeIds.toList()
+            coop = (cooperativeIds + listOfNotNull(CooperativeForeground.activeTaskId)).toList()
         }
         for (id in coop) {
             TaskManager.markCancelled(id)

@@ -17,6 +17,7 @@ use jni::{Env, EnvUnowned};
 use serde::Serialize;
 
 use crate::backend;
+use crate::backend::sevenz::molt_codec::MoltSevenZDecoder;
 use crate::error::{ArchiveError, Result};
 use crate::format;
 use crate::io_util::{CODE_CANCELLED, CODE_OK, Limits, TaskGuard};
@@ -1725,6 +1726,40 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceSe
     })
 }
 
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceSevenZLayoutPassword<
+    'local,
+>(
+    env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    start: JByteArray<'local>,
+    tail: JByteArray<'local>,
+    offset: jlong,
+    header_budget: jint,
+    entry_budget: jint,
+    password: JByteArray<'local>,
+) -> JString<'local> {
+    with_safe_env(env, |env| {
+        catch_unwind(AssertUnwindSafe(|| {
+            let start = read_content_bytes(env, &start).ok()?;
+            let tail = read_content_bytes(env, &tail).ok()?;
+            let password = read_password(env, &password).ok()?;
+            let layout = backend::sevenz::molt_sevenz_layout_password(
+                &start.0,
+                &tail.0,
+                offset.try_into().ok()?,
+                header_budget.try_into().ok()?,
+                entry_budget.try_into().ok()?,
+                password_str(&password).ok()?,
+            )?;
+            env.new_string(layout).ok()
+        }))
+        .ok()
+        .flatten()
+        .unwrap_or_default()
+    })
+}
+
 const MOLT_CHUNK: usize = 64 * 1024;
 
 /// ppmd-rust treats UnexpectedEof as successful decoder termination. ZIP
@@ -1935,6 +1970,12 @@ fn stream_codec<'local>(
                     pump_decoder(decoder, |d| &mut d.get_mut().0, sink, size)
                 }
 
+                -15 if filter == 0 => pump_decoder(
+                    crate::strict_deflate64::StrictDeflate64::new(reader),
+                    |d| d.inner_mut(),
+                    sink,
+                    size,
+                ),
                 4096..=33_554_432 => pump_filtered(
                     lzma_rust2::Lzma2Reader::new(reader, codec as u32, None),
                     |d| d.inner_mut(),
@@ -1949,122 +1990,6 @@ fn stream_codec<'local>(
         .flatten()
         .is_some()
     })
-}
-
-// 7z folder coder graphs need a dedicated bounded decoder: unlike a ZIP
-// member, LZMA1 properties are in the 7z index and a folder can include a
-// chain of length-preserving filters. Keep ownership of each decoder so
-// its exact input consumption can be checked at EOF.
-type MoltBuf<R> = std::io::BufReader<R>;
-enum MoltSevenZDecoder<R: std::io::Read> {
-    Copy(Box<MoltBuf<R>>),
-    Deflate(Box<flate2::bufread::DeflateDecoder<MoltBuf<R>>>),
-    Bzip2(Box<bzip2::bufread::BzDecoder<MoltBuf<R>>>),
-    Zstd(Box<zstd::stream::read::Decoder<'static, MoltBuf<R>>>),
-    Lzma1(Box<lzma_rust2::LzmaReader<MoltBuf<R>>>),
-    Lzma2(Box<lzma_rust2::Lzma2Reader<MoltBuf<R>>>),
-    Bcj(Box<lzma_rust2::filter::bcj::BcjReader<Box<Self>>>),
-    Delta(Box<lzma_rust2::filter::delta::DeltaReader<Box<Self>>>),
-}
-
-impl<R: std::io::Read> std::io::Read for MoltSevenZDecoder<R> {
-    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
-        match self {
-            Self::Copy(reader) => reader.read(out),
-            Self::Deflate(reader) => reader.read(out),
-            Self::Bzip2(reader) => reader.read(out),
-            Self::Zstd(reader) => reader.read(out),
-            Self::Lzma1(reader) => reader.read(out),
-            Self::Lzma2(reader) => reader.read(out),
-            Self::Bcj(reader) => reader.read(out),
-            Self::Delta(reader) => reader.read(out),
-        }
-    }
-}
-
-impl<R: std::io::Read> MoltSevenZDecoder<R> {
-    fn new(reader: MoltBuf<R>, codec: i32, properties: &[u8], size: u64) -> Option<Self> {
-        if codec != -20 && !properties.is_empty() {
-            return None;
-        }
-        Some(match codec {
-            -4 => Self::Copy(Box::new(reader)),
-            -1 => Self::Deflate(Box::new(flate2::bufread::DeflateDecoder::new(reader))),
-            -2 => Self::Bzip2(Box::new(bzip2::bufread::BzDecoder::new(reader))),
-            -3 => {
-                let mut decoder = zstd::stream::read::Decoder::with_buffer(reader)
-                    .ok()?
-                    .single_frame();
-                decoder.window_log_max(25).ok()?;
-                Self::Zstd(Box::new(decoder))
-            }
-            -20 => {
-                let (props, dictionary) = backend::sevenz::molt_lzma1_properties(properties)?;
-                let mut decoder =
-                    lzma_rust2::LzmaReader::new_with_props(reader, size, props, dictionary, None)
-                        .ok()?;
-                decoder.set_relaxed_end_condition(false);
-                Self::Lzma1(Box::new(decoder))
-            }
-            4096..=33_554_432 => Self::Lzma2(Box::new(lzma_rust2::Lzma2Reader::new(
-                reader,
-                codec as u32,
-                None,
-            ))),
-            _ => return None,
-        })
-    }
-
-    fn input(&mut self) -> &mut MoltBuf<R> {
-        match self {
-            Self::Copy(reader) => reader,
-            Self::Deflate(reader) => reader.get_mut(),
-            Self::Bzip2(reader) => reader.get_mut(),
-            Self::Zstd(reader) => reader.get_mut(),
-            Self::Lzma1(reader) => reader.inner_mut(),
-            Self::Lzma2(reader) => reader.inner_mut(),
-            Self::Bcj(reader) => reader.inner_mut().input(),
-            Self::Delta(reader) => reader.inner_mut().input(),
-        }
-    }
-
-    fn verify_finished(self) -> Option<()> {
-        match self {
-            // LZMA1 has an additional private read-ahead buffer. Outer EOF
-            // alone does not prove that the packed extent was consumed.
-            Self::Lzma1(reader) => {
-                let (reader, unused) = reader.into_parts();
-                (unused.is_empty() && reader.buffer().is_empty()).then_some(())
-            }
-            Self::Bcj(reader) => reader.into_inner().verify_finished(),
-            Self::Delta(reader) => reader.into_inner().verify_finished(),
-            _ => Some(()), // pump_decoder_checked checked the outer buffer.
-        }
-    }
-
-    fn filter(self, spec: i64) -> Option<Self> {
-        use lzma_rust2::filter::{bcj::BcjReader, delta::DeltaReader};
-        let (tag, offset) = backend::sevenz::molt_filter_descriptor(spec)?;
-        let reader = Box::new(self);
-        let bcj = match tag {
-            1..=256 => {
-                return Some(Self::Delta(Box::new(DeltaReader::new(
-                    reader,
-                    tag as usize,
-                ))));
-            }
-            -1 => BcjReader::new_x86(reader, offset),
-            -2 => BcjReader::new_arm(reader, offset),
-            -3 => BcjReader::new_arm_thumb(reader, offset),
-            -4 => BcjReader::new_arm64(reader, offset),
-            -5 => BcjReader::new_ppc(reader, offset),
-            -6 => BcjReader::new_sparc(reader, offset),
-            -7 => BcjReader::new_ia64(reader, offset),
-            -8 => BcjReader::new_riscv(reader, offset),
-            _ => return None,
-        };
-        Some(Self::Bcj(Box::new(bcj)))
-    }
 }
 
 #[unsafe(no_mangle)]
@@ -2089,7 +2014,7 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceSt
             let properties = env.convert_byte_array(&properties).ok()?;
             let mut chain = vec![0i64; filters.len(env).ok()?];
             filters.get_region(env, 0, &mut chain).ok()?;
-            if codec != -20 && !properties.is_empty() {
+            if !matches!(codec, -20 | -22 | -23) && !properties.is_empty() {
                 return None;
             }
             let input = MoltInput {
@@ -2424,6 +2349,26 @@ fn pump_decoder_checked<'env, 'local: 'env, D: std::io::Read>(
 }
 
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceSevenZAesDescriptor<
+    'local,
+>(
+    env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    properties: JByteArray<'local>,
+) -> JByteArray<'local> {
+    with_safe_env(env, |env| {
+        catch_unwind(AssertUnwindSafe(|| {
+            let properties = read_content_bytes(env, &properties).ok()?;
+            let descriptor = backend::sevenz::molt_sevenz_key_descriptor(&properties.0)?;
+            env.byte_array_from_slice(&descriptor).ok()
+        }))
+        .ok()
+        .flatten()
+        .unwrap_or_default()
+    })
+}
+
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceSevenZAesKey<
     'local,
 >(
@@ -2472,6 +2417,49 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceDe
         .ok()
         .flatten()
         .unwrap_or_default()
+    })
+}
+
+// Actual decoded offsets and the low 32 bits of XXH64(prefix + TAR EOF)
+// after a successful, bounded single-frame pass.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceZstdBlocks<'local>(
+    env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    source: jni::objects::JObject<'local>,
+    packed: jlong,
+    decoded: jlong,
+    targets: JLongArray<'local>,
+    results: JLongArray<'local>,
+) -> jboolean {
+    with_safe_env(env, |env| {
+        catch_unwind(AssertUnwindSafe(|| {
+            let count = targets.len(env).ok()?;
+            if !(1..=crate::molt_zstd_blocks::MAX_TARGETS).contains(&count)
+                || results.len(env).ok()? != count * 3
+            {
+                return None;
+            }
+            let mut offsets = vec![0; count];
+            targets.get_region(env, 0, &mut offsets).ok()?;
+            let input = MoltInput {
+                array: env.new_byte_array(MOLT_CHUNK).ok()?,
+                source,
+                env,
+                scratch: vec![0; MOLT_CHUNK],
+            };
+            let result = crate::molt_zstd_blocks::survey(
+                std::io::BufReader::with_capacity(MOLT_CHUNK, input),
+                packed.try_into().ok()?,
+                decoded.try_into().ok()?,
+                &offsets,
+            )?;
+            results.set_region(env, 0, &result).ok()?;
+            Some(())
+        }))
+        .ok()
+        .flatten()
+        .is_some()
     })
 }
 
@@ -2541,6 +2529,33 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceSt
     source: jni::objects::JObject<'local>,
     sink: jni::objects::JObject<'local>,
     codec: jint,
+) -> jboolean {
+    lowspace_stream_frame(env, source, sink, codec, None)
+}
+
+/// Return exact packed/decoded offsets at validated gzip, bzip2, XZ, Zstd
+/// or LZ4 frame boundaries. The fixed-capacity Java array uses [count, packed, decoded, ...].
+/// Overflow disables the optional restart profile, not ordinary decoding.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceStreamFrameRestarts<
+    'local,
+>(
+    env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    source: jni::objects::JObject<'local>,
+    sink: jni::objects::JObject<'local>,
+    codec: jint,
+    restarts: JLongArray<'local>,
+) -> jboolean {
+    lowspace_stream_frame(env, source, sink, codec, Some(restarts))
+}
+
+fn lowspace_stream_frame<'local>(
+    env: EnvUnowned<'local>,
+    source: jni::objects::JObject<'local>,
+    sink: jni::objects::JObject<'local>,
+    codec: jint,
+    restarts: Option<JLongArray<'local>>,
 ) -> jboolean {
     use std::io::{self, Read};
 
@@ -2642,6 +2657,10 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceSt
                 end: 0,
                 consumed: 0,
             };
+            const MAX_RESTARTS: usize = 4096;
+            let mut restart_index = vec![0i64];
+            let mut restart_overflow = false;
+            let mut decoded = 0u64;
             loop {
                 // A decoder never receives unverified trailing bytes as another
                 // format. GZIP/BZIP2/XZ support concatenated data streams; Zstd
@@ -2651,12 +2670,22 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceSt
                 if head.is_empty() {
                     break;
                 }
+                if restarts.is_some() && !restart_overflow {
+                    if restart_index.len() == 1 + 2 * MAX_RESTARTS {
+                        restart_overflow = true;
+                        restart_index.truncate(1);
+                    } else {
+                        restart_index.push(i64::try_from(before).ok()?);
+                        restart_index.push(i64::try_from(decoded).ok()?);
+                    }
+                }
                 match codec {
                     1 => {
                         pump_frame(
                             flate2::bufread::GzDecoder::new(&mut reader),
                             |d| d.get_mut(),
                             &sink,
+                            &mut decoded,
                         )?;
                     }
                     2 => {
@@ -2664,27 +2693,56 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceSt
                             bzip2::bufread::BzDecoder::new(&mut reader),
                             |d| d.get_mut(),
                             &sink,
+                            &mut decoded,
                         )?;
                     }
                     3 => {
                         pump_frame(
-                            lzma_rust2::XzReader::new_mem_limit(&mut reader, true, 32 * 1024),
+                            lzma_rust2::XzReader::new_mem_limit(
+                                &mut reader,
+                                restarts.is_none(),
+                                32 * 1024,
+                            ),
                             |d| d.inner_mut(),
                             &sink,
+                            &mut decoded,
                         )?;
+                        if restarts.is_some() {
+                            // The single-stream reader ends at its verified footer.
+                            // Stream padding belongs to the retained prefix. The
+                            // next iteration validates the next complete XZ header.
+                            use std::io::BufRead;
+                            let padding_start = reader.consumed;
+                            loop {
+                                let zeros = reader
+                                    .fill_buf()
+                                    .ok()?
+                                    .iter()
+                                    .take_while(|&&b| b == 0)
+                                    .count();
+                                if zeros == 0 {
+                                    break;
+                                }
+                                reader.consume(zeros);
+                            }
+                            if !(reader.consumed - padding_start).is_multiple_of(4) {
+                                return None;
+                            }
+                        }
                     }
                     4 if head.starts_with(&[0x28, 0xb5, 0x2f, 0xfd]) => {
                         let mut decoder = zstd::stream::read::Decoder::with_buffer(&mut reader)
                             .ok()?
                             .single_frame();
                         decoder.window_log_max(25).ok()?;
-                        pump_frame(decoder, |d| d.get_mut(), &sink)?;
+                        pump_frame(decoder, |d| d.get_mut(), &sink, &mut decoded)?;
                     }
                     5 if head.starts_with(&[4, 34, 77, 24]) => {
                         let decoder = pump_frame(
                             lz4_flex::frame::FrameDecoder::new(CompleteFrame::new(&mut reader)),
                             |d| &mut *d.get_mut().inner,
                             &sink,
+                            &mut decoded,
                         )?;
                         if !decoder.get_ref().ended() {
                             return None;
@@ -2695,6 +2753,10 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceSt
                 if reader.consumed <= before {
                     return None;
                 }
+            }
+            if let Some(index) = restarts {
+                restart_index[0] = i64::try_from((restart_index.len() - 1) / 2).ok()?;
+                index.set_region(reader.input.env, 0, &restart_index).ok()?;
             }
             Some(())
         }))
@@ -2708,6 +2770,7 @@ fn pump_frame<'env, 'local: 'env, D: std::io::Read>(
     mut decoder: D,
     reader: impl Fn(&mut D) -> &mut FrameBuffered<'env, 'local>,
     sink: &jni::objects::JObject<'local>,
+    decoded: &mut u64,
 ) -> Option<D> {
     use jni::{JValue, jni_sig, jni_str};
     let mut output = WipedBytes(vec![0; MOLT_CHUNK]);
@@ -2716,6 +2779,7 @@ fn pump_frame<'env, 'local: 'env, D: std::io::Read>(
         if count == 0 {
             return Some(decoder);
         }
+        *decoded = decoded.checked_add(count as u64)?;
         let io = &mut reader(&mut decoder).input;
         let bytes = &mut io.scratch[..count];
         for (dst, src) in bytes.iter_mut().zip(&output.0) {
@@ -2735,6 +2799,37 @@ fn pump_frame<'env, 'local: 'env, D: std::io::Read>(
             )
             .ok()?;
     }
+}
+
+/// Encode only the bounded bytes between a verified BZIP2 block and a TAR
+/// member boundary, followed by the mandatory two zero TAR end records.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceBzipCarry<'local>(
+    env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    carry: JByteArray<'local>,
+) -> JByteArray<'local> {
+    use std::io::Write;
+    with_safe_env(env, |env| {
+        catch_unwind(AssertUnwindSafe(|| {
+            let len = carry.len(env).ok()?;
+            if !(1..=717_952).contains(&len) {
+                return None;
+            }
+            // RLE1 can expand groups of four identical bytes to five.
+            // Use a level guaranteed to fit all input in one block.
+            let level = u32::try_from((len + 2048).div_ceil(80_000)).ok()?;
+            let carry = WipedBytes(env.convert_byte_array(&carry).ok()?);
+            let mut encoder =
+                bzip2::write::BzEncoder::new(Vec::new(), bzip2::Compression::new(level));
+            encoder.write_all(&carry.0).ok()?;
+            encoder.write_all(&[0; 1024]).ok()?;
+            env.byte_array_from_slice(&encoder.finish().ok()?).ok()
+        }))
+        .ok()
+        .flatten()
+        .unwrap_or_default()
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -2865,6 +2960,68 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceSt
     password: JByteArray<'local>,
     sink: jni::objects::JObject<'local>,
 ) -> jboolean {
+    stream_rar_source(
+        env,
+        source,
+        legacy,
+        frame_len,
+        header,
+        index,
+        replay_bytes,
+        size,
+        password,
+        sink,
+        if legacy { 7 } else { 8 },
+    )
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceStreamRarProtectedSource<
+    'local,
+>(
+    env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    source: jni::objects::JObject<'local>,
+    legacy: jboolean,
+    frame_len: jlong,
+    header: jlong,
+    index: jint,
+    replay_bytes: jlong,
+    size: jlong,
+    password: JByteArray<'local>,
+    sink: jni::objects::JObject<'local>,
+) -> jboolean {
+    // Encrypted ENDARC adds an 8-byte RAR3 salt or 16-byte RAR5 IV
+    // before one complete ciphertext block. No arbitrary frame tail.
+    stream_rar_source(
+        env,
+        source,
+        legacy,
+        frame_len,
+        header,
+        index,
+        replay_bytes,
+        size,
+        password,
+        sink,
+        if legacy { 24 } else { 32 },
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn stream_rar_source<'local>(
+    env: EnvUnowned<'local>,
+    source: jni::objects::JObject<'local>,
+    legacy: jboolean,
+    frame_len: jlong,
+    header: jlong,
+    index: jint,
+    replay_bytes: jlong,
+    size: jlong,
+    password: JByteArray<'local>,
+    sink: jni::objects::JObject<'local>,
+    trailer_size: u64,
+) -> jboolean {
     use jni::{JValue, jni_sig, jni_str};
     with_safe_env(env, |env| {
         catch_unwind(AssertUnwindSafe(|| {
@@ -2882,7 +3039,7 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceSt
                 position: 0,
                 java_position: 0,
                 length: frame_len
-                    .checked_add(if legacy { 7 } else { 8 })
+                    .checked_add(trailer_size)
                     .filter(|n| *n <= i64::MAX as u64)?,
                 scratch: vec![0; MOLT_CHUNK],
             };
@@ -2964,6 +3121,217 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceSt
         .ok()
         .flatten()
         .is_some()
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceRar5RecoverySize<
+    'local,
+>(
+    _env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    length: jlong,
+    percent: jint,
+) -> jint {
+    catch_unwind(AssertUnwindSafe(|| {
+        let size = crate::backend::rar::molt_rar5_recovery_size(
+            length.try_into().ok()?,
+            percent.try_into().ok()?,
+        )?;
+        size.try_into().ok()
+    }))
+    .ok()
+    .flatten()
+    .unwrap_or(-1)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceBuildRar5Recovery<
+    'local,
+>(
+    env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    prefix: JByteArray<'local>,
+    percent: jint,
+) -> JByteArray<'local> {
+    with_safe_env(env, |env| {
+        catch_unwind(AssertUnwindSafe(|| {
+            let percent = percent.try_into().ok()?;
+            let prefix_len = prefix.len(env).ok()?;
+            crate::backend::rar::molt_rar5_recovery_size(prefix_len, percent)?;
+            let prefix = WipedBytes(env.convert_byte_array(&prefix).ok()?);
+            let data = crate::backend::rar::build_molt_rar5_recovery(&prefix.0, percent)?;
+            env.byte_array_from_slice(&data).ok()
+        }))
+        .ok()
+        .flatten()
+        .unwrap_or_default()
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceVerifyRar5Recovery<
+    'local,
+>(
+    env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    prefix: JByteArray<'local>,
+    payload: JByteArray<'local>,
+    percent: jint,
+) -> jboolean {
+    with_safe_env(env, |env| {
+        catch_unwind(AssertUnwindSafe(|| {
+            let percent = percent.try_into().ok()?;
+            let prefix_len = prefix.len(env).ok()?;
+            if !crate::backend::rar::molt_rar5_recovery_accepts_size(
+                prefix_len,
+                percent,
+                payload.len(env).ok()?,
+            ) {
+                return None;
+            }
+            let prefix = WipedBytes(env.convert_byte_array(&prefix).ok()?);
+            let payload = WipedBytes(env.convert_byte_array(&payload).ok()?);
+            Some(crate::backend::rar::verify_molt_rar5_recovery(
+                &prefix.0, &payload.0, percent,
+            ))
+        }))
+        .ok()
+        .flatten()
+        .unwrap_or(false)
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceScanRar4Headers<
+    'local,
+>(
+    env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    source: jni::objects::JObject<'local>,
+    length: jlong,
+    metadata_budget: jint,
+    password: JByteArray<'local>,
+) -> JByteArray<'local> {
+    with_safe_env(env, |env| {
+        catch_unwind(AssertUnwindSafe(|| {
+            let length = u64::try_from(length).ok()?;
+            let metadata_budget = usize::try_from(metadata_budget).ok()?;
+            let password = read_password(env, &password).ok()?;
+            let read_array = env.new_byte_array(MOLT_CHUNK).ok()?;
+            let reader = MoltRarSource {
+                vm: env.get_java_vm().ok()?,
+                source: env.new_global_ref(&source).ok()?,
+                array: env.new_global_ref(&read_array).ok()?,
+                position: 0,
+                java_position: 0,
+                length,
+                scratch: vec![0i8; MOLT_CHUNK],
+            };
+            let output = WipedBytes(
+                match backend::rar::molt_rar4_scan_headers(
+                    reader,
+                    length,
+                    &password.0,
+                    metadata_budget,
+                ) {
+                    Ok(bytes) => bytes,
+                    Err(code) => vec![code],
+                },
+            );
+            env.byte_array_from_slice(&output.0).ok()
+        }))
+        .ok()
+        .flatten()
+        .unwrap_or_default()
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceRar4PlainHeader<
+    'local,
+>(
+    env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    window: JByteArray<'local>,
+    password: JByteArray<'local>,
+) -> JByteArray<'local> {
+    with_safe_env(env, |env| {
+        catch_unwind(AssertUnwindSafe(|| {
+            if !(24..=65_544).contains(&window.len(env).ok()?) {
+                return None;
+            }
+            let window = read_content_bytes(env, &window).ok()?;
+            let password = read_password(env, &password).ok()?;
+            let plain = WipedBytes(backend::rar::molt_rar4_plain_header(
+                &window.0,
+                &password.0,
+            )?);
+            env.byte_array_from_slice(&plain.0).ok()
+        }))
+        .ok()
+        .flatten()
+        .unwrap_or_default()
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceRar4EncryptedEnd<
+    'local,
+>(
+    env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    salt: JByteArray<'local>,
+    password: JByteArray<'local>,
+) -> JByteArray<'local> {
+    with_safe_env(env, |env| {
+        catch_unwind(AssertUnwindSafe(|| {
+            if salt.len(env).ok()? != 8 {
+                return None;
+            }
+            let salt = read_content_bytes(env, &salt).ok()?;
+            let password = read_password(env, &password).ok()?;
+            let bytes = backend::rar::molt_rar4_encrypted_end(&salt.0, &password.0)?;
+            env.byte_array_from_slice(&bytes).ok()
+        }))
+        .ok()
+        .flatten()
+        .unwrap_or_default()
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceRar5HeaderKey<
+    'local,
+>(
+    env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    salt: JByteArray<'local>,
+    check: JByteArray<'local>,
+    cycles: jint,
+    password: JByteArray<'local>,
+) -> JByteArray<'local> {
+    with_safe_env(env, |env| {
+        catch_unwind(AssertUnwindSafe(|| {
+            if salt.len(env).ok()? != 16 || check.len(env).ok()? != 12 {
+                return None;
+            }
+            let salt = read_content_bytes(env, &salt).ok()?;
+            let check = read_content_bytes(env, &check).ok()?;
+            let password = read_password(env, &password).ok()?;
+            let mut key = backend::rar::molt_rar5_header_key(
+                &salt.0,
+                &check.0,
+                cycles.try_into().ok()?,
+                &password.0,
+            )?;
+            let result = env.byte_array_from_slice(&key).ok();
+            crate::io_util::wipe_bytes(&mut key);
+            result
+        }))
+        .ok()
+        .flatten()
+        .unwrap_or_default()
     })
 }
 
@@ -3064,6 +3432,35 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceRe
 }
 
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceSetNewFileMtime<
+    'local,
+>(
+    env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    path: JString<'local>,
+    device: jlong,
+    inode: jlong,
+    size: jlong,
+    modified_millis: jlong,
+) -> jboolean {
+    with_safe_env(env, |env| {
+        let (Ok(path), Ok(size)) = (read_string(env, &path), u64::try_from(size)) else {
+            return false;
+        };
+        catch_unwind(AssertUnwindSafe(|| {
+            crate::lowspace::set_new_file_mtime(
+                Path::new(&path),
+                device as u64,
+                inode as u64,
+                size,
+                modified_millis,
+            )
+        }))
+        .unwrap_or(false)
+    })
+}
+
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceRestoreZipJson<
     'local,
 >(
@@ -3141,6 +3538,239 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceSu
         .resolve::<jni::errors::ThrowRuntimeExAndDefault>()
     }));
     outcome.unwrap_or(false)
+}
+
+/// Acquire a cooperative nonblocking lock on an already authorized regular
+/// descriptor. flock is tied to the open file description, so closing an
+/// unrelated descriptor for the same inode cannot silently release it.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn molt_try_lock_fd(fd: jint) -> jint {
+    if fd < 0 {
+        return 2;
+    }
+    loop {
+        // SAFETY: flock reads no memory through caller-supplied pointers.
+        // The JVM owns and keeps the descriptor alive until the source closes.
+        if unsafe { libc::flock(fd, libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+            return 0;
+        }
+        match std::io::Error::last_os_error().raw_os_error() {
+            Some(libc::EINTR) => continue,
+            // On Linux/Android EWOULDBLOCK aliases EAGAIN.
+            Some(libc::EAGAIN) | Some(libc::EACCES) => return 1,
+            _ => return 2,
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceTryLockFd<'local>(
+    _env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    fd: jint,
+) -> jint {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        molt_try_lock_fd(fd)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    {
+        let _ = fd;
+        2
+    }
+}
+
+#[cfg(all(test, any(target_os = "linux", target_os = "android")))]
+mod molt_split_lock_tests {
+    use super::molt_try_lock_fd;
+    use std::{fs::OpenOptions, os::fd::AsRawFd};
+
+    #[test]
+    fn lock_is_nonblocking_and_lifetime_follows_open_description() {
+        let temp = tempfile::NamedTempFile::new().unwrap();
+        let open = || {
+            OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(temp.path())
+                .unwrap()
+        };
+        let first = open();
+        let duplicate = first.try_clone().unwrap();
+        let rival = open();
+        assert_eq!(molt_try_lock_fd(first.as_raw_fd()), 0);
+        assert_eq!(molt_try_lock_fd(rival.as_raw_fd()), 1);
+        drop(first);
+        assert_eq!(molt_try_lock_fd(rival.as_raw_fd()), 1);
+        drop(open()); // unrelated close cannot release the duplicate's lock
+        assert_eq!(molt_try_lock_fd(rival.as_raw_fd()), 1);
+        drop(duplicate);
+        assert_eq!(molt_try_lock_fd(rival.as_raw_fd()), 0);
+        assert_eq!(molt_try_lock_fd(-1), 2);
+    }
+}
+
+/// Read the status flags of an already-owned descriptor. Android only
+/// exposed Os.fcntlInt in API 30; the native F_GETFL query retains the
+/// same fail-closed mode check on API 28/29 and never opens a pathname.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn molt_descriptor_status_flags(fd: jint) -> jint {
+    if fd < 0 {
+        return -1;
+    }
+    loop {
+        // SAFETY: F_GETFL accepts a scalar descriptor, reads no caller memory,
+        // and does not change descriptor flags or filesystem state.
+        let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+        if flags >= 0 {
+            return flags;
+        }
+        if std::io::Error::last_os_error().raw_os_error() != Some(libc::EINTR) {
+            return -1;
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceDescriptorStatusFlags<
+    'local,
+>(
+    _env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    fd: jint,
+) -> jint {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        molt_descriptor_status_flags(fd)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    {
+        let _ = fd;
+        -1
+    }
+}
+
+#[cfg(all(test, any(target_os = "linux", target_os = "android")))]
+mod molt_descriptor_flag_tests {
+    use super::molt_descriptor_status_flags;
+    use std::{fs::OpenOptions, os::fd::AsRawFd};
+
+    #[test]
+    fn reports_real_read_write_and_append_modes_without_mutation() {
+        let temp = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(temp.path(), b"original archive bytes").unwrap();
+        for (read, write, append, mode) in [
+            (true, false, false, libc::O_RDONLY),
+            (false, true, false, libc::O_WRONLY),
+            (true, true, false, libc::O_RDWR),
+            (true, false, true, libc::O_RDWR),
+        ] {
+            let file = OpenOptions::new()
+                .read(read)
+                .write(write)
+                .append(append)
+                .open(temp.path())
+                .unwrap();
+            let before = molt_descriptor_status_flags(file.as_raw_fd());
+            assert!(before >= 0);
+            assert_eq!(before & libc::O_ACCMODE, mode);
+            assert_eq!(before & libc::O_APPEND != 0, append);
+            assert_eq!(molt_descriptor_status_flags(file.as_raw_fd()), before);
+        }
+        assert_eq!(molt_descriptor_status_flags(-1), -1);
+        assert_eq!(
+            std::fs::read(temp.path()).unwrap(),
+            b"original archive bytes"
+        );
+    }
+}
+
+/// Read-only FIEMAP of an already pinned exact descriptor. A missing,
+/// unsupported, sparse, or ambiguous map returns zero additional credit.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceDenseAllocationFd<
+    'local,
+>(
+    _env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    fd: jint,
+    dev: jlong,
+    ino: jlong,
+    length: jlong,
+) -> jlong {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        use std::os::fd::FromRawFd;
+        if fd < 0 || length <= 0 {
+            return 0;
+        }
+        catch_unwind(AssertUnwindSafe(|| {
+            // SAFETY: dup owns a separate handle to the already pinned file.
+            let copy = unsafe { libc::dup(fd) };
+            if copy < 0 {
+                return 0;
+            }
+            let file = unsafe { std::fs::File::from_raw_fd(copy) };
+            crate::molt_reclaim::dense_allocation_unit(&file, dev as u64, ino as u64, length as u64)
+                .map_or(0, |unit| unit as jlong)
+        }))
+        .unwrap_or(0)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    {
+        let _ = (fd, dev, ino, length);
+        0
+    }
+}
+
+/// Host Java channels cannot expose their FD without reflection. Open only
+/// the exact regular named source, no-follow/no-create/read-only, and verify
+/// its dev/ino/EOF on the native descriptor before FIEMAP.
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceDenseAllocationPath<
+    'local,
+>(
+    env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    path: JString<'local>,
+    dev: jlong,
+    ino: jlong,
+    length: jlong,
+) -> jlong {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        if length <= 0 {
+            return 0;
+        }
+        with_safe_env(env, |env| {
+            catch_unwind(AssertUnwindSafe(|| {
+                let Ok(name) = read_string(env, &path) else {
+                    return 0;
+                };
+                let Ok(file) = std::fs::OpenOptions::new()
+                    .read(true)
+                    .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
+                    .open(name)
+                else {
+                    return 0;
+                };
+                crate::molt_reclaim::dense_allocation_unit(
+                    &file,
+                    dev as u64,
+                    ino as u64,
+                    length as u64,
+                )
+                .map_or(0, |unit| unit as jlong)
+            }))
+            .unwrap_or(0)
+        })
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (env, path, dev, ino, length);
+        0
+    }
 }
 
 #[unsafe(no_mangle)]

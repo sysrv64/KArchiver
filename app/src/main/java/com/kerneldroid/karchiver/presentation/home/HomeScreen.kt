@@ -44,8 +44,13 @@ import androidx.compose.material3.SegmentedListItem
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import com.kerneldroid.karchiver.presentation.browser.CompactBrowserListPadding
+import com.kerneldroid.karchiver.presentation.browser.CompactBrowserMinimumRow
+import com.kerneldroid.karchiver.presentation.browser.CompactBrowserTextGap
+import com.kerneldroid.karchiver.presentation.browser.LocalCompactBrowserRows
 import androidx.compose.material3.carousel.HorizontalUncontainedCarousel
 import androidx.compose.material3.carousel.rememberCarouselState
 import androidx.compose.runtime.Composable
@@ -247,6 +252,7 @@ fun HomeScreen(
             } else {
                 item {
                     Column(verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
+                        val compact = LocalCompactBrowserRows.current
                         recents.forEachIndexed { index, path ->
                             val file = File(path)
                             val name = folderLabel(file)
@@ -256,17 +262,30 @@ fun HomeScreen(
                                 colors = ListItemDefaults.segmentedColors(
                                     containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
                                 ),
+                                modifier = if (compact) Modifier.heightIn(min = CompactBrowserMinimumRow) else Modifier,
+                                contentPadding = if (compact) CompactBrowserListPadding else ListItemDefaults.ContentPadding,
                                 leadingContent = { FolderIcon(file.name) },
-                                supportingContent = {
-                                    Text(
-                                        file.parent ?: path,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
+                                supportingContent = if (compact) null else {
+                                    {
+                                        Text(
+                                            file.parent ?: path,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
                                 },
                                 trailingContent = { Icon(AppSymbols.ChevronRight, null) }
                             ) {
-                                Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                if (compact) Column(verticalArrangement = Arrangement.spacedBy(CompactBrowserTextGap)) {
+                                    Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(
+                                        file.parent ?: path,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                } else Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
                     }
@@ -277,6 +296,7 @@ fun HomeScreen(
             }
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
+                    val compact = LocalCompactBrowserRows.current
                     available.forEachIndexed { index, entry ->
                         SegmentedListItem(
                             onClick = {
@@ -296,6 +316,8 @@ fun HomeScreen(
                             colors = ListItemDefaults.segmentedColors(
                                 containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
                             ),
+                            modifier = if (compact) Modifier.heightIn(min = CompactBrowserMinimumRow) else Modifier,
+                            contentPadding = if (compact) CompactBrowserListPadding else ListItemDefaults.ContentPadding,
                             leadingContent = { FolderIcon(File(entry.path).name) },
                             trailingContent = { Icon(AppSymbols.ChevronRight, null) }
                         ) {

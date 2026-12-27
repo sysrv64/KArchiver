@@ -70,7 +70,13 @@ enum class LowSpaceFailure {
     JOB_PENDING,
     DIFFERENT_VOLUME,
     CANCELLED,
-    IO_ERROR
+    IO_ERROR,
+    ARCHIVE_SERVICE_BUSY,
+    STAGING_EVIDENCE_LIMIT,
+    UNSAFE_DESTINATION,
+    UNSAFE_STAGING,
+    RECOVERY_PATH_CONFLICT,
+    UNSUPPORTED_ENTRY
 }
 
 data class LowSpaceLimits(
@@ -131,7 +137,11 @@ internal class ZipEntryRecord(
     val endOffset: Long,
     val hasDescriptor: Boolean,
     val centralRecord: ByteArray,
-    val centralIndex: Int
+    val centralIndex: Int,
+    val centralRecordLength: Int = centralRecord.size,
+    var centralRecordOffset: Long = 0L,
+    val centralRecordProof: ByteArray? = null,
+    val modifiedMillis: Long? = null
 ) {
     val isEncrypted: Boolean get() = encryption != ZipEncryptionKind.NONE
 }
@@ -147,45 +157,39 @@ internal class ParsedZip64(
     /** Opaque PE executable prefix; always retain it. Central offsets may be
      * relative to this prefix or absolute from the start of the file. */
     val leadingBytes: Long = 0L,
-    val offsetBase: Long = 0L
+    val offsetBase: Long = 0L,
+    /** Archive-level EOCD comment is user metadata, not an entry or text to re-encode. */
+    val archiveComment: ByteArray = byteArrayOf()
 ) {
-    fun buildTrailer(retainedPhysicalCount: Int): ByteArray {
+    val streamedCentralRecords: Boolean = centralEntries.firstOrNull()?.centralRecordProof != null
+
+    private fun retainedBoundary(retainedPhysicalCount: Int): Long {
         require(retainedPhysicalCount in 0..physicalEntries.size)
-        if (retainedPhysicalCount == 0) {
-            return ByteBuffer.allocate(22).order(ByteOrder.LITTLE_ENDIAN)
-                .putInt(SIG_EOCD)
-                .putShort(0).putShort(0)
-                .putShort(0).putShort(0)
-                .putInt(0)
-                .putInt((leadingBytes - offsetBase).toInt())
-                .putShort(0)
-                .array()
-        }
-        val boundary = if (retainedPhysicalCount == physicalEntries.size) cdOffset
+        return if (retainedPhysicalCount == physicalEntries.size) cdOffset
         else physicalEntries[retainedPhysicalCount].localOffset
-        var cdBytes = 0L
-        var retainedCount = 0
-        for (entry in centralEntries) {
-            if (entry.localOffset < boundary) {
-                cdBytes += entry.centralRecord.size
-                retainedCount++
-            }
-        }
-        require(retainedCount == retainedPhysicalCount) { "Retained count mismatch" }
+    }
+
+    private fun needsZip64Footer(retainedCount: Int, boundary: Long, directoryBytes: Long): Boolean =
+        retainedCount != 0 && (usesZip64 || retainedCount >= 0xFFFF ||
+            directoryBytes >= SENTINEL_U32 || boundary - offsetBase >= SENTINEL_U32)
+
+    /** Exact size of the replacement directory/footer without allocating or
+     * rebuilding its records. The caller supplies the sum of retained raw
+     * central record lengths in physical-prefix order. */
+    fun projectedTrailerSize(retainedCount: Int, boundary: Long, directoryBytes: Long): Long {
+        require(retainedCount in 0..physicalEntries.size && directoryBytes >= 0L)
+        val footerBytes = if (needsZip64Footer(retainedCount, boundary, directoryBytes)) 56 + 20 else 0
+        return Math.addExact(directoryBytes, (footerBytes + 22 + archiveComment.size).toLong())
+    }
+
+    private fun footer(retainedCount: Int, boundary: Long, directoryBytes: Long): ByteArray {
         val storedBoundary = boundary - offsetBase
-        val needsZip64 = usesZip64 ||
-            retainedCount >= 0xFFFF ||
-            cdBytes >= SENTINEL_U32 ||
-            storedBoundary >= SENTINEL_U32
+        val needsZip64 = needsZip64Footer(retainedCount, boundary, directoryBytes)
         val extraSize = if (needsZip64) 56 + 20 else 0
-        val out = ByteBuffer.allocate(cdBytes.toInt() + extraSize + 22).order(ByteOrder.LITTLE_ENDIAN)
-        for (entry in centralEntries) {
-            if (entry.localOffset < boundary) {
-                out.put(entry.centralRecord)
-            }
-        }
+        val out = ByteBuffer.allocate(extraSize + 22 + archiveComment.size)
+            .order(ByteOrder.LITTLE_ENDIAN)
         if (needsZip64) {
-            val zip64EocdOffset = storedBoundary + cdBytes
+            val zip64EocdOffset = storedBoundary + directoryBytes
             out.putInt(SIG_EOCD64)
                 .putLong(44L)
                 .putShort(45)
@@ -194,7 +198,7 @@ internal class ParsedZip64(
                 .putInt(0)
                 .putLong(retainedCount.toLong())
                 .putLong(retainedCount.toLong())
-                .putLong(cdBytes)
+                .putLong(directoryBytes)
                 .putLong(storedBoundary)
             out.putInt(SIG_LOC64)
                 .putInt(0)
@@ -206,10 +210,56 @@ internal class ParsedZip64(
             .putShort(0)
             .putShort(if (retainedCount >= 0xFFFF) 0xFFFF.toShort() else retainedCount.toShort())
             .putShort(if (retainedCount >= 0xFFFF) 0xFFFF.toShort() else retainedCount.toShort())
-            .putInt(if (cdBytes >= SENTINEL_U32) SENTINEL_U32.toInt() else cdBytes.toInt())
+            .putInt(if (directoryBytes >= SENTINEL_U32) SENTINEL_U32.toInt() else directoryBytes.toInt())
             .putInt(if (storedBoundary >= SENTINEL_U32) SENTINEL_U32.toInt() else storedBoundary.toInt())
-            .putShort(0)
+            .putShort(archiveComment.size.toShort())
+            .put(archiveComment)
         return out.array()
+    }
+
+    /** Ordinary small indexes retain their exact raw records. */
+    fun buildTrailer(retainedPhysicalCount: Int): ByteArray {
+        val boundary = retainedBoundary(retainedPhysicalCount)
+        val kept = centralEntries.filter { it.localOffset < boundary }
+        require(kept.size == retainedPhysicalCount)
+        val directoryBytes = kept.sumOf { it.centralRecordLength.toLong() }
+        return heapTrailer(kept, footer(retainedPhysicalCount, boundary, directoryBytes), directoryBytes)
+    }
+
+    private fun heapTrailer(kept: List<ZipEntryRecord>, tail: ByteArray, directoryBytes: Long): ByteArray {
+        require(kept.all { it.centralRecord.size == it.centralRecordLength })
+        val out = ByteBuffer.allocate(Math.addExact(Math.toIntExact(directoryBytes), tail.size))
+        kept.forEach { out.put(it.centralRecord) }
+        out.put(tail)
+        return out.array()
+    }
+
+    /**
+     * A large central directory is a read-only indexed view, not a new heap
+     * array. The original raw records are individually authenticated before
+     * they can enter the new trailer. After a durable cut, [retain] rebinds
+     * only their offsets, preserving each exact record proof.
+     *
+     * Even a normally small index can encounter memory pressure during
+     * extraction. Budget both trailer arrays BEFORE allocating the replacement;
+     * fall back to the indexed view over already-retained raw records if needed.
+     */
+    fun buildTrailerWindow(retainedPhysicalCount: Int, source: RandomAccessSource,
+                           maxHeapBytes: Long = Runtime.getRuntime().maxMemory(),
+                           liveHeapBytes: Long = currentZipHeapBytes()): MoltCutWindow {
+        val boundary = retainedBoundary(retainedPhysicalCount)
+        val kept = centralEntries.filter { it.localOffset < boundary }
+        require(kept.size == retainedPhysicalCount)
+        val directoryBytes = kept.sumOf { it.centralRecordLength.toLong() }
+        val tail = footer(retainedPhysicalCount, boundary, directoryBytes)
+        if (kept.isEmpty()) return HeapCutWindow(tail)
+        val length = Math.addExact(Math.toIntExact(directoryBytes), tail.size)
+        if (!streamedCentralRecords &&
+            LowSpaceZipJournal.trailerFitsHeap(length, fresh = false, maxHeapBytes, liveHeapBytes)
+        ) {
+            return HeapCutWindow(heapTrailer(kept, tail, directoryBytes))
+        }
+        return IndexedZipTrailer(source, kept, tail)
     }
 
     fun retain(retainedPhysicalCount: Int, newArchiveSize: Long): ParsedZip64 {
@@ -218,6 +268,11 @@ internal class ParsedZip64(
         else physicalEntries[retainedPhysicalCount].localOffset
         val keptPhysical = physicalEntries.subList(0, retainedPhysicalCount).toList()
         val keptCentral = centralEntries.filter { it.localOffset < boundary }
+        var nextRecord = boundary
+        for (entry in keptCentral) {
+            entry.centralRecordOffset = nextRecord
+            nextRecord += entry.centralRecordLength
+        }
         return ParsedZip64(
             physicalEntries = keptPhysical,
             centralEntries = keptCentral,
@@ -227,10 +282,70 @@ internal class ParsedZip64(
             usesZip64 = usesZip64,
             hasEncryptedEntries = keptPhysical.any { it.isEncrypted },
             leadingBytes = leadingBytes,
-            offsetBase = offsetBase
+            offsetBase = offsetBase,
+            archiveComment = archiveComment
         )
     }
 }
+
+/** The largest individual ZIP central record is bounded by three unsigned
+ * 16-bit lengths, even when the total directory is 128 MiB. Keep only one
+ * authenticated record and a compact offset table in the projected trailer. */
+private class IndexedZipTrailer(
+    private val source: RandomAccessSource,
+    private val entries: List<ZipEntryRecord>,
+    private val tail: ByteArray
+) : MoltCutWindow {
+    private val offsets = IntArray(entries.size + 1)
+    init {
+        for (i in entries.indices) offsets[i + 1] = Math.addExact(offsets[i], entries[i].centralRecordLength)
+    }
+    private val directoryBytes = offsets.last()
+    override val size: Int = Math.addExact(directoryBytes, tail.size)
+    private var cachedRecord = -1
+    private var bytes = byteArrayOf()
+
+    override fun readFully(offset: Int, buffer: ByteArray, dstOffset: Int, count: Int) {
+        if (offset < 0 || count < 0 || offset > size - count || dstOffset < 0 || dstOffset > buffer.size - count) {
+            throw java.io.EOFException("Outside indexed ZIP trailer")
+        }
+        var at = offset
+        var dst = dstOffset
+        var left = count
+        while (left > 0 && at < directoryBytes) {
+            val position = offsets.binarySearch(at)
+            val index = if (position >= 0) position else -position - 2
+            if (cachedRecord != index) {
+                val record = entries[index]
+                val raw = if (record.centralRecord.isNotEmpty()) {
+                    // Small index retained immutable raw bytes at parse time;
+                    // avoid allocating a second complete trailer under pressure.
+                    check(record.centralRecord.size == record.centralRecordLength)
+                    record.centralRecord
+                } else {
+                    LowSpaceZipFormat.readBytes(source, record.centralRecordOffset, record.centralRecordLength).also {
+                        if (!sha256Digest().digest(it).contentEquals(record.centralRecordProof)) {
+                            throw LowSpaceException(LowSpaceFailure.SOURCE_CHANGED, "Retained ZIP central record changed")
+                        }
+                    }
+                }
+                bytes = raw
+                cachedRecord = index
+            }
+            val local = at - offsets[index]
+            val n = minOf(left, bytes.size - local)
+            bytes.copyInto(buffer, dst, local, local + n)
+            at += n
+            dst += n
+            left -= n
+        }
+        if (left > 0) tail.copyInto(buffer, dst, at - directoryBytes, at - directoryBytes + left)
+    }
+
+    override fun close() { bytes = byteArrayOf(); cachedRecord = -1 }
+}
+
+private fun currentZipHeapBytes(): Long = Runtime.getRuntime().let { it.totalMemory() - it.freeMemory() }
 
 private const val SIG_EOCD = 0x06054b50
 private const val SIG_LOC64 = 0x07064b50
@@ -242,6 +357,9 @@ private const val SENTINEL_U32 = 0xffffffffL
 private const val MAX_COMMENT_LEN = 65535
 private const val MAX_SFX_PREFIX_BYTES = 64L * 1024L * 1024L
 private const val MAX_CD_BYTES = 128L * 1024L * 1024L // 128 MiB central directory sanity bound
+private const val CD_HEADER_BYTES = 46
+private const val CD_WINDOW_BYTES = 64 * 1024
+private const val CD_ENTRY_HEAP_ESTIMATE = 320L
 private const val FLAG_ENCRYPTED = 0x0001
 private const val FLAG_DATA_DESCRIPTOR = 0x0008
 private const val FLAG_STRONG_ENCRYPT = 0x0040
@@ -252,6 +370,8 @@ private const val METHOD_WINZIP_AES = 99
 private const val EXTRA_ZIP64 = 0x0001
 private const val EXTRA_UNICODE_PATH = 0x7075
 private const val EXTRA_WINZIP_AES = 0x9901
+private const val EXTRA_EXTENDED_TIMESTAMP = 0x5455
+private const val EXTRA_NTFS_TIMESTAMP = 0x000a
 private const val UNIX_TYPE_MASK = 0b1111_0000_0000_0000
 private const val UNIX_DIR = 0x4000
 private const val UNIX_REG = 0x8000
@@ -331,6 +451,7 @@ internal object LowSpaceFormatDetector {
     }
 
     private fun fromExtension(lower: String): LowSpaceFormatKind = when {
+        MoltSplitArchiveAccess.isFirst(lower) -> checkNotNull(MoltSplitArchiveAccess.profile(lower))
         lower.endsWith(".tar.gz") || lower.endsWith(".tgz") -> LowSpaceFormatKind.TAR_GZ
         lower.endsWith(".tar.bz2") || lower.endsWith(".tbz2") || lower.endsWith(".tbz") -> LowSpaceFormatKind.TAR_BZ2
         lower.endsWith(".tar.xz") || lower.endsWith(".txz") -> LowSpaceFormatKind.TAR_XZ
@@ -511,7 +632,223 @@ internal object LowSpaceZipFormat {
     fun parse(
         source: RandomAccessSource,
         verifyLocalHeaders: Boolean = true,
-        limits: LowSpaceLimits = LowSpaceLimits()
+        limits: LowSpaceLimits = LowSpaceLimits(),
+        maxHeapBytes: Long = Runtime.getRuntime().maxMemory(),
+        allowOpaqueZip64EndForRollback: Boolean = false
+    ): ParsedZip64 = parseInternal(source, verifyLocalHeaders, limits, maxHeapBytes, retainCentralRecords = true,
+        allowOpaqueZip64EndForRollback = allowOpaqueZip64EndForRollback)
+
+    /** Use compact authenticated raw-record locators for a large directory.
+     * Small indexes preserve their existing in-memory fast path. */
+    fun parseForExtraction(source: RandomAccessSource, limits: LowSpaceLimits,
+                           maxHeapBytes: Long = Runtime.getRuntime().maxMemory(),
+                           liveHeapBytes: Long = currentZipHeapBytes()): ParsedZip64 =
+        parseInternal(source, true, limits, maxHeapBytes, retainCentralRecords = false,
+            adaptiveRecords = true, liveHeapBytes = liveHeapBytes)
+
+    /**
+     * Recovery validates the complete layout but never rebuilds another trailer
+     * from this result. The opaque per-record metadata can be discarded as soon
+     * as each record is parsed; local header, path collision and contiguity
+     * checks and the entry/name heap admission limit remain identical.
+     */
+    fun verifyLayout(source: RandomAccessSource, limits: LowSpaceLimits,
+                     maxHeapBytes: Long = Runtime.getRuntime().maxMemory(),
+                     allowOpaqueZip64EndForRollback: Boolean = false): Int =
+        parseInternal(source, true, limits, maxHeapBytes, retainCentralRecords = false,
+            allowOpaqueZip64EndForRollback = allowOpaqueZip64EndForRollback)
+            .physicalEntries.size
+
+    /**
+     * A recovery record is not trusted to describe the removed members merely
+     * because its sidecar SHA-256 checks match. Before redoing a still-reversible
+     * ZIP cut, derive the omitted physical suffix from the authenticated original
+     * view, and require a one-to-one record for every file/non-root directory.
+     *
+     * The topology alone proves names, kind and length, not plaintext.
+     * After validating the complete proof set, give the decoder the recorded
+     * output proof only for physically removed entries. This lets recovery
+     * bind original plaintext to each output before an irreversible cut, and
+     * authenticate retained encrypted members without decoding removed ones
+     * twice. Duplicate explicit directory entries with the same normalized
+     * path are represented once, just like the live cut writer.
+     */
+    fun verifyCutTopology(
+        original: RandomAccessSource,
+        boundary: Long,
+        remainingEntries: Int,
+        outputs: List<CutOutput>,
+        limits: LowSpaceLimits,
+        replacement: MoltCutWindow,
+        checkCancelled: () -> Unit = {},
+        verifyMember: ((ZipEntryRecord, CutOutput?) -> Unit)? = null
+    ) {
+        val parsed = parseInternal(original, true, limits, Runtime.getRuntime().maxMemory(),
+            retainCentralRecords = false)
+        // Older WALs can predate the competing-overlay guard. An old-size
+        // redo can still refuse safely; byte-only rollback uses verifyLayout
+        // instead so it can restore the exact original bytes.
+        requireUnsignedSfxPrefix(original, parsed.leadingBytes, checkCancelled)
+        val entries = parsed.physicalEntries
+        if (remainingEntries !in 0 until entries.size ||
+            entries[remainingEntries].localOffset != boundary
+        ) throw LowSpaceException(LowSpaceFailure.JOURNAL_CORRUPT, "ZIP cut boundary or remaining member count")
+        val expected = LinkedHashMap<String, Pair<Boolean, Long>>()
+        for (i in remainingEntries until entries.size) {
+            val entry = entries[i]
+            if (entry.isDirectory && entry.relativePath.isEmpty()) continue
+            expected[entry.relativePath] = entry.isDirectory to if (entry.isDirectory) 0L else entry.uncompressedSize
+            if (expected.size > LowSpaceZipJournal.MAX_ATOMIC_OUTPUTS) {
+                throw LowSpaceException(LowSpaceFailure.JOURNAL_CORRUPT, "ZIP cut exceeds output proof limit")
+            }
+        }
+        val recorded = outputs.associateBy(CutOutput::relativePath)
+        if (recorded.size != outputs.size || recorded.size != expected.size ||
+            expected.any { (path, kindAndLength) ->
+                val proof = recorded[path]
+                proof == null || (proof.isDirectory to proof.length) != kindAndLength
+            }
+        ) throw LowSpaceException(LowSpaceFailure.JOURNAL_CORRUPT, "ZIP cut output proofs do not cover the removed members")
+        verifyRetainedCentralRecords(original, parsed, remainingEntries, replacement, checkCancelled)
+        // A null proof means retained metadata or a root directory marker,
+        // never an omitted regular file: the exact set was checked above.
+        if (verifyMember != null) entries.forEachIndexed { i, entry ->
+            verifyMember(entry, if (i >= remainingEntries) recorded[entry.relativePath] else null)
+        }
+    }
+
+    private data class RecoveryOffset(val value: Long, val slot: Int, val width: Int)
+
+    /** Locate the exact fixed-width offset field chosen by the record's
+     * ZIP64 sentinel. Other ZIP64 fields, names, attributes and extras are
+     * still authenticated as opaque bytes. */
+    private fun recoveryOffset(header: ByteArray, readExtra: (Int, Int) -> ByteArray): RecoveryOffset {
+        val classic = u32(header, 42)
+        if (classic != SENTINEL_U32) return RecoveryOffset(classic, 42, 4)
+        val extraAt = CD_HEADER_BYTES + u16(header, 28)
+        val extra = readExtra(extraAt, u16(header, 30))
+        var at = 0
+        var found: RecoveryOffset? = null
+        while (at < extra.size) {
+            if (extra.size - at < 4) throw recoveryMetadataMismatch()
+            val tag = u16(extra, at)
+            val size = u16(extra, at + 2)
+            val start = at + 4
+            if (size > extra.size - start) throw recoveryMetadataMismatch()
+            if (tag == EXTRA_ZIP64) {
+                if (found != null) throw recoveryMetadataMismatch()
+                var slot = start
+                if (u32(header, 24) == SENTINEL_U32) slot += 8
+                if (u32(header, 20) == SENTINEL_U32) slot += 8
+                if (slot > start + size - 8) throw recoveryMetadataMismatch()
+                val offset = u64(extra, slot)
+                if (offset < 0) throw recoveryMetadataMismatch()
+                found = RecoveryOffset(offset, extraAt + slot, 8)
+            }
+            at = start + size
+        }
+        return found ?: throw recoveryMetadataMismatch()
+    }
+
+    private fun recoveryMetadataMismatch() = LowSpaceException(
+        LowSpaceFailure.VERIFY_FAILED, "ZIP replacement does not preserve the retained central records"
+    )
+
+    /**
+     * Reversible recovery must keep every retained original central record,
+     * including kind/attributes/comments/extra fields. Compare bounded
+     * per-record SHA-256 streams rather than constructing a second complete
+     * index or trailer. Match by physical local-header offset, not directory
+     * order: a valid ZIP can list retained records in a different order.
+     * The original and replacement are normalized logical views for classic
+     * split ZIPs. For SFX, accept the same-width local offset expressed in
+     * either valid PE-relative or absolute form; the projected ZIP parser
+     * independently verifies the chosen global offset convention.
+     */
+    private fun verifyRetainedCentralRecords(
+        original: RandomAccessSource,
+        parsed: ParsedZip64,
+        remaining: Int,
+        replacement: MoltCutWindow,
+        checkCancelled: () -> Unit
+    ) {
+        val entries = parsed.physicalEntries
+        val seen = BooleanArray(remaining)
+        val buffer = ByteArray(64 * 1024)
+        fun digest(length: Int, offset: RecoveryOffset?, read: (Int, ByteArray, Int) -> Unit): ByteArray {
+            val hash = sha256Digest()
+            var at = 0
+            while (at < length) {
+                checkCancelled()
+                val count = minOf(buffer.size, length - at)
+                read(at, buffer, count)
+                if (offset != null) {
+                    val first = maxOf(at, offset.slot)
+                    val last = minOf(at + count, offset.slot + offset.width)
+                    if (first < last) buffer.fill(0, first - at, last - at)
+                }
+                hash.update(buffer, 0, count)
+                at += count
+            }
+            return hash.digest()
+        }
+
+        var at = 0
+        repeat(remaining) {
+            checkCancelled()
+            if (at > replacement.size - CD_HEADER_BYTES) throw recoveryMetadataMismatch()
+            val header = ByteArray(CD_HEADER_BYTES)
+            replacement.readFully(at, header, 0, header.size)
+            if (u32(header, 0) != SIG_CD.toLong()) throw recoveryMetadataMismatch()
+            val length = CD_HEADER_BYTES + u16(header, 28) + u16(header, 30) + u16(header, 32)
+            if (length > replacement.size - at) throw recoveryMetadataMismatch()
+            val address = recoveryOffset(header) { start, count ->
+                ByteArray(count).also { replacement.readFully(at + start, it, 0, count) }
+            }
+            val candidates = if (parsed.leadingBytes != 0L && address.value <= Long.MAX_VALUE - parsed.leadingBytes)
+                longArrayOf(address.value, address.value + parsed.leadingBytes) else longArrayOf(address.value)
+            var exact = -1
+            var normalized = -1
+            var ambiguous = false
+            for (local in candidates) {
+                val i = entries.binarySearchBy(local) { it.localOffset }
+                if (i !in 0 until remaining || seen[i]) continue
+                val record = entries[i]
+                if (record.centralRecordLength != length) continue
+                val oldHeader = readBytes(original, record.centralRecordOffset, CD_HEADER_BYTES)
+                val oldAddress = recoveryOffset(oldHeader) { start, count ->
+                    readBytes(original, record.centralRecordOffset + start, count)
+                }
+                if (oldAddress.slot != address.slot || oldAddress.width != address.width) continue
+                val relocated = oldAddress.value != address.value
+                val expected = digest(length, if (relocated) oldAddress else null) { offset, bytes, count ->
+                    original.readFully(record.centralRecordOffset + offset, bytes, 0, count)
+                }
+                val actual = digest(length, if (relocated) address else null) { offset, bytes, count ->
+                    replacement.readFully(at + offset, bytes, 0, count)
+                }
+                if (!expected.contentEquals(actual)) continue
+                if (!relocated) exact = i
+                else if (normalized != -1) ambiguous = true
+                else normalized = i
+            }
+            val match = if (exact != -1) exact else if (!ambiguous) normalized else -1
+            if (match == -1) throw recoveryMetadataMismatch()
+            seen[match] = true
+            at += length
+        }
+        if (seen.any { !it } || replacement.size - at < 22) throw recoveryMetadataMismatch()
+    }
+
+    private fun parseInternal(
+        source: RandomAccessSource,
+        verifyLocalHeaders: Boolean,
+        limits: LowSpaceLimits,
+        maxHeapBytes: Long,
+        retainCentralRecords: Boolean,
+        allowOpaqueZip64EndForRollback: Boolean = false,
+        adaptiveRecords: Boolean = false,
+        liveHeapBytes: Long = 0L
     ): ParsedZip64 {
         val fileSize = source.length
         if (fileSize < 22L) {
@@ -521,6 +858,7 @@ internal object LowSpaceZipFormat {
             ?: throw LowSpaceException(LowSpaceFailure.NOT_ZIP, "End of central directory not found")
 
         val eocd = readBytes(source, eocdPos, 22)
+        val archiveComment = readArchiveComment(source, eocdPos, eocd)
         val diskNum = u16(eocd, 4)
         val cdDisk = u16(eocd, 6)
         if (diskNum != 0 || cdDisk != 0) {
@@ -575,6 +913,12 @@ internal object LowSpaceZipFormat {
                 ) {
                     throw LowSpaceException(LowSpaceFailure.NOT_ZIP, "Unsupported ZIP64 end record")
                 }
+                // A larger record has an extensible data sector. Its opaque
+                // semantics may depend on entries/offsets we intend to remove.
+                // Only a byte-for-byte restoration of an older WAL may parse it.
+                if (zip64RecordSize > 44L && !allowOpaqueZip64EndForRollback) {
+                    throw LowSpaceException(LowSpaceFailure.UNSUPPORTED_METHOD, "ZIP64 extensible end metadata cannot be rewritten safely")
+                }
 
                 val zip64DiskCount = u64(z, 24)
                 val zip64TotalCount = u64(z, 32)
@@ -604,9 +948,40 @@ internal object LowSpaceZipFormat {
         if (totalCount == 0L) {
             throw LowSpaceException(LowSpaceFailure.EMPTY, "ZIP archive is empty")
         }
+        if (totalCount < 0L) {
+            throw LowSpaceException(LowSpaceFailure.NOT_ZIP, "Invalid ZIP64 entry count")
+        }
         if (totalCount > limits.maxEntries || cdSize < 0L || cdSize > MAX_CD_BYTES) {
             throw LowSpaceException(LowSpaceFailure.RATIO_LIMIT_EXCEEDED, "Central directory exceeds safe bounds")
         }
+        if (totalCount > cdSize / CD_HEADER_BYTES) {
+            throw LowSpaceException(LowSpaceFailure.NOT_ZIP, "Central directory entry count exceeds its size")
+        }
+        // The exact records must remain available to rebuild a retained ZIP,
+        // alongside parsed entries, names, and sorting/collision indexes. Keep
+        // the other heap capacity for staging, WAL payloads and the application.
+        val normalBudget = minOf(MAX_CD_BYTES, maxHeapBytes / 4L)
+        // Compact records do not allocate the two trailer-sized arrays.
+        // Leave bounded parsing/IO headroom here, while separately requiring
+        // the journal's larger pair headroom for the optional heap fast path.
+        val compactReserve = (maxHeapBytes / 8L).coerceIn(4L * 1024 * 1024, 32L * 1024 * 1024)
+        val metadataBudget = if (adaptiveRecords && liveHeapBytes > 0L) {
+            minOf(normalBudget, (maxHeapBytes - liveHeapBytes - compactReserve).coerceAtLeast(0L))
+        } else normalBudget
+        val trailerLength = Math.toIntExact(cdSize + archiveComment.size + 98L)
+        val heapRecords = retainCentralRecords || (adaptiveRecords &&
+            cdSize <= minOf(4L * 1024 * 1024, maxHeapBytes / 16L) &&
+            cdSize <= (metadataBudget - archiveComment.size - totalCount * CD_ENTRY_HEAP_ESTIMATE) / 2L &&
+            LowSpaceZipJournal.trailerFitsHeap(trailerLength, fresh = false, maxHeapBytes,
+                liveHeapBytes + cdSize + archiveComment.size + totalCount * CD_ENTRY_HEAP_ESTIMATE))
+        val streamedRecords = adaptiveRecords && !heapRecords
+        // Streaming adds one digest and an offset table entry per retained record.
+        // Charge this above ordinary metadata estimates, rather than treating
+        // metadata as free just because the raw central bytes are not retained.
+        val estimate = CD_ENTRY_HEAP_ESTIMATE + if (streamedRecords) 80L else 0L
+        var metadataRemaining = metadataBudget -
+            (if (heapRecords) cdSize else 0L) - archiveComment.size - totalCount * estimate
+        if (metadataRemaining < 0L) throw centralHeapLimit()
         if (cdOffset < 0L || cdSize > expectedCdEnd || cdOffset > expectedCdEnd - cdSize) {
             throw LowSpaceException(LowSpaceFailure.NON_CONTIGUOUS, "Central directory boundary mismatch")
         }
@@ -619,45 +994,57 @@ internal object LowSpaceZipFormat {
         }
         cdOffset += offsetBase
 
-        val cd = readBytes(source, cdOffset, cdSize.toInt())
+        val cd = CentralInput(source, cdOffset, cdSize)
+        val header = ByteArray(CD_HEADER_BYTES)
         val centralEntries = ArrayList<ZipEntryRecord>(totalCount.toInt().coerceAtMost(4096))
         val seenFiles = HashSet<String>()
-        var p = 0
-        val cdLen = cd.size
         var totalUncompressed = 0L
         var hasEncrypted = false
+        val timestampZone = try { java.time.ZoneId.systemDefault() } catch (_: java.time.DateTimeException) { null }
 
         for (index in 0 until totalCount.toInt()) {
-            if (p > cdLen - 46 || u32(cd, p) != SIG_CD.toLong()) {
+            val recordOffset = cdOffset + cdSize - cd.remaining
+            cd.readFully(header)
+            if (u32(header, 0) != SIG_CD.toLong()) {
                 throw LowSpaceException(LowSpaceFailure.NOT_ZIP, "Corrupt central directory entry")
             }
-            val madeBy = cd[p + 5].toInt() and 0xFF
-            val flags = u16(cd, p + 8)
-            val method = u16(cd, p + 10)
-            val dosTime = u16(cd, p + 12)
-            if ((flags and FLAG_STRONG_ENCRYPT) != 0) {
-                throw LowSpaceException(LowSpaceFailure.UNSUPPORTED_ENCRYPTION, "Strong ZIP encryption (PKWARE SES) is not supported")
+            val madeBy = header[5].toInt() and 0xFF
+            val flags = u16(header, 8)
+            val method = u16(header, 10)
+            val dosTime = u16(header, 12)
+            val dosDate = u16(header, 14)
+            if ((flags and (FLAG_STRONG_ENCRYPT or (1 shl 13))) != 0) {
+                throw LowSpaceException(LowSpaceFailure.UNSUPPORTED_ENCRYPTION, "Strong or masked ZIP encryption is not supported")
             }
-            val crc = u32(cd, p + 16)
-            var packed = u32(cd, p + 20)
-            var raw = u32(cd, p + 24)
-            val nameLen = u16(cd, p + 28)
-            val extraLen = u16(cd, p + 30)
-            val commentLen = u16(cd, p + 32)
-            val entryDisk = u16(cd, p + 34)
-            val extAttr = u32(cd, p + 38)
-            var localOff = u32(cd, p + 42)
-            val recordLen = 46 + nameLen + extraLen + commentLen
-            if (recordLen > cdLen - p) {
+            // APPNOTE 4.4.4: only the codec options, encryption marker,
+            // descriptor and UTF-8 language flag are implemented here.
+            // Patched data, alternate streams and reserved transforms must
+            // never become ordinary outputs for destructive extraction.
+            if (flags and 0x080F.inv() != 0) {
+                throw LowSpaceException(LowSpaceFailure.UNSUPPORTED_METHOD, "Unsupported ZIP general-purpose flag")
+            }
+            val crc = u32(header, 16)
+            var packed = u32(header, 20)
+            var raw = u32(header, 24)
+            val nameLen = u16(header, 28)
+            val extraLen = u16(header, 30)
+            val commentLen = u16(header, 32)
+            val entryDisk = u16(header, 34)
+            val extAttr = u32(header, 38)
+            var localOff = u32(header, 42)
+            val recordLen = CD_HEADER_BYTES + nameLen + extraLen + commentLen
+            if (recordLen - CD_HEADER_BYTES > cd.remaining) {
                 throw LowSpaceException(LowSpaceFailure.NOT_ZIP, "Truncated central directory entry")
             }
             if (entryDisk != 0 && entryDisk != 0xFFFF) {
                 throw LowSpaceException(LowSpaceFailure.MULTI_VOLUME, "Unsupported multi-disk entry")
             }
-            val nameBytes = cd.copyOfRange(p + 46, p + 46 + nameLen)
-            val extraStart = p + 46 + nameLen
+            val record = header.copyOf(recordLen)
+            cd.readFully(record, CD_HEADER_BYTES)
+            val nameBytes = record.copyOfRange(CD_HEADER_BYTES, CD_HEADER_BYTES + nameLen)
+            val extraStart = CD_HEADER_BYTES + nameLen
             val parsedExtra = parseExtra(
-                data = cd,
+                data = record,
                 start = extraStart,
                 len = extraLen,
                 needRaw = raw == SENTINEL_U32,
@@ -702,14 +1089,23 @@ internal object LowSpaceZipFormat {
                     hasEncrypted = true
                 }
                 encryptedFlag -> {
+                    if (aesMeta != null) throw LowSpaceException(
+                        LowSpaceFailure.UNSUPPORTED_ENCRYPTION, "Unexpected WinZip AES metadata"
+                    )
                     encryption = ZipEncryptionKind.ZIP_CRYPTO
                     actualMethod = method
                     hasEncrypted = true
                 }
                 else -> {
+                    if (aesMeta != null) throw LowSpaceException(
+                        LowSpaceFailure.UNSUPPORTED_ENCRYPTION, "Unexpected WinZip AES metadata"
+                    )
                     encryption = ZipEncryptionKind.NONE
                     actualMethod = method
                 }
+            }
+            if (encryption == ZipEncryptionKind.WINZIP_AE2 && crc != 0L) {
+                throw LowSpaceException(LowSpaceFailure.NOT_ZIP, "WinZip AE-2 CRC field must be zero")
             }
             if (actualMethod != METHOD_STORE && actualMethod != METHOD_DEFLATE &&
                 (MoltStream.zipCodec(actualMethod) == null || !LowSpaceRustBridge.isAvailable())
@@ -729,22 +1125,56 @@ internal object LowSpaceZipFormat {
                 }
             }
 
-            val rawName = parsedExtra.unicodePath ?: decodeName(nameBytes, (flags and FLAG_UTF8) != 0)
+            val hasDesc = (flags and FLAG_DATA_DESCRIPTOR) != 0
+            val local = if (verifyLocalHeaders) {
+                verifyAndMeasureLocal(
+                    source = source,
+                    cdOffset = cdOffset,
+                    localOffset = localOff,
+                    nameLen = nameLen,
+                    nameBytes = nameBytes,
+                    method = method,
+                    flags = flags,
+                    dosTime = dosTime,
+                    crc = crc,
+                    packed = packed,
+                    raw = raw,
+                    hasDesc = hasDesc,
+                    aesMeta = aesMeta
+                )
+            } else LocalRecord(0L, localOff, null)
+            val centralUnicode = parsedExtra.unicodePath
+            val localUnicode = local.unicodePath
+            val encodedName = decodeName(nameBytes, flags and FLAG_UTF8 != 0)
+            // The central directory is authoritative for the filename (stock
+            // Info-ZIP/7-Zip likewise choose its name). Refuse a local-only
+            // Unicode override that would change the output of a central reader.
+            if ((localUnicode != null && localUnicode != (centralUnicode ?: encodedName)) ||
+                (flags and FLAG_UTF8 != 0 &&
+                    ((centralUnicode != null && centralUnicode != encodedName) ||
+                        (localUnicode != null && localUnicode != encodedName)))
+            ) throw LowSpaceException(LowSpaceFailure.NOT_ZIP, "Conflicting ZIP Unicode paths")
+            val rawName = centralUnicode ?: encodedName
             val unixType = (extAttr ushr 16).toInt() and UNIX_TYPE_MASK
-            if (madeBy == 3) {
+            val unixAttributes = madeBy == 3 || madeBy == 19 // Unix or macOS/Darwin
+            if (unixAttributes) {
                 when (unixType) {
                     UNIX_SYMLINK -> throw LowSpaceException(LowSpaceFailure.SYMLINK, "Symbolic links inside ZIP are not supported")
                     UNIX_FIFO, UNIX_CHR, UNIX_BLK, UNIX_SOCK ->
-                        throw LowSpaceException(LowSpaceFailure.UNSAFE_PATH, "Special filesystem node inside ZIP is not supported")
+                        throw LowSpaceException(LowSpaceFailure.UNSUPPORTED_ENTRY, "Special filesystem node inside ZIP is not supported")
                 }
             }
             val isDir = rawName.endsWith('/') || rawName.endsWith('\\') ||
-                (extAttr and 0x10L) != 0L || (madeBy == 3 && unixType == UNIX_DIR)
+                (extAttr and 0x10L) != 0L || (unixAttributes && unixType == UNIX_DIR)
             if (isDir && raw != 0L) {
                 throw LowSpaceException(LowSpaceFailure.BAD_FORMAT, "ZIP directory has a data payload")
             }
-            val normalized = sanitizeRelativePath(rawName, isDir)
+            val normalized = sanitizeZipRelativePath(rawName, isDir)
                 ?: throw LowSpaceException(LowSpaceFailure.UNSAFE_PATH, "Unsafe entry path: $rawName")
+            // UTF-16 storage plus normalization/collision-key copies. Charge
+            // this separately instead of treating a long opaque comment as a name.
+            metadataRemaining -= normalized.length * 8L
+            if (metadataRemaining < 0L) throw centralHeapLimit()
 
             if (!isDir && normalized.isNotEmpty()) {
                 val key = collisionKey(normalized)
@@ -761,25 +1191,6 @@ internal object LowSpaceZipFormat {
                 checkCompressionRatio(normalized, packed, raw, limits)
             }
 
-            val hasDesc = (flags and FLAG_DATA_DESCRIPTOR) != 0
-            val (dataOffset, endOffset) = if (verifyLocalHeaders) {
-                verifyAndMeasureLocal(
-                    source = source,
-                    cdOffset = cdOffset,
-                    localOffset = localOff,
-                    nameLen = nameLen,
-                    nameBytes = nameBytes,
-                    method = method,
-                    flags = flags,
-                    crc = crc,
-                    packed = packed,
-                    raw = raw,
-                    hasDesc = hasDesc
-                )
-            } else {
-                0L to localOff
-            }
-
             centralEntries += ZipEntryRecord(
                 relativePath = normalized,
                 isDirectory = isDir,
@@ -791,18 +1202,23 @@ internal object LowSpaceZipFormat {
                 dosTime = dosTime,
                 crc32 = crc,
                 localOffset = localOff,
-                dataOffset = dataOffset,
+                dataOffset = local.dataOffset,
                 packedSize = packed,
                 uncompressedSize = raw,
-                endOffset = endOffset,
+                endOffset = local.endOffset,
                 hasDescriptor = hasDesc,
-                centralRecord = cd.copyOfRange(p, p + recordLen),
-                centralIndex = index
+                centralRecord = if (heapRecords) record else byteArrayOf(),
+                centralIndex = index,
+                centralRecordLength = recordLen,
+                centralRecordOffset = recordOffset,
+                centralRecordProof = if (streamedRecords) sha256Digest().digest(record) else null,
+                modifiedMillis = if (isDir) null else MoltFileTimes.zipModifiedMillis(
+                    parsedExtra.timestamp, local.timestamp, dosDate, dosTime, timestampZone
+                )
             )
-            p += recordLen
         }
 
-        if (p != cdLen) {
+        if (cd.remaining != 0L) {
             throw LowSpaceException(LowSpaceFailure.NOT_ZIP, "Trailing bytes in central directory")
         }
 
@@ -846,8 +1262,49 @@ internal object LowSpaceZipFormat {
             usesZip64 = usesZip64,
             hasEncryptedEntries = hasEncrypted,
             leadingBytes = leadingBytes,
-            offsetBase = offsetBase
+            offsetBase = offsetBase,
+            archiveComment = archiveComment
         )
+    }
+
+    private fun centralHeapLimit() = LowSpaceException(
+        LowSpaceFailure.RATIO_LIMIT_EXCEEDED,
+        "ZIP central directory exceeds the available index memory budget"
+    )
+
+    /** Buffered positioned view over the directory only. Do not hold the
+     * full directory and its per-entry retained copies in memory together. */
+    private class CentralInput(
+        private val source: RandomAccessSource,
+        private val start: Long,
+        size: Long
+    ) {
+        private val window = ByteArray(minOf(size, CD_WINDOW_BYTES.toLong()).toInt())
+        var remaining = size
+            private set
+        private var loaded = 0L
+        private var position = 0
+        private var valid = 0
+
+        fun readFully(out: ByteArray, offset: Int = 0) {
+            var cursor = offset
+            if (out.size - cursor > remaining) {
+                throw LowSpaceException(LowSpaceFailure.NOT_ZIP, "Truncated central directory entry")
+            }
+            while (cursor < out.size) {
+                if (position == valid) {
+                    valid = minOf(remaining, window.size.toLong()).toInt()
+                    source.readFully(start + loaded, window, 0, valid)
+                    loaded += valid
+                    position = 0
+                }
+                val count = minOf(out.size - cursor, valid - position)
+                window.copyInto(out, cursor, position, position + count)
+                cursor += count
+                position += count
+                remaining -= count
+            }
+        }
     }
 
     /**
@@ -855,37 +1312,182 @@ internal object LowSpaceZipFormat {
      * section's raw byte range lie wholly before the ZIP. Never execute it.
      * This does not claim the self-extractor's own code can understand a remainder.
      */
-    private fun validPePrefix(source: RandomAccessSource, length: Long): Boolean {
-        if (length !in 64L..MAX_SFX_PREFIX_BYTES || length > source.length) return false
+    private fun peImageEnd(source: RandomAccessSource, length: Long): Long? {
+        if (length !in 64L..MAX_SFX_PREFIX_BYTES || length > source.length) return null
         val dos = readBytes(source, 0L, 64)
-        if (dos[0] != 'M'.code.toByte() || dos[1] != 'Z'.code.toByte()) return false
+        if (dos[0] != 'M'.code.toByte() || dos[1] != 'Z'.code.toByte()) return null
         val peOffset = u32(dos, 60)
-        if (peOffset !in 64L..(length - 24L)) return false
+        if (peOffset !in 64L..(length - 24L)) return null
         val pe = readBytes(source, peOffset, 24)
-        if (u32(pe, 0) != 0x00004550L || u16(pe, 4) == 0) return false
+        if (u32(pe, 0) != 0x00004550L || u16(pe, 4) == 0) return null
         val sections = u16(pe, 6)
         val optionalSize = u16(pe, 20)
-        if (sections !in 1..96 || optionalSize < 96) return false
+        if (sections !in 1..96 || optionalSize < 96) return null
         val sectionOffset = peOffset + 24L + optionalSize
         val sectionEnd = sectionOffset + sections * 40L
-        if (sectionEnd > length) return false
+        if (sectionEnd > length) return null
         val optionalMagic = u16(readBytes(source, peOffset + 24L, 2), 0)
-        if (optionalMagic !in listOf(0x10b, 0x20b) || (optionalMagic == 0x20b && optionalSize < 112)) return false
+        if (optionalMagic !in listOf(0x10b, 0x20b) || (optionalMagic == 0x20b && optionalSize < 112)) return null
         val table = readBytes(source, sectionOffset, sections * 40)
+        var imageEnd = sectionEnd
         for (index in 0 until sections) {
             val rawSize = u32(table, index * 40 + 16)
             val rawOffset = u32(table, index * 40 + 20)
             if (rawSize != 0L && (rawOffset < sectionEnd || rawOffset > length || rawSize > length - rawOffset)) {
-                return false
+                return null
             }
+            if (rawSize != 0L) imageEnd = maxOf(imageEnd, rawOffset + rawSize)
         }
-        return true
+        return imageEnd
     }
 
-    /** Final classic ZIP trailer, optionally following a preserved PE prefix. */
+    private fun validPePrefix(source: RandomAccessSource, length: Long): Boolean =
+        peImageEnd(source, length) != null
+
+    /**
+     * The PE headers prove mapped sections, not arbitrary bytes after them.
+     * Do not treat an earlier independent ZIP index in that overlay as part
+     * of the executable when the last EOCD describes a different archive.
+     * Read at most the existing 64 MiB PE-prefix limit, in 64 KiB windows.
+     *
+     * A bare signature (or an empty end record) is insufficient: a nonempty
+     * candidate must have plausible central directory geometry, a central
+     * record and a corresponding local-header location, or a standard ZIP64
+     * locator with an unambiguous nonempty directory. An overlay's unknown
+     * data can remain opaque, but competing indexes are not rewritten.
+     */
+    private fun requireSinglePeZipOverlay(source: RandomAccessSource, imageEnd: Long, leading: Long,
+                                          checkCancelled: () -> Unit) {
+        if (leading - imageEnd < 22L) return
+        fun refuse(): Nothing = throw LowSpaceException(
+            LowSpaceFailure.NON_CONTIGUOUS, "PE overlay contains a competing or ambiguous ZIP index"
+        )
+        fun plausibleDirectory(cdEnd: Long, count: Long, size: Long, recordedStart: Long): Boolean {
+            if (count <= 0L || size < CD_HEADER_BYTES || count > size / CD_HEADER_BYTES ||
+                recordedStart < 0L || cdEnd < imageEnd || size > cdEnd - imageEnd
+            ) return false
+            val start = cdEnd - size
+            if (recordedStart > start) return false
+            val central = readBytes(source, start, CD_HEADER_BYTES)
+            if (u32(central, 0) != SIG_CD.toLong() ||
+                CD_HEADER_BYTES + u16(central, 28) + u16(central, 30) + u16(central, 32) > size
+            ) return false
+            val local = u32(central, 42)
+            // ZIP64 sentinel selects an offset in the central extra fields.
+            // The independently framed central record is enough to refuse an
+            // ambiguous secondary index rather than interpreting that data.
+            if (local == SENTINEL_U32) return true
+            val shift = start - recordedStart
+            val physical = local + shift
+            return physical >= imageEnd && physical <= start - 30L &&
+                u32(readBytes(source, physical, 4), 0) == SIG_LOCAL.toLong()
+        }
+        fun candidate(end: Long): Boolean {
+            if (end > leading - 22L) return false
+            val footer = readBytes(source, end, 22)
+            if (source.length - end < 22L + u16(footer, 20)) return false
+            val disk = u16(footer, 4)
+            val cdDisk = u16(footer, 6)
+            if (disk != 0 || cdDisk != 0) return false
+            val here = u16(footer, 8).toLong()
+            val count = u16(footer, 10).toLong()
+            if (here != count || count == 0L) return false
+            val size = u32(footer, 12)
+            val offset = u32(footer, 16)
+            if (end >= imageEnd + 76L) {
+                val locator = readBytes(source, end - 20L, 20)
+                if (u32(locator, 0) == SIG_LOC64.toLong() && u32(locator, 4) == 0L &&
+                    u32(locator, 16) == 1L && u64(locator, 8) in 0L..(end - 76L)
+                ) {
+                    val fixedAt = end - 76L
+                    val fixed = readBytes(source, fixedAt, 56)
+                    if (u32(fixed, 0) == SIG_EOCD64.toLong() && u64(fixed, 4) == 44L &&
+                        u32(fixed, 16) == 0L && u32(fixed, 20) == 0L &&
+                        u64(fixed, 24) == u64(fixed, 32)
+                    ) {
+                        val n = u64(fixed, 32)
+                        // EOCD64 and the classic footer may use exact values
+                        // or sentinels. Refuse nonempty coherent alternatives.
+                        if ((count == 0xffffL || count == n) &&
+                            (size == SENTINEL_U32 || size == u64(fixed, 40)) &&
+                            (offset == SENTINEL_U32 || offset == u64(fixed, 48)) &&
+                            plausibleDirectory(fixedAt, n, u64(fixed, 40), u64(fixed, 48))
+                        ) return true
+                    } else if (count == 0xffffL && size == SENTINEL_U32 && offset == SENTINEL_U32) {
+                        // An earlier nonstandard extensible ZIP64 terminator
+                        // with a coherent locator cannot safely be dismissed
+                        // as executable padding.
+                        return true
+                    }
+                }
+            }
+            return plausibleDirectory(end, count, size, offset)
+        }
+
+        val buffer = ByteArray(CD_WINDOW_BYTES + 3)
+        var at = imageEnd
+        var probes = 0
+        while (at <= leading - 4L) {
+            checkCancelled()
+            val read = minOf(buffer.size.toLong(), leading - at).toInt()
+            source.readFully(at, buffer, 0, read)
+            val starts = read - 3
+            for (i in 0 until starts) {
+                if (u32(buffer, i) != SIG_EOCD.toLong()) continue
+                // The overlap lets signatures cross a window boundary. Bound
+                // candidate reads even for an adversarial opaque prefix.
+                if (++probes > 1024 || candidate(at + i)) refuse()
+            }
+            at += starts
+        }
+    }
+
+    /**
+     * Authenticode excludes only specific PE fields/certificate bytes, not an
+     * arbitrary ZIP overlay. Shrinking a signed executable would invalidate
+     * its signature even if every prefix byte were retained. Admit only a
+     * structurally valid PE32/PE32+ optional header with no Security directory.
+     * Leave the older structural predicate separate for recovery/rollback.
+     */
+    fun requireUnsignedSfxPrefix(source: RandomAccessSource, length: Long) =
+        requireUnsignedSfxPrefix(source, length, checkCancelled = {})
+
+    private fun requireUnsignedSfxPrefix(source: RandomAccessSource, length: Long, checkCancelled: () -> Unit) {
+        if (length == 0L) return
+        fun refuse(): Nothing = throw LowSpaceException(
+            LowSpaceFailure.UNSUPPORTED_METHOD, "A signed or ambiguous PE executable cannot be shrunk safely"
+        )
+        val imageEnd = peImageEnd(source, length) ?: refuse()
+        val dos = readBytes(source, 0L, 64)
+        val peOffset = u32(dos, 60)
+        val pe = readBytes(source, peOffset, 24)
+        val optionalSize = u16(pe, 20)
+        val optional = readBytes(source, peOffset + 24L, optionalSize)
+        val directoryStart = when (u16(optional, 0)) {
+            0x10b -> 96
+            0x20b -> 112
+            else -> refuse()
+        }
+        if (optionalSize < directoryStart) refuse()
+        val declaredCount = u32(optional, directoryStart - 4)
+        if (declaredCount > ((optionalSize - directoryStart) / 8).toLong()) refuse()
+        val security = directoryStart + 4 * 8
+        if (declaredCount > 4L && optionalSize < security + 8) refuse()
+        // Refuse both a declared nonzero certificate table and malformed
+        // optional headers that hide nonzero certificate fields beyond the
+        // reported directory count. Never interpret certificate contents.
+        if (optionalSize > security &&
+            (security until minOf(optionalSize, security + 8)).any { optional[it] != 0.toByte() }
+        ) refuse()
+        requireSinglePeZipOverlay(source, imageEnd, length, checkCancelled)
+    }
+
+    /** Final classic ZIP trailer, including original opaque comment and optional PE prefix. */
     fun isEmptyRemainder(source: RandomAccessSource, boundary: Long, patch: ByteArray, deleteEmpty: Boolean): Boolean {
-        if (patch.size != 22 || u32(patch, 0) != SIG_EOCD.toLong() ||
-            (4 until 16).any { patch[it] != 0.toByte() } || u16(patch, 20) != 0
+        if (patch.size !in 22..(22 + MAX_COMMENT_LEN) || source.length < patch.size ||
+            boundary != source.length - patch.size || u32(patch, 0) != SIG_EOCD.toLong() ||
+            (4 until 16).any { patch[it] != 0.toByte() } || u16(patch, 20) != patch.size - 22 ||
+            (deleteEmpty && patch.size != 22)
         ) return false
         val cdOffset = u32(patch, 16)
         if (boundary == 0L) return cdOffset == 0L
@@ -906,6 +1508,11 @@ internal object LowSpaceZipFormat {
         }
     }
 
+    private data class LocalRecord(
+        val dataOffset: Long, val endOffset: Long, val unicodePath: String?,
+        val timestamp: MoltFileTimes.ZipTimeHint = MoltFileTimes.ZipTimeHint()
+    )
+
     private fun verifyAndMeasureLocal(
         source: RandomAccessSource,
         cdOffset: Long,
@@ -914,11 +1521,13 @@ internal object LowSpaceZipFormat {
         nameBytes: ByteArray,
         method: Int,
         flags: Int,
+        dosTime: Int,
         crc: Long,
         packed: Long,
         raw: Long,
-        hasDesc: Boolean
-    ): Pair<Long, Long> {
+        hasDesc: Boolean,
+        aesMeta: ZipAesMetadata?
+    ): LocalRecord {
         if (localOffset < 0L || localOffset > cdOffset - 30L) {
             throw LowSpaceException(LowSpaceFailure.NOT_ZIP, "Local header outside data region")
         }
@@ -935,62 +1544,81 @@ internal object LowSpaceZipFormat {
         if (!localRest.copyOfRange(0, lNameLen).contentEquals(nameBytes)) {
             throw LowSpaceException(LowSpaceFailure.NOT_ZIP, "Local and central filenames differ")
         }
-        var lCrc = u32(lh, 14)
+        val lCrc = u32(lh, 14)
         var lPacked = u32(lh, 18)
         var lRaw = u32(lh, 22)
         val localZip64 = lRaw == SENTINEL_U32 || lPacked == SENTINEL_U32
-        if (localZip64) {
-            val ex = parseExtra(
-                data = localRest,
-                start = lNameLen,
-                len = lExtraLen,
-                needRaw = lRaw == SENTINEL_U32,
-                needPacked = lPacked == SENTINEL_U32,
-                needLocal = false,
-                nameBytes = nameBytes
-            )
-            if (lRaw == SENTINEL_U32) lRaw = ex.raw
-            if (lPacked == SENTINEL_U32) lPacked = ex.packed
+        val ex = parseExtra(
+            data = localRest,
+            start = lNameLen,
+            len = lExtraLen,
+            needRaw = lRaw == SENTINEL_U32,
+            needPacked = lPacked == SENTINEL_U32,
+            needLocal = false,
+            nameBytes = nameBytes
+        )
+        if (lRaw == SENTINEL_U32) lRaw = ex.raw
+        if (lPacked == SENTINEL_U32) lPacked = ex.packed
+        if (lRaw < 0L || lPacked < 0L || ex.aesMeta != aesMeta) {
+            throw LowSpaceException(LowSpaceFailure.NOT_ZIP, "Local ZIP64/AES extra fields disagree with central directory")
         }
-        if (!hasDesc && (lCrc != crc || lPacked != packed || lRaw != raw)) {
-            throw LowSpaceException(LowSpaceFailure.NOT_ZIP, "Local sizes/CRC differ from central directory")
+        if ((!hasDesc && (lCrc != crc || lPacked != packed || lRaw != raw)) ||
+            (hasDesc && ((lCrc != 0L && lCrc != crc) || (lPacked != 0L && lPacked != packed) ||
+                (lRaw != 0L && lRaw != raw)))
+        ) throw LowSpaceException(LowSpaceFailure.NOT_ZIP, "Local sizes/CRC differ from central directory")
+        if (hasDesc && flags and FLAG_ENCRYPTED != 0 && aesMeta == null && u16(lh, 10) != dosTime) {
+            throw LowSpaceException(LowSpaceFailure.NOT_ZIP, "Local ZipCrypto verification time differs")
         }
         val dataOff = localOffset + 30L + lNameLen + lExtraLen
         if (packed > cdOffset - dataOff) {
             throw LowSpaceException(LowSpaceFailure.NOT_ZIP, "Compressed entry extends past central directory")
         }
-        var after = dataOff + packed
-        if (hasDesc) {
-            val remaining = cdOffset - after
-            val signedLen = if (localZip64) 24L else 16L
-            val unsignedLen = if (localZip64) 20L else 12L
-            if (remaining >= signedLen) {
-                val d = readBytes(source, after, signedLen.toInt())
-                if (u32(d, 0) == SIG_DESC.toLong()) {
-                    val dCrc = u32(d, 4)
-                    val dPacked = if (localZip64) u64(d, 8) else u32(d, 8)
-                    val dRaw = if (localZip64) u64(d, 16) else u32(d, 12)
-                    if (dCrc != crc || dPacked != packed || dRaw != raw) {
-                        throw LowSpaceException(LowSpaceFailure.NOT_ZIP, "Data descriptor disagrees with central directory")
-                    }
-                    after += signedLen
-                    return dataOff to after
-                }
-            }
-            if (remaining >= unsignedLen) {
-                val d = readBytes(source, after, unsignedLen.toInt())
-                val dCrc = u32(d, 0)
-                val dPacked = if (localZip64) u64(d, 4) else u32(d, 4)
-                val dRaw = if (localZip64) u64(d, 12) else u32(d, 8)
-                if (dCrc != crc || dPacked != packed || dRaw != raw) {
-                    throw LowSpaceException(LowSpaceFailure.NOT_ZIP, "Unsigned data descriptor disagrees with central directory")
-                }
-                after += unsignedLen
-            } else {
-                throw LowSpaceException(LowSpaceFailure.NOT_ZIP, "Truncated data descriptor")
+        val after = dataOff + packed
+        val end = if (hasDesc) {
+            measureDescriptor(source, after, cdOffset, crc, packed, raw, localZip64)
+        } else after
+        return LocalRecord(dataOff, end, ex.unicodePath, ex.timestamp)
+    }
+
+    /** ZIP data descriptors may omit their signature, and an actual CRC
+     * may equal that signature. ZIP64 streaming writers can also leave
+     * sizes zero in the local header until the data descriptor is written.
+     * Test only bounded exact candidates. If both match, the next record
+     * boundary must uniquely resolve the ambiguity; the complete physical
+     * layout is still checked after parsing the central directory. */
+    private fun measureDescriptor(
+        source: RandomAccessSource,
+        start: Long,
+        cdOffset: Long,
+        crc: Long,
+        packed: Long,
+        raw: Long,
+        localZip64: Boolean
+    ): Long {
+        val desc = readBytes(source, start, minOf(24L, cdOffset - start).toInt())
+        val candidates = ArrayList<Long>(2)
+        val requires64 = localZip64 || packed >= SENTINEL_U32 || raw >= SENTINEL_U32
+        for (signature in 0..1) {
+            val prefix = signature * 4
+            if (signature != 0 && (desc.size < 4 || u32(desc, 0) != SIG_DESC.toLong())) continue
+            for (width in 0..1) {
+                val wide = width == 1
+                if (requires64 && !wide) continue
+                val size = prefix + if (wide) 20 else 12
+                if (size > desc.size || u32(desc, prefix) != crc) continue
+                val dPacked = if (wide) u64(desc, prefix + 4) else u32(desc, prefix + 4)
+                val dRaw = if (wide) u64(desc, prefix + 12) else u32(desc, prefix + 8)
+                if (dPacked == packed && dRaw == raw) candidates.add(start + size)
             }
         }
-        return dataOff to after
+        if (candidates.size == 1) return candidates.single()
+        val aligned = candidates.filter { end ->
+            end == cdOffset || (end <= cdOffset - 4 &&
+                u32(readBytes(source, end, 4), 0) == SIG_LOCAL.toLong())
+        }
+        return aligned.singleOrNull() ?: throw LowSpaceException(
+            LowSpaceFailure.NOT_ZIP, "Missing or ambiguous ZIP data descriptor"
+        )
     }
 
     private fun findEocdOffset(source: RandomAccessSource, fileSize: Long): Long? {
@@ -1008,13 +1636,43 @@ internal object LowSpaceZipFormat {
         return null
     }
 
+    /** Read the raw archive comment independently of the directory or payloads.
+     * A legacy WAL must never abandon an unknown ZIP64 extensible data sector. */
+    fun archiveCommentForCut(source: RandomAccessSource): ByteArray {
+        val end = findEocdOffset(source, source.length)
+            ?: throw LowSpaceException(LowSpaceFailure.NOT_ZIP, "End of central directory not found")
+        val eocd = readBytes(source, end, 22)
+        // Final empty classic ZIPs need no ZIP64 record, even after a PE stub.
+        val empty = u16(eocd, 8) == 0 && u16(eocd, 10) == 0 && u32(eocd, 12) == 0L
+        if (!empty && end >= 20L) {
+            val locator = end - 20L
+            val loc = readBytes(source, locator, 20)
+            if (u32(loc, 0) == SIG_LOC64.toLong()) {
+                val fixed = if (locator >= 56L) readBytes(source, locator - 56L, 56) else null
+                if (fixed == null || u32(fixed, 0) != SIG_EOCD64.toLong() || u64(fixed, 4) != 44L) {
+                    throw LowSpaceException(LowSpaceFailure.UNSUPPORTED_METHOD, "ZIP64 extensible end metadata cannot be rewritten safely")
+                }
+            }
+        }
+        return readArchiveComment(source, end, eocd)
+    }
+
+    private fun readArchiveComment(source: RandomAccessSource, end: Long, eocd: ByteArray): ByteArray {
+        val size = u16(eocd, 20)
+        if (u32(eocd, 0) != SIG_EOCD.toLong() || source.length - end != 22L + size) {
+            throw LowSpaceException(LowSpaceFailure.NOT_ZIP, "Invalid ZIP end comment")
+        }
+        return if (size == 0) byteArrayOf() else readBytes(source, end + 22L, size)
+    }
+
     private class ExtraValues(
         val raw: Long,
         val packed: Long,
         val local: Long,
         val disk: Long,
         val unicodePath: String?,
-        val aesMeta: ZipAesMetadata?
+        val aesMeta: ZipAesMetadata?,
+        val timestamp: MoltFileTimes.ZipTimeHint
     )
 
     private fun parseExtra(
@@ -1033,7 +1691,12 @@ internal object LowSpaceZipFormat {
         var disk = -1L
         var zip64Seen = false
         var unicodePath: String? = null
+        var unicodeSeen = false
         var aesMeta: ZipAesMetadata? = null
+        var timestamp = MoltFileTimes.ZipTimeHint()
+        var timestampSeen = false
+        var ntfsTime = MoltFileTimes.NtfsTimeHint()
+        var ntfsSeen = false
         var pos = start
         val end = start + len
         while (pos <= end - 4) {
@@ -1041,12 +1704,11 @@ internal object LowSpaceZipFormat {
             val fSize = u16(data, pos + 2)
             pos += 4
             if (fSize > end - pos) {
-                if (needDisk) throw LowSpaceException(LowSpaceFailure.NOT_ZIP, "Truncated ZIP64 disk extra field")
-                break
+                throw LowSpaceException(LowSpaceFailure.NOT_ZIP, "Truncated ZIP extra field")
             }
             when (tag) {
                 EXTRA_ZIP64 -> {
-                    if (zip64Seen && (needRaw || needPacked || needLocal || needDisk)) {
+                    if (zip64Seen) {
                         throw LowSpaceException(LowSpaceFailure.NOT_ZIP, "Ambiguous duplicate ZIP64 extra field")
                     }
                     zip64Seen = true
@@ -1065,46 +1727,75 @@ internal object LowSpaceZipFormat {
                     }
                 }
                 EXTRA_UNICODE_PATH -> {
-                    if (fSize >= 6 && data[pos].toInt() == 1) {
+                    if (unicodeSeen || fSize < 5) throw LowSpaceException(
+                        LowSpaceFailure.NOT_ZIP, "Duplicate or truncated ZIP Unicode path"
+                    )
+                    unicodeSeen = true
+                    if (data[pos].toInt() == 1) {
                         val expectedCrc = u32(data, pos + 1)
                         val crc = CRC32().apply { update(nameBytes) }.value
                         if (crc == expectedCrc) {
-                            unicodePath = String(data, pos + 5, fSize - 5, StandardCharsets.UTF_8)
+                            unicodePath = strictUtf8(data, pos + 5, fSize - 5)
                         }
                     }
                 }
                 EXTRA_WINZIP_AES -> {
-                    if (fSize >= 7) {
-                        val vendorVersion = u16(data, pos)
-                        val vendorIdA = data[pos + 2].toInt() and 0xFF
-                        val vendorIdE = data[pos + 3].toInt() and 0xFF
-                        if (vendorIdA == 'A'.code && vendorIdE == 'E'.code) {
-                            val strength = data[pos + 4].toInt() and 0xFF
-                            val actualMethod = u16(data, pos + 5)
-                            aesMeta = ZipAesMetadata(vendorVersion, strength, actualMethod)
-                        }
-                    }
+                    if (aesMeta != null || fSize < 7 ||
+                        data[pos + 2] != 'A'.code.toByte() || data[pos + 3] != 'E'.code.toByte()
+                    ) throw LowSpaceException(LowSpaceFailure.NOT_ZIP, "Invalid or duplicate WinZip AES extra field")
+                    val vendorVersion = u16(data, pos)
+                    val strength = data[pos + 4].toInt() and 0xFF
+                    val actualMethod = u16(data, pos + 5)
+                    aesMeta = ZipAesMetadata(vendorVersion, strength, actualMethod)
+                }
+                EXTRA_EXTENDED_TIMESTAMP -> {
+                    timestamp = if (timestampSeen) MoltFileTimes.ZipTimeHint(declared = true)
+                    else MoltFileTimes.zipExtendedTime(data, pos, fSize)
+                    timestampSeen = true
+                }
+                EXTRA_NTFS_TIMESTAMP -> {
+                    ntfsTime = if (ntfsSeen) MoltFileTimes.NtfsTimeHint(declared = true)
+                    else MoltFileTimes.zipNtfsTime(data, pos, fSize)
+                    ntfsSeen = true
                 }
             }
             pos += fSize
         }
-        if (needDisk && pos != end) {
-            throw LowSpaceException(LowSpaceFailure.NOT_ZIP, "Incomplete ZIP64 disk extra record")
+        // Some writers use up to three raw zero padding bytes after their
+        // last extra record. Nothing else may be left unframed.
+        if ((pos until end).any { data[it] != 0.toByte() }) {
+            throw LowSpaceException(LowSpaceFailure.NOT_ZIP, "Incomplete ZIP extra record")
         }
-        return ExtraValues(raw, packed, local, disk, unicodePath, aesMeta)
+        return ExtraValues(raw, packed, local, disk, unicodePath, aesMeta, timestamp.copy(ntfs = ntfsTime))
+    }
+
+    private fun strictUtf8(bytes: ByteArray, offset: Int, length: Int): String = try {
+        StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes, offset, length)).toString()
+    } catch (e: java.nio.charset.CharacterCodingException) {
+        throw LowSpaceException(LowSpaceFailure.NOT_ZIP, "Invalid UTF-8 in ZIP path", e)
     }
 
     private fun decodeName(bytes: ByteArray, utf8Flag: Boolean): String {
-        if (utf8Flag) return String(bytes, StandardCharsets.UTF_8)
+        if (utf8Flag) return strictUtf8(bytes, 0, bytes.size)
+        // Preserve interoperability with non-conforming writers which omit
+        // the UTF-8 flag, otherwise use ZIP's DOS code page 437 default.
+        // Inline the standard high-half character map to avoid provider-
+        // specific charset availability differences across Android versions.
         return try {
-            StandardCharsets.UTF_8.newDecoder()
-                .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
-                .decode(ByteBuffer.wrap(bytes))
-                .toString()
-        } catch (_: Exception) {
-            String(bytes, StandardCharsets.ISO_8859_1)
+            strictUtf8(bytes, 0, bytes.size)
+        } catch (_: LowSpaceException) {
+            buildString(bytes.size) {
+                for (byte in bytes) {
+                    val value = byte.toInt() and 255
+                    append(if (value < 128) value.toChar() else CP437_HIGH[value - 128])
+                }
+            }
         }
     }
+
+    private const val CP437_HIGH =
+        "ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜ¢£¥₧ƒáíóúñÑªº¿⌐¬½¼¡«»░▒▓│┤╡╢╖╕╣║╗╝╜╛┐" +
+            "└┴┬├─┼╞╟╚╔╩╦╠═╬╧╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀αßΓπΣσµτΦΘΩδ∞φε∩≡±≥≤⌠⌡÷≈°∙·√ⁿ²■ "
 
     /** A file cannot also be a directory or an ancestor of another output. */
     internal fun requireConsistentOutputPaths(paths: Sequence<Pair<String, Boolean>>) {
@@ -1127,6 +1818,19 @@ internal object LowSpaceZipFormat {
     /** Canonical case-insensitive + Unicode NFC key to catch collisions on Android FUSE / FAT32 / exFAT. */
     internal fun collisionKey(normalizedPath: String): String =
         Normalizer.normalize(normalizedPath, Normalizer.Form.NFC).lowercase(Locale.ROOT)
+
+    /** ZIP tools can store paths relative to ".". Remove only complete leading
+     * current-directory components, never a parent or an empty component. The
+     * remainder passes through the complete cross-filesystem path policy.
+     * Raw names in local/central records and retained trailers do not change. */
+    private fun sanitizeZipRelativePath(raw: String, isDir: Boolean): String? {
+        var start = 0
+        while (start + 1 < raw.length && raw[start] == '.' &&
+            (raw[start + 1] == '/' || raw[start + 1] == '\\')) start += 2
+        val relative = raw.substring(start)
+        if (relative == "." || (start != 0 && relative.isEmpty())) return if (isDir) "" else null
+        return sanitizeRelativePath(relative, isDir)
+    }
 
     internal fun sanitizeRelativePath(rawName: String, isDir: Boolean): String? {
         if (rawName.isEmpty()) return null

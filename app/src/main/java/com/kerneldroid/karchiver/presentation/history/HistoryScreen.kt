@@ -7,14 +7,16 @@
 package com.kerneldroid.karchiver.presentation.history
 
 import com.kerneldroid.karchiver.presentation.components.AppSymbols
+import com.kerneldroid.karchiver.presentation.components.FluidSelectionBadge
+import com.kerneldroid.karchiver.presentation.components.GridCornerMenuButton
 import com.kerneldroid.karchiver.presentation.components.Icon
 import com.kerneldroid.karchiver.presentation.components.LibraryOpenFolderItem
-import com.kerneldroid.karchiver.presentation.components.LibraryOpenFolderMenu
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
@@ -68,8 +70,19 @@ import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import com.kerneldroid.karchiver.presentation.browser.CompactBrowserGridMinimum
+import com.kerneldroid.karchiver.presentation.browser.CompactBrowserListPadding
+import com.kerneldroid.karchiver.presentation.browser.CompactBrowserMinimumRow
+import com.kerneldroid.karchiver.presentation.browser.CompactBrowserTextGap
+import com.kerneldroid.karchiver.presentation.browser.CompactChipStrip
+import com.kerneldroid.karchiver.presentation.browser.LocalCompactBrowserRows
+import com.kerneldroid.karchiver.presentation.browser.chipIconSize
+import com.kerneldroid.karchiver.presentation.browser.chipSpacing
+import com.kerneldroid.karchiver.presentation.browser.compactChipModifier
+import com.kerneldroid.karchiver.presentation.browser.compactChipTextStyle
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -459,55 +472,64 @@ fun HistoryScreen(
                     // Intentional single-line horizontal scroll keeps the filter strip compact
                     // while edge fades signal additional History quick filters off-screen.
                     val chipScroll = rememberScrollState()
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalEdgeFade(chipScroll)
-                            .horizontalScroll(chipScroll)
-                            .padding(vertical = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        FilterChip(
-                            shapes = FilterChipDefaults.shapes(),
-                            selected = selectedChip == HistoryChipFilter.ARCHIVES,
-                            onClick = {
-                                haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
-                                selectedChip = if (selectedChip == HistoryChipFilter.ARCHIVES) null else HistoryChipFilter.ARCHIVES
-                            },
-                            label = { Text(stringResource(R.string.library_filter_archives), maxLines = 1) },
-                            leadingIcon = { Icon(AppSymbols.FolderZip, null, Modifier.size(18.dp)) }
-                        )
-                        FilterChip(
-                            shapes = FilterChipDefaults.shapes(),
-                            selected = selectedChip == HistoryChipFilter.FREQUENT,
-                            onClick = {
-                                haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
-                                selectedChip = if (selectedChip == HistoryChipFilter.FREQUENT) null else HistoryChipFilter.FREQUENT
-                            },
-                            label = { Text(stringResource(R.string.library_history_filter_frequent), maxLines = 1) },
-                            leadingIcon = { Icon(AppSymbols.Star, null, Modifier.size(18.dp)) }
-                        )
-                        FilterChip(
-                            shapes = FilterChipDefaults.shapes(),
-                            selected = todayOnly,
-                            onClick = {
-                                haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
-                                todayOnly = !todayOnly
-                            },
-                            label = { Text(stringResource(R.string.library_recents_filter_today), maxLines = 1) },
-                            leadingIcon = { Icon(AppSymbols.Schedule, null, Modifier.size(18.dp)) }
-                        )
-                        FilterChip(
-                            shapes = FilterChipDefaults.shapes(),
-                            selected = selectedChip == HistoryChipFilter.DOCUMENTS,
-                            onClick = {
-                                haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
-                                selectedChip = if (selectedChip == HistoryChipFilter.DOCUMENTS) null else HistoryChipFilter.DOCUMENTS
-                            },
-                            label = { Text(stringResource(R.string.library_recents_filter_documents), maxLines = 1) },
-                            leadingIcon = { Icon(AppSymbols.Description, null, Modifier.size(18.dp)) }
-                        )
+                    val compact = LocalCompactBrowserRows.current
+                    CompactChipStrip {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalEdgeFade(chipScroll)
+                                .horizontalScroll(chipScroll)
+                                .padding(vertical = if (compact) 0.dp else 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(chipSpacing(compact)),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            val chipMod = compactChipModifier(compact)
+                            val chipStyle = compactChipTextStyle(compact)
+                            FilterChip(
+                                modifier = chipMod,
+                                shapes = FilterChipDefaults.shapes(),
+                                selected = selectedChip == HistoryChipFilter.ARCHIVES,
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
+                                    selectedChip = if (selectedChip == HistoryChipFilter.ARCHIVES) null else HistoryChipFilter.ARCHIVES
+                                },
+                                label = { Text(stringResource(R.string.library_filter_archives), style = chipStyle, maxLines = 1) },
+                                leadingIcon = { Icon(AppSymbols.FolderZip, null, Modifier.size(chipIconSize(compact))) }
+                            )
+                            FilterChip(
+                                modifier = chipMod,
+                                shapes = FilterChipDefaults.shapes(),
+                                selected = selectedChip == HistoryChipFilter.FREQUENT,
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
+                                    selectedChip = if (selectedChip == HistoryChipFilter.FREQUENT) null else HistoryChipFilter.FREQUENT
+                                },
+                                label = { Text(stringResource(R.string.library_history_filter_frequent), style = chipStyle, maxLines = 1) },
+                                leadingIcon = { Icon(AppSymbols.Star, null, Modifier.size(chipIconSize(compact))) }
+                            )
+                            FilterChip(
+                                modifier = chipMod,
+                                shapes = FilterChipDefaults.shapes(),
+                                selected = todayOnly,
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
+                                    todayOnly = !todayOnly
+                                },
+                                label = { Text(stringResource(R.string.library_recents_filter_today), style = chipStyle, maxLines = 1) },
+                                leadingIcon = { Icon(AppSymbols.Schedule, null, Modifier.size(chipIconSize(compact))) }
+                            )
+                            FilterChip(
+                                modifier = chipMod,
+                                shapes = FilterChipDefaults.shapes(),
+                                selected = selectedChip == HistoryChipFilter.DOCUMENTS,
+                                onClick = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
+                                    selectedChip = if (selectedChip == HistoryChipFilter.DOCUMENTS) null else HistoryChipFilter.DOCUMENTS
+                                },
+                                label = { Text(stringResource(R.string.library_recents_filter_documents), style = chipStyle, maxLines = 1) },
+                                leadingIcon = { Icon(AppSymbols.Description, null, Modifier.size(chipIconSize(compact))) }
+                            )
+                        }
                     }
                 }
                 if (isGrid) {
@@ -551,9 +573,19 @@ fun HistoryScreen(
                                         HistoryGridCard(
                                             entry = row.entry,
                                             selected = isSelected,
+                                            selectionMode = selectionMode,
                                             equalShapes = equalShapes,
-                                            showOpenInFolder = !selectionMode && !row.entry.isDirectory,
+                                            menuOpen = !selectionMode && openMenu == row.entry.path,
+                                            onMenuOpenChange = { open ->
+                                                openMenu = if (open && !selectionMode) row.entry.path else null
+                                            },
                                             onOpenInFolder = { reveal(row.entry) },
+                                            onCopyPath = {
+                                                copyPath(context, File(row.entry.path), quoteCopyPath)
+                                                val copiedMessage = resources.getString(R.string.library_history_path_copied)
+                                                scope.launch { snackbar.showSnackbar(copiedMessage) }
+                                            },
+                                            onRemove = { vm.remove(row.entry.path) },
                                             onClick = {
                                                 if (selectionMode) {
                                                     haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
@@ -743,9 +775,10 @@ private fun HistoryItemRow(
     val containerColor by animateColorAsState(
         targetValue = if (selected) MaterialTheme.colorScheme.secondaryContainer
         else MaterialTheme.colorScheme.surfaceContainerHigh,
-        animationSpec = if (KArchiverMotion.enabled) androidx.compose.animation.core.tween(140) else androidx.compose.animation.core.snap(),
+        animationSpec = KArchiverMotion.liquidColor,
         label = "historyRowColor"
     )
+    val compact = LocalCompactBrowserRows.current
     SegmentedListItem(
         onClick = onClick,
         onLongClick = onLongClick,
@@ -753,6 +786,8 @@ private fun HistoryItemRow(
         colors = ListItemDefaults.segmentedColors(
             containerColor = containerColor
         ),
+        modifier = if (compact) Modifier.heightIn(min = CompactBrowserMinimumRow) else Modifier,
+        contentPadding = if (compact) CompactBrowserListPadding else ListItemDefaults.ContentPadding,
         leadingContent = {
             Box(
                 modifier = Modifier
@@ -778,36 +813,31 @@ private fun HistoryItemRow(
                 )
             }
         },
-        supportingContent = {
-            Text(
-                text = entry.path,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+        supportingContent = if (compact) null else {
+            {
+                Text(
+                    text = entry.path,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         },
         trailingContent = {
             AnimatedContent(
                 targetState = selectionMode,
                 transitionSpec = {
-                    (fadeIn(KArchiverMotion.fastFade) + scaleIn(KArchiverMotion.fastFade, initialScale = 0.72f)) togetherWith
-                        (fadeOut(KArchiverMotion.fastFade) + scaleOut(KArchiverMotion.fastFade, targetScale = 0.72f))
+                    (fadeIn(KArchiverMotion.fastFade) + scaleIn(KArchiverMotion.liquidBadgeIn, initialScale = 0.72f)) togetherWith
+                        (fadeOut(KArchiverMotion.fastFade) + scaleOut(KArchiverMotion.liquidBadgeOut, targetScale = 0.72f))
                 },
                 label = "historyRowTrailing"
             ) { inSelection ->
                 if (inSelection) {
                     Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) {
-                        AnimatedVisibility(
-                            visible = selected,
-                            enter = fadeIn(KArchiverMotion.fastFade) + scaleIn(KArchiverMotion.fastFade, initialScale = 0.6f),
-                            exit = fadeOut(KArchiverMotion.fastFade) + scaleOut(KArchiverMotion.fastFade, targetScale = 0.6f)
-                        ) {
-                            Icon(
-                                AppSymbols.CheckCircle,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(22.dp)
-                            )
-                        }
+                        FluidSelectionBadge(
+                            selected = selected,
+                            contentDescription = stringResource(R.string.browser_selected),
+                            size = 22.dp
+                        )
                     }
                 } else {
                     Box {
@@ -862,7 +892,7 @@ private fun HistoryItemRow(
             }
         }
     ) {
-        Column {
+        Column(verticalArrangement = if (compact) Arrangement.spacedBy(CompactBrowserTextGap) else Arrangement.Top) {
             Text(
                 text = entry.name,
                 maxLines = 1,
@@ -877,6 +907,7 @@ private fun HistoryItemRow(
                 text = buildString {
                     append(timeLabel)
                     if (visitsLabel != null) append(" • ").append(visitsLabel)
+                    if (compact) append(" • ").append(entry.path)
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -891,20 +922,30 @@ private fun HistoryItemRow(
 private fun HistoryGridCard(
     entry: HistoryEntry,
     selected: Boolean,
+    selectionMode: Boolean,
     equalShapes: Boolean,
-    showOpenInFolder: Boolean,
+    menuOpen: Boolean,
+    onMenuOpenChange: (Boolean) -> Unit,
     onOpenInFolder: () -> Unit,
+    onCopyPath: () -> Unit,
+    onRemove: () -> Unit,
     onClick: () -> Unit,
     onLongClick: () -> Unit
 ) {
     val folderLabel = stringResource(R.string.word_folder)
-    val shape = RoundedCornerShape(16.dp)
+    val cornerRadius by animateDpAsState(
+        targetValue = if (selected) 22.dp else 16.dp,
+        animationSpec = KArchiverMotion.liquidCorner,
+        label = "historyGridCorner"
+    )
+    val shape = RoundedCornerShape(cornerRadius)
     val containerColor by animateColorAsState(
         targetValue = if (selected) MaterialTheme.colorScheme.secondaryContainer
         else MaterialTheme.colorScheme.surfaceContainerHigh,
-        animationSpec = if (KArchiverMotion.enabled) androidx.compose.animation.core.tween(140) else androidx.compose.animation.core.snap(),
+        animationSpec = KArchiverMotion.liquidColor,
         label = "historyGridColor"
     )
+    val compact = LocalCompactBrowserRows.current
     Box {
         Surface(
             color = containerColor,
@@ -912,20 +953,24 @@ private fun HistoryGridCard(
             shape = shape,
             modifier = Modifier
                 .fillMaxWidth()
-                .then(if (equalShapes) Modifier.height(120.dp) else Modifier)
+                .then(when {
+                    equalShapes && compact -> Modifier.heightIn(min = CompactBrowserGridMinimum)
+                    equalShapes -> Modifier.height(120.dp)
+                    else -> Modifier
+                })
                 .clip(shape)
                 .combinedClickable(onClick = onClick, onLongClick = onLongClick)
         ) {
             Column(
                 modifier = if (equalShapes) {
-                    Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 10.dp)
+                    Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = if (compact) 6.dp else 10.dp)
                 } else {
-                    Modifier.padding(14.dp)
+                    Modifier.padding(if (compact) 10.dp else 14.dp)
                 },
                 verticalArrangement = if (equalShapes) {
-                    Arrangement.spacedBy(6.dp, Alignment.CenterVertically)
+                    Arrangement.spacedBy(if (compact) 4.dp else 6.dp, Alignment.CenterVertically)
                 } else {
-                    Arrangement.spacedBy(8.dp)
+                    Arrangement.spacedBy(if (compact) 4.dp else 8.dp)
                 },
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
@@ -963,22 +1008,59 @@ private fun HistoryGridCard(
                 )
             }
         }
-        if (showOpenInFolder) {
-            LibraryOpenFolderMenu(onOpenInFolder, Modifier.align(Alignment.TopEnd))
-        }
-        AnimatedVisibility(
-            visible = selected,
-            enter = fadeIn(KArchiverMotion.fastFade) + scaleIn(KArchiverMotion.fastFade, initialScale = 0.6f),
-            exit = fadeOut(KArchiverMotion.fastFade) + scaleOut(KArchiverMotion.fastFade, targetScale = 0.6f),
-            modifier = Modifier.align(Alignment.TopStart).padding(8.dp)
+        GridCornerMenuButton(
+            visible = !selectionMode,
+            expanded = menuOpen,
+            onExpandChange = onMenuOpenChange,
+            contentDescription = stringResource(R.string.library_desc_more_options),
+            modifier = Modifier.align(Alignment.TopEnd)
         ) {
-            Icon(
-                AppSymbols.CheckCircle,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(18.dp)
-            )
+            DropdownMenuGroup(
+                shapes = MenuDefaults.groupShape(index = 0, count = 1)
+            ) {
+                if (!entry.isDirectory) {
+                    LibraryOpenFolderItem {
+                        onMenuOpenChange(false)
+                        onOpenInFolder()
+                    }
+                }
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.library_history_copy_path)) },
+                    leadingIcon = { Icon(AppSymbols.ContentCopy, null, Modifier.size(20.dp)) },
+                    onClick = {
+                        onMenuOpenChange(false)
+                        onCopyPath()
+                    }
+                )
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            stringResource(R.string.library_history_remove_entry),
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    },
+                    leadingIcon = {
+                        Icon(
+                            AppSymbols.Delete,
+                            null,
+                            Modifier.size(20.dp),
+                            tint = MaterialTheme.colorScheme.error
+                        )
+                    },
+                    onClick = {
+                        onMenuOpenChange(false)
+                        onRemove()
+                    }
+                )
+            }
         }
+        FluidSelectionBadge(
+            selected = selected,
+            contentDescription = stringResource(R.string.browser_selected),
+            size = 22.dp,
+            haloBorder = true,
+            modifier = Modifier.align(Alignment.TopStart).padding(7.dp)
+        )
     }
 }
 

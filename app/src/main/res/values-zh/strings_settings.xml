@@ -106,6 +106,8 @@
     <string name="settings_scope_system_paths_subtitle">允许提权浏览 /、/data、/system、/vendor 等系统路径。</string>
     <string name="settings_scope_write_access">写入与修改权限</string>
     <string name="settings_scope_write_access_subtitle">允许提权执行复制、移动、删除、重命名和解压。关闭后仅允许只读提权访问。</string>
+    <string name="settings_scope_exclude_search">从搜索中排除</string>
+    <string name="settings_scope_exclude_search_subtitle">搜索时跳过 Root、Shizuku 和 Nightzuku 路径，避免结果杂乱。</string>
 
     <string name="settings_about_android">Android 8.0 或更高版本</string>
     <string name="settings_about_version">KArchiver %1$s</string>
@@ -171,8 +173,6 @@
     <string name="settings_elevated_top_bar_subtitle">使用更明亮的顶栏表面，与内容区域区分。</string>
     <string name="settings_translucent_fab">半透明新建按钮</string>
     <string name="settings_translucent_fab_subtitle">菜单收起时，将加号按钮设为半透明。</string>
-    <string name="settings_dim_fab_menu">新建菜单背景变暗</string>
-    <string name="settings_dim_fab_menu_subtitle">打开新建菜单时调暗文件列表。</string>
     <string name="settings_micro_animations">微动画</string>
     <string name="settings_micro_animations_subtitle">在界面中启用过渡、弹性动效与图标动画。</string>
     <string name="settings_reset_drawer_tabs">重置侧边栏标签</string>
@@ -191,4 +191,8 @@
     <string name="settings_reset_all_confirm_action">全部重置</string>
     <string name="settings_use_karchiver_text_default">默认使用 KArchiver Text</string>
     <string name="settings_use_karchiver_text_default_subtitle">直接用 KArchiver Text 打开文本文件，而不是弹出“打开方式”。</string>
+    <string name="settings_smart_browser_scroll">保留滚动位置</string>
+    <string name="settings_smart_browser_scroll_subtitle">切换筛选条件或视图时保留可见项目，并在返回最近访问的文件夹时恢复位置。</string>
+    <string name="settings_compact_browser_rows">紧凑模式</string>
+    <string name="settings_compact_browser_rows_subtitle">缩小列表行和网格卡片的间距，在屏幕上显示更多文件。</string>
 </resources>

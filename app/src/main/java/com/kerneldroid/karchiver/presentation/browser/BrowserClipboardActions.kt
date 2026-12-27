@@ -19,6 +19,7 @@ import com.kerneldroid.karchiver.text.api.KArchiverTextRuntime
 import com.kerneldroid.karchiver.text.api.OwnProviderLaunchRegistry
 import com.kerneldroid.karchiver.text.api.TextAccessMode
 import com.kerneldroid.karchiver.text.api.TextDocumentSource
+import com.kerneldroid.karchiver.data.archive.CooperativeForeground
 import com.kerneldroid.karchiver.data.archive.TaskManager
 import com.kerneldroid.karchiver.data.archive.TaskStatus
 import com.kerneldroid.karchiver.data.buildCopyPlan
@@ -27,9 +28,18 @@ import com.kerneldroid.karchiver.data.isStillEmptyFile
 import com.kerneldroid.karchiver.data.transferCancellation
 import com.kerneldroid.karchiver.data.verifiedCopyTargets
 import com.kerneldroid.karchiver.data.elevation.ElevatedFS
+import com.kerneldroid.karchiver.data.elevation.elevationEngineFor
+import com.kerneldroid.karchiver.data.lowspace.moltPrivateJournalDirectory
+import com.kerneldroid.karchiver.data.lowspace.extractedOriginalsMayBeDeleted
+import com.kerneldroid.karchiver.data.lowspace.LowSpaceZipEngine
+import com.kerneldroid.karchiver.data.lowspace.MoltMutationDenied
+import com.kerneldroid.karchiver.data.lowspace.moltMutationMayTouch
+import com.kerneldroid.karchiver.data.lowspace.withMoltFileMutation
 import com.kerneldroid.karchiver.data.trash.TrashEntry
 import java.io.File
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -46,6 +56,8 @@ internal fun BrowserViewModel.copySelectionImpl() {
 internal fun BrowserViewModel.cutSelectionImpl() {
     val files = selectedFiles()
     if (files.isEmpty()) return
+    val proof = selectionProof()
+    val version = clipboardVersion
     val cacheDir = appCtx?.cacheDir ?: repository.tempDir
     if (cacheDir == null) {
         updateClipboard(files to true)
@@ -56,30 +68,37 @@ internal fun BrowserViewModel.cutSelectionImpl() {
         val hasCacheFile = withContext(Dispatchers.IO) {
             files.any { isInsideCacheDir(cacheDir, it) }
         }
-        if (hasCacheFile) return@launch
+        if (hasCacheFile || selectionProof() != proof || clipboardVersion != version) return@launch
         updateClipboard(files to true)
-        clearSelection()
+        clearSelectionIfCurrent(proof)
     }
 }
 
 internal fun BrowserViewModel.pasteImpl(onDone: (Result<Unit>) -> Unit) {
     val (files, isCut) = clipboard ?: return
+    if (pastePreparing || clipboardPasteVersion != null || conflict.value != null) return
+    val dest = _state.value.currentDir
+    val elevation = _state.value.elevationMode
+    val version = clipboardVersion
+    pastePreparing = true
     viewModelScope.launch {
-        val dest = _state.value.currentDir
-        val existing = repository.listNames(dest, elevationEngine())
-        val conflicts = conflictsAmong(existing, files.map { it.name })
-        if (conflicts.isNotEmpty()) {
-            pendingPasteDone = onDone
-            _conflict.value = ConflictRequest.Paste(
-                files = files,
-                move = isCut,
-                destDir = dest,
-                existingNames = existing,
-                names = conflicts
-            )
-            return@launch
-        }
-        performPaste(files, dest, isCut, existing, ConflictPolicy.REPLACE, onDone)
+        try {
+            val existing = repository.listNames(dest, elevationEngineFor(elevation))
+            if (clipboardVersion != version || _state.value.elevationMode != elevation) return@launch
+            val conflicts = conflictsAmong(existing, files.map { it.name })
+            if (conflicts.isNotEmpty()) {
+                if (_conflict.value != null) return@launch
+                pendingPasteDone = onDone
+                _conflict.value = ConflictRequest.Paste(
+                    files = files, move = isCut, destDir = dest, existingNames = existing, names = conflicts,
+                    clipboardVersion = version, elevationMode = elevation
+                )
+                return@launch
+            }
+            performPaste(files, dest, isCut, existing, ConflictPolicy.REPLACE, version, elevation, onDone)
+        } catch (e: CancellationException) { throw e }
+        catch (e: Exception) { onDone(Result.failure(e)) }
+        finally { pastePreparing = false }
     }
 }
 
@@ -89,8 +108,14 @@ internal fun BrowserViewModel.performPaste(
     move: Boolean,
     existingNames: Set<String>,
     policy: ConflictPolicy,
+    version: Long,
+    elevation: String,
     onDone: (Result<Unit>) -> Unit
 ) {
+    if (clipboardVersion != version || clipboardPasteVersion != null || _state.value.elevationMode != elevation) {
+        onDone(Result.failure(IllegalStateException("Paste authorization or clipboard changed")))
+        return
+    }
     val appContext = appCtx
     if (appContext == null) {
         val err = Result.failure<Unit>(IllegalStateException("Context not initialized"))
@@ -106,11 +131,12 @@ internal fun BrowserViewModel.performPaste(
             move = move,
             policy = policy,
             existingNames = existingNames,
-            elevationMode = _state.value.elevationMode
+            elevationMode = elevation
         )
     }
     startRes.fold(
         onSuccess = { taskId ->
+            clipboardPasteVersion = version
             progressTaskId.value = taskId
             viewModelScope.launch {
                 val task = TaskManager.await(taskId)
@@ -136,10 +162,11 @@ internal fun BrowserViewModel.performPaste(
                             recordOp(if (move) ReversibleFileOp.Move(pairs) else ReversibleFileOp.Copy(pairs))
                         }
                     }
-                    updateClipboard(null)
+                    if (clipboardVersion == version) updateClipboard(null)
                 } else {
-                    maybeRequestGrant(r)
+                    maybeRequestGrant(r, destDir)
                 }
+                if (clipboardPasteVersion == version) clipboardPasteVersion = null
                 invalidateFolderSize(recompute = false)
                 refresh()
                 if (progressTaskId.value == taskId) progressTaskId.value = null
@@ -148,7 +175,7 @@ internal fun BrowserViewModel.performPaste(
         },
         onFailure = { err ->
             val r = Result.failure<Unit>(err)
-            maybeRequestGrant(r)
+            maybeRequestGrant(r, destDir)
             invalidateFolderSize(recompute = false)
             refresh()
             onDone(r)
@@ -169,6 +196,8 @@ internal fun BrowserViewModel.resolveConflictImpl(policy: ConflictPolicy) {
                 request.move,
                 request.existingNames,
                 policy,
+                request.clipboardVersion,
+                request.elevationMode,
                 done
             )
         }
@@ -186,48 +215,51 @@ internal fun BrowserViewModel.dismissConflictImpl() {
 internal fun BrowserViewModel.deleteSelectionImpl(onDone: (Result<Unit>) -> Unit) {
     val files = selectedFiles()
     if (files.isEmpty()) return
+    val proof = selectionProof()
     viewModelScope.launch {
-        val trash = trashRepo
-        val elevated = elevationEngine()
-        val r = if (_state.value.trashEnabled && trash != null) {
-            val report = trash.trash(files, elevated)
-            if (report.trashed.isNotEmpty()) {
-                recordOp(ReversibleFileOp.TrashDelete(report.trashed))
-            }
-            if (report.isComplete) {
-                Result.success(Unit)
-            } else {
-                Result.failure(
-                    Exception(
-                        appCtx?.getString(
-                            R.string.browser_could_not_move_to_trash_list,
-                            report.failed.joinToString(", ")
+        val r = withMoltFileMutation(appCtx?.moltPrivateJournalDirectory(), files) {
+            val trash = trashRepo
+            val elevated = elevationEngine()
+            if (_state.value.trashEnabled && trash != null) {
+                val report = trash.trash(files, elevated)
+                if (report.trashed.isNotEmpty()) {
+                    recordOp(ReversibleFileOp.TrashDelete(report.trashed))
+                }
+                if (report.isComplete) {
+                    Result.success(Unit)
+                } else {
+                    Result.failure(
+                        Exception(
+                            appCtx?.getString(
+                                R.string.browser_could_not_move_to_trash_list,
+                                report.failed.joinToString(", ")
+                            )
                         )
                     )
-                )
-            }
-        } else {
-            val stage = runCatching { if (elevated == null) undoRedo.stageForUndoDelete(appCtx, files) else null }
-            val staged = stage.getOrNull()
-            if (stage.isFailure) {
-                Result.failure(stage.exceptionOrNull()!!)
-            } else if (staged != null && staged.isNotEmpty()) {
-                recordOp(ReversibleFileOp.StageDelete(staged))
-                appCtx?.let { ctx ->
-                    MediaScanHelper.scanPaths(ctx, files.flatMap { listOfNotNull(it.absolutePath, it.parentFile?.absolutePath) })
                 }
-                Result.success(Unit)
             } else {
-                repository.delete(files, elevated).also { res ->
-                    if (res.isSuccess) {
-                        appCtx?.let { ctx ->
-                            MediaScanHelper.scanPaths(ctx, files.flatMap { listOfNotNull(it.absolutePath, it.parentFile?.absolutePath) })
+                val stage = runCatching { if (elevated == null) undoRedo.stageForUndoDelete(appCtx, files) else null }
+                val staged = stage.getOrNull()
+                if (stage.isFailure) {
+                    Result.failure(stage.exceptionOrNull()!!)
+                } else if (staged != null && staged.isNotEmpty()) {
+                    recordOp(ReversibleFileOp.StageDelete(staged))
+                    appCtx?.let { ctx ->
+                        MediaScanHelper.scanPaths(ctx, files.flatMap { listOfNotNull(it.absolutePath, it.parentFile?.absolutePath) })
+                    }
+                    Result.success(Unit)
+                } else {
+                    repository.delete(files, elevated).also { res ->
+                        if (res.isSuccess) {
+                            appCtx?.let { ctx ->
+                                MediaScanHelper.scanPaths(ctx, files.flatMap { listOfNotNull(it.absolutePath, it.parentFile?.absolutePath) })
+                            }
                         }
                     }
                 }
             }
         }
-        clearSelection()
+        clearSelectionIfCurrent(proof)
         invalidateFolderSize(recompute = false)
         refresh()
         maybeRequestGrant(r)
@@ -241,30 +273,78 @@ internal fun BrowserViewModel.deleteFilesImpl(files: List<File>, onDone: (Result
         return
     }
     viewModelScope.launch {
-        val trash = trashRepo
-        val elevated = elevationEngine()
-        val r = if (_state.value.trashEnabled && trash != null) {
-            val report = trash.trash(files, elevated)
-            if (report.trashed.isNotEmpty()) {
-                recordOp(ReversibleFileOp.TrashDelete(report.trashed))
-            }
-            if (report.isComplete) Result.success(Unit)
-            else Result.failure(Exception("Could not move to Trash"))
-        } else {
-            val stage = runCatching { if (elevated == null) undoRedo.stageForUndoDelete(appCtx, files) else null }
-            val staged = stage.getOrNull()
-            if (stage.isFailure) {
-                Result.failure(stage.exceptionOrNull()!!)
-            } else if (staged != null && staged.isNotEmpty()) {
-                recordOp(ReversibleFileOp.StageDelete(staged))
-                Result.success(Unit)
-            } else {
-                repository.delete(files, elevated)
-            }
+        onDone(withMoltFileMutation(appCtx?.moltPrivateJournalDirectory(), files) { deleteFilesOnce(files) })
+    }
+}
+
+private suspend fun BrowserViewModel.deleteFilesOnce(files: List<File>): Result<Unit> {
+    val trash = trashRepo
+    val elevated = elevationEngine()
+    val result = if (_state.value.trashEnabled && trash != null) {
+        val report = trash.trash(files, elevated)
+        if (report.trashed.isNotEmpty()) {
+            recordOp(ReversibleFileOp.TrashDelete(report.trashed))
         }
-        invalidateFolderSize(recompute = false)
-        refresh()
-        onDone(r)
+        if (report.isComplete) Result.success(Unit)
+        else Result.failure(Exception("Could not move to Trash"))
+    } else {
+        val stage = runCatching { if (elevated == null) undoRedo.stageForUndoDelete(appCtx, files) else null }
+        val staged = stage.getOrNull()
+        if (stage.isFailure) {
+            Result.failure(stage.exceptionOrNull()!!)
+        } else if (staged != null && staged.isNotEmpty()) {
+            recordOp(ReversibleFileOp.StageDelete(staged))
+            Result.success(Unit)
+        } else {
+            repository.delete(files, elevated)
+        }
+    }
+    invalidateFolderSize(recompute = false)
+    refresh()
+    return result
+}
+
+internal enum class ExtractedOriginalCleanup { REMOVED, KEPT, FAILED }
+
+/**
+ * The extraction task may finish just as a Molt transaction starts or a saved
+ * journal is reactivated. Hold admission through the entire already-authorized
+ * cleanup; never remove originals if the journal or their identity is uncertain.
+ */
+internal fun BrowserViewModel.cleanupExtractedOriginals(
+    context: Context,
+    plan: ArchiveDeletionPlan,
+    onDone: (ExtractedOriginalCleanup) -> Unit,
+) {
+    val journalDir = context.applicationContext.moltPrivateJournalDirectory()
+    viewModelScope.launch {
+        var outcome: ExtractedOriginalCleanup? = null
+        // Task completion can be observed before its worker releases the
+        // reservation. Let that finalizer finish briefly; don't queue deletion
+        // behind arbitrary ongoing work or ever wait behind an active Molt.
+        for (attempt in 0..4) {
+            outcome = CooperativeForeground.withMaintenance {
+                val unchanged = withContext(Dispatchers.IO) {
+                    val files = plan.unchangedFiles()
+                    files.takeIf { extractedOriginalsMayBeDeleted(it, journalDir) }.orEmpty()
+                }
+                if (unchanged.isEmpty()) {
+                    ExtractedOriginalCleanup.KEPT
+                } else {
+                    try {
+                        if (deleteFilesOnce(unchanged).isSuccess) ExtractedOriginalCleanup.REMOVED
+                        else ExtractedOriginalCleanup.FAILED
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        ExtractedOriginalCleanup.FAILED
+                    }
+                }
+            }
+            if (outcome != null || CooperativeForeground.hasExclusiveWork) break
+            if (attempt < 4) delay(25L)
+        }
+        onDone(outcome ?: ExtractedOriginalCleanup.KEPT)
     }
 }
 
@@ -273,7 +353,9 @@ internal fun BrowserViewModel.createFolderImpl(name: String, onDone: (Result<Uni
     if (trimmed.isEmpty()) return
     val parent = _state.value.currentDir
     viewModelScope.launch {
-        val r = repository.createDirectory(parent, trimmed, elevationEngine())
+        val r = withMoltFileMutation(appCtx?.moltPrivateJournalDirectory(), listOf(File(parent, trimmed))) {
+            repository.createDirectory(parent, trimmed, elevationEngine())
+        }
         if (r.isSuccess) recordOp(ReversibleFileOp.CreateFolder(File(parent, trimmed)))
         invalidateFolderSize(recompute = false)
         refresh()
@@ -287,7 +369,9 @@ internal fun BrowserViewModel.createFileImpl(name: String, onDone: (Result<Unit>
     if (trimmed.isEmpty()) return
     val parent = _state.value.currentDir
     viewModelScope.launch {
-        val r = repository.createFile(parent, trimmed, elevationEngine())
+        val r = withMoltFileMutation(appCtx?.moltPrivateJournalDirectory(), listOf(File(parent, trimmed))) {
+            repository.createFile(parent, trimmed, elevationEngine())
+        }
         if (r.isSuccess) {
             val created = File(parent, trimmed)
             recordOp(ReversibleFileOp.CreateFile(created))
@@ -302,7 +386,9 @@ internal fun BrowserViewModel.createFileImpl(name: String, onDone: (Result<Unit>
 
 internal fun BrowserViewModel.chmodFileImpl(file: File, mode: Int, onDone: (Result<Unit>) -> Unit) {
     viewModelScope.launch {
-        val r = repository.chmod(file, mode, elevationEngine())
+        val r = withMoltFileMutation(appCtx?.moltPrivateJournalDirectory(), listOf(file)) {
+            repository.chmod(file, mode, elevationEngine())
+        }
         refresh()
         onDone(r)
     }
@@ -310,7 +396,10 @@ internal fun BrowserViewModel.chmodFileImpl(file: File, mode: Int, onDone: (Resu
 
 internal fun BrowserViewModel.renameFileImpl(file: File, newName: String, onDone: (Result<File>) -> Unit) {
     viewModelScope.launch {
-        val r = repository.renameFile(file, newName, elevationEngine())
+        val paths = listOfNotNull(file, file.parentFile?.let { File(it, newName.trim()) })
+        val r = withMoltFileMutation(appCtx?.moltPrivateJournalDirectory(), paths) {
+            repository.renameFile(file, newName, elevationEngine())
+        }
         r.getOrNull()?.let { renamed ->
             val parent = file.parentFile ?: renamed.parentFile
             if (parent != null && file.name != renamed.name) {
@@ -331,17 +420,20 @@ internal fun BrowserViewModel.batchRenameImpl(items: List<BatchRenameItem>, onDo
         onDone(Result.success(0))
         return
     }
+    val proof = selectionProof()
     viewModelScope.launch {
         val elevated = elevationEngine()
         val pairs = changed.mapNotNull { entry ->
             val parent = entry.file.parentFile ?: return@mapNotNull null
             entry.file to File(parent, entry.newName.trim())
         }
-        val result = repository.twoPhaseBatchRename(pairs, elevated)
+        val result = withMoltFileMutation(appCtx?.moltPrivateJournalDirectory(), pairs.flatMap { listOf(it.first, it.second) }) {
+            repository.twoPhaseBatchRename(pairs, elevated)
+        }
         result.getOrNull()?.takeIf { it.isNotEmpty() }?.let { donePairs ->
             recordOp(ReversibleFileOp.Move(donePairs))
         }
-        clearSelection()
+        clearSelectionIfCurrent(proof)
         invalidateFolderSize(recompute = false)
         refresh()
         onDone(result.map { it.size })
@@ -350,7 +442,9 @@ internal fun BrowserViewModel.batchRenameImpl(items: List<BatchRenameItem>, onDo
 
 internal fun BrowserViewModel.setFileModifiedImpl(file: File, millis: Long, onDone: (Result<Unit>) -> Unit) {
     viewModelScope.launch {
-        val r = repository.setLastModified(file, millis, elevationEngine())
+        val r = withMoltFileMutation(appCtx?.moltPrivateJournalDirectory(), listOf(file)) {
+            repository.setLastModified(file, millis, elevationEngine())
+        }
         if (r.isSuccess) {
             refresh()
         }
@@ -420,167 +514,203 @@ private suspend fun BrowserViewModel.executeMovePairs(
     return if (failed == null) Result.success(Unit) else Result.failure(failed)
 }
 
+/** Undo/redo can move, overwrite or delete previously recorded paths. */
+private fun ReversibleFileOp.moltMutationTargets(): List<File> = when (this) {
+    is ReversibleFileOp.Rename -> listOf(File(parent, oldName), File(parent, newName))
+    is ReversibleFileOp.CreateFolder -> listOf(dir)
+    is ReversibleFileOp.CreateFile -> listOf(file)
+    is ReversibleFileOp.Move -> pairs.flatMap { listOf(it.first, it.second) }
+    is ReversibleFileOp.Copy -> pairs.map { it.second }
+    is ReversibleFileOp.TrashDelete -> entries.flatMap { listOf(File(it.storedPath), File(it.originalPath)) }
+    is ReversibleFileOp.StageDelete -> items.flatMap { listOf(File(it.stagedPath), File(it.originalPath)) }
+}
+
+private suspend fun BrowserViewModel.moltMayMutateHistory(op: ReversibleFileOp): Boolean {
+    val journalDir = appCtx?.moltPrivateJournalDirectory() ?: return false
+    return withContext(Dispatchers.IO) {
+        moltMutationMayTouch(LowSpaceZipEngine(journalDir).pendingConflictStatus(), op.moltMutationTargets(), journalDir)
+    }
+}
+
 internal fun BrowserViewModel.undoImpl(onDone: (Result<Unit>) -> Unit) {
     viewModelScope.launch {
-        undoRedoMutex.withLock {
-            val op = undoRedo.popUndo() ?: return@withLock
-            syncUndoRedoState()
-            val elevated = elevationEngine()
-            var redoOp: ReversibleFileOp = op
-            val r: Result<Unit> = when (op) {
-                is ReversibleFileOp.Rename -> {
-                    val current = File(op.parent, op.newName)
-                    repository.renameExact(current, op.oldName, elevated).map { }
+        val admitted = CooperativeForeground.withDirectMutation {
+            undoRedoMutex.withLock {
+                val op = undoRedo.popUndo() ?: return@withLock
+                if (!moltMayMutateHistory(op)) {
+                    undoRedo.pushUndo(op)
+                    syncUndoRedoState()
+                    onDone(Result.failure(MoltMutationDenied(recoveryPending = true)))
+                    return@withLock
                 }
-                is ReversibleFileOp.CreateFolder -> {
-                    val kids: List<File>? = withContext(Dispatchers.IO) {
-                        val direct = op.dir.listFiles()?.toList()
-                        if (direct != null) {
-                            direct
-                        } else if (elevated != null && repository.canUseElevatedForPath(op.dir.absolutePath, write = false)) {
-                            elevated.listFiles(op.dir)
+                syncUndoRedoState()
+                val elevated = elevationEngine()
+                var redoOp: ReversibleFileOp = op
+                val r: Result<Unit> = when (op) {
+                    is ReversibleFileOp.Rename -> {
+                        val current = File(op.parent, op.newName)
+                        repository.renameExact(current, op.oldName, elevated).map { }
+                    }
+                    is ReversibleFileOp.CreateFolder -> {
+                        val kids: List<File>? = withContext(Dispatchers.IO) {
+                            val direct = op.dir.listFiles()?.toList()
+                            if (direct != null) {
+                                direct
+                            } else if (elevated != null && repository.canUseElevatedForPath(op.dir.absolutePath, write = false)) {
+                                elevated.listFiles(op.dir)
+                            } else {
+                                null
+                            }
+                        }
+                        if (kids != null && kids.isEmpty()) {
+                            repository.delete(listOf(op.dir), elevated)
                         } else {
-                            null
+                            Result.failure(IllegalStateException("Folder is not empty or unreadable"))
                         }
                     }
-                    if (kids != null && kids.isEmpty()) {
-                        repository.delete(listOf(op.dir), elevated)
-                    } else {
-                        Result.failure(IllegalStateException("Folder is not empty or unreadable"))
-                    }
-                }
-                is ReversibleFileOp.CreateFile -> {
-                    if (withContext(Dispatchers.IO) { isStillEmptyFile(op.file) }) {
-                        repository.delete(listOf(op.file), elevated)
-                    } else {
-                        Result.failure(IllegalStateException("File has changed or is unreadable"))
-                    }
-                }
-                is ReversibleFileOp.Move -> {
-                    val reversedPairs = op.pairs.asReversed().map { (origSrc, movedDst) -> movedDst to origSrc }
-                    executeMovePairs(reversedPairs, elevated)
-                }
-                is ReversibleFileOp.Copy -> {
-                    val checked = withContext(Dispatchers.IO) {
-                        runCatching { verifiedCopyTargets(op.pairs, transferCancellation()) }
-                    }
-                    checked.fold(
-                        onSuccess = { created ->
-                            if (created.isEmpty()) Result.success(Unit) else repository.delete(created, elevated)
-                        },
-                        onFailure = { Result.failure(it) }
-                    )
-                }
-                is ReversibleFileOp.TrashDelete -> {
-                    val trash = trashRepo
-                    if (trash == null) {
-                        Result.failure(IllegalStateException("Trash unavailable"))
-                    } else {
-                        var failed: Throwable? = null
-                        val updatedEntries = ArrayList<TrashEntry>(op.entries.size)
-                        for (entry in op.entries.asReversed()) {
-                            val res = trash.restore(entry, elevated)
-                            res.fold(
-                                onSuccess = { restoredFile ->
-                                    updatedEntries.add(entry.copy(originalPath = restoredFile.absolutePath))
-                                },
-                                onFailure = { err ->
-                                    updatedEntries.add(entry)
-                                    failed = err
-                                }
-                            )
-                        }
-                        if (failed == null) {
-                            redoOp = ReversibleFileOp.TrashDelete(updatedEntries.asReversed())
-                            Result.success(Unit)
+                    is ReversibleFileOp.CreateFile -> {
+                        if (withContext(Dispatchers.IO) { isStillEmptyFile(op.file) }) {
+                            repository.delete(listOf(op.file), elevated)
                         } else {
-                            Result.failure(failed)
+                            Result.failure(IllegalStateException("File has changed or is unreadable"))
                         }
                     }
+                    is ReversibleFileOp.Move -> {
+                        val reversedPairs = op.pairs.asReversed().map { (origSrc, movedDst) -> movedDst to origSrc }
+                        executeMovePairs(reversedPairs, elevated)
+                    }
+                    is ReversibleFileOp.Copy -> {
+                        val checked = withContext(Dispatchers.IO) {
+                            runCatching { verifiedCopyTargets(op.pairs, transferCancellation()) }
+                        }
+                        checked.fold(
+                            onSuccess = { created ->
+                                if (created.isEmpty()) Result.success(Unit) else repository.delete(created, elevated)
+                            },
+                            onFailure = { Result.failure(it) }
+                        )
+                    }
+                    is ReversibleFileOp.TrashDelete -> {
+                        val trash = trashRepo
+                        if (trash == null) {
+                            Result.failure(IllegalStateException("Trash unavailable"))
+                        } else {
+                            var failed: Throwable? = null
+                            val updatedEntries = ArrayList<TrashEntry>(op.entries.size)
+                            for (entry in op.entries.asReversed()) {
+                                val res = trash.restore(entry, elevated)
+                                res.fold(
+                                    onSuccess = { restoredFile ->
+                                        updatedEntries.add(entry.copy(originalPath = restoredFile.absolutePath))
+                                    },
+                                    onFailure = { err ->
+                                        updatedEntries.add(entry)
+                                        failed = err
+                                    }
+                                )
+                            }
+                            if (failed == null) {
+                                redoOp = ReversibleFileOp.TrashDelete(updatedEntries.asReversed())
+                                Result.success(Unit)
+                            } else {
+                                Result.failure(failed)
+                            }
+                        }
+                    }
+                    is ReversibleFileOp.StageDelete -> undoRedo.restoreStagedDelete(op.items)
                 }
-                is ReversibleFileOp.StageDelete -> undoRedo.restoreStagedDelete(op.items)
+                if (r.isSuccess) undoRedo.pushRedo(redoOp) else undoRedo.pushUndo(op)
+                syncUndoRedoState()
+                invalidateFolderSize(recompute = false)
+                refresh()
+                onDone(r)
             }
-            if (r.isSuccess) undoRedo.pushRedo(redoOp) else undoRedo.pushUndo(op)
-            syncUndoRedoState()
-            invalidateFolderSize(recompute = false)
-            refresh()
-            onDone(r)
         }
+        if (admitted == null) onDone(Result.failure(MoltMutationDenied(recoveryPending = false)))
     }
 }
 
 internal fun BrowserViewModel.redoImpl(onDone: (Result<Unit>) -> Unit) {
     viewModelScope.launch {
-        undoRedoMutex.withLock {
-            val op = undoRedo.popRedo() ?: return@withLock
-            syncUndoRedoState()
-            val elevated = elevationEngine()
-            val r: Result<Unit> = when (op) {
-                is ReversibleFileOp.Rename -> {
-                    val current = File(op.parent, op.oldName)
-                    repository.renameExact(current, op.newName, elevated).map { }
+        val admitted = CooperativeForeground.withDirectMutation {
+            undoRedoMutex.withLock {
+                val op = undoRedo.popRedo() ?: return@withLock
+                if (!moltMayMutateHistory(op)) {
+                    undoRedo.pushRedo(op)
+                    syncUndoRedoState()
+                    onDone(Result.failure(MoltMutationDenied(recoveryPending = true)))
+                    return@withLock
                 }
-                is ReversibleFileOp.CreateFolder -> {
-                    val parent = op.dir.parentFile ?: _state.value.currentDir
-                    repository.createDirectory(parent, op.dir.name, elevated)
-                }
-                is ReversibleFileOp.CreateFile -> {
-                    val parent = op.file.parentFile ?: _state.value.currentDir
-                    repository.createFile(parent, op.file.name, elevated)
-                }
-                is ReversibleFileOp.Move -> executeMovePairs(op.pairs, elevated)
-                is ReversibleFileOp.Copy -> {
-                    var failed: Throwable? = null
-                    for ((origSrc, createdDst) in op.pairs) {
-                        val res = if (destAlreadyExists(createdDst, elevated)) {
-                            Result.failure(java.nio.file.FileAlreadyExistsException(createdDst.absolutePath))
-                        } else {
-                            repository.copyExact(origSrc, createdDst, elevated)
-                        }
-                        if (res.isFailure) failed = res.exceptionOrNull()
+                syncUndoRedoState()
+                val elevated = elevationEngine()
+                val r: Result<Unit> = when (op) {
+                    is ReversibleFileOp.Rename -> {
+                        val current = File(op.parent, op.oldName)
+                        repository.renameExact(current, op.newName, elevated).map { }
                     }
-                    if (failed == null) Result.success(Unit) else Result.failure(failed)
-                }
-                is ReversibleFileOp.TrashDelete -> {
-                    val trash = trashRepo
-                    if (trash == null) {
-                        Result.failure(IllegalStateException("Trash unavailable"))
-                    } else {
-                        val files = op.entries.map { File(it.originalPath) }.filter { elevated != null || it.exists() }
-                        val report = trash.trash(files, elevated)
-                        if (report.isComplete) {
-                            undoRedo.pushUndo(ReversibleFileOp.TrashDelete(report.trashed))
+                    is ReversibleFileOp.CreateFolder -> {
+                        val parent = op.dir.parentFile ?: _state.value.currentDir
+                        repository.createDirectory(parent, op.dir.name, elevated)
+                    }
+                    is ReversibleFileOp.CreateFile -> {
+                        val parent = op.file.parentFile ?: _state.value.currentDir
+                        repository.createFile(parent, op.file.name, elevated)
+                    }
+                    is ReversibleFileOp.Move -> executeMovePairs(op.pairs, elevated)
+                    is ReversibleFileOp.Copy -> {
+                        var failed: Throwable? = null
+                        for ((origSrc, createdDst) in op.pairs) {
+                            val res = if (destAlreadyExists(createdDst, elevated)) {
+                                Result.failure(java.nio.file.FileAlreadyExistsException(createdDst.absolutePath))
+                            } else {
+                                repository.copyExact(origSrc, createdDst, elevated)
+                            }
+                            if (res.isFailure) failed = res.exceptionOrNull()
+                        }
+                        if (failed == null) Result.success(Unit) else Result.failure(failed)
+                    }
+                    is ReversibleFileOp.TrashDelete -> {
+                        val trash = trashRepo
+                        if (trash == null) {
+                            Result.failure(IllegalStateException("Trash unavailable"))
+                        } else {
+                            val files = op.entries.map { File(it.originalPath) }.filter { elevated != null || it.exists() }
+                            val report = trash.trash(files, elevated)
+                            if (report.isComplete) {
+                                undoRedo.pushUndo(ReversibleFileOp.TrashDelete(report.trashed))
+                                syncUndoRedoState()
+                                invalidateFolderSize(recompute = false)
+                                refresh()
+                                onDone(Result.success(Unit))
+                                return@withLock
+                            } else {
+                                Result.failure(Exception("Could not move to Trash"))
+                            }
+                        }
+                    }
+                    is ReversibleFileOp.StageDelete -> {
+                        val files = op.items.map { File(it.originalPath) }.filter { elevated != null || it.exists() }
+                        val restaged = runCatching { undoRedo.stageForUndoDelete(appCtx, files) }.getOrNull()
+                        if (restaged != null && restaged.isNotEmpty()) {
+                            undoRedo.pushUndo(ReversibleFileOp.StageDelete(restaged))
                             syncUndoRedoState()
                             invalidateFolderSize(recompute = false)
                             refresh()
                             onDone(Result.success(Unit))
                             return@withLock
                         } else {
-                            Result.failure(Exception("Could not move to Trash"))
+                            Result.failure(Exception("Could not redo delete"))
                         }
                     }
                 }
-                is ReversibleFileOp.StageDelete -> {
-                    val files = op.items.map { File(it.originalPath) }.filter { elevated != null || it.exists() }
-                    val restaged = runCatching { undoRedo.stageForUndoDelete(appCtx, files) }.getOrNull()
-                    if (restaged != null && restaged.isNotEmpty()) {
-                        undoRedo.pushUndo(ReversibleFileOp.StageDelete(restaged))
-                        syncUndoRedoState()
-                        invalidateFolderSize(recompute = false)
-                        refresh()
-                        onDone(Result.success(Unit))
-                        return@withLock
-                    } else {
-                        Result.failure(Exception("Could not redo delete"))
-                    }
-                }
+                if (r.isSuccess) undoRedo.pushUndo(op) else undoRedo.pushRedo(op)
+                syncUndoRedoState()
+                invalidateFolderSize(recompute = false)
+                refresh()
+                onDone(r)
             }
-            if (r.isSuccess) undoRedo.pushUndo(op) else undoRedo.pushRedo(op)
-            syncUndoRedoState()
-            invalidateFolderSize(recompute = false)
-            refresh()
-            onDone(r)
         }
+        if (admitted == null) onDone(Result.failure(MoltMutationDenied(recoveryPending = false)))
     }
 }
 

@@ -24,8 +24,8 @@ class PrivilegedFSService @JvmOverloads constructor(owner: Context? = null) : IP
     private val ownerUid = owner?.applicationInfo?.uid
 
     companion object {
-        // Rebind after the Molt allowlist and protected preview mode changes.
-        const val VERSION: Int = 10
+        // Rebind to enforce bounded measurement snapshots in the service process.
+        const val VERSION: Int = 13
 
         const val OPEN_MODE_READ = 0
         const val OPEN_MODE_WRITE_TRUNCATE = 1
@@ -65,6 +65,14 @@ class PrivilegedFSService @JvmOverloads constructor(owner: Context? = null) : IP
 
     override fun serviceUid(): Int = Os.getuid()
 
+    override fun observeSpaceDirectory(path: String?, expectedUid: Int): LongArray? {
+        val uid = ownerUid ?: return null
+        if (path == null || Binder.getCallingUid() != uid || Os.getuid() != expectedUid ||
+            !spaceDirectoryAllowed(path, uid, expectedUid)
+        ) return null
+        return observeBrokerDirectory(path)
+    }
+
     override fun statPath(path: String?): String? {
         if (path == null || !path.startsWith('/')) return null
         return encodeEntry(File(path), requireStat = true)
@@ -73,14 +81,46 @@ class PrivilegedFSService @JvmOverloads constructor(owner: Context? = null) : IP
     override fun openDirectory(path: String?, namesOnly: Boolean): IDirectoryCursor? {
         if (path == null || !path.startsWith('/')) return null
         val dir = File(path)
-        val names = dir.list() ?: return null
-        val cursor = DirectoryListing(names, PAGE_SIZE) { name ->
+        return openCursor(dir) { name ->
             if (namesOnly) name else encodeEntry(File(dir, name))
         }
+    }
+
+    override fun openMeasurementDirectory(path: String?): IDirectoryCursor? {
+        if (path == null || !path.startsWith('/')) return null
+        val dir = File(path)
+        // The privileged namespace validates identity and bounds names before allocating
+        // a cursor. A directory with a changing or oversized name set is not complete.
+        val snapshot = MeasurementDirectorySnapshot.read(dir) ?: return null
+        return openCursor(dir, snapshot.names, sortNames = false, stillValid = { snapshot.current(dir) }) { name ->
+            val stat = try { Os.lstat(File(dir, name).path) } catch (_: Exception) { null }
+            if (stat == null) {
+                listOf(name, "0", "-1", "0", "0", "?").joinToString(FIELD_SEPARATOR.toString())
+            } else {
+                val isDir = OsConstants.S_ISDIR(stat.st_mode)
+                val link = OsConstants.S_ISLNK(stat.st_mode)
+                listOf(name, if (isDir) "1" else "0",
+                    if (OsConstants.S_ISREG(stat.st_mode)) stat.st_size.toString() else "0",
+                    "0", (stat.st_mode and PERMISSION_MASK).toString(), if (link) "1" else "0"
+                ).joinToString(FIELD_SEPARATOR.toString())
+            }
+        }
+    }
+
+    private fun openCursor(
+        dir: File,
+        suppliedNames: Array<String>? = null,
+        sortNames: Boolean = true,
+        stillValid: () -> Boolean = { true },
+        encode: (String) -> String?
+    ): IDirectoryCursor? {
+        val names = suppliedNames ?: dir.list() ?: return null
+        val cursor = DirectoryListing(names, PAGE_SIZE, sortNames, encode)
         val caller = Binder.getCallingUid()
         return object : IDirectoryCursor.Stub() {
             override fun nextPage(): List<String>? =
-                if (Binder.getCallingUid() == caller) cursor.nextPage() else null
+                if (Binder.getCallingUid() == caller && stillValid())
+                    cursor.nextPage()?.takeIf { stillValid() } else null
         }
     }
 

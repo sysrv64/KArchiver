@@ -10,7 +10,7 @@ use bzip2::write::BzEncoder;
 use flate2::Compression as GzCompression;
 use flate2::read::MultiGzDecoder;
 use flate2::write::GzEncoder;
-use lz4_flex::frame::{FrameDecoder, FrameEncoder};
+use lz4_flex::frame::FrameEncoder;
 use lzma_rust2::{XzOptions, XzReader, XzWriter};
 use zstd::stream::read::Decoder as ZstdDecoder;
 use zstd::stream::write::Encoder as ZstdEncoder;
@@ -27,6 +27,9 @@ use crate::io_util::{
     AtomicFile, LimitState, LimitedReader, Limits, PendingOutput, check_cancelled,
     finish_bufwriter, progress_reset, reject_symlink_ancestors, safe_join, set_file_mode,
 };
+
+mod lz4;
+pub(super) use lz4::open as open_lz4;
 
 const XZ_DEFAULT_PRESET: u32 = 6;
 const ZSTD_DEFAULT_LEVEL: i32 = 3;
@@ -149,7 +152,7 @@ fn open_decoder_from_file(file: File, format: Format) -> Result<Box<dyn Read>> {
         Format::Bzip2 => Box::new(MultiBzDecoder::new(buffered)),
         Format::Xz => Box::new(XzReader::new(buffered, true)),
         Format::Zstd => Box::new(ZstdDecoder::new(buffered)?),
-        Format::Lz4 => Box::new(FrameDecoder::new(buffered)),
+        Format::Lz4 => open_lz4(buffered)?,
         other => {
             return Err(ArchiveError::Unsupported(format!(
                 "{} is not a single-stream format",

@@ -187,6 +187,11 @@
       <string name="action_favorites_invert">Инвертировать избранное</string>
       <string name="browser_favorites_updated">Избранное обновлено</string>
       <string name="browser_pull_free_short">Свободно %1$s</string>
+    <string name="browser_pull_size_last_measured">Ранее: %1$s</string>
+    <string name="browser_pull_size_at_least">≥ %1$s</string>
+    <string name="browser_pull_size_unknown">Размер недоступен</string>
+    <string name="browser_pull_size_skipped">Пропущено: %1$d</string>
+    <string name="browser_pull_size_limited">Достигнут лимит подсчёта</string>
       <string name="browser_pull_folder_size_calculating">Подсчёт…</string>
       <string name="browser_pull_counts">%1$d папок • %2$d файлов</string>
       <plurals name="browser_pull_folders">
@@ -323,4 +328,23 @@
     <string name="browser_batch_extract_partial">Распаковано %1$d из %2$d архивов (ошибок: %3$d)</string>
     <string name="browser_batch_extract_partial_pw">Распаковано %1$d из %2$d архивов (нужен пароль: %3$d)</string>
     <string name="browser_batch_extract_failed_all">Не удалось распаковать архивов: %1$d</string>
+    <string name="browser_deep_search_running">Поиск внутри файлов</string>
+    <string name="browser_deep_search_paused">Поиск приостановлен</string>
+    <string name="browser_deep_search_stopped">Поиск остановлен</string>
+    <string name="browser_deep_search_complete">Поиск завершён</string>
+    <string name="browser_deep_search_failed">Поиск не завершён</string>
+    <string name="browser_deep_search_pause">Пауза</string>
+    <string name="browser_deep_search_continue">Продолжить</string>
+    <string name="browser_deep_search_stop">Стоп</string>
+    <string name="browser_deep_search_restart">Искать снова</string>
+    <string name="settings_dual_mode">Dual Mode</string>
+    <string name="settings_dual_mode_subtitle">Два каталога рядом или один из них свёрнут.</string>
+    <string name="dual_active_pane">Активный каталог</string>
+    <string name="dual_inactive_pane">Другой каталог</string>
+    <string name="dual_expand">Развернуть оба каталога</string>
+    <string name="dual_collapse">Свернуть второй каталог</string>
+    <string name="dual_resize">Изменить размер областей</string>
+    <string name="dual_pane_title">%1$s · %2$s</string>
+    <string name="dual_search_stopped">Поиск остановлен. Переключитесь в каталог, чтобы повторить поиск.</string>
+    <string name="dual_switch_folder">Переключиться на %1$s</string>
 </resources>

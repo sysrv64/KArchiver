@@ -16,7 +16,8 @@ internal class MoltTarInput private constructor(
     private val producer: Thread,
     private val stopped: AtomicBoolean,
     private val outcome: AtomicReference<Result<MoltFrame>?>,
-    private val isCancelled: () -> Boolean
+    private val isCancelled: () -> Boolean,
+    val permitsVolumeLabel: Boolean
 ) : RandomAccessSource {
     private var position = 0L
     private val skip = ByteArray(CHUNK)
@@ -150,7 +151,8 @@ internal class MoltTarInput private constructor(
                 input.close()
                 throw e
             }
-            return MoltTarInput(decodedLimit, input, worker, stopped, outcome, isCancelled)
+            return MoltTarInput(decodedLimit, input, worker, stopped, outcome, isCancelled,
+                permitsVolumeLabel = kind == LowSpaceFormatKind.TAR_GZ)
         }
     }
 }

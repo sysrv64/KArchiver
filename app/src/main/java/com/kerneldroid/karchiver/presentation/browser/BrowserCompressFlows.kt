@@ -207,56 +207,58 @@ internal fun BrowserCompressFlow(
                         )
                     }
                 }
-                if (levelSpec != null) {
-                    val fastLevel = if (levelSpec.zeroMeansStore) maxOf(levelSpec.min, 1) else levelSpec.min
-                    val levelPresets = buildList {
-                        if (levelSpec.zeroMeansStore) {
-                            add(0 to R.string.browser_compress_level_store)
-                        }
-                        add(fastLevel to R.string.browser_compress_level_fast)
-                        add(levelSpec.default to R.string.browser_compress_level_normal)
-                        add(levelSpec.max to R.string.browser_compress_level_best)
-                    }.distinctBy { it.first }
-                    val configuredLevel = remember(format) { vm.defaultCompressionLevelFor(format) }
-                    val presetLevels = remember(levelPresets) { levelPresets.map { it.first }.toSet() }
-                    val customLevel = configuredLevel.takeIf { it !in presetLevels }
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(
-                            stringResource(R.string.browser_compress_level_label),
-                            style = MaterialTheme.typography.labelMedium
-                        )
-                        // Intentional design: single-line scrollable chip row with edge fade.
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalEdgeFade(levelScroll)
-                                .horizontalScroll(levelScroll),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            levelPresets.forEach { (lvl, labelRes) ->
-                                FilterChip(
-                                    shapes = FilterChipDefaults.shapes(),
-                                    selected = selectedLevel == lvl,
-                                    onClick = { selectedLevel = lvl },
-                                    label = { Text(stringResource(labelRes)) }
-                                )
+                ExtractOptionVisibility(levelSpec != null) {
+                    if (levelSpec != null) {
+                        val fastLevel = if (levelSpec.zeroMeansStore) maxOf(levelSpec.min, 1) else levelSpec.min
+                        val levelPresets = buildList {
+                            if (levelSpec.zeroMeansStore) {
+                                add(0 to R.string.browser_compress_level_store)
                             }
-                            if (customLevel != null) {
-                                val customLabel = stringResource(R.string.settings_palette_custom)
-                                FilterChip(
-                                    shapes = FilterChipDefaults.shapes(),
-                                    selected = selectedLevel == customLevel,
-                                    onClick = { selectedLevel = customLevel },
-                                    label = { Text("$customLabel ($customLevel)") }
-                                )
+                            add(fastLevel to R.string.browser_compress_level_fast)
+                            add(levelSpec.default to R.string.browser_compress_level_normal)
+                            add(levelSpec.max to R.string.browser_compress_level_best)
+                        }.distinctBy { it.first }
+                        val configuredLevel = remember(format) { vm.defaultCompressionLevelFor(format) }
+                        val presetLevels = remember(levelPresets) { levelPresets.map { it.first }.toSet() }
+                        val customLevel = configuredLevel.takeIf { it !in presetLevels }
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                stringResource(R.string.browser_compress_level_label),
+                                style = MaterialTheme.typography.labelMedium
+                            )
+                            // Intentional design: single-line scrollable chip row with edge fade.
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalEdgeFade(levelScroll)
+                                    .horizontalScroll(levelScroll),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                levelPresets.forEach { (lvl, labelRes) ->
+                                    FilterChip(
+                                        shapes = FilterChipDefaults.shapes(),
+                                        selected = selectedLevel == lvl,
+                                        onClick = { selectedLevel = lvl },
+                                        label = { Text(stringResource(labelRes)) }
+                                    )
+                                }
+                                if (customLevel != null) {
+                                    val customLabel = stringResource(R.string.settings_palette_custom)
+                                    FilterChip(
+                                        shapes = FilterChipDefaults.shapes(),
+                                        selected = selectedLevel == customLevel,
+                                        onClick = { selectedLevel = customLevel },
+                                        label = { Text("$customLabel ($customLevel)") }
+                                    )
+                                }
                             }
                         }
                     }
                 }
                 AnimatedVisibility(
                     visible = format == CompressFormat.ZIP,
-                    enter = fadeIn(KArchiverMotion.fastFade) + expandVertically(KArchiverMotion.snappySize),
-                    exit = fadeOut(KArchiverMotion.fastFade) + shrinkVertically(KArchiverMotion.snappySize)
+                    enter = fadeIn(KArchiverMotion.fastFade) + expandVertically(KArchiverMotion.dialogSize, expandFrom = Alignment.Top),
+                    exit = fadeOut(KArchiverMotion.fastFade) + shrinkVertically(KArchiverMotion.dialogSize, shrinkTowards = Alignment.Top)
                 ) {
                     val splitOptions = listOf(
                         0L to R.string.browser_split_off,
@@ -289,8 +291,10 @@ internal fun BrowserCompressFlow(
                         }
                     }
                 }
-                spaceCheck?.let { (neededBytes, freeBytes) ->
-                    if (neededBytes > freeBytes && freeBytes >= 0L) {
+                val lowSpacePair = spaceCheck?.takeIf { (neededBytes, freeBytes) -> neededBytes > freeBytes && freeBytes >= 0L }
+                ExtractOptionVisibility(lowSpacePair != null) {
+                    if (lowSpacePair != null) {
+                        val (neededBytes, freeBytes) = lowSpacePair
                         Surface(
                             shape = RoundedCornerShape(12.dp),
                             color = MaterialTheme.colorScheme.errorContainer,
@@ -315,27 +319,30 @@ internal fun BrowserCompressFlow(
                         }
                     }
                 }
-                if (format.supportsPassword) {
-                    CompressionPasswordField(
-                        state = compressionPassword,
-                        label = stringResource(R.string.browser_password_optional)
-                    )
-                    if (format == CompressFormat.SEVEN_Z) {
-                        EncryptFileListOption(
-                            checked = encryptHeader,
-                            enabled = hasPassword,
-                            onCheckedChange = {
-                                haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
-                                encryptFileList = it
-                            }
+                ExtractOptionVisibility(format.supportsPassword) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        CompressionPasswordField(
+                            state = compressionPassword,
+                            label = stringResource(R.string.browser_password_optional)
+                        )
+                        ExtractOptionVisibility(format == CompressFormat.SEVEN_Z) {
+                            EncryptFileListOption(
+                                checked = encryptHeader,
+                                enabled = hasPassword,
+                                onCheckedChange = {
+                                    haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
+                                    encryptFileList = it
+                                }
+                            )
+                        }
+                        Text(
+                            stringResource(R.string.browser_password_aes_note),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    Text(
-                        stringResource(R.string.browser_password_aes_note),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                } else {
+                }
+                ExtractOptionVisibility(!format.supportsPassword) {
                     Text(
                         stringResource(R.string.browser_password_unsupported, format.label),
                         style = MaterialTheme.typography.labelSmall,

@@ -19,7 +19,10 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import rikka.shizuku.Shizuku
 
-internal data class Broker(val binder: IBinder, val uid: Int, val sessionId: Long? = null)
+internal data class Broker(val binder: IBinder, val uid: Int, val sessionId: Long? = null) {
+    fun sameSessionAs(other: Broker?): Boolean =
+        other != null && binder === other.binder && uid == other.uid && sessionId == other.sessionId
+}
 
 /** Each bind owns its callbacks. A late reply cannot install or clear another service. */
 internal class FsConnection : ServiceConnection {
@@ -66,9 +69,10 @@ internal class BinderFileSystem(
     @Volatile private var active: Binding? = null
 
     // A replacement manager can have the same UID while the old Binder is still alive.
-    fun isCurrent(service: IBinder, manager: IBinder?): Boolean {
+    // Nightzuku can also replace its session without changing the manager Binder.
+    fun isCurrent(service: IBinder, owner: Broker): Boolean {
         val current = active ?: return false
-        return current.owner.binder === manager && current.service.asBinder() === service &&
+        return current.owner.sameSessionAs(owner) && current.service.asBinder() === service &&
             current.connection.isLive(service) && current.owner.binder.isBinderAlive
     }
 
@@ -92,10 +96,10 @@ internal class BinderFileSystem(
             releaseLocked()
             return@withLock null
         }
-        if (expected != null && owner != expected) return@withLock null
+        if (expected != null && !expected.sameSessionAs(owner)) return@withLock null
         val name = component ?: return@withLock null
         active?.let {
-            if (it.owner == owner && isCurrent(it.service.asBinder(), owner.binder)) return@withLock it
+            if (isCurrent(it.service.asBinder(), owner)) return@withLock it
         }
         releaseLocked()
         val args = Shizuku.UserServiceArgs(name)
@@ -109,7 +113,7 @@ internal class BinderFileSystem(
             val binder = withTimeoutOrNull(8_000L) { connection.awaitBinder() } ?: return@withLock null
             val service = IPrivilegedFS.Stub.asInterface(binder) ?: return@withLock null
             // The manager can restart or change UID while the UserService is starting.
-            if (service.serviceUid() != owner.uid || authorize() != owner || !connection.isLive(binder)) {
+            if (service.serviceUid() != owner.uid || !owner.sameSessionAs(authorize()) || !connection.isLive(binder)) {
                 return@withLock null
             }
             Binding(owner, args, connection, service).also { active = it }
@@ -119,9 +123,14 @@ internal class BinderFileSystem(
     }
 
     // A failed reply does not tell us whether the service already committed a write.
-    suspend fun <T> call(name: String, readOnly: Boolean = false, block: (IPrivilegedFS) -> T): T? {
+    suspend fun <T> call(
+        name: String,
+        readOnly: Boolean = false,
+        expectedOwner: Broker? = null,
+        block: (IPrivilegedFS) -> T,
+    ): T? {
         try {
-            var owner: Broker? = null
+            var owner: Broker? = expectedOwner
             for (attempt in fsAttempts(readOnly)) {
                 val binding = acquire(owner) ?: return null
                 owner = binding.owner
@@ -140,21 +149,43 @@ internal class BinderFileSystem(
         return null
     }
 
+    suspend fun spaceBudget(path: String, appUid: Int, actor: String): ElevatedSpaceBudget? {
+        val owner = authorize() ?: return null
+        if (!spaceDirectoryAllowed(path, appUid, owner.uid) || !canUseElevatedForPath(path, write = true)) return null
+        val snapshot = call("observeSpaceDirectory", readOnly = true, expectedOwner = owner) { service ->
+            val binder = service.asBinder()
+            val values = service.observeSpaceDirectory(path, owner.uid) ?: return@call null
+            if (!isCurrent(binder, owner)) null
+            else decodeSpaceBudget("$actor:${owner.uid}", owner to binder, values)
+        }
+        return snapshot?.takeIf { owner.sameSessionAs(authorize()) && canUseElevatedForPath(path, write = true) }
+    }
+
     override suspend fun listFiles(dir: File): List<File>? =
         list(dir, namesOnly = true) { name -> if (validChildName(name)) File(dir, name) else null }
 
     override suspend fun listDetailed(dir: File): List<ElevatedEntry>? =
         list(dir, namesOnly = false) { decodeEntry(dir, it) }
 
-    private suspend fun <T : Any> list(dir: File, namesOnly: Boolean, decode: (String) -> T?): List<T>? =
+    override suspend fun listForMeasurement(dir: File): List<ElevatedEntry>? {
+        if (!canUseElevatedForPath(dir.absolutePath, write = false)) return null
+        return list(dir, namesOnly = false, measurement = true) { decodeEntry(dir, it) }
+    }
+
+    private suspend fun <T : Any> list(
+        dir: File, namesOnly: Boolean, measurement: Boolean = false, decode: (String) -> T?
+    ): List<T>? =
         withContext(Dispatchers.IO) {
             val job = currentCoroutineContext()
-            call("openDirectory", readOnly = true) { service ->
-                val cursor = service.openDirectory(dir.absolutePath, namesOnly) ?: return@call null
+            call(if (measurement) "openMeasurementDirectory" else "openDirectory", readOnly = true) { service ->
+                val cursor = (if (measurement) service.openMeasurementDirectory(dir.absolutePath)
+                    else service.openDirectory(dir.absolutePath, namesOnly)) ?: return@call null
                 val result = ArrayList<T>()
                 do {
                     job.ensureActive()
                     val page = cursor.nextPage() ?: return@call null
+                    if (measurement && (page.size > PrivilegedFSService.PAGE_SIZE ||
+                            page.size > MAX_MEASUREMENT_CHILDREN - result.size)) return@call null
                     for (raw in page) result.add(decode(raw) ?: return@call null)
                 } while (page.size == PrivilegedFSService.PAGE_SIZE)
                 result
@@ -224,12 +255,13 @@ internal class BinderFileSystem(
 internal class DirectoryListing(
     private val names: Array<String>,
     private val pageSize: Int,
+    sortNames: Boolean = true,
     private val encode: (String) -> String?
 ) {
     private var offset = 0
 
     init {
-        names.sort()
+        if (sortNames) names.sort()
     }
 
     @Synchronized
@@ -255,7 +287,13 @@ private fun validChildName(name: String): Boolean =
 
 internal fun decodeEntry(dir: File, encoded: String): ElevatedEntry? {
     val parts = encoded.split('\u0000')
-    if (parts.size != 5) return null
+    if (parts.size !in 5..6) return null
+    val link = when (parts.getOrNull(5)) {
+        null, "?" -> null
+        "0" -> false
+        "1" -> true
+        else -> return null
+    }
     val name = parts[0]
     if (!validChildName(name)) return null
     if (parts[1] != "0" && parts[1] != "1") return null
@@ -264,6 +302,7 @@ internal fun decodeEntry(dir: File, encoded: String): ElevatedEntry? {
         isDirectory = parts[1] == "1",
         size = parts[2].toLongOrNull() ?: return null,
         modified = parts[3].toLongOrNull() ?: return null,
-        mode = parts[4].toIntOrNull() ?: return null
+        mode = parts[4].toIntOrNull() ?: return null,
+        symbolicLink = link
     )
 }

@@ -160,6 +160,11 @@
       <string name="action_favorites_invert">反转收藏状态</string>
       <string name="browser_favorites_updated">收藏已更新</string>
       <string name="browser_pull_free_short">可用 %1$s</string>
+    <string name="browser_pull_size_last_measured">上次测量：%1$s</string>
+    <string name="browser_pull_size_at_least">≥ %1$s</string>
+    <string name="browser_pull_size_unknown">无法确定大小</string>
+    <string name="browser_pull_size_skipped">已跳过：%1$d</string>
+    <string name="browser_pull_size_limited">已达到扫描上限</string>
       <string name="browser_pull_folder_size_calculating">计算中…</string>
       <string name="browser_pull_counts">%1$d 个文件夹 • %2$d 个文件</string>
       <plurals name="browser_pull_folders">
@@ -278,4 +283,23 @@
     <string name="browser_batch_extract_partial">已解压 %1$d / %2$d 个压缩包（失败 %3$d 个）</string>
     <string name="browser_batch_extract_partial_pw">已解压 %1$d / %2$d 个压缩包（%3$d 个需要密码）</string>
     <string name="browser_batch_extract_failed_all">无法解压 %1$d 个压缩包</string>
+    <string name="browser_deep_search_running">正在搜索文件内容</string>
+    <string name="browser_deep_search_paused">搜索已暂停</string>
+    <string name="browser_deep_search_stopped">搜索已停止</string>
+    <string name="browser_deep_search_complete">搜索已完成</string>
+    <string name="browser_deep_search_failed">搜索未完成</string>
+    <string name="browser_deep_search_pause">暂停</string>
+    <string name="browser_deep_search_continue">继续</string>
+    <string name="browser_deep_search_stop">停止</string>
+    <string name="browser_deep_search_restart">重新搜索</string>
+    <string name="settings_dual_mode">双栏模式</string>
+    <string name="settings_dual_mode_subtitle">并排查看两个文件夹，或折叠其中一个。</string>
+    <string name="dual_active_pane">当前文件夹</string>
+    <string name="dual_inactive_pane">另一文件夹</string>
+    <string name="dual_expand">展开两个文件夹</string>
+    <string name="dual_collapse">折叠另一文件夹</string>
+    <string name="dual_resize">调整分栏大小</string>
+    <string name="dual_pane_title">%1$s · %2$s</string>
+    <string name="dual_search_stopped">搜索已停止。切换到该文件夹后重新搜索。</string>
+    <string name="dual_switch_folder">切换到 %1$s</string>
 </resources>

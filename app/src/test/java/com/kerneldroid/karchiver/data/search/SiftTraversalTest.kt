@@ -52,4 +52,46 @@ class SiftTraversalTest {
         } finally { root.deleteRecursively() }
     }
 
+    @Test fun excludeElevatedSkipsElevatedBackendAndProtectedPaths() = runBlocking {
+        val root = Files.createTempDirectory("sift-elevated").toFile()
+        try {
+            File(root, "normal.txt").writeText("needle")
+            var elevatedCalls = 0
+            val fakeElevated = object : com.kerneldroid.karchiver.data.elevation.ElevatedFS {
+                override suspend fun listFiles(dir: File): List<File>? {
+                    elevatedCalls++
+                    return listOf(File(dir, "from-root.txt"))
+                }
+                override suspend fun deleteRecursively(targets: List<File>) = false
+                override suspend fun mkdirs(dir: File) = false
+                override suspend fun chmod(path: File, mode: Int) = false
+            }
+            val sift = DeepSearch(FileSystemRepository())
+            val excluded = sift.run(
+                root,
+                parseSearchQuery("content:needle"),
+                SearchOptions(excludeElevated = true),
+                fakeElevated
+            ) {}
+            assertEquals(0, elevatedCalls)
+            assertEquals(setOf("normal.txt"), excluded.items.map { it.name }.toSet())
+            // Protected Android/data and system roots are pruned before listing when excluded.
+            val protectedData = sift.run(
+                File("/storage/emulated/0/Android/data/com.example.other"),
+                parseSearchQuery("content:needle"),
+                SearchOptions(excludeElevated = true),
+                fakeElevated
+            ) {}
+            val systemRoot = sift.run(
+                File("/system/etc"),
+                parseSearchQuery("content:needle"),
+                SearchOptions(excludeElevated = true),
+                fakeElevated
+            ) {}
+            assertEquals(0, elevatedCalls)
+            assertEquals(0, protectedData.scanned)
+            assertEquals(0, systemRoot.scanned)
+        } finally { root.deleteRecursively() }
+    }
+
 }

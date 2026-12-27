@@ -301,6 +301,21 @@ internal fun nativeCopy(
     }
 }
 
+/** External sharing must honor the same selected document provider as browsing.
+ * A granted-but-failing preferred SAF route must not silently read another facade. */
+internal suspend fun stageOpenThroughAuthorizedRoute(
+    preferSaf: Boolean,
+    localReadable: Boolean,
+    copyLocal: suspend () -> Boolean,
+    copySaf: suspend () -> Boolean,
+    copyElevated: suspend () -> Boolean
+): Boolean = when {
+    preferSaf -> copySaf()
+    localReadable -> copyLocal()
+    copySaf() -> true
+    else -> copyElevated()
+}
+
 internal fun stagePfd(
     pfd: android.os.ParcelFileDescriptor,
     dir: File,
@@ -344,11 +359,13 @@ internal suspend fun FileSystemRepository.useSafFirst(dir: File): Boolean {
     }
 }
 
-internal suspend fun FileSystemRepository.safItemsFor(dir: File, requireFileSizes: Boolean = false): List<FileItem>? {
+internal suspend fun FileSystemRepository.safItemsFor(
+    dir: File, requireFileSizes: Boolean = false, maxEntries: Int = Int.MAX_VALUE
+): List<FileItem>? {
     if (!safAutoFallback) return null
     val bridge = safBridge ?: return null
     return try {
-        bridge.itemsFor(dir, safVolumes, requireFileSizes)
+        bridge.itemsFor(dir, safVolumes, requireFileSizes, maxEntries)
     } catch (e: Exception) {
         e.rethrowIfTransferAborted()
         null
@@ -475,6 +492,44 @@ internal suspend fun FileSystemRepository.trySafSourceCopyOrMove(
     }
 }
 
+/** The existing broker copy/rename operations can replace a target. A failed stat
+ * is not an exclusive-create primitive. A create-only copy into a locally writable
+ * destination can instead stage protected bytes privately, then use the existing
+ * local non-replacing publisher. Do not delete remote sources using this fallback. */
+private suspend fun FileSystemRepository.tryElevatedCreateOnlyToLocal(
+    plan: List<CopyItem>,
+    destDir: File,
+    elevated: ElevatedFS,
+    isCancelled: () -> Boolean
+): Boolean {
+    val cache = tempDir ?: return false
+    val localDestination = destDir.isDirectory && destDir.canWrite()
+    if (!localDestination || (!cache.isDirectory && !cache.mkdirs())) return false
+    // Validate every known collision before staging any bytes.
+    validateCopyPlan(plan, destDir)
+    val stageRoot = Files.createTempDirectory(cache.toPath(), "elevated-create-").toFile()
+    return try {
+        for ((index, item) in plan.withIndex()) {
+            checkTransferActive(isCancelled)
+            val stage = File(stageRoot, index.toString())
+            val source = if (item.source.canRead()) item.source else {
+                if (!canUseElevatedForPath(item.source.absolutePath, write = false)) return false
+                if (!elevated.copyInto(item.source, stage) || !existsLocalNoFollow(stage)) return false
+                stage
+            }
+            try {
+                transactionalCopy(source, File(destDir, item.destName), isCancelled = isCancelled,
+                    replaceExisting = item.replaceExisting)
+            } finally {
+                if (source == stage) deleteSingle(stage)
+            }
+        }
+        true
+    } finally {
+        deleteSingle(stageRoot)
+    }
+}
+
 internal suspend fun FileSystemRepository.tryElevatedCopyOrMove(
     plan: List<CopyItem>,
     destDir: File,
@@ -486,6 +541,12 @@ internal suspend fun FileSystemRepository.tryElevatedCopyOrMove(
     if (!canUseElevatedForPath(destDir.absolutePath, write = true)) return false
     if (move && !plan.all { canUseElevatedForPath(it.source.absolutePath, write = true) }) return false
     if (!move && !plan.all { it.source.canRead() || canUseElevatedForPath(it.source.absolutePath, write = false) }) return false
+    if (plan.any { !it.replaceExisting }) {
+        // Never pass a create-only request to a replace-capable privileged backend.
+        // The caller may still complete through its existing SAF fallback.
+        if (move) return false
+        return tryElevatedCreateOnlyToLocal(plan, destDir, elevated, isCancelled)
+    }
     elevated.mkdirs(destDir)
     for (item in plan) {
         if (isCancelled()) throw CancellationException("Cancelled")

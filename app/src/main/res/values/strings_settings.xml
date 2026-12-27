@@ -106,6 +106,8 @@
     <string name="settings_scope_system_paths_subtitle">Allow elevated browsing of /, /data, /system, /vendor and other system paths.</string>
     <string name="settings_scope_write_access">Write &amp; modify access</string>
     <string name="settings_scope_write_access_subtitle">Allow elevated copy, move, delete, rename, and extract. Turn off for read-only elevated access.</string>
+    <string name="settings_scope_exclude_search">Exclude from search</string>
+    <string name="settings_scope_exclude_search_subtitle">Skip privileged Root, Shizuku, and Nightzuku paths during search so they do not clutter results.</string>
 
     <string name="settings_about_android">Android 8.0 or newer</string>
     <string name="settings_about_version">KArchiver %1$s</string>
@@ -171,8 +173,6 @@
     <string name="settings_elevated_top_bar_subtitle">Use a lighter, raised top bar above the content surface.</string>
     <string name="settings_translucent_fab">Translucent create button</string>
     <string name="settings_translucent_fab_subtitle">Make the + button semi-transparent when its menu is closed.</string>
-    <string name="settings_dim_fab_menu">Dim the background</string>
-    <string name="settings_dim_fab_menu_subtitle">Dim the file list behind the open create menu.</string>
     <string name="settings_micro_animations">Micro-animations</string>
     <string name="settings_micro_animations_subtitle">Enable transitions, spring motion, and icon animations across the interface.</string>
     <string name="settings_reset_drawer_tabs">Reset drawer tabs</string>
@@ -191,4 +191,8 @@
     <string name="settings_reset_all_confirm_action">Reset all</string>
     <string name="settings_use_karchiver_text_default">Use KArchiver Text as default app</string>
     <string name="settings_use_karchiver_text_default_subtitle">Open text files directly in KArchiver Text instead of Open with.</string>
+    <string name="settings_smart_browser_scroll">Keep scroll position</string>
+    <string name="settings_smart_browser_scroll_subtitle">Keep the visible item when changing filters or views, and return to where you were in recently visited folders.</string>
+    <string name="settings_compact_browser_rows">Compact mode</string>
+    <string name="settings_compact_browser_rows_subtitle">Fit more files on screen with denser list rows and grid cards.</string>
 </resources>

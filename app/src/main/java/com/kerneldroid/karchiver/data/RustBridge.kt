@@ -80,6 +80,9 @@ object RustBridge {
     @JvmStatic external fun lowspaceSevenZLayoutBudgeted(
         start: ByteArray, tail: ByteArray, offset: Long, headerBudget: Int, entryBudget: Int
     ): String?
+    @JvmStatic external fun lowspaceSevenZLayoutPassword(
+        start: ByteArray, tail: ByteArray, offset: Long, headerBudget: Int, entryBudget: Int, password: ByteArray
+    ): String?
     @JvmStatic external fun lowspaceStreamLzma2(
         source: java.io.InputStream, sink: java.io.OutputStream, dictionary: Int, size: Long
     ): Boolean
@@ -96,16 +99,31 @@ object RustBridge {
     @JvmStatic external fun lowspaceStreamSevenZBcj2(
         source: Any, sink: java.io.OutputStream, plan: LongArray, packedLength: Long, size: Long
     ): Boolean
+    @JvmStatic external fun lowspaceSevenZAesDescriptor(properties: ByteArray): ByteArray?
     @JvmStatic external fun lowspaceSevenZAesKey(properties: ByteArray, password: ByteArray): ByteArray?
     @JvmStatic external fun lowspaceDecodeSevenZ(frame: ByteArray, size: Int, password: ByteArray): ByteArray?
     @JvmStatic external fun lowspaceStreamRarSource(source: java.io.InputStream, legacy: Boolean, frameLength: Long, headerOffset: Long, memberIndex: Int, replayBytes: Long, size: Long, password: ByteArray, sink: java.io.OutputStream): Boolean
+    @JvmStatic external fun lowspaceStreamRarProtectedSource(source: java.io.InputStream, legacy: Boolean, frameLength: Long, headerOffset: Long, memberIndex: Int, replayBytes: Long, size: Long, password: ByteArray, sink: java.io.OutputStream): Boolean
     @JvmStatic external fun lowspaceStreamRar(block: ByteArray, size: Long, legacy: Boolean, sink: java.io.OutputStream): Boolean
+    @JvmStatic external fun lowspaceRar5RecoverySize(length: Long, percent: Int): Int
+    @JvmStatic external fun lowspaceBuildRar5Recovery(prefix: ByteArray, percent: Int): ByteArray?
+    @JvmStatic external fun lowspaceVerifyRar5Recovery(prefix: ByteArray, payload: ByteArray, percent: Int): Boolean
+    @JvmStatic external fun lowspaceScanRar4Headers(source: java.io.InputStream, length: Long, metadataBudget: Int, password: ByteArray): ByteArray?
+    @JvmStatic external fun lowspaceRar4PlainHeader(window: ByteArray, password: ByteArray): ByteArray?
+    @JvmStatic external fun lowspaceRar4EncryptedEnd(salt: ByteArray, password: ByteArray): ByteArray?
+    @JvmStatic external fun lowspaceRar5HeaderKey(
+        salt: ByteArray, check: ByteArray, cycles: Int, password: ByteArray
+    ): ByteArray?
     @JvmStatic external fun lowspaceDecodeRar5(block: ByteArray, size: Int, password: ByteArray): ByteArray?
     @JvmStatic external fun lowspaceStreamFrame(source: java.io.InputStream, sink: java.io.OutputStream, codec: Int): Boolean
+    @JvmStatic external fun lowspaceZstdBlocks(source: java.io.InputStream, packed: Long, decoded: Long, targets: LongArray, results: LongArray): Boolean
+    @JvmStatic external fun lowspaceStreamFrameRestarts(source: java.io.InputStream, sink: java.io.OutputStream, codec: Int, restarts: LongArray): Boolean
+    @JvmStatic external fun lowspaceBzipCarry(carry: ByteArray): ByteArray?
     @JvmStatic external fun lowspaceDecodeTar(block: ByteArray, codec: Int): ByteArray?
     @JvmStatic external fun lowspaceDecodeRar4(block: ByteArray, size: Int, password: ByteArray): ByteArray?
     @JvmStatic external fun lowspaceDecodeRar29(packed: ByteArray, size: Int, crc: Long): ByteArray?
     @JvmStatic external fun lowspaceRenameNoReplace(sourcePath: String, outputPath: String): Int
+    @JvmStatic external fun lowspaceSetNewFileMtime(path: String, device: Long, inode: Long, size: Long, modifiedMillis: Long): Boolean
     @JvmStatic external fun lowspaceInspectJson(archivePath: String): String
     @JvmStatic external fun lowspaceExtractJson(
         archivePath: String,
@@ -124,6 +142,12 @@ object RustBridge {
     @JvmStatic external fun lowspaceSupportsPunchHole(dirPath: String): Boolean
     /** Returns punched logical byte count (>= 0), or -1 if unsupported or failed. */
     @JvmStatic external fun lowspacePunchHoleFd(fd: Int, start: Long, end: Long, blksize: Long): Long
+    /** Nonblocking flock on an existing pinned fd: 0 acquired, 1 busy, 2 unavailable. */
+    @JvmStatic external fun lowspaceTryLockFd(fd: Int): Int
+    @JvmStatic external fun lowspaceDescriptorStatusFlags(fd: Int): Int
+    /** Read-only dense allocation evidence; zero means unsupported or unproven. */
+    @JvmStatic external fun lowspaceDenseAllocationFd(fd: Int, dev: Long, ino: Long, length: Long): Long
+    @JvmStatic external fun lowspaceDenseAllocationPath(path: String, dev: Long, ino: Long, length: Long): Long
     @JvmStatic external fun getTaskProgress(taskId: Long): LongArray
     @JvmStatic external fun cancelTask(taskId: Long)
 

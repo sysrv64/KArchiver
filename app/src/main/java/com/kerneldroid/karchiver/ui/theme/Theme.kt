@@ -25,6 +25,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.core.view.WindowCompat
@@ -132,8 +133,9 @@ private object KArchiverExpressiveMotionScheme : MotionScheme {
         spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 800f)
 }
 
-// Shared motion tokens tuned for M3 Expressive feel without distracting jitter on file lists
-// or dialogs. Opacity/color effects strictly stay critically damped (no overshoot).
+// Shared motion tokens tuned for fluid M3 feel without distracting jitter on file lists
+// or dialogs. Dialog and opacity size transitions stay critically damped with explicit
+// integer visibility thresholds so floating windows never snap at animation end.
 object KArchiverMotion {
     const val WIDTH_FRACTION = 0.25f
 
@@ -157,20 +159,55 @@ object KArchiverMotion {
         dampingRatio = 0.78f,
         visibilityThreshold = IntOffset.VisibilityThreshold
     )
-    private val defaultCalmSize = spring<IntSize>(
-        stiffness = 520f,
-        dampingRatio = 0.88f
+    private val defaultCalmSize = spring(
+        stiffness = 560f,
+        dampingRatio = 0.94f,
+        visibilityThreshold = IntSize.VisibilityThreshold
+    )
+    private val defaultDialogSize = spring(
+        stiffness = 640f,
+        dampingRatio = Spring.DampingRatioNoBouncy,
+        visibilityThreshold = IntSize.VisibilityThreshold
     )
     private val defaultSnappyFloat = spring<Float>(
-        stiffness = 800f,
-        dampingRatio = 0.80f
+        stiffness = 680f,
+        dampingRatio = 0.82f
+    )
+    private val defaultLiquidBadgeIn = spring<Float>(
+        stiffness = 520f,
+        dampingRatio = 0.68f,
+        visibilityThreshold = 0.002f
+    )
+    private val defaultLiquidBadgeOut = spring<Float>(
+        stiffness = 820f,
+        dampingRatio = Spring.DampingRatioNoBouncy,
+        visibilityThreshold = 0.005f
+    )
+    private val defaultDockSlotIn = spring<Float>(
+        stiffness = 520f,
+        dampingRatio = 0.80f,
+        visibilityThreshold = 0.002f
+    )
+    private val defaultDockSlotOut = spring<Float>(
+        stiffness = 680f,
+        dampingRatio = Spring.DampingRatioNoBouncy,
+        visibilityThreshold = 0.004f
+    )
+    private val defaultLiquidCorner = spring(
+        stiffness = 560f,
+        dampingRatio = 0.84f,
+        visibilityThreshold = Dp.VisibilityThreshold
+    )
+    private val defaultLiquidColor = spring<Color>(
+        stiffness = 1100f,
+        dampingRatio = Spring.DampingRatioNoBouncy
     )
     private val defaultFadeSpring = spring<Float>(
         stiffness = 1600f,
         dampingRatio = Spring.DampingRatioNoBouncy
     )
     private val defaultFastFade = spring<Float>(
-        stiffness = 3800f,
+        stiffness = 2400f,
         dampingRatio = Spring.DampingRatioNoBouncy
     )
 
@@ -183,8 +220,29 @@ object KArchiverMotion {
     val snappySize: FiniteAnimationSpec<IntSize>
         get() = if (enabled) defaultCalmSize else snap()
 
+    val dialogSize: FiniteAnimationSpec<IntSize>
+        get() = if (enabled) defaultDialogSize else snap()
+
     val snappyFloat: FiniteAnimationSpec<Float>
         get() = if (enabled) defaultSnappyFloat else snap()
+
+    val liquidBadgeIn: FiniteAnimationSpec<Float>
+        get() = if (enabled) defaultLiquidBadgeIn else snap()
+
+    val liquidBadgeOut: FiniteAnimationSpec<Float>
+        get() = if (enabled) defaultLiquidBadgeOut else snap()
+
+    val dockSlotIn: FiniteAnimationSpec<Float>
+        get() = if (enabled) defaultDockSlotIn else snap()
+
+    val dockSlotOut: FiniteAnimationSpec<Float>
+        get() = if (enabled) defaultDockSlotOut else snap()
+
+    val liquidCorner: FiniteAnimationSpec<Dp>
+        get() = if (enabled) defaultLiquidCorner else snap()
+
+    val liquidColor: FiniteAnimationSpec<Color>
+        get() = if (enabled) defaultLiquidColor else snap()
 
     val fadeSpring: FiniteAnimationSpec<Float>
         get() = if (enabled) defaultFadeSpring else snap()

@@ -10,7 +10,14 @@ import com.kerneldroid.karchiver.data.ConflictPolicy
 import com.kerneldroid.karchiver.data.DirectoryListingResult
 import com.kerneldroid.karchiver.data.FormatRegistry
 import com.kerneldroid.karchiver.data.archive.TaskManager
+import com.kerneldroid.karchiver.data.archive.moltMutationMessageRes
+import com.kerneldroid.karchiver.data.lowspace.moltPrivateJournalDirectory
+import com.kerneldroid.karchiver.data.lowspace.MoltMutationDenied
 import com.kerneldroid.karchiver.data.archive.TaskStatus
+import com.kerneldroid.karchiver.data.lowspace.ordinaryArchiveMayExtract
+import com.kerneldroid.karchiver.data.lowspace.withMoltOrdinaryExtraction
+import com.kerneldroid.karchiver.data.lowspace.LowSpaceZipEngine
+import com.kerneldroid.karchiver.data.lowspace.moltOrdinaryExtractionDestinationAllowed
 import com.kerneldroid.karchiver.data.conflictsAmong
 import com.kerneldroid.karchiver.data.nameWithoutArchiveExtension
 import com.kerneldroid.karchiver.data.normalizeArchiveName
@@ -49,6 +56,7 @@ internal fun archiveOpMessageImpl(
     return when {
         e == null -> successText
         e is PartialExtraction -> R.string.archive_partial_extraction
+        e is MoltMutationDenied -> moltMutationMessageRes(e)
         e is ExtractionDestinationUnavailable -> R.string.archive_destination_uncertain
         e is ExtractionWouldReplaceSource -> R.string.archive_would_replace_source
         e is java.nio.file.FileAlreadyExistsException -> R.string.browser_name_already_exists
@@ -231,24 +239,36 @@ internal fun BrowserViewModel.performExtract(
     onDone: (Result<Unit>, File) -> Unit,
     relaxLimits: Boolean = false
 ) {
-    val startRes = runCatching {
-        TaskManager.startExtract(
-            context,
-            file,
-            destDir,
-            password.ifEmpty { null },
-            _state.value.elevationMode,
-            onlyNames,
-            relaxLimits = relaxLimits
+    viewModelScope.launch {
+        // Conflict and password dialogs can outlive their first journal snapshot.
+        // Recheck at the final submit point, not only when rendering the button.
+        val allowed = withContext(Dispatchers.IO) {
+            val status = LowSpaceZipEngine(context.applicationContext.moltPrivateJournalDirectory()).pendingConflictStatus()
+            ordinaryArchiveMayExtract(file, status) && moltOrdinaryExtractionDestinationAllowed(status, destDir)
+        }
+        if (!allowed) {
+            onDone(Result.failure(MoltMutationDenied(recoveryPending = true)), destDir)
+            return@launch
+        }
+        val startRes = runCatching {
+            TaskManager.startExtract(
+                context,
+                file,
+                destDir,
+                password.ifEmpty { null },
+                _state.value.elevationMode,
+                onlyNames,
+                relaxLimits = relaxLimits
+            )
+        }
+        startRes.fold(
+            onSuccess = { taskId ->
+                progressTaskId.value = taskId
+                observeTask(taskId) { r -> onDone(r, destDir) }
+            },
+            onFailure = { err -> onDone(Result.failure(err), destDir) }
         )
     }
-    startRes.fold(
-        onSuccess = { taskId ->
-            progressTaskId.value = taskId
-            observeTask(taskId) { r -> onDone(r, destDir) }
-        },
-        onFailure = { err -> onDone(Result.failure(err), destDir) }
-    )
 }
 
 internal fun BrowserViewModel.resolveExtractConflict(
@@ -308,9 +328,14 @@ internal fun BrowserViewModel.resolveExtractConflict(
                 val targetDir = try {
                     val taken = extractionDirectoryEntries(parent, list = ::extractionListing).mapTo(HashSet()) { it.name }
                     val targetName = uniqueName(name, taken)
-                    // Reserve before queueing. Do not silently merge a folder created meanwhile.
-                    repository.createDirectory(parent, targetName, elevationEngine()).getOrThrow()
-                    File(parent, targetName)
+                    // Reserve before queueing. Even this mkdir can introduce a numbered
+                    // sibling in a saved Molt source set; hold ordinary extraction
+                    // admission through creation, then let the worker recheck.
+                    val target = File(parent, targetName)
+                    withMoltOrdinaryExtraction(context.applicationContext.moltPrivateJournalDirectory(), request.archive, target) {
+                        repository.createDirectory(parent, targetName, elevationEngine())
+                    }.getOrThrow()
+                    target
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {

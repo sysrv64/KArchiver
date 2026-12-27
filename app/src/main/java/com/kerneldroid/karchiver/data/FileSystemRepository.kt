@@ -502,7 +502,7 @@ class FileSystemRepository {
     }
 
     suspend fun listNames(dir: File, elevated: ElevatedFS? = null): Set<String> = withContext(Dispatchers.IO) {
-        if (!dir.isDirectory && elevated == null) return@withContext emptySet()
+        // A document tree may be browseable even if the app UID cannot stat its facade.
         runCatchingCancellable {
             listDir(
                 dir,
@@ -526,27 +526,39 @@ class FileSystemRepository {
             val dest = File(request, file.name.ifEmpty { "file" })
             var ready = false
             try {
-                if (file.canRead()) {
-                    file.inputStream().use { input -> dest.outputStream().use { transferStream(input, it, cancelled) } }
-                } else {
-                    val engine = elevated?.takeIf { canUseElevatedForPath(file.absolutePath, write = false) }
-                        ?: error("Needs elevated access")
-                    var copied = if (engine is com.kerneldroid.karchiver.data.elevation.RootEngine) {
-                        engine.stageFileForAppRead(file, dest) && dest.exists() && dest.canRead()
-                    } else {
-                        engine.copyInto(file, dest) && dest.exists() && dest.canRead()
-                    }
-                    if (!copied) {
-                        val pfd = engine.openReadFd(file.absolutePath)
-                        if (pfd != null) {
-                            android.os.ParcelFileDescriptor.AutoCloseInputStream(pfd).use { input ->
-                                dest.outputStream().use { transferStream(input, it, cancelled) }
+                val copied = stageOpenThroughAuthorizedRoute(
+                    preferSaf = useSafFirst(file),
+                    localReadable = file.canRead(),
+                    copyLocal = {
+                        file.inputStream().use { input -> dest.outputStream().use { transferStream(input, it, cancelled) } }
+                        true
+                    },
+                    copySaf = {
+                        val pfd = if (safAutoFallback) safBridge?.openReadFdFor(file, safVolumes) else null
+                        if (pfd == null) false else stagePfd(pfd, request, dest.name, cancelled) != null
+                    },
+                    copyElevated = {
+                        val engine = elevated?.takeIf { canUseElevatedForPath(file.absolutePath, write = false) }
+                        if (engine == null) false else {
+                            var staged = if (engine is com.kerneldroid.karchiver.data.elevation.RootEngine) {
+                                engine.stageFileForAppRead(file, dest) && dest.exists() && dest.canRead()
+                            } else {
+                                engine.copyInto(file, dest) && dest.exists() && dest.canRead()
                             }
-                            copied = dest.exists()
+                            if (!staged) {
+                                val pfd = engine.openReadFd(file.absolutePath)
+                                if (pfd != null) {
+                                    android.os.ParcelFileDescriptor.AutoCloseInputStream(pfd).use { input ->
+                                        dest.outputStream().use { transferStream(input, it, cancelled) }
+                                    }
+                                    staged = dest.exists()
+                                }
+                            }
+                            staged
                         }
                     }
-                    if (!copied) error("Could not read file")
-                }
+                )
+                if (!copied) error("Could not read file through its authorized storage route")
                 ready = true
                 dest
             } finally {

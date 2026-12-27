@@ -44,11 +44,28 @@ class PrivilegedLowSpaceSourcePolicyTest {
     @Test
     fun refusesNonMoltSuffixesAndExtensionLookalikes() {
         for (name in listOf(
-            "archive.gz.old", "archive.7z.001", "backup.z01", "archive.apk", "archive.jar",
+            "archive.gz.old", "backup.z01", "archive.apk", "archive.jar",
             "archive.cbrx", "archive.gzip", "archive.zip ", "archive.tar.zstd", "zip",
             "archive.tar.gz/", "archive.rar\u0000"
         )) {
             assertFalse(name, LowSpaceFormatDetector.supportsName(name))
+            assertNull(name, lowSpaceSourceComponents(
+                "/storage/emulated/0/Android/data/com.example/files/$name", 10_001
+            ))
+        }
+    }
+
+    @Test
+    fun numberedArchiveCandidatesAreNeverBrokerSources() {
+        // The format detector admits the first part for the direct Molt
+        // profile, not as a single descriptor supplied by an elevated broker.
+        for (name in listOf("archive.7z.001", "archive.zip.001", "archive.part1.rar", "archive.PART001.RAR")) {
+            assertTrue(name, LowSpaceFormatDetector.supportsName(name))
+        }
+        for (name in listOf(
+            "archive.7z.001", "archive.zip.001", "archive.7z.002", "archive.zip.002",
+            "archive.part1.rar", "archive.PART001.RAR", "archive.part02.rar"
+        )) {
             assertNull(name, lowSpaceSourceComponents(
                 "/storage/emulated/0/Android/data/com.example/files/$name", 10_001
             ))

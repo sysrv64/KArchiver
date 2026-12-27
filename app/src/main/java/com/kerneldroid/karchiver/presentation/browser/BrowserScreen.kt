@@ -8,6 +8,7 @@ package com.kerneldroid.karchiver.presentation.browser
 
 import android.content.pm.ResolveInfo
 import android.net.Uri
+import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -24,6 +25,8 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -37,6 +40,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
@@ -60,15 +65,19 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key as composeKey
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isAltPressed
@@ -79,15 +88,19 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.kerneldroid.karchiver.R
+import com.kerneldroid.karchiver.data.lowspace.PendingLowSpaceJob
+import com.kerneldroid.karchiver.data.lowspace.QuarantinedLowSpaceJob
+import com.kerneldroid.karchiver.data.lowspace.MoltSfxSelection
+import com.kerneldroid.karchiver.data.lowspace.isMoltSfxName
 import com.kerneldroid.karchiver.data.FileItem
 import com.kerneldroid.karchiver.data.FormatRegistry
 import com.kerneldroid.karchiver.data.archive.TaskStatus
@@ -117,11 +130,15 @@ fun BrowserScreen(
     confirmDelete: Boolean = true,
     autoRefresh: Boolean = false,
     translucentFab: Boolean = false,
-    dimFabMenu: Boolean = true,
     equalShapes: Boolean = false,
     saveIncomingArchives: Boolean = false,
+    smartBrowserScroll: Boolean = true,
+    dualMode: Boolean = false,
     externalFile: File? = null,
     onExternalHandled: () -> Unit = {},
+    moltRecoveryRequest: PendingLowSpaceJob? = null,
+    moltSavedRecoveryRequest: QuarantinedLowSpaceJob? = null,
+    onMoltRecoveryHandled: () -> Unit = {},
     barLifted: Boolean,
 
     showMenuButton: Boolean = true,
@@ -130,7 +147,12 @@ fun BrowserScreen(
     val quoteCopyPath = LocalQuoteCopyPath.current
     val state by vm.state.collectAsStateWithLifecycle()
     val refreshing by vm.refreshing.collectAsStateWithLifecycle()
+    val pair by vm.dualBrowser.collectAsStateWithLifecycle()
+    LaunchedEffect(dualMode) { vm.setDualModeEnabled(dualMode) }
+    val splitEnabled = dualMode && pair.inactive != null
     val folderSize by vm.folderSize.collectAsStateWithLifecycle()
+    var pullFingerHeld by remember(state.currentDir, pair.active) { mutableStateOf(false) }
+    var measurementStartedByDrag by remember(state.currentDir, pair.active) { mutableStateOf(false) }
     val tasks by vm.tasks.collectAsStateWithLifecycle()
     val activeTaskCount by vm.activeTaskCount.collectAsStateWithLifecycle()
     val progressTaskId by vm.progressTaskId.collectAsStateWithLifecycle()
@@ -142,6 +164,9 @@ fun BrowserScreen(
     val preview by vm.preview.collectAsStateWithLifecycle()
     val verify by vm.verify.collectAsStateWithLifecycle()
     val volumes by vm.volumes.collectAsStateWithLifecycle()
+    LaunchedEffect(volumes, splitEnabled) {
+        if (splitEnabled) vm.refreshInactivePane()
+    }
     val grantRequest by vm.grantRequest.collectAsStateWithLifecycle()
     val defaultCompressFormat by vm.defaultCompressFormat.collectAsStateWithLifecycle()
     val searchHistory by vm.searchHistory.collectAsStateWithLifecycle()
@@ -206,7 +231,68 @@ fun BrowserScreen(
     var openWithFile by remember { mutableStateOf<File?>(null) }
     var openWithOriginalFile by remember { mutableStateOf<File?>(null) }
     var openWithApps by remember { mutableStateOf<List<ResolveInfo>>(emptyList()) }
-    var pendingExtract by remember { mutableStateOf<File?>(null) }
+    // Preserve a regular dialog after Activity recreation. Recovery and SFX
+    // authorizations are transient proofs and must never be saved as a plain path.
+    var regularExtract by rememberSaveable { mutableStateOf<File?>(null) }
+    var specialExtract by remember { mutableStateOf<File?>(null) }
+    val pendingExtract = specialExtract ?: regularExtract
+    var pendingMoltRecovery by remember { mutableStateOf<PendingLowSpaceJob?>(null) }
+    var pendingMoltSavedRecovery by remember { mutableStateOf<QuarantinedLowSpaceJob?>(null) }
+    var pendingMoltSfx by remember { mutableStateOf<MoltSfxSelection?>(null) }
+    var sfxProbeRequest by remember { mutableStateOf<File?>(null) }
+    val forcedProviders by vm.forcedSaf.collectAsStateWithLifecycle()
+    fun showExtract(
+        file: File?, recovery: PendingLowSpaceJob? = null, sfx: MoltSfxSelection? = null,
+        savedRecovery: QuarantinedLowSpaceJob? = null
+    ) {
+        sfxProbeRequest = null
+        pendingMoltRecovery = recovery
+        pendingMoltSavedRecovery = savedRecovery
+        pendingMoltSfx = sfx
+        val hasTransientProof = recovery != null || savedRecovery != null || sfx != null
+        regularExtract = file.takeUnless { hasTransientProof }
+        specialExtract = file.takeIf { hasTransientProof }
+    }
+    LaunchedEffect(sfxProbeRequest, state.currentDir, state.selected, volumes, forcedProviders) {
+        val requested = sfxProbeRequest ?: return@LaunchedEffect
+        if (state.selected != setOf(requested.absolutePath)) {
+            sfxProbeRequest = null
+            return@LaunchedEffect
+        }
+        val proof = probeBrowserMoltSfx(requested, volumes, forcedProviders)
+        if (sfxProbeRequest != requested || vm.state.value.selected != setOf(requested.absolutePath)) return@LaunchedEffect
+        sfxProbeRequest = null
+        if (proof == null) {
+            scope.launch { snackbar.showSnackbar(context.getString(R.string.low_space_zip_sfx_not_supported)) }
+        } else {
+            vm.clearSelection()
+            showExtract(proof.archive, sfx = proof)
+        }
+    }
+    if (sfxProbeRequest != null) {
+        AlertDialog(
+            onDismissRequest = { sfxProbeRequest = null },
+            title = { Text(stringResource(R.string.low_space_zip_inspect_sfx)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(stringResource(R.string.low_space_zip_sfx_scanning))
+                    LinearWavyProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { sfxProbeRequest = null }) { Text(stringResource(R.string.action_cancel)) }
+            }
+        )
+    }
+    LaunchedEffect(moltRecoveryRequest, moltSavedRecoveryRequest) {
+        val saved = moltSavedRecoveryRequest
+        val job = saved?.job ?: moltRecoveryRequest ?: return@LaunchedEffect
+        vm.closePreview()
+        vm.closeVerify()
+        vm.clearSelection()
+        showExtract(File(job.archivePath), recovery = if (saved == null) job else null, savedRecovery = saved)
+        onMoltRecoveryHandled()
+    }
     var pendingBatchExtract by remember { mutableStateOf<List<File>>(emptyList()) }
     var createKind by remember { mutableStateOf<CreateKind?>(null) }
     var fabMenuExpanded by rememberSaveable { mutableStateOf(false) }
@@ -215,16 +301,28 @@ fun BrowserScreen(
         if (!canCreate) fabMenuExpanded = false
     }
     val dismissMenu = Modifier
-        .background(MaterialTheme.colorScheme.scrim.copy(alpha = if (dimFabMenu) 0.32f else 0f))
+        .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.32f))
         .clickable(interactionSource = null, indication = null) { fabMenuExpanded = false }
     var fabMenuHeight by remember { mutableIntStateOf(0) }
     var fabMenuCollapsedHeight by remember { mutableIntStateOf(Int.MAX_VALUE) }
-    val pullRefreshState = rememberPullToRefreshState()
-    val listState = rememberLazyListState()
-    val gridState = rememberLazyGridState()
-    val tabletGridState = rememberLazyGridState()
+    val aPull = rememberPullToRefreshState()
+    val bPull = rememberPullToRefreshState()
+    val pullRefreshState = if (pair.active == BrowserPane.A) aPull else bPull
+    val aList = rememberLazyListState()
+    val aGrid = rememberLazyGridState()
+    val aTablet = rememberLazyGridState()
+    val bList = rememberLazyListState()
+    val bGrid = rememberLazyGridState()
+    val bTablet = rememberLazyGridState()
+    val aMemory = remember { BrowserScrollMemory() }
+    val bMemory = remember { BrowserScrollMemory() }
+    val activeA = pair.active == BrowserPane.A
+    val listState = if (activeA) aList else bList
+    val gridState = if (activeA) aGrid else bGrid
+    val tabletGridState = if (activeA) aTablet else bTablet
+    val paneMemory = if (activeA) aMemory else bMemory
     val adaptive = rememberAdaptiveLayoutInfo()
-    val showScrollTop by remember {
+    val showScrollTop by remember(listState, gridState, tabletGridState) {
         derivedStateOf {
             when {
                 state.viewMode == ViewMode.LIST && adaptive.isExpanded -> tabletGridState.firstVisibleItemIndex > 3
@@ -248,13 +346,17 @@ fun BrowserScreen(
     }
     val allSelectedAreArchives = selectedItems.isNotEmpty() && selectedArchives.size == selectedItems.size
 
+    val renderedPane = pair.active
+    val renderedDirectory = state.currentDir
+    fun activeRowsStillCurrent(): Boolean =
+        vm.isActiveBrowserPane(renderedPane, renderedDirectory)
     fun openItem(item: FileItem) {
         when {
             state.isSelectionMode -> vm.toggleSelect(item.file.absolutePath)
             item.isDirectory -> vm.navigateTo(item.file)
             FormatRegistry.isArchiveFile(item.name) -> {
                 vm.recordInteraction(item.file)
-                pendingExtract = item.file
+                showExtract(item.file)
             }
             else -> vm.openFile(context, item.file)
         }
@@ -262,45 +364,48 @@ fun BrowserScreen(
 
     val handleItemClick: (FileItem) -> Unit = { item ->
         haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
-        if (state.isSelectionMode) {
-            vm.toggleSelect(item.file.absolutePath)
-        } else {
-            openItem(item)
+        if (activeRowsStillCurrent()) {
+            if (state.isSelectionMode) vm.toggleSelect(item.file.absolutePath) else openItem(item)
         }
     }
 
     val handleItemLongClick: (FileItem) -> Unit = { item ->
         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-        vm.toggleSelect(item.file.absolutePath)
+        if (activeRowsStillCurrent()) vm.toggleSelect(item.file.absolutePath)
     }
 
-    val itemContextActions = remember(confirmDelete, state.isSelectionMode) {
+    val itemContextActions = remember(confirmDelete, state.isSelectionMode, pair.active, state.currentDir) {
         FileContextActions(
-            onOpenOrExtract = { item ->
+            onOpenOrExtract = onOpenOrExtract@{ item ->
+                if (!activeRowsStillCurrent()) return@onOpenOrExtract
                 when {
                     item.isDirectory -> vm.navigateTo(item.file)
                     FormatRegistry.isArchiveFile(item.name) -> {
                         vm.recordInteraction(item.file)
-                        pendingExtract = item.file
+                        showExtract(item.file)
                     }
                     else -> vm.openFile(context, item.file)
                 }
             },
-            onCopy = { item ->
+            onCopy = onCopy@{ item ->
+                if (!activeRowsStillCurrent()) return@onCopy
                 vm.setSelection(setOf(item.file.absolutePath))
                 vm.copySelection()
             },
-            onCut = { item ->
+            onCut = onCut@{ item ->
+                if (!activeRowsStillCurrent()) return@onCut
                 vm.setSelection(setOf(item.file.absolutePath))
                 vm.cutSelection()
             },
-            onRename = { item -> renameFile = item.file },
-            onCompress = { item ->
+            onRename = { item -> if (activeRowsStillCurrent()) renameFile = item.file },
+            onCompress = onCompress@{ item ->
+                if (!activeRowsStillCurrent()) return@onCompress
                 vm.setSelection(setOf(item.file.absolutePath))
                 showCompressDialog = true
             },
-            onProperties = { item -> propsFile = item.file },
-            onDelete = { item ->
+            onProperties = { item -> if (activeRowsStillCurrent()) propsFile = item.file },
+            onDelete = onDelete@{ item ->
+                if (!activeRowsStillCurrent()) return@onDelete
                 if (confirmDelete) {
                     vm.setSelection(setOf(item.file.absolutePath))
                     showDeleteConfirm = true
@@ -334,10 +439,20 @@ fun BrowserScreen(
         if (state.query.isNotEmpty()) vm.setQuery("")
     }
 
-    fun refreshFolder() {
+    val canSwitchPane = !state.isSelectionMode && !fabMenuExpanded && pendingExtract == null &&
+        preview.file == null && !showCompressDialog && !showDeleteConfirm && !showBatchRename &&
+        renameFile == null && propsFile == null && createKind == null && conflict == null &&
+        pendingBatchExtract.isEmpty() && !showSortSheet && !showVolumePicker && !dialogVisible
+    fun activatePane(pane: BrowserPane): Boolean {
+        if (!canSwitchPane || !vm.activateBrowserPane(pane)) return false
+        searchActive = vm.state.value.query.isNotBlank()
+        return true
+    }
+
+    fun refreshFolder(fromPull: Boolean = false) {
         if (!refreshing && !state.isLoading) {
             haptics.performHapticFeedback(HapticFeedbackType.Confirm)
-            vm.refresh(pullToRefresh = true)
+            vm.refresh(pullToRefresh = true, reusePullMeasurement = fromPull && measurementStartedByDrag)
         }
     }
 
@@ -379,7 +494,7 @@ fun BrowserScreen(
                 !searchActive && event.isCtrlPressed && event.isShiftPressed && event.key == Key.Z && state.canRedo -> {
                     vm.redo { r ->
                         if (r.isFailure) {
-                            scope.launch { snackbar.showSnackbar(context.getString(R.string.browser_redo_failed)) }
+                            scope.launch { snackbar.showSnackbar(context.getString(vm.archiveOpMessage(r.exceptionOrNull(), R.string.browser_redone, R.string.browser_redo_failed))) }
                         }
                     }
                     true
@@ -387,7 +502,7 @@ fun BrowserScreen(
                 !searchActive && event.isCtrlPressed && !event.isShiftPressed && event.key == Key.Z && state.canUndo -> {
                     vm.undo { r ->
                         if (r.isFailure) {
-                            scope.launch { snackbar.showSnackbar(context.getString(R.string.browser_undo_failed)) }
+                            scope.launch { snackbar.showSnackbar(context.getString(vm.archiveOpMessage(r.exceptionOrNull(), R.string.browser_undone, R.string.browser_undo_failed))) }
                         }
                     }
                     true
@@ -510,6 +625,7 @@ fun BrowserScreen(
                             Column {
                                 BrowserTopBar(
                                     current = state.currentDir,
+                                    volumes = volumes,
                                     itemCount = state.items.size,
                                     canGoUp = vm.showsUpArrow(),
                                     onNavigateUp = { vm.navigateUp() },
@@ -525,7 +641,7 @@ fun BrowserScreen(
                                             scope.launch {
                                                 val res = snackbar.showSnackbar(
                                                     message = context.getString(
-                                                        if (r.isSuccess) R.string.browser_undone else R.string.browser_undo_failed
+                                                        vm.archiveOpMessage(r.exceptionOrNull(), R.string.browser_undone, R.string.browser_undo_failed)
                                                     ),
                                                     actionLabel = if (r.isSuccess) context.getString(R.string.action_redo) else null,
                                                     duration = SnackbarDuration.Short
@@ -540,14 +656,14 @@ fun BrowserScreen(
                                             scope.launch {
                                                 snackbar.showSnackbar(
                                                     context.getString(
-                                                        if (r.isSuccess) R.string.browser_redone else R.string.browser_redo_failed
+                                                        vm.archiveOpMessage(r.exceptionOrNull(), R.string.browser_redone, R.string.browser_redo_failed)
                                                     )
                                                 )
                                             }
                                         }
                                     },
                                     onToggleSearch = { searchActive = true },
-                                    onRefresh = if (adaptive.isMediumOrExpanded) ::refreshFolder else null,
+                                    onRefresh = if (adaptive.isMediumOrExpanded) ({ refreshFolder() }) else null,
                                     refreshEnabled = !refreshing && !state.isLoading,
                                     onOpenSort = { showSortSheet = true },
                                     showProgress = activeTaskCount > 0 && !dialogVisible,
@@ -591,8 +707,8 @@ fun BrowserScreen(
             state.query.isBlank() && searchHistory.isNotEmpty() -> 1 // Search history chips
             else -> 2 // Collapsed during active search query
         }
-        LaunchedEffect(chipMode) {
-            if (chipMode == 1) {
+        LaunchedEffect(chipMode, splitEnabled) {
+            if (!splitEnabled && chipMode == 1) {
                 when {
                     state.viewMode == ViewMode.LIST && adaptive.isExpanded ->
                         tabletGridState.scrollToItem(0)
@@ -603,6 +719,7 @@ fun BrowserScreen(
                 }
             }
         }
+        val compact = LocalCompactBrowserRows.current
         val browserChipsHeader: @Composable () -> Unit = {
             AnimatedContent(
                 targetState = chipMode,
@@ -620,103 +737,119 @@ fun BrowserScreen(
                         val chipScroll = rememberScrollState()
                         // Intentional single-line horizontal scroll keeps universal Browser quick
                         // filters compact while edge fades indicate additional chips off-screen.
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalEdgeFade(chipScroll)
-                                .horizontalScroll(chipScroll)
-                                .padding(vertical = 2.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            FilterChip(
-                                shapes = FilterChipDefaults.shapes(),
-                                selected = state.quickFilter == BrowserQuickFilter.ARCHIVES,
-                                onClick = {
-                                    haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
-                                    vm.setQuickFilter(if (state.quickFilter == BrowserQuickFilter.ARCHIVES) null else BrowserQuickFilter.ARCHIVES)
-                                },
-                                label = { Text(stringResource(R.string.library_filter_archives), maxLines = 1) },
-                                leadingIcon = { Icon(AppSymbols.FolderZip, null, Modifier.size(18.dp)) }
-                            )
-                            FilterChip(
-                                shapes = FilterChipDefaults.shapes(),
-                                selected = state.quickFilter == BrowserQuickFilter.MEDIA,
-                                onClick = {
-                                    haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
-                                    vm.setQuickFilter(if (state.quickFilter == BrowserQuickFilter.MEDIA) null else BrowserQuickFilter.MEDIA)
-                                },
-                                label = { Text(stringResource(R.string.library_recents_filter_media), maxLines = 1) },
-                                leadingIcon = { Icon(AppSymbols.Image, null, Modifier.size(18.dp)) }
-                            )
-                            FilterChip(
-                                shapes = FilterChipDefaults.shapes(),
-                                selected = state.quickFilter == BrowserQuickFilter.DOCUMENTS,
-                                onClick = {
-                                    haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
-                                    vm.setQuickFilter(if (state.quickFilter == BrowserQuickFilter.DOCUMENTS) null else BrowserQuickFilter.DOCUMENTS)
-                                },
-                                label = { Text(stringResource(R.string.library_recents_filter_documents), maxLines = 1) },
-                                leadingIcon = { Icon(AppSymbols.Description, null, Modifier.size(18.dp)) }
-                            )
-                            FilterChip(
-                                shapes = FilterChipDefaults.shapes(),
-                                selected = state.quickFilter == BrowserQuickFilter.APKS,
-                                onClick = {
-                                    haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
-                                    vm.setQuickFilter(if (state.quickFilter == BrowserQuickFilter.APKS) null else BrowserQuickFilter.APKS)
-                                },
-                                label = { Text(stringResource(R.string.library_recents_filter_apks), maxLines = 1) },
-                                leadingIcon = { Icon(AppSymbols.Android, null, Modifier.size(18.dp)) }
-                            )
-                            FilterChip(
-                                shapes = FilterChipDefaults.shapes(),
-                                selected = state.quickFilter == BrowserQuickFilter.LARGE,
-                                onClick = {
-                                    haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
-                                    vm.setQuickFilter(if (state.quickFilter == BrowserQuickFilter.LARGE) null else BrowserQuickFilter.LARGE)
-                                },
-                                label = { Text(stringResource(R.string.library_filter_large), maxLines = 1) },
-                                leadingIcon = { Icon(AppSymbols.Storage, null, Modifier.size(18.dp)) }
-                            )
+                        CompactChipStrip {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalEdgeFade(chipScroll)
+                                    .horizontalScroll(chipScroll)
+                                    .padding(vertical = if (compact) 0.dp else 2.dp),
+                                horizontalArrangement = Arrangement.spacedBy(chipSpacing(compact)),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                val chipMod = compactChipModifier(compact)
+                                val chipStyle = compactChipTextStyle(compact)
+                                FilterChip(
+                                    modifier = chipMod,
+                                    shapes = FilterChipDefaults.shapes(),
+                                    selected = state.quickFilter == BrowserQuickFilter.ARCHIVES,
+                                    onClick = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
+                                        vm.setQuickFilter(if (state.quickFilter == BrowserQuickFilter.ARCHIVES) null else BrowserQuickFilter.ARCHIVES)
+                                    },
+                                    label = { Text(stringResource(R.string.library_filter_archives), style = chipStyle, maxLines = 1) },
+                                    leadingIcon = { Icon(AppSymbols.FolderZip, null, Modifier.size(chipIconSize(compact))) }
+                                )
+                                FilterChip(
+                                    modifier = chipMod,
+                                    shapes = FilterChipDefaults.shapes(),
+                                    selected = state.quickFilter == BrowserQuickFilter.MEDIA,
+                                    onClick = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
+                                        vm.setQuickFilter(if (state.quickFilter == BrowserQuickFilter.MEDIA) null else BrowserQuickFilter.MEDIA)
+                                    },
+                                    label = { Text(stringResource(R.string.library_recents_filter_media), style = chipStyle, maxLines = 1) },
+                                    leadingIcon = { Icon(AppSymbols.Image, null, Modifier.size(chipIconSize(compact))) }
+                                )
+                                FilterChip(
+                                    modifier = chipMod,
+                                    shapes = FilterChipDefaults.shapes(),
+                                    selected = state.quickFilter == BrowserQuickFilter.DOCUMENTS,
+                                    onClick = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
+                                        vm.setQuickFilter(if (state.quickFilter == BrowserQuickFilter.DOCUMENTS) null else BrowserQuickFilter.DOCUMENTS)
+                                    },
+                                    label = { Text(stringResource(R.string.library_recents_filter_documents), style = chipStyle, maxLines = 1) },
+                                    leadingIcon = { Icon(AppSymbols.Description, null, Modifier.size(chipIconSize(compact))) }
+                                )
+                                FilterChip(
+                                    modifier = chipMod,
+                                    shapes = FilterChipDefaults.shapes(),
+                                    selected = state.quickFilter == BrowserQuickFilter.APKS,
+                                    onClick = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
+                                        vm.setQuickFilter(if (state.quickFilter == BrowserQuickFilter.APKS) null else BrowserQuickFilter.APKS)
+                                    },
+                                    label = { Text(stringResource(R.string.library_recents_filter_apks), style = chipStyle, maxLines = 1) },
+                                    leadingIcon = { Icon(AppSymbols.Android, null, Modifier.size(chipIconSize(compact))) }
+                                )
+                                FilterChip(
+                                    modifier = chipMod,
+                                    shapes = FilterChipDefaults.shapes(),
+                                    selected = state.quickFilter == BrowserQuickFilter.LARGE,
+                                    onClick = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
+                                        vm.setQuickFilter(if (state.quickFilter == BrowserQuickFilter.LARGE) null else BrowserQuickFilter.LARGE)
+                                    },
+                                    label = { Text(stringResource(R.string.library_filter_large), style = chipStyle, maxLines = 1) },
+                                    leadingIcon = { Icon(AppSymbols.Storage, null, Modifier.size(chipIconSize(compact))) }
+                                )
+                            }
                         }
                     }
                     1 -> {
                         val chipScroll = rememberScrollState()
                         // Intentional design: single-line scrollable chip row with edge fade.
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalEdgeFade(chipScroll)
-                                .horizontalScroll(chipScroll)
-                                .padding(vertical = 2.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
+                        CompactChipStrip {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalEdgeFade(chipScroll)
+                                    .horizontalScroll(chipScroll)
+                                    .padding(vertical = if (compact) 0.dp else 2.dp),
+                                horizontalArrangement = Arrangement.spacedBy(chipSpacing(compact)),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                            val chipMod = compactChipModifier(compact)
+                            val chipStyle = compactChipTextStyle(compact)
                             searchHistory.forEach { recentQuery ->
                                 SuggestionChip(
+                                    modifier = chipMod,
                                     onClick = {
                                         vm.setQuery(recentQuery)
                                         vm.recordSearchHistory(recentQuery)
                                     },
                                     label = {
-                                        Text(recentQuery, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(recentQuery, style = chipStyle, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     },
-                                    icon = { Icon(AppSymbols.History, null, Modifier.size(16.dp)) }
+                                    icon = { Icon(AppSymbols.History, null, Modifier.size(chipIconSize(compact))) }
                                 )
                             }
                             AssistChip(
+                                modifier = chipMod,
                                 onClick = { vm.clearSearchHistory() },
-                                label = { Text(stringResource(R.string.browser_search_history_clear)) },
-                                leadingIcon = { Icon(AppSymbols.Close, null, Modifier.size(16.dp)) }
+                                label = { Text(stringResource(R.string.browser_search_history_clear), style = chipStyle, maxLines = 1) },
+                                leadingIcon = { Icon(AppSymbols.Close, null, Modifier.size(chipIconSize(compact))) }
                             )
+                        }
                         }
                     }
                     else -> Box(Modifier.fillMaxWidth())
                 }
             }
         }
-        Column(Modifier.fillMaxSize().padding(padding)) {
+        val activeContent: @Composable () -> Unit = {
+        Column(Modifier.fillMaxSize()) {
             var showLoadingUi by remember { mutableStateOf(false) }
             LaunchedEffect(state.isLoading) {
                 if (state.isLoading) {
@@ -726,34 +859,22 @@ fun BrowserScreen(
                     showLoadingUi = false
                 }
             }
-            if (showLoadingUi) {
+            if (showLoadingUi && !state.searchDeep) {
                 LinearWavyProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 6.dp))
             }
-            val hasSearchStatus = state.searchDeep && state.query.isNotBlank()
+            val searchHeader = rememberSiftHeaderPresentation(state)
+            val hasSearchStatus = searchHeader.composed
+            val connectSearchHeader = siftHeaderJoinsNextRow(hasSearchStatus,
+                state.viewMode == ViewMode.LIST && !adaptive.isExpanded, vm.canGoUp(), state.items.isNotEmpty())
             val accessBannerIssue = state.accessIssue
             val hasAccessBanner = accessBannerIssue != null && state.items.isNotEmpty()
-            val searchStatusBanner: @Composable () -> Unit = {
-                val scanned = pluralStringResource(
-                    if (state.searchCapped) R.plurals.browser_scanned_files_limit else R.plurals.browser_scanned_files,
-                    state.searchScanned, state.searchScanned
-                )
-                Text(
-                    text = if (state.searchSkippedEncrypted == 0 && state.searchSkippedLimited == 0) scanned
-                    else stringResource(
-                        R.string.browser_sift_progress_skipped, scanned,
-                        state.searchSkippedEncrypted, state.searchSkippedLimited
-                    ),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)
-                )
-            }
             val listHeaderContent: (@Composable () -> Unit)? = when {
-                chipMode != 2 || hasSearchStatus || hasAccessBanner -> {
+                browserHasListHeader(chipMode != 2, hasSearchStatus, hasAccessBanner) -> {
                     {
                         Column(Modifier.fillMaxWidth()) {
-                            if (chipMode != 2) browserChipsHeader()
-                            if (hasSearchStatus) searchStatusBanner()
+                            if (chipMode != 2) {
+                                Box(Modifier.fillMaxWidth().testTag(DualGlobalChipsTag)) { browserChipsHeader() }
+                            }
                             if (hasAccessBanner && accessBannerIssue != null) {
                                 AccessIssueBanner(
                                     issue = accessBannerIssue,
@@ -762,11 +883,33 @@ fun BrowserScreen(
                                         .padding(vertical = 4.dp)
                                 )
                             }
+                            if (hasSearchStatus) {
+                                DeepSearchStatusCard(
+                                    state = state,
+                                    onPause = vm::pauseDeepSearch,
+                                    onContinue = vm::continueDeepSearch,
+                                    onStop = vm::stopDeepSearch,
+                                    onRestart = { vm.refresh() },
+                                    connectedToNextRow = connectSearchHeader,
+                                    visibilityFraction = searchHeader.fraction
+                                )
+                            }
                         }
                     }
                 }
                 else -> null
             }
+            KeepBrowserScrollAnchor(
+                enabled = smartBrowserScroll,
+                state = state,
+                expanded = adaptive.isExpanded,
+                hasHeader = listHeaderContent != null,
+                hasParent = vm.canGoUp(),
+                list = listState,
+                grid = gridState,
+                tablet = tabletGridState,
+                memory = paneMemory,
+            )
             val reveal = state.fileReveal
             val revealIndex = if (!state.isLoading && reveal?.pending == true) {
                 reveal.lazyIndex(state.items, state.currentDir, listHeaderContent != null, vm.canGoUp())
@@ -797,10 +940,38 @@ fun BrowserScreen(
                 }
             }
             val flashingFilePath = reveal?.takeIf { it.revision == flashingFileRevision }?.path
-            val showPullInfo = state.accessIssue == null &&
-                (pullRefreshState.distanceFraction > 0.08f || refreshing)
-            LaunchedEffect(showPullInfo, state.currentDir) {
-                if (showPullInfo) vm.ensureFolderSize(state.currentDir)
+            val matchingSize = folderSize.path == state.currentDir.absolutePath
+            val draggingForInfo = shouldShowPullMeasurement(
+                pullFingerHeld, pullRefreshState.distanceFraction, refreshing, state.accessIssue != null
+            )
+            // The pointer observer (not distanceFraction's release animation) owns visibility.
+            // Starting/finishing background measurement never mounts the card on its own.
+            LaunchedEffect(draggingForInfo, state.currentDir, pair.active) {
+                if (draggingForInfo && !measurementStartedByDrag) {
+                    vm.ensureFolderSize(state.currentDir, forceRecompute = true)
+                    measurementStartedByDrag = true
+                }
+            }
+            val showPullInfo = draggingForInfo && measurementStartedByDrag
+            val latestRefreshing = rememberUpdatedState(refreshing)
+            val observePullPointer = Modifier.pointerInput(pullRefreshState, state.currentDir, pair.active) {
+                try {
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                        // A second tap during the first gesture's return animation isn't a new pull.
+                        pullFingerHeld = !latestRefreshing.value && pullRefreshState.distanceFraction <= 0.08f
+                        measurementStartedByDrag = false
+                        try {
+                            do {
+                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                            } while (event.changes.any { it.pressed })
+                        } finally {
+                            pullFingerHeld = false
+                        }
+                    }
+                } finally {
+                    pullFingerHeld = false
+                }
             }
             Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
                 androidx.compose.animation.AnimatedVisibility(
@@ -817,22 +988,24 @@ fun BrowserScreen(
                             shrinkTowards = Alignment.Top
                         )
                 ) {
-                    val matchingSize = folderSize.path == state.currentDir.absolutePath
                     FolderPullInfoCard(
                         currentDir = state.currentDir,
                         items = state.items,
                         folderSizeBytes = if (matchingSize) folderSize.bytes else null,
                         isCalculatingSize = !matchingSize || folderSize.isCalculating,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                        skipped = if (matchingSize) folderSize.skipped else 0,
+                        limited = matchingSize && folderSize.limited,
+                        lastMeasuredBytes = if (matchingSize) folderSize.lastMeasuredBytes else null,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp).testTag(BrowserPullInfoTag)
                     )
                 }
             }
             Box(Modifier.fillMaxWidth().weight(1f)) {
                 PullToRefreshBox(
                     isRefreshing = refreshing,
-                    onRefresh = ::refreshFolder,
+                    onRefresh = { refreshFolder(fromPull = true) },
                     state = pullRefreshState,
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier.fillMaxSize().then(observePullPointer),
                     indicator = {
                         PullToRefreshDefaults.LoadingIndicator(
                             state = pullRefreshState,
@@ -842,19 +1015,14 @@ fun BrowserScreen(
                     }
                 ) {
                     Box(Modifier.fillMaxSize()) {
-                        val upAction: (() -> Unit)? = if (vm.canGoUp()) { { vm.navigateUp() } } else null
+                        val upAction: (() -> Unit)? = if (vm.canGoUp()) { { if (activeRowsStillCurrent()) vm.navigateUp() } } else null
                         val accessIssue = state.accessIssue
                         when {
-                            state.items.isEmpty() && (showLoadingUi || (state.isLoading && state.searchDeep)) -> {
-                                if (hasSearchStatus) {
-                                    Box(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
-                                        searchStatusBanner()
-                                    }
-                                }
+                            !hasSearchStatus && state.items.isEmpty() && (showLoadingUi || (state.isLoading && state.searchDeep)) -> {
                             }
-                            state.items.isEmpty() && upAction == null && accessIssue != null ->
+                            !hasSearchStatus && state.items.isEmpty() && upAction == null && accessIssue != null ->
                                 AccessBlockedState(issue = accessIssue)
-                            state.items.isEmpty() && upAction == null -> Column(Modifier.fillMaxSize()) {
+                            !hasSearchStatus && state.items.isEmpty() && upAction == null -> Column(Modifier.fillMaxSize()) {
                                 if (listHeaderContent != null) {
                                     Box(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)) {
                                         listHeaderContent()
@@ -874,9 +1042,10 @@ fun BrowserScreen(
                                 onItemLongClick = handleItemLongClick,
                                 onNavigateUp = upAction,
                                 equalShapes = equalShapes,
-                                onSelectionChange = vm::setSelection,
+                                onSelectionChange = { if (activeRowsStillCurrent()) vm.setSelection(it) },
                                 tabletGridState = tabletGridState,
                                 headerContent = listHeaderContent,
+                                connectedSearchHeader = connectSearchHeader && searchHeader.visible,
                                 contextActions = itemContextActions,
                                 onDropUris = handleDropUris,
                                 flashingFilePath = flashingFilePath
@@ -888,7 +1057,7 @@ fun BrowserScreen(
                                 onItemLongClick = handleItemLongClick,
                                 onNavigateUp = upAction,
                                 equalShapes = equalShapes,
-                                onSelectionChange = vm::setSelection,
+                                onSelectionChange = { if (activeRowsStillCurrent()) vm.setSelection(it) },
                                 headerContent = listHeaderContent,
                                 contextActions = itemContextActions,
                                 onDropUris = handleDropUris,
@@ -921,7 +1090,7 @@ fun BrowserScreen(
                     onCompress = { showCompressDialog = true },
                     onExtract = {
                         if (selectedArchives.size == 1) {
-                            pendingExtract = selectedArchives.first().file
+                            showExtract(selectedArchives.first().file)
                         } else if (selectedArchives.size > 1) {
                             pendingBatchExtract = selectedArchives.map { it.file }
                         }
@@ -999,6 +1168,10 @@ fun BrowserScreen(
                                     }
                                 }
                             },
+                            onInspectMoltSfx = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+                                single != null && selectedItems.singleOrNull()?.isDirectory == false &&
+                                isMoltSfxName(single.name)
+                            ) { { sfxProbeRequest = single } } else null,
                             onCopyPath = {
                                 copyPaths(context, files, quoteCopyPath)
                                 scope.launch {
@@ -1034,6 +1207,95 @@ fun BrowserScreen(
                 )
             }
         }
+        }
+        if (splitEnabled) {
+            DualPaneLayout(
+                modifier = Modifier.fillMaxSize().padding(padding),
+                state = state,
+                pair = pair,
+                volumes = volumes,
+                canSwitch = canSwitchPane,
+                hideDock = state.isSelectionMode || vm.clipboard != null || fabMenuExpanded,
+                onActivate = ::activatePane,
+                activeContent = activeContent,
+                inactiveContent = { pane ->
+                    val passiveList = if (activeA) bList else aList
+                    val passiveGrid = if (activeA) bGrid else aGrid
+                    val passiveTablet = if (activeA) bTablet else aTablet
+                    val passiveMemory = if (activeA) bMemory else aMemory
+                    val target = pair.active.other()
+                    val parent = vm.canGoUp(pane.currentDir)
+                    val stopped = pane.searchDeep && pane.searchStopped
+                    val banner = pane.accessIssue?.takeIf { pane.items.isNotEmpty() }
+                    val passiveHeaderContent: (@Composable () -> Unit)? =
+                        if (dualHasPassiveHeader(stopped, banner != null)) {
+                            {
+                                Column(Modifier.fillMaxWidth()) {
+                                    if (stopped) Text(
+                                        stringResource(R.string.dual_search_stopped),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                    )
+                                    if (banner != null) AccessIssueBanner(banner)
+                                }
+                            }
+                        } else null
+                    KeepBrowserScrollAnchor(
+                        enabled = smartBrowserScroll, state = pane, expanded = adaptive.isExpanded,
+                        hasHeader = passiveHeaderContent != null, hasParent = parent,
+                        list = passiveList, grid = passiveGrid, tablet = passiveTablet, memory = passiveMemory
+                    )
+                    fun activateDisplayed(): Boolean =
+                        vm.dualBrowser.value.active != target &&
+                            vm.dualBrowser.value.inactive?.currentDir == pane.currentDir &&
+                            pane.elevationMode == vm.state.value.elevationMode && activatePane(target)
+                    val click: (FileItem) -> Unit = { item ->
+                        if (!pane.isLoading && activateDisplayed()) {
+                            haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
+                            if (item.isDirectory) vm.navigateTo(item.file)
+                            else if (FormatRegistry.isArchiveFile(item.name)) {
+                                vm.recordInteraction(item.file)
+                                showExtract(item.file)
+                            } else vm.openFile(context, item.file)
+                        }
+                    }
+                    val longClick: (FileItem) -> Unit = { item ->
+                        if (!pane.isLoading && activateDisplayed()) {
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            vm.toggleSelect(item.file.absolutePath)
+                        }
+                    }
+                    val up: (() -> Unit)? = if (parent) ({ if (activateDisplayed()) vm.navigateUp() }) else null
+                    Column(Modifier.fillMaxSize()) {
+                        if (pane.isLoading) {
+                            LinearWavyProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp))
+                        }
+                        Box(Modifier.weight(1f).fillMaxWidth()) {
+                            // A stopped Sift/blocked state must remain scrollable even if
+                            // this pane currently has no files or almost no viewport height.
+                            when {
+                                pane.items.isEmpty() && pane.isLoading &&
+                                    passiveHeaderContent == null && pane.accessIssue == null -> Unit
+                                pane.viewMode == ViewMode.LIST -> FileList(
+                                    state = pane, listState = passiveList, tabletGridState = passiveTablet,
+                                    onItemClick = click, onItemLongClick = longClick, onNavigateUp = up,
+                                    equalShapes = equalShapes,
+                                    headerContent = passiveHeaderContent,
+                                    bottomPadding = 16.dp,
+                                    scrollTag = DualInactiveFilesScrollTag
+                                )
+                                else -> FileGrid(
+                                    state = pane, gridState = passiveGrid, onItemClick = click,
+                                    onItemLongClick = longClick, onNavigateUp = up,
+                                    equalShapes = equalShapes, headerContent = passiveHeaderContent,
+                                    bottomPadding = 16.dp, scrollTag = DualInactiveFilesScrollTag
+                                )
+                            }
+                        }
+                    }
+                }
+                )
+        } else Box(Modifier.fillMaxSize().padding(padding)) { activeContent() }
     }
 
     if (showSortSheet) {
@@ -1049,26 +1311,33 @@ fun BrowserScreen(
         )
     }
 
+    // Consume Back even during the handoff from the incoming action window
+    // to the preview window. The explorer still handles its own folder Back.
+    BackHandler(enabled = preview.file != null) { vm.closePreview() }
     preview.file?.let { file ->
-        PreviewSheet(
-            archive = file,
-            preview = preview,
-            viewMode = state.viewMode,
-            elevationMode = state.elevationMode,
-            barLifted = barLifted,
-            fallbackExtractDir = state.currentDir,
-            sortBy = state.sortBy,
-            sortAscending = state.ascending,
-            foldersFirst = state.foldersFirst,
-            onDismiss = vm::closePreview,
-            onExitToFolder = {
-                vm.closePreview()
-                if (pendingExtract == file) pendingExtract = null
-                if (externalFile == file) onExternalHandled()
-                vm.navigateTo(it)
-            },
-            onUnlock = { password -> vm.openPreview(file, password) }
-        )
+        composeKey(file) {
+            PreviewSheet(
+                archive = file,
+                preview = preview,
+                viewMode = state.viewMode,
+                elevationMode = state.elevationMode,
+                barLifted = barLifted,
+                fallbackExtractDir = state.currentDir,
+                sortBy = state.sortBy,
+                sortAscending = state.ascending,
+                foldersFirst = state.foldersFirst,
+                onDismiss = { if (vm.preview.value.file == file) vm.closePreview() },
+                onExitToFolder = {
+                    if (vm.preview.value.file == file) {
+                        vm.closePreview()
+                        if (pendingExtract == file) showExtract(null)
+                        if (externalFile == file) onExternalHandled()
+                        vm.navigateTo(it)
+                    }
+                },
+                onUnlock = { password -> if (vm.preview.value.file == file) vm.openPreview(file, password) }
+            )
+        }
     }
 
     var extractVerifyInline by remember { mutableStateOf(false) }
@@ -1102,7 +1371,7 @@ fun BrowserScreen(
         externalFile = externalFile,
         archiveChildOpen = preview.file != null || pendingExtract != null,
         onExternalHandled = onExternalHandled,
-        onPendingExtractChange = { pendingExtract = it },
+        onPendingExtractChange = { showExtract(it) },
         verify = verify,
         activeOp = activeOp,
         dialogVisible = dialogVisible,
@@ -1129,12 +1398,16 @@ fun BrowserScreen(
         vm = vm,
         currentDir = state.currentDir,
         pendingExtract = pendingExtract,
+        requestedRecovery = pendingMoltRecovery,
+        requestedSavedRecovery = pendingMoltSavedRecovery,
+        sfxSelection = pendingMoltSfx,
         previewVisible = preview.file != null,
         onPendingExtractChange = {
-            pendingExtract = it
+            showExtract(it)
             if (it == null) extractVerifyInline = false
         },
         verify = verify,
+        onOpenRecordedRecovery = { job -> showExtract(File(job.archivePath), job) },
         onInlineVerifyChange = { extractVerifyInline = it },
         onExtractionSubmitted = { file -> if (externalFile == file) onExternalHandled() },
         snackbar = snackbar,

@@ -11,6 +11,9 @@ import android.net.Uri
 import android.view.View
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
@@ -28,10 +31,13 @@ import androidx.compose.ui.draganddrop.DragAndDropTransferData
 import androidx.compose.ui.draganddrop.mimeTypes
 import androidx.compose.ui.draganddrop.toAndroidDragEvent
 import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.core.content.FileProvider
 import com.kerneldroid.karchiver.presentation.components.AppSymbols
+import com.kerneldroid.karchiver.presentation.components.FluidDockSlot
+import com.kerneldroid.karchiver.presentation.components.FluidSelectionBadge
 import com.kerneldroid.karchiver.presentation.components.Icon
 
 import androidx.compose.foundation.basicMarquee
@@ -67,6 +73,7 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
@@ -499,10 +506,13 @@ internal fun FileList(
     headerContent: (@Composable () -> Unit)? = null,
     contextActions: FileContextActions? = null,
     onDropUris: ((List<Uri>, File, () -> Unit) -> Unit)? = null,
-    flashingFilePath: String? = null
+    flashingFilePath: String? = null,
+    bottomPadding: androidx.compose.ui.unit.Dp = 96.dp,
+    scrollTag: String = BrowserFilesScrollTag,
+    connectedSearchHeader: Boolean = false
 ) {
     val extra = if (onNavigateUp != null) 1 else 0
-    val dragOffset = extra + (if (headerContent != null) 1 else 0)
+    val dragOffset = browserFileRowPrefix(headerContent != null, onNavigateUp != null)
     val longPressTick = remember { mutableIntStateOf(0) }
     val anchorIndex = remember { mutableIntStateOf(0) }
     val baseSelection = remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -527,6 +537,7 @@ internal fun FileList(
             state = tabletGridState,
             modifier = Modifier
                 .fillMaxSize()
+                .testTag(scrollTag)
                 .then(containerDropModifier)
                 .onGloballyPositioned { listCoords.value = it }
                 .dragSelectGrid(
@@ -538,7 +549,7 @@ internal fun FileList(
                     pathForIndex = latestPathForIndex,
                     onSelectionChange = latestOnSelectionChange
                 ),
-            contentPadding = PaddingValues(start = 16.dp, top = 12.dp, end = 16.dp, bottom = 96.dp),
+            contentPadding = PaddingValues(start = 16.dp, top = 12.dp, end = 16.dp, bottom = bottomPadding),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
@@ -607,6 +618,7 @@ internal fun FileList(
         state = listState,
         modifier = Modifier
             .fillMaxSize()
+            .testTag(scrollTag)
             .then(containerDropModifier)
             .onGloballyPositioned { listCoords.value = it }
             .dragSelectList(
@@ -618,7 +630,7 @@ internal fun FileList(
                 pathForIndex = latestPathForIndex,
                 onSelectionChange = latestOnSelectionChange
             ),
-        contentPadding = PaddingValues(start = 12.dp, top = 8.dp, end = 12.dp, bottom = 96.dp),
+        contentPadding = PaddingValues(start = 12.dp, top = 8.dp, end = 12.dp, bottom = bottomPadding),
         verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)
     ) {
         if (headerContent != null) {
@@ -627,11 +639,14 @@ internal fun FileList(
             }
         }
         val hasInlineBlocked = state.items.isEmpty() && state.accessIssue != null
+        // The Sift card is a visual segment only. It consumes the existing lazy
+        // header index, so drag/anchor/reveal offsets stay unchanged.
+        val siftSegment = if (connectedSearchHeader) 1 else 0
         if (onNavigateUp != null) {
             item(key = "parent-folder") {
                 ParentFolderRow(
-                    index = 0,
-                    count = if (hasInlineBlocked) 2 else state.items.size + 1,
+                    index = siftSegment,
+                    count = (if (hasInlineBlocked) 2 else state.items.size + 1) + siftSegment,
                     onClick = onNavigateUp,
                     modifier = if (LocalMicroAnimationsEnabled.current) Modifier.animateItem() else Modifier
                 )
@@ -641,8 +656,8 @@ internal fun FileList(
             val item = state.items[index]
             FileRow(
                 item = item,
-                index = index + extra,
-                count = state.items.size + extra,
+                index = index + extra + siftSegment,
+                count = state.items.size + extra + siftSegment,
                 selected = state.selected.contains(item.file.absolutePath),
                 favorite = state.favorites.contains(item.file.absolutePath),
                 onClick = { onItemClick(item) },
@@ -697,10 +712,11 @@ internal fun FileGrid(
     headerContent: (@Composable () -> Unit)? = null,
     contextActions: FileContextActions? = null,
     onDropUris: ((List<Uri>, File, () -> Unit) -> Unit)? = null,
-    flashingFilePath: String? = null
+    flashingFilePath: String? = null,
+    bottomPadding: androidx.compose.ui.unit.Dp = 96.dp,
+    scrollTag: String = BrowserFilesScrollTag
 ) {
-    val extra = if (onNavigateUp != null) 1 else 0
-    val dragOffset = extra + (if (headerContent != null) 1 else 0)
+    val dragOffset = browserFileRowPrefix(headerContent != null, onNavigateUp != null)
     val longPressTick = remember { mutableIntStateOf(0) }
     val anchorIndex = remember { mutableIntStateOf(0) }
     val baseSelection = remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -724,6 +740,7 @@ internal fun FileGrid(
         state = gridState,
         modifier = Modifier
             .fillMaxSize()
+            .testTag(scrollTag)
             .then(containerDropModifier)
             .onGloballyPositioned { gridCoords.value = it }
             .dragSelectGrid(
@@ -735,7 +752,7 @@ internal fun FileGrid(
                 pathForIndex = latestPathForIndex,
                 onSelectionChange = latestOnSelectionChange
             ),
-        contentPadding = PaddingValues(start = 12.dp, top = 12.dp, end = 12.dp, bottom = 96.dp),
+        contentPadding = PaddingValues(start = 12.dp, top = 12.dp, end = 12.dp, bottom = bottomPadding),
         verticalArrangement = Arrangement.spacedBy(8.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
@@ -802,13 +819,26 @@ internal fun ParentFolderRow(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val compact = LocalCompactBrowserRows.current
+    val title: @Composable () -> Unit = {
+        Text(stringResource(R.string.browser_parent_folder_symbol),
+            style = MaterialTheme.typography.titleMedium,
+            maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+    val details: @Composable () -> Unit = {
+        Text(stringResource(R.string.browser_parent_folder),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
     SegmentedListItem(
         onClick = onClick,
         shapes = ListItemDefaults.segmentedShapes(index = index, count = count),
         colors = ListItemDefaults.segmentedColors(
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
         ),
-        modifier = modifier,
+        modifier = if (compact) modifier.heightIn(min = CompactBrowserMinimumRow) else modifier,
+        contentPadding = if (compact) CompactBrowserListPadding else ListItemDefaults.ContentPadding,
         leadingContent = {
             Box(
                 modifier = Modifier
@@ -824,15 +854,7 @@ internal fun ParentFolderRow(
                 )
             }
         },
-        supportingContent = {
-            Text(
-                stringResource(R.string.browser_parent_folder),
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        },
+        supportingContent = if (compact) null else details,
         trailingContent = {
             Icon(
                 AppSymbols.ChevronRight,
@@ -841,12 +863,10 @@ internal fun ParentFolderRow(
             )
         }
     ) {
-        Text(
-            stringResource(R.string.browser_parent_folder_symbol),
-            style = MaterialTheme.typography.titleMedium,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
+        if (compact) Column(verticalArrangement = Arrangement.spacedBy(CompactBrowserTextGap)) {
+            title()
+            details()
+        } else title()
     }
 }
 
@@ -856,6 +876,7 @@ internal fun ParentFolderCard(
     equalShapes: Boolean = false,
     modifier: Modifier = Modifier
 ) {
+    val compact = LocalCompactBrowserRows.current
     val shape = RoundedCornerShape(16.dp)
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -863,7 +884,11 @@ internal fun ParentFolderCard(
         shape = shape,
         modifier = modifier
             .fillMaxWidth()
-            .then(if (equalShapes) Modifier.height(120.dp) else Modifier)
+            .then(when {
+                equalShapes && compact -> Modifier.heightIn(min = CompactBrowserGridMinimum)
+                equalShapes -> Modifier.height(120.dp)
+                else -> Modifier
+            })
             .clip(shape)
             .combinedClickable(onClick = onClick)
     ) {
@@ -871,20 +896,20 @@ internal fun ParentFolderCard(
             modifier = if (equalShapes) {
                 Modifier
                     .fillMaxSize()
-                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                    .padding(horizontal = 12.dp, vertical = if (compact) 6.dp else 10.dp)
             } else {
-                Modifier.padding(14.dp)
+                Modifier.padding(if (compact) 10.dp else 14.dp)
             },
             verticalArrangement = if (equalShapes) {
-                Arrangement.spacedBy(6.dp, Alignment.CenterVertically)
+                Arrangement.spacedBy(if (compact) 4.dp else 6.dp, Alignment.CenterVertically)
             } else {
-                Arrangement.spacedBy(8.dp)
+                Arrangement.spacedBy(if (compact) 4.dp else 8.dp)
             },
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Box(
                 modifier = Modifier
-                    .size(52.dp)
+                    .size(if (compact) CompactBrowserGridIcon else 52.dp)
                     .clip(CircleShape)
                     .background(MaterialTheme.colorScheme.surfaceContainerHighest),
                 contentAlignment = Alignment.Center
@@ -892,7 +917,7 @@ internal fun ParentFolderCard(
                 Icon(
                     AppSymbols.ArrowUpward,
                     null,
-                    modifier = Modifier.size(26.dp),
+                    modifier = Modifier.size(if (compact) 24.dp else 26.dp),
                     tint = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
@@ -931,6 +956,7 @@ internal fun FileRow(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val compact = LocalCompactBrowserRows.current
     val quickIconSelect = LocalQuickIconSelect.current
     val interactionSource = remember { MutableInteractionSource() }
     val hovered by interactionSource.collectIsHoveredAsState()
@@ -954,10 +980,55 @@ internal fun FileRow(
         favorite -> MaterialTheme.colorScheme.surfaceContainerHighest
         else -> MaterialTheme.colorScheme.surfaceContainerHigh
     }
-    val containerColor = if (hovered && !selected && !dropHovered) {
+    val targetContainerColor = if (hovered && !selected && !dropHovered) {
         MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f).compositeOver(baseContainerColor)
     } else {
         baseContainerColor
+    }
+    val containerColor by animateColorAsState(
+        targetValue = targetContainerColor,
+        animationSpec = KArchiverMotion.liquidColor,
+        label = "fileRowContainer"
+    )
+    val leadingBgColor by animateColorAsState(
+        targetValue = if (selected) MaterialTheme.colorScheme.primary
+        else MaterialTheme.colorScheme.surfaceContainerHighest,
+        animationSpec = KArchiverMotion.liquidColor,
+        label = "fileRowLeadingBg"
+    )
+    val leadingTint by animateColorAsState(
+        targetValue = if (selected) MaterialTheme.colorScheme.onPrimary
+        else MaterialTheme.colorScheme.onSurfaceVariant,
+        animationSpec = KArchiverMotion.liquidColor,
+        label = "fileRowLeadingTint"
+    )
+    val leadingShape = if (item.isDirectory) {
+        CircleShape
+    } else {
+        val leadingRadius by animateDpAsState(
+            targetValue = if (selected) 14.dp else 10.dp,
+            animationSpec = KArchiverMotion.liquidCorner,
+            label = "fileRowLeadingCorner"
+        )
+        RoundedCornerShape(leadingRadius)
+    }
+    val snippet = item.snippet
+    val headline: @Composable () -> Unit = {
+        Text(
+            item.name,
+            style = MaterialTheme.typography.titleMedium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = if (equalShapes) Modifier.basicMarquee(initialDelayMillis = 1200, repeatDelayMillis = 2200)
+                       else Modifier
+        )
+    }
+    val details: @Composable () -> Unit = {
+        Text(snippet ?: metaText(item),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = if (snippet == null) 1 else 2,
+            overflow = TextOverflow.Ellipsis)
     }
     FileActionMenuHost(item, contextActions, modifier) {
     SegmentedListItem(
@@ -967,7 +1038,13 @@ internal fun FileRow(
         colors = ListItemDefaults.segmentedColors(
             containerColor = containerColor
         ),
+        contentPadding = when {
+            compact -> CompactBrowserListPadding
+            snippet != null -> PaddingValues(horizontal = 16.dp, vertical = 8.dp)
+            else -> ListItemDefaults.ContentPadding
+        },
         modifier = Modifier
+            .then(if (compact) Modifier.heightIn(min = CompactBrowserMinimumRow) else Modifier)
             .hoverable(interactionSource)
             .desktopFileDragSource(
                 context = context,
@@ -979,11 +1056,8 @@ internal fun FileRow(
                 Box(
                     modifier = Modifier
                         .size(40.dp)
-                        .clip(if (item.isDirectory) CircleShape else RoundedCornerShape(10.dp))
-                        .background(
-                            if (selected) MaterialTheme.colorScheme.primary
-                            else MaterialTheme.colorScheme.surfaceContainerHighest
-                        )
+                        .clip(leadingShape)
+                        .background(leadingBgColor)
                         .then(
                             if (quickIconSelect && onIconClick != null) {
                                 Modifier.clickable(onClick = onIconClick)
@@ -995,24 +1069,18 @@ internal fun FileRow(
                 ) {
                     FileLeadingContent(
                         item = item,
-                        tint = if (selected) MaterialTheme.colorScheme.onPrimary
-                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                        tint = leadingTint,
                         iconModifier = Modifier,
                         enableThumbnails = enableThumbnails
                     )
                 }
             },
-            supportingContent = {
-                Text(
-                    item.snippet ?: metaText(item),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = if (item.snippet == null) 1 else 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-            },
+            supportingContent = if (compact || snippet != null) null else details,
             trailingContent = {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
                     if (favorite) {
                         Icon(
                             AppSymbols.Star, stringResource(R.string.browser_favorite),
@@ -1020,39 +1088,56 @@ internal fun FileRow(
                             modifier = Modifier.size(18.dp)
                         )
                     }
-                    AnimatedContent(
-                        targetState = selected,
-                        transitionSpec = {
-                            (fadeIn(KArchiverMotion.fastFade) + scaleIn(KArchiverMotion.fastFade, initialScale = 0.72f)) togetherWith
-                                (fadeOut(KArchiverMotion.fastFade) + scaleOut(KArchiverMotion.fastFade, targetScale = 0.72f))
-                        },
-                        label = "browserRowTrailing"
-                    ) { isSelected ->
-                        when {
-                            isSelected -> Icon(
-                                AppSymbols.CheckCircle, stringResource(R.string.browser_selected),
-                                tint = MaterialTheme.colorScheme.primary
+                    if (item.isDirectory) {
+                        val chevronProgress by animateFloatAsState(
+                            targetValue = if (selected) 0f else 1f,
+                            animationSpec = if (selected) KArchiverMotion.liquidBadgeOut else KArchiverMotion.liquidBadgeIn,
+                            label = "folderChevronProgress"
+                        )
+                        Box(modifier = Modifier.size(24.dp), contentAlignment = Alignment.Center) {
+                            if (chevronProgress > 0.01f) {
+                                Icon(
+                                    AppSymbols.ChevronRight,
+                                    null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.graphicsLayer {
+                                        val s = 0.6f + 0.4f * chevronProgress.coerceIn(0f, 1f)
+                                        scaleX = s
+                                        scaleY = s
+                                        alpha = chevronProgress.coerceIn(0f, 1f)
+                                    }
+                                )
+                            }
+                            FluidSelectionBadge(
+                                selected = selected,
+                                contentDescription = stringResource(R.string.browser_selected),
+                                size = 22.dp
                             )
-                            item.isDirectory -> Icon(
-                                AppSymbols.ChevronRight, null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                        }
+                    } else {
+                        FluidDockSlot(visible = selected) {
+                            Box(modifier = Modifier.size(24.dp), contentAlignment = Alignment.Center) {
+                                FluidSelectionBadge(
+                                    selected = selected,
+                                    contentDescription = stringResource(R.string.browser_selected),
+                                    size = 22.dp
+                                )
+                            }
                         }
                     }
                 }
             }
         ) {
-            Text(
-                item.name,
-                style = MaterialTheme.typography.titleMedium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = if (equalShapes) {
-                    Modifier.basicMarquee(initialDelayMillis = 1200, repeatDelayMillis = 2200)
-                } else {
-                    Modifier
+            if (!compact && snippet == null) headline() else {
+                // Measure the real text instead of reserving the two/three-line
+                // token height. Keep typography, horizontal insets and the 40dp
+                // leading target; the interactive list item still grows for font scale.
+                Column(verticalArrangement = if (compact) Arrangement.spacedBy(CompactBrowserTextGap)
+                    else Arrangement.Top) {
+                    headline()
+                    details()
                 }
-            )
+            }
         }
     }
 }
@@ -1070,6 +1155,7 @@ private fun FileGridCard(
     onDropUris: ((List<Uri>, File, () -> Unit) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
+    val compact = LocalCompactBrowserRows.current
     val context = LocalContext.current
     val interactionSource = remember { MutableInteractionSource() }
     val hovered by interactionSource.collectIsHoveredAsState()
@@ -1093,12 +1179,22 @@ private fun FileGridCard(
         favorite -> MaterialTheme.colorScheme.surfaceContainerHighest
         else -> MaterialTheme.colorScheme.surfaceContainerHigh
     }
-    val containerColor = if (hovered && !selected && !dropHovered) {
+    val targetContainerColor = if (hovered && !selected && !dropHovered) {
         MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f).compositeOver(baseContainerColor)
     } else {
         baseContainerColor
     }
-    val shape = RoundedCornerShape(if (selected) 20.dp else 16.dp)
+    val containerColor by animateColorAsState(
+        targetValue = targetContainerColor,
+        animationSpec = KArchiverMotion.liquidColor,
+        label = "fileGridContainer"
+    )
+    val cornerRadius by animateDpAsState(
+        targetValue = if (selected) 22.dp else 16.dp,
+        animationSpec = KArchiverMotion.liquidCorner,
+        label = "fileGridCorner"
+    )
+    val shape = RoundedCornerShape(cornerRadius)
     FileActionMenuHost(item, contextActions, modifier) {
     Surface(
         color = containerColor,
@@ -1108,7 +1204,11 @@ private fun FileGridCard(
         shape = shape,
         modifier = Modifier
             .fillMaxWidth()
-            .then(if (equalShapes) Modifier.height(120.dp) else Modifier)
+            .then(when {
+                equalShapes && compact -> Modifier.heightIn(min = CompactBrowserGridMinimum)
+                equalShapes -> Modifier.height(120.dp)
+                else -> Modifier
+            })
             .clip(shape)
             .hoverable(interactionSource)
             .desktopFileDragSource(
@@ -1123,20 +1223,20 @@ private fun FileGridCard(
             modifier = if (equalShapes) {
                 Modifier
                     .fillMaxSize()
-                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                    .padding(horizontal = 12.dp, vertical = if (compact) 6.dp else 10.dp)
             } else {
-                Modifier.padding(14.dp)
+                Modifier.padding(if (compact) 10.dp else 14.dp)
             },
             verticalArrangement = if (equalShapes) {
-                Arrangement.spacedBy(6.dp, Alignment.CenterVertically)
+                Arrangement.spacedBy(if (compact) 4.dp else 6.dp, Alignment.CenterVertically)
             } else {
-                Arrangement.spacedBy(8.dp)
+                Arrangement.spacedBy(if (compact) 4.dp else 8.dp)
             },
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Box(
                 modifier = Modifier
-                    .size(52.dp)
+                    .size(if (compact) CompactBrowserGridIcon else 52.dp)
                     .clip(CircleShape)
                     .background(MaterialTheme.colorScheme.surfaceContainerHighest),
                 contentAlignment = Alignment.Center
@@ -1144,7 +1244,7 @@ private fun FileGridCard(
                 FileLeadingContent(
                     item = item,
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    iconModifier = Modifier.size(26.dp),
+                    iconModifier = Modifier.size(if (compact) 24.dp else 26.dp),
                     enableThumbnails = enableThumbnails
                 )
             }
@@ -1170,19 +1270,13 @@ private fun FileGridCard(
             )
         }
     }
-    AnimatedVisibility(
-        visible = selected,
-        enter = fadeIn(KArchiverMotion.fastFade) + scaleIn(KArchiverMotion.fastFade, initialScale = 0.6f),
-        exit = fadeOut(KArchiverMotion.fastFade) + scaleOut(KArchiverMotion.fastFade, targetScale = 0.6f),
-        modifier = Modifier.align(Alignment.TopStart).padding(8.dp)
-    ) {
-        Icon(
-            AppSymbols.CheckCircle,
-            stringResource(R.string.browser_selected),
-            tint = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.size(18.dp)
-        )
-    }
+    FluidSelectionBadge(
+        selected = selected,
+        contentDescription = stringResource(R.string.browser_selected),
+        size = 22.dp,
+        haloBorder = true,
+        modifier = Modifier.align(Alignment.TopStart).padding(7.dp)
+    )
     if (favorite) {
         Icon(
             AppSymbols.Star, stringResource(R.string.browser_favorite),

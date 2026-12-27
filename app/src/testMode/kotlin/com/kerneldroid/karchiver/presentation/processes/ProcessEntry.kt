@@ -14,6 +14,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import com.kerneldroid.karchiver.data.lowspace.PendingLowSpaceJob
+import com.kerneldroid.karchiver.data.lowspace.QuarantinedLowSpaceJob
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -25,7 +27,9 @@ import kotlinx.coroutines.delay
 fun ProcessesScreen(
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
-    barLifted: Boolean = false
+    barLifted: Boolean = false,
+    onOpenMoltRecovery: (PendingLowSpaceJob) -> Unit = {},
+    onOpenSavedMoltRecovery: (QuarantinedLowSpaceJob) -> Unit = {},
 ) {
     var scenario by rememberSaveable { mutableStateOf(Scenario.MIXED) }
     var count by rememberSaveable { mutableStateOf(7) }
@@ -51,7 +55,7 @@ fun ProcessesScreen(
         }
     }
     if (live) {
-        LiveProcesses(onBack, barLifted, modifier, actions)
+        LiveProcesses(onBack, barLifted, modifier, actions, onOpenMoltRecovery, onOpenSavedMoltRecovery)
     } else {
         ProcessesContent(
             onBack, barLifted, modifier, rows,

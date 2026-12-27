@@ -7,6 +7,7 @@
 package com.kerneldroid.karchiver.presentation.browser
 
 import com.kerneldroid.karchiver.presentation.components.AppSymbols
+import com.kerneldroid.karchiver.presentation.components.FluidDockSlot
 import com.kerneldroid.karchiver.presentation.components.Icon
 import com.kerneldroid.karchiver.presentation.components.SymbolIcon
 import com.kerneldroid.karchiver.presentation.components.horizontalEdgeFade
@@ -42,6 +43,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -62,11 +64,14 @@ import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
+internal const val BrowserFolderTitleTag = "browser-folder-title"
+
 @Composable
 internal fun BrowserTopBar(
     current: File,
     itemCount: Int,
     canGoUp: Boolean,
+    volumes: List<AppVolume> = emptyList(),
     onNavigateUp: () -> Unit,
     showMenuButton: Boolean = true,
     onOpenDrawer: () -> Unit,
@@ -98,7 +103,9 @@ internal fun BrowserTopBar(
                     .padding(end = 8.dp)
             ) {
                 Text(
-                    text = current.name.ifEmpty { "/" },
+                    text = browserFolderTitle(current, volumes, Environment.getExternalStorageDirectory(),
+                        stringResource(R.string.browser_internal_storage)),
+                    modifier = Modifier.testTag(BrowserFolderTitleTag),
                     style = MaterialTheme.typography.titleLarge,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -378,6 +385,11 @@ internal fun SelectionBottomBar(
     onOpenOverflow: (() -> Unit)? = null,
     overflowContent: (@Composable () -> Unit)? = null
 ) {
+    var retainedOnCopy by remember { mutableStateOf(onCopy) }
+    if (onCopy != null) retainedOnCopy = onCopy
+    var retainedOnShare by remember { mutableStateOf(onShare) }
+    if (onShare != null) retainedOnShare = onShare
+
     AnimatedVisibility(
         visible = visible,
         modifier = modifier,
@@ -405,7 +417,6 @@ internal fun SelectionBottomBar(
             ) {
                 HorizontalFloatingToolbar(
                     expanded = true,
-                    modifier = Modifier.animateContentSize(animationSpec = KArchiverMotion.snappySize),
                     colors = FloatingToolbarDefaults.standardFloatingToolbarColors(
                         toolbarContainerColor = barContainer,
                         toolbarContentColor = MaterialTheme.colorScheme.onSurface
@@ -413,31 +424,34 @@ internal fun SelectionBottomBar(
                     expandedShadowElevation = 0.dp,
                     collapsedShadowElevation = 0.dp,
                     content = {
-                        if (onCopy != null) {
-                            IconButton(onClick = onCopy) { Icon(AppSymbols.ContentCopy, stringResource(R.string.action_copy)) }
+                        FluidDockSlot(visible = onCopy != null) {
+                            IconButton(
+                                onClick = { retainedOnCopy?.invoke() },
+                                enabled = onCopy != null
+                            ) {
+                                Icon(AppSymbols.ContentCopy, stringResource(R.string.action_copy))
+                            }
                         }
                         IconButton(onClick = onCut) { Icon(AppSymbols.ContentCut, stringResource(R.string.action_cut)) }
                         IconButton(onClick = onDelete) {
                             Icon(AppSymbols.Delete, stringResource(R.string.action_delete), tint = MaterialTheme.colorScheme.error)
                         }
                         IconButton(onClick = onCompress) { Icon(AppSymbols.Archive, stringResource(R.string.action_compress)) }
-                        if (onShare != null) {
-                            IconButton(onClick = onShare) { Icon(AppSymbols.Share, stringResource(R.string.action_share)) }
+                        FluidDockSlot(visible = onShare != null) {
+                            IconButton(
+                                onClick = { retainedOnShare?.invoke() },
+                                enabled = onShare != null
+                            ) {
+                                Icon(AppSymbols.Share, stringResource(R.string.action_share))
+                            }
                         }
                     },
                     trailingContent = {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            AnimatedVisibility(
-                                visible = canExtract,
-                                enter = fadeIn(KArchiverMotion.fastFade) +
-                                    scaleIn(initialScale = 0.84f, animationSpec = KArchiverMotion.snappyFloat) +
-                                    expandHorizontally(animationSpec = KArchiverMotion.snappySize),
-                                exit = fadeOut(KArchiverMotion.fastFade) +
-                                    scaleOut(targetScale = 0.84f, animationSpec = KArchiverMotion.snappyFloat) +
-                                    shrinkHorizontally(animationSpec = KArchiverMotion.snappySize)
-                            ) {
+                            FluidDockSlot(visible = canExtract) {
                                 FilledTonalIconButton(
                                     onClick = onExtract,
+                                    enabled = canExtract,
                                     colors = IconButtonDefaults.filledTonalIconButtonColors(
                                         containerColor = MaterialTheme.colorScheme.primaryContainer,
                                         contentColor = MaterialTheme.colorScheme.onPrimaryContainer
@@ -550,6 +564,9 @@ internal fun FolderPullInfoCard(
     items: List<FileItem>,
     folderSizeBytes: Long?,
     isCalculatingSize: Boolean,
+    skipped: Int,
+    limited: Boolean,
+    lastMeasuredBytes: Long? = null,
     modifier: Modifier = Modifier
 ) {
     val (folderCount, fileCount, archiveCount) = remember(items) {
@@ -632,25 +649,31 @@ internal fun FolderPullInfoCard(
                                 strokeWidth = 1.5.dp,
                                 color = MaterialTheme.colorScheme.primary
                             )
-                            Text(
-                                text = stringResource(R.string.browser_pull_folder_size_calculating),
-                                style = MaterialTheme.typography.titleSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        } else {
-                            Text(
-                                text = folderSizeBytes?.let(::formatBytes) ?: "—",
-                                style = MaterialTheme.typography.titleSmall,
-                                color = MaterialTheme.colorScheme.primary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
                         }
+                        val sizeText = when {
+                            (isCalculatingSize || limited || skipped > 0) && (folderSizeBytes ?: 0) > 0 ->
+                                stringResource(R.string.browser_pull_size_at_least, formatBytes(requireNotNull(folderSizeBytes)))
+                            isCalculatingSize && lastMeasuredBytes != null ->
+                                stringResource(R.string.browser_pull_size_last_measured, formatBytes(lastMeasuredBytes))
+                            isCalculatingSize -> stringResource(R.string.browser_pull_folder_size_calculating)
+                            limited || skipped > 0 || folderSizeBytes == null ->
+                                stringResource(R.string.browser_pull_size_unknown)
+                            else -> formatBytes(folderSizeBytes)
+                        }
+                        Text(
+                            text = sizeText,
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                     Text(
-                        text = breakdownText,
+                        text = when {
+                            limited -> stringResource(R.string.browser_pull_size_limited)
+                            skipped > 0 -> stringResource(R.string.browser_pull_size_skipped, skipped)
+                            else -> breakdownText
+                        },
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,

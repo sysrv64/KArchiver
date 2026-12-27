@@ -207,7 +207,7 @@ fun SettingsElevationScreen(
             Column(verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
                 SettingSwitch(
                     index = 0,
-                    count = 3,
+                    count = 4,
                     modifier = elevationHighlight(highlightKey == "androidData"),
                     title = stringResource(R.string.settings_scope_android_data),
                     subtitle = stringResource(R.string.settings_scope_android_data_subtitle),
@@ -216,7 +216,7 @@ fun SettingsElevationScreen(
                 )
                 SettingSwitch(
                     index = 1,
-                    count = 3,
+                    count = 4,
                     modifier = elevationHighlight(highlightKey == "systemPaths"),
                     title = stringResource(R.string.settings_scope_system_paths),
                     subtitle = stringResource(R.string.settings_scope_system_paths_subtitle),
@@ -225,11 +225,20 @@ fun SettingsElevationScreen(
                 )
                 SettingSwitch(
                     index = 2,
-                    count = 3,
+                    count = 4,
                     title = stringResource(R.string.settings_scope_write_access),
                     subtitle = stringResource(R.string.settings_scope_write_access_subtitle),
                     checked = settings.elevatedWriteAccess,
                     onCheckedChange = { scope.launch { repo.setElevatedWriteAccess(it) } }
+                )
+                SettingSwitch(
+                    index = 3,
+                    count = 4,
+                    modifier = elevationHighlight(highlightKey == "excludeFromSearch"),
+                    title = stringResource(R.string.settings_scope_exclude_search),
+                    subtitle = stringResource(R.string.settings_scope_exclude_search_subtitle),
+                    checked = settings.elevatedExcludeFromSearch,
+                    onCheckedChange = { scope.launch { repo.setElevatedExcludeFromSearch(it) } }
                 )
             }
         }

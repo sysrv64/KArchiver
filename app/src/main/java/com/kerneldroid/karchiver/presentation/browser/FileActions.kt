@@ -12,6 +12,7 @@ import android.os.Environment
 import android.content.pm.ResolveInfo
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -145,7 +146,8 @@ fun FileOverflowMenu(
     onOpenWith: (() -> Unit)?,
     onCopyPath: (() -> Unit)? = null,
     copyPathLabel: String? = null,
-    showProperties: Boolean = single
+    showProperties: Boolean = single,
+    onInspectMoltSfx: (() -> Unit)? = null,
 ) {
     var showFavSubmenu by remember { mutableStateOf(false) }
     LaunchedEffect(expanded) {
@@ -154,7 +156,8 @@ fun FileOverflowMenu(
     val hasFavActions = favoriteState != null && onAddFavorites != null && onRemoveFavorites != null
     val showTopGroup = showProperties || (single && onRename != null) ||
         (!single && onBatchRename != null) || hasFavActions
-    val showBottomGroup = onShare != null || (single && onOpenWith != null) || onCopyPath != null
+    val showBottomGroup = onShare != null || (single && onOpenWith != null) || onCopyPath != null ||
+        (single && onInspectMoltSfx != null)
     DropdownMenuPopup(
         expanded = expanded && !showFavSubmenu,
         onDismissRequest = onDismiss
@@ -251,6 +254,13 @@ fun FileOverflowMenu(
                         text = { Text(stringResource(R.string.action_open_with)) },
                         trailingIcon = { Icon(AppSymbols.OpenInNew, null, Modifier.size(20.dp)) },
                         onClick = { onDismiss(); onOpenWith() }
+                    )
+                }
+                if (single && onInspectMoltSfx != null) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.low_space_zip_inspect_sfx)) },
+                        trailingIcon = { Icon(AppSymbols.FolderZip, null, Modifier.size(20.dp)) },
+                        onClick = { onDismiss(); onInspectMoltSfx() }
                     )
                 }
                 if (onCopyPath != null) {
@@ -513,6 +523,9 @@ internal fun formatMutationFailure(
     error: Throwable?,
     isRename: Boolean = false
 ): String {
+    if (error is com.kerneldroid.karchiver.data.lowspace.MoltMutationDenied) {
+        return context.getString(com.kerneldroid.karchiver.data.archive.moltMutationMessageRes(error))
+    }
     if (error is java.nio.file.FileAlreadyExistsException) {
         return context.getString(R.string.browser_name_already_exists)
     }
@@ -1113,7 +1126,7 @@ fun OpenWithDialog(
             if (apps.isEmpty()) {
                 Text(stringResource(R.string.browser_no_apps_open))
             } else {
-                LazyColumn {
+                LazyColumn(modifier = Modifier.heightIn(max = 360.dp)) {
                     items(apps, key = { it.activityInfo.packageName + it.activityInfo.name }) { app ->
                         val fallbackLabel = remember(app) {
                             app.activityInfo.nonLocalizedLabel?.toString()
@@ -1138,17 +1151,31 @@ fun OpenWithDialog(
                                 .clickable { onPick(app) }
                                 .padding(vertical = 8.dp)
                         ) {
-                            val iconBitmap = icon
-                            if (iconBitmap != null) {
-                                Image(
-                                    bitmap = iconBitmap,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(32.dp)
-                                )
+                            Box(
+                                modifier = Modifier.size(32.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                val iconBitmap = icon
+                                if (iconBitmap != null) {
+                                    Image(
+                                        bitmap = iconBitmap,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(32.dp)
+                                    )
+                                } else {
+                                    Icon(
+                                        AppSymbols.Android,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
                             }
                             Text(
                                 label,
                                 style = MaterialTheme.typography.bodyLarge,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.padding(start = 12.dp)
                             )
                         }

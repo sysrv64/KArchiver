@@ -11,6 +11,7 @@ import com.kerneldroid.karchiver.data.SplitVolumeConflictException
 import com.kerneldroid.karchiver.data.TransferLengthException
 import com.kerneldroid.karchiver.data.TransferSourceChangedException
 import com.kerneldroid.karchiver.data.normalizeArchiveName
+import com.kerneldroid.karchiver.data.lowspace.MoltMutationDenied
 import java.io.File
 
 enum class OpKind { COMPRESS, EXTRACT, COPY, MOVE }
@@ -123,7 +124,12 @@ private val cancelledMessage = Regex("""(?i)(?:(?:operation|task) (?:was )?)?can
 internal fun isArchiveCancellationMessage(raw: String): Boolean =
     cancelledCode.containsMatchIn(raw) || cancelledMessage.matches(raw.trim())
 
+internal fun moltMutationMessageRes(error: MoltMutationDenied): Int =
+    if (error.recoveryPending) R.string.low_space_zip_mutation_blocked
+    else R.string.low_space_zip_mutation_active
+
 internal fun operationFailureLabel(error: Throwable): Int? = when (error) {
+    is MoltMutationDenied -> moltMutationMessageRes(error)
     is java.nio.file.FileAlreadyExistsException -> R.string.browser_batch_rename_conflict_exists
     is ArchiveOutputConflictException -> R.string.archive_output_is_input
     is SplitVolumeConflictException -> R.string.archive_split_conflict

@@ -649,6 +649,59 @@ pub(crate) fn rename_no_replace(source: &Path, target: &Path) -> i32 {
     }
 }
 
+/// Best-effort timestamp on a newly created regular output. Apply it to the
+/// reopened and identity-checked descriptor, never to an unchecked pathname.
+#[cfg(unix)]
+pub(crate) fn set_new_file_mtime(
+    path: &Path,
+    device: u64,
+    inode: u64,
+    size: u64,
+    modified_millis: i64,
+) -> bool {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    use std::time::{Duration, UNIX_EPOCH};
+
+    if !path.is_absolute() {
+        return false;
+    }
+    let duration = Duration::from_millis(modified_millis.unsigned_abs());
+    let target = if modified_millis < 0 {
+        UNIX_EPOCH.checked_sub(duration)
+    } else {
+        UNIX_EPOCH.checked_add(duration)
+    };
+    let Some(target) = target else {
+        return false;
+    };
+    let matches = |metadata: &fs::Metadata| {
+        metadata.is_file()
+            && metadata.dev() == device
+            && metadata.ino() == inode
+            && metadata.nlink() == 1
+            && metadata.len() == size
+    };
+    if !fs::symlink_metadata(path).is_ok_and(|metadata| matches(&metadata)) {
+        return false;
+    }
+    let Ok(file) = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
+        .open(path)
+    else {
+        return false;
+    };
+    let Ok(metadata) = file.metadata() else {
+        return false;
+    };
+    matches(&metadata) && file.set_modified(target).is_ok()
+}
+
+#[cfg(not(unix))]
+pub(crate) fn set_new_file_mtime(_: &Path, _: u64, _: u64, _: u64, _: i64) -> bool {
+    false
+}
+
 fn open_nofollow_read(path: &Path) -> Result<File, LowSpaceFailure> {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     {
@@ -1002,16 +1055,122 @@ pub fn punch_hole_aligned(
     }
 }
 
-/// Probes whether the filesystem hosting `dir` supports `FALLOC_FL_PUNCH_HOLE`.
+/// Prove that this filesystem really drops allocated blocks, rather than
+/// accepting a no-op punch on an already sparse file. The probe owns an
+/// unlinked temporary inode and checks both unaffected guard regions.
 pub fn supports_punch_hole(dir: &Path) -> bool {
-    let Ok(tmp) = tempfile::NamedTempFile::new_in(dir) else {
-        return false;
-    };
-    let f = tmp.as_file();
-    if f.set_len(64 * 1024).is_err() {
-        return false;
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        let Ok(file) = tempfile::tempfile_in(dir) else {
+            return false;
+        };
+        probe_allocated_punch(&file, fs_block_size(dir), punch_hole_aligned).unwrap_or(false)
     }
-    punch_hole_aligned(f, 0, 16 * 1024, fs_block_size(dir)).is_ok()
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    {
+        let _ = dir;
+        false
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn probe_allocated_punch(
+    mut file: &File,
+    block_size: u64,
+    punch: impl FnOnce(&File, u64, u64, u64) -> Result<u64, LowSpaceFailure>,
+) -> io::Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+    // st_blksize is the preferred I/O size, not necessarily the allocation
+    // unit. Using at least 64 KiB aligns with common larger allocation units;
+    // the actual st_blocks/readback checks still fail closed otherwise.
+    let block = block_size.max(64 * 1024);
+    if block > 1024 * 1024 || !block.is_power_of_two() {
+        return Ok(false);
+    }
+    let size = block * 4;
+    let count = size as usize;
+    let mut original = vec![0u8; count];
+    // Deterministic nonzero, incompressible-ish bytes; avoid transparent
+    // compression/dedup treating a uniform test pattern as a sparse file.
+    let mut state = 0xfec3_8125_2df3_5ae1u64;
+    for part in original.chunks_mut(8) {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        part.copy_from_slice(&state.to_le_bytes()[..part.len()]);
+    }
+    file.set_len(0)?;
+    file.seek(SeekFrom::Start(0))?;
+    file.write_all(&original)?;
+    file.sync_all()?;
+    let before = file.metadata()?;
+    let before_bytes = before.blocks().saturating_mul(512);
+    if before.len() != size || before_bytes < size {
+        return Ok(false);
+    }
+    if punch(file, block, block * 3, block_size).ok() != Some(block * 2) {
+        return Ok(false);
+    }
+    file.sync_all()?;
+    let after = file.metadata()?;
+    if before.dev() != after.dev()
+        || before.ino() != after.ino()
+        || after.len() != size
+        || before_bytes.saturating_sub(after.blocks().saturating_mul(512)) < block
+    {
+        return Ok(false);
+    }
+    file.seek(SeekFrom::Start(0))?;
+    let mut actual = vec![0u8; count];
+    file.read_exact(&mut actual)?;
+    let guard = block as usize;
+    Ok(actual[..guard] == original[..guard]
+        && actual[guard..guard * 3].iter().all(|&byte| byte == 0)
+        && actual[guard * 3..] == original[guard * 3..])
+}
+
+#[cfg(all(test, any(target_os = "linux", target_os = "android")))]
+mod allocated_punch_probe_tests {
+    use super::*;
+
+    #[test]
+    fn rejects_lied_about_logical_punch_and_zero_length_noop() {
+        let file = tempfile::tempfile().unwrap();
+        assert!(!probe_allocated_punch(&file, 4096, |_, a, b, _| Ok(b - a)).unwrap());
+        assert!(!probe_allocated_punch(&file, 4096, |_, _, _, _| Ok(0)).unwrap());
+    }
+
+    #[test]
+    fn rejects_overwriting_zeroes_without_deallocating() {
+        let file = tempfile::tempfile().unwrap();
+        let result = probe_allocated_punch(&file, 4096, |mut file, a, b, _| {
+            file.seek(SeekFrom::Start(a))
+                .map_err(|_| LowSpaceFailure::IoError)?;
+            file.write_all(&vec![0; (b - a) as usize])
+                .map_err(|_| LowSpaceFailure::IoError)?;
+            Ok(b - a)
+        })
+        .unwrap();
+        // On filesystems with transparent zero-block elimination this is a
+        // real deallocation, so the assertion is valid only if the bytes
+        // remained allocated. Most Linux and Android filesystems do.
+        use std::os::unix::fs::MetadataExt;
+        if file.metadata().unwrap().blocks().saturating_mul(512) >= 4 * 64 * 1024 {
+            assert!(!result);
+        }
+    }
+
+    #[test]
+    fn real_directory_probe_never_reports_success_on_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(!supports_punch_hole(&dir.path().join("missing")));
+        let supported = supports_punch_hole(dir.path());
+        let file = tempfile::tempfile_in(dir.path()).unwrap();
+        assert_eq!(
+            supported,
+            probe_allocated_punch(&file, fs_block_size(dir.path()), punch_hole_aligned).unwrap()
+        );
+    }
 }
 
 /// Scans an uncompressed POSIX/GNU TAR file and groups GNU `L`/`K` and POSIX `x`
@@ -3546,6 +3705,51 @@ mod tests {
         assert_eq!(rename_no_replace(&source, &target), 0);
         assert!(!source.exists());
         assert_eq!(fs::read(target).unwrap(), b"staged");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn new_output_timestamp_requires_exact_regular_single_link_identity() {
+        use std::os::unix::fs::{MetadataExt, symlink};
+        use std::time::{Duration, UNIX_EPOCH};
+
+        let temp = tempfile::tempdir().unwrap();
+        let staged = temp.path().join("staged");
+        let other = temp.path().join("other");
+        let link = temp.path().join("link");
+        fs::write(&staged, b"data").unwrap();
+        fs::write(&other, b"data").unwrap();
+        let info = fs::metadata(&staged).unwrap();
+        let original_other = fs::metadata(&other).unwrap().modified().unwrap();
+        let millis = 1_234_567_890_123;
+        let expected = UNIX_EPOCH + Duration::from_millis(millis as u64);
+        assert!(set_new_file_mtime(
+            &staged,
+            info.dev(),
+            info.ino(),
+            4,
+            millis
+        ));
+        assert_eq!(fs::metadata(&staged).unwrap().modified().unwrap(), expected);
+        assert!(!set_new_file_mtime(
+            &other,
+            info.dev(),
+            info.ino(),
+            4,
+            millis
+        ));
+        assert_eq!(
+            fs::metadata(&other).unwrap().modified().unwrap(),
+            original_other
+        );
+        assert!(!set_new_file_mtime(&staged, info.dev(), info.ino(), 3, 0));
+        symlink(&staged, &link).unwrap();
+        assert!(!set_new_file_mtime(&link, info.dev(), info.ino(), 4, 0));
+        fs::remove_file(&link).unwrap();
+        fs::hard_link(&staged, &link).unwrap();
+        assert!(!set_new_file_mtime(&staged, info.dev(), info.ino(), 4, 0));
+        assert_eq!(fs::metadata(&staged).unwrap().modified().unwrap(), expected);
+        assert_eq!(fs::read(staged).unwrap(), b"data");
     }
 
     #[test]

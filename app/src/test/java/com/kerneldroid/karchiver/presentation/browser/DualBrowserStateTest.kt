@@ -1,0 +1,84 @@
+package com.kerneldroid.karchiver.presentation.browser
+
+import com.kerneldroid.karchiver.data.SortBy
+import com.kerneldroid.karchiver.data.TypeFilter
+import com.kerneldroid.karchiver.data.search.DeepSearchPhase
+import java.io.File
+import org.junit.Assert.*
+import org.junit.Test
+
+class DualBrowserStateTest {
+    @Test fun switchingNavigationKeepsLatestGlobalPreferencesAndClearsSelection() {
+        val a = BrowserUiState(currentDir = File("/storage/emulated/0/Download"),
+            sortBy = SortBy.SIZE, viewMode = ViewMode.GRID, typeFilter = TypeFilter.FOLDERS,
+            hideHidden = true, elevationMode = "off",
+            selected = setOf("/storage/emulated/0/Download/a.zip"), isSelectionMode = true)
+        val b = BrowserUiState(currentDir = File("/storage/0123-4567/Games"),
+            sortBy = SortBy.NAME, elevationMode = "root", query = "query", searchScanned = 100,
+            searchDeep = true, searchStopped = true)
+        val activated = a.withPaneNavigation(b)
+        assertEquals(b.currentDir, activated.currentDir)
+        assertEquals("query", activated.query)
+        assertEquals(SortBy.SIZE, activated.sortBy)
+        assertEquals(ViewMode.GRID, activated.viewMode)
+        assertEquals(TypeFilter.FOLDERS, activated.typeFilter)
+        assertEquals("off", activated.elevationMode)
+        assertTrue(activated.hideHidden)
+        assertTrue(activated.selected.isEmpty())
+        assertFalse(activated.isSelectionMode)
+        assertTrue(activated.searchStopped)
+        assertFalse(activated.samePaneListing(b))
+    }
+
+    @Test fun departedSiftStopsWithoutDiscardingItsProgressOrLeavingAHiddenSelection() {
+        val current = BrowserUiState(currentDir = File("/storage/emulated/0"), query = "content:needle",
+            searchDeep = true, searchPhase = DeepSearchPhase.PAUSED, isLoading = true, searchScanned = 691,
+            selected = setOf("/storage/emulated/0/file"), isSelectionMode = true)
+        val departed = current.asInactivePane()
+        assertNull(departed.searchPhase)
+        assertTrue(departed.searchStopped)
+        assertEquals(691, departed.searchScanned)
+        assertFalse(departed.isLoading)
+        assertTrue(departed.selected.isEmpty())
+        assertFalse(departed.isSelectionMode)
+        assertEquals(BrowserPane.B, BrowserPane.A.other())
+        assertEquals(BrowserPane.A, BrowserPane.B.other())
+    }
+
+    @Test fun stoppedSearchOrPartialAccessAddsExactlyOnePassiveLazyHeader() {
+        assertFalse(dualHasPassiveHeader(false, false))
+        assertTrue(dualHasPassiveHeader(true, false))
+        assertTrue(dualHasPassiveHeader(false, true))
+        assertTrue(dualHasPassiveHeader(true, true))
+        assertEquals(1, browserFileRowPrefix(dualHasPassiveHeader(true, true), false))
+        assertEquals(2, browserFileRowPrefix(dualHasPassiveHeader(true, false), true))
+    }
+
+    @Test fun expansionRequiresResizeTravelRatherThanAStuckHalfSplit() {
+        assertFalse(dualPaneMetrics(390f, 428f, 1f).canExpand)
+        assertFalse(dualPaneMetrics(390f, 459f, 1f).canExpand)
+        val split = dualPaneMetrics(390f, 460f, 1f)
+        assertTrue(split.canExpand)
+        assertTrue(split.minRatio < 0.5f)
+    }
+
+    @Test fun constrainedLayoutsFoldOnTinyOrHighFontWindowsAndRestoreRatioOnlyWhenRoomy() {
+        assertFalse(dualPaneMetrics(320f, 390f, 1f).canExpand)
+        val phone = dualPaneMetrics(390f, 600f, 1f)
+        assertTrue(phone.canExpand)
+        assertFalse(phone.horizontal)
+        assertFalse(dualPaneMetrics(390f, 600f, 2f).canExpand)
+        val landscape = dualPaneMetrics(844f, 250f, 1f)
+        assertTrue(landscape.canExpand)
+        assertTrue(landscape.horizontal)
+        val tablet = dualPaneMetrics(1120f, 550f, 1.3f)
+        assertTrue(tablet.canExpand)
+        assertTrue(tablet.horizontal)
+        assertEquals(phone.minRatio, dualSplitRatio(0.01f, phone.minRatio), .001f)
+        assertEquals(1f - phone.minRatio, dualSplitRatio(.95f, phone.minRatio), .001f)
+        assertEquals(.5f, dualSplitRatio(Float.NaN), .001f)
+        assertEquals(BrowserPane.B, dualCollapseTarget(.1f))
+        assertEquals(BrowserPane.A, dualCollapseTarget(.9f))
+        assertNull(dualCollapseTarget(.5f))
+    }
+}

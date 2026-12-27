@@ -1,3 +1,9 @@
+pub(crate) mod molt_codec;
+mod molt_index;
+use molt_index::{
+    ProtectedIndex, molt_fallback_workspace, molt_parse_plain_header, molt_read_encoded_index,
+};
+
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{self, BufReader, BufWriter, Cursor, Read, Seek, SeekFrom, Write};
@@ -178,85 +184,30 @@ fn password_of(password: &str) -> (Password, bool) {
     }
 }
 
-fn split_7z_base(lower: &str) -> Option<(String, usize)> {
-    if let Some(i) = lower.rfind(".7z.") {
-        let tail = &lower[i + 4..];
-        if !tail.is_empty() && tail.bytes().all(|b| b.is_ascii_digit()) {
-            return Some((lower[..i + 3].to_string(), tail.len()));
-        }
-    }
-    if let Some(i) = lower.rfind('.') {
-        let base = &lower[..i];
-        let tail = &lower[i + 1..];
-        if !base.is_empty()
-            && tail.len() >= 3
-            && tail.bytes().all(|b| b.is_ascii_digit())
-            && tail.parse::<u32>().is_ok_and(|n| n >= 1)
-        {
-            return Some((base.to_string(), tail.len()));
-        }
-    }
-    None
-}
-
 fn resolve_split_segments(path: &Path) -> Result<Option<Vec<PathBuf>>> {
-    let dir: PathBuf = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .map(|p| p.to_path_buf())
-        .unwrap_or_else(|| PathBuf::from("."));
-    let name = path
-        .file_name()
-        .map(|n| n.to_string_lossy().to_ascii_lowercase())
-        .unwrap_or_default();
-    let Some((base, width)) = split_7z_base(&name) else {
+    let Some(name) = path.file_name().map(|n| n.as_encoded_bytes()) else {
         return Ok(None);
     };
-
-    let mut siblings: HashMap<String, PathBuf> = HashMap::new();
-    if let Ok(entries) = std::fs::read_dir(&dir) {
-        for entry in entries.flatten() {
-            let lower = entry.file_name().to_string_lossy().to_ascii_lowercase();
-            siblings.insert(lower, entry.path());
-        }
-    }
-
-    let mut parts: HashMap<u32, PathBuf> = HashMap::new();
-    for (lower, full) in &siblings {
-        if lower.len() > base.len() + 1 && lower.starts_with(&base) {
-            let rest = &lower[base.len()..];
-            if let Some(digits) = rest.strip_prefix('.')
-                && !digits.is_empty()
-                && digits.bytes().all(|b| b.is_ascii_digit())
-                && let Ok(v) = digits.parse::<u32>()
-            {
-                parts.insert(v, full.clone());
-            }
-        }
-    }
-    if parts.is_empty() {
+    let Some(dot) = name.iter().rposition(|&b| b == b'.') else {
+        return Ok(None);
+    };
+    let digits = &name[dot + 1..];
+    let Some(n) = super::numbered_parts::index(digits) else {
+        return Ok(None);
+    };
+    // Explicit .7z.N can use short indexes; bare .NNN retains its existing
+    // minimum width and must start with a positive part number.
+    let explicit = dot >= 3 && name[dot - 3..dot].eq_ignore_ascii_case(b".7z");
+    if dot == 0 || (!explicit && (digits.len() < 3 || n == 0)) {
         return Ok(None);
     }
-
-    let mut indices: Vec<u32> = parts.keys().copied().collect();
-    indices.sort_unstable();
-    let pad = width.max(3);
-    if indices[0] != 1 {
-        return Err(ArchiveError::invalid(format!(
-            "missing split 7z segment: {}",
-            dir.join(format!("{base}.{:0pad$}", 1)).display()
-        )));
-    }
-    for w in indices.windows(2) {
-        if w[1] != w[0] + 1 {
-            return Err(ArchiveError::invalid(format!(
-                "missing split 7z segment: {}",
-                dir.join(format!("{base}.{:0pad$}", w[0].saturating_add(1)))
-                    .display()
-            )));
-        }
-    }
-    Ok(Some(indices.iter().map(|i| parts[i].clone()).collect()))
+    super::numbered_parts::discover(
+        path,
+        &name[..=dot],
+        b"",
+        digits.len().max(3),
+        "split 7z segment",
+    )
 }
 
 enum SevenZSource {
@@ -666,45 +617,6 @@ fn validate_kdf_powers_for_open(powers: &[u8]) -> Result<()> {
     Ok(())
 }
 
-/// Sparse view of the start header and the bounded suffix read by Molt from a
-/// pinned source. Reads of missing bytes fail, including malformed metadata
-/// that points into packed file data instead of the captured suffix.
-struct MoltHeaderView<'a> {
-    start: &'a [u8],
-    tail: &'a [u8],
-    boundary: u64,
-    pos: u64,
-}
-
-impl Read for MoltHeaderView<'_> {
-    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
-        if self.pos >= self.boundary {
-            let offset = (self.pos - self.boundary).min(self.tail.len() as u64) as usize;
-            let n = (&self.tail[offset..]).read(out)?;
-            self.pos += n as u64;
-            Ok(n)
-        } else if self.pos < self.start.len() as u64 {
-            let n = (&self.start[self.pos as usize..]).read(out)?;
-            self.pos += n as u64;
-            Ok(n)
-        } else {
-            Err(io::Error::from(io::ErrorKind::UnexpectedEof))
-        }
-    }
-}
-
-impl Seek for MoltHeaderView<'_> {
-    fn seek(&mut self, from: SeekFrom) -> io::Result<u64> {
-        self.pos = match from {
-            SeekFrom::Start(n) => Some(n),
-            SeekFrom::Current(n) => self.pos.checked_add_signed(n),
-            SeekFrom::End(n) => (self.boundary + self.tail.len() as u64).checked_add_signed(n),
-        }
-        .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
-        Ok(self.pos)
-    }
-}
-
 // Preserve all FILETIME bits through Android JSON, whose integer type is signed.
 #[derive(serde::Serialize)]
 struct MoltMetadata {
@@ -742,7 +654,11 @@ struct MoltFolder<'a> {
     stream_aes: Option<Vec<u8>>,
     compressed_size: Option<u64>,
     packed_parts: Vec<u64>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    packed_crcs: Vec<Option<u32>>,
     bcj2_plan: Vec<i64>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    bcj2_aes: Vec<Option<MoltBcj2Aes>>,
     metadata: MoltMetadata,
     members: Vec<MoltSubstream<'a>>,
     directory: bool,
@@ -838,6 +754,15 @@ fn encode_molt_folder(
     Ok(())
 }
 
+// Stock 7-Zip's Enhanced Deflate method ID is absent from the pinned
+// general-purpose decoder. Molt admits only an exact known stream graph.
+const MOLT_DEFLATE64_ID: &[u8] = &[0x04, 0x01, 0x09];
+// External Brotli codec: raw RFC 7932 and documented 7-Zip ZS frames.
+const MOLT_BROTLI_ID: &[u8] = &[0x04, 0xf7, 0x11, 0x02];
+// Standard 7-Zip byte-order filter IDs, not part of the pinned generic
+// decoder. They only participate in exact length-preserving linear graphs.
+const MOLT_SWAP2_ID: &[u8] = &[0x02, 0x03, 0x02];
+const MOLT_SWAP4_ID: &[u8] = &[0x02, 0x03, 0x04];
 const MOLT_SEVENZ_MAX_BLOCK: u64 = 8 * 1024 * 1024;
 const MOLT_SEVENZ_MAX_HEADER: u64 = 1024 * 1024;
 const MOLT_SEVENZ_MAX_PLAIN_HEADER: u64 = 4 * 1024 * 1024;
@@ -868,10 +793,11 @@ pub(crate) fn molt_filter_descriptor(spec: i64) -> Option<(i32, usize)> {
     let offset = ((spec as u64) >> 32) as u32;
     let alignment = match tag {
         1..=256 if offset == 0 => 1,
-        -1 => 1,                // x86
-        -2 | -4 | -5 | -6 => 4, // ARM, ARM64, PPC, SPARC
-        -3 | -8 => 2,           // Thumb, RISC-V
-        -7 => 16,               // IA-64
+        -1 => 1,                      // x86
+        -2 | -4 | -5 | -6 => 4,       // ARM, ARM64, PPC, SPARC
+        -3 | -8 => 2,                 // Thumb, RISC-V
+        -7 => 16,                     // IA-64
+        -9 | -10 if offset == 0 => 1, // Swap2 / Swap4 have no start position
         _ => return None,
     };
     if !offset.is_multiple_of(alignment) {
@@ -893,6 +819,26 @@ pub(crate) fn molt_lzma1_properties(properties: &[u8]) -> Option<(u8, u32)> {
     Some((*props, dictionary))
 }
 
+pub(crate) fn molt_ppmd7_properties(properties: &[u8]) -> Option<(u32, u32)> {
+    let [order, a, b, c, d] = properties else {
+        return None;
+    };
+    let order = u32::from(*order);
+    let model = u32::from_le_bytes([*a, *b, *c, *d]);
+    if !(ppmd_rust::PPMD7_MIN_ORDER..=ppmd_rust::PPMD7_MAX_ORDER).contains(&order)
+        || !(ppmd_rust::PPMD7_MIN_MEM_SIZE..=32 * 1024 * 1024).contains(&model)
+    {
+        return None;
+    }
+    Some((order, model))
+}
+
+pub(crate) fn molt_brotli_properties(properties: &[u8]) -> Option<()> {
+    // Version and quality describe the encoder; the actual dictionary/window
+    // is self-describing. Unknown versions and nonstandard framing stay out.
+    matches!(properties, [1, 0..=2, 0..=11]).then_some(())
+}
+
 fn molt_stream_filter(id: &[u8], properties: &[u8]) -> Option<i64> {
     use zesven::codec::method;
     if id == method::DELTA {
@@ -900,6 +846,13 @@ fn molt_stream_filter(id: &[u8], properties: &[u8]) -> Option<i64> {
             return None;
         };
         return Some(i64::from(*distance) + 1);
+    }
+    if id == MOLT_SWAP2_ID || id == MOLT_SWAP4_ID {
+        return properties
+            .is_empty()
+            .then_some(i64::from(
+                if id == MOLT_SWAP2_ID { -9i32 } else { -10i32 } as u32
+            ));
     }
     let tag: i32 = match id {
         method::BCJ_X86 => -1,
@@ -974,11 +927,22 @@ fn molt_stream_plan(folder: &Folder, count: u64, packed: u64) -> Option<MoltStre
                 codec = Some(-20);
                 codec_properties = props.to_vec();
             }
+            (method::PPMD, props) if codec.is_none() => {
+                molt_ppmd7_properties(props)?;
+                codec = Some(-22);
+                codec_properties = props.to_vec();
+            }
             (method::LZMA2, [property @ 0..=26]) if codec.is_none() => {
                 codec = Some((2 | i32::from(property & 1)) << (11 + property / 2));
             }
             (method::DEFLATE, []) if codec.is_none() => codec = Some(-1),
+            (MOLT_DEFLATE64_ID, []) if codec.is_none() => codec = Some(-15),
             (method::BZIP2, []) if codec.is_none() => codec = Some(-2),
+            (MOLT_BROTLI_ID, props) if codec.is_none() => {
+                molt_brotli_properties(props)?;
+                codec = Some(-23);
+                codec_properties = props.to_vec();
+            }
             (method::ZSTD, []) if codec.is_none() => codec = Some(-3),
             (id, props) if size == previous_size => {
                 // A filter-only graph is also a stored stream.
@@ -1032,6 +996,7 @@ fn molt_bcj2_codec(coder: &zesven::format::streams::Coder) -> Option<(i32, Vec<u
         }
         (method::LZMA2, [p @ 0..=26]) => Some(((2 | i32::from(p & 1)) << (11 + p / 2), Vec::new())),
         (method::DEFLATE, []) => Some((-1, Vec::new())),
+        (MOLT_DEFLATE64_ID, []) => Some((-15, Vec::new())),
         (method::BZIP2, []) => Some((-2, Vec::new())),
         (method::ZSTD, []) => Some((-3, Vec::new())),
         _ => None,
@@ -1042,6 +1007,7 @@ pub(crate) fn molt_bcj2_memory(codec: i32, properties: &[u8]) -> Option<u64> {
     match codec {
         -4 if properties.is_empty() => Some(128 * 1024),
         -1 if properties.is_empty() => Some(1024 * 1024),
+        -15 if properties.is_empty() => Some(1024 * 1024),
         -2 if properties.is_empty() => Some(4 * 1024 * 1024),
         -3 if properties.is_empty() => Some(32 * 1024 * 1024),
         -20 => {
@@ -1060,14 +1026,27 @@ pub(crate) fn molt_bcj2_budget(memory: u64) -> bool {
     memory <= MOLT_BCJ2_DECODER_MEMORY
 }
 
-/// Four exact BCJ2 input extents, in MAIN/CALL/JUMP/RC order. Each branch
-/// is either a direct extent or one bounded independent decompression coder.
-/// All packed roots and coder outputs must be used exactly once.
-fn molt_bcj2_plan(folder: &Folder, parts: &[u64], total: u64) -> Option<Vec<i64>> {
+#[derive(serde::Serialize, Clone, Debug)]
+struct MoltBcj2Aes {
+    // Excludes block padding. No passwords or key material cross the plan.
+    compressed_size: u64,
+    properties: Vec<u8>,
+}
+
+struct MoltBcj2Plan {
+    descriptors: Vec<i64>,
+    // Physical packed order, not BCJ2 MAIN/CALL/JUMP/RC order.
+    aes: Vec<Option<MoltBcj2Aes>>,
+}
+
+/// Four exact BCJ2 input extents. A branch is direct, a bounded codec,
+/// an AES packed root, or an AES root feeding one bounded codec. All
+/// supported paths end at BCJ2 and consume every physical extent once.
+fn molt_bcj2_plan(folder: &Folder, parts: &[u64], total: u64) -> Option<MoltBcj2Plan> {
     use zesven::codec::method;
     if parts.len() != 4
         || folder.packed_streams.len() != 4
-        || !(1..=5).contains(&folder.coders.len())
+        || !(1..=9).contains(&folder.coders.len())
         || folder.unpack_sizes.len() != folder.coders.len()
         || folder.bind_pairs.len() + 1 != folder.coders.len()
     {
@@ -1099,56 +1078,87 @@ fn molt_bcj2_plan(folder: &Folder, parts: &[u64], total: u64) -> Option<Vec<i64>
     let mut branch_sizes = [0; 4];
     let mut memory = 0u64;
     let mut plan = Vec::with_capacity(20);
+    let mut encrypted = vec![None; 4];
+    let mut branches = Vec::with_capacity(4);
+    let mut kdf_work = 0u64;
     for (i, branch_size) in branch_sizes.iter_mut().enumerate() {
-        let input = bcj_input + i as u64;
-        let mut preceding = folder.bind_pairs.iter().filter(|b| b.in_index == input);
-        let (root, codec, props, decoded_size) = if let Some(bind) = preceding.next() {
-            if preceding.next().is_some() {
+        let mut input = bcj_input + i as u64;
+        let mut codec = None;
+        let mut aes = None;
+        // Walk backwards from the BCJ2 input toward its unique packed root.
+        loop {
+            let mut predecessors = folder.bind_pairs.iter().filter(|b| b.in_index == input);
+            let Some(bind) = predecessors.next() else {
+                break;
+            };
+            if predecessors.next().is_some() || aes.is_some() {
                 return None;
             }
-            let coder_idx = usize::try_from(bind.out_index).ok()?;
-            if !used_coders.insert(coder_idx) {
+            let idx = usize::try_from(bind.out_index).ok()?;
+            if !used_coders.insert(idx) {
                 return None;
             }
-            let coder = folder.coders.get(coder_idx)?;
-            let (codec, props) = molt_bcj2_codec(coder)?;
-            (
-                offsets[coder_idx].0 as u64,
-                codec,
-                props,
-                Some(folder.unpack_sizes[coder_idx]),
-            )
-        } else {
-            (input, -4, Vec::new(), None)
-        };
+            let coder = folder.coders.get(idx)?;
+            let unpacked = folder.unpack_sizes[idx];
+            if coder.method_id.as_slice() == method::AES {
+                let properties = coder.properties.as_ref()?;
+                let parsed = AesProperties::parse(properties).ok()?;
+                if parsed.num_cycles_power > MOLT_STREAM_KDF_MAX {
+                    return None;
+                }
+                // The whole folder, not each of four branches, shares the
+                // ordinary single-stream maximum for password derivation.
+                kdf_work = kdf_work.checked_add(1u64 << parsed.num_cycles_power)?;
+                if kdf_work > (1u64 << MOLT_STREAM_KDF_MAX) {
+                    return None;
+                }
+                aes = Some(MoltBcj2Aes {
+                    compressed_size: unpacked,
+                    properties: properties.clone(),
+                });
+            } else if codec.is_none() {
+                codec = Some((molt_bcj2_codec(coder)?, unpacked));
+            } else {
+                return None;
+            }
+            input = offsets[idx].0 as u64;
+        }
         let mut packed = folder
             .packed_streams
             .iter()
             .enumerate()
-            .filter(|(_, v)| **v == root);
+            .filter(|(_, v)| **v == input);
         let (pack, _) = packed.next()?;
         if packed.next().is_some() || !used_packs.insert(pack) {
             return None;
         }
-        let packed_size = parts[pack];
-        let output_size = decoded_size.unwrap_or(packed_size);
+        let packed_size = if let Some(a) = &aes {
+            if (a.compressed_size.checked_add(15)? & !15) != parts[pack] {
+                return None;
+            }
+            a.compressed_size
+        } else {
+            parts[pack]
+        };
+        encrypted[pack] = aes;
+        let ((codec, props), output_size) = codec.unwrap_or(((-4, Vec::new()), packed_size));
         if codec == -4 && packed_size != output_size {
             return None;
         }
         *branch_size = output_size;
-        let offset = parts[..pack]
-            .iter()
-            .try_fold(0u64, |sum, n| sum.checked_add(*n))?;
         memory = memory.checked_add(molt_bcj2_memory(codec, &props)?)?;
         let mut encoded_props = [0u8; 8];
         encoded_props[..props.len()].copy_from_slice(&props);
-        plan.extend_from_slice(&[
-            i64::try_from(offset).ok()?,
-            i64::try_from(packed_size).ok()?,
-            i64::try_from(output_size).ok()?,
-            i64::from(codec),
-            i64::from_le_bytes(encoded_props),
-        ]);
+        branches.push((
+            pack,
+            [
+                0,
+                i64::try_from(packed_size).ok()?,
+                i64::try_from(output_size).ok()?,
+                i64::from(codec),
+                i64::from_le_bytes(encoded_props),
+            ],
+        ));
     }
     if used_packs.len() != 4
         || used_coders.len() != folder.coders.len()
@@ -1163,7 +1173,44 @@ fn molt_bcj2_plan(folder: &Folder, parts: &[u64], total: u64) -> Option<Vec<i64>
     {
         return None;
     }
-    Some(plan)
+    // Decoders see a virtual concatenation with padding removed. The
+    // index writer still gets the physical packed sizes and original graph.
+    let mut logical_offsets = [0; 4];
+    let mut logical_length = 0u64;
+    for (i, encryption) in encrypted.iter().enumerate() {
+        logical_offsets[i] = i64::try_from(logical_length).ok()?;
+        logical_length = logical_length
+            .checked_add(encryption.as_ref().map_or(parts[i], |a| a.compressed_size))?;
+    }
+    i64::try_from(logical_length).ok()?;
+    for (pack, mut descriptor) in branches {
+        descriptor[0] = logical_offsets[pack];
+        plan.extend_from_slice(&descriptor);
+    }
+    if encrypted.iter().all(Option::is_none) {
+        encrypted.clear();
+    } else if encrypted.iter().flatten().all(|a| a.compressed_size == 0) {
+        return None; // No encrypted bytes on which to validate a password.
+    }
+    Some(MoltBcj2Plan {
+        descriptors: plan,
+        aes: encrypted,
+    })
+}
+
+/// Non-secret, canonical KDF identity followed by the padded per-stream IV.
+/// Keeping this parser in Rust avoids a second interpretation of malformed
+/// AES properties in the Android key-cache path.
+pub(crate) fn molt_sevenz_key_descriptor(properties: &[u8]) -> Option<Vec<u8>> {
+    let p = AesProperties::parse(properties).ok()?;
+    if p.num_cycles_power > MOLT_STREAM_KDF_MAX || p.salt.len() > 16 || p.iv.len() != 16 {
+        return None;
+    }
+    let mut result = Vec::with_capacity(2 + p.salt.len() + 16);
+    result.extend_from_slice(&[p.num_cycles_power, p.salt.len() as u8]);
+    result.extend_from_slice(&p.salt);
+    result.extend_from_slice(&p.iv);
+    Some(result)
 }
 
 pub(crate) fn molt_sevenz_key(properties: &[u8], password: &str) -> Option<[u8; 48]> {
@@ -1199,7 +1246,9 @@ fn molt_empty_record(
         stream_aes: None,
         compressed_size: None,
         packed_parts: Vec::new(),
+        packed_crcs: Vec::new(),
         bcj2_plan: Vec::new(),
+        bcj2_aes: Vec::new(),
         metadata: file.into(),
         members: Vec::new(),
         directory: file.is_directory,
@@ -1215,7 +1264,15 @@ fn molt_empty_record(
 }
 
 pub(crate) fn molt_sevenz_layout(start: &[u8], tail: &[u8], boundary: u64) -> Option<String> {
-    molt_layout(start, tail, boundary, MOLT_SEVENZ_MAX_HEADER, 4096, false)
+    molt_layout(
+        start,
+        tail,
+        boundary,
+        MOLT_SEVENZ_MAX_HEADER,
+        4096,
+        false,
+        &mut ProtectedIndex::default(),
+    )
 }
 
 pub(crate) fn molt_sevenz_layout_budgeted(
@@ -1231,31 +1288,81 @@ pub(crate) fn molt_sevenz_layout_budgeted(
     {
         return None;
     }
-    molt_layout(start, tail, boundary, header_budget, entry_budget, true)
+    molt_layout(
+        start,
+        tail,
+        boundary,
+        header_budget,
+        entry_budget,
+        true,
+        &mut ProtectedIndex::default(),
+    )
+}
+
+/// The legacy layout APIs continue to reject hidden-name archives; only the
+/// explicit password-bearing operation can admit/rewrite them.
+pub(crate) fn molt_sevenz_layout_password(
+    start: &[u8],
+    tail: &[u8],
+    boundary: u64,
+    header_budget: u64,
+    entry_budget: u64,
+    password: &str,
+) -> Option<String> {
+    if !(MOLT_SEVENZ_MAX_HEADER..=MOLT_SEVENZ_MAX_PLAIN_HEADER).contains(&header_budget)
+        || entry_budget == 0
+        || entry_budget > header_budget / MOLT_SEVENZ_BYTES_PER_RECORD
+    {
+        return None;
+    }
+    let mut protection = ProtectedIndex {
+        password: Some(password),
+        ..ProtectedIndex::default()
+    };
+    let layout = molt_layout(
+        start,
+        tail,
+        boundary,
+        header_budget,
+        entry_budget,
+        true,
+        &mut protection,
+    );
+    if let Some(rows) = layout {
+        let cycles = protection
+            .cycles
+            .map(|p| p.to_string())
+            .unwrap_or_else(|| "null".into());
+        Some(format!(r#"{{"rows":{rows},"header_kdf":{cycles}}}"#))
+    } else if protection.awaiting {
+        // A malformed ciphertext or incorrect password are indistinguishable
+        // after the plaintext checksum fails. No file paths are returned.
+        Some(if password.is_empty() {
+            r#"{"password_required":true}"#.into()
+        } else {
+            r#"{"wrong_password":true}"#.into()
+        })
+    } else {
+        None
+    }
 }
 
 fn molt_layout(
     start: &[u8],
-    mut tail: &[u8],
-    mut boundary: u64,
-    mut header_budget: u64,
-    mut entry_budget: u64,
+    tail: &[u8],
+    boundary: u64,
+    header_budget: u64,
+    entry_budget: u64,
     compact: bool,
+    protection: &mut ProtectedIndex<'_>,
 ) -> Option<String> {
-    use zesven::format::parser::read_archive_header;
     if start.len() != 32
         || tail.len() as u64 > header_budget
         || boundary.checked_add(tail.len() as u64).is_none()
     {
         return None;
     }
-    let mut reader = MoltHeaderView {
-        start,
-        tail,
-        boundary,
-        pos: 0,
-    };
-    let start_header = StartHeader::parse(&mut reader).ok()?;
+    let start_header = StartHeader::parse(&mut Cursor::new(start)).ok()?;
     if 32u64
         .checked_add(start_header.next_header_offset)?
         .checked_add(start_header.next_header_size)?
@@ -1263,40 +1370,34 @@ fn molt_layout(
     {
         return None;
     }
-    // Larger metadata support is for plain indexes. The older sparse view
-    // and 1 MiB decode limit remain unchanged for encoded indexes, including
-    // the bytes an encoded header is allowed to reference.
-    let next_offset = start_header.next_header_position().checked_sub(boundary)?;
-    let encoded = *tail.get(usize::try_from(next_offset).ok()?)? == property_id::ENCODED_HEADER;
-    if encoded {
-        header_budget = MOLT_SEVENZ_MAX_HEADER;
-        entry_budget = entry_budget.min(4096);
-        let trim = tail.len().saturating_sub(header_budget as usize);
-        tail = &tail[trim..];
-        boundary += trim as u64;
-    }
-    let mut reader = MoltHeaderView {
-        start,
-        tail,
-        boundary,
-        pos: 0,
-    };
-    let mut powers = Vec::new();
-    if encoded {
-        inspect_encoded_header_kdf_powers_reader(&mut reader, &mut powers);
-        if !powers.is_empty() {
-            return None; // Rewriting encrypted filenames would expose metadata.
-        }
-    }
-    reader.seek(SeekFrom::Start(0)).ok()?;
+    // Both encoded and plain metadata use the caller's heap-scaled budget.
+    // Every metadata packed byte, decoded byte count, and coder workspace is
+    // still bounded before decoding. The legacy layout entry point supplies
+    // its original 1 MiB / 4096-record limits and never gains a larger budget.
     let limits = ResourceLimits::default()
         .max_header_bytes(header_budget)
         .max_entries(usize::try_from(entry_budget).ok()?);
-    let (_, header) = read_archive_header(&mut reader, Some(limits.clone())).ok()?;
-    let files = header.entries();
-    if files.is_empty() {
-        return Some("[]".into());
+    let next = start_header.next_header_position();
+    let bytes = tail.get(usize::try_from(next.checked_sub(boundary)?).ok()?..)?;
+    if bytes.len() as u64 != start_header.next_header_size
+        || crc32fast::hash(bytes) != start_header.next_header_crc
+    {
+        return None;
     }
+    // Stock 7-Zip uses a zero-length next header for a completely empty
+    // archive. Accept only the exact 32-byte container, never orphan data
+    // concealed by an empty file table or omitted next header.
+    if bytes.is_empty() {
+        return (next == 32 && boundary == 32 && tail.is_empty()).then(|| "[]".into());
+    }
+    let (header, packed_end) = if let [property_id::ENCODED_HEADER, desc @ ..] = bytes {
+        molt_read_encoded_index(desc, tail, boundary, next, &limits, protection)?
+    } else {
+        (molt_parse_plain_header(bytes, &limits)?, next)
+    };
+    let files = header.entries();
+    // Empty file tables still have to pass the complete packed extent,
+    // folder census and metadata-boundary checks below.
     if files.iter().any(|file| {
         file.is_anti
             || file
@@ -1313,7 +1414,11 @@ fn molt_layout(
         .as_ref()
         .map(|info| &info.num_unpack_streams_in_folders);
     if header.header_encrypted
-        || pack.is_some_and(|p| p.pack_pos != 0)
+        || pack.is_some_and(|p| {
+            p.pack_pos != 0
+                || p.pack_crcs.len() != p.pack_sizes.len()
+                || (!compact && p.pack_crcs.iter().any(Option::is_some))
+        })
         || packed_sizes.len()
             != folders
                 .iter()
@@ -1336,6 +1441,8 @@ fn molt_layout(
         let (index, folder) = streams.next()?;
         let pack_end = pack_cursor.checked_add(folder.packed_streams.len())?;
         let parts = packed_sizes.get(pack_cursor..pack_end)?;
+        let checksums = pack?.pack_crcs.get(pack_cursor..pack_end)?;
+        let has_checksums = checksums.iter().any(Option::is_some);
         pack_cursor = pack_end;
         let packed = parts
             .iter()
@@ -1385,10 +1492,18 @@ fn molt_layout(
                 });
             }
         }
-        if packed == 0 || folder.final_unpack_size()? != total {
+        // Android JSON/JNI represents byte counts as signed Long. Check the
+        // complete folder before exporting it (this covers every component).
+        if total > i64::MAX as u64 || packed == 0 || folder.final_unpack_size()? != total {
             return None;
         }
         let block_crc = aggregate.finalize();
+        // In a direct Copy folder the packed bytes are the exact ordered
+        // concatenation of its substreams. Reject inconsistent metadata before
+        // projecting its whole-pack checksum onto verified per-slice CRCs.
+        if direct && checksums[0].is_some_and(|crc| crc != block_crc) {
+            return None;
+        }
         if folder.unpack_crc.is_some_and(|crc| crc != block_crc) || (direct && packed != total) {
             return None;
         }
@@ -1397,6 +1512,9 @@ fn molt_layout(
         } else {
             Some(molt_bcj2_plan(folder, parts, total)?)
         };
+        if !compact && bcj2.as_ref().is_some_and(|p| !p.aes.is_empty()) {
+            return None; // Legacy callers cannot supply per-branch decryption.
+        }
         let plan = molt_stream_plan(folder, count, packed);
         let stream_codec = plan
             .as_ref()
@@ -1404,7 +1522,8 @@ fn molt_layout(
             .or_else(|| bcj2.as_ref().map(|_| -21));
         if !direct
             && stream_codec.is_none()
-            && (count > 64
+            && (molt_fallback_workspace(folder).is_none()
+                || count > 64
                 || packed > MOLT_SEVENZ_MAX_BLOCK
                 || total > MOLT_SEVENZ_MAX_BLOCK
                 || folder
@@ -1438,7 +1557,13 @@ fn molt_layout(
                     stream_aes: None,
                     compressed_size: None,
                     packed_parts: Vec::new(),
+                    packed_crcs: if has_checksums {
+                        vec![Some(member.crc)]
+                    } else {
+                        Vec::new()
+                    },
                     bcj2_plan: Vec::new(),
+                    bcj2_aes: Vec::new(),
                     metadata: member.metadata,
                     members: Vec::new(),
                     directory: false,
@@ -1454,6 +1579,12 @@ fn molt_layout(
             }
             continue;
         }
+        let packed_parts = if bcj2.is_some() {
+            parts.to_vec()
+        } else {
+            Vec::new()
+        };
+        let (bcj2_plan, bcj2_aes) = bcj2.map(|p| (p.descriptors, p.aes)).unwrap_or_default();
         layout.push(MoltFolder {
             stream_codec,
             stream_filter: plan
@@ -1465,12 +1596,14 @@ fn molt_layout(
                 .as_ref()
                 .map_or_else(Vec::new, |p| p.codec_properties.clone()),
             compressed_size: plan.as_ref().map(|p| p.compressed_size),
-            packed_parts: if bcj2.is_some() {
-                parts.to_vec()
+            packed_parts,
+            packed_crcs: if has_checksums {
+                checksums.to_vec()
             } else {
                 Vec::new()
             },
-            bcj2_plan: bcj2.unwrap_or_default(),
+            bcj2_plan,
+            bcj2_aes,
             stream_aes: plan.and_then(|p| p.aes),
             metadata: file.into(),
             name: &file.name,
@@ -1488,27 +1621,7 @@ fn molt_layout(
     // The first cut replaces everything after the last retained pack stream.
     // A permissive archive reader may ignore arbitrary bytes in this gap;
     // a destructive extractor must account for them before advertising support.
-    let next = start_header.next_header_position();
-    let next_bytes = tail.get(usize::try_from(next.checked_sub(boundary)?).ok()?..)?;
-    let covered = match next_bytes {
-        [property_id::HEADER, ..] => position == next,
-        [
-            property_id::ENCODED_HEADER,
-            property_id::PACK_INFO,
-            rest @ ..,
-        ] => {
-            let packed_header = PackInfo::parse(&mut Cursor::new(rest), &limits).ok()?;
-            // zesven decodes the first packed header stream; do not count
-            // additional undispatched packs as if they had been verified.
-            let [size] = packed_header.pack_sizes.as_slice() else {
-                return None;
-            };
-            let start = 32u64.checked_add(packed_header.pack_pos)?;
-            start == position && start.checked_add(*size)? == next
-        }
-        _ => false,
-    };
-    if streams.next().is_some() || !covered {
+    if streams.next().is_some() || position != packed_end {
         return None;
     }
     // Bound the layout transport as well as its input. This includes names,
@@ -1538,12 +1651,29 @@ pub(crate) fn decode_molt_sevenz(frame: Vec<u8>, size: usize, password: &str) ->
         .max_entries(32) // Also bounds coder streams and bind pairs inside zesven.
         .max_total_unpacked(size as u64)
         .max_entry_unpacked(size as u64);
-    let (_, header) =
-        zesven::format::parser::read_archive_header(&mut reader, Some(limits.clone())).ok()?;
-    let mut powers = Vec::new();
-    collect_aes_powers_from_folders(header.folders(), &mut powers);
-    validate_kdf_powers_for_open(&powers).ok()?;
-    if header.entries().len() != 1 {
+    // This entry point receives the single plain-header frame reconstructed by
+    // Kotlin. Do not send an arbitrary encoded descriptor to a general decoder.
+    let start = StartHeader::parse(&mut reader).ok()?;
+    let next = usize::try_from(start.next_header_position()).ok()?;
+    let bytes = reader.get_ref().get(next..)?;
+    if bytes.len() as u64 != start.next_header_size
+        || bytes.len() as u64 > limits.max_header_bytes
+        || crc32fast::hash(bytes) != start.next_header_crc
+    {
+        return None;
+    }
+    let header = molt_parse_plain_header(bytes, &limits)?;
+    let [folder] = header.folders() else {
+        return None;
+    };
+    molt_fallback_workspace(folder)?;
+    if folder.final_unpack_size()? != size as u64
+        || folder
+            .unpack_sizes
+            .iter()
+            .any(|n| *n > MOLT_SEVENZ_MAX_BLOCK + 16)
+        || header.entries().len() != 1
+    {
         return None;
     }
     let expected_crc = header.entries().first()?.crc?;
@@ -3194,6 +3324,388 @@ mod edit_tests {
     const PASSWORD: &str = "correct-horse-7";
 
     #[test]
+    fn molt_vendor_brotli_exact_stream_and_frames() {
+        let fixture = include_bytes!("../../../app/src/test/resources/molt/brotli-independent.7z");
+        let (_, header) = zesven::format::parser::read_archive_header(
+            &mut Cursor::new(fixture),
+            Some(ResourceLimits::default()),
+        )
+        .unwrap();
+        let folder = &header.folders()[0];
+        let packed = header.pack_info.as_ref().unwrap().pack_sizes[0];
+        let size = folder.final_unpack_size().unwrap();
+        let plan = molt_stream_plan(folder, 1, packed).unwrap();
+        assert_eq!(plan.codec, -23);
+        assert!(molt_fallback_workspace(folder).is_none());
+        let payload = &fixture[32..32 + packed as usize];
+        let first_frame_size = u32::from_le_bytes(payload[8..12].try_into().unwrap()) as usize;
+        assert_eq!(
+            &payload[16 + first_frame_size..20 + first_frame_size],
+            &[0x50, 0x2a, 0x4d, 0x18]
+        ); // two genuine vendor frames
+        let decode = |data: &[u8], size: u64, capacity| -> Option<(u32, u64)> {
+            let mut decoder = molt_codec::MoltSevenZDecoder::new(
+                BufReader::with_capacity(capacity, Cursor::new(data)),
+                plan.codec,
+                &plan.codec_properties,
+                size,
+            )?;
+            let mut crc = crc32fast::Hasher::new();
+            let mut total = 0;
+            let mut out = [0; 65536];
+            loop {
+                let count = decoder.read(&mut out).ok()?;
+                if count == 0 {
+                    break;
+                }
+                total += count as u64;
+                crc.update(&out[..count]);
+            }
+            if decoder.input().get_ref().position() != data.len() as u64 {
+                return None;
+            }
+            decoder.verify_finished()?;
+            Some((crc.finalize(), total))
+        };
+        assert_eq!(decode(payload, size, 65536), Some((0x90ff3212, size)));
+        assert_eq!(decode(payload, size, 7), Some((0x90ff3212, size)));
+        // Raw RFC 7932 payload independently obtained from first vendor frame.
+        assert_eq!(
+            decode(&payload[16..16 + first_frame_size], 5 * 1024 * 1024, 7)
+                .unwrap()
+                .1,
+            5 * 1024 * 1024
+        );
+        assert!(decode(&payload[..payload.len() - 1], size, 65536).is_none());
+        assert!(decode(payload, size - 1, 65536).is_none());
+        assert!(decode(payload, size + 1, 65536).is_none());
+        let mut raw_extra = payload[16..16 + first_frame_size].to_vec();
+        raw_extra.push(0);
+        assert!(decode(&raw_extra, 5 * 1024 * 1024, 7).is_none());
+        let mut extra = payload.to_vec();
+        extra.push(0);
+        assert!(decode(&extra, size, 65536).is_none());
+        for index in [4, 8, 12] {
+            let mut damaged = payload.to_vec();
+            damaged[index] ^= 0xff;
+            assert!(decode(&damaged, size, 65536).is_none());
+        }
+        let mut bad_hint = payload.to_vec();
+        bad_hint[14..16].copy_from_slice(&1u16.to_le_bytes());
+        assert!(decode(&bad_hint, size, 65536).is_none());
+        let mut bad_payload = payload.to_vec();
+        bad_payload[97] ^= 0x80;
+        assert_ne!(decode(&bad_payload, size, 65536), Some((0x90ff3212, size)));
+        assert!(molt_brotli_properties(&[1, 3, 5]).is_none());
+        assert!(molt_brotli_properties(&[1, 2, 12]).is_none());
+        assert!(molt_brotli_properties(&[]).is_none());
+    }
+
+    #[test]
+    fn molt_stock_swap_filters_keep_word_boundaries_and_exact_tail() {
+        use std::io::{BufReader, Read};
+        for (tag, expected) in [
+            (-9, vec![1, 0, 3, 2, 5, 4, 6]),
+            (-10, vec![3, 2, 1, 0, 4, 5, 6]),
+        ] {
+            let mut decoder = molt_codec::MoltSevenZDecoder::new(
+                BufReader::new(Cursor::new(b"\x00\x01\x02\x03\x04\x05\x06")),
+                -4,
+                &[],
+                7,
+            )
+            .unwrap()
+            .filter(i64::from(tag as u32))
+            .unwrap();
+            let mut actual = Vec::new();
+            let mut byte = [0];
+            while decoder.read(&mut byte).unwrap() != 0 {
+                actual.push(byte[0]);
+            }
+            assert_eq!(actual, expected);
+            assert!(decoder.verify_finished().is_some());
+            assert!(molt_filter_descriptor((1i64 << 32) | i64::from(tag as u32)).is_none());
+        }
+        assert!(molt_stream_filter(MOLT_SWAP2_ID, &[0]).is_none());
+        assert!(molt_stream_filter(MOLT_SWAP4_ID, &[0, 0, 0, 0]).is_none());
+        let fixture = include_bytes!("../../../app/src/test/resources/molt/swap2.7z");
+        let (_, header) = zesven::format::parser::read_archive_header(
+            &mut Cursor::new(fixture),
+            Some(ResourceLimits::default()),
+        )
+        .unwrap();
+        let folder = &header.folders()[0];
+        let packed = header.pack_info.as_ref().unwrap().pack_sizes[0];
+        let size = folder.final_unpack_size().unwrap();
+        assert_eq!(size, 8 * 1024 * 1024 + 3);
+        let plan = molt_stream_plan(folder, 1, packed).unwrap();
+        assert_eq!(plan.filters, [i64::from(-9i32 as u32)]);
+        assert!(molt_fallback_workspace(folder).is_none());
+        let end = 32 + packed as usize;
+        let mut decoder = molt_codec::MoltSevenZDecoder::new(
+            BufReader::new(Cursor::new(&fixture[32..end])),
+            plan.codec,
+            &plan.codec_properties,
+            size,
+        )
+        .unwrap()
+        .filter(i64::from(-9i32 as u32))
+        .unwrap();
+        let mut actual_crc = crc32fast::Hasher::new();
+        let mut output = [0; 4093]; // deliberately not a whole number of words
+        let mut total = 0u64;
+        loop {
+            let n = decoder.read(&mut output).unwrap();
+            if n == 0 {
+                break;
+            }
+            total += n as u64;
+            actual_crc.update(&output[..n]);
+        }
+        assert_eq!(total, size);
+        assert_eq!(actual_crc.finalize(), header.entries()[0].crc.unwrap());
+        assert!(decoder.input().buffer().is_empty());
+        assert_eq!(decoder.input().get_ref().position(), packed);
+        assert!(decoder.verify_finished().is_some());
+
+        let encrypted = include_bytes!("../../../app/src/test/resources/molt/swap4.7z");
+        let layout = |pw| {
+            molt_sevenz_layout_password(&encrypted[..32], &encrypted[32..], 32, 1 << 20, 4096, pw)
+        };
+        assert_eq!(layout("").as_deref(), Some(r#"{"password_required":true}"#));
+        assert_eq!(
+            layout("wrong").as_deref(),
+            Some(r#"{"wrong_password":true}"#)
+        );
+        let data: serde_json::Value =
+            serde_json::from_str(&layout("molt-swap-test").unwrap()).unwrap();
+        assert_eq!(data["header_kdf"], 19);
+        let entries = data["rows"].as_array().unwrap();
+        assert_eq!(entries.len(), 2);
+        assert!(entries.iter().all(|entry| entry["stream_codec"] == -15
+            && entry["stream_filters"] == serde_json::json!([i64::from(-10i32 as u32)])
+            && entry["encrypted"] == true));
+    }
+
+    #[test]
+    fn molt_empty_sevenz_requires_no_unowned_payload() {
+        let stock = include_bytes!("../../../app/src/test/resources/molt/empty-sevenZ-stock.7z");
+        assert_eq!(stock.len(), 32);
+        let layout = |bytes: &[u8]| {
+            molt_sevenz_layout_budgeted(&bytes[..32], &bytes[32..], 32, 1 << 20, 4096)
+        };
+        let prefix = |offset: u64, header: &[u8]| {
+            let mut start = stock.to_vec();
+            start[12..20].copy_from_slice(&offset.to_le_bytes());
+            start[20..28].copy_from_slice(&(header.len() as u64).to_le_bytes());
+            start[28..32].copy_from_slice(&crc32fast::hash(header).to_le_bytes());
+            let checksum = crc32fast::hash(&start[12..32]);
+            start[8..12].copy_from_slice(&checksum.to_le_bytes());
+            start
+        };
+        assert_eq!(layout(stock).as_deref(), Some("[]"));
+        let plain = [property_id::HEADER, property_id::END];
+        let mut canonical = prefix(0, &plain);
+        canonical.extend_from_slice(&plain);
+        assert_eq!(canonical.len(), 34);
+        assert_eq!(layout(&canonical).as_deref(), Some("[]"));
+        for raw in [&plain[..], &[][..]] {
+            let mut malformed = prefix(6, raw);
+            malformed.extend_from_slice(b"orphan");
+            malformed.extend_from_slice(raw);
+            assert!(layout(&malformed).is_none());
+        }
+
+        // AES-encrypted empty encoded index, independently readable by
+        // stock 7-Zip; relocating it after unexplained bytes is not empty.
+        let protected =
+            include_bytes!("../../../app/src/test/resources/molt/empty-sevenZ-protected.7z");
+        let protected_layout = |bytes: &[u8], password: &str| {
+            molt_sevenz_layout_password(&bytes[..32], &bytes[32..], 32, 1 << 20, 4096, password)
+        };
+        let password = "molt-empty-test";
+        assert_eq!(
+            protected_layout(protected, password).as_deref(),
+            Some(r#"{"rows":[],"header_kdf":19}"#)
+        );
+        assert_eq!(
+            protected_layout(protected, "").as_deref(),
+            Some(r#"{"password_required":true}"#)
+        );
+        assert_eq!(
+            protected_layout(protected, "wrong").as_deref(),
+            Some(r#"{"wrong_password":true}"#)
+        );
+        let next = StartHeader::parse(&mut Cursor::new(protected))
+            .unwrap()
+            .next_header_position() as usize;
+        let mut desc = protected[next..].to_vec();
+        assert_eq!(
+            &desc[..3],
+            &[property_id::ENCODED_HEADER, property_id::PACK_INFO, 0]
+        );
+        desc[2] = 6;
+        let mut orphaned = prefix((next - 32 + 6) as u64, &desc);
+        orphaned.extend_from_slice(b"orphan");
+        orphaned.extend_from_slice(&protected[32..next]);
+        orphaned.extend_from_slice(&desc);
+        assert!(protected_layout(&orphaned, password).is_none());
+    }
+
+    #[test]
+    fn molt_stock_deflate64_7z_stream_proves_end_and_extent() {
+        use std::io::{BufReader, Read};
+        let fixture = include_bytes!("../../../app/src/test/resources/molt/deflate64-solid.7z");
+        let (_, header) = zesven::format::parser::read_archive_header(
+            &mut Cursor::new(fixture),
+            Some(ResourceLimits::default()),
+        )
+        .unwrap();
+        let packs = &header.pack_info.as_ref().unwrap().pack_sizes;
+        let folder = header.folders().last().unwrap();
+        let packed = *packs.last().unwrap();
+        let unpacked = folder.final_unpack_size().unwrap();
+        assert!(unpacked > MOLT_SEVENZ_MAX_BLOCK);
+        let plan = molt_stream_plan(folder, 2, packed).unwrap();
+        assert_eq!(plan.codec, -15);
+        assert!(plan.codec_properties.is_empty());
+        assert!(molt_fallback_workspace(folder).is_none()); // never generic decode
+        let mut malformed = folder.clone();
+        malformed.coders[0].properties = Some(vec![1]);
+        assert!(molt_stream_plan(&malformed, 2, packed).is_none());
+        let offset = 32 + packs[..packs.len() - 1].iter().sum::<u64>() as usize;
+        let bytes = &fixture[offset..offset + packed as usize];
+        let decode = |input: &[u8]| {
+            let mut decoder = molt_codec::MoltSevenZDecoder::new(
+                BufReader::new(Cursor::new(input)),
+                plan.codec,
+                &plan.codec_properties,
+                unpacked,
+            )?;
+            let mut crc = crc32fast::Hasher::new();
+            let mut out = [0; 8192];
+            let mut size = 0;
+            loop {
+                let n = decoder.read(&mut out).ok()?;
+                if n == 0 {
+                    break;
+                }
+                size += n as u64;
+                if size > unpacked {
+                    return None;
+                }
+                crc.update(&out[..n]);
+            }
+            if size != unpacked || decoder.input().get_ref().position() != input.len() as u64 {
+                return None;
+            }
+            decoder.verify_finished()?;
+            Some(crc.finalize())
+        };
+        let checksum = decode(bytes).expect("stock Deflate64 stream must have a verified end");
+        let mut crc = crc32fast::Hasher::new();
+        for member in header.entries().iter().rev().take(2).rev() {
+            crc.combine(&crc32fast::Hasher::new_with_initial_len(
+                member.crc.unwrap(),
+                member.size,
+            ));
+        }
+        assert_eq!(checksum, crc.finalize());
+        assert!(decode(&bytes[..bytes.len() - 1]).is_none());
+        let mut trailing = bytes.to_vec();
+        trailing.push(0);
+        assert!(decode(&trailing).is_none());
+    }
+
+    #[test]
+    fn molt_stock_deflate64_bcj2_graph_is_bounded_and_password_aware() {
+        let fixture = include_bytes!("../../../app/src/test/resources/molt/deflate64-bcj2.7z");
+        let (_, header) = zesven::format::parser::read_archive_header(
+            &mut Cursor::new(fixture),
+            Some(ResourceLimits::default()),
+        )
+        .unwrap();
+        let packs = &header.pack_info.as_ref().unwrap().pack_sizes;
+        let folder = header.folders().first().unwrap();
+        let unpacked = folder.final_unpack_size().unwrap();
+        let plan = molt_bcj2_plan(folder, packs, unpacked).unwrap();
+        assert_eq!(plan.descriptors.len(), 20);
+        assert_eq!(plan.aes.iter().filter(|a| a.is_some()).count(), 4);
+        assert!(
+            plan.descriptors
+                .as_chunks::<5>()
+                .0
+                .iter()
+                .any(|d| d[3] == -15)
+        );
+        assert!(molt_bcj2_plan(folder, packs, unpacked + 1).is_none());
+        assert!(molt_bcj2_memory(-15, &[1]).is_none());
+    }
+
+    #[test]
+    fn molt_ppmd7_stream_checks_known_length_extent_and_model() {
+        use std::io::{BufReader, Read};
+        let fixture = include_bytes!("../../../app/src/test/resources/molt/ppmd7-solid.7z");
+        let (_, header) = zesven::format::parser::read_archive_header(
+            &mut Cursor::new(fixture),
+            Some(ResourceLimits::default()),
+        )
+        .unwrap();
+        let packs = &header.pack_info.as_ref().unwrap().pack_sizes;
+        let folder = header.folders().last().unwrap();
+        let packed = *packs.last().unwrap();
+        let unpacked = folder.final_unpack_size().unwrap();
+        assert!(unpacked > MOLT_SEVENZ_MAX_BLOCK);
+        let plan = molt_stream_plan(folder, 2, packed).unwrap();
+        assert_eq!(plan.codec, -22);
+        assert_eq!(
+            molt_ppmd7_properties(&plan.codec_properties),
+            Some((6, 8 << 20))
+        );
+        assert!(molt_ppmd7_properties(&[6, 1, 0, 0, 2]).is_none()); // 32 MiB + 1
+        assert!(molt_ppmd7_properties(&[0, 0, 0, 1, 0]).is_none());
+        let offset = 32 + packs[..packs.len() - 1].iter().sum::<u64>() as usize;
+        let bytes = &fixture[offset..offset + packed as usize];
+        let decode = |input: &[u8]| {
+            let mut decoder = molt_codec::MoltSevenZDecoder::new(
+                BufReader::new(Cursor::new(input)),
+                plan.codec,
+                &plan.codec_properties,
+                unpacked,
+            )?;
+            let mut crc = crc32fast::Hasher::new();
+            let mut out = [0; 8192];
+            let mut size = 0;
+            loop {
+                let n = decoder.read(&mut out).ok()?;
+                if n == 0 {
+                    break;
+                }
+                crc.update(&out[..n]);
+                size += n as u64;
+            }
+            if size != unpacked || decoder.input().get_ref().position() != input.len() as u64 {
+                return None;
+            }
+            decoder.verify_finished()?;
+            Some(crc.finalize())
+        };
+        let checksum = decode(bytes).expect("stock 7-Zip PPMd7 must consume its declared extent");
+        let mut crc = crc32fast::Hasher::new();
+        for member in header.entries().iter().rev().take(2).rev() {
+            crc.combine(&crc32fast::Hasher::new_with_initial_len(
+                member.crc.unwrap(),
+                member.size,
+            ));
+        }
+        assert_eq!(checksum, crc.finalize());
+        assert!(decode(&bytes[..bytes.len() - 1]).is_none());
+        let mut trailing = bytes.to_vec();
+        trailing.push(0);
+        assert!(decode(&trailing).is_none());
+    }
+
+    #[test]
     fn molt_bcj2_requires_four_unique_bounded_branches() {
         use zesven::codec::method;
         let fixture = include_bytes!("../../../app/src/test/resources/molt/bcj2-large.7z");
@@ -3205,7 +3717,13 @@ mod edit_tests {
         let mut folder = header.folders()[0].clone();
         let sizes = &header.pack_info.as_ref().unwrap().pack_sizes[..4];
         let total = folder.final_unpack_size().unwrap();
-        assert_eq!(molt_bcj2_plan(&folder, sizes, total).unwrap().len(), 20);
+        assert_eq!(
+            molt_bcj2_plan(&folder, sizes, total)
+                .unwrap()
+                .descriptors
+                .len(),
+            20
+        );
         assert!(molt_bcj2_plan(&folder, sizes, total - 1).is_none());
         let original = folder.packed_streams.clone();
         folder.packed_streams[1] = folder.packed_streams[0];
@@ -3217,6 +3735,156 @@ mod edit_tests {
             }
         }
         assert!(molt_bcj2_plan(&folder, sizes, total).is_none());
+    }
+
+    #[test]
+    fn molt_encoded_metadata_uses_the_explicit_budget_not_its_compressed_length() {
+        let fixture = include_bytes!("../../../app/src/test/resources/molt/large-encoded-index.7z");
+        assert!(fixture.len() < 1 << 20);
+        let layout = |budget| {
+            molt_sevenz_layout_budgeted(&fixture[..32], &fixture[32..], 32, budget, budget / 256)
+        };
+        assert!(layout(1 << 20).is_none()); // decoded metadata exceeds one MiB
+        let rows: serde_json::Value = serde_json::from_str(&layout(4 << 20).unwrap()).unwrap();
+        assert_eq!(rows.as_array().unwrap().len(), 3);
+        assert_eq!(rows[1]["members"].as_array().unwrap().len(), 2000);
+        assert_eq!(rows[2]["members"].as_array().unwrap().len(), 400);
+        assert!(molt_sevenz_layout(&fixture[..32], &fixture[32..], 32).is_none());
+    }
+
+    #[test]
+    fn molt_hidden_names_require_password_and_valid_plaintext_checksum() {
+        let fixture = include_bytes!("../../../app/src/test/resources/molt/hidden-names.7z");
+        let layout =
+            |pw| molt_sevenz_layout_password(&fixture[..32], &fixture[32..], 32, 1 << 20, 4096, pw);
+        assert_eq!(layout("").as_deref(), Some(r#"{"password_required":true}"#));
+        assert_eq!(
+            layout("wrong").as_deref(),
+            Some(r#"{"wrong_password":true}"#)
+        );
+        let data: serde_json::Value =
+            serde_json::from_str(&layout("Molt-hidden-test-λ").unwrap()).unwrap();
+        assert_eq!(data["header_kdf"], 19);
+        assert_eq!(data["rows"].as_array().unwrap().len(), 2);
+        assert!(
+            molt_sevenz_layout_budgeted(&fixture[..32], &fixture[32..], 32, 1 << 20, 4096)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn molt_reads_official_bounded_compressed_index_but_not_nested_descriptors() {
+        let fixture = include_bytes!("../../../app/src/test/resources/molt/bounded-index.7z");
+        let rows =
+            molt_sevenz_layout_budgeted(&fixture[..32], &fixture[32..], 32, 1 << 20, 4096).unwrap();
+        let rows: serde_json::Value = serde_json::from_str(&rows).unwrap();
+        assert_eq!(rows.as_array().unwrap().len(), 40);
+        assert_eq!(rows[0]["name"], "row-00-bounded-metadata.txt");
+        let limits = ResourceLimits::default()
+            .max_header_bytes(1024 * 1024)
+            .max_entries(4096);
+        let next = StartHeader::parse(&mut Cursor::new(fixture))
+            .unwrap()
+            .next_header_position();
+        assert_eq!(fixture[next as usize], property_id::ENCODED_HEADER);
+        let desc = &fixture[next as usize + 1..];
+        assert!(
+            molt_read_encoded_index(
+                desc,
+                &fixture[32..],
+                32,
+                next,
+                &limits,
+                &mut ProtectedIndex::default()
+            )
+            .is_some()
+        );
+        // Sparse capture never reads earlier bytes, even when all descriptor
+        // bytes are present. No guessed header or fallback path.
+        assert!(
+            molt_read_encoded_index(
+                desc,
+                &fixture[next as usize..],
+                next,
+                next,
+                &limits,
+                &mut ProtectedIndex::default()
+            )
+            .is_none()
+        );
+        assert!(molt_parse_plain_header(&fixture[next as usize..], &limits).is_none());
+        assert!(
+            molt_parse_plain_header(&[property_id::HEADER, property_id::END, 0], &limits).is_none()
+        );
+    }
+
+    #[test]
+    fn molt_fallback_bounds_declared_decoder_workspace_before_opening() {
+        let f = include_bytes!("../../../app/src/test/resources/molt/bcj2-large.7z");
+        let (_, header) =
+            zesven::format::parser::read_archive_header(&mut Cursor::new(f), None).unwrap();
+        let mut folder = header.folders()[0].clone();
+        use zesven::format::streams::Coder;
+        let model = |mib: u32| {
+            let mut properties = vec![5];
+            properties.extend_from_slice(&(mib << 20).to_le_bytes());
+            Coder {
+                method_id: zesven::codec::method::PPMD.to_vec(),
+                num_in_streams: 1,
+                num_out_streams: 1,
+                properties: Some(properties),
+            }
+        };
+        folder.coders = vec![model(16)];
+        assert!(molt_fallback_workspace(&folder).is_some());
+        folder.coders = vec![model(33)];
+        assert!(molt_fallback_workspace(&folder).is_none());
+        folder.coders = vec![model(24), model(24), model(24)];
+        assert!(molt_fallback_workspace(&folder).is_none());
+    }
+
+    #[test]
+    fn molt_bcj2_validates_four_encrypted_extent_lengths_and_aggregate_kdf() {
+        use zesven::codec::method;
+        let fixture = include_bytes!("../../../app/src/test/resources/molt/bcj2-visible-aes.7z");
+        let (_, header) = zesven::format::parser::read_archive_header(
+            &mut Cursor::new(fixture),
+            Some(ResourceLimits::default()),
+        )
+        .unwrap();
+        let mut folder = header.folders()[0].clone();
+        let mut packs = header.pack_info.as_ref().unwrap().pack_sizes.clone();
+        let total = folder.final_unpack_size().unwrap();
+        let plan = molt_bcj2_plan(&folder, &packs, total).unwrap();
+        assert_eq!(plan.aes.len(), 4);
+        assert_eq!(plan.descriptors.len(), 20);
+        let declared: u64 = plan
+            .aes
+            .iter()
+            .map(|a| a.as_ref().unwrap().compressed_size)
+            .sum();
+        let virtual_length: i64 = plan
+            .descriptors
+            .as_chunks::<5>()
+            .0
+            .iter()
+            .map(|d| d[1])
+            .sum();
+        assert_eq!(declared, virtual_length as u64);
+        assert!(declared < packs.iter().sum());
+        // A whole extra block is not block padding.
+        packs[1] += 16;
+        assert!(molt_bcj2_plan(&folder, &packs, total).is_none());
+        packs[1] -= 16;
+        // Four individually acceptable high-cost streams exceed a single
+        // folder's budget. Reject at inspection (without deriving anything).
+        for coder in &mut folder.coders {
+            if coder.method_id.as_slice() == method::AES {
+                let p = coder.properties.as_mut().unwrap();
+                p[0] = (p[0] & 0xc0) | MOLT_STREAM_KDF_MAX;
+            }
+        }
+        assert!(molt_bcj2_plan(&folder, &packs, total).is_none());
     }
 
     #[test]

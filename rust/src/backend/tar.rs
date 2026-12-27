@@ -263,7 +263,7 @@ fn open_tar_reader_from_file(file: File, format: Format) -> Result<Box<dyn Read>
         Format::TarBz2 => Box::new(MultiBzDecoder::new(buffered)),
         Format::TarXz => Box::new(XzReader::new(buffered, true)),
         Format::TarZst => Box::new(ZstdDecoder::new(buffered)?),
-        Format::TarLz4 => Box::new(FrameDecoder::new(buffered)),
+        Format::TarLz4 => super::single::open_lz4(buffered)?,
         other => {
             return Err(ArchiveError::Unsupported(format!(
                 "{} is not a tar format",
@@ -1489,6 +1489,12 @@ fn edit_tar(archive: &Path, format: Format, op: &EditOp<'_>) -> Result<()> {
                 other.label()
             )));
         }
+    }
+    if format != Format::Tar {
+        // The TAR terminator can precede the outer codec's checksum. Verify the
+        // remaining bounded stream before publishing the replacement archive.
+        let mut tail = tar.into_inner();
+        fast_copy(&mut tail, &mut io::sink()).map_err(classify_io)?;
     }
     af.commit()
 }

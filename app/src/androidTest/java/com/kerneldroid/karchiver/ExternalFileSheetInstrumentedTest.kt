@@ -11,9 +11,13 @@ import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextReplacement
 import androidx.lifecycle.Lifecycle
@@ -24,6 +28,8 @@ import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
 import androidx.test.runner.lifecycle.Stage
 import com.kerneldroid.karchiver.data.SettingsRepository
+import com.kerneldroid.karchiver.externaldocs.ExternalDocumentLaunchActivity
+import com.kerneldroid.karchiver.externaldocs.ExternalDocumentTestProvider
 import com.kerneldroid.karchiver.text.api.KArchiverTextRuntime
 import com.kerneldroid.karchiver.text.api.TextAccessMode
 import com.kerneldroid.karchiver.text.api.TextDocumentSource
@@ -186,6 +192,69 @@ class ExternalFileSheetInstrumentedTest {
             assertEquals(1, compose.onAllNodesWithText(context.getString(id)).fetchSemanticsNodes().size)
         }
         assertTrue(compose.onAllNodesWithText(context.getString(R.string.action_open)).fetchSemanticsNodes().isEmpty())
+    }
+
+    @Test
+    fun providerArchiveReturnsToIncomingActionsAndCanBePreviewedAgain() {
+        assumeStorageGranted()
+        val testPackage = InstrumentationRegistry.getInstrumentation().context.packageName
+        val uri = Uri.Builder().scheme("content").authority("$testPackage.externaldocs")
+            .appendPath(ExternalDocumentTestProvider.ARCHIVE_PIPE).build()
+        context.startActivity(
+            Intent().setClassName(testPackage, ExternalDocumentLaunchActivity::class.java.name)
+                .putExtra(ExternalDocumentLaunchActivity.EXTRA_URI, uri.toString())
+                .putExtra(ExternalDocumentLaunchActivity.EXTRA_ACTION, Intent.ACTION_VIEW)
+                .putExtra(ExternalDocumentLaunchActivity.EXTRA_MIME, "application/zip")
+                .putExtra(ExternalDocumentLaunchActivity.EXTRA_GRANT, ExternalDocumentLaunchActivity.GRANT_READ)
+                .putExtra(ExternalDocumentLaunchActivity.EXTRA_TARGET_PACKAGE, context.packageName)
+                .putExtra(ExternalDocumentLaunchActivity.EXTRA_TARGET_CLASS, ExternalDocumentLaunchActivity.ARCHIVE_BROWSER)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        )
+        val openWith = context.getString(R.string.action_open_with)
+        val preview = context.getString(R.string.browser_preview)
+        awaitText("provider-archive.zip")
+        repeat(2) {
+            awaitText(openWith)
+            compose.onNodeWithText(preview).performClick()
+            awaitText("from-provider.txt")
+            pressBack()
+            awaitText(openWith)
+            assertTrue(mainActivityResumed())
+        }
+    }
+
+    @Test
+    fun checkSpaceSurvivesBackgroundAndRetainsSelectedDestination() {
+        assumeStorageGranted()
+        assumeTrue(BuildConfig.BRIDGE_SPACE_CHECK && Build.VERSION.SDK_INT >= 27)
+        val archive = archiveFixture()
+        ActivityScenario.launch<MainActivity>(Intent(context, MainActivity::class.java)).use { scenario ->
+            // MainActivity clears the archive intent after consuming it.
+            scenario.onActivity { activity ->
+                val incoming = incomingViewIntent(archive, "application/zip").addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                activity.startActivity(incoming)
+            }
+            awaitText(context.getString(R.string.action_open_with))
+            compose.onNodeWithText(context.getString(R.string.action_extract)).performClick()
+            val check = context.getString(R.string.bridge_check_space)
+            val retry = context.getString(R.string.bridge_refresh)
+            awaitText(check)
+            val here = compose.onNodeWithText(context.getString(R.string.browser_extract_here))
+            here.performClick()
+            compose.onNodeWithText(check).performClick()
+            compose.waitUntil(10_000) {
+                compose.onAllNodesWithContentDescription(retry).fetchSemanticsNodes().isNotEmpty()
+            }
+            scenario.moveToState(Lifecycle.State.CREATED)
+            scenario.moveToState(Lifecycle.State.RESUMED)
+            compose.waitUntil(10_000) {
+                compose.onAllNodesWithContentDescription(retry).fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNodeWithContentDescription(retry).assertIsDisplayed()
+            pressBack()
+            awaitText(context.getString(R.string.browser_destination))
+            here.assertIsSelected()
+        }
     }
 
     @Test

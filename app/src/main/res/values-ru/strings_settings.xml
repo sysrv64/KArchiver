@@ -106,6 +106,8 @@
     <string name="settings_scope_system_paths_subtitle">Разрешить повышенный просмотр /, /data, /system, /vendor и других системных путей.</string>
     <string name="settings_scope_write_access">Запись и изменение</string>
     <string name="settings_scope_write_access_subtitle">Разрешить повышенные операции копирования, перемещения, удаления, переименования и распаковки. Отключите для режима только чтения.</string>
+    <string name="settings_scope_exclude_search">Исключить из поиска</string>
+    <string name="settings_scope_exclude_search_subtitle">Не включать данные Root, Shizuku и Nightzuku в результаты поиска, чтобы они не мешались.</string>
 
     <string name="settings_about_android">Android 8.0 или новее</string>
     <string name="settings_about_version">KArchiver %1$s</string>
@@ -171,8 +173,6 @@
     <string name="settings_elevated_top_bar_subtitle">Выделять верхнюю панель более светлой поверхностью.</string>
     <string name="settings_translucent_fab">Полупрозрачная кнопка «+»</string>
     <string name="settings_translucent_fab_subtitle">Пока меню закрыто, сквозь кнопку виден список файлов.</string>
-    <string name="settings_dim_fab_menu">Затемнение под меню «+»</string>
-    <string name="settings_dim_fab_menu_subtitle">Затемнять фон при открытии меню создания файлов и папок.</string>
     <string name="settings_micro_animations">Микро-анимации</string>
     <string name="settings_micro_animations_subtitle">Плавные переходы, пружинная физика и анимации иконок в интерфейсе.</string>
     <string name="settings_reset_drawer_tabs">Сбросить вкладки меню</string>
@@ -191,4 +191,8 @@
     <string name="settings_reset_all_confirm_action">Сбросить всё</string>
     <string name="settings_use_karchiver_text_default">KArchiver Text по умолчанию</string>
     <string name="settings_use_karchiver_text_default_subtitle">Открывать текстовые файлы сразу в KArchiver Text вместо диалога «Открыть с помощью».</string>
+    <string name="settings_smart_browser_scroll">Запоминать позицию прокрутки</string>
+    <string name="settings_smart_browser_scroll_subtitle">Сохранять видимый элемент при смене фильтров или вида и возвращаться к прежней позиции в недавно открытых папках.</string>
+    <string name="settings_compact_browser_rows">Компактный режим</string>
+    <string name="settings_compact_browser_rows_subtitle">Больше файлов на экране благодаря компактным строкам списка и карточкам сетки.</string>
 </resources>

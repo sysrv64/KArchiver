@@ -115,6 +115,8 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.kerneldroid.karchiver.R
+import com.kerneldroid.karchiver.data.lowspace.PendingLowSpaceJob
+import com.kerneldroid.karchiver.data.lowspace.QuarantinedLowSpaceJob
 import com.kerneldroid.karchiver.ui.theme.KArchiverMotion
 import com.kerneldroid.karchiver.data.AppSettings
 import com.kerneldroid.karchiver.data.DEFAULT_DRAWER_TABS
@@ -141,6 +143,7 @@ import com.kerneldroid.karchiver.presentation.browser.LocalOpenElevation
 import com.kerneldroid.karchiver.presentation.browser.LocalApkSvgPreviews
 import com.kerneldroid.karchiver.presentation.browser.GlimpseReadAccess
 import com.kerneldroid.karchiver.presentation.browser.LocalGlimpseReadAccess
+import com.kerneldroid.karchiver.presentation.browser.LocalCompactBrowserRows
 import com.kerneldroid.karchiver.presentation.browser.LocalQuickIconSelect
 import com.kerneldroid.karchiver.presentation.browser.BrowserViewModel
 import com.kerneldroid.karchiver.presentation.browser.SearchSettings
@@ -186,6 +189,8 @@ private val DrawerSheetWidth = 280.dp
 private val DeviceUsageBarWidth = 168.dp
 private val DrawerTabHeight = 56.dp
 private val DrawerTabSpacing = 4.dp
+// Keep the separator centered in a real gap between primary tab pills.
+private val PrimaryDrawerSlotPadding = 2.dp
 
 private enum class DrawerTab(
     val id: String,
@@ -349,6 +354,8 @@ internal fun AppShell(
     var emptyMenu by remember { mutableStateOf(false) }
     var restorePress by remember { mutableStateOf<Offset?>(null) }
     var externalSheetFile by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<File?>(null) }
+    var moltRecoveryRequest by remember { mutableStateOf<PendingLowSpaceJob?>(null) }
+    var moltSavedRecoveryRequest by remember { mutableStateOf<QuarantinedLowSpaceJob?>(null) }
     var showDrawerGuidePrompt by remember { mutableStateOf(false) }
     var showDrawerGuideOverlay by remember { mutableStateOf(false) }
     var lastGuideCompleted by remember { mutableStateOf<Boolean?>(null) }
@@ -384,11 +391,16 @@ internal fun AppShell(
         if (parent != null) {
             vm.navigateTo(parent)
         }
-        navController.navigate(RootRoute.BROWSER) {
-            popUpTo(navController.graph.startDestinationId) { saveState = true }
-            launchSingleTop = true
-            restoreState = true
+        if (navController.currentDestination?.route != RootRoute.BROWSER) {
+            navController.navigate(RootRoute.BROWSER) {
+                popUpTo(navController.graph.startDestinationId) { saveState = true }
+                launchSingleTop = true
+                restoreState = true
+            }
         }
+        // A new incoming file owns its own action surface, even when another
+        // archive's preview was visible on this browser destination.
+        if (vm.preview.value.file != null) vm.closePreview()
         externalSheetFile = file
         onIncomingHandled()
     }
@@ -552,17 +564,24 @@ internal fun AppShell(
         vm.setTypeFilter(s.defaultTypeFilter)
     }
 
-    var lastElevatedScopes by remember { mutableStateOf<Pair<Boolean, Boolean>?>(null) }
-    LaunchedEffect(settings?.elevatedAndroidData, settings?.elevatedSystemPaths, ready) {
+    var lastElevatedScopes by remember { mutableStateOf<Triple<Boolean, Boolean, Boolean>?>(null) }
+    LaunchedEffect(
+        settings?.elevatedAndroidData,
+        settings?.elevatedSystemPaths,
+        settings?.elevatedExcludeFromSearch,
+        ready
+    ) {
         val s = settings ?: return@LaunchedEffect
         if (!ready) return@LaunchedEffect
-        val current = s.elevatedAndroidData to s.elevatedSystemPaths
+        val current = Triple(s.elevatedAndroidData, s.elevatedSystemPaths, s.elevatedExcludeFromSearch)
         val previous = lastElevatedScopes
         lastElevatedScopes = current
         if (previous != null && previous != current) {
             ElevatedPolicy.update(s.elevatedScopes)
-            vm.invalidateFolderSize()
-            vm.setSystemBrowsing(s.elevatedSystemPaths)
+            if (previous.first != current.first || previous.second != current.second) {
+                vm.invalidateFolderSize()
+                vm.setSystemBrowsing(s.elevatedSystemPaths)
+            }
             vm.refresh()
         }
     }
@@ -638,7 +657,7 @@ internal fun AppShell(
                             items = drawerTabs,
                             itemKey = { it.id },
                             itemHeight = DrawerTabHeight,
-                            itemSpacing = DrawerTabSpacing,
+                            itemSpacing = DrawerTabSpacing + PrimaryDrawerSlotPadding * 2,
                             onMove = { from, to ->
                                 if (from in drawerTabs.indices && to in drawerTabs.indices) {
                                     val moved = drawerTabs.removeAt(from)
@@ -666,6 +685,7 @@ internal fun AppShell(
                             }
                             DrawerTabRow(
                                 tab = tab,
+                                modifier = Modifier.padding(vertical = PrimaryDrawerSlotPadding),
                                 selected = backStack?.destination?.route == tab.route ||
                                     (tab == DrawerTab.SETTINGS && backStack?.destination?.route?.startsWith("${RootRoute.SETTINGS}/") == true),
                                 onSelected = { selectDestination(tab.route) },
@@ -1059,6 +1079,7 @@ internal fun AppShell(
         LocalApkSvgPreviews provides (settings?.apkSvgPreviews != false),
         LocalGlimpseReadAccess provides glimpseAccess,
         LocalQuickIconSelect provides (settings?.quickIconSelect == true),
+        LocalCompactBrowserRows provides (settings?.compactBrowserRows == true),
         com.kerneldroid.karchiver.presentation.components.LocalTranslucentFab provides (settings?.translucentFab == true)
     ) {
     Surface(
@@ -1120,11 +1141,18 @@ internal fun AppShell(
                 confirmDelete = settings?.confirmDelete != false,
                 autoRefresh = settings?.autoRefresh == true,
                 translucentFab = settings?.translucentFab == true,
-                dimFabMenu = settings?.dimFabMenu != false,
                 equalShapes = settings?.equalShapes == true,
                 saveIncomingArchives = settings?.saveIncomingArchives == true,
+                smartBrowserScroll = settings?.smartBrowserScroll != false,
+                dualMode = settings?.dualMode == true,
                 externalFile = externalSheetFile,
                 onExternalHandled = { externalSheetFile = null },
+                moltRecoveryRequest = moltRecoveryRequest,
+                moltSavedRecoveryRequest = moltSavedRecoveryRequest,
+                onMoltRecoveryHandled = {
+                    moltRecoveryRequest = null
+                    moltSavedRecoveryRequest = null
+                },
                 barLifted = currentBarLifted,
 
                 showMenuButton = !isExpanded,
@@ -1197,7 +1225,26 @@ internal fun AppShell(
             ProcessesScreen(
                 onBack = { navController.popBackStack() },
                 barLifted = currentBarLifted,
-
+                onOpenMoltRecovery = { job ->
+                    // Open the recorded source directly; its parent can require a
+                    // persisted SAF/elevated grant and need not be browsable here.
+                    moltRecoveryRequest = job
+                    moltSavedRecoveryRequest = null
+                    navController.navigate(RootRoute.BROWSER) {
+                        popUpTo(navController.graph.startDestinationId) { saveState = true }
+                        launchSingleTop = true
+                        restoreState = true
+                    }
+                },
+                onOpenSavedMoltRecovery = { saved ->
+                    moltRecoveryRequest = null
+                    moltSavedRecoveryRequest = saved
+                    navController.navigate(RootRoute.BROWSER) {
+                        popUpTo(navController.graph.startDestinationId) { saveState = true }
+                        launchSingleTop = true
+                        restoreState = true
+                    }
+                }
             )
         }
         composable(RootRoute.SETTINGS) {
@@ -1455,9 +1502,10 @@ private fun DrawerTabRow(
     onMenuDismiss: () -> Unit,
     onRemove: () -> Unit,
     onTouchBounds: ((LayoutCoordinates) -> Unit)? = null,
-    onLabelBounds: ((LayoutCoordinates) -> Unit)? = null
+    onLabelBounds: ((LayoutCoordinates) -> Unit)? = null,
+    modifier: Modifier = Modifier
 ) {
-    Box(Modifier.fillMaxWidth()) {
+    Box(modifier.fillMaxWidth()) {
         val tabTitle = stringResource(tab.titleRes)
         CustomNavigationDrawerItem(
             selected = selected,

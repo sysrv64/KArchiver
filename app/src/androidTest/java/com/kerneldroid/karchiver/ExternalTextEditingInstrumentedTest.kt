@@ -14,7 +14,9 @@ import android.os.Environment
 import android.os.ParcelFileDescriptor
 import android.os.Process
 import android.provider.MediaStore
+import android.system.ErrnoException
 import android.system.Os
+import android.system.OsConstants
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
@@ -41,8 +43,6 @@ import com.kerneldroid.karchiver.text.api.TextDocumentSource
 import com.kerneldroid.karchiver.text.api.TextSessionStore
 import com.kerneldroid.karchiver.text.ui.KArchiverTextActivity
 import java.io.File
-import java.io.FileInputStream
-import java.io.FileNotFoundException
 import java.io.IOException
 import java.io.RandomAccessFile
 import java.util.UUID
@@ -50,6 +50,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -61,6 +62,7 @@ import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
@@ -678,14 +680,29 @@ class ExternalTextEditingInstrumentedTest {
         val trusted = trustedTestProviderBackend()
         val indirect = TextDocumentSource.LocalFile(file.absolutePath, TextAccessMode.LOCAL_WRITABLE)
         val stop = AtomicBoolean(false)
-        val missing = AtomicInteger()
+        val reads = AtomicInteger()
+        val firstFailure = AtomicReference<Throwable>()
         val reader = thread {
-            while (!stop.get()) {
-                try {
-                    FileInputStream(file).use { it.read() }
-                } catch (e: FileNotFoundException) {
-                    missing.incrementAndGet()
-                } catch (e: IOException) {
+            val byte = ByteArray(1)
+            while (!stop.get() && firstFailure.get() == null) {
+                runCatching {
+                    // FileInputStream also stats the opened descriptor. A failing stat of an
+                    // inode already replaced on FUSE does not mean the pathname went missing.
+                    val fd = Os.open(file.absolutePath, OsConstants.O_RDONLY, 0)
+                    try {
+                        check(Os.read(fd, byte, 0, 1) == 1) { "Empty document during replacement" }
+                        reads.incrementAndGet()
+                    } finally {
+                        try {
+                            Os.close(fd)
+                        } catch (e: ErrnoException) {
+                            // FUSE can report the superseded inode gone on a read-only close.
+                            // The open and read being checked have already completed.
+                            if (e.errno != OsConstants.EIO && e.errno != OsConstants.ENOENT) throw e
+                        }
+                    }
+                }.onFailure {
+                    firstFailure.compareAndSet(null, it)
                 }
             }
         }
@@ -698,7 +715,8 @@ class ExternalTextEditingInstrumentedTest {
             stop.set(true)
             reader.join()
         }
-        assertEquals("reads that found no file during saves", 0, missing.get())
+        assertNull("Continuous reads during replacement", firstFailure.get())
+        assertTrue("The reader must have opened the document during the saves", reads.get() > 0)
         assertEquals("direct 59", file.readText())
         noTempFiles()
     }

@@ -4,6 +4,7 @@ import android.os.ParcelFileDescriptor
 import android.system.Os
 import android.system.OsConstants
 import com.kerneldroid.karchiver.data.lowspace.LowSpaceFormatDetector
+import com.kerneldroid.karchiver.data.lowspace.MoltSplitArchiveAccess
 import java.io.Closeable
 import java.io.File
 
@@ -15,6 +16,8 @@ internal class PrivilegedLowSpaceSource(
     val device: Long,
     val inode: Long,
     val writable: Boolean,
+    /** Manager and service identity for short-lived, read-only observation leases. Never persisted. */
+    val serviceSession: Any,
     private val verifyName: () -> Boolean
 ) : Closeable {
     val identity: String get() = "$actorId:$device:$inode"
@@ -47,7 +50,9 @@ internal fun lowSpaceSourceComponents(path: String, appUid: Int): List<String>? 
     if (names[0] != "storage" || names[1] != "emulated" || names[2] != user ||
         names[3] != "Android" || (names[4] != "data" && names[4] != "obb") ||
         !appPackageName.matches(names[5]) ||
-        !LowSpaceFormatDetector.supportsName(names.last())
+        !LowSpaceFormatDetector.supportsName(names.last()) ||
+        // Numbered sets require a single direct actor and every pinned volume.
+        MoltSplitArchiveAccess.isDottedPart(names.last())
     ) return null
     return names
 }

@@ -301,6 +301,10 @@ internal fun BrowserActionFlows(
                         text = stringResource(R.string.browser_destination_contains),
                         style = MaterialTheme.typography.bodyMedium
                     )
+                    if (conflict is ConflictRequest.Paste) {
+                        Text(conflict.destDir.absolutePath, style = MaterialTheme.typography.labelMedium,
+                            maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
                     conflict.names.take(5).forEach { name ->
                         Text(
                             text = stringResource(R.string.browser_bullet_item, name),
@@ -398,10 +402,21 @@ internal fun BrowserActionFlows(
     // not consume the file. The child owns Back until it is actually dismissed.
     val childOpen = archiveChildOpen || propsFile != null || openWithFile != null || showStandaloneVerify ||
         (savePicker != null && saveIncomingArchives) || conflict != null || (activeOp != null && dialogVisible)
+    val sheetGeneration = remember(externalFile, childOpen) { Any() }
+    val latestSheetGeneration by rememberUpdatedState(sheetGeneration)
     if (externalFile != null && !childOpen) key(externalFile) {
         val file = externalFile
         val sheetScope = rememberCoroutineScope()
-        AdaptiveActionSurface(onDismiss = onExternalHandled, skipPartiallyExpanded = true) {
+        AdaptiveActionSurface(
+            onDismiss = {
+                // A dismissal callback from the outgoing window must not
+                // consume the input, especially while Preview is taking focus.
+                if (latestSheetGeneration === sheetGeneration && currentExternalFile == file &&
+                    vm.preview.value.file != file && vm.verify.value.file != file
+                ) onExternalHandled()
+            },
+            skipPartiallyExpanded = true
+        ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -673,7 +688,7 @@ internal fun VerifyDialogBody(
             if (KArchiverMotion.enabled) {
                 (fadeIn(animationSpec = tween(160, easing = VerifyDialogEasing)) togetherWith
                     fadeOut(animationSpec = tween(90)))
-                    .using(SizeTransform(clip = true) { _, _ -> tween(200, easing = VerifyDialogEasing) })
+                    .using(SizeTransform(clip = true) { _, _ -> KArchiverMotion.dialogSize })
             } else {
                 (EnterTransition.None togetherWith ExitTransition.None)
                     .using(SizeTransform(clip = true) { _, _ -> snap() })
@@ -810,7 +825,10 @@ internal fun showDeleteResultSnackbar(
             message = if (result.isSuccess) {
                 context.getString(if (trash) R.string.browser_moved_to_trash else R.string.browser_deleted)
             } else {
-                result.exceptionOrNull()?.message ?: context.getString(R.string.browser_delete_failed)
+                val error = result.exceptionOrNull()
+                if (error is com.kerneldroid.karchiver.data.lowspace.MoltMutationDenied) {
+                    context.getString(com.kerneldroid.karchiver.data.archive.moltMutationMessageRes(error))
+                } else error?.message ?: context.getString(R.string.browser_delete_failed)
             },
             actionLabel = if (result.isSuccess) context.getString(R.string.action_undo) else null,
             duration = SnackbarDuration.Short

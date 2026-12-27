@@ -49,7 +49,9 @@ sealed interface ConflictRequest {
         val move: Boolean,
         override val destDir: File,
         override val existingNames: Set<String>,
-        override val names: List<String>
+        override val names: List<String>,
+        val clipboardVersion: Long,
+        val elevationMode: String
     ) : ConflictRequest
 
     data class Extract(
@@ -67,7 +69,10 @@ sealed interface ConflictRequest {
 data class FolderSizeState(
     val path: String = "",
     val bytes: Long? = null,
-    val isCalculating: Boolean = false
+    val isCalculating: Boolean = false,
+    val skipped: Int = 0,
+    val limited: Boolean = false,
+    val lastMeasuredBytes: Long? = null
 )
 
 data class BrowserUiState(
@@ -97,7 +102,12 @@ data class BrowserUiState(
     val accessIssue: DirectoryAccessIssue? = null,
     val searchSkippedEncrypted: Int = 0,
     val searchSkippedLimited: Int = 0,
-    val fileReveal: BrowserFileReveal? = null
+    val fileReveal: BrowserFileReveal? = null,
+    val searchPhase: com.kerneldroid.karchiver.data.search.DeepSearchPhase? = null,
+    val searchStopped: Boolean = false,
+    val searchFailed: Boolean = false,
+    // Monotonic completion time, persisted only in the pane snapshot (not saved to disk).
+    val searchCompletedAtMillis: Long? = null
 )
 
 @StringRes

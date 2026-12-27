@@ -44,6 +44,7 @@ import com.kerneldroid.karchiver.data.storage.VolumeKind
 import com.kerneldroid.karchiver.presentation.storage.isWithin
 import com.kerneldroid.karchiver.text.ui.FolderPickerItem
 import com.kerneldroid.karchiver.text.ui.KArchiverFolderPickerDialog
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
 
@@ -365,54 +366,46 @@ internal fun PreviewSheet(
     onExitToFolder: (File) -> Unit,
     onUnlock: (String) -> Unit
 ) {
-    val needsPassword = preview.error == R.string.browser_password_required || preview.error == R.string.browser_wrong_password
-    if (preview.isLoading) {
-        AlertDialog(
-            onDismissRequest = onDismiss,
-            icon = { CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 3.dp) },
-            title = { Text(archive.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-            confirmButton = {
-                TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_cancel)) }
+    val needsPassword = preview.error == R.string.browser_password_required ||
+        preview.error == R.string.browser_wrong_password
+    val sheetState = rememberBottomSheetState(
+        initialValue = SheetValue.Hidden,
+        enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded)
+    )
+    val scope = rememberCoroutineScope()
+    var closeInProgress by remember { mutableStateOf(false) }
+    fun hideThen(action: () -> Unit) {
+        if (closeInProgress) return
+        closeInProgress = true
+        scope.launch {
+            try {
+                sheetState.hide()
+                if (!sheetState.isVisible) action()
+            } finally {
+                closeInProgress = false
             }
-        )
+        }
     }
-    if (preview.listing != null && !needsPassword && !preview.isLoading) {
-        val sheetState = rememberBottomSheetState(
-            initialValue = SheetValue.Hidden,
-            enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded)
-        )
-        val scope = rememberCoroutineScope()
-        var closeInProgress by remember(archive.absolutePath) { mutableStateOf(false) }
-        fun hideThen(action: () -> Unit) {
-            if (closeInProgress) return
-            closeInProgress = true
-            scope.launch {
-                try {
-                    sheetState.hide()
-                    if (!sheetState.isVisible) action()
-                } finally {
-                    closeInProgress = false
-                }
-            }
-        }
-        val sheetBandColor = if (barLifted) {
-            MaterialTheme.colorScheme.surfaceContainer
-        } else {
-            MaterialTheme.colorScheme.surfaceContainerLow
-        }
-        ModalBottomSheet(
-            onDismissRequest = onDismiss,
-            sheetState = sheetState,
-            shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp),
-            containerColor = sheetBandColor
-        ) {
+    // Keep one Back owner from the first frame of the preview through loading,
+    // unlocking, errors and the explorer. Never unmount both modal windows
+    // while waiting for a delayed spinner after an incoming action.
+    val sheetBandColor = if (barLifted) MaterialTheme.colorScheme.surfaceContainer
+        else MaterialTheme.colorScheme.surfaceContainerLow
+    ModalBottomSheet(
+        onDismissRequest = { if (!closeInProgress) onDismiss() },
+        sheetState = sheetState,
+        shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp),
+        containerColor = sheetBandColor
+    ) {
+        val listing = preview.listing
+        if (listing != null && !needsPassword && !preview.isLoading) {
             ArchiveExplorerRoute(
                 archive = archive,
                 password = preview.passwordUsed,
                 viewMode = viewMode,
                 elevationMode = elevationMode,
                 fallbackExtractDir = fallbackExtractDir,
-                initialListing = preview.listing,
+                initialListing = listing,
                 initialNotice = preview.securityNotice,
                 sortBy = sortBy,
                 sortAscending = sortAscending,
@@ -421,64 +414,53 @@ internal fun PreviewSheet(
                 modifier = Modifier.fillMaxHeight(0.88f),
                 onExitToFolder = { folder -> hideThen { onExitToFolder(folder) } }
             )
-        }
-    } else if (!preview.isLoading && !needsPassword && preview.error != null) {
-        val readError = preview.error
-        AlertDialog(
-            onDismissRequest = onDismiss,
-            icon = { Icon(AppSymbols.ErrorOutline, null) },
-            title = { Text(archive.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-            text = { Text(stringResource(readError)) },
-            confirmButton = {
-                TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_close)) }
+        } else {
+            var password by remember(archive, preview.error) { mutableStateOf("") }
+            fun unlock() {
+                if (password.isEmpty()) return
+                val entered = password
+                password = ""
+                onUnlock(entered)
             }
-        )
-    }
-    if (needsPassword) {
-        var password by remember(archive.absolutePath, preview.error) { mutableStateOf("") }
-        val isWrong = preview.error == R.string.browser_wrong_password
-        AlertDialog(
-            onDismissRequest = onDismiss,
-            icon = { Icon(AppSymbols.Lock, null) },
-            title = { Text(archive.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text(
-                        text = stringResource(
-                            if (isWrong) R.string.browser_wrong_password
-                            else R.string.browser_password_required
-                        ),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = if (isWrong) MaterialTheme.colorScheme.error
-                        else MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    PasswordField(
-                        value = password,
-                        onValueChange = { password = it },
-                        label = stringResource(R.string.word_password),
-                        isError = isWrong,
-                        onDone = {
-                            if (password.isNotEmpty()) {
-                                val entered = password
-                                password = ""
-                                onUnlock(entered)
-                            }
-                        }
-                    )
+            Column(
+                modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
+                    .padding(start = 24.dp, end = 24.dp, bottom = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(archive.name, style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (preview.isLoading) {
+                    Text(stringResource(R.string.browser_working_with_archive), style = MaterialTheme.typography.bodyMedium)
+                    LinearProgressIndicator(Modifier.fillMaxWidth())
+                } else {
+                    preview.error?.let { error ->
+                        Text(
+                            stringResource(error),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = if (error == R.string.browser_password_required)
+                                MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error
+                        )
+                    }
+                    if (needsPassword) {
+                        PasswordField(
+                            value = password,
+                            onValueChange = { password = it },
+                            label = stringResource(R.string.word_password),
+                            isError = preview.error == R.string.browser_wrong_password,
+                            onDone = ::unlock
+                        )
+                    }
                 }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        val entered = password
-                        password = ""
-                        onUnlock(entered)
-                    },
-                    enabled = password.isNotEmpty()
-                ) { Text(stringResource(R.string.browser_unlock)) }
-            },
-            dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_cancel)) } }
-        )
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
+                    TextButton(onClick = { hideThen(onDismiss) }) {
+                        Text(stringResource(if (preview.isLoading || needsPassword) R.string.action_cancel else R.string.action_close))
+                    }
+                    if (needsPassword && !preview.isLoading) {
+                        Button(onClick = ::unlock, enabled = password.isNotEmpty()) {
+                            Text(stringResource(R.string.browser_unlock))
+                        }
+                    }
+                }
+            }
+        }
     }
 }
-

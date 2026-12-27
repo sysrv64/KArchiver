@@ -12,18 +12,11 @@ import java.nio.file.LinkOption
 import java.nio.file.StandardCopyOption
 import java.util.UUID
 
-data class ElevatedEntry(
-    val file: File,
-    val isDirectory: Boolean,
-    val size: Long,
-    val modified: Long,
-    val mode: Int
-)
-
 data class ElevatedScopes(
     val androidData: Boolean = true,
     val systemPaths: Boolean = false,
-    val writeAccess: Boolean = true
+    val writeAccess: Boolean = true,
+    val excludeFromSearch: Boolean = false
 )
 
 object ElevatedPolicy {
@@ -111,6 +104,8 @@ interface ElevatedFS {
             )
         }
     }
+    /** A complete per-directory listing with authoritative no-follow metadata for sizing. */
+    suspend fun listForMeasurement(dir: File): List<ElevatedEntry>? = null
     suspend fun deleteRecursively(targets: List<File>): Boolean
     suspend fun mkdirs(dir: File): Boolean
     suspend fun chmod(path: File, mode: Int): Boolean

@@ -36,6 +36,17 @@ class MoltJournalAtomicBudgetTest {
         assertFalse(journal.hasPending())
     }
 
+    @Test fun boundsFreshAndRecoveryTrailerAllocationSeparately() {
+        val mib = 1024 * 1024
+        val heap = 32L * mib
+        // A fresh run already holds one copy. A restart must load both.
+        assertTrue(LowSpaceZipJournal.trailerFitsHeap(8 * mib, fresh = true, heap, 16L * mib))
+        assertFalse(LowSpaceZipJournal.trailerFitsHeap(8 * mib, fresh = false, heap, 16L * mib))
+        assertTrue(LowSpaceZipJournal.trailerFitsHeap(8 * mib, fresh = false, heap, 8L * mib))
+        // Never admit a fresh trailer that cannot fit after restart, even on an empty heap.
+        assertFalse(LowSpaceZipJournal.trailerFitsHeap(13 * mib, fresh = true, heap, 0L))
+    }
+
     @Test fun refusesExcessiveCountOrEscapedMetadataBeforeJournalWrites() {
         val overCount = (0..LowSpaceZipJournal.MAX_ATOMIC_OUTPUTS).asSequence().map { "file-$it" }
         val countFailure = runCatching { LowSpaceZipJournal.requireAtomicOutputBudget(overCount) }.exceptionOrNull()

@@ -9,6 +9,7 @@ import android.provider.DocumentsContract
 import android.system.ErrnoException
 import android.system.Os
 import android.system.OsConstants
+import com.kerneldroid.karchiver.data.space.SpaceStamp
 import java.io.EOFException
 import java.io.File
 import java.io.IOException
@@ -33,6 +34,12 @@ class SafLowSpaceArchiveAccess private constructor(
     override val identity: String = "saf:${uri.authority}:$device:$inode"
 
     override val length: Long get() = pinnedStat().st_size
+
+    override fun sourceModifiedMillis(): Long? =
+        runCatching { MoltFileTimes.sourceStatMillis(pinnedStat()) }.getOrNull()
+
+    internal fun spaceCheckStamp(): SpaceStamp? =
+        pinnedStat().moltSpaceCheckStamp()
 
     override fun verifyNamedSource(): Boolean = try {
         // A still-open RW FD and a successful read reopen do not prove the write grant
@@ -147,7 +154,7 @@ class SafLowSpaceArchiveAccess private constructor(
             syntheticArchivePath: File,
             writable: Boolean,
         ): SafLowSpaceArchiveAccess? {
-            if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.R) return null
+            if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.P) return null
             if (uri.scheme != "content") return null
             val grant = try {
                 if (DocumentsContract.isTreeUri(uri)) {
@@ -168,11 +175,7 @@ class SafLowSpaceArchiveAccess private constructor(
                 return null
             }
             return try {
-                val flags = Os.fcntlInt(pfd.fileDescriptor, OsConstants.F_GETFL, 0)
-                val mode = flags and OsConstants.O_ACCMODE
-                if (mode == OsConstants.O_WRONLY ||
-                    (writable && (mode != OsConstants.O_RDWR || (flags and OsConstants.O_APPEND) != 0))
-                ) {
+                if (!moltDescriptorModeAllows(moltDescriptorStatusFlags(pfd), writable)) {
                     pfd.close()
                     return null
                 }
