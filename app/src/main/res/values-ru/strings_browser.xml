@@ -187,6 +187,7 @@
       <string name="action_favorites_invert">Инвертировать избранное</string>
       <string name="browser_favorites_updated">Избранное обновлено</string>
       <string name="browser_pull_free_short">Свободно %1$s</string>
+    <string name="browser_pull_size_last_measured">Ранее: %1$s</string>
     <string name="browser_pull_size_at_least">≥ %1$s</string>
     <string name="browser_pull_size_unknown">Размер недоступен</string>
     <string name="browser_pull_size_skipped">Пропущено: %1$d</string>

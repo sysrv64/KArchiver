@@ -10,6 +10,8 @@ import com.kerneldroid.karchiver.data.storage.VolumeMonitor
 import com.kerneldroid.karchiver.presentation.storage.deepestVolumeFor
 import com.kerneldroid.karchiver.data.storage.loadAppVolumes
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -37,6 +39,7 @@ internal class SafVolumeController(
     private var safHelper: SafGrants? = null
     private var grantsJob: kotlinx.coroutines.Job? = null
     private var forcedSafJob: kotlinx.coroutines.Job? = null
+    private var readScopeChanged: (() -> Unit)? = null
 
     fun bind(
         ctx: Context,
@@ -46,15 +49,21 @@ internal class SafVolumeController(
         onReadGrantsChanged: () -> Unit
     ) {
         volumeMonitor?.stop()
+        this.readScopeChanged = onReadGrantsChanged
         volumeMonitor = VolumeMonitor(ctx) { newVolumes ->
-            volumes.value = newVolumes
-            repo.safVolumes = newVolumes
-            try {
-                val current = currentDirProvider()
-                if (!current.exists()) {
-                    onCurrentDirMissing(deepestVolumeFor(current, newVolumes)?.root ?: rootDir)
+            scope.launch {
+                val changed = repo.safVolumes != newVolumes
+                volumes.value = newVolumes
+                repo.safVolumes = newVolumes
+                if (changed) onReadGrantsChanged()
+                try {
+                    val current = currentDirProvider()
+                    val exists = withContext(Dispatchers.IO) { current.exists() }
+                    if (!exists && currentDirProvider() == current) {
+                        onCurrentDirMissing(deepestVolumeFor(current, newVolumes)?.root ?: rootDir)
+                    }
+                } catch (_: Exception) {
                 }
-            } catch (_: Exception) {
             }
         }
         volumeMonitor?.start()
@@ -86,8 +95,11 @@ internal class SafVolumeController(
     fun refreshVolumes(ctx: Context?) {
         val context = ctx ?: return
         scope.launch {
-            volumes.value = loadAppVolumes(context)
-            repo.safVolumes = volumes.value
+            val loaded = loadAppVolumes(context)
+            val changed = repo.safVolumes != loaded
+            volumes.value = loaded
+            repo.safVolumes = loaded
+            if (changed) readScopeChanged?.invoke()
         }
     }
 
@@ -137,5 +149,6 @@ internal class SafVolumeController(
     fun stop() {
         volumeMonitor?.stop()
         volumeMonitor = null
+        readScopeChanged = null
     }
 }

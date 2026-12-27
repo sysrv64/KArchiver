@@ -36,13 +36,24 @@ class BrowserPullMeasurementInstrumentedTest {
                 val vm = ViewModelProvider(owner, ViewModelProvider.NewInstanceFactory())[BrowserViewModel::class.java]
                 vm.initialize(root.absolutePath, hideHidden = false, appContext = context)
                 vm.ensureFolderSize(root, forceRecompute = true) // drag enters the information threshold
-                vm.refresh(pullToRefresh = true) // release: do not replace the in-flight scan
+                vm.refresh(pullToRefresh = true, reusePullMeasurement = true) // release: reuse the gesture's scan
                 val result = withTimeout(10_000) { vm.folderSize.first {
                     it.path == root.absolutePath && it.bytes != null && !it.isCalculating
                 } }
                 assertEquals(8193L, result.bytes)
                 assertEquals(0, result.skipped)
                 assertFalse(result.limited)
+                // A new gesture must revalidate even when the folder timestamps are unchanged.
+                val file = File(nested, "sample.bin")
+                val oldTime = Files.getLastModifiedTime(nested.toPath())
+                file.writeBytes(ByteArray(16389))
+                Files.setLastModifiedTime(nested.toPath(), oldTime)
+                vm.ensureFolderSize(root, forceRecompute = true)
+                assertTrue(vm.folderSize.value.isCalculating)
+                val updated = withTimeout(10_000) { vm.folderSize.first {
+                    it.path == root.absolutePath && !it.isCalculating && it.bytes != null
+                } }
+                assertEquals(16389L, updated.bytes)
             }
         } finally {
             withContext(Dispatchers.Main) { owner.viewModelStore.clear() }

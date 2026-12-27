@@ -160,6 +160,7 @@
       <string name="action_favorites_invert">反转收藏状态</string>
       <string name="browser_favorites_updated">收藏已更新</string>
       <string name="browser_pull_free_short">可用 %1$s</string>
+    <string name="browser_pull_size_last_measured">上次测量：%1$s</string>
     <string name="browser_pull_size_at_least">≥ %1$s</string>
     <string name="browser_pull_size_unknown">无法确定大小</string>
     <string name="browser_pull_size_skipped">已跳过：%1$d</string>

@@ -25,6 +25,8 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -68,11 +70,14 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.isAltPressed
@@ -147,8 +152,8 @@ fun BrowserScreen(
     LaunchedEffect(dualMode) { vm.setDualModeEnabled(dualMode) }
     val splitEnabled = dualMode && pair.inactive != null
     val folderSize by vm.folderSize.collectAsStateWithLifecycle()
-    var retainPullResult by remember(state.currentDir) { mutableStateOf(false) }
-    var measurementStartedByDrag by remember(state.currentDir) { mutableStateOf(false) }
+    var pullFingerHeld by remember(state.currentDir, pair.active) { mutableStateOf(false) }
+    var measurementStartedByDrag by remember(state.currentDir, pair.active) { mutableStateOf(false) }
     val tasks by vm.tasks.collectAsStateWithLifecycle()
     val activeTaskCount by vm.activeTaskCount.collectAsStateWithLifecycle()
     val progressTaskId by vm.progressTaskId.collectAsStateWithLifecycle()
@@ -445,12 +450,10 @@ fun BrowserScreen(
         return true
     }
 
-    fun refreshFolder() {
+    fun refreshFolder(fromPull: Boolean = false) {
         if (!refreshing && !state.isLoading) {
             haptics.performHapticFeedback(HapticFeedbackType.Confirm)
-            retainPullResult = true
-            if (!measurementStartedByDrag) vm.ensureFolderSize(state.currentDir, forceRecompute = true)
-            vm.refresh(pullToRefresh = true)
+            vm.refresh(pullToRefresh = true, reusePullMeasurement = fromPull && measurementStartedByDrag)
         }
     }
 
@@ -661,7 +664,7 @@ fun BrowserScreen(
                                         }
                                     },
                                     onToggleSearch = { searchActive = true },
-                                    onRefresh = if (adaptive.isMediumOrExpanded) ::refreshFolder else null,
+                                    onRefresh = if (adaptive.isMediumOrExpanded) ({ refreshFolder() }) else null,
                                     refreshEnabled = !refreshing && !state.isLoading,
                                     onOpenSort = { showSortSheet = true },
                                     showProgress = activeTaskCount > 0 && !dialogVisible,
@@ -920,22 +923,37 @@ fun BrowserScreen(
                 }
             }
             val flashingFilePath = reveal?.takeIf { it.revision == flashingFileRevision }?.path
-            val draggingForInfo = pullRefreshState.distanceFraction > 0.08f
             val matchingSize = folderSize.path == state.currentDir.absolutePath
-            val showPullInfo = state.accessIssue == null && (draggingForInfo || refreshing || retainPullResult)
-            LaunchedEffect(draggingForInfo, state.currentDir, state.accessIssue) {
-                if (!draggingForInfo) measurementStartedByDrag = false
-                else if (state.accessIssue == null && !refreshing && !measurementStartedByDrag) {
-                    measurementStartedByDrag = true
+            val draggingForInfo = shouldShowPullMeasurement(
+                pullFingerHeld, pullRefreshState.distanceFraction, refreshing, state.accessIssue != null
+            )
+            // The pointer observer (not distanceFraction's release animation) owns visibility.
+            // Starting/finishing background measurement never mounts the card on its own.
+            LaunchedEffect(draggingForInfo, state.currentDir, pair.active) {
+                if (draggingForInfo && !measurementStartedByDrag) {
                     vm.ensureFolderSize(state.currentDir, forceRecompute = true)
+                    measurementStartedByDrag = true
                 }
             }
-            // The directory listing usually ends before a recursive scan. Keep its result
-            // visible after release for a full reading interval, not just the refresh animation.
-            LaunchedEffect(retainPullResult, matchingSize, folderSize.isCalculating, refreshing, state.accessIssue) {
-                if (retainPullResult && matchingSize && !folderSize.isCalculating && !refreshing) {
-                    delay(4_000L)
-                    retainPullResult = false
+            val showPullInfo = draggingForInfo && measurementStartedByDrag
+            val latestRefreshing = rememberUpdatedState(refreshing)
+            val observePullPointer = Modifier.pointerInput(pullRefreshState, state.currentDir, pair.active) {
+                try {
+                    awaitEachGesture {
+                        awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                        // A second tap during the first gesture's return animation isn't a new pull.
+                        pullFingerHeld = !latestRefreshing.value && pullRefreshState.distanceFraction <= 0.08f
+                        measurementStartedByDrag = false
+                        try {
+                            do {
+                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                            } while (event.changes.any { it.pressed })
+                        } finally {
+                            pullFingerHeld = false
+                        }
+                    }
+                } finally {
+                    pullFingerHeld = false
                 }
             }
             Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
@@ -960,6 +978,7 @@ fun BrowserScreen(
                         isCalculatingSize = !matchingSize || folderSize.isCalculating,
                         skipped = if (matchingSize) folderSize.skipped else 0,
                         limited = matchingSize && folderSize.limited,
+                        lastMeasuredBytes = if (matchingSize) folderSize.lastMeasuredBytes else null,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp).testTag(BrowserPullInfoTag)
                     )
                 }
@@ -967,9 +986,9 @@ fun BrowserScreen(
             Box(Modifier.fillMaxWidth().weight(1f)) {
                 PullToRefreshBox(
                     isRefreshing = refreshing,
-                    onRefresh = ::refreshFolder,
+                    onRefresh = { refreshFolder(fromPull = true) },
                     state = pullRefreshState,
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier.fillMaxSize().then(observePullPointer),
                     indicator = {
                         PullToRefreshDefaults.LoadingIndicator(
                             state = pullRefreshState,

@@ -71,7 +71,8 @@ data class FolderSizeState(
     val bytes: Long? = null,
     val isCalculating: Boolean = false,
     val skipped: Int = 0,
-    val limited: Boolean = false
+    val limited: Boolean = false,
+    val lastMeasuredBytes: Long? = null
 )
 
 data class BrowserUiState(

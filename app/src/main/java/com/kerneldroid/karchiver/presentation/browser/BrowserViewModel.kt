@@ -30,6 +30,8 @@ import com.kerneldroid.karchiver.data.archive.TaskManager
 import com.kerneldroid.karchiver.data.compressionLevel
 import com.kerneldroid.karchiver.data.defaultCompressFormatEnum
 import com.kerneldroid.karchiver.data.elevation.ElevatedFS
+import com.kerneldroid.karchiver.data.elevation.ElevatedPolicy
+import com.kerneldroid.karchiver.data.elevation.ElevatedScopes
 import com.kerneldroid.karchiver.data.elevation.elevationEngineFor
 import com.kerneldroid.karchiver.data.elevation.isAndroidSystemPath
 import com.kerneldroid.karchiver.data.elevation.isAndroidDataOrObbPath
@@ -51,6 +53,7 @@ import com.kerneldroid.karchiver.data.trash.TrashRepository
 import com.kerneldroid.karchiver.data.watch.DirectoryWatcher
 import com.kerneldroid.karchiver.presentation.storage.deepestVolumeFor
 import java.io.File
+import java.io.IOException
 import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -62,6 +65,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 private const val SEARCH_DEBOUNCE_MILLIS = 300L
@@ -141,6 +145,8 @@ class BrowserViewModel(
         searchJob?.cancel()
         searchGate = null
         searchJob = null
+        ++folderSizeRequest
+        activeFolderSizeKey = null
         folderSizeJob?.cancel()
         folderSizeJob = null
         selectedSizeJob?.cancel()
@@ -254,7 +260,56 @@ class BrowserViewModel(
     private var folderSizeJob: Job? = null
     private var selectedSizeJob: Job? = null
     @Volatile private var folderSizeRefreshNonce: Long = 0L
-    private val folderSizeCache = LinkedHashMap<Pair<String, Long>, Long>(16, 0.75f, true)
+    // One independent bounded walk at a time. Its workers share an IO dispatcher budget;
+    // multiple gestures/selection updates cannot multiply the storage thread count.
+    private val sizeDispatcher = Dispatchers.IO.limitedParallelism(FOLDER_SCAN_WORKERS)
+    private val sizeScanMutex = Mutex()
+    @Volatile private var folderSizeRequest = 0L
+    private var activeFolderSizeKey: SizeCacheKey? = null
+    private var folderSizePolicyKey: SizeAuthority? = null
+    private val folderSizeCache = FolderObservationCache<SizeCacheKey>()
+
+    private data class SizeAuthority(
+        val elevationMode: String,
+        val systemBrowsing: Boolean,
+        val hideHidden: Boolean,
+        val scopes: ElevatedScopes,
+        val safFallback: Boolean,
+        val forced: Set<String>,
+        val grants: Map<String, Uri>,
+        val volumes: List<AppVolume>,
+        val allFiles: Boolean
+    )
+    private data class SizeCacheKey(val path: String, val authority: SizeAuthority)
+
+    private fun sizeAuthority(): SizeAuthority {
+        val state = _state.value
+        return SizeAuthority(state.elevationMode, state.systemBrowsing, state.hideHidden,
+            repo.elevatedScopes ?: ElevatedPolicy.currentScopes(), repo.safAutoFallback,
+            repo.safPreferredVolumes.toSet(), safGrants.value.toMap(), repo.safVolumes.toList(),
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+                appCtx?.checkSelfPermission(android.Manifest.permission.READ_EXTERNAL_STORAGE) ==
+                    android.content.pm.PackageManager.PERMISSION_GRANTED
+            } else runCatching { Environment.isExternalStorageManager() }.getOrDefault(false))
+    }
+
+    private fun measurementRootIdentity(dir: File): Any? =
+        localFolderIdentity(dir) ?: runCatching {
+            val stat = android.system.Os.lstat(dir.canonicalPath)
+            if (android.system.OsConstants.S_ISDIR(stat.st_mode)) stat.st_dev to stat.st_ino else null
+        }.getOrNull()
+
+    private fun verifyFolderAuthority(expected: SizeAuthority): Boolean =
+        sizeAuthority() == expected
+
+    private fun folderCacheKey(dir: File): SizeCacheKey {
+        val authority = sizeAuthority()
+        if (folderSizePolicyKey != authority) {
+            folderSizeCache.clear()
+            folderSizePolicyKey = authority
+        }
+        return SizeCacheKey(dir.absolutePath, authority)
+    }
 
     private var cachedDirPath: String? = null
     private var cachedDirItems: List<FileItem>? = null
@@ -480,39 +535,61 @@ class BrowserViewModel(
     }
 
     fun ensureFolderSize(dir: File = _state.value.currentDir, forceRecompute: Boolean = false) {
-        val path = dir.absolutePath
-        // Releasing a pull refreshes the list, not the scan that the drag already started.
-        if (folderSizeJob?.isActive == true && _folderSize.value.path == path) return
-        if (!forceRecompute && _folderSize.value.let { it.path == path && it.bytes != null }) return
-        if (forceRecompute) invalidateFolderSize()
+        if (dir != _state.value.currentDir) return
+        val key = folderCacheKey(dir)
+        val current = _folderSize.value
+        if (!shouldRequestFolderMeasurement(activeFolderSizeKey == key,
+            folderSizeJob?.isActive == true, current.bytes != null && !current.isCalculating, forceRecompute)
+        ) return
+        val request = ++folderSizeRequest
         val nonce = folderSizeRefreshNonce
-        val cacheKey = path to nonce
-        val cached = synchronized(folderSizeCache) { folderSizeCache[cacheKey] }
         folderSizeJob?.cancel()
-        if (cached != null) {
-            _folderSize.value = FolderSizeState(path, bytes = cached)
-            return
-        }
-        _folderSize.value = FolderSizeState(path, isCalculating = true)
-        folderSizeJob = viewModelScope.launch(Dispatchers.IO) {
-            val measured = calculateRecursiveFolderSize(dir) { progress ->
-                // Atomic path + generation check prevents an invalidated scan's late update.
-                _folderSize.update { previous ->
-                    if (nonce == folderSizeRefreshNonce && previous.path == path && previous.isCalculating)
-                        previous.copy(bytes = progress.bytes, skipped = progress.skipped) else previous
+        activeFolderSizeKey = key
+        _folderSize.value = FolderSizeState(path = key.path, isCalculating = true)
+        folderSizeJob = viewModelScope.launch(sizeDispatcher) {
+            val identity = measurementRootIdentity(dir)
+            val previous = folderSizeCache.previous(key, identity, SystemClock.elapsedRealtime())
+            if (previous != null && request == folderSizeRequest && nonce == folderSizeRefreshNonce &&
+                verifyFolderAuthority(key.authority)) {
+                _folderSize.update { state ->
+                    if (request == folderSizeRequest && nonce == folderSizeRefreshNonce &&
+                        state.path == key.path && state.isCalculating
+                    ) state.copy(lastMeasuredBytes = previous.bytes) else state
                 }
             }
-            withContext(Dispatchers.Main.immediate) {
-                if (nonce == folderSizeRefreshNonce && _state.value.currentDir.absolutePath == path) {
-                    measured.exactBytes?.let { exact ->
-                        synchronized(folderSizeCache) {
-                            folderSizeCache[cacheKey] = exact
-                            if (folderSizeCache.size > 32) folderSizeCache.entries.iterator().run { next(); remove() }
+            var observation: FolderScanObservation? = null
+            val measured = sizeScanMutex.withLock {
+                calculateRecursiveFolderSize(dir, key.authority, previous?.directoryHints.orEmpty(),
+                    onObservation = { observation = it },
+                    onProgress = { progress ->
+                        _folderSize.update { state ->
+                            if (request == folderSizeRequest && nonce == folderSizeRefreshNonce &&
+                                state.path == key.path && state.isCalculating
+                            ) state.copy(bytes = progress.bytes, skipped = progress.skipped,
+                                limited = progress.limited) else state
                         }
-                    }
-                    _folderSize.value = FolderSizeState(path, measured.bytes,
-                        skipped = measured.skipped, limited = measured.limited)
+                    })
+            }
+            val afterIdentity = measurementRootIdentity(dir)
+            withContext(Dispatchers.Main.immediate) {
+                if (request != folderSizeRequest || nonce != folderSizeRefreshNonce ||
+                    _state.value.currentDir.absolutePath != key.path
+                ) return@withContext
+                if (!verifyFolderAuthority(key.authority)) {
+                    activeFolderSizeKey = null
+                    _folderSize.value = FolderSizeState(path = key.path)
+                    return@withContext
                 }
+                val stable = identity != null && identity == afterIdentity
+                val result = if (identity != null && !stable) {
+                    measured.copy(bytes = 0L, skipped = measured.skipped + 1)
+                } else measured
+                observation?.let {
+                    folderSizeCache.store(key, afterIdentity.takeIf { stable }, SystemClock.elapsedRealtime(),
+                        it.copy(measured = result))
+                }
+                _folderSize.value = FolderSizeState(key.path, result.bytes,
+                    skipped = result.skipped, limited = result.limited)
             }
         }
     }
@@ -524,7 +601,6 @@ class BrowserViewModel(
             _selectedSize.value = SelectedSizeState()
             return
         }
-        // Do not publish stale rows while a new authorized directory view is loading.
         if (_state.value.isLoading) {
             _selectedSize.value = SelectedSizeState(bytes = null, isCalculating = true)
             return
@@ -532,35 +608,27 @@ class BrowserViewModel(
         val filesTotal = items.asSequence().filterNot { it.isDirectory }
             .fold<FileItem, Long?>(0L) { total, item -> addFolderSizes(total, item.size) }
         val dirs = items.filter { it.isDirectory }.map { it.file }
-        val nonce: Long
-        var knownTotal = filesTotal
-        val missingDirs = ArrayList<File>(dirs.size)
-        synchronized(folderSizeCache) {
-            nonce = folderSizeRefreshNonce
-            for (dir in dirs) {
-                val cached = folderSizeCache[dir.absolutePath to nonce]
-                if (cached != null) knownTotal = addFolderSizes(knownTotal, cached) else missingDirs.add(dir)
-            }
-        }
-        if (knownTotal == null || missingDirs.isEmpty()) {
-            _selectedSize.value = SelectedSizeState(bytes = knownTotal)
+        if (filesTotal == null || dirs.isEmpty()) {
+            _selectedSize.value = SelectedSizeState(bytes = filesTotal)
             return
         }
-        _selectedSize.value = SelectedSizeState(bytes = knownTotal, isCalculating = true)
+        val nonce = folderSizeRefreshNonce
+        val authority = sizeAuthority()
+        _selectedSize.value = SelectedSizeState(bytes = filesTotal, isCalculating = true)
         selectedSizeJob = viewModelScope.launch {
-            var running = knownTotal
-            for (dir in missingDirs) {
+            var running = filesTotal
+            for (dir in dirs) {
                 coroutineContext.ensureActive()
-                val dirBytes = withContext(Dispatchers.IO) { calculateRecursiveFolderSize(dir).exactBytes }
-                if (nonce != folderSizeRefreshNonce) return@launch
-                running = addFolderSizes(running, dirBytes)
-                if (running == null || dirBytes == null) break
-                synchronized(folderSizeCache) {
-                    folderSizeCache[dir.absolutePath to nonce] = dirBytes
-                    if (folderSizeCache.size > 32) {
-                        folderSizeCache.entries.firstOrNull()?.key?.let { folderSizeCache.remove(it) }
-                    }
+                // Historical folder observations do not establish an exact selection size.
+                val dirBytes = withContext(sizeDispatcher) {
+                    sizeScanMutex.withLock { calculateRecursiveFolderSize(dir, authority).exactBytes }
                 }
+                if (nonce != folderSizeRefreshNonce || sizeAuthority() != authority) {
+                    _selectedSize.value = SelectedSizeState(bytes = null)
+                    return@launch
+                }
+                running = addFolderSizes(running, dirBytes)
+                if (running == null) break
                 _selectedSize.value = SelectedSizeState(bytes = running, isCalculating = true)
             }
             _selectedSize.value = SelectedSizeState(bytes = running)
@@ -568,9 +636,15 @@ class BrowserViewModel(
     }
 
     internal fun invalidateFolderSize(recompute: Boolean = false) {
-        synchronized(folderSizeCache) {
-            folderSizeRefreshNonce++
+        folderSizeRefreshNonce++
+        ++folderSizeRequest
+        activeFolderSizeKey = null
+        // Scope changes remove all historical observations. Ordinary file mutations retain
+        // last observed local values only as historical hints, never as current totals.
+        val authority = sizeAuthority()
+        if (folderSizePolicyKey != authority) {
             folderSizeCache.clear()
+            folderSizePolicyKey = authority
         }
         folderSizeJob?.cancel()
         folderSizeJob = null
@@ -579,46 +653,56 @@ class BrowserViewModel(
         _selectedSize.value = SelectedSizeState(bytes = null)
         _selectedSizeRevision.value++
         val dir = _state.value.currentDir
-        if (recompute) {
-            ensureFolderSize(dir, forceRecompute = false)
-        } else {
-            _folderSize.value = FolderSizeState(path = dir.absolutePath, bytes = null, isCalculating = false)
-        }
+        if (recompute) ensureFolderSize(dir, forceRecompute = true)
+        else _folderSize.value = FolderSizeState(path = dir.absolutePath)
     }
 
     private suspend fun calculateRecursiveFolderSize(
-        root: File, onProgress: (FolderMeasurement) -> Unit = {}
+        root: File,
+        authority: SizeAuthority,
+        priorDirectories: Set<String> = emptySet(),
+        onObservation: (FolderScanObservation) -> Unit = {},
+        onProgress: (FolderMeasurement) -> Unit = {}
     ): FolderMeasurement {
-        val engine = elevationEngine()
+        val engine = elevationEngineFor(authority.elevationMode)
+        fun authorityStillMatches(): Boolean = _state.value.elevationMode == authority.elevationMode &&
+            _state.value.systemBrowsing == authority.systemBrowsing && _state.value.hideHidden == authority.hideHidden &&
+            (repo.elevatedScopes ?: ElevatedPolicy.currentScopes()) == authority.scopes &&
+            repo.safAutoFallback == authority.safFallback && repo.safPreferredVolumes == authority.forced &&
+            repo.safVolumes == authority.volumes && safGrants.value == authority.grants
         return scanBrowserFolder(
             root = root,
             routeFor = { dir ->
+                if (!authorityStillMatches()) throw IOException("Storage authority changed")
                 when {
-                    repo.useSafFirst(dir) -> SizeReadRoute.SAF
+                    authority.forced.isNotEmpty() && repo.useSafFirst(dir) -> SizeReadRoute.SAF
                     Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
                         isAndroidDataOrObbPath(dir.absolutePath) && !isOwnAppExternalDataPath(dir.absolutePath) ->
                         SizeReadRoute.SCOPED
-                    engine != null && _state.value.systemBrowsing && isAndroidSystemPath(dir.absolutePath) &&
+                    engine != null && authority.systemBrowsing && isAndroidSystemPath(dir.absolutePath) &&
                         repo.canUseElevatedForPath(dir.absolutePath, write = false) -> SizeReadRoute.SCOPED
                     else -> SizeReadRoute.LOCAL
                 }
             },
             readGranted = { dir, route ->
-                val entries = if (route != SizeReadRoute.SAF && engine != null &&
-                    repo.canUseElevatedForPath(dir.absolutePath, write = false)
-                ) engine.listForMeasurement(dir) else null
-                entries?.asSequence()?.map {
-                    // Never follow links or traverse a names-only response as if it were stat.
-                    FolderSizeChild(it.file, when {
-                        it.symbolicLink == null -> -1L
-                        it.isDirectory -> null
-                        else -> it.size
-                    }, skipLink = it.symbolicLink == true)
-                } ?: repo.safItemsFor(dir, requireFileSizes = true)?.asSequence()?.map {
-                    FolderSizeChild(it.file, if (it.isDirectory) null else it.size)
+                if (!authorityStillMatches()) null else {
+                    val entries = if (route != SizeReadRoute.SAF && engine != null &&
+                        repo.canUseElevatedForPath(dir.absolutePath, write = false)
+                    ) engine.listForMeasurement(dir) else null
+                    entries?.asSequence()?.map {
+                        FolderSizeChild(it.file, when {
+                            it.symbolicLink == null -> -1L
+                            it.isDirectory -> null
+                            else -> it.size
+                        }, skipLink = it.symbolicLink == true)
+                    } ?: repo.safItemsFor(dir, requireFileSizes = true)?.asSequence()?.map {
+                        FolderSizeChild(it.file, if (it.isDirectory) null else it.size)
+                    }
                 }
             },
-            onProgress = onProgress
+            onProgress = onProgress,
+            priorDirectories = priorDirectories,
+            onObservation = onObservation
         )
     }
 
@@ -673,6 +757,7 @@ class BrowserViewModel(
     fun setHideHidden(value: Boolean) {
         if (_state.value.hideHidden == value) return
         _state.value = _state.value.copy(hideHidden = value, fileReveal = null)
+        invalidateFolderSize()
         refresh()
     }
 
@@ -750,7 +835,8 @@ class BrowserViewModel(
         }
     }
 
-    fun refresh(silent: Boolean = false, pullToRefresh: Boolean = false, refreshOther: Boolean = true) {
+    fun refresh(silent: Boolean = false, pullToRefresh: Boolean = false, refreshOther: Boolean = true,
+        reusePullMeasurement: Boolean = false) {
         val s = _state.value
         val token = ++loadToken
         searchJob?.cancel()
@@ -787,7 +873,7 @@ class BrowserViewModel(
         )
         if (pullToRefresh) {
             _refreshing.value = true
-            ensureFolderSize(s.currentDir)
+            ensureFolderSize(s.currentDir, forceRecompute = !reusePullMeasurement)
         }
         fun selectionFor(current: BrowserUiState, list: List<FileItem>): Set<String> =
             if (current.isSelectionMode) {
@@ -975,6 +1061,7 @@ class BrowserViewModel(
     fun setSystemBrowsing(value: Boolean) {
         if (_state.value.systemBrowsing == value) return
         _state.value = _state.value.copy(systemBrowsing = value, fileReveal = null)
+        invalidateFolderSize()
         refresh()
     }
 
@@ -1036,8 +1123,11 @@ class BrowserViewModel(
         ++paneGeneration
         cachedDirPath = null
         cachedDirItems = null
+        ++folderSizeRequest
+        activeFolderSizeKey = null
         folderSizeJob?.cancel()
         folderSizeJob = null
+        _folderSize.value = FolderSizeState()
         _state.update {
             it.copy(
                 currentDir = dir, selected = emptySet(), isSelectionMode = false, query = "",

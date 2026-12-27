@@ -169,6 +169,7 @@
       <string name="action_favorites_invert">Invert favorites</string>
       <string name="browser_favorites_updated">Favorites updated</string>
       <string name="browser_pull_free_short">%1$s free</string>
+    <string name="browser_pull_size_last_measured">Last: %1$s</string>
     <string name="browser_pull_size_at_least">≥ %1$s</string>
     <string name="browser_pull_size_unknown">Size unavailable</string>
     <string name="browser_pull_size_skipped">Skipped: %1$d</string>

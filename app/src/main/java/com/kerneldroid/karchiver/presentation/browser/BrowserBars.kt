@@ -562,6 +562,7 @@ internal fun FolderPullInfoCard(
     isCalculatingSize: Boolean,
     skipped: Int,
     limited: Boolean,
+    lastMeasuredBytes: Long? = null,
     modifier: Modifier = Modifier
 ) {
     val (folderCount, fileCount, archiveCount) = remember(items) {
@@ -648,6 +649,8 @@ internal fun FolderPullInfoCard(
                         val sizeText = when {
                             (isCalculatingSize || limited || skipped > 0) && (folderSizeBytes ?: 0) > 0 ->
                                 stringResource(R.string.browser_pull_size_at_least, formatBytes(requireNotNull(folderSizeBytes)))
+                            isCalculatingSize && lastMeasuredBytes != null ->
+                                stringResource(R.string.browser_pull_size_last_measured, formatBytes(lastMeasuredBytes))
                             isCalculatingSize -> stringResource(R.string.browser_pull_folder_size_calculating)
                             limited || skipped > 0 || folderSizeBytes == null ->
                                 stringResource(R.string.browser_pull_size_unknown)
