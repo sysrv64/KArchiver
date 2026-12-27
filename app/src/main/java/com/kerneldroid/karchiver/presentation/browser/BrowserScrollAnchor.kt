@@ -11,8 +11,8 @@ import com.kerneldroid.karchiver.data.SortBy
 import com.kerneldroid.karchiver.data.TypeFilter
 import kotlinx.coroutines.flow.collect
 
-private data class BrowserScrollScope(val folder: String, val query: String)
-private data class BrowserScrollContext(
+internal data class BrowserScrollScope(val folder: String, val query: String)
+internal data class BrowserScrollContext(
     val scope: BrowserScrollScope,
     val layout: BrowserScrollLayout,
     val type: TypeFilter,
@@ -22,9 +22,11 @@ private data class BrowserScrollContext(
     val foldersFirst: Boolean,
     val hideHidden: Boolean,
     val compactRows: Boolean,
+    val hasHeader: Boolean,
+    val hasParent: Boolean,
 )
 
-private class BrowserScrollMemory {
+internal class BrowserScrollMemory {
     var active: BrowserScrollContext? = null
     private val records = LinkedHashMap<BrowserScrollScope, BrowserScrollAnchor>(24, 0.75f, true)
     fun anchor(scope: BrowserScrollScope) = records[scope]
@@ -49,8 +51,8 @@ internal fun KeepBrowserScrollAnchor(
     list: LazyListState,
     grid: LazyGridState,
     tablet: LazyGridState,
+    memory: BrowserScrollMemory = remember { BrowserScrollMemory() },
 ) {
-    val memory = remember { BrowserScrollMemory() }
     val paths = remember(state.items) { state.items.map { it.file.absolutePath } }
     val layout = when {
         state.viewMode != ViewMode.LIST -> BrowserScrollLayout.TILE_GRID
@@ -59,12 +61,12 @@ internal fun KeepBrowserScrollAnchor(
     }
     val scope = BrowserScrollScope(state.currentDir.absolutePath, state.query)
     val context = BrowserScrollContext(scope, layout, state.typeFilter, state.quickFilter, state.sortBy,
-        state.ascending, state.foldersFirst, state.hideHidden, LocalCompactBrowserRows.current)
+        state.ascending, state.foldersFirst, state.hideHidden, LocalCompactBrowserRows.current, hasHeader, hasParent)
     val prefix = browserFileRowPrefix(hasHeader, hasParent)
     // A normal refresh temporarily displays the old dataset; a deep search publishes valid partial rows.
     val ready = !state.isLoading || (state.searchDeep && state.searchPhase != null && paths.isNotEmpty())
     val explicitReveal = state.fileReveal?.pending == true
-    LaunchedEffect(enabled, context, paths, prefix, ready, explicitReveal) {
+    LaunchedEffect(enabled, context, paths, prefix, ready, explicitReveal, memory, list, grid, tablet) {
         if (!enabled) {
             memory.clear()
             return@LaunchedEffect

@@ -129,6 +129,7 @@ fun BrowserScreen(
     equalShapes: Boolean = false,
     saveIncomingArchives: Boolean = false,
     smartBrowserScroll: Boolean = true,
+    dualMode: Boolean = false,
     externalFile: File? = null,
     onExternalHandled: () -> Unit = {},
     moltRecoveryRequest: PendingLowSpaceJob? = null,
@@ -142,6 +143,9 @@ fun BrowserScreen(
     val quoteCopyPath = LocalQuoteCopyPath.current
     val state by vm.state.collectAsStateWithLifecycle()
     val refreshing by vm.refreshing.collectAsStateWithLifecycle()
+    val pair by vm.dualBrowser.collectAsStateWithLifecycle()
+    LaunchedEffect(dualMode) { vm.setDualModeEnabled(dualMode) }
+    val splitEnabled = dualMode && pair.inactive != null
     val folderSize by vm.folderSize.collectAsStateWithLifecycle()
     var retainPullResult by remember(state.currentDir) { mutableStateOf(false) }
     var measurementStartedByDrag by remember(state.currentDir) { mutableStateOf(false) }
@@ -156,6 +160,9 @@ fun BrowserScreen(
     val preview by vm.preview.collectAsStateWithLifecycle()
     val verify by vm.verify.collectAsStateWithLifecycle()
     val volumes by vm.volumes.collectAsStateWithLifecycle()
+    LaunchedEffect(volumes, splitEnabled) {
+        if (splitEnabled) vm.refreshInactivePane()
+    }
     val grantRequest by vm.grantRequest.collectAsStateWithLifecycle()
     val defaultCompressFormat by vm.defaultCompressFormat.collectAsStateWithLifecycle()
     val searchHistory by vm.searchHistory.collectAsStateWithLifecycle()
@@ -294,12 +301,24 @@ fun BrowserScreen(
         .clickable(interactionSource = null, indication = null) { fabMenuExpanded = false }
     var fabMenuHeight by remember { mutableIntStateOf(0) }
     var fabMenuCollapsedHeight by remember { mutableIntStateOf(Int.MAX_VALUE) }
-    val pullRefreshState = rememberPullToRefreshState()
-    val listState = rememberLazyListState()
-    val gridState = rememberLazyGridState()
-    val tabletGridState = rememberLazyGridState()
+    val aPull = rememberPullToRefreshState()
+    val bPull = rememberPullToRefreshState()
+    val pullRefreshState = if (pair.active == BrowserPane.A) aPull else bPull
+    val aList = rememberLazyListState()
+    val aGrid = rememberLazyGridState()
+    val aTablet = rememberLazyGridState()
+    val bList = rememberLazyListState()
+    val bGrid = rememberLazyGridState()
+    val bTablet = rememberLazyGridState()
+    val aMemory = remember { BrowserScrollMemory() }
+    val bMemory = remember { BrowserScrollMemory() }
+    val activeA = pair.active == BrowserPane.A
+    val listState = if (activeA) aList else bList
+    val gridState = if (activeA) aGrid else bGrid
+    val tabletGridState = if (activeA) aTablet else bTablet
+    val paneMemory = if (activeA) aMemory else bMemory
     val adaptive = rememberAdaptiveLayoutInfo()
-    val showScrollTop by remember {
+    val showScrollTop by remember(listState, gridState, tabletGridState) {
         derivedStateOf {
             when {
                 state.viewMode == ViewMode.LIST && adaptive.isExpanded -> tabletGridState.firstVisibleItemIndex > 3
@@ -323,6 +342,10 @@ fun BrowserScreen(
     }
     val allSelectedAreArchives = selectedItems.isNotEmpty() && selectedArchives.size == selectedItems.size
 
+    val renderedPane = pair.active
+    val renderedDirectory = state.currentDir
+    fun activeRowsStillCurrent(): Boolean =
+        vm.isActiveBrowserPane(renderedPane, renderedDirectory)
     fun openItem(item: FileItem) {
         when {
             state.isSelectionMode -> vm.toggleSelect(item.file.absolutePath)
@@ -337,21 +360,20 @@ fun BrowserScreen(
 
     val handleItemClick: (FileItem) -> Unit = { item ->
         haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
-        if (state.isSelectionMode) {
-            vm.toggleSelect(item.file.absolutePath)
-        } else {
-            openItem(item)
+        if (activeRowsStillCurrent()) {
+            if (state.isSelectionMode) vm.toggleSelect(item.file.absolutePath) else openItem(item)
         }
     }
 
     val handleItemLongClick: (FileItem) -> Unit = { item ->
         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-        vm.toggleSelect(item.file.absolutePath)
+        if (activeRowsStillCurrent()) vm.toggleSelect(item.file.absolutePath)
     }
 
-    val itemContextActions = remember(confirmDelete, state.isSelectionMode) {
+    val itemContextActions = remember(confirmDelete, state.isSelectionMode, pair.active, state.currentDir) {
         FileContextActions(
-            onOpenOrExtract = { item ->
+            onOpenOrExtract = onOpenOrExtract@{ item ->
+                if (!activeRowsStillCurrent()) return@onOpenOrExtract
                 when {
                     item.isDirectory -> vm.navigateTo(item.file)
                     FormatRegistry.isArchiveFile(item.name) -> {
@@ -361,21 +383,25 @@ fun BrowserScreen(
                     else -> vm.openFile(context, item.file)
                 }
             },
-            onCopy = { item ->
+            onCopy = onCopy@{ item ->
+                if (!activeRowsStillCurrent()) return@onCopy
                 vm.setSelection(setOf(item.file.absolutePath))
                 vm.copySelection()
             },
-            onCut = { item ->
+            onCut = onCut@{ item ->
+                if (!activeRowsStillCurrent()) return@onCut
                 vm.setSelection(setOf(item.file.absolutePath))
                 vm.cutSelection()
             },
-            onRename = { item -> renameFile = item.file },
-            onCompress = { item ->
+            onRename = { item -> if (activeRowsStillCurrent()) renameFile = item.file },
+            onCompress = onCompress@{ item ->
+                if (!activeRowsStillCurrent()) return@onCompress
                 vm.setSelection(setOf(item.file.absolutePath))
                 showCompressDialog = true
             },
-            onProperties = { item -> propsFile = item.file },
-            onDelete = { item ->
+            onProperties = { item -> if (activeRowsStillCurrent()) propsFile = item.file },
+            onDelete = onDelete@{ item ->
+                if (!activeRowsStillCurrent()) return@onDelete
                 if (confirmDelete) {
                     vm.setSelection(setOf(item.file.absolutePath))
                     showDeleteConfirm = true
@@ -407,6 +433,16 @@ fun BrowserScreen(
         if (state.query.isNotBlank()) vm.recordSearchHistory(state.query)
         searchActive = false
         if (state.query.isNotEmpty()) vm.setQuery("")
+    }
+
+    val canSwitchPane = !state.isSelectionMode && !fabMenuExpanded && pendingExtract == null &&
+        preview.file == null && !showCompressDialog && !showDeleteConfirm && !showBatchRename &&
+        renameFile == null && propsFile == null && createKind == null && conflict == null &&
+        pendingBatchExtract.isEmpty() && !showSortSheet && !showVolumePicker && !dialogVisible
+    fun activatePane(pane: BrowserPane): Boolean {
+        if (!canSwitchPane || !vm.activateBrowserPane(pane)) return false
+        searchActive = vm.state.value.query.isNotBlank()
+        return true
     }
 
     fun refreshFolder() {
@@ -587,6 +623,7 @@ fun BrowserScreen(
                             Column {
                                 BrowserTopBar(
                                     current = state.currentDir,
+                                    paneLabel = if (splitEnabled) pair.active.name else null,
                                     itemCount = state.items.size,
                                     canGoUp = vm.showsUpArrow(),
                                     onNavigateUp = { vm.navigateUp() },
@@ -793,7 +830,8 @@ fun BrowserScreen(
                 }
             }
         }
-        Column(Modifier.fillMaxSize().padding(padding)) {
+        val activeContent: @Composable () -> Unit = {
+        Column(Modifier.fillMaxSize()) {
             var showLoadingUi by remember { mutableStateOf(false) }
             LaunchedEffect(state.isLoading) {
                 if (state.isLoading) {
@@ -846,6 +884,7 @@ fun BrowserScreen(
                 list = listState,
                 grid = gridState,
                 tablet = tabletGridState,
+                memory = paneMemory,
             )
             val reveal = state.fileReveal
             val revealIndex = if (!state.isLoading && reveal?.pending == true) {
@@ -936,7 +975,7 @@ fun BrowserScreen(
                     }
                 ) {
                     Box(Modifier.fillMaxSize()) {
-                        val upAction: (() -> Unit)? = if (vm.canGoUp()) { { vm.navigateUp() } } else null
+                        val upAction: (() -> Unit)? = if (vm.canGoUp()) { { if (activeRowsStillCurrent()) vm.navigateUp() } } else null
                         val accessIssue = state.accessIssue
                         when {
                             !hasSearchStatus && state.items.isEmpty() && (showLoadingUi || (state.isLoading && state.searchDeep)) -> {
@@ -963,7 +1002,7 @@ fun BrowserScreen(
                                 onItemLongClick = handleItemLongClick,
                                 onNavigateUp = upAction,
                                 equalShapes = equalShapes,
-                                onSelectionChange = vm::setSelection,
+                                onSelectionChange = { if (activeRowsStillCurrent()) vm.setSelection(it) },
                                 tabletGridState = tabletGridState,
                                 headerContent = listHeaderContent,
                                 contextActions = itemContextActions,
@@ -977,7 +1016,7 @@ fun BrowserScreen(
                                 onItemLongClick = handleItemLongClick,
                                 onNavigateUp = upAction,
                                 equalShapes = equalShapes,
-                                onSelectionChange = vm::setSelection,
+                                onSelectionChange = { if (activeRowsStillCurrent()) vm.setSelection(it) },
                                 headerContent = listHeaderContent,
                                 contextActions = itemContextActions,
                                 onDropUris = handleDropUris,
@@ -1127,6 +1166,84 @@ fun BrowserScreen(
                 )
             }
         }
+        }
+        if (splitEnabled) {
+            DualPaneLayout(
+                modifier = Modifier.fillMaxSize().padding(padding),
+                state = state,
+                pair = pair,
+                canSwitch = canSwitchPane,
+                onActivate = ::activatePane,
+                activeContent = activeContent,
+                inactiveContent = { pane ->
+                    val passiveList = if (activeA) bList else aList
+                    val passiveGrid = if (activeA) bGrid else aGrid
+                    val passiveTablet = if (activeA) bTablet else aTablet
+                    val passiveMemory = if (activeA) bMemory else aMemory
+                    val target = pair.active.other()
+                    val parent = vm.canGoUp(pane.currentDir)
+                    KeepBrowserScrollAnchor(
+                        enabled = smartBrowserScroll, state = pane, expanded = adaptive.isExpanded,
+                        hasHeader = false, hasParent = parent, list = passiveList, grid = passiveGrid,
+                        tablet = passiveTablet, memory = passiveMemory
+                    )
+                    fun activateDisplayed(): Boolean =
+                        vm.dualBrowser.value.active != target &&
+                            vm.dualBrowser.value.inactive?.currentDir == pane.currentDir &&
+                            pane.elevationMode == vm.state.value.elevationMode && activatePane(target)
+                    val click: (FileItem) -> Unit = { item ->
+                        if (!pane.isLoading && activateDisplayed()) {
+                            haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
+                            if (item.isDirectory) vm.navigateTo(item.file)
+                            else if (FormatRegistry.isArchiveFile(item.name)) {
+                                vm.recordInteraction(item.file)
+                                showExtract(item.file)
+                            } else vm.openFile(context, item.file)
+                        }
+                    }
+                    val longClick: (FileItem) -> Unit = { item ->
+                        if (!pane.isLoading && activateDisplayed()) {
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                            vm.toggleSelect(item.file.absolutePath)
+                        }
+                    }
+                    val up: (() -> Unit)? = if (parent) ({ if (activateDisplayed()) vm.navigateUp() }) else null
+                    Column(Modifier.fillMaxSize()) {
+                        if (pane.isLoading) {
+                            LinearWavyProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp))
+                        }
+                        if (pane.searchDeep && pane.searchStopped) Text(
+                            stringResource(R.string.dual_search_stopped),
+                            style = MaterialTheme.typography.labelSmall,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+                        )
+                        pane.accessIssue?.let {
+                            AccessIssueBanner(it, Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp))
+                        }
+                        Box(Modifier.weight(1f).fillMaxWidth()) {
+                            when {
+                                pane.items.isEmpty() && pane.isLoading -> Unit
+                                pane.items.isEmpty() && up == null -> EmptyState(
+                                    query = pane.query,
+                                    filtered = pane.quickFilter != null || pane.typeFilter != TypeFilter.ALL
+                                )
+                                pane.viewMode == ViewMode.LIST -> FileList(
+                                    state = pane, listState = passiveList, tabletGridState = passiveTablet,
+                                    onItemClick = click, onItemLongClick = longClick, onNavigateUp = up,
+                                    equalShapes = equalShapes,
+                                    bottomPadding = 16.dp
+                                )
+                                else -> FileGrid(
+                                    state = pane, gridState = passiveGrid, onItemClick = click,
+                                    onItemLongClick = longClick, onNavigateUp = up,
+                                    equalShapes = equalShapes, bottomPadding = 16.dp
+                                )
+                            }
+                        }
+                    }
+                }
+            )
+        } else Box(Modifier.fillMaxSize().padding(padding)) { activeContent() }
     }
 
     if (showSortSheet) {

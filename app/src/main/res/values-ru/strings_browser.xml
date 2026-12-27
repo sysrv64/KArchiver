@@ -336,4 +336,13 @@
     <string name="browser_deep_search_continue">Продолжить</string>
     <string name="browser_deep_search_stop">Стоп</string>
     <string name="browser_deep_search_restart">Искать снова</string>
+    <string name="settings_dual_mode">Dual Mode</string>
+    <string name="settings_dual_mode_subtitle">Два каталога рядом или один из них свёрнут.</string>
+    <string name="dual_active_pane">Активный каталог</string>
+    <string name="dual_inactive_pane">Другой каталог</string>
+    <string name="dual_expand">Развернуть оба каталога</string>
+    <string name="dual_collapse">Свернуть второй каталог</string>
+    <string name="dual_resize">Изменить размер областей</string>
+    <string name="dual_pane_title">%1$s · %2$s</string>
+    <string name="dual_search_stopped">Поиск остановлен. Переключитесь в каталог, чтобы повторить поиск.</string>
 </resources>

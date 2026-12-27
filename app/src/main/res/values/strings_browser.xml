@@ -306,4 +306,13 @@
     <string name="browser_deep_search_continue">Continue</string>
     <string name="browser_deep_search_stop">Stop</string>
     <string name="browser_deep_search_restart">Search again</string>
+    <string name="settings_dual_mode">Dual Mode</string>
+    <string name="settings_dual_mode_subtitle">Open two folders side by side or fold one away.</string>
+    <string name="dual_active_pane">Active folder</string>
+    <string name="dual_inactive_pane">Other folder</string>
+    <string name="dual_expand">Expand both folders</string>
+    <string name="dual_collapse">Fold second folder</string>
+    <string name="dual_resize">Resize folders</string>
+    <string name="dual_pane_title">%1$s · %2$s</string>
+    <string name="dual_search_stopped">Search stopped. Activate this folder to search again.</string>
 </resources>

@@ -301,6 +301,10 @@ internal fun BrowserActionFlows(
                         text = stringResource(R.string.browser_destination_contains),
                         style = MaterialTheme.typography.bodyMedium
                     )
+                    if (conflict is ConflictRequest.Paste) {
+                        Text(conflict.destDir.absolutePath, style = MaterialTheme.typography.labelMedium,
+                            maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
                     conflict.names.take(5).forEach { name ->
                         Text(
                             text = stringResource(R.string.browser_bullet_item, name),

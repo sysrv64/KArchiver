@@ -49,7 +49,9 @@ sealed interface ConflictRequest {
         val move: Boolean,
         override val destDir: File,
         override val existingNames: Set<String>,
-        override val names: List<String>
+        override val names: List<String>,
+        val clipboardVersion: Long,
+        val elevationMode: String
     ) : ConflictRequest
 
     data class Extract(

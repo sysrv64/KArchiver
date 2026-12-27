@@ -68,6 +68,7 @@ internal fun BrowserTopBar(
     current: File,
     itemCount: Int,
     canGoUp: Boolean,
+    paneLabel: String? = null,
     onNavigateUp: () -> Unit,
     showMenuButton: Boolean = true,
     onOpenDrawer: () -> Unit,
@@ -99,7 +100,8 @@ internal fun BrowserTopBar(
                     .padding(end = 8.dp)
             ) {
                 Text(
-                    text = current.name.ifEmpty { "/" },
+                    text = if (paneLabel == null) current.name.ifEmpty { "/" }
+                    else stringResource(R.string.dual_pane_title, paneLabel, current.name.ifEmpty { "/" }),
                     style = MaterialTheme.typography.titleLarge,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis

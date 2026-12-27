@@ -291,4 +291,13 @@
     <string name="browser_deep_search_continue">继续</string>
     <string name="browser_deep_search_stop">停止</string>
     <string name="browser_deep_search_restart">重新搜索</string>
+    <string name="settings_dual_mode">双栏模式</string>
+    <string name="settings_dual_mode_subtitle">并排查看两个文件夹，或折叠其中一个。</string>
+    <string name="dual_active_pane">当前文件夹</string>
+    <string name="dual_inactive_pane">另一文件夹</string>
+    <string name="dual_expand">展开两个文件夹</string>
+    <string name="dual_collapse">折叠另一文件夹</string>
+    <string name="dual_resize">调整分栏大小</string>
+    <string name="dual_pane_title">%1$s · %2$s</string>
+    <string name="dual_search_stopped">搜索已停止。切换到该文件夹后重新搜索。</string>
 </resources>

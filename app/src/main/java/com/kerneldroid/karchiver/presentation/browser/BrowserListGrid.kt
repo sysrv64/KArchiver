@@ -506,7 +506,8 @@ internal fun FileList(
     headerContent: (@Composable () -> Unit)? = null,
     contextActions: FileContextActions? = null,
     onDropUris: ((List<Uri>, File, () -> Unit) -> Unit)? = null,
-    flashingFilePath: String? = null
+    flashingFilePath: String? = null,
+    bottomPadding: androidx.compose.ui.unit.Dp = 96.dp
 ) {
     val extra = if (onNavigateUp != null) 1 else 0
     val dragOffset = browserFileRowPrefix(headerContent != null, onNavigateUp != null)
@@ -546,7 +547,7 @@ internal fun FileList(
                     pathForIndex = latestPathForIndex,
                     onSelectionChange = latestOnSelectionChange
                 ),
-            contentPadding = PaddingValues(start = 16.dp, top = 12.dp, end = 16.dp, bottom = 96.dp),
+            contentPadding = PaddingValues(start = 16.dp, top = 12.dp, end = 16.dp, bottom = bottomPadding),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
@@ -627,7 +628,7 @@ internal fun FileList(
                 pathForIndex = latestPathForIndex,
                 onSelectionChange = latestOnSelectionChange
             ),
-        contentPadding = PaddingValues(start = 12.dp, top = 8.dp, end = 12.dp, bottom = 96.dp),
+        contentPadding = PaddingValues(start = 12.dp, top = 8.dp, end = 12.dp, bottom = bottomPadding),
         verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)
     ) {
         if (headerContent != null) {
@@ -706,7 +707,8 @@ internal fun FileGrid(
     headerContent: (@Composable () -> Unit)? = null,
     contextActions: FileContextActions? = null,
     onDropUris: ((List<Uri>, File, () -> Unit) -> Unit)? = null,
-    flashingFilePath: String? = null
+    flashingFilePath: String? = null,
+    bottomPadding: androidx.compose.ui.unit.Dp = 96.dp
 ) {
     val dragOffset = browserFileRowPrefix(headerContent != null, onNavigateUp != null)
     val longPressTick = remember { mutableIntStateOf(0) }
@@ -744,7 +746,7 @@ internal fun FileGrid(
                 pathForIndex = latestPathForIndex,
                 onSelectionChange = latestOnSelectionChange
             ),
-        contentPadding = PaddingValues(start = 12.dp, top = 12.dp, end = 12.dp, bottom = 96.dp),
+        contentPadding = PaddingValues(start = 12.dp, top = 12.dp, end = 12.dp, bottom = bottomPadding),
         verticalArrangement = Arrangement.spacedBy(8.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {

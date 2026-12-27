@@ -116,7 +116,8 @@ data class AppSettings(
     val searchHistory: List<String> = emptyList(),
     val hideMissingHomeFolders: Boolean = false,
     val smartBrowserScroll: Boolean = true,
-    val compactBrowserRows: Boolean = false
+    val compactBrowserRows: Boolean = false,
+    val dualMode: Boolean = false
 ) {
     val trashEnabled: Boolean get() = drawerTabs.contains(DRAWER_TAB_TRASH)
     val historyEnabled: Boolean get() = drawerTabs.contains(DRAWER_TAB_HISTORY)
@@ -141,6 +142,7 @@ class SettingsRepository(private val appContext: Context) {
 
     private object Keys {
         val OPEN_LAST_FOLDER = booleanPreferencesKey("open_last_folder")
+        val DUAL_MODE = booleanPreferencesKey("dual_mode")
         val SMART_BROWSER_SCROLL = booleanPreferencesKey("smart_browser_scroll")
         val COMPACT_BROWSER_ROWS = booleanPreferencesKey("compact_browser_rows")
         val USE_KARCHIVER_TEXT_DEFAULT = booleanPreferencesKey("use_karchiver_text_default")
@@ -297,6 +299,7 @@ class SettingsRepository(private val appContext: Context) {
     val settings: Flow<AppSettings> = appContext.dataStore.data.map { p ->
         AppSettings(
             openLastFolder = p[Keys.OPEN_LAST_FOLDER] ?: true,
+            dualMode = p[Keys.DUAL_MODE] ?: false,
             smartBrowserScroll = p[Keys.SMART_BROWSER_SCROLL] ?: true,
             compactBrowserRows = p[Keys.COMPACT_BROWSER_ROWS] ?: false,
             useKarchiverTextDefault = p[Keys.USE_KARCHIVER_TEXT_DEFAULT] ?: false,
@@ -360,6 +363,9 @@ class SettingsRepository(private val appContext: Context) {
 
     suspend fun setCompactBrowserRows(value: Boolean) =
         appContext.dataStore.edit { it[Keys.COMPACT_BROWSER_ROWS] = value }
+
+    suspend fun setDualMode(value: Boolean) =
+        appContext.dataStore.edit { it[Keys.DUAL_MODE] = value }
 
     suspend fun setSmartBrowserScroll(value: Boolean) =
         appContext.dataStore.edit { it[Keys.SMART_BROWSER_SCROLL] = value }

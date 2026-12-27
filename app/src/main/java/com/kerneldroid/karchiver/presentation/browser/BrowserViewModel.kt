@@ -82,6 +82,162 @@ class BrowserViewModel(
     internal val _state = MutableStateFlow(BrowserUiState(currentDir = rootDir))
     val state: StateFlow<BrowserUiState> = _state
 
+    private val _dualBrowser = MutableStateFlow(DualBrowserState())
+    internal val dualBrowser: StateFlow<DualBrowserState> = _dualBrowser
+    private var inactiveJob: Job? = null
+    private var inactiveWatcher: DirectoryWatcher? = null
+    private var inactiveDebounce: Job? = null
+    private var inactiveRevision = 0L
+    private var paneGeneration = 0L
+    internal var clipboardVersion: Long = 0L
+        private set
+    internal var pastePreparing = false
+    internal var clipboardPasteVersion: Long? = null
+
+    internal fun selectionProof(): PaneSelectionProof =
+        PaneSelectionProof(paneGeneration, _state.value.currentDir, _state.value.selected)
+
+    internal fun clearSelectionIfCurrent(proof: PaneSelectionProof) {
+        if (selectionProof() == proof) clearSelection()
+    }
+
+    internal fun setDualModeEnabled(enabled: Boolean) {
+        val pair = _dualBrowser.value
+        if (enabled == (pair.inactive != null)) return
+        inactiveJob?.cancel()
+        inactiveRevision++
+        if (!enabled) {
+            _dualBrowser.value = DualBrowserState(pair.active)
+            stopInactiveWatcher()
+            return
+        }
+        val current = _state.value
+        // A new pane begins at the authorized current route, not a guessed disk.
+        _dualBrowser.value = DualBrowserState(pair.active,
+            current.asInactivePane().copy(query = "", items = emptyList(), searchDeep = false,
+                searchStopped = false, searchScanned = 0, isLoading = true))
+        refreshInactivePane()
+        syncInactiveWatcher()
+    }
+
+    internal fun isActiveBrowserPane(pane: BrowserPane, directory: File): Boolean =
+        _dualBrowser.value.active == pane && _state.value.currentDir == directory
+
+    internal fun activateBrowserPane(pane: BrowserPane): Boolean {
+        val paired = _dualBrowser.value
+        if (pane == paired.active) return true
+        val inactive = paired.inactive ?: return false
+        val current = _state.value
+        if (current.isSelectionMode || conflict.value != null) return false
+        // A pending debounce may not yet have committed the query's new rows.
+        val pendingQuery = searchDebounce?.isActive == true
+        // Flush only the search/list/navigation belonging to the departing pane.
+        ++loadToken
+        ++revealRevision
+        ++paneGeneration
+        navigateJob?.cancel()
+        silentRefreshJob?.cancel()
+        searchDebounce?.cancel()
+        searchJob?.cancel()
+        searchGate = null
+        searchJob = null
+        folderSizeJob?.cancel()
+        folderSizeJob = null
+        selectedSizeJob?.cancel()
+        cachedDirPath = null
+        cachedDirItems = null
+        _refreshing.value = false
+        inactiveJob?.cancel()
+        ++inactiveRevision
+        val next = current.withPaneNavigation(inactive)
+        val departed = if (pendingQuery) {
+            val parsed = parseSearchQuery(current.query)
+            val deep = parsed.requiresDeepSearch(searchOptions(current))
+            current.asInactivePane().copy(items = emptyList(), searchDeep = deep,
+                searchStopped = deep, isLoading = !deep)
+        } else current.asInactivePane()
+        _dualBrowser.value = DualBrowserState(pane, departed)
+        _state.value = next
+        _folderSize.value = FolderSizeState()
+        if (next.isLoading && !next.searchDeep) refresh(refreshOther = false)
+        if (departed.isLoading && !departed.searchDeep) refreshInactivePane()
+        syncInactiveWatcher()
+        return true
+    }
+
+    /** The second listing is ordinary read-only browsing through the same repository.
+     * Deep Sift remains single-owner: a departed run is stopped, retaining its snapshot. */
+    internal fun refreshInactivePane() {
+        val pair = _dualBrowser.value
+        val saved = pair.inactive ?: return
+        val global = _state.value
+        val snapshot = global.withPaneNavigation(saved)
+        inactiveJob?.cancel()
+        val revision = ++inactiveRevision
+        if (!global.isLoading && !global.searchDeep && global.samePaneListing(snapshot)) {
+            _dualBrowser.value = pair.copy(inactive = global.asInactivePane())
+            return
+        }
+        val options = searchOptions(snapshot)
+        val parsed = parseSearchQuery(snapshot.query)
+        val search = if (!options.searchInArchives && parsed.archiveParts.isNotEmpty()) {
+            parsed.copy(nameParts = parsed.nameParts + parsed.archiveParts, archiveParts = emptyList())
+        } else parsed
+        if (snapshot.searchDeep || search.requiresDeepSearch(options)) {
+            // Never start another content scan implicitly; results can be stale after a mutation.
+            _dualBrowser.value = pair.copy(inactive = snapshot.asInactivePane().copy(
+                items = emptyList(), isLoading = false, searchDeep = true, searchStopped = true))
+            return
+        }
+        _dualBrowser.value = pair.copy(inactive = snapshot.copy(
+            items = if (saved.samePaneListing(snapshot)) saved.items else emptyList(), isLoading = true))
+        inactiveJob = viewModelScope.launch {
+            val result = try {
+                val listing = listBrowserDirectory(snapshot.currentDir, snapshot)
+                val visible = listing.items.filter {
+                    (!snapshot.hideHidden || !it.name.startsWith(".")) &&
+                        matchesTypeFilter(it, snapshot.typeFilter) && it.matchesQuickFilter(snapshot.quickFilter) &&
+                        (search.isEmpty || it.matchesSearch(search))
+                }
+                snapshot.copy(items = visible, isLoading = false, accessIssue = listing.accessIssue)
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) {
+                snapshot.copy(items = emptyList(), isLoading = false)
+            }
+            if (revision == inactiveRevision && _dualBrowser.value.active == pair.active &&
+                result.samePaneListing(_state.value.withPaneNavigation(result))) {
+                _dualBrowser.update { it.copy(inactive = result.asInactivePane()) }
+            }
+        }
+    }
+
+    private fun stopInactiveWatcher() {
+        inactiveWatcher?.stop()
+        inactiveWatcher = null
+        inactiveDebounce?.cancel()
+        inactiveDebounce = null
+    }
+
+    private fun syncInactiveWatcher() {
+        val dir = _dualBrowser.value.inactive?.currentDir
+        if (!autoRefreshEnabled || !watchingBrowser || dir == null || dir == _state.value.currentDir) {
+            stopInactiveWatcher()
+            return
+        }
+        if (inactiveWatcher?.directory == dir.absolutePath) return
+        stopInactiveWatcher()
+        val created = DirectoryWatcher {
+            viewModelScope.launch {
+                inactiveDebounce?.cancel()
+                inactiveDebounce = launch {
+                    delay(WATCH_DEBOUNCE_MILLIS)
+                    if (_dualBrowser.value.inactive?.currentDir == dir) refreshInactivePane()
+                }
+            }
+        }
+        if (created.watch(dir)) inactiveWatcher = created
+    }
+
     private val _refreshing = MutableStateFlow(false)
     val refreshing: StateFlow<Boolean> = _refreshing
 
@@ -226,6 +382,7 @@ class BrowserViewModel(
         private set
 
     internal fun updateClipboard(value: Pair<List<File>, Boolean>?) {
+        clipboardVersion++
         clipboard = value
     }
 
@@ -241,7 +398,7 @@ class BrowserViewModel(
     fun setSearchSettings(settings: SearchSettings) {
         if (searchSettings == settings) return
         searchSettings = settings
-        if (_state.value.query.isNotBlank()) refresh()
+        if (_state.value.query.isNotBlank()) refresh() else refreshInactivePane()
     }
 
     val volumes: StateFlow<List<AppVolume>> = safVolumeController.volumes
@@ -253,6 +410,7 @@ class BrowserViewModel(
     private var historyEnabled = true
     private var autoRefreshEnabled = false
     private var watcher: DirectoryWatcher? = null
+    private var watchingBrowser = false
     private var watchDebounce: Job? = null
     private var watchBurstStartedAt = 0L
 
@@ -312,7 +470,10 @@ class BrowserViewModel(
             safAutoFallback = safAutoFallback,
             currentDirProvider = { _state.value.currentDir },
             onCurrentDirMissing = { navigateTo(it) },
-            onReadGrantsChanged = { invalidateFolderSize(recompute = folderSizeJob?.isActive == true) }
+            onReadGrantsChanged = {
+                invalidateFolderSize(recompute = folderSizeJob?.isActive == true)
+                refreshInactivePane()
+            }
         )
         refresh()
         initialized = true
@@ -483,8 +644,8 @@ class BrowserViewModel(
     suspend fun onTreeGranted(uri: Uri, volumeId: String) =
         safVolumeController.onTreeGranted(uri, volumeId, appCtx)
     fun dismissGrantRequest() = safVolumeController.dismissGrantRequest()
-    internal fun maybeRequestGrant(result: Result<Unit>) =
-        safVolumeController.maybeRequestGrant(result, _state.value.currentDir)
+    internal fun maybeRequestGrant(result: Result<Unit>, directory: File = _state.value.currentDir) =
+        safVolumeController.maybeRequestGrant(result, directory)
 
     fun setElevationMode(value: String) {
         if (_state.value.elevationMode == value) return
@@ -523,13 +684,20 @@ class BrowserViewModel(
     fun startWatching() {
         if (!autoRefreshEnabled) return
         val dir = _state.value.currentDir
-        if (watcher?.directory == dir.absolutePath) return
+        if (watcher?.directory == dir.absolutePath) {
+            syncInactiveWatcher()
+            return
+        }
         stopWatching()
+        watchingBrowser = true
         val created = DirectoryWatcher { onWatchedDirectoryChanged() }
         if (created.watch(dir)) watcher = created
+        syncInactiveWatcher()
     }
 
     fun stopWatching() {
+        watchingBrowser = false
+        stopInactiveWatcher()
         watchDebounce?.cancel()
         watchDebounce = null
         watchBurstStartedAt = 0L
@@ -582,7 +750,7 @@ class BrowserViewModel(
         }
     }
 
-    fun refresh(silent: Boolean = false, pullToRefresh: Boolean = false) {
+    fun refresh(silent: Boolean = false, pullToRefresh: Boolean = false, refreshOther: Boolean = true) {
         val s = _state.value
         val token = ++loadToken
         searchJob?.cancel()
@@ -596,6 +764,12 @@ class BrowserViewModel(
             parsed
         }
         val deep = search.requiresDeepSearch(options)
+        val other = _dualBrowser.value.inactive
+        // Identical visible listings share the active request. Different folders refresh
+        // independently, even if Sift waits for the user at a pause boundary.
+        val shareListing = refreshOther && other != null && !deep &&
+            s.samePaneListing(s.withPaneNavigation(other))
+        if (refreshOther && other != null && !shareListing) refreshInactivePane()
         val gate = if (deep) SearchRoundGate() else null
         searchGate = gate
         _state.value = s.copy(
@@ -693,6 +867,7 @@ class BrowserViewModel(
                 if (token == loadToken) {
                     searchGate = null
                     _refreshing.value = false
+                    if (shareListing) refreshInactivePane()
                 }
             }
         }
@@ -722,7 +897,7 @@ class BrowserViewModel(
     }
 
     private suspend fun listBrowserDirectory(dir: File, snapshot: BrowserUiState): DirectoryListingResult {
-        val elevated = elevationEngine()
+        val elevated = elevationEngineFor(snapshot.elevationMode)
         val restricted = isAndroidDataOrObbPath(dir.absolutePath) &&
             !isOwnAppExternalDataPath(dir.absolutePath)
         val system = snapshot.systemBrowsing && snapshot.elevationMode != "off" && isSystemPath(dir)
@@ -785,10 +960,11 @@ class BrowserViewModel(
     fun canBrowseSystem(): Boolean = _state.value.systemBrowsing && _state.value.elevationMode != "off"
     fun isSystemPath(dir: File): Boolean = deepestVolumeFor(dir, volumes.value) == null
 
-    fun canGoUp(): Boolean {
-        val current = _state.value.currentDir
+    fun canGoUp(): Boolean = canGoUp(_state.value.currentDir)
+
+    internal fun canGoUp(current: File): Boolean {
         if (canBrowseSystem()) return current.parentFile != null
-        if (current.absolutePath == currentVolumeRoot().absolutePath) return false
+        if (current.absolutePath == safVolumeController.currentVolumeRoot(current).absolutePath) return false
         return current.parentFile != null
     }
 
@@ -855,6 +1031,7 @@ class BrowserViewModel(
     }
 
     private fun commitNavigateTo(dir: File, reveal: BrowserFileReveal? = null) {
+        ++paneGeneration
         cachedDirPath = null
         cachedDirItems = null
         folderSizeJob?.cancel()
@@ -870,7 +1047,7 @@ class BrowserViewModel(
             )
         }
         recordInteraction(dir)
-        refresh()
+        refresh(refreshOther = false)
     }
 
     fun navigateUp(): Boolean {
@@ -881,6 +1058,7 @@ class BrowserViewModel(
     }
 
     fun toggleSelect(path: String) {
+        ++paneGeneration
         _state.update { s ->
             val newSel = if (s.selected.contains(path)) s.selected - path else s.selected + path
             s.copy(selected = newSel, isSelectionMode = newSel.isNotEmpty())
@@ -888,12 +1066,14 @@ class BrowserViewModel(
     }
 
     fun setSelection(paths: Set<String>) {
+        if (_state.value.selected != paths) ++paneGeneration
         _state.update { s ->
             if (s.selected == paths) s else s.copy(selected = paths, isSelectionMode = paths.isNotEmpty())
         }
     }
 
     fun selectAll() {
+        ++paneGeneration
         val s = _state.value
         val all = s.items.map { it.file.absolutePath }.toSet()
         if (all.isEmpty()) return
@@ -905,6 +1085,7 @@ class BrowserViewModel(
     }
 
     fun invertSelection() {
+        ++paneGeneration
         _state.update { s ->
             val all = s.items.map { it.file.absolutePath }.toSet()
             val inverted = all - s.selected
@@ -913,6 +1094,7 @@ class BrowserViewModel(
     }
 
     fun clearSelection() {
+        if (_state.value.selected.isNotEmpty()) ++paneGeneration
         _state.update { it.copy(selected = emptySet(), isSelectionMode = false) }
     }
 
@@ -992,7 +1174,7 @@ class BrowserViewModel(
                     searchSkippedLimited = 0
                 )
             }
-            refresh(silent = true)
+            refresh(silent = true, refreshOther = false)
             return
         }
         _state.update { s ->
@@ -1021,14 +1203,14 @@ class BrowserViewModel(
                 parsed
             }
             val willBeDeep = search.requiresDeepSearch(options)
-            refresh(silent = !willBeDeep, pullToRefresh = false)
+            refresh(silent = !willBeDeep, pullToRefresh = false, refreshOther = false)
         }
     }
 
     // Clipboard, file operations, and undo/redo delegates (BrowserClipboardActions.kt)
     fun copySelection() = copySelectionImpl()
     fun cutSelection() = cutSelectionImpl()
-    fun cancelClipboard() { clipboard = null }
+    fun cancelClipboard() { updateClipboard(null) }
 
     fun clearSessionState() {
         clipboard = null
@@ -1101,6 +1283,7 @@ class BrowserViewModel(
     }
 
     override fun onCleared() {
+        inactiveJob?.cancel()
         undoRedo.clear()
         dismissConflictImpl()
         stopWatching()

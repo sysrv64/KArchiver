@@ -28,6 +28,7 @@ import com.kerneldroid.karchiver.data.isStillEmptyFile
 import com.kerneldroid.karchiver.data.transferCancellation
 import com.kerneldroid.karchiver.data.verifiedCopyTargets
 import com.kerneldroid.karchiver.data.elevation.ElevatedFS
+import com.kerneldroid.karchiver.data.elevation.elevationEngineFor
 import com.kerneldroid.karchiver.data.lowspace.moltPrivateJournalDirectory
 import com.kerneldroid.karchiver.data.lowspace.extractedOriginalsMayBeDeleted
 import com.kerneldroid.karchiver.data.lowspace.LowSpaceZipEngine
@@ -55,6 +56,8 @@ internal fun BrowserViewModel.copySelectionImpl() {
 internal fun BrowserViewModel.cutSelectionImpl() {
     val files = selectedFiles()
     if (files.isEmpty()) return
+    val proof = selectionProof()
+    val version = clipboardVersion
     val cacheDir = appCtx?.cacheDir ?: repository.tempDir
     if (cacheDir == null) {
         updateClipboard(files to true)
@@ -65,30 +68,37 @@ internal fun BrowserViewModel.cutSelectionImpl() {
         val hasCacheFile = withContext(Dispatchers.IO) {
             files.any { isInsideCacheDir(cacheDir, it) }
         }
-        if (hasCacheFile) return@launch
+        if (hasCacheFile || selectionProof() != proof || clipboardVersion != version) return@launch
         updateClipboard(files to true)
-        clearSelection()
+        clearSelectionIfCurrent(proof)
     }
 }
 
 internal fun BrowserViewModel.pasteImpl(onDone: (Result<Unit>) -> Unit) {
     val (files, isCut) = clipboard ?: return
+    if (pastePreparing || clipboardPasteVersion != null || conflict.value != null) return
+    val dest = _state.value.currentDir
+    val elevation = _state.value.elevationMode
+    val version = clipboardVersion
+    pastePreparing = true
     viewModelScope.launch {
-        val dest = _state.value.currentDir
-        val existing = repository.listNames(dest, elevationEngine())
-        val conflicts = conflictsAmong(existing, files.map { it.name })
-        if (conflicts.isNotEmpty()) {
-            pendingPasteDone = onDone
-            _conflict.value = ConflictRequest.Paste(
-                files = files,
-                move = isCut,
-                destDir = dest,
-                existingNames = existing,
-                names = conflicts
-            )
-            return@launch
-        }
-        performPaste(files, dest, isCut, existing, ConflictPolicy.REPLACE, onDone)
+        try {
+            val existing = repository.listNames(dest, elevationEngineFor(elevation))
+            if (clipboardVersion != version || _state.value.elevationMode != elevation) return@launch
+            val conflicts = conflictsAmong(existing, files.map { it.name })
+            if (conflicts.isNotEmpty()) {
+                if (_conflict.value != null) return@launch
+                pendingPasteDone = onDone
+                _conflict.value = ConflictRequest.Paste(
+                    files = files, move = isCut, destDir = dest, existingNames = existing, names = conflicts,
+                    clipboardVersion = version, elevationMode = elevation
+                )
+                return@launch
+            }
+            performPaste(files, dest, isCut, existing, ConflictPolicy.REPLACE, version, elevation, onDone)
+        } catch (e: CancellationException) { throw e }
+        catch (e: Exception) { onDone(Result.failure(e)) }
+        finally { pastePreparing = false }
     }
 }
 
@@ -98,8 +108,14 @@ internal fun BrowserViewModel.performPaste(
     move: Boolean,
     existingNames: Set<String>,
     policy: ConflictPolicy,
+    version: Long,
+    elevation: String,
     onDone: (Result<Unit>) -> Unit
 ) {
+    if (clipboardVersion != version || clipboardPasteVersion != null || _state.value.elevationMode != elevation) {
+        onDone(Result.failure(IllegalStateException("Paste authorization or clipboard changed")))
+        return
+    }
     val appContext = appCtx
     if (appContext == null) {
         val err = Result.failure<Unit>(IllegalStateException("Context not initialized"))
@@ -115,11 +131,12 @@ internal fun BrowserViewModel.performPaste(
             move = move,
             policy = policy,
             existingNames = existingNames,
-            elevationMode = _state.value.elevationMode
+            elevationMode = elevation
         )
     }
     startRes.fold(
         onSuccess = { taskId ->
+            clipboardPasteVersion = version
             progressTaskId.value = taskId
             viewModelScope.launch {
                 val task = TaskManager.await(taskId)
@@ -145,10 +162,11 @@ internal fun BrowserViewModel.performPaste(
                             recordOp(if (move) ReversibleFileOp.Move(pairs) else ReversibleFileOp.Copy(pairs))
                         }
                     }
-                    updateClipboard(null)
+                    if (clipboardVersion == version) updateClipboard(null)
                 } else {
-                    maybeRequestGrant(r)
+                    maybeRequestGrant(r, destDir)
                 }
+                if (clipboardPasteVersion == version) clipboardPasteVersion = null
                 invalidateFolderSize(recompute = false)
                 refresh()
                 if (progressTaskId.value == taskId) progressTaskId.value = null
@@ -157,7 +175,7 @@ internal fun BrowserViewModel.performPaste(
         },
         onFailure = { err ->
             val r = Result.failure<Unit>(err)
-            maybeRequestGrant(r)
+            maybeRequestGrant(r, destDir)
             invalidateFolderSize(recompute = false)
             refresh()
             onDone(r)
@@ -178,6 +196,8 @@ internal fun BrowserViewModel.resolveConflictImpl(policy: ConflictPolicy) {
                 request.move,
                 request.existingNames,
                 policy,
+                request.clipboardVersion,
+                request.elevationMode,
                 done
             )
         }
@@ -195,6 +215,7 @@ internal fun BrowserViewModel.dismissConflictImpl() {
 internal fun BrowserViewModel.deleteSelectionImpl(onDone: (Result<Unit>) -> Unit) {
     val files = selectedFiles()
     if (files.isEmpty()) return
+    val proof = selectionProof()
     viewModelScope.launch {
         val r = withMoltFileMutation(appCtx?.moltPrivateJournalDirectory(), files) {
             val trash = trashRepo
@@ -238,7 +259,7 @@ internal fun BrowserViewModel.deleteSelectionImpl(onDone: (Result<Unit>) -> Unit
                 }
             }
         }
-        clearSelection()
+        clearSelectionIfCurrent(proof)
         invalidateFolderSize(recompute = false)
         refresh()
         maybeRequestGrant(r)
@@ -399,6 +420,7 @@ internal fun BrowserViewModel.batchRenameImpl(items: List<BatchRenameItem>, onDo
         onDone(Result.success(0))
         return
     }
+    val proof = selectionProof()
     viewModelScope.launch {
         val elevated = elevationEngine()
         val pairs = changed.mapNotNull { entry ->
@@ -411,7 +433,7 @@ internal fun BrowserViewModel.batchRenameImpl(items: List<BatchRenameItem>, onDo
         result.getOrNull()?.takeIf { it.isNotEmpty() }?.let { donePairs ->
             recordOp(ReversibleFileOp.Move(donePairs))
         }
-        clearSelection()
+        clearSelectionIfCurrent(proof)
         invalidateFolderSize(recompute = false)
         refresh()
         onDone(result.map { it.size })
