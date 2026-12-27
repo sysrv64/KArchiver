@@ -9,15 +9,18 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -47,23 +50,39 @@ internal fun DeepSearchStatusCard(
         modifier.fillMaxWidth().testTag(BrowserSiftHeaderTag),
         shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh
     ) {
-        Column(Modifier.padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                Column(Modifier.weight(1f).padding(end = 4.dp)) {
-                    Text(
-                        text = stringResource(when {
-                            phase == DeepSearchPhase.PAUSED -> R.string.browser_deep_search_paused
-                            phase != null -> R.string.browser_deep_search_running
-                            state.searchFailed -> R.string.browser_deep_search_failed
-                            state.searchStopped -> R.string.browser_deep_search_stopped
-                            else -> R.string.browser_deep_search_complete
-                        }),
-                        style = MaterialTheme.typography.titleSmall,
-                    )
+        BoxWithConstraints(Modifier.padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp)) {
+            val hasActions = phase != null || state.searchStopped || state.searchFailed
+            val stacked = hasActions && (maxWidth < 260.dp || LocalDensity.current.fontScale >= 1.3f)
+            val verticallyStackedActions = maxWidth < 96.dp && phase != null
+            val status: @Composable (Modifier) -> Unit = { textModifier ->
+                Column(textModifier) {
+                    val title = stringResource(when {
+                        phase == DeepSearchPhase.PAUSED -> R.string.browser_deep_search_paused
+                        phase != null -> R.string.browser_deep_search_running
+                        state.searchFailed -> R.string.browser_deep_search_failed
+                        state.searchStopped -> R.string.browser_deep_search_stopped
+                        else -> R.string.browser_deep_search_complete
+                    })
+                    Box {
+                        if (phase != null) {
+                            // The invisible alternative only reserves its measured height.
+                            // This avoids a wrapped title shifting the rows on pause/resume,
+                            // especially in a narrow dual pane or with large system text.
+                            Text(
+                                stringResource(if (phase == DeepSearchPhase.PAUSED)
+                                    R.string.browser_deep_search_running else R.string.browser_deep_search_paused),
+                                style = MaterialTheme.typography.titleSmall,
+                                modifier = Modifier.alpha(0f).clearAndSetSemantics { }
+                            )
+                        }
+                        Text(title, style = MaterialTheme.typography.titleSmall)
+                    }
                     Text(counts, style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         minLines = if (phase != null) 2 else 1)
                 }
+            }
+            val actions: @Composable () -> Unit = {
                 if (phase != null) {
                     val paused = phase == DeepSearchPhase.PAUSED
                     SearchIconAction(
@@ -79,11 +98,28 @@ internal fun DeepSearchStatusCard(
                     }
                 }
             }
-            if (phase != null) {
-                // Material3 1.5's indeterminate wavy indicator measures 10dp. Reserve
-                // the identical slot while paused so the first result never shifts.
-                Box(Modifier.fillMaxWidth().padding(end = 8.dp).height(10.dp), contentAlignment = Alignment.Center) {
-                    if (phase == DeepSearchPhase.RUNNING) LinearWavyProgressIndicator(Modifier.fillMaxWidth())
+            Column(Modifier.fillMaxWidth()) {
+                if (stacked) {
+                    // Keep both 48dp controls intact without crushing text to a
+                    // few characters per line on small panes or larger fonts.
+                    status(Modifier.fillMaxWidth().padding(end = 8.dp))
+                    if (verticallyStackedActions) {
+                        Column(Modifier.align(Alignment.End)) { actions() }
+                    } else {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) { actions() }
+                    }
+                } else {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        status(Modifier.weight(1f).padding(end = 4.dp))
+                        actions()
+                    }
+                }
+                if (phase != null) {
+                    // Material3 1.5's indeterminate wavy indicator measures 10dp.
+                    // Reserve the same slot while paused so the first result never shifts.
+                    Box(Modifier.fillMaxWidth().padding(end = 8.dp).height(10.dp), contentAlignment = Alignment.Center) {
+                        if (phase == DeepSearchPhase.RUNNING) LinearWavyProgressIndicator(Modifier.fillMaxWidth())
+                    }
                 }
             }
         }

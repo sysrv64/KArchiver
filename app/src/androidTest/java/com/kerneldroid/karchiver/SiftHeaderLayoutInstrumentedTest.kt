@@ -1,7 +1,14 @@
 package com.kerneldroid.karchiver
 
 import android.content.Context
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.width
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.lifecycle.ViewModelProvider
@@ -117,5 +124,44 @@ class SiftHeaderLayoutInstrumentedTest {
         compose.onNodeWithContentDescription(resume).performClick()
         compose.onNodeWithContentDescription(stop).performClick()
         compose.runOnIdle { assertTrue(stopped) }
+    }
+    @Test fun narrowLargeTextCardKeepsControlsReachableAndDoesNotJumpOnPause() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val phase = mutableStateOf(DeepSearchPhase.RUNNING)
+        val pause = context.getString(R.string.browser_deep_search_pause)
+        val resume = context.getString(R.string.browser_deep_search_continue)
+        val stop = context.getString(R.string.browser_deep_search_stop)
+        compose.setContent {
+            KArchiverTheme(dynamicColor = false) {
+                val density = LocalDensity.current.density
+                CompositionLocalProvider(LocalDensity provides Density(density, 1.7f)) {
+                    Box(Modifier.width(176.dp)) {
+                        DeepSearchStatusCard(
+                            state = BrowserUiState(currentDir = File("/fixture"), searchPhase = phase.value,
+                                searchScanned = 319, searchSkippedEncrypted = 2, searchSkippedLimited = 4741),
+                            onPause = { phase.value = DeepSearchPhase.PAUSED },
+                            onContinue = { phase.value = DeepSearchPhase.RUNNING },
+                            onStop = {}, onRestart = {}
+                        )
+                    }
+                }
+            }
+        }
+        val card = compose.onNodeWithTag(BrowserSiftHeaderTag).assertIsDisplayed()
+        val bounds = card.fetchSemanticsNode().boundsInRoot
+        val minimumTouch = context.resources.displayMetrics.density * 48f
+        fun verifyControl(label: String) {
+            val target = compose.onNodeWithContentDescription(label).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+            assertTrue(target.width >= minimumTouch - 1f && target.height >= minimumTouch - 1f)
+            assertTrue(target.left >= bounds.left - 1f && target.right <= bounds.right + 1f)
+        }
+        verifyControl(pause)
+        verifyControl(stop)
+        compose.onNodeWithContentDescription(pause).performClick()
+        verifyControl(resume)
+        verifyControl(stop)
+        assertEquals(bounds.height, card.fetchSemanticsNode().boundsInRoot.height, 1f)
+        // Sizing text is not another accessibility entry.
+        compose.onNodeWithText(context.getString(R.string.browser_deep_search_running)).assertDoesNotExist()
     }
 }
