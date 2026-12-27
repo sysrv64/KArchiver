@@ -564,17 +564,24 @@ internal fun AppShell(
         vm.setTypeFilter(s.defaultTypeFilter)
     }
 
-    var lastElevatedScopes by remember { mutableStateOf<Pair<Boolean, Boolean>?>(null) }
-    LaunchedEffect(settings?.elevatedAndroidData, settings?.elevatedSystemPaths, ready) {
+    var lastElevatedScopes by remember { mutableStateOf<Triple<Boolean, Boolean, Boolean>?>(null) }
+    LaunchedEffect(
+        settings?.elevatedAndroidData,
+        settings?.elevatedSystemPaths,
+        settings?.elevatedExcludeFromSearch,
+        ready
+    ) {
         val s = settings ?: return@LaunchedEffect
         if (!ready) return@LaunchedEffect
-        val current = s.elevatedAndroidData to s.elevatedSystemPaths
+        val current = Triple(s.elevatedAndroidData, s.elevatedSystemPaths, s.elevatedExcludeFromSearch)
         val previous = lastElevatedScopes
         lastElevatedScopes = current
         if (previous != null && previous != current) {
             ElevatedPolicy.update(s.elevatedScopes)
-            vm.invalidateFolderSize()
-            vm.setSystemBrowsing(s.elevatedSystemPaths)
+            if (previous.first != current.first || previous.second != current.second) {
+                vm.invalidateFolderSize()
+                vm.setSystemBrowsing(s.elevatedSystemPaths)
+            }
             vm.refresh()
         }
     }

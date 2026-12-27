@@ -15,7 +15,8 @@ import java.util.UUID
 data class ElevatedScopes(
     val androidData: Boolean = true,
     val systemPaths: Boolean = false,
-    val writeAccess: Boolean = true
+    val writeAccess: Boolean = true,
+    val excludeFromSearch: Boolean = false
 )
 
 object ElevatedPolicy {

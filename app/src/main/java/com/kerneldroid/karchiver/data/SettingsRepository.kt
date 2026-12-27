@@ -87,6 +87,7 @@ data class AppSettings(
     val elevatedAndroidData: Boolean = true,
     val elevatedSystemPaths: Boolean = false,
     val elevatedWriteAccess: Boolean = true,
+    val elevatedExcludeFromSearch: Boolean = false,
     val safAutoFallback: Boolean = true,
     val seeDevicesInUi: Boolean = false,
     val autoRefresh: Boolean = false,
@@ -126,7 +127,8 @@ data class AppSettings(
         get() = ElevatedScopes(
             androidData = elevatedAndroidData,
             systemPaths = elevatedSystemPaths,
-            writeAccess = elevatedWriteAccess
+            writeAccess = elevatedWriteAccess,
+            excludeFromSearch = elevatedExcludeFromSearch
         )
 }
 
@@ -166,6 +168,7 @@ class SettingsRepository(private val appContext: Context) {
         val ELEVATED_ANDROID_DATA = booleanPreferencesKey("elevated_android_data")
         val ELEVATED_SYSTEM_PATHS = booleanPreferencesKey("elevated_system_paths")
         val ELEVATED_WRITE_ACCESS = booleanPreferencesKey("elevated_write_access")
+        val ELEVATED_EXCLUDE_FROM_SEARCH = booleanPreferencesKey("elevated_exclude_from_search")
         val BAR_LIFTED = booleanPreferencesKey("bar_lifted")
         val TRANSLUCENT_FAB = booleanPreferencesKey("translucent_fab")
         val DIM_FAB_MENU = booleanPreferencesKey("dim_fab_menu")
@@ -331,6 +334,7 @@ class SettingsRepository(private val appContext: Context) {
             elevatedAndroidData = p[Keys.ELEVATED_ANDROID_DATA] ?: true,
             elevatedSystemPaths = p[Keys.ELEVATED_SYSTEM_PATHS] ?: p[Keys.SYSTEM_BROWSING] ?: false,
             elevatedWriteAccess = p[Keys.ELEVATED_WRITE_ACCESS] ?: true,
+            elevatedExcludeFromSearch = p[Keys.ELEVATED_EXCLUDE_FROM_SEARCH] ?: false,
             safAutoFallback = p[Keys.SAF_AUTO_FALLBACK] ?: true,
             seeDevicesInUi = p[Keys.SEE_DEVICES_IN_UI] ?: false,
             autoRefresh = p[Keys.AUTO_REFRESH] ?: false,
@@ -456,6 +460,9 @@ class SettingsRepository(private val appContext: Context) {
 
     suspend fun setElevatedWriteAccess(value: Boolean) =
         appContext.dataStore.edit { it[Keys.ELEVATED_WRITE_ACCESS] = value }
+
+    suspend fun setElevatedExcludeFromSearch(value: Boolean) =
+        appContext.dataStore.edit { it[Keys.ELEVATED_EXCLUDE_FROM_SEARCH] = value }
 
     suspend fun setSafAutoFallback(value: Boolean) =
         appContext.dataStore.edit { it[Keys.SAF_AUTO_FALLBACK] = value }

@@ -106,6 +106,8 @@
     <string name="settings_scope_system_paths_subtitle">允许提权浏览 /、/data、/system、/vendor 等系统路径。</string>
     <string name="settings_scope_write_access">写入与修改权限</string>
     <string name="settings_scope_write_access_subtitle">允许提权执行复制、移动、删除、重命名和解压。关闭后仅允许只读提权访问。</string>
+    <string name="settings_scope_exclude_search">从搜索中排除</string>
+    <string name="settings_scope_exclude_search_subtitle">搜索时跳过 Root、Shizuku 和 Nightzuku 路径，避免结果杂乱。</string>
 
     <string name="settings_about_android">Android 8.0 或更高版本</string>
     <string name="settings_about_version">KArchiver %1$s</string>

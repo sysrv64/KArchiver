@@ -9,6 +9,7 @@ import com.kerneldroid.karchiver.data.elevation.ElevatedFS
 import com.kerneldroid.karchiver.data.elevation.canUseElevatedForPath
 import com.kerneldroid.karchiver.data.elevation.isAndroidDataOrObbPath
 import com.kerneldroid.karchiver.data.elevation.isAndroidSystemPath
+import com.kerneldroid.karchiver.data.isOwnAppExternalDataPath
 import com.kerneldroid.karchiver.data.trash.TRASH_DIR_NAME
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -34,6 +35,7 @@ data class SearchOptions(
     val maxScanBytes: Long = ContentScanner.DEFAULT_MAX_BYTES,
     val hideHidden: Boolean = false,
     val elevationMode: String = "off",
+    val excludeElevated: Boolean = false,
     val maxResults: Int = 500,
     val maxScanned: Int = 20_000,
     val maxArchiveScanBytes: Long = (maxScanBytes.coerceIn(0L, 16L shl 20) * 4)
@@ -87,10 +89,16 @@ class DeepSearch @JvmOverloads constructor(
                     var admitted = 0
                     val stack = ArrayDeque<File>()
                     val seen = HashSet<String>()
+                    val activeElevated = if (options.excludeElevated) null else elevated
                     val privateTrash = privateTrashRoot()?.canonicalFile?.toPath()
+                    fun excludedElevatedPath(path: String) = options.excludeElevated && (
+                        (isAndroidDataOrObbPath(path) && !isOwnAppExternalDataPath(path)) ||
+                            isAndroidSystemPath(path)
+                        )
                     fun excludedName(name: String) = name == TRASH_DIR_NAME || (options.hideHidden && name.startsWith('.'))
                     fun excludedPath(path: Path) = (privateTrash != null && path.startsWith(privateTrash)) ||
-                        path.any { excludedName(it.toString()) }
+                        path.any { excludedName(it.toString()) } ||
+                        excludedElevatedPath(path.toString())
 
                     if (!excludedPath(root.toPath().toAbsolutePath().normalize())) stack.addLast(root)
                     while (stack.isNotEmpty() && admitted < options.maxScanned) {
@@ -101,17 +109,19 @@ class DeepSearch @JvmOverloads constructor(
                         val path = canonical.path
                         val dirPath = canonical.toPath()
                         if (excludedPath(dirPath) || !seen.add(path)) continue
-                        val useElevated = elevated != null && (isAndroidDataOrObbPath(path) || isAndroidSystemPath(path)) &&
+                        val useElevated = activeElevated != null && (isAndroidDataOrObbPath(path) || isAndroidSystemPath(path)) &&
                             canUseElevatedForPath(path, write = false)
                         val entries = try {
-                            repo.listDir(dir, SortBy.NAME, true, true, elevated = elevated, elevatedFirst = useElevated)
+                            repo.listDir(dir, SortBy.NAME, true, true, elevated = activeElevated, elevatedFirst = useElevated)
                         } catch (e: CancellationException) { throw e } catch (_: Exception) { continue }
                         for (entry in entries) {
                             ensureActive()
                             gate?.checkpoint()
                             if (excludedName(entry.name)) continue
-                            if (privateTrash != null && dirPath.resolve(entry.name) == privateTrash) continue
-                            // A visible alias must not expose a hidden or trashed target.
+                            val entryPath = dirPath.resolve(entry.name)
+                            if (privateTrash != null && entryPath == privateTrash) continue
+                            if (excludedElevatedPath(entry.file.absolutePath) || excludedElevatedPath(entryPath.toString())) continue
+                            // A visible alias must not expose a hidden, trashed, or excluded elevated target.
                             if (Files.isSymbolicLink(entry.file.toPath())) {
                                 val target = try { entry.file.canonicalFile } catch (_: java.io.IOException) { continue }
                                 if (excludedPath(target.toPath())) continue
@@ -123,13 +133,14 @@ class DeepSearch @JvmOverloads constructor(
                     }
                 } finally { work.close() }
             }
+            val activeElevated = if (options.excludeElevated) null else elevated
             val scanner = ContentScanner(options.maxScanBytes, query.sift.caseSensitive ?: options.caseSensitive)
             val workers = List(2) {
                 launch {
                     for (item in work) {
                         ensureActive()
                         gate?.checkpoint()
-                        done.send(evaluate(item, root, query, options, scanner, elevated))
+                        done.send(evaluate(item, root, query, options, scanner, activeElevated))
                     }
                 }
             }

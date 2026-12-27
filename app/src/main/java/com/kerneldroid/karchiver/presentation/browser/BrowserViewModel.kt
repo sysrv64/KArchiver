@@ -1042,7 +1042,8 @@ class BrowserViewModel(
         caseSensitive = searchSettings.caseSensitive,
         maxScanBytes = searchSettings.maxScanMb.toLong() * 1024L * 1024L,
         hideHidden = s.hideHidden,
-        elevationMode = s.elevationMode
+        elevationMode = s.elevationMode,
+        excludeElevated = (repo.elevatedScopes ?: ElevatedPolicy.currentScopes()).excludeFromSearch
     )
 
     fun canBrowseSystem(): Boolean = _state.value.systemBrowsing && _state.value.elevationMode != "off"

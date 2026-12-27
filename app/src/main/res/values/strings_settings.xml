@@ -106,6 +106,8 @@
     <string name="settings_scope_system_paths_subtitle">Allow elevated browsing of /, /data, /system, /vendor and other system paths.</string>
     <string name="settings_scope_write_access">Write &amp; modify access</string>
     <string name="settings_scope_write_access_subtitle">Allow elevated copy, move, delete, rename, and extract. Turn off for read-only elevated access.</string>
+    <string name="settings_scope_exclude_search">Exclude from search</string>
+    <string name="settings_scope_exclude_search_subtitle">Skip privileged Root, Shizuku, and Nightzuku paths during search so they do not clutter results.</string>
 
     <string name="settings_about_android">Android 8.0 or newer</string>
     <string name="settings_about_version">KArchiver %1$s</string>
