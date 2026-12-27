@@ -299,7 +299,10 @@ internal fun FileLeadingContent(
                     .memoryCacheKey(thumbnailMemoryKey(path, item.lastModified, item.size, isSvg))
                     .maxBitmapSize(CoilSize(THUMBNAIL_PX, THUMBNAIL_PX))
                     .apply {
-                        if (isSvg) decoderFactory(glimpseSvgDecoder)
+                        if (isSvg) {
+                            size(THUMBNAIL_PX, THUMBNAIL_PX)
+                            decoderFactory(glimpseSvgDecoder)
+                        }
                         if (item.format.category == FormatCategory.VIDEO) videoFramePercent(0.5)
                     }
                     .build()

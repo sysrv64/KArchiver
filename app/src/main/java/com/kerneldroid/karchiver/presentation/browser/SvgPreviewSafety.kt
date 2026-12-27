@@ -24,6 +24,9 @@ internal object SvgPreviewSafety {
     private const val MAX_GEOMETRY = 64 * 1024
     private const val MAX_REFERENCE_COUNT = 128
     private const val NS = "http://www.w3.org/2000/svg"
+    private const val XML_NS = "http://www.w3.org/XML/1998/namespace"
+    private const val MAX_STYLESHEET = 4096
+    private const val MAX_CSS_RULES = 32
 
     private val geometry = setOf(
         "x", "y", "x1", "y1", "x2", "y2", "cx", "cy", "r", "rx", "ry", "fx", "fy",
@@ -35,15 +38,17 @@ internal object SvgPreviewSafety {
     private val presentation = setOf(
         "fill", "stroke", "fill-rule", "clip-rule", "stroke-linecap", "stroke-linejoin",
         "color", "display", "visibility", "stop-color", "text-anchor", "font-weight",
-        "font-family", "font-style", "clip-path"
+        "font-family", "font-style", "clip-path", "vector-effect"
     )
-    private val structural = setOf("id", "class", "version", "preserveAspectRatio", "gradientUnits", "spreadMethod", "clipPathUnits")
+    private val structural = setOf("id", "class", "version", "preserveAspectRatio", "gradientUnits", "spreadMethod",
+        "clipPathUnits", "role", "aria-label", "aria-hidden", "focusable")
     private val paintServers = setOf("linearGradient", "radialGradient")
     private val allowedTags = setOf(
         "svg", "g", "defs", "path", "rect", "circle", "ellipse", "line", "polyline",
-        "polygon", "linearGradient", "radialGradient", "stop", "clipPath", "title", "desc", "text", "tspan"
+        "polygon", "linearGradient", "radialGradient", "stop", "clipPath", "title", "desc", "text", "tspan", "style"
     )
     private val number = Regex("""[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?""")
+    private val cssSelector = Regex("[.#]?[A-Za-z_][A-Za-z0-9_-]{0,63}")
     private val idPattern = Regex("""[A-Za-z_][A-Za-z0-9_.:-]{0,127}""")
     private val localUrl = Regex("""url\(\s*['"]?#([A-Za-z_][A-Za-z0-9_.:-]{0,127})['"]?\s*\)""", RegexOption.IGNORE_CASE)
 
@@ -87,6 +92,9 @@ internal object SvgPreviewSafety {
         private var count = 0
         private var geometryChars = 0
         private var textChars = 0
+        private var cssCharacters = 0
+        private var cssRules = 0
+        private var stylesheet: StringBuilder? = null
 
         fun complete(): Boolean = count > 0 && ancestors.isEmpty() && references.all { (kind, id) ->
             if (kind == "clip-path") ids[id] == "clipPath" else ids[id] in paintServers
@@ -105,7 +113,7 @@ internal object SvgPreviewSafety {
 
         override fun startElement(uri: String, localName: String, qName: String, attrs: Attributes) {
             expect(uri.isEmpty() || uri == NS)
-            expect(localName in allowedTags)
+            expect(stylesheet == null && localName in allowedTags)
             expect(if (ancestors.isEmpty()) localName == "svg" else localName != "svg")
             expect(++count <= MAX_ELEMENTS && ancestors.size < MAX_DEPTH && attrs.length <= 32)
             val clip = localName == "clipPath" || "clipPath" in ancestors
@@ -116,10 +124,22 @@ internal object SvgPreviewSafety {
             if (localName in paintServers || localName == "stop") expect(!clip)
             if (localName == "clipPath") expect("defs" in ancestors)
             if (localName == "stop") expect(ancestors.lastOrNull() in paintServers)
+            if (localName == "style") {
+                expect(ancestors.lastOrNull() in setOf("svg", "defs") && !clip)
+                stylesheet = StringBuilder()
+            }
             for (i in 0 until attrs.length) {
-                expect(attrs.getURI(i).isEmpty())
                 val name = attrs.getLocalName(i)
                 val value = attrs.getValue(i)
+                if (attrs.getURI(i) == XML_NS && name == "space" && localName != "style") {
+                    expect(value == "preserve" || value == "default")
+                    continue
+                }
+                expect(attrs.getURI(i).isEmpty())
+                if (localName == "style") {
+                    expect(name == "type" && value == "text/css")
+                    continue
+                }
                 when (name) {
                     "id" -> {
                         expect(idPattern.matches(value))
@@ -127,19 +147,45 @@ internal object SvgPreviewSafety {
                     }
                     "style" -> {
                         expect(value.length <= 2048)
-                        for (part in value.split(';')) {
-                            if (part.isBlank()) continue
-                            expect(':' in part)
-                            val prop = part.substringBefore(':').trim()
-                            expect(prop in presentation || prop in geometry && prop != "d" && prop != "points")
-                            attr(prop, part.substringAfter(':').trim(), clip)
-                        }
+                        declarations(value, clip, fromStylesheet = false)
                     }
                     in geometry, in presentation, in structural -> attr(name, value, clip)
                     else -> expect(false)
                 }
             }
             ancestors.add(localName)
+        }
+
+        private fun declarations(value: String, clip: Boolean, fromStylesheet: Boolean) {
+            for (part in value.split(';')) {
+                if (part.isBlank()) continue
+                expect(':' in part)
+                val prop = part.substringBefore(':').trim()
+                val token = part.substringAfter(':').trim()
+                expect(prop in presentation || prop in geometry && prop != "d" && prop != "points")
+                if (fromStylesheet) {
+                    // Rules apply to multiple elements (including clips). Do not
+                    // let a selector introduce fragment chains or any resources.
+                    expect(prop != "clip-path" && !token.contains("url", ignoreCase = true) &&
+                        token.none { it in "{}!<>" })
+                }
+                attr(prop, token, clip)
+            }
+        }
+
+        private fun stylesheet(css: String) {
+            var start = 0
+            while (start < css.length) {
+                if (css[start].isWhitespace()) { start++; continue }
+                val open = css.indexOf('{', start)
+                expect(open >= start)
+                val close = css.indexOf('}', open + 1)
+                expect(close > open && ++cssRules <= MAX_CSS_RULES)
+                val selectors = css.substring(start, open).split(',')
+                expect(selectors.size <= 8 && selectors.all { cssSelector.matches(it.trim()) })
+                declarations(css.substring(open + 1, close), clip = false, fromStylesheet = true)
+                start = close + 1
+            }
         }
 
         private fun attr(name: String, value: String, clip: Boolean) {
@@ -171,9 +217,18 @@ internal object SvgPreviewSafety {
 
         override fun endElement(uri: String, localName: String, qName: String) {
             expect(ancestors.removeAt(ancestors.lastIndex) == localName)
+            if (localName == "style") {
+                stylesheet(checkNotNull(stylesheet).toString())
+                stylesheet = null
+            }
         }
 
         override fun characters(ch: CharArray, start: Int, length: Int) {
+            stylesheet?.let {
+                cssCharacters += length
+                expect(cssCharacters <= MAX_STYLESHEET)
+                it.append(ch, start, length)
+            }
             textChars += length
             expect(textChars <= 32 * 1024)
         }

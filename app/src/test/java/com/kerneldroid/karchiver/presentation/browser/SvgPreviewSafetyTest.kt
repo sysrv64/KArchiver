@@ -1,5 +1,6 @@
 package com.kerneldroid.karchiver.presentation.browser
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -27,6 +28,34 @@ class SvgPreviewSafetyTest {
             svg("""<rect style="fill:blue;stroke-width:2" width="30" height="10"/>"""),
             svg("""<rect width="30" height="40"/>""", """viewBox="0 0 40 60"""")
         )
+    }
+
+    @Test
+    fun commonClassStylingAndXmlSpaceAreAdmittedWithoutResourceLoading() {
+        val shape = """<rect class="fill-blue" width="30" height="10"/>"""
+        accepted(
+            svg("""<defs><style type="text/css">.fill-blue, #example { fill:#167cda; stroke-width:1; }</style></defs>$shape""",
+                """viewBox="0 0 30 10" role="img" aria-label="Sample" xml:space="preserve""""),
+            "<!--" + " exporter comments ".repeat(200) + "-->" + svg(shape)
+        )
+        rejected(
+            svg("""<style>.fill-blue { fill: url(#gradient); }</style>$shape"""),
+            svg("""<style>.fill-blue { clip-path: none; }</style>$shape"""),
+            svg("""<style>g .fill-blue { fill: blue; }</style>$shape"""),
+            svg("""<style>@import "external.css";</style>$shape"""),
+            svg("""<style>.fill-blue { fill: blue !important; }</style>$shape"""),
+            svg("<style>" + ".a { fill: blue; }".repeat(33) + "</style>"),
+            svg("<style> " + " ".repeat(4096) + "</style>"),
+            svg(shape, """viewBox="0 0 30 10" xml:base="relative/path"""")
+        )
+    }
+
+    @Test
+    fun extremeRasterDimensionsNeverRoundDownToZero() {
+        assertEquals(192 to 96, svgThumbnailDimensions(2f, 1f))
+        assertEquals(1 to 192, svgThumbnailDimensions(0.001f, 1_000_000f))
+        assertEquals(192 to 1, svgThumbnailDimensions(1_000_000f, 0.001f))
+        assertEquals(192 to 192, svgThumbnailDimensions(0.1f, 0.1f))
     }
 
     @Test
