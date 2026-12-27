@@ -22,7 +22,9 @@ internal fun rootFolderMeasurementCommand(dir: File): String? {
     """.trimIndent()
 }
 
-internal fun decodeRootFolderMeasurement(dir: File, encoded: String): List<ElevatedEntry>? {
+internal fun decodeRootFolderMeasurement(
+    dir: File, encoded: String, maxEntries: Int = MAX_MEASUREMENT_CHILDREN
+): List<ElevatedEntry>? {
     val data = try {
         val compact = encoded.filterNot { it == '\r' || it == '\n' }
         val bytes = Base64.getDecoder().decode(compact)
@@ -48,6 +50,7 @@ internal fun decodeRootFolderMeasurement(dir: File, encoded: String): List<Eleva
             if (!path.startsWith("./")) return null
             val name = path.substring(2)
             if (name.isEmpty() || name == "." || name == ".." || '/' in name) return null
+            if (names.size >= maxEntries - entries.size) return null
             names += name
         }
         if (names.isEmpty()) return null

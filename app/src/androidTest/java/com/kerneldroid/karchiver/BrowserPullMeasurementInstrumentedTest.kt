@@ -61,6 +61,41 @@ class BrowserPullMeasurementInstrumentedTest {
         }
     }
 
+    @Test fun navigationDuringReleasedScanCannotPublishOldFolderIntoTheNewPane() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val root = File(requireNotNull(context.getExternalFilesDir(null)), "p2r-switch-${UUID.randomUUID()}")
+        val a = File(root, "A")
+        val b = File(root, "B")
+        val owner = object : ViewModelStoreOwner { override val viewModelStore = ViewModelStore() }
+        try {
+            assertTrue(a.mkdirs())
+            assertTrue(b.mkdirs())
+            repeat(96) { index ->
+                File(a, "child-$index").apply { mkdir() }.resolve("old.bin").writeBytes(ByteArray(128))
+            }
+            File(b, "new.bin").writeBytes(ByteArray(17))
+            withContext(Dispatchers.Main) {
+                val vm = ViewModelProvider(owner, ViewModelProvider.NewInstanceFactory())[BrowserViewModel::class.java]
+                vm.initialize(a.absolutePath, hideHidden = false, appContext = context)
+                vm.ensureFolderSize(a, forceRecompute = true)
+                vm.refresh(pullToRefresh = true, reusePullMeasurement = true)
+                vm.navigateTo(b)
+                withTimeout(10_000) { vm.state.first { it.currentDir == b && !it.isLoading } }
+                vm.ensureFolderSize(b, forceRecompute = true)
+                val result = withTimeout(10_000) {
+                    vm.folderSize.first { it.path == b.absolutePath && !it.isCalculating && it.bytes != null }
+                }
+                assertEquals(17L, result.bytes)
+                kotlinx.coroutines.delay(300L)
+                assertEquals(b.absolutePath, vm.folderSize.value.path)
+                assertEquals(17L, vm.folderSize.value.bytes)
+            }
+        } finally {
+            withContext(Dispatchers.Main) { owner.viewModelStore.clear() }
+            root.deleteRecursively()
+        }
+    }
+
     @Test fun serviceKeepsBrowseWireCompatibleAndReturnsNoFollowCursorForMeasurements() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val root = File(context.cacheDir, "p2r-${UUID.randomUUID()}").canonicalFile

@@ -164,7 +164,8 @@ object SafFs {
         listEntries(context, treeUri, rel, requireFileSizes = false)
 
     internal suspend fun listEntries(
-        context: Context, treeUri: Uri, rel: String, requireFileSizes: Boolean
+        context: Context, treeUri: Uri, rel: String, requireFileSizes: Boolean,
+        maxEntries: Int = Int.MAX_VALUE
     ): List<SafEntry>? =
         withContext(Dispatchers.IO) {
             try {
@@ -194,6 +195,7 @@ object SafFs {
                     val out = ArrayList<SafEntry>()
                     val seen = HashSet<String>()
                     while (c.moveToNext()) {
+                        if (out.size >= maxEntries) return@withContext null
                         try {
                             val name = c.getString(nameIdx) ?: return@withContext null
                             if (!isSafeDocumentName(name) || !seen.add(name)) return@withContext null

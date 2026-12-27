@@ -47,3 +47,11 @@ internal fun shouldRequestFolderMeasurement(
 internal fun shouldShowPullMeasurement(
     fingerPulling: Boolean, distanceFraction: Float, refreshing: Boolean, blocked: Boolean
 ): Boolean = fingerPulling && distanceFraction > 0.08f && !refreshing && !blocked
+
+
+/** A pane can return to the exact same path before its old worker finishes. Path alone is
+ * not ownership; both the request identity and invalidation epoch must still agree. */
+internal fun ownsFolderMeasurement(
+    request: Long, currentRequest: Long, epoch: Long, currentEpoch: Long,
+    path: String, currentPath: String
+): Boolean = request == currentRequest && epoch == currentEpoch && path == currentPath

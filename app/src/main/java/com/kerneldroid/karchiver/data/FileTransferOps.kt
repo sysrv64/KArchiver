@@ -344,11 +344,13 @@ internal suspend fun FileSystemRepository.useSafFirst(dir: File): Boolean {
     }
 }
 
-internal suspend fun FileSystemRepository.safItemsFor(dir: File, requireFileSizes: Boolean = false): List<FileItem>? {
+internal suspend fun FileSystemRepository.safItemsFor(
+    dir: File, requireFileSizes: Boolean = false, maxEntries: Int = Int.MAX_VALUE
+): List<FileItem>? {
     if (!safAutoFallback) return null
     val bridge = safBridge ?: return null
     return try {
-        bridge.itemsFor(dir, safVolumes, requireFileSizes)
+        bridge.itemsFor(dir, safVolumes, requireFileSizes, maxEntries)
     } catch (e: Exception) {
         e.rethrowIfTransferAborted()
         null

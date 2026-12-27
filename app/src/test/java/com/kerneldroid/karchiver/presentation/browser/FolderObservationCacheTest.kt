@@ -33,6 +33,22 @@ class FolderObservationCacheTest {
         assertTrue(shouldRequestFolderMeasurement(true, false, false, false))
     }
 
+    @Test fun lateFolderAResultCannotReplaceBOrReopenTheReleasedCard() {
+        val a = "/storage/A"
+        val b = "/storage/B"
+        assertTrue(ownsFolderMeasurement(1, 1, 0, 0, a, a))
+        // Actual pointer release changes only visibility; ownership of the background scan
+        // is unchanged until navigation invalidates it.
+        assertFalse(shouldShowPullMeasurement(false, 1f, true, false))
+        assertTrue(ownsFolderMeasurement(1, 1, 0, 0, a, a))
+        assertFalse(ownsFolderMeasurement(1, 2, 0, 0, a, b))
+        assertTrue(ownsFolderMeasurement(2, 2, 0, 0, b, b))
+        // A -> B -> A is an ABA, not permission for the old A worker to publish.
+        assertFalse(ownsFolderMeasurement(1, 3, 0, 0, a, a))
+        assertFalse(ownsFolderMeasurement(3, 3, 0, 1, a, a))
+        assertFalse(shouldShowPullMeasurement(false, 1f, false, false))
+    }
+
     @Test fun historicCacheRequiresSameAuthorityIdentityAndFreshEnoughSnapshot() {
         val cache = FolderObservationCache<Pair<String, String>>(maxFolders = 2, maxAgeMs = 100)
         val key = "/storage/Download" to "local-user"

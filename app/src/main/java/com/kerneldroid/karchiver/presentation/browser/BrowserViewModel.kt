@@ -32,6 +32,7 @@ import com.kerneldroid.karchiver.data.defaultCompressFormatEnum
 import com.kerneldroid.karchiver.data.elevation.ElevatedFS
 import com.kerneldroid.karchiver.data.elevation.ElevatedPolicy
 import com.kerneldroid.karchiver.data.elevation.ElevatedScopes
+import com.kerneldroid.karchiver.data.elevation.MAX_MEASUREMENT_CHILDREN
 import com.kerneldroid.karchiver.data.elevation.elevationEngineFor
 import com.kerneldroid.karchiver.data.elevation.isAndroidSystemPath
 import com.kerneldroid.karchiver.data.elevation.isAndroidDataOrObbPath
@@ -563,17 +564,16 @@ class BrowserViewModel(
                     onObservation = { observation = it },
                     onProgress = { progress ->
                         _folderSize.update { state ->
-                            if (request == folderSizeRequest && nonce == folderSizeRefreshNonce &&
-                                state.path == key.path && state.isCalculating
-                            ) state.copy(bytes = progress.bytes, skipped = progress.skipped,
+                            if (ownsFolderMeasurement(request, folderSizeRequest, nonce, folderSizeRefreshNonce,
+                                key.path, state.path) && state.isCalculating) state.copy(bytes = progress.bytes, skipped = progress.skipped,
                                 limited = progress.limited) else state
                         }
                     })
             }
             val afterIdentity = measurementRootIdentity(dir)
             withContext(Dispatchers.Main.immediate) {
-                if (request != folderSizeRequest || nonce != folderSizeRefreshNonce ||
-                    _state.value.currentDir.absolutePath != key.path
+                if (!ownsFolderMeasurement(request, folderSizeRequest, nonce, folderSizeRefreshNonce,
+                    key.path, _state.value.currentDir.absolutePath)
                 ) return@withContext
                 if (!verifyFolderAuthority(key.authority)) {
                     activeFolderSizeKey = null
@@ -695,7 +695,7 @@ class BrowserViewModel(
                             it.isDirectory -> null
                             else -> it.size
                         }, skipLink = it.symbolicLink == true)
-                    } ?: repo.safItemsFor(dir, requireFileSizes = true)?.asSequence()?.map {
+                    } ?: repo.safItemsFor(dir, requireFileSizes = true, maxEntries = MAX_MEASUREMENT_CHILDREN)?.asSequence()?.map {
                         FolderSizeChild(it.file, if (it.isDirectory) null else it.size)
                     }
                 }

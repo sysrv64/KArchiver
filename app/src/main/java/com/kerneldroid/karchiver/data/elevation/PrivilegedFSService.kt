@@ -24,8 +24,8 @@ class PrivilegedFSService @JvmOverloads constructor(owner: Context? = null) : IP
     private val ownerUid = owner?.applicationInfo?.uid
 
     companion object {
-        // Rebind so folder measurements can distinguish symlinks from their targets.
-        const val VERSION: Int = 12
+        // Rebind to enforce bounded measurement snapshots in the service process.
+        const val VERSION: Int = 13
 
         const val OPEN_MODE_READ = 0
         const val OPEN_MODE_WRITE_TRUNCATE = 1
@@ -89,10 +89,10 @@ class PrivilegedFSService @JvmOverloads constructor(owner: Context? = null) : IP
     override fun openMeasurementDirectory(path: String?): IDirectoryCursor? {
         if (path == null || !path.startsWith('/')) return null
         val dir = File(path)
-        // The app UID need not be able to resolve protected paths. Verify their spelling
-        // and link identity in the namespace that will actually perform the listing.
-        if (runCatching { dir.canonicalFile != dir }.getOrDefault(true)) return null
-        return openCursor(dir) { name ->
+        // The privileged namespace validates identity and bounds names before allocating
+        // a cursor. A directory with a changing or oversized name set is not complete.
+        val snapshot = MeasurementDirectorySnapshot.read(dir) ?: return null
+        return openCursor(dir, snapshot.names, sortNames = false, stillValid = { snapshot.current(dir) }) { name ->
             val stat = try { Os.lstat(File(dir, name).path) } catch (_: Exception) { null }
             if (stat == null) {
                 listOf(name, "0", "-1", "0", "0", "?").joinToString(FIELD_SEPARATOR.toString())
@@ -107,13 +107,20 @@ class PrivilegedFSService @JvmOverloads constructor(owner: Context? = null) : IP
         }
     }
 
-    private fun openCursor(dir: File, encode: (String) -> String?): IDirectoryCursor? {
-        val names = dir.list() ?: return null
-        val cursor = DirectoryListing(names, PAGE_SIZE, encode)
+    private fun openCursor(
+        dir: File,
+        suppliedNames: Array<String>? = null,
+        sortNames: Boolean = true,
+        stillValid: () -> Boolean = { true },
+        encode: (String) -> String?
+    ): IDirectoryCursor? {
+        val names = suppliedNames ?: dir.list() ?: return null
+        val cursor = DirectoryListing(names, PAGE_SIZE, sortNames, encode)
         val caller = Binder.getCallingUid()
         return object : IDirectoryCursor.Stub() {
             override fun nextPage(): List<String>? =
-                if (Binder.getCallingUid() == caller) cursor.nextPage() else null
+                if (Binder.getCallingUid() == caller && stillValid())
+                    cursor.nextPage()?.takeIf { stillValid() } else null
         }
     }
 

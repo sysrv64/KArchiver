@@ -184,6 +184,8 @@ internal class BinderFileSystem(
                 do {
                     job.ensureActive()
                     val page = cursor.nextPage() ?: return@call null
+                    if (measurement && (page.size > PrivilegedFSService.PAGE_SIZE ||
+                            page.size > MAX_MEASUREMENT_CHILDREN - result.size)) return@call null
                     for (raw in page) result.add(decode(raw) ?: return@call null)
                 } while (page.size == PrivilegedFSService.PAGE_SIZE)
                 result
@@ -253,12 +255,13 @@ internal class BinderFileSystem(
 internal class DirectoryListing(
     private val names: Array<String>,
     private val pageSize: Int,
+    sortNames: Boolean = true,
     private val encode: (String) -> String?
 ) {
     private var offset = 0
 
     init {
-        names.sort()
+        if (sortNames) names.sort()
     }
 
     @Synchronized
