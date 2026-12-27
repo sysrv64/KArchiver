@@ -20,8 +20,9 @@ public class ExternalDocumentLaunchActivity extends Activity {
     public static final String GRANT_TO_PACKAGE = "grant_to_package";
     public static final String REVOKE_FROM_PACKAGE = "revoke_from_package";
 
-    /** The only activity this fixture launches: KArchiver Text's external alias. */
+    /** Fixed activity targets in the app under test. */
     public static final String TEXT_ALIAS = "com.kerneldroid.karchiver.text.ui.ExternalTextOpenActivity";
+    public static final String ARCHIVE_BROWSER = "com.kerneldroid.karchiver.MainActivity";
 
     /** The app under test: this test APK's package without its ".test" suffix. */
     private String appUnderTest() {
@@ -46,11 +47,16 @@ public class ExternalDocumentLaunchActivity extends Activity {
         String targetPackage = in.getStringExtra(EXTRA_TARGET_PACKAGE);
         String action = in.getStringExtra(EXTRA_ACTION);
         boolean viewAction = Intent.ACTION_VIEW.equals(action) || Intent.ACTION_EDIT.equals(action);
+        String targetClass = in.getStringExtra(EXTRA_TARGET_CLASS);
+        boolean archiveFixture = Intent.ACTION_VIEW.equals(action) && ARCHIVE_BROWSER.equals(targetClass)
+                && "application/zip".equals(in.getStringExtra(EXTRA_MIME)) && GRANT_READ.equals(grant)
+                && uri != null && uri.getPathSegments().size() == 1
+                && ExternalDocumentTestProvider.ARCHIVE_PIPE.equals(uri.getPathSegments().get(0));
         if (!isFixtureUri(uri) ||
                 targetPackage == null || !targetPackage.equals(appUnderTest()) ||
                 (!REVOKE_FROM_PACKAGE.equals(action) && !(GRANT_READ.equals(grant) || GRANT_WRITE.equals(grant))) ||
                 !(GRANT_TO_PACKAGE.equals(action) || REVOKE_FROM_PACKAGE.equals(action) || viewAction) ||
-                (viewAction && !TEXT_ALIAS.equals(in.getStringExtra(EXTRA_TARGET_CLASS)))) {
+                (viewAction && !TEXT_ALIAS.equals(targetClass) && !archiveFixture)) {
             finish();
             return;
         }

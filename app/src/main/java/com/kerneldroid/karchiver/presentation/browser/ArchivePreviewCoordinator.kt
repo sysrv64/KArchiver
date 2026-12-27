@@ -28,6 +28,7 @@ internal class ArchivePreviewCoordinator(
     val verifyActive: StateFlow<Boolean> = _verifyActive
 
     private var previewToken = 0
+    private var previewJob: Job? = null
     private var verifyToken = 0
     private var verifyJob: Job? = null
     @Volatile private var verifyTaskId: Long = 0L
@@ -39,9 +40,18 @@ internal class ArchivePreviewCoordinator(
         elevationMode: String
     ) {
         val token = ++previewToken
+        previewJob?.cancel()
         _preview.value = ArchivePreviewUiState(file = file, isLoading = true, passwordUsed = password)
-        scope.launch {
-            val result = repo.previewArchive(file, password.ifEmpty { null }, elevated, elevationMode)
+        previewJob = scope.launch {
+            val result = try {
+                repo.previewArchive(file, password.ifEmpty { null }, elevated, elevationMode)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                Result.failure(failure)
+            } catch (failure: LinkageError) {
+                Result.failure(failure)
+            }
             if (token != previewToken) return@launch
             result.fold(
                 onSuccess = { listing ->
@@ -66,6 +76,8 @@ internal class ArchivePreviewCoordinator(
 
     fun closePreview() {
         previewToken++
+        previewJob?.cancel()
+        previewJob = null
         _preview.value = ArchivePreviewUiState()
     }
 

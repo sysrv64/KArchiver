@@ -8,6 +8,7 @@ import android.net.Uri;
 import android.os.Environment;
 import android.os.ParcelFileDescriptor;
 import android.provider.OpenableColumns;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileNotFoundException;
@@ -15,11 +16,15 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
 
 public class ExternalDocumentTestProvider extends ContentProvider {
 
     public static final String MODE_FILE = "file";
     public static final String MODE_PIPE = "pipe";
+    public static final String ARCHIVE_PIPE = "archive-pipe";
     public static final String MODE_COPY = "copy";
     public static final String MODE_OWN = "own";
     /** A copy in shared storage beside the original, as a provider exposing snapshots might return. */
@@ -88,8 +93,33 @@ public class ExternalDocumentTestProvider extends ContentProvider {
         return file;
     }
 
+    private static boolean isArchivePipe(Uri uri) {
+        return uri.getPathSegments().size() == 1 && ARCHIVE_PIPE.equals(uri.getPathSegments().get(0));
+    }
+
+    private static byte[] archiveFixture() throws IOException {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        try (ZipOutputStream zip = new ZipOutputStream(bytes)) {
+            ZipEntry entry = new ZipEntry("from-provider.txt");
+            entry.setTime(0L);
+            zip.putNextEntry(entry);
+            zip.write("incoming test archive".getBytes(StandardCharsets.UTF_8));
+            zip.closeEntry();
+        }
+        return bytes.toByteArray();
+    }
+
     @Override
     public Cursor query(Uri uri, String[] projection, String selection, String[] selectionArgs, String sortOrder) {
+        if (isArchivePipe(uri)) {
+            MatrixCursor zip = new MatrixCursor(new String[] {OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE});
+            try {
+                zip.addRow(new Object[] {"provider-archive.zip", archiveFixture().length});
+            } catch (IOException ignored) {
+                return null;
+            }
+            return zip;
+        }
         File file;
         if (MODE_OWN.equals(uri.getPathSegments().isEmpty() ? null : uri.getPathSegments().get(0))) {
             MatrixCursor own = new MatrixCursor(new String[] {OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE});
@@ -109,11 +139,19 @@ public class ExternalDocumentTestProvider extends ContentProvider {
 
     @Override
     public String getType(Uri uri) {
-        return "text/plain";
+        return isArchivePipe(uri) ? "application/zip" : "text/plain";
     }
 
     @Override
     public ParcelFileDescriptor openFile(Uri uri, String mode) throws FileNotFoundException {
+        if (isArchivePipe(uri)) {
+            if (!"r".equals(mode)) throw new FileNotFoundException("read only");
+            try {
+                return pipeBytes(archiveFixture());
+            } catch (IOException e) {
+                throw new FileNotFoundException(e.getMessage());
+            }
+        }
         String kind = uri.getPathSegments().isEmpty() ? MODE_FILE : uri.getPathSegments().get(0);
         if (MODE_OWN.equals(kind)) {
             String name = uri.getQueryParameter("path");
@@ -154,6 +192,10 @@ public class ExternalDocumentTestProvider extends ContentProvider {
         } catch (IOException e) {
             throw new FileNotFoundException(e.getMessage());
         }
+        return pipeBytes(bytes);
+    }
+
+    private static ParcelFileDescriptor pipeBytes(byte[] bytes) throws FileNotFoundException {
         try {
             ParcelFileDescriptor[] pipe = ParcelFileDescriptor.createPipe();
             final ParcelFileDescriptor writeSide = pipe[1];

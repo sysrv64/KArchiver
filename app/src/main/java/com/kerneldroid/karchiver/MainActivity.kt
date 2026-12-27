@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -46,6 +47,7 @@ class MainActivity : ComponentActivity() {
 
     private val incomingFile = mutableStateOf<File?>(null)
     private var incomingJob: Job? = null
+    private var resolvingIncomingUri: Uri? = null
 
     private val requestNotificationPermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
@@ -65,6 +67,11 @@ class MainActivity : ComponentActivity() {
             if (!handleOwnProviderTextIntent(intent)) {
                 resolveIncomingAsync(intent)
             }
+        } else {
+            // The root saves an already-presented incoming surface. A transfer
+            // not handed to it yet belongs to the Activity until resolved.
+            incomingFile.value = savedInstanceState.getString(STATE_PENDING_INCOMING_FILE)?.let(::File)
+            savedInstanceState.getString(STATE_RESOLVING_INCOMING_URI)?.let { resolveIncomingUri(Uri.parse(it)) }
         }
         val cachedTheme = readCachedThemePrefs()
         setContent {
@@ -112,6 +119,12 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putString(STATE_PENDING_INCOMING_FILE, incomingFile.value?.absolutePath)
+        outState.putString(STATE_RESOLVING_INCOMING_URI, resolvingIncomingUri?.toString())
+        super.onSaveInstanceState(outState)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -197,18 +210,24 @@ class MainActivity : ComponentActivity() {
         intent.putExtra(EXTRA_INCOMING_HANDLED, true)
         intent.action = null
         intent.data = null
+        resolveIncomingUri(uri)
+    }
+
+    private fun resolveIncomingUri(uri: Uri) {
         incomingJob?.cancel()
+        resolvingIncomingUri = uri
         incomingJob = lifecycleScope.launch {
             val resolved = withContext(Dispatchers.IO) {
                 IncomingUriResolver.resolve(applicationContext, uri)
             }
-            if (resolved != null) {
-                incomingFile.value = resolved
-            }
+            resolvingIncomingUri = null
+            if (resolved != null) incomingFile.value = resolved
         }
     }
 
     private companion object {
+        const val STATE_PENDING_INCOMING_FILE = "pending_incoming_file"
+        const val STATE_RESOLVING_INCOMING_URI = "resolving_incoming_uri"
         const val EXTRA_INCOMING_HANDLED = "com.kerneldroid.karchiver.INCOMING_HANDLED"
         const val PREFS_NAME = "karchiver_prefs"
         const val KEY_NOTIF_PERM_REQUESTED = "notif_perm_requested"

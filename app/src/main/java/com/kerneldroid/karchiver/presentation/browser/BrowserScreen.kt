@@ -63,6 +63,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key as composeKey
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -1124,26 +1125,33 @@ fun BrowserScreen(
         )
     }
 
+    // Consume Back even during the handoff from the incoming action window
+    // to the preview window. The explorer still handles its own folder Back.
+    BackHandler(enabled = preview.file != null) { vm.closePreview() }
     preview.file?.let { file ->
-        PreviewSheet(
-            archive = file,
-            preview = preview,
-            viewMode = state.viewMode,
-            elevationMode = state.elevationMode,
-            barLifted = barLifted,
-            fallbackExtractDir = state.currentDir,
-            sortBy = state.sortBy,
-            sortAscending = state.ascending,
-            foldersFirst = state.foldersFirst,
-            onDismiss = vm::closePreview,
-            onExitToFolder = {
-                vm.closePreview()
-                if (pendingExtract == file) showExtract(null)
-                if (externalFile == file) onExternalHandled()
-                vm.navigateTo(it)
-            },
-            onUnlock = { password -> vm.openPreview(file, password) }
-        )
+        composeKey(file) {
+            PreviewSheet(
+                archive = file,
+                preview = preview,
+                viewMode = state.viewMode,
+                elevationMode = state.elevationMode,
+                barLifted = barLifted,
+                fallbackExtractDir = state.currentDir,
+                sortBy = state.sortBy,
+                sortAscending = state.ascending,
+                foldersFirst = state.foldersFirst,
+                onDismiss = { if (vm.preview.value.file == file) vm.closePreview() },
+                onExitToFolder = {
+                    if (vm.preview.value.file == file) {
+                        vm.closePreview()
+                        if (pendingExtract == file) showExtract(null)
+                        if (externalFile == file) onExternalHandled()
+                        vm.navigateTo(it)
+                    }
+                },
+                onUnlock = { password -> if (vm.preview.value.file == file) vm.openPreview(file, password) }
+            )
+        }
     }
 
     var extractVerifyInline by remember { mutableStateOf(false) }

@@ -398,10 +398,21 @@ internal fun BrowserActionFlows(
     // not consume the file. The child owns Back until it is actually dismissed.
     val childOpen = archiveChildOpen || propsFile != null || openWithFile != null || showStandaloneVerify ||
         (savePicker != null && saveIncomingArchives) || conflict != null || (activeOp != null && dialogVisible)
+    val sheetGeneration = remember(externalFile, childOpen) { Any() }
+    val latestSheetGeneration by rememberUpdatedState(sheetGeneration)
     if (externalFile != null && !childOpen) key(externalFile) {
         val file = externalFile
         val sheetScope = rememberCoroutineScope()
-        AdaptiveActionSurface(onDismiss = onExternalHandled, skipPartiallyExpanded = true) {
+        AdaptiveActionSurface(
+            onDismiss = {
+                // A dismissal callback from the outgoing window must not
+                // consume the input, especially while Preview is taking focus.
+                if (latestSheetGeneration === sheetGeneration && currentExternalFile == file &&
+                    vm.preview.value.file != file && vm.verify.value.file != file
+                ) onExternalHandled()
+            },
+            skipPartiallyExpanded = true
+        ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()

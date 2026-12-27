@@ -112,6 +112,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.core.content.FileProvider
+import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.kerneldroid.karchiver.R
@@ -174,9 +176,16 @@ fun ArchiveExplorerRoute(
 ) {
     val context = LocalContext.current
     val resources = LocalResources.current
-    val vm: ArchiveExplorerViewModel = viewModel(
-        key = "explorer:${archive.absolutePath}"
-    ) {
+    // This ViewModel belongs to one visible preview, not the browser route's
+    // lifetime. Reopening the same path must not reuse a listing, selection or
+    // password from an earlier incoming archive.
+    val previewOwner = remember(archive) {
+        object : ViewModelStoreOwner {
+            override val viewModelStore = ViewModelStore()
+        }
+    }
+    DisposableEffect(previewOwner) { onDispose { previewOwner.viewModelStore.clear() } }
+    val vm: ArchiveExplorerViewModel = viewModel(viewModelStoreOwner = previewOwner) {
         ArchiveExplorerViewModel(
             archive = archive,
             initialPassword = password,

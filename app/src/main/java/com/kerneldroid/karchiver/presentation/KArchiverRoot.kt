@@ -388,11 +388,16 @@ internal fun AppShell(
         if (parent != null) {
             vm.navigateTo(parent)
         }
-        navController.navigate(RootRoute.BROWSER) {
-            popUpTo(navController.graph.startDestinationId) { saveState = true }
-            launchSingleTop = true
-            restoreState = true
+        if (navController.currentDestination?.route != RootRoute.BROWSER) {
+            navController.navigate(RootRoute.BROWSER) {
+                popUpTo(navController.graph.startDestinationId) { saveState = true }
+                launchSingleTop = true
+                restoreState = true
+            }
         }
+        // A new incoming file owns its own action surface, even when another
+        // archive's preview was visible on this browser destination.
+        if (vm.preview.value.file != null) vm.closePreview()
         externalSheetFile = file
         onIncomingHandled()
     }

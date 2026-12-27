@@ -10,6 +10,7 @@ import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.system.Os
+import android.system.OsConstants
 import java.io.File
 import java.io.InputStream
 import java.nio.file.Files
@@ -28,15 +29,32 @@ object IncomingUriResolver {
             }
             "content" -> {
                 val resolved = resolveContentPath(context, uri)
-                if (resolved != null) {
-                    if (isInsideAppDataDir(resolved, dataDir)) null else resolved
-                } else {
-                    copyToCache(context, uri)
+                when {
+                    resolved != null && isInsideAppDataDir(resolved, dataDir) -> null
+                    // A provider's descriptor may name a file that the app UID
+                    // can stat but cannot open. Keep the granted URI route and
+                    // its bounded private copy rather than an unusable path.
+                    resolved != null && opensAsRegularFile(resolved) -> resolved
+                    else -> copyToCache(context, uri)
                 }
             }
             else -> null
         }
     }
+
+    private fun opensAsRegularFile(file: File): Boolean = runCatching {
+        val named = Os.lstat(file.absolutePath)
+        if (!OsConstants.S_ISREG(named.st_mode)) return@runCatching false
+        val fd = Os.open(
+            file.absolutePath, OsConstants.O_RDONLY or OsConstants.O_NOFOLLOW or OsConstants.O_NONBLOCK, 0
+        )
+        try {
+            val opened = Os.fstat(fd)
+            OsConstants.S_ISREG(opened.st_mode) && named.st_dev == opened.st_dev && named.st_ino == opened.st_ino
+        } finally {
+            Os.close(fd)
+        }
+    }.getOrDefault(false)
 
     internal fun isInsideAppDataDir(
         file: File,
