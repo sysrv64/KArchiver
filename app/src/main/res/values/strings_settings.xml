@@ -191,4 +191,6 @@
     <string name="settings_reset_all_confirm_action">Reset all</string>
     <string name="settings_use_karchiver_text_default">Use KArchiver Text as default app</string>
     <string name="settings_use_karchiver_text_default_subtitle">Open text files directly in KArchiver Text instead of Open with.</string>
+    <string name="settings_smart_browser_scroll">Keep scroll position</string>
+    <string name="settings_smart_browser_scroll_subtitle">Keep the visible item when changing filters or views, and return to where you were in recently visited folders.</string>
 </resources>

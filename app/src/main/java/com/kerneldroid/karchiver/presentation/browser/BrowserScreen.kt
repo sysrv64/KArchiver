@@ -127,6 +127,7 @@ fun BrowserScreen(
     dimFabMenu: Boolean = true,
     equalShapes: Boolean = false,
     saveIncomingArchives: Boolean = false,
+    smartBrowserScroll: Boolean = true,
     externalFile: File? = null,
     onExternalHandled: () -> Unit = {},
     moltRecoveryRequest: PendingLowSpaceJob? = null,
@@ -804,7 +805,8 @@ fun BrowserScreen(
             if (showLoadingUi && !state.searchDeep) {
                 LinearWavyProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 6.dp))
             }
-            val hasSearchStatus = state.searchDeep && state.query.isNotBlank()
+            val hasSearchStatus = state.searchDeep && state.query.isNotBlank() &&
+                (state.searchPhase != null || !state.isLoading)
             val accessBannerIssue = state.accessIssue
             val hasAccessBanner = accessBannerIssue != null && state.items.isNotEmpty()
             if (hasSearchStatus) {
@@ -835,6 +837,16 @@ fun BrowserScreen(
                 }
                 else -> null
             }
+            KeepBrowserScrollAnchor(
+                enabled = smartBrowserScroll,
+                state = state,
+                expanded = adaptive.isExpanded,
+                hasHeader = listHeaderContent != null,
+                hasParent = vm.canGoUp(),
+                list = listState,
+                grid = gridState,
+                tablet = tabletGridState,
+            )
             val reveal = state.fileReveal
             val revealIndex = if (!state.isLoading && reveal?.pending == true) {
                 reveal.lazyIndex(state.items, state.currentDir, listHeaderContent != null, vm.canGoUp())

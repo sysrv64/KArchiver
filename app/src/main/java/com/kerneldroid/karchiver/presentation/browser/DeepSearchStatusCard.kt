@@ -1,4 +1,4 @@
-@file:OptIn(androidx.compose.material3.ExperimentalMaterial3ExpressiveApi::class)
+@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class, androidx.compose.material3.ExperimentalMaterial3ExpressiveApi::class)
 
 package com.kerneldroid.karchiver.presentation.browser
 
@@ -58,7 +58,7 @@ internal fun DeepSearchStatusCard(
             if (phase != null) {
                 Spacer(Modifier.height(8.dp))
                 if (phase == DeepSearchPhase.RUNNING) LinearWavyProgressIndicator(Modifier.fillMaxWidth())
-                else Spacer(Modifier.height(4.dp))
+                else Spacer(Modifier.height(10.dp)) // Match the wavy indicator container.
             }
         }
     }

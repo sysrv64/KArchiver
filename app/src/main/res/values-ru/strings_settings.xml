@@ -191,4 +191,6 @@
     <string name="settings_reset_all_confirm_action">Сбросить всё</string>
     <string name="settings_use_karchiver_text_default">KArchiver Text по умолчанию</string>
     <string name="settings_use_karchiver_text_default_subtitle">Открывать текстовые файлы сразу в KArchiver Text вместо диалога «Открыть с помощью».</string>
+    <string name="settings_smart_browser_scroll">Запоминать позицию прокрутки</string>
+    <string name="settings_smart_browser_scroll_subtitle">Сохранять видимый элемент при смене фильтров или вида и возвращаться к прежней позиции в недавно открытых папках.</string>
 </resources>

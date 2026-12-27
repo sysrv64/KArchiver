@@ -191,4 +191,6 @@
     <string name="settings_reset_all_confirm_action">全部重置</string>
     <string name="settings_use_karchiver_text_default">默认使用 KArchiver Text</string>
     <string name="settings_use_karchiver_text_default_subtitle">直接用 KArchiver Text 打开文本文件，而不是弹出“打开方式”。</string>
+    <string name="settings_smart_browser_scroll">保留滚动位置</string>
+    <string name="settings_smart_browser_scroll_subtitle">切换筛选条件或视图时保留可见项目，并在返回最近访问的文件夹时恢复位置。</string>
 </resources>

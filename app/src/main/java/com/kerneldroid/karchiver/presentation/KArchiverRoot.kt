@@ -1132,6 +1132,7 @@ internal fun AppShell(
                 dimFabMenu = settings?.dimFabMenu != false,
                 equalShapes = settings?.equalShapes == true,
                 saveIncomingArchives = settings?.saveIncomingArchives == true,
+                smartBrowserScroll = settings?.smartBrowserScroll != false,
                 externalFile = externalSheetFile,
                 onExternalHandled = { externalSheetFile = null },
                 moltRecoveryRequest = moltRecoveryRequest,

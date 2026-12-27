@@ -158,6 +158,8 @@ class DeepSearch @JvmOverloads constructor(
                             done.onReceiveCatching { it.getOrNull() }
                             phasePulse.onReceive {
                                 onUpdate(snapshot())
+                                emitted = results.size
+                                lastEmit = System.nanoTime()
                                 EvaluationPulse
                             }
                         }
@@ -171,9 +173,10 @@ class DeepSearch @JvmOverloads constructor(
                     capped = results.size >= options.maxResults || scanned >= options.maxScanned
                     val now = System.nanoTime()
                     if (gate != null) {
-                        if (scanned == 1 || now - lastEmit >= 100_000_000L ||
+                        if (scanned == 1 || (results.isNotEmpty() && emitted == 0) || now - lastEmit >= 100_000_000L ||
                             gate.phase.value == DeepSearchPhase.PAUSED || capped) {
                             onUpdate(snapshot())
+                            emitted = results.size
                             lastEmit = now
                         }
                     } else {

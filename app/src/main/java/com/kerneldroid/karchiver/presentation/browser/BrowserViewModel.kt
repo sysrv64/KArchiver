@@ -862,9 +862,9 @@ class BrowserViewModel(
                 currentDir = dir, selected = emptySet(), isSelectionMode = false, query = "",
                 fileReveal = reveal,
                 quickFilter = if (reveal != null) null else it.quickFilter,
-                items = if (reveal != null) emptyList() else it.items,
-                accessIssue = if (reveal != null) null else it.accessIssue,
-                isLoading = reveal != null || it.isLoading
+                items = if (reveal != null || dir != it.currentDir) emptyList() else it.items,
+                accessIssue = if (reveal != null || dir != it.currentDir) null else it.accessIssue,
+                isLoading = reveal != null || dir != it.currentDir || it.isLoading
             )
         }
         recordInteraction(dir)
