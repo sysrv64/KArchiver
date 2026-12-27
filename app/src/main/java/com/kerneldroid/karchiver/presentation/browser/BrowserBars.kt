@@ -558,6 +558,8 @@ internal fun FolderPullInfoCard(
     items: List<FileItem>,
     folderSizeBytes: Long?,
     isCalculatingSize: Boolean,
+    skipped: Int,
+    limited: Boolean,
     modifier: Modifier = Modifier
 ) {
     val (folderCount, fileCount, archiveCount) = remember(items) {
@@ -640,25 +642,29 @@ internal fun FolderPullInfoCard(
                                 strokeWidth = 1.5.dp,
                                 color = MaterialTheme.colorScheme.primary
                             )
-                            Text(
-                                text = stringResource(R.string.browser_pull_folder_size_calculating),
-                                style = MaterialTheme.typography.titleSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        } else {
-                            Text(
-                                text = folderSizeBytes?.let(::formatBytes) ?: "—",
-                                style = MaterialTheme.typography.titleSmall,
-                                color = MaterialTheme.colorScheme.primary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
                         }
+                        val sizeText = when {
+                            (isCalculatingSize || limited || skipped > 0) && (folderSizeBytes ?: 0) > 0 ->
+                                stringResource(R.string.browser_pull_size_at_least, formatBytes(requireNotNull(folderSizeBytes)))
+                            isCalculatingSize -> stringResource(R.string.browser_pull_folder_size_calculating)
+                            limited || skipped > 0 || folderSizeBytes == null ->
+                                stringResource(R.string.browser_pull_size_unknown)
+                            else -> formatBytes(folderSizeBytes)
+                        }
+                        Text(
+                            text = sizeText,
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                     Text(
-                        text = breakdownText,
+                        text = when {
+                            limited -> stringResource(R.string.browser_pull_size_limited)
+                            skipped > 0 -> stringResource(R.string.browser_pull_size_skipped, skipped)
+                            else -> breakdownText
+                        },
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,

@@ -187,6 +187,10 @@
       <string name="action_favorites_invert">Инвертировать избранное</string>
       <string name="browser_favorites_updated">Избранное обновлено</string>
       <string name="browser_pull_free_short">Свободно %1$s</string>
+    <string name="browser_pull_size_at_least">≥ %1$s</string>
+    <string name="browser_pull_size_unknown">Размер недоступен</string>
+    <string name="browser_pull_size_skipped">Пропущено: %1$d</string>
+    <string name="browser_pull_size_limited">Достигнут лимит подсчёта</string>
       <string name="browser_pull_folder_size_calculating">Подсчёт…</string>
       <string name="browser_pull_counts">%1$d папок • %2$d файлов</string>
       <plurals name="browser_pull_folders">

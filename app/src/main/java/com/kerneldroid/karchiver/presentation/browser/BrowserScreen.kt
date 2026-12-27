@@ -142,6 +142,8 @@ fun BrowserScreen(
     val state by vm.state.collectAsStateWithLifecycle()
     val refreshing by vm.refreshing.collectAsStateWithLifecycle()
     val folderSize by vm.folderSize.collectAsStateWithLifecycle()
+    var retainPullResult by remember(state.currentDir) { mutableStateOf(false) }
+    var measurementStartedByDrag by remember(state.currentDir) { mutableStateOf(false) }
     val tasks by vm.tasks.collectAsStateWithLifecycle()
     val activeTaskCount by vm.activeTaskCount.collectAsStateWithLifecycle()
     val progressTaskId by vm.progressTaskId.collectAsStateWithLifecycle()
@@ -409,6 +411,8 @@ fun BrowserScreen(
     fun refreshFolder() {
         if (!refreshing && !state.isLoading) {
             haptics.performHapticFeedback(HapticFeedbackType.Confirm)
+            retainPullResult = true
+            if (!measurementStartedByDrag) vm.ensureFolderSize(state.currentDir, forceRecompute = true)
             vm.refresh(pullToRefresh = true)
         }
     }
@@ -869,10 +873,23 @@ fun BrowserScreen(
                 }
             }
             val flashingFilePath = reveal?.takeIf { it.revision == flashingFileRevision }?.path
-            val showPullInfo = state.accessIssue == null &&
-                (pullRefreshState.distanceFraction > 0.08f || refreshing)
-            LaunchedEffect(showPullInfo, state.currentDir) {
-                if (showPullInfo) vm.ensureFolderSize(state.currentDir)
+            val draggingForInfo = pullRefreshState.distanceFraction > 0.08f
+            val matchingSize = folderSize.path == state.currentDir.absolutePath
+            val showPullInfo = state.accessIssue == null && (draggingForInfo || refreshing || retainPullResult)
+            LaunchedEffect(draggingForInfo, state.currentDir, state.accessIssue) {
+                if (!draggingForInfo) measurementStartedByDrag = false
+                else if (state.accessIssue == null && !refreshing && !measurementStartedByDrag) {
+                    measurementStartedByDrag = true
+                    vm.ensureFolderSize(state.currentDir, forceRecompute = true)
+                }
+            }
+            // The directory listing usually ends before a recursive scan. Keep its result
+            // visible after release for a full reading interval, not just the refresh animation.
+            LaunchedEffect(retainPullResult, matchingSize, folderSize.isCalculating, refreshing, state.accessIssue) {
+                if (retainPullResult && matchingSize && !folderSize.isCalculating && !refreshing) {
+                    delay(4_000L)
+                    retainPullResult = false
+                }
             }
             Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
                 androidx.compose.animation.AnimatedVisibility(
@@ -889,12 +906,13 @@ fun BrowserScreen(
                             shrinkTowards = Alignment.Top
                         )
                 ) {
-                    val matchingSize = folderSize.path == state.currentDir.absolutePath
                     FolderPullInfoCard(
                         currentDir = state.currentDir,
                         items = state.items,
                         folderSizeBytes = if (matchingSize) folderSize.bytes else null,
                         isCalculatingSize = !matchingSize || folderSize.isCalculating,
+                        skipped = if (matchingSize) folderSize.skipped else 0,
+                        limited = matchingSize && folderSize.limited,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
                     )
                 }

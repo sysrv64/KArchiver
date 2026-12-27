@@ -42,7 +42,8 @@ internal class SafVolumeController(
         ctx: Context,
         safAutoFallback: Boolean,
         currentDirProvider: () -> File,
-        onCurrentDirMissing: (File) -> Unit
+        onCurrentDirMissing: (File) -> Unit,
+        onReadGrantsChanged: () -> Unit
     ) {
         volumeMonitor?.stop()
         volumeMonitor = VolumeMonitor(ctx) { newVolumes ->
@@ -64,13 +65,20 @@ internal class SafVolumeController(
         _safAutoFallback.value = safAutoFallback
         grantsJob?.cancel()
         grantsJob = scope.launch {
-            grants.grants.collect { _safGrants.value = it }
+            grants.grants.collect {
+                if (_safGrants.value != it) {
+                    _safGrants.value = it
+                    onReadGrantsChanged()
+                }
+            }
         }
         forcedSafJob?.cancel()
         forcedSafJob = scope.launch {
             grants.forcedSaf.collect {
+                val changed = repo.safPreferredVolumes != it
                 _forcedSaf.value = it
                 repo.safPreferredVolumes = it
+                if (changed) onReadGrantsChanged()
             }
         }
     }

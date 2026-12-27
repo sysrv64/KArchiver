@@ -67,7 +67,9 @@ sealed interface ConflictRequest {
 data class FolderSizeState(
     val path: String = "",
     val bytes: Long? = null,
-    val isCalculating: Boolean = false
+    val isCalculating: Boolean = false,
+    val skipped: Int = 0,
+    val limited: Boolean = false
 )
 
 data class BrowserUiState(

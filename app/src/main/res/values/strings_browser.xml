@@ -169,6 +169,10 @@
       <string name="action_favorites_invert">Invert favorites</string>
       <string name="browser_favorites_updated">Favorites updated</string>
       <string name="browser_pull_free_short">%1$s free</string>
+    <string name="browser_pull_size_at_least">≥ %1$s</string>
+    <string name="browser_pull_size_unknown">Size unavailable</string>
+    <string name="browser_pull_size_skipped">Skipped: %1$d</string>
+    <string name="browser_pull_size_limited">Scan limit reached</string>
       <string name="browser_pull_folder_size_calculating">Calculating…</string>
       <string name="browser_pull_counts">%1$d folders • %2$d files</string>
       <plurals name="browser_pull_folders">
