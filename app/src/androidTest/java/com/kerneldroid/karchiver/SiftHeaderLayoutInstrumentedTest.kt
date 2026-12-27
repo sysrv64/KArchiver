@@ -91,8 +91,8 @@ class SiftHeaderLayoutInstrumentedTest {
             }
             // Keep the pointer down: P2R is deliberately present only while pulling.
             list.performTouchInput {
-                down(Offset(center.x, height * 0.12f))
-                moveBy(Offset(0f, height * 0.72f), delayMillis = 500L)
+                down(Offset(center.x, height * 0.35f))
+                repeat(5) { moveBy(Offset(0f, height * 0.11f), delayMillis = 32L) }
             }
             try {
                 compose.waitUntil(5_000) {

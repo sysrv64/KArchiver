@@ -43,6 +43,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -62,6 +63,8 @@ import android.os.StatFs
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+
+internal const val BrowserFolderTitleTag = "browser-folder-title"
 
 @Composable
 internal fun BrowserTopBar(
@@ -102,6 +105,7 @@ internal fun BrowserTopBar(
                 Text(
                     text = browserFolderTitle(current, volumes, Environment.getExternalStorageDirectory(),
                         stringResource(R.string.browser_internal_storage)),
+                    modifier = Modifier.testTag(BrowserFolderTitleTag),
                     style = MaterialTheme.typography.titleLarge,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis

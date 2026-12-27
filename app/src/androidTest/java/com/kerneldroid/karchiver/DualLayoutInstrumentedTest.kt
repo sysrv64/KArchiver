@@ -65,7 +65,8 @@ class DualLayoutInstrumentedTest {
             val chips = compose.onNodeWithTag(DualGlobalChipsTag).assertIsDisplayed()
             val chipBottom = chips.fetchSemanticsNode().boundsInRoot.bottom
             assertTrue(chipBottom <= minOf(paneA.fetchSemanticsNode().boundsInRoot.top, paneB.fetchSemanticsNode().boundsInRoot.top) + 1f)
-            compose.onNodeWithText(b.name).assertIsDisplayed()
+            compose.onNodeWithTag(BrowserFolderTitleTag, useUnmergedTree = true)
+                .assertIsDisplayed().assertTextEquals(b.name)
             compose.onNodeWithText("B · ${b.name}").assertDoesNotExist()
             assertEquals(1, compose.onAllNodesWithText(context.getString(R.string.library_filter_archives)).fetchSemanticsNodes().size)
 
