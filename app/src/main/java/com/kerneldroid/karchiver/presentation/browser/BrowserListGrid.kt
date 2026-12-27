@@ -507,7 +507,8 @@ internal fun FileList(
     contextActions: FileContextActions? = null,
     onDropUris: ((List<Uri>, File, () -> Unit) -> Unit)? = null,
     flashingFilePath: String? = null,
-    bottomPadding: androidx.compose.ui.unit.Dp = 96.dp
+    bottomPadding: androidx.compose.ui.unit.Dp = 96.dp,
+    scrollTag: String = BrowserFilesScrollTag
 ) {
     val extra = if (onNavigateUp != null) 1 else 0
     val dragOffset = browserFileRowPrefix(headerContent != null, onNavigateUp != null)
@@ -535,7 +536,7 @@ internal fun FileList(
             state = tabletGridState,
             modifier = Modifier
                 .fillMaxSize()
-                .testTag(BrowserFilesScrollTag)
+                .testTag(scrollTag)
                 .then(containerDropModifier)
                 .onGloballyPositioned { listCoords.value = it }
                 .dragSelectGrid(
@@ -616,7 +617,7 @@ internal fun FileList(
         state = listState,
         modifier = Modifier
             .fillMaxSize()
-            .testTag(BrowserFilesScrollTag)
+            .testTag(scrollTag)
             .then(containerDropModifier)
             .onGloballyPositioned { listCoords.value = it }
             .dragSelectList(
@@ -708,7 +709,8 @@ internal fun FileGrid(
     contextActions: FileContextActions? = null,
     onDropUris: ((List<Uri>, File, () -> Unit) -> Unit)? = null,
     flashingFilePath: String? = null,
-    bottomPadding: androidx.compose.ui.unit.Dp = 96.dp
+    bottomPadding: androidx.compose.ui.unit.Dp = 96.dp,
+    scrollTag: String = BrowserFilesScrollTag
 ) {
     val dragOffset = browserFileRowPrefix(headerContent != null, onNavigateUp != null)
     val longPressTick = remember { mutableIntStateOf(0) }
@@ -734,7 +736,7 @@ internal fun FileGrid(
         state = gridState,
         modifier = Modifier
             .fillMaxSize()
-            .testTag(BrowserFilesScrollTag)
+            .testTag(scrollTag)
             .then(containerDropModifier)
             .onGloballyPositioned { gridCoords.value = it }
             .dragSelectGrid(

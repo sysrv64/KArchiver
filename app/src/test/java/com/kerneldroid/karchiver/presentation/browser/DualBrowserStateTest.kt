@@ -45,6 +45,15 @@ class DualBrowserStateTest {
         assertEquals(BrowserPane.A, BrowserPane.B.other())
     }
 
+    @Test fun stoppedSearchOrPartialAccessAddsExactlyOnePassiveLazyHeader() {
+        assertFalse(dualHasPassiveHeader(false, false))
+        assertTrue(dualHasPassiveHeader(true, false))
+        assertTrue(dualHasPassiveHeader(false, true))
+        assertTrue(dualHasPassiveHeader(true, true))
+        assertEquals(1, browserFileRowPrefix(dualHasPassiveHeader(true, true), false))
+        assertEquals(2, browserFileRowPrefix(dualHasPassiveHeader(true, false), true))
+    }
+
     @Test fun constrainedLayoutsFoldOnTinyOrHighFontWindowsAndRestoreRatioOnlyWhenRoomy() {
         assertFalse(dualPaneMetrics(320f, 390f, 1f).canExpand)
         val phone = dualPaneMetrics(390f, 600f, 1f)

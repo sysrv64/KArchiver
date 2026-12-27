@@ -75,3 +75,8 @@ internal fun dualPaneMetrics(width: Float, height: Float, fontScale: Float): Dua
     return DualPaneMetrics(horizontal, available >= minimum * 2f,
         (minimum / available).coerceIn(DUAL_SPLIT_MIN, 0.5f))
 }
+
+
+internal const val DualInactiveFilesScrollTag = "dual-inactive-files-scroll"
+internal fun dualHasPassiveHeader(stoppedSearch: Boolean, partialAccess: Boolean): Boolean =
+    stoppedSearch || partialAccess

@@ -1182,10 +1182,25 @@ fun BrowserScreen(
                     val passiveMemory = if (activeA) bMemory else aMemory
                     val target = pair.active.other()
                     val parent = vm.canGoUp(pane.currentDir)
+                    val stopped = pane.searchDeep && pane.searchStopped
+                    val banner = pane.accessIssue?.takeIf { pane.items.isNotEmpty() }
+                    val passiveHeaderContent: (@Composable () -> Unit)? =
+                        if (dualHasPassiveHeader(stopped, banner != null)) {
+                            {
+                                Column(Modifier.fillMaxWidth()) {
+                                    if (stopped) Text(
+                                        stringResource(R.string.dual_search_stopped),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                    )
+                                    if (banner != null) AccessIssueBanner(banner)
+                                }
+                            }
+                        } else null
                     KeepBrowserScrollAnchor(
                         enabled = smartBrowserScroll, state = pane, expanded = adaptive.isExpanded,
-                        hasHeader = false, hasParent = parent, list = passiveList, grid = passiveGrid,
-                        tablet = passiveTablet, memory = passiveMemory
+                        hasHeader = passiveHeaderContent != null, hasParent = parent,
+                        list = passiveList, grid = passiveGrid, tablet = passiveTablet, memory = passiveMemory
                     )
                     fun activateDisplayed(): Boolean =
                         vm.dualBrowser.value.active != target &&
@@ -1212,31 +1227,25 @@ fun BrowserScreen(
                         if (pane.isLoading) {
                             LinearWavyProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp))
                         }
-                        if (pane.searchDeep && pane.searchStopped) Text(
-                            stringResource(R.string.dual_search_stopped),
-                            style = MaterialTheme.typography.labelSmall,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
-                        )
-                        pane.accessIssue?.let {
-                            AccessIssueBanner(it, Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp))
-                        }
                         Box(Modifier.weight(1f).fillMaxWidth()) {
+                            // A stopped Sift/blocked state must remain scrollable even if
+                            // this pane currently has no files or almost no viewport height.
                             when {
-                                pane.items.isEmpty() && pane.isLoading -> Unit
-                                pane.items.isEmpty() && up == null -> EmptyState(
-                                    query = pane.query,
-                                    filtered = pane.quickFilter != null || pane.typeFilter != TypeFilter.ALL
-                                )
+                                pane.items.isEmpty() && pane.isLoading &&
+                                    passiveHeaderContent == null && pane.accessIssue == null -> Unit
                                 pane.viewMode == ViewMode.LIST -> FileList(
                                     state = pane, listState = passiveList, tabletGridState = passiveTablet,
                                     onItemClick = click, onItemLongClick = longClick, onNavigateUp = up,
                                     equalShapes = equalShapes,
-                                    bottomPadding = 16.dp
+                                    headerContent = passiveHeaderContent,
+                                    bottomPadding = 16.dp,
+                                    scrollTag = DualInactiveFilesScrollTag
                                 )
                                 else -> FileGrid(
                                     state = pane, gridState = passiveGrid, onItemClick = click,
                                     onItemLongClick = longClick, onNavigateUp = up,
-                                    equalShapes = equalShapes, bottomPadding = 16.dp
+                                    equalShapes = equalShapes, headerContent = passiveHeaderContent,
+                                    bottomPadding = 16.dp, scrollTag = DualInactiveFilesScrollTag
                                 )
                             }
                         }
