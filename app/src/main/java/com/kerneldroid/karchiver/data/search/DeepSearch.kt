@@ -9,7 +9,6 @@ import com.kerneldroid.karchiver.data.elevation.ElevatedFS
 import com.kerneldroid.karchiver.data.elevation.canUseElevatedForPath
 import com.kerneldroid.karchiver.data.elevation.isAndroidDataOrObbPath
 import com.kerneldroid.karchiver.data.elevation.isAndroidSystemPath
-import com.kerneldroid.karchiver.data.isOwnAppExternalDataPath
 import com.kerneldroid.karchiver.data.trash.TRASH_DIR_NAME
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -91,10 +90,8 @@ class DeepSearch @JvmOverloads constructor(
                     val seen = HashSet<String>()
                     val activeElevated = if (options.excludeElevated) null else elevated
                     val privateTrash = privateTrashRoot()?.canonicalFile?.toPath()
-                    fun excludedElevatedPath(path: String) = options.excludeElevated && (
-                        (isAndroidDataOrObbPath(path) && !isOwnAppExternalDataPath(path)) ||
-                            isAndroidSystemPath(path)
-                        )
+                    fun excludedElevatedPath(path: String) =
+                        options.excludeElevated && isExcludedElevatedSearchPath(path)
                     fun excludedName(name: String) = name == TRASH_DIR_NAME || (options.hideHidden && name.startsWith('.'))
                     fun excludedPath(path: Path) = (privateTrash != null && path.startsWith(privateTrash)) ||
                         path.any { excludedName(it.toString()) } ||

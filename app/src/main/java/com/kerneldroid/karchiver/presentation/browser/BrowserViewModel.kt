@@ -45,6 +45,7 @@ import com.kerneldroid.karchiver.data.search.DeepSearchPhase
 import com.kerneldroid.karchiver.data.search.SearchRoundGate
 import com.kerneldroid.karchiver.data.search.DeepSearchResult
 import com.kerneldroid.karchiver.data.search.SearchOptions
+import com.kerneldroid.karchiver.data.search.listSearchScopedDirectory
 import com.kerneldroid.karchiver.data.search.matchesSearch
 import com.kerneldroid.karchiver.data.search.parseSearchQuery
 import com.kerneldroid.karchiver.data.search.requiresDeepSearch
@@ -200,7 +201,10 @@ class BrowserViewModel(
             items = if (saved.samePaneListing(snapshot)) saved.items else emptyList(), isLoading = true))
         inactiveJob = viewModelScope.launch {
             val result = try {
-                val listing = listBrowserDirectory(snapshot.currentDir, snapshot)
+                val listing = listBrowserDirectory(
+                    snapshot.currentDir, snapshot,
+                    excludeElevatedFromSearch = !search.isEmpty && options.excludeElevated
+                )
                 val visible = listing.items.filter {
                     (!snapshot.hideHidden || !it.name.startsWith(".")) &&
                         matchesTypeFilter(it, snapshot.typeFilter) && it.matchesQuickFilter(snapshot.quickFilter) &&
@@ -916,7 +920,10 @@ class BrowserViewModel(
                     }
                     publish(result, finished = true)
                 } else {
-                    val listing = listBrowserDirectory(s.currentDir, s)
+                    val listing = listBrowserDirectory(
+                        s.currentDir, s,
+                        excludeElevatedFromSearch = !search.isEmpty && options.excludeElevated
+                    )
                     val items = listing.items
                         .asSequence()
                         .filter {
@@ -984,15 +991,19 @@ class BrowserViewModel(
         _state.update { it.copy(isLoading = false, searchPhase = null, searchStopped = true, searchCompletedAtMillis = null) }
     }
 
-    private suspend fun listBrowserDirectory(dir: File, snapshot: BrowserUiState): DirectoryListingResult {
-        val elevated = elevationEngineFor(snapshot.elevationMode)
+    private suspend fun listBrowserDirectory(
+        dir: File,
+        snapshot: BrowserUiState,
+        excludeElevatedFromSearch: Boolean = false
+    ): DirectoryListingResult = listSearchScopedDirectory(dir, excludeElevatedFromSearch) { allowElevation ->
+        val elevated = if (allowElevation) elevationEngineFor(snapshot.elevationMode) else null
         val restricted = isAndroidDataOrObbPath(dir.absolutePath) &&
             !isOwnAppExternalDataPath(dir.absolutePath)
         val system = snapshot.systemBrowsing && snapshot.elevationMode != "off" && isSystemPath(dir)
-        return repo.listDirWithStatus(
+        repo.listDirWithStatus(
             dir, snapshot.sortBy, snapshot.ascending, snapshot.foldersFirst, elevated,
             elevatedFirst = elevated != null && (system || restricted),
-            elevationMode = snapshot.elevationMode
+            elevationMode = if (allowElevation) snapshot.elevationMode else "off"
         )
     }
 
