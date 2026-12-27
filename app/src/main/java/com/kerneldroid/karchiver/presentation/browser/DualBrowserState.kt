@@ -28,6 +28,7 @@ internal fun BrowserUiState.withPaneNavigation(pane: BrowserUiState): BrowserUiS
     searchPhase = null,
     searchStopped = pane.searchStopped || pane.searchDeep && pane.isLoading,
     searchFailed = pane.searchFailed,
+    searchCompletedAtMillis = pane.searchCompletedAtMillis,
     accessIssue = pane.accessIssue,
     fileReveal = null
 )

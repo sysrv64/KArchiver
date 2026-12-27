@@ -2,11 +2,23 @@
 
 package com.kerneldroid.karchiver.presentation.browser
 
+import android.os.SystemClock
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.updateTransition
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
-import androidx.compose.runtime.Composable
+import androidx.compose.runtime.*
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.layout.layout
+import com.kerneldroid.karchiver.ui.theme.KArchiverMotion
+import com.kerneldroid.karchiver.ui.theme.LocalMicroAnimationsEnabled
+import kotlinx.coroutines.delay
+import kotlin.math.roundToInt
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -23,11 +35,50 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.constrainHeight
 import androidx.compose.ui.unit.dp
 import com.kerneldroid.karchiver.R
 import com.kerneldroid.karchiver.data.search.DeepSearchPhase
 import com.kerneldroid.karchiver.presentation.components.AppSymbols
 import com.kerneldroid.karchiver.presentation.components.SymbolIcon
+
+/** Managed outside the lazy item so an off-screen success can expire and finish its motion. */
+internal class SiftHeaderPresentation(
+    val composed: Boolean,
+    val visible: Boolean,
+    val fraction: State<Float>
+)
+
+@Composable
+internal fun rememberSiftHeaderPresentation(state: BrowserUiState): SiftHeaderPresentation =
+    key(state.currentDir, state.query) {
+        val completedAt = state.searchCompletedAtMillis
+        var successPending by remember(completedAt) {
+            mutableStateOf(siftCompletionRemainingMillis(completedAt, SystemClock.elapsedRealtime()) > 0L)
+        }
+        LaunchedEffect(completedAt) {
+            val remaining = siftCompletionRemainingMillis(completedAt, SystemClock.elapsedRealtime())
+            if (remaining > 0) delay(remaining)
+            successPending = false
+        }
+        val visible = state.searchDeep && state.query.isNotBlank() &&
+            (state.searchPhase != null || state.searchStopped || state.searchFailed || successPending)
+        val motion = LocalMicroAnimationsEnabled.current && KArchiverMotion.enabled
+        val transition = updateTransition(visible, label = "siftHeaderVisibility")
+        val fraction = transition.animateFloat(
+            transitionSpec = { if (motion) tween(durationMillis = 200) else snap() },
+            label = "siftHeaderSize"
+        ) { if (it) 1f else 0f }
+        SiftHeaderPresentation(transition.currentState || transition.targetState, visible, fraction)
+    }
+
+/** Shrink toward the top, never overlay the results. Capturing the state in layout avoids
+ * rebuilding all search rows on every animation frame. */
+private fun Modifier.siftHeaderMotion(fraction: State<Float>): Modifier = clipToBounds().layout { measurable, constraints ->
+    val placeable = measurable.measure(constraints.copy(minHeight = 0))
+    val height = (placeable.height * fraction.value.coerceIn(0f, 1f)).roundToInt()
+    layout(placeable.width, constraints.constrainHeight(height)) { placeable.placeRelative(0, 0) }
+}
 
 /** A normal lazy header, not a sticky toolbar. Counts are measured, never fake percentages. */
 @Composable
@@ -38,6 +89,8 @@ internal fun DeepSearchStatusCard(
     onStop: () -> Unit,
     onRestart: () -> Unit,
     modifier: Modifier = Modifier,
+    connectedToNextRow: Boolean = false,
+    visibilityFraction: State<Float>? = null,
 ) {
     val phase = state.searchPhase
     val scanned = pluralStringResource(
@@ -46,9 +99,19 @@ internal fun DeepSearchStatusCard(
     )
     val counts = if (state.searchSkippedEncrypted == 0 && state.searchSkippedLimited == 0) scanned
     else stringResource(R.string.browser_sift_progress_skipped, scanned, state.searchSkippedEncrypted, state.searchSkippedLimited)
+    // Bounds and corners move together. The two top corners never change.
+    val fraction = visibilityFraction?.value?.coerceIn(0f, 1f) ?: 1f
+    val bottom = if (connectedToNextRow) (20f - 16f * fraction).dp else 20.dp
+    val animatedModifier = if (visibilityFraction != null) {
+        modifier.siftHeaderMotion(visibilityFraction).alpha(fraction)
+    } else modifier
+    val contentMotion = if (LocalMicroAnimationsEnabled.current && KArchiverMotion.enabled) {
+        Modifier.animateContentSize(animationSpec = KArchiverMotion.snappySize)
+    } else Modifier
     Surface(
-        modifier.fillMaxWidth().testTag(BrowserSiftHeaderTag),
-        shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh
+        animatedModifier.then(contentMotion).fillMaxWidth().testTag(BrowserSiftHeaderTag),
+        shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = bottom, bottomEnd = bottom),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh
     ) {
         BoxWithConstraints(Modifier.padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp)) {
             val hasActions = phase != null || state.searchStopped || state.searchFailed

@@ -508,7 +508,8 @@ internal fun FileList(
     onDropUris: ((List<Uri>, File, () -> Unit) -> Unit)? = null,
     flashingFilePath: String? = null,
     bottomPadding: androidx.compose.ui.unit.Dp = 96.dp,
-    scrollTag: String = BrowserFilesScrollTag
+    scrollTag: String = BrowserFilesScrollTag,
+    connectedSearchHeader: Boolean = false
 ) {
     val extra = if (onNavigateUp != null) 1 else 0
     val dragOffset = browserFileRowPrefix(headerContent != null, onNavigateUp != null)
@@ -638,11 +639,14 @@ internal fun FileList(
             }
         }
         val hasInlineBlocked = state.items.isEmpty() && state.accessIssue != null
+        // The Sift card is a visual segment only. It consumes the existing lazy
+        // header index, so drag/anchor/reveal offsets stay unchanged.
+        val siftSegment = if (connectedSearchHeader) 1 else 0
         if (onNavigateUp != null) {
             item(key = "parent-folder") {
                 ParentFolderRow(
-                    index = 0,
-                    count = if (hasInlineBlocked) 2 else state.items.size + 1,
+                    index = siftSegment,
+                    count = (if (hasInlineBlocked) 2 else state.items.size + 1) + siftSegment,
                     onClick = onNavigateUp,
                     modifier = if (LocalMicroAnimationsEnabled.current) Modifier.animateItem() else Modifier
                 )
@@ -652,8 +656,8 @@ internal fun FileList(
             val item = state.items[index]
             FileRow(
                 item = item,
-                index = index + extra,
-                count = state.items.size + extra,
+                index = index + extra + siftSegment,
+                count = state.items.size + extra + siftSegment,
                 selected = state.selected.contains(item.file.absolutePath),
                 favorite = state.favorites.contains(item.file.absolutePath),
                 onClick = { onItemClick(item) },

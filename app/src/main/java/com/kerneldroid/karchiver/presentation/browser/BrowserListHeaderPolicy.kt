@@ -11,3 +11,18 @@ internal fun browserHasListHeader(hasChips: Boolean, hasSift: Boolean, hasAccess
 /** P2R is above the lazy collection and does not consume a lazy item index. */
 internal fun browserFileRowPrefix(hasHeader: Boolean, hasParentRow: Boolean): Int =
     (if (hasHeader) 1 else 0) + (if (hasParentRow) 1 else 0)
+
+/** Only aligned, contiguous full-width list surfaces can form a segmented group. */
+internal fun siftHeaderJoinsNextRow(
+    statusVisible: Boolean,
+    singleColumnList: Boolean,
+    hasParentRow: Boolean,
+    hasFiles: Boolean
+): Boolean = statusVisible && singleColumnList && (hasParentRow || hasFiles)
+
+internal const val SIFT_COMPLETION_HOLD_MILLIS = 2500L
+
+/** A completion's expiry is anchored to the search, not to lazy-row composition time. */
+internal fun siftCompletionRemainingMillis(completedAt: Long?, now: Long): Long =
+    if (completedAt == null || completedAt > now || completedAt < 0L) 0L
+    else (SIFT_COMPLETION_HOLD_MILLIS - (now - completedAt)).coerceAtLeast(0L)

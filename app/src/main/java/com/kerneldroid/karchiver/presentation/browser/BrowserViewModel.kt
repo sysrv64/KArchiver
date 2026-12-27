@@ -779,6 +779,7 @@ class BrowserViewModel(
             searchPhase = gate?.phase?.value,
             searchStopped = false,
             searchFailed = false,
+            searchCompletedAtMillis = null,
             searchScanned = 0,
             searchCapped = false,
             searchSkippedEncrypted = 0,
@@ -813,6 +814,7 @@ class BrowserViewModel(
                                 isLoading = !finished,
                                 searchDeep = true,
                                 searchPhase = if (finished) null else gate.phase.value,
+                                searchCompletedAtMillis = if (finished) SystemClock.elapsedRealtime() else null,
                                 searchScanned = result.scanned,
                                 searchCapped = result.capped,
                                 searchSkippedEncrypted = result.skippedEncrypted,
@@ -861,7 +863,7 @@ class BrowserViewModel(
                 throw e
             } catch (_: Exception) {
                 if (token == loadToken) _state.update {
-                    it.copy(isLoading = false, searchPhase = null, searchFailed = deep)
+                    it.copy(isLoading = false, searchPhase = null, searchFailed = deep, searchCompletedAtMillis = null)
                 }
             } finally {
                 if (token == loadToken) {
@@ -893,7 +895,7 @@ class BrowserViewModel(
         searchJob = null
         _refreshing.value = false
         // Partial results remain available; cancellation invalidates all late callbacks.
-        _state.update { it.copy(isLoading = false, searchPhase = null, searchStopped = true) }
+        _state.update { it.copy(isLoading = false, searchPhase = null, searchStopped = true, searchCompletedAtMillis = null) }
     }
 
     private suspend fun listBrowserDirectory(dir: File, snapshot: BrowserUiState): DirectoryListingResult {
@@ -1168,6 +1170,7 @@ class BrowserViewModel(
                     searchPhase = null,
                     searchStopped = false,
                     searchFailed = false,
+                    searchCompletedAtMillis = null,
                     searchScanned = 0,
                     searchCapped = false,
                     searchSkippedEncrypted = 0,
@@ -1186,6 +1189,7 @@ class BrowserViewModel(
                 searchPhase = null,
                 searchStopped = false,
                 searchFailed = false,
+                searchCompletedAtMillis = null,
                 searchScanned = 0,
                 searchCapped = false,
                 searchSkippedEncrypted = 0,

@@ -104,7 +104,9 @@ data class BrowserUiState(
     val fileReveal: BrowserFileReveal? = null,
     val searchPhase: com.kerneldroid.karchiver.data.search.DeepSearchPhase? = null,
     val searchStopped: Boolean = false,
-    val searchFailed: Boolean = false
+    val searchFailed: Boolean = false,
+    // Monotonic completion time, persisted only in the pane snapshot (not saved to disk).
+    val searchCompletedAtMillis: Long? = null
 )
 
 @StringRes

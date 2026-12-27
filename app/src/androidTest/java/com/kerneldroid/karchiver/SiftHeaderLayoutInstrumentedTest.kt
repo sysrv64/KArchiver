@@ -1,11 +1,13 @@
 package com.kerneldroid.karchiver
 
 import android.content.Context
+import android.os.SystemClock
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
@@ -24,6 +26,7 @@ import com.kerneldroid.karchiver.presentation.browser.BrowserScreen
 import com.kerneldroid.karchiver.presentation.browser.BrowserUiState
 import com.kerneldroid.karchiver.presentation.browser.BrowserViewModel
 import com.kerneldroid.karchiver.presentation.browser.DeepSearchStatusCard
+import com.kerneldroid.karchiver.presentation.browser.rememberSiftHeaderPresentation
 import com.kerneldroid.karchiver.presentation.browser.ViewMode
 import com.kerneldroid.karchiver.ui.theme.KArchiverTheme
 import java.io.File
@@ -44,7 +47,7 @@ import org.junit.runner.RunWith
 class SiftHeaderLayoutInstrumentedTest {
     @get:Rule val compose = createComposeRule()
 
-    @Test fun searchHeaderScrollsOffScreenInListAndGridAndPullInfoIsAboveIt() {
+    @Test fun searchHeaderScrollsOffScreenInListAndGridAndPullInfoIsAboveItDuringDrag() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val root = File(requireNotNull(context.getExternalFilesDir(null)), "sift-header-${UUID.randomUUID()}")
         val owner = object : ViewModelStoreOwner { override val viewModelStore = ViewModelStore() }
@@ -69,6 +72,12 @@ class SiftHeaderLayoutInstrumentedTest {
             compose.onNode(hasSetTextAction()).performTextInput("content:needle")
             compose.onNode(hasSetTextAction()).performImeAction()
             compose.waitUntil(10_000) { vm.state.value.searchDeep && !vm.state.value.isLoading && vm.state.value.items.size == 80 }
+            // Use the real search results, then hold the paused presentation deterministically.
+            // A separate test verifies the actual completed-state expiry.
+            compose.runOnIdle {
+                vm._state.value = vm.state.value.copy(searchPhase = DeepSearchPhase.PAUSED,
+                    searchCompletedAtMillis = null)
+            }
             val list = compose.onNodeWithTag(BrowserFilesScrollTag)
             val sift = compose.onNodeWithTag(BrowserSiftHeaderTag)
             for (mode in listOf(ViewMode.LIST, ViewMode.GRID)) {
@@ -80,20 +89,53 @@ class SiftHeaderLayoutInstrumentedTest {
                 list.performScrollToIndex(0)
                 sift.assertIsDisplayed()
             }
-            // Pull from the collection's top. The retained P2R result must appear
-            // above the Sift lazy header, not occupy an extra lazy row.
-            list.performTouchInput { swipeDown(startY = height * 0.12f, endY = height * 0.9f, durationMillis = 500) }
-            compose.waitUntil(5_000) {
-                compose.onAllNodesWithTag(BrowserPullInfoTag).fetchSemanticsNodes().isNotEmpty() &&
-                    compose.onAllNodesWithTag(BrowserSiftHeaderTag).fetchSemanticsNodes().isNotEmpty()
+            // Keep the pointer down: P2R is deliberately present only while pulling.
+            list.performTouchInput {
+                down(Offset(center.x, height * 0.12f))
+                moveBy(Offset(0f, height * 0.72f), delayMillis = 500L)
             }
-            val p2r = compose.onNodeWithTag(BrowserPullInfoTag).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
-            val search = sift.assertIsDisplayed().fetchSemanticsNode().boundsInRoot
-            assertTrue("P2R must be above Sift", p2r.bottom <= search.top + 1f)
+            try {
+                compose.waitUntil(5_000) {
+                    compose.onAllNodesWithTag(BrowserPullInfoTag).fetchSemanticsNodes().isNotEmpty()
+                }
+                val p2r = compose.onNodeWithTag(BrowserPullInfoTag).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+                val search = sift.assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+                assertTrue("P2R must be above Sift while pulling", p2r.bottom <= search.top + 1f)
+            } finally {
+                list.performTouchInput { up() }
+            }
         } finally {
             runBlocking { withContext(Dispatchers.Main) { owner.viewModelStore.clear() } }
             root.deleteRecursively()
         }
+    }
+
+    @Test fun expiredSuccessDoesNotReappearAndStoppedCardRemainsAvailable() {
+        val state = mutableStateOf(BrowserUiState(
+            currentDir = File("/fixture"), query = "content:needle", searchDeep = true,
+            searchCompletedAtMillis = SystemClock.elapsedRealtime() - 3000L
+        ))
+        compose.setContent {
+            KArchiverTheme(dynamicColor = false, microAnimations = false) {
+                val presentation = rememberSiftHeaderPresentation(state.value)
+                if (presentation.composed) DeepSearchStatusCard(
+                    state = state.value, onPause = {}, onContinue = {}, onStop = {},
+                    onRestart = {}, visibilityFraction = presentation.fraction)
+            }
+        }
+        val card = compose.onNodeWithTag(BrowserSiftHeaderTag)
+        card.assertDoesNotExist()
+        compose.runOnIdle {
+            state.value = state.value.copy(searchCompletedAtMillis = SystemClock.elapsedRealtime())
+        }
+        card.assertIsDisplayed()
+        compose.waitUntil(5_000) {
+            compose.onAllNodesWithTag(BrowserSiftHeaderTag).fetchSemanticsNodes().isEmpty()
+        }
+        compose.runOnIdle {
+            state.value = state.value.copy(searchStopped = true, searchCompletedAtMillis = null)
+        }
+        card.assertIsDisplayed()
     }
 
     @Test fun iconControlsKeepTheirLabelsAndCardHeightAcrossPause() {

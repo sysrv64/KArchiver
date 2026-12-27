@@ -74,7 +74,12 @@ internal fun KeepBrowserScrollAnchor(
         if (!ready) return@LaunchedEffect
         if (context != memory.active) {
             val previous = memory.active
-            if (previous != null && paths.isNotEmpty() && !explicitReveal) {
+            // The timed Sift header can disappear while the user is scrolling.
+            // Its ordinary lazy key already preserves the visible file; do not issue
+            // a competing programmatic scroll for a prefix-only presentation change.
+            val onlyHeaderChanged = previous != null &&
+                previous.copy(hasHeader = context.hasHeader) == context
+            if (previous != null && paths.isNotEmpty() && !explicitReveal && !onlyHeaderChanged) {
                 val saved = memory.anchor(scope)
                 val densityChanged = previous.scope == scope && previous.compactRows != context.compactRows
                 val target = resolveBrowserAnchor(if (densityChanged) saved?.copy(offset = 0) else saved, paths, prefix, layout)

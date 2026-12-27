@@ -844,8 +844,10 @@ fun BrowserScreen(
             if (showLoadingUi && !state.searchDeep) {
                 LinearWavyProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 6.dp))
             }
-            val hasSearchStatus = state.searchDeep && state.query.isNotBlank() &&
-                (state.searchPhase != null || !state.isLoading)
+            val searchHeader = rememberSiftHeaderPresentation(state)
+            val hasSearchStatus = searchHeader.composed
+            val connectSearchHeader = siftHeaderJoinsNextRow(hasSearchStatus,
+                state.viewMode == ViewMode.LIST && !adaptive.isExpanded, vm.canGoUp(), state.items.isNotEmpty())
             val accessBannerIssue = state.accessIssue
             val hasAccessBanner = accessBannerIssue != null && state.items.isNotEmpty()
             val listHeaderContent: (@Composable () -> Unit)? = when {
@@ -853,21 +855,23 @@ fun BrowserScreen(
                     {
                         Column(Modifier.fillMaxWidth()) {
                             if (chipMode != 2) browserChipsHeader()
-                            if (hasSearchStatus) {
-                                DeepSearchStatusCard(
-                                    state = state,
-                                    onPause = vm::pauseDeepSearch,
-                                    onContinue = vm::continueDeepSearch,
-                                    onStop = vm::stopDeepSearch,
-                                    onRestart = { vm.refresh() }
-                                )
-                            }
                             if (hasAccessBanner && accessBannerIssue != null) {
                                 AccessIssueBanner(
                                     issue = accessBannerIssue,
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .padding(vertical = 4.dp)
+                                )
+                            }
+                            if (hasSearchStatus) {
+                                DeepSearchStatusCard(
+                                    state = state,
+                                    onPause = vm::pauseDeepSearch,
+                                    onContinue = vm::continueDeepSearch,
+                                    onStop = vm::stopDeepSearch,
+                                    onRestart = { vm.refresh() },
+                                    connectedToNextRow = connectSearchHeader,
+                                    visibilityFraction = searchHeader.fraction
                                 )
                             }
                         }
@@ -1005,6 +1009,7 @@ fun BrowserScreen(
                                 onSelectionChange = { if (activeRowsStillCurrent()) vm.setSelection(it) },
                                 tabletGridState = tabletGridState,
                                 headerContent = listHeaderContent,
+                                connectedSearchHeader = connectSearchHeader && searchHeader.visible,
                                 contextActions = itemContextActions,
                                 onDropUris = handleDropUris,
                                 flashingFilePath = flashingFilePath
