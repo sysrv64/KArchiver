@@ -74,8 +74,9 @@ internal fun dualPaneMetrics(width: Float, height: Float, fontScale: Float): Dua
     val minimum = if (horizontal) 260f * font.coerceAtMost(1.4f) else 190f * font
     val available = ((if (horizontal) width else height) - 48f).coerceAtLeast(1f)
     val crossAxis = if (horizontal) height else width
-    // The two actions and the grabber must keep real 48dp targets.
-    return DualPaneMetrics(horizontal, available >= minimum * 2f && crossAxis >= 144f,
+    // Keep real 48dp targets and at least 32dp of usable resize travel. At the
+    // exact two-pane minimum a divider would appear movable but remain fixed.
+    return DualPaneMetrics(horizontal, available >= minimum * 2f + 32f && crossAxis >= 144f,
         (minimum / available).coerceIn(DUAL_SPLIT_MIN, 0.5f))
 }
 

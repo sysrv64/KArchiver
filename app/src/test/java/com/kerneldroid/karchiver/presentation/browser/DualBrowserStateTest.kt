@@ -54,6 +54,14 @@ class DualBrowserStateTest {
         assertEquals(2, browserFileRowPrefix(dualHasPassiveHeader(true, false), true))
     }
 
+    @Test fun expansionRequiresResizeTravelRatherThanAStuckHalfSplit() {
+        assertFalse(dualPaneMetrics(390f, 428f, 1f).canExpand)
+        assertFalse(dualPaneMetrics(390f, 459f, 1f).canExpand)
+        val split = dualPaneMetrics(390f, 460f, 1f)
+        assertTrue(split.canExpand)
+        assertTrue(split.minRatio < 0.5f)
+    }
+
     @Test fun constrainedLayoutsFoldOnTinyOrHighFontWindowsAndRestoreRatioOnlyWhenRoomy() {
         assertFalse(dualPaneMetrics(320f, 390f, 1f).canExpand)
         val phone = dualPaneMetrics(390f, 600f, 1f)
