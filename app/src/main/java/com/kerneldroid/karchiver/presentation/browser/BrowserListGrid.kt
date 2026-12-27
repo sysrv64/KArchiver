@@ -11,6 +11,9 @@ import android.net.Uri
 import android.view.View
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
@@ -28,10 +31,13 @@ import androidx.compose.ui.draganddrop.DragAndDropTransferData
 import androidx.compose.ui.draganddrop.mimeTypes
 import androidx.compose.ui.draganddrop.toAndroidDragEvent
 import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.core.content.FileProvider
 import com.kerneldroid.karchiver.presentation.components.AppSymbols
+import com.kerneldroid.karchiver.presentation.components.FluidDockSlot
+import com.kerneldroid.karchiver.presentation.components.FluidSelectionBadge
 import com.kerneldroid.karchiver.presentation.components.Icon
 
 import androidx.compose.foundation.basicMarquee
@@ -954,10 +960,37 @@ internal fun FileRow(
         favorite -> MaterialTheme.colorScheme.surfaceContainerHighest
         else -> MaterialTheme.colorScheme.surfaceContainerHigh
     }
-    val containerColor = if (hovered && !selected && !dropHovered) {
+    val targetContainerColor = if (hovered && !selected && !dropHovered) {
         MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f).compositeOver(baseContainerColor)
     } else {
         baseContainerColor
+    }
+    val containerColor by animateColorAsState(
+        targetValue = targetContainerColor,
+        animationSpec = KArchiverMotion.liquidColor,
+        label = "fileRowContainer"
+    )
+    val leadingBgColor by animateColorAsState(
+        targetValue = if (selected) MaterialTheme.colorScheme.primary
+        else MaterialTheme.colorScheme.surfaceContainerHighest,
+        animationSpec = KArchiverMotion.liquidColor,
+        label = "fileRowLeadingBg"
+    )
+    val leadingTint by animateColorAsState(
+        targetValue = if (selected) MaterialTheme.colorScheme.onPrimary
+        else MaterialTheme.colorScheme.onSurfaceVariant,
+        animationSpec = KArchiverMotion.liquidColor,
+        label = "fileRowLeadingTint"
+    )
+    val leadingShape = if (item.isDirectory) {
+        CircleShape
+    } else {
+        val leadingRadius by animateDpAsState(
+            targetValue = if (selected) 14.dp else 10.dp,
+            animationSpec = KArchiverMotion.liquidCorner,
+            label = "fileRowLeadingCorner"
+        )
+        RoundedCornerShape(leadingRadius)
     }
     FileActionMenuHost(item, contextActions, modifier) {
     SegmentedListItem(
@@ -979,11 +1012,8 @@ internal fun FileRow(
                 Box(
                     modifier = Modifier
                         .size(40.dp)
-                        .clip(if (item.isDirectory) CircleShape else RoundedCornerShape(10.dp))
-                        .background(
-                            if (selected) MaterialTheme.colorScheme.primary
-                            else MaterialTheme.colorScheme.surfaceContainerHighest
-                        )
+                        .clip(leadingShape)
+                        .background(leadingBgColor)
                         .then(
                             if (quickIconSelect && onIconClick != null) {
                                 Modifier.clickable(onClick = onIconClick)
@@ -995,8 +1025,7 @@ internal fun FileRow(
                 ) {
                     FileLeadingContent(
                         item = item,
-                        tint = if (selected) MaterialTheme.colorScheme.onPrimary
-                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                        tint = leadingTint,
                         iconModifier = Modifier,
                         enableThumbnails = enableThumbnails
                     )
@@ -1012,7 +1041,10 @@ internal fun FileRow(
                 )
             },
             trailingContent = {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
                     if (favorite) {
                         Icon(
                             AppSymbols.Star, stringResource(R.string.browser_favorite),
@@ -1020,23 +1052,41 @@ internal fun FileRow(
                             modifier = Modifier.size(18.dp)
                         )
                     }
-                    AnimatedContent(
-                        targetState = selected,
-                        transitionSpec = {
-                            (fadeIn(KArchiverMotion.fastFade) + scaleIn(KArchiverMotion.fastFade, initialScale = 0.72f)) togetherWith
-                                (fadeOut(KArchiverMotion.fastFade) + scaleOut(KArchiverMotion.fastFade, targetScale = 0.72f))
-                        },
-                        label = "browserRowTrailing"
-                    ) { isSelected ->
-                        when {
-                            isSelected -> Icon(
-                                AppSymbols.CheckCircle, stringResource(R.string.browser_selected),
-                                tint = MaterialTheme.colorScheme.primary
+                    if (item.isDirectory) {
+                        val chevronProgress by animateFloatAsState(
+                            targetValue = if (selected) 0f else 1f,
+                            animationSpec = if (selected) KArchiverMotion.liquidBadgeOut else KArchiverMotion.liquidBadgeIn,
+                            label = "folderChevronProgress"
+                        )
+                        Box(modifier = Modifier.size(24.dp), contentAlignment = Alignment.Center) {
+                            if (chevronProgress > 0.01f) {
+                                Icon(
+                                    AppSymbols.ChevronRight,
+                                    null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.graphicsLayer {
+                                        val s = 0.6f + 0.4f * chevronProgress.coerceIn(0f, 1f)
+                                        scaleX = s
+                                        scaleY = s
+                                        alpha = chevronProgress.coerceIn(0f, 1f)
+                                    }
+                                )
+                            }
+                            FluidSelectionBadge(
+                                selected = selected,
+                                contentDescription = stringResource(R.string.browser_selected),
+                                size = 22.dp
                             )
-                            item.isDirectory -> Icon(
-                                AppSymbols.ChevronRight, null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                        }
+                    } else {
+                        FluidDockSlot(visible = selected) {
+                            Box(modifier = Modifier.size(24.dp), contentAlignment = Alignment.Center) {
+                                FluidSelectionBadge(
+                                    selected = selected,
+                                    contentDescription = stringResource(R.string.browser_selected),
+                                    size = 22.dp
+                                )
+                            }
                         }
                     }
                 }
@@ -1093,12 +1143,22 @@ private fun FileGridCard(
         favorite -> MaterialTheme.colorScheme.surfaceContainerHighest
         else -> MaterialTheme.colorScheme.surfaceContainerHigh
     }
-    val containerColor = if (hovered && !selected && !dropHovered) {
+    val targetContainerColor = if (hovered && !selected && !dropHovered) {
         MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f).compositeOver(baseContainerColor)
     } else {
         baseContainerColor
     }
-    val shape = RoundedCornerShape(if (selected) 20.dp else 16.dp)
+    val containerColor by animateColorAsState(
+        targetValue = targetContainerColor,
+        animationSpec = KArchiverMotion.liquidColor,
+        label = "fileGridContainer"
+    )
+    val cornerRadius by animateDpAsState(
+        targetValue = if (selected) 22.dp else 16.dp,
+        animationSpec = KArchiverMotion.liquidCorner,
+        label = "fileGridCorner"
+    )
+    val shape = RoundedCornerShape(cornerRadius)
     FileActionMenuHost(item, contextActions, modifier) {
     Surface(
         color = containerColor,
@@ -1170,19 +1230,13 @@ private fun FileGridCard(
             )
         }
     }
-    AnimatedVisibility(
-        visible = selected,
-        enter = fadeIn(KArchiverMotion.fastFade) + scaleIn(KArchiverMotion.fastFade, initialScale = 0.6f),
-        exit = fadeOut(KArchiverMotion.fastFade) + scaleOut(KArchiverMotion.fastFade, targetScale = 0.6f),
-        modifier = Modifier.align(Alignment.TopStart).padding(8.dp)
-    ) {
-        Icon(
-            AppSymbols.CheckCircle,
-            stringResource(R.string.browser_selected),
-            tint = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.size(18.dp)
-        )
-    }
+    FluidSelectionBadge(
+        selected = selected,
+        contentDescription = stringResource(R.string.browser_selected),
+        size = 22.dp,
+        haloBorder = true,
+        modifier = Modifier.align(Alignment.TopStart).padding(7.dp)
+    )
     if (favorite) {
         Icon(
             AppSymbols.Star, stringResource(R.string.browser_favorite),

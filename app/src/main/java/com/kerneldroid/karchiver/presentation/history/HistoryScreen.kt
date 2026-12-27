@@ -7,14 +7,16 @@
 package com.kerneldroid.karchiver.presentation.history
 
 import com.kerneldroid.karchiver.presentation.components.AppSymbols
+import com.kerneldroid.karchiver.presentation.components.FluidSelectionBadge
+import com.kerneldroid.karchiver.presentation.components.GridCornerMenuButton
 import com.kerneldroid.karchiver.presentation.components.Icon
 import com.kerneldroid.karchiver.presentation.components.LibraryOpenFolderItem
-import com.kerneldroid.karchiver.presentation.components.LibraryOpenFolderMenu
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
@@ -551,9 +553,19 @@ fun HistoryScreen(
                                         HistoryGridCard(
                                             entry = row.entry,
                                             selected = isSelected,
+                                            selectionMode = selectionMode,
                                             equalShapes = equalShapes,
-                                            showOpenInFolder = !selectionMode && !row.entry.isDirectory,
+                                            menuOpen = !selectionMode && openMenu == row.entry.path,
+                                            onMenuOpenChange = { open ->
+                                                openMenu = if (open && !selectionMode) row.entry.path else null
+                                            },
                                             onOpenInFolder = { reveal(row.entry) },
+                                            onCopyPath = {
+                                                copyPath(context, File(row.entry.path), quoteCopyPath)
+                                                val copiedMessage = resources.getString(R.string.library_history_path_copied)
+                                                scope.launch { snackbar.showSnackbar(copiedMessage) }
+                                            },
+                                            onRemove = { vm.remove(row.entry.path) },
                                             onClick = {
                                                 if (selectionMode) {
                                                     haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
@@ -743,7 +755,7 @@ private fun HistoryItemRow(
     val containerColor by animateColorAsState(
         targetValue = if (selected) MaterialTheme.colorScheme.secondaryContainer
         else MaterialTheme.colorScheme.surfaceContainerHigh,
-        animationSpec = if (KArchiverMotion.enabled) androidx.compose.animation.core.tween(140) else androidx.compose.animation.core.snap(),
+        animationSpec = KArchiverMotion.liquidColor,
         label = "historyRowColor"
     )
     SegmentedListItem(
@@ -789,25 +801,18 @@ private fun HistoryItemRow(
             AnimatedContent(
                 targetState = selectionMode,
                 transitionSpec = {
-                    (fadeIn(KArchiverMotion.fastFade) + scaleIn(KArchiverMotion.fastFade, initialScale = 0.72f)) togetherWith
-                        (fadeOut(KArchiverMotion.fastFade) + scaleOut(KArchiverMotion.fastFade, targetScale = 0.72f))
+                    (fadeIn(KArchiverMotion.fastFade) + scaleIn(KArchiverMotion.liquidBadgeIn, initialScale = 0.72f)) togetherWith
+                        (fadeOut(KArchiverMotion.fastFade) + scaleOut(KArchiverMotion.liquidBadgeOut, targetScale = 0.72f))
                 },
                 label = "historyRowTrailing"
             ) { inSelection ->
                 if (inSelection) {
                     Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) {
-                        AnimatedVisibility(
-                            visible = selected,
-                            enter = fadeIn(KArchiverMotion.fastFade) + scaleIn(KArchiverMotion.fastFade, initialScale = 0.6f),
-                            exit = fadeOut(KArchiverMotion.fastFade) + scaleOut(KArchiverMotion.fastFade, targetScale = 0.6f)
-                        ) {
-                            Icon(
-                                AppSymbols.CheckCircle,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(22.dp)
-                            )
-                        }
+                        FluidSelectionBadge(
+                            selected = selected,
+                            contentDescription = stringResource(R.string.browser_selected),
+                            size = 22.dp
+                        )
                     }
                 } else {
                     Box {
@@ -891,18 +896,27 @@ private fun HistoryItemRow(
 private fun HistoryGridCard(
     entry: HistoryEntry,
     selected: Boolean,
+    selectionMode: Boolean,
     equalShapes: Boolean,
-    showOpenInFolder: Boolean,
+    menuOpen: Boolean,
+    onMenuOpenChange: (Boolean) -> Unit,
     onOpenInFolder: () -> Unit,
+    onCopyPath: () -> Unit,
+    onRemove: () -> Unit,
     onClick: () -> Unit,
     onLongClick: () -> Unit
 ) {
     val folderLabel = stringResource(R.string.word_folder)
-    val shape = RoundedCornerShape(16.dp)
+    val cornerRadius by animateDpAsState(
+        targetValue = if (selected) 22.dp else 16.dp,
+        animationSpec = KArchiverMotion.liquidCorner,
+        label = "historyGridCorner"
+    )
+    val shape = RoundedCornerShape(cornerRadius)
     val containerColor by animateColorAsState(
         targetValue = if (selected) MaterialTheme.colorScheme.secondaryContainer
         else MaterialTheme.colorScheme.surfaceContainerHigh,
-        animationSpec = if (KArchiverMotion.enabled) androidx.compose.animation.core.tween(140) else androidx.compose.animation.core.snap(),
+        animationSpec = KArchiverMotion.liquidColor,
         label = "historyGridColor"
     )
     Box {
@@ -963,22 +977,59 @@ private fun HistoryGridCard(
                 )
             }
         }
-        if (showOpenInFolder) {
-            LibraryOpenFolderMenu(onOpenInFolder, Modifier.align(Alignment.TopEnd))
-        }
-        AnimatedVisibility(
-            visible = selected,
-            enter = fadeIn(KArchiverMotion.fastFade) + scaleIn(KArchiverMotion.fastFade, initialScale = 0.6f),
-            exit = fadeOut(KArchiverMotion.fastFade) + scaleOut(KArchiverMotion.fastFade, targetScale = 0.6f),
-            modifier = Modifier.align(Alignment.TopStart).padding(8.dp)
+        GridCornerMenuButton(
+            visible = !selectionMode,
+            expanded = menuOpen,
+            onExpandChange = onMenuOpenChange,
+            contentDescription = stringResource(R.string.library_desc_more_options),
+            modifier = Modifier.align(Alignment.TopEnd)
         ) {
-            Icon(
-                AppSymbols.CheckCircle,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(18.dp)
-            )
+            DropdownMenuGroup(
+                shapes = MenuDefaults.groupShape(index = 0, count = 1)
+            ) {
+                if (!entry.isDirectory) {
+                    LibraryOpenFolderItem {
+                        onMenuOpenChange(false)
+                        onOpenInFolder()
+                    }
+                }
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.library_history_copy_path)) },
+                    leadingIcon = { Icon(AppSymbols.ContentCopy, null, Modifier.size(20.dp)) },
+                    onClick = {
+                        onMenuOpenChange(false)
+                        onCopyPath()
+                    }
+                )
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            stringResource(R.string.library_history_remove_entry),
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    },
+                    leadingIcon = {
+                        Icon(
+                            AppSymbols.Delete,
+                            null,
+                            Modifier.size(20.dp),
+                            tint = MaterialTheme.colorScheme.error
+                        )
+                    },
+                    onClick = {
+                        onMenuOpenChange(false)
+                        onRemove()
+                    }
+                )
+            }
         }
+        FluidSelectionBadge(
+            selected = selected,
+            contentDescription = stringResource(R.string.browser_selected),
+            size = 22.dp,
+            haloBorder = true,
+            modifier = Modifier.align(Alignment.TopStart).padding(7.dp)
+        )
     }
 }
 

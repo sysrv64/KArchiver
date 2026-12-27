@@ -140,119 +140,132 @@ internal fun SpaceCheckContent(
                 )
             }
         }
-        AnimatedContent(
-            targetState = result,
-            contentAlignment = Alignment.TopStart,
-            transitionSpec = {
-                if (KArchiverMotion.enabled) {
-                    (fadeIn(animationSpec = tween(180, easing = DialogEmphasizedDecelerate)) togetherWith
-                        fadeOut(animationSpec = tween(100)))
-                        .using(SizeTransform(clip = true) { _, _ -> tween(220, easing = DialogEmphasizedDecelerate) })
-                } else {
-                    (EnterTransition.None togetherWith ExitTransition.None)
-                        .using(SizeTransform(clip = true) { _, _ -> snap() })
-                }
-            },
-            label = "spaceCheckResult"
-        ) { current ->
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                when (current) {
-                    null -> {
+        val current = result
+        when (current) {
+            null -> {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         Text(
-                            stringResource(R.string.bridge_checking),
-                            style = MaterialTheme.typography.bodyMedium,
+                            stringResource(R.string.bridge_required, "—"),
+                            style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            stringResource(R.string.bridge_reserve, "—"),
+                            style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
                             color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                        Text(
+                            stringResource(R.string.bridge_available, "—"),
+                            style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
+                            fontWeight = FontWeight.Medium
                         )
                         LinearProgressIndicator(Modifier.fillMaxWidth())
                     }
-                    is SpaceCheckResult.Unavailable -> {
-                        val reason = when (current.reason) {
-                            SpaceCheckResult.Reason.TARGET -> R.string.bridge_empty_folder
-                            SpaceCheckResult.Reason.STALE -> R.string.bridge_stale
-                            SpaceCheckResult.Reason.UNSUPPORTED -> R.string.bridge_unsupported
-                        }
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerHighest,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(
-                                stringResource(reason),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(14.dp)
-                            )
-                        }
-                    }
-                    is SpaceCheckResult.Estimate -> {
-                        val free = current.available
-                        val exact = needsExactSpaceAmounts(current.required, free)
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerHighest,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Text(
-                                    stringResource(R.string.bridge_required, spaceAmount(current.required, true, exact)),
-                                    style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                                Text(
-                                    stringResource(R.string.bridge_reserve, spaceAmount(current.reserve, true)),
-                                    style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-                                Text(
-                                    stringResource(R.string.bridge_available, spaceAmount(free, false, exact)),
-                                    style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
-                                    fontWeight = FontWeight.Medium
-                                )
-                            }
-                        }
-                        if (current.required > free) {
-                            Surface(
-                                shape = RoundedCornerShape(14.dp),
-                                color = MaterialTheme.colorScheme.errorContainer,
-                                contentColor = MaterialTheme.colorScheme.onErrorContainer,
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    Icon(AppSymbols.Warning, null, modifier = Modifier.size(18.dp))
-                                    Text(
-                                        stringResource(R.string.bridge_shortfall, spaceAmount(current.required - free, true)),
-                                        style = MaterialTheme.typography.bodySmall
-                                    )
-                                }
-                            }
-                        }
+                }
+                Text(
+                    stringResource(R.string.bridge_advisory),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            is SpaceCheckResult.Unavailable -> {
+                val reason = when (current.reason) {
+                    SpaceCheckResult.Reason.TARGET -> R.string.bridge_empty_folder
+                    SpaceCheckResult.Reason.STALE -> R.string.bridge_stale
+                    SpaceCheckResult.Reason.UNSUPPORTED -> R.string.bridge_unsupported
+                }
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        stringResource(reason),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(14.dp)
+                    )
+                }
+                Text(
+                    stringResource(R.string.bridge_advisory),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            is SpaceCheckResult.Estimate -> {
+                val free = current.available
+                val exact = needsExactSpaceAmounts(current.required, free)
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         Text(
-                            stringResource(R.string.bridge_advisory),
-                            style = MaterialTheme.typography.bodySmall,
+                            stringResource(R.string.bridge_required, spaceAmount(current.required, true, exact)),
+                            style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            stringResource(R.string.bridge_reserve, spaceAmount(current.reserve, true)),
+                            style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
                             color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                        Text(
+                            stringResource(R.string.bridge_available, spaceAmount(free, false, exact)),
+                            style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
+                            fontWeight = FontWeight.Medium
                         )
                     }
                 }
-                if (current != null) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.End
+                if (current.required > free) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        TextButton(onClick = { attempt++ }) {
-                            Icon(AppSymbols.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(stringResource(R.string.bridge_refresh))
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(AppSymbols.Warning, null, modifier = Modifier.size(18.dp))
+                            Text(
+                                stringResource(R.string.bridge_shortfall, spaceAmount(current.required - free, true)),
+                                style = MaterialTheme.typography.bodySmall
+                            )
                         }
                     }
                 }
+                Text(
+                    stringResource(R.string.bridge_advisory),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.End
+        ) {
+            TextButton(onClick = { attempt++ }, enabled = current != null) {
+                Icon(AppSymbols.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(stringResource(R.string.bridge_refresh))
             }
         }
     }

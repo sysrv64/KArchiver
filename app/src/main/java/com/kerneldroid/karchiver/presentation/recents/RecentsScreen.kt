@@ -523,7 +523,11 @@ private fun RecentsGridCard(
             }
         }
         if (!item.isDirectory) {
-            LibraryOpenFolderMenu(onOpenInFolder, Modifier.align(Alignment.TopEnd))
+            LibraryOpenFolderMenu(
+                onOpen = onOpenInFolder,
+                modifier = Modifier.align(Alignment.TopEnd),
+                compactGrid = true
+            )
         }
     }
 }

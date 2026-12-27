@@ -103,6 +103,7 @@ import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import com.kerneldroid.karchiver.presentation.components.EmptyStateView
+import com.kerneldroid.karchiver.presentation.components.FluidDockSlot
 import com.kerneldroid.karchiver.presentation.components.KArchiverPasswordField
 import com.kerneldroid.karchiver.presentation.components.horizontalEdgeFade
 import androidx.compose.ui.text.style.TextOverflow
@@ -148,6 +149,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -862,19 +864,23 @@ fun ArchiveExplorerRoute(
             color = MaterialTheme.colorScheme.surface
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
-        if (state.isLoading) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                LinearWavyProgressIndicator(Modifier.weight(1f))
-                IconButton(
-                    onClick = { vm.cancelActiveOperation() },
-                    modifier = Modifier.size(32.dp)
-                ) {
-                    Icon(AppSymbols.Close, stringResource(R.string.archive_cancel), Modifier.size(18.dp))
-                }
+        var showDelayedBusy by remember { mutableStateOf(false) }
+        LaunchedEffect(state.isLoading) {
+            if (state.isLoading) {
+                delay(180L)
+                showDelayedBusy = true
+            } else {
+                showDelayedBusy = false
+            }
+        }
+        var showInitialLoader by remember { mutableStateOf(false) }
+        val isEmptyLoading = state.isLoading && state.rows.isEmpty()
+        LaunchedEffect(isEmptyLoading) {
+            if (isEmptyLoading) {
+                delay(160L)
+                showInitialLoader = true
+            } else {
+                showInitialLoader = false
             }
         }
         val errorText = state.error?.let { stringResource(it) } ?: addError
@@ -905,7 +911,7 @@ fun ArchiveExplorerRoute(
                 }
             }
         }
-        val readOnlyBanner: (@Composable () -> Unit)? = if (!writable && !state.isLoading) {
+        val readOnlyBanner: (@Composable () -> Unit)? = if (!writable && (state.rows.isNotEmpty() || !state.isLoading)) {
             {
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -937,7 +943,9 @@ fun ArchiveExplorerRoute(
                 when {
                     state.isLoading && state.rows.isEmpty() -> {
                         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            LoadingIndicator()
+                            if (showInitialLoader) {
+                                LoadingIndicator()
+                            }
                         }
                     }
                     state.rows.isEmpty() -> {
@@ -986,6 +994,50 @@ fun ArchiveExplorerRoute(
                         headerContent = readOnlyBanner,
                         enableThumbnails = false
                     )
+                }
+            }
+            androidx.compose.animation.AnimatedVisibility(
+                visible = showDelayedBusy && state.rows.isNotEmpty(),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                enter = if (microAnimations) {
+                    fadeIn(KArchiverMotion.fastFade) +
+                        slideInVertically(KArchiverMotion.snappySpatial) { -it / 2 }
+                } else {
+                    EnterTransition.None
+                },
+                exit = if (microAnimations) {
+                    fadeOut(KArchiverMotion.fastFade) +
+                        slideOutVertically(KArchiverMotion.snappySpatial) { -it / 2 }
+                } else {
+                    ExitTransition.None
+                }
+            ) {
+                Surface(
+                    shape = androidx.compose.foundation.shape.CircleShape,
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    shadowElevation = 6.dp,
+                    border = androidx.compose.foundation.BorderStroke(
+                        width = 1.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.28f)
+                    )
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 16.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        LinearWavyProgressIndicator(Modifier.weight(1f))
+                        IconButton(
+                            onClick = { vm.cancelActiveOperation() },
+                            modifier = Modifier.size(32.dp)
+                        ) {
+                            Icon(AppSymbols.Close, stringResource(R.string.archive_cancel), Modifier.size(18.dp))
+                        }
+                    }
                 }
             }
             val extractDestMenu: @Composable () -> Unit = {
@@ -1081,7 +1133,7 @@ fun ArchiveExplorerRoute(
                                     expandedShadowElevation = 0.dp,
                                     collapsedShadowElevation = 0.dp,
                                     content = {
-                                        if (selection.canShare) {
+                                        FluidDockSlot(visible = selection.canShare) {
                                             IconButton(onClick = { shareSelection() }) {
                                                 Icon(AppSymbols.Share, stringResource(R.string.action_share))
                                             }
@@ -1207,26 +1259,29 @@ fun ArchiveExplorerRoute(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
-                    if (format.supportsPassword) {
-                        CompressionPasswordField(
-                            state = compressionPassword,
-                            label = stringResource(R.string.archive_password_optional)
-                        )
-                        if (format == CompressFormat.SEVEN_Z) {
-                            EncryptFileListOption(
-                                checked = encryptHeader,
-                                enabled = hasPassword,
-                                onCheckedChange = {
-                                    encryptFileList = it
-                                }
+                    ExtractOptionVisibility(format.supportsPassword) {
+                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            CompressionPasswordField(
+                                state = compressionPassword,
+                                label = stringResource(R.string.archive_password_optional)
+                            )
+                            ExtractOptionVisibility(format == CompressFormat.SEVEN_Z) {
+                                EncryptFileListOption(
+                                    checked = encryptHeader,
+                                    enabled = hasPassword,
+                                    onCheckedChange = {
+                                        encryptFileList = it
+                                    }
+                                )
+                            }
+                            Text(
+                                stringResource(R.string.browser_password_aes_note),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
-                        Text(
-                            stringResource(R.string.browser_password_aes_note),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    } else {
+                    }
+                    ExtractOptionVisibility(!format.supportsPassword) {
                         Text(
                             stringResource(R.string.browser_password_unsupported, format.label),
                             style = MaterialTheme.typography.labelSmall,

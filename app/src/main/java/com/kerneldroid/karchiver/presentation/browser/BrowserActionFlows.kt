@@ -673,7 +673,7 @@ internal fun VerifyDialogBody(
             if (KArchiverMotion.enabled) {
                 (fadeIn(animationSpec = tween(160, easing = VerifyDialogEasing)) togetherWith
                     fadeOut(animationSpec = tween(90)))
-                    .using(SizeTransform(clip = true) { _, _ -> tween(200, easing = VerifyDialogEasing) })
+                    .using(SizeTransform(clip = true) { _, _ -> KArchiverMotion.dialogSize })
             } else {
                 (EnterTransition.None togetherWith ExitTransition.None)
                     .using(SizeTransform(clip = true) { _, _ -> snap() })

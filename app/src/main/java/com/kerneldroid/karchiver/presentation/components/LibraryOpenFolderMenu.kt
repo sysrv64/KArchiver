@@ -38,19 +38,39 @@ internal fun LibraryOpenFolderItem(enabled: Boolean = true, onClick: () -> Unit)
 internal fun LibraryOpenFolderMenu(
     onOpen: () -> Unit,
     modifier: Modifier = Modifier,
-    enabled: Boolean = true
+    enabled: Boolean = true,
+    compactGrid: Boolean = false,
+    visible: Boolean = true
 ) {
     var expanded by remember { mutableStateOf(false) }
-    LaunchedEffect(enabled) { if (!enabled) expanded = false }
-    Box(modifier) {
-        IconButton(onClick = { expanded = true }, enabled = enabled) {
-            Icon(AppSymbols.MoreVert, stringResource(R.string.library_desc_more_options))
-        }
-        DropdownMenuPopup(expanded = expanded && enabled, onDismissRequest = { expanded = false }) {
+    LaunchedEffect(enabled, visible) { if (!enabled || !visible) expanded = false }
+    if (compactGrid) {
+        GridCornerMenuButton(
+            visible = visible,
+            expanded = expanded,
+            onExpandChange = { expanded = it },
+            contentDescription = stringResource(R.string.library_desc_more_options),
+            modifier = modifier,
+            enabled = enabled
+        ) {
             DropdownMenuGroup(shapes = MenuDefaults.groupShape(index = 0, count = 1)) {
                 LibraryOpenFolderItem(enabled) {
                     expanded = false
                     onOpen()
+                }
+            }
+        }
+    } else {
+        Box(modifier) {
+            IconButton(onClick = { expanded = true }, enabled = enabled) {
+                Icon(AppSymbols.MoreVert, stringResource(R.string.library_desc_more_options))
+            }
+            DropdownMenuPopup(expanded = expanded && enabled, onDismissRequest = { expanded = false }) {
+                DropdownMenuGroup(shapes = MenuDefaults.groupShape(index = 0, count = 1)) {
+                    LibraryOpenFolderItem(enabled) {
+                        expanded = false
+                        onOpen()
+                    }
                 }
             }
         }

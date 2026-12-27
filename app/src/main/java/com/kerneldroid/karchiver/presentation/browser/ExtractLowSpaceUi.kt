@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -23,6 +24,11 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -44,6 +50,9 @@ import com.kerneldroid.karchiver.data.lowspace.PendingLowSpaceJob
 import com.kerneldroid.karchiver.presentation.components.AppSymbols
 import com.kerneldroid.karchiver.presentation.components.Icon
 import java.io.File
+import kotlinx.coroutines.delay
+
+private const val PLACEHOLDER_METRIC = "—"
 
 @Composable
 internal fun SpaceMetricRow(
@@ -88,6 +97,7 @@ internal fun EngineSpaceCheckContent(
     activeWork: Boolean,
     onRefresh: () -> Unit
 ) {
+    val isScanning = !activeWork && (ordinary == null || (moltSupported && !moltExpired && !moltBudgetUnavailable && plan == null))
     Column(
         modifier = Modifier.verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -118,16 +128,56 @@ internal fun EngineSpaceCheckContent(
             }
         }
         if (activeWork) {
-            SpaceCheckDetail(stringResource(R.string.browser_another_operation))
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(Modifier.padding(12.dp)) {
+                    SpaceCheckDetail(stringResource(R.string.browser_another_operation))
+                }
+            }
         } else {
+            // Render all panels immediately at full card geometry so opening Check Space never
+            // pops cards or footer buttons in one after another.
             Text(stringResource(R.string.low_space_check_label_normal), style = MaterialTheme.typography.titleSmall)
             when (ordinary) {
                 null -> {
-                    SpaceCheckDetail(stringResource(R.string.space_check_scanning))
-                    LinearProgressIndicator(Modifier.fillMaxWidth())
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(stringResource(R.string.space_check_destination_volume), style = MaterialTheme.typography.labelLarge)
+                            SpaceMetricRow(stringResource(R.string.space_check_need), PLACEHOLDER_METRIC)
+                            SpaceMetricRow(stringResource(R.string.space_check_free), PLACEHOLDER_METRIC, emphasize = true)
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(2.dp))
+                        }
+                    }
                 }
-                BrowserOrdinarySpaceResult.Stale -> SpaceCheckDetail(stringResource(R.string.bridge_stale))
-                BrowserOrdinarySpaceResult.Unavailable -> SpaceCheckDetail(stringResource(R.string.space_check_normal_unavailable))
+                BrowserOrdinarySpaceResult.Stale -> {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(Modifier.padding(12.dp)) {
+                            SpaceCheckDetail(stringResource(R.string.bridge_stale))
+                        }
+                    }
+                }
+                BrowserOrdinarySpaceResult.Unavailable -> {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(Modifier.padding(12.dp)) {
+                            SpaceCheckDetail(stringResource(R.string.space_check_normal_unavailable))
+                        }
+                    }
+                }
                 is BrowserOrdinarySpaceResult.Estimate -> {
                     val quote = ordinary.quote
                     val sourceActor = spaceActorLabel(ordinary.sourceMode)
@@ -157,23 +207,27 @@ internal fun EngineSpaceCheckContent(
             }
             if (moltSupported) {
                 Text(stringResource(R.string.low_space_check_label_low), style = MaterialTheme.typography.titleSmall)
-                when {
-                    moltExpired -> SpaceCheckDetail(stringResource(R.string.bridge_stale))
-                    moltBudgetUnavailable -> SpaceCheckDetail(stringResource(R.string.space_check_capacity_unknown))
-                    plan == null -> SpaceCheckDetail(stringResource(R.string.space_check_scanning))
-                    !plan.eligible -> SpaceCheckDetail(stringResource(lowSpaceFailureRes(plan.failure)))
-                    else -> {
-                        val fallback = plan.copyFallbackRequiredBytes > plan.lowSpaceRequiredBytes
-                        val shortfall = (plan.lowSpaceRequiredBytes - plan.availableBytes).coerceAtLeast(0L)
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerHighest,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(
-                                Modifier.padding(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        when {
+                            moltExpired -> SpaceCheckDetail(stringResource(R.string.bridge_stale))
+                            moltBudgetUnavailable -> SpaceCheckDetail(stringResource(R.string.space_check_capacity_unknown))
+                            plan == null -> {
+                                SpaceCheckDetail(stringResource(R.string.space_check_scanning))
+                                SpaceMetricRow(stringResource(R.string.space_check_need), PLACEHOLDER_METRIC)
+                                SpaceMetricRow(stringResource(R.string.space_check_free), PLACEHOLDER_METRIC, emphasize = true)
+                            }
+                            !plan.eligible -> SpaceCheckDetail(stringResource(lowSpaceFailureRes(plan.failure)))
+                            else -> {
+                                val fallback = plan.copyFallbackRequiredBytes > plan.lowSpaceRequiredBytes
+                                val shortfall = (plan.lowSpaceRequiredBytes - plan.availableBytes).coerceAtLeast(0L)
                                 SpaceCheckDetail(stringResource(R.string.low_space_check_contents, plan.fileCount, plan.dirCount))
                                 SpaceMetricRow(stringResource(R.string.space_check_need), formatBytes(plan.lowSpaceRequiredBytes))
                                 if (fallback) SpaceMetricRow(
@@ -192,15 +246,17 @@ internal fun EngineSpaceCheckContent(
                                 )
                             }
                         }
-                        if (fallback) SpaceCheckDetail(stringResource(R.string.low_space_check_copy_fallback_note))
                     }
+                }
+                if (plan?.eligible == true && plan.copyFallbackRequiredBytes > plan.lowSpaceRequiredBytes) {
+                    SpaceCheckDetail(stringResource(R.string.low_space_check_copy_fallback_note))
                 }
             }
             SpaceCheckDetail(stringResource(R.string.low_space_check_estimate_note))
         }
-        if (!activeWork && (ordinary != null || plan != null)) {
+        if (!activeWork) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                TextButton(onClick = onRefresh) {
+                TextButton(onClick = onRefresh, enabled = !isScanning) {
                     Icon(AppSymbols.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
                     Text(stringResource(R.string.bridge_refresh))
@@ -263,6 +319,17 @@ internal fun UnifiedSpaceAndLowSpaceCard(
     pendingJobTotal: Int,
     onResumePending: () -> Unit
 ) {
+    // Debounce transient background re-checks (e.g. when switching Extract here / New folder)
+    // so the card never flashes "Checking Molt compatibility..." and bounces the dialog.
+    var showDelayedChecking by remember { mutableStateOf(false) }
+    LaunchedEffect(plan == null, lowSpaceToggleEnabled, hasPendingJob) {
+        if (plan == null && lowSpaceToggleEnabled && !hasPendingJob) {
+            delay(220)
+            showDelayedChecking = true
+        } else {
+            showDelayedChecking = false
+        }
+    }
     Surface(
         shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surfaceContainerHighest,
@@ -353,13 +420,12 @@ internal fun UnifiedSpaceAndLowSpaceCard(
                         plan != null && !plan.eligible -> stringResource(
                             R.string.low_space_zip_preflight_refused, stringResource(lowSpaceFailureRes(plan.failure))
                         )
-                        plan == null && lowSpaceToggleEnabled && !hasPendingJob ->
-                            stringResource(R.string.low_space_zip_preflight_checking)
+                        showDelayedChecking -> stringResource(R.string.low_space_zip_preflight_checking)
                         else -> null
                     }
-                    if (preflightMessage != null) {
+                    ExtractOptionVisibility(preflightMessage != null) {
                         Text(
-                            text = preflightMessage,
+                            text = preflightMessage.orEmpty(),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(start = 14.dp, end = 14.dp, bottom = 10.dp)

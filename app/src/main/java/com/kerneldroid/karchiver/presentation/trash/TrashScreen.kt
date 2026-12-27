@@ -7,14 +7,16 @@
 package com.kerneldroid.karchiver.presentation.trash
 
 import com.kerneldroid.karchiver.presentation.components.AppSymbols
+import com.kerneldroid.karchiver.presentation.components.FluidSelectionBadge
+import com.kerneldroid.karchiver.presentation.components.GridCornerMenuButton
 import com.kerneldroid.karchiver.presentation.components.Icon
 import com.kerneldroid.karchiver.presentation.components.LibraryOpenFolderItem
-import com.kerneldroid.karchiver.presentation.components.LibraryOpenFolderMenu
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
@@ -590,10 +592,12 @@ fun TrashScreen(
                                     entry = entry,
                                     missing = missing.contains(entry.id),
                                     selected = isSelected,
+                                    selectionMode = selectionMode,
                                     equalShapes = equalShapes,
                                     enabled = !busy,
-                                    showOpenInFolder = !selectionMode && !entry.isDirectory,
                                     onOpenInFolder = { reveal(entry) },
+                                    onRestore = { restore(entry) },
+                                    onDelete = { pendingDelete = entry },
                                     onClick = {
                                         if (selectionMode) {
                                             haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
@@ -806,7 +810,7 @@ private fun TrashItemRow(
     val containerColor by animateColorAsState(
         targetValue = if (selected) MaterialTheme.colorScheme.secondaryContainer
         else MaterialTheme.colorScheme.surfaceContainerHigh,
-        animationSpec = if (KArchiverMotion.enabled) androidx.compose.animation.core.tween(140) else androidx.compose.animation.core.snap(),
+        animationSpec = KArchiverMotion.liquidColor,
         label = "trashRowColor"
     )
     SegmentedListItem(
@@ -854,25 +858,18 @@ private fun TrashItemRow(
             AnimatedContent(
                 targetState = selectionMode,
                 transitionSpec = {
-                    (fadeIn(KArchiverMotion.fastFade) + scaleIn(KArchiverMotion.fastFade, initialScale = 0.72f)) togetherWith
-                        (fadeOut(KArchiverMotion.fastFade) + scaleOut(KArchiverMotion.fastFade, targetScale = 0.72f))
+                    (fadeIn(KArchiverMotion.fastFade) + scaleIn(KArchiverMotion.liquidBadgeIn, initialScale = 0.72f)) togetherWith
+                        (fadeOut(KArchiverMotion.fastFade) + scaleOut(KArchiverMotion.liquidBadgeOut, targetScale = 0.72f))
                 },
                 label = "trashRowTrailing"
             ) { inSelection ->
                 if (inSelection) {
                     Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) {
-                        AnimatedVisibility(
-                            visible = selected,
-                            enter = fadeIn(KArchiverMotion.fastFade) + scaleIn(KArchiverMotion.fastFade, initialScale = 0.6f),
-                            exit = fadeOut(KArchiverMotion.fastFade) + scaleOut(KArchiverMotion.fastFade, targetScale = 0.6f)
-                        ) {
-                            Icon(
-                                AppSymbols.CheckCircle,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(22.dp)
-                            )
-                        }
+                        FluidSelectionBadge(
+                            selected = selected,
+                            contentDescription = stringResource(R.string.browser_selected),
+                            size = 22.dp
+                        )
                     }
                 } else {
                     var menuOpen by remember(entry.id) { mutableStateOf(false) }
@@ -962,20 +959,31 @@ private fun TrashGridCard(
     entry: TrashEntry,
     missing: Boolean,
     selected: Boolean,
+    selectionMode: Boolean,
     equalShapes: Boolean,
     enabled: Boolean,
-    showOpenInFolder: Boolean,
     onOpenInFolder: () -> Unit,
+    onRestore: () -> Unit,
+    onDelete: () -> Unit,
     onClick: () -> Unit,
     onLongClick: () -> Unit
 ) {
     val folderLabel = stringResource(R.string.word_folder)
     val missingLabel = stringResource(R.string.library_trash_missing)
-    val shape = RoundedCornerShape(16.dp)
+    var menuOpen by remember(entry.id) { mutableStateOf(false) }
+    LaunchedEffect(selectionMode, enabled) {
+        if (selectionMode || !enabled) menuOpen = false
+    }
+    val cornerRadius by animateDpAsState(
+        targetValue = if (selected) 22.dp else 16.dp,
+        animationSpec = KArchiverMotion.liquidCorner,
+        label = "trashGridCorner"
+    )
+    val shape = RoundedCornerShape(cornerRadius)
     val containerColor by animateColorAsState(
         targetValue = if (selected) MaterialTheme.colorScheme.secondaryContainer
         else MaterialTheme.colorScheme.surfaceContainerHigh,
-        animationSpec = if (KArchiverMotion.enabled) androidx.compose.animation.core.tween(140) else androidx.compose.animation.core.snap(),
+        animationSpec = KArchiverMotion.liquidColor,
         label = "trashGridColor"
     )
     Box {
@@ -1042,22 +1050,62 @@ private fun TrashGridCard(
                 )
             }
         }
-        if (showOpenInFolder) {
-            LibraryOpenFolderMenu(onOpenInFolder, Modifier.align(Alignment.TopEnd), enabled && !missing)
-        }
-        AnimatedVisibility(
-            visible = selected,
-            enter = fadeIn(KArchiverMotion.fastFade) + scaleIn(KArchiverMotion.fastFade, initialScale = 0.6f),
-            exit = fadeOut(KArchiverMotion.fastFade) + scaleOut(KArchiverMotion.fastFade, targetScale = 0.6f),
-            modifier = Modifier.align(Alignment.TopStart).padding(8.dp)
+        GridCornerMenuButton(
+            visible = !selectionMode,
+            expanded = menuOpen,
+            onExpandChange = { menuOpen = it },
+            contentDescription = stringResource(R.string.library_desc_more_options),
+            modifier = Modifier.align(Alignment.TopEnd),
+            enabled = enabled
         ) {
-            Icon(
-                AppSymbols.CheckCircle,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(18.dp)
-            )
+            DropdownMenuGroup(
+                shapes = MenuDefaults.groupShape(index = 0, count = 1)
+            ) {
+                if (!entry.isDirectory) {
+                    LibraryOpenFolderItem(enabled && !missing) {
+                        menuOpen = false
+                        onOpenInFolder()
+                    }
+                }
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.library_desc_restore)) },
+                    leadingIcon = { Icon(AppSymbols.Restore, null, Modifier.size(20.dp)) },
+                    enabled = enabled && !missing,
+                    onClick = {
+                        menuOpen = false
+                        onRestore()
+                    }
+                )
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            stringResource(R.string.library_desc_delete_forever),
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    },
+                    leadingIcon = {
+                        Icon(
+                            AppSymbols.Delete,
+                            null,
+                            Modifier.size(20.dp),
+                            tint = MaterialTheme.colorScheme.error
+                        )
+                    },
+                    enabled = enabled,
+                    onClick = {
+                        menuOpen = false
+                        onDelete()
+                    }
+                )
+            }
         }
+        FluidSelectionBadge(
+            selected = selected,
+            contentDescription = stringResource(R.string.browser_selected),
+            size = 22.dp,
+            haloBorder = true,
+            modifier = Modifier.align(Alignment.TopStart).padding(7.dp)
+        )
     }
 }
 

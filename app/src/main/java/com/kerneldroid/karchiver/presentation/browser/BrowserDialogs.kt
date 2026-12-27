@@ -44,6 +44,7 @@ import com.kerneldroid.karchiver.data.storage.VolumeKind
 import com.kerneldroid.karchiver.presentation.storage.isWithin
 import com.kerneldroid.karchiver.text.ui.FolderPickerItem
 import com.kerneldroid.karchiver.text.ui.KArchiverFolderPickerDialog
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
 
@@ -366,7 +367,16 @@ internal fun PreviewSheet(
     onUnlock: (String) -> Unit
 ) {
     val needsPassword = preview.error == R.string.browser_password_required || preview.error == R.string.browser_wrong_password
-    if (preview.isLoading) {
+    var showLoadingDialog by remember(archive.absolutePath) { mutableStateOf(false) }
+    LaunchedEffect(archive.absolutePath, preview.isLoading) {
+        if (preview.isLoading) {
+            delay(180L)
+            showLoadingDialog = true
+        } else {
+            showLoadingDialog = false
+        }
+    }
+    if (preview.isLoading && showLoadingDialog) {
         AlertDialog(
             onDismissRequest = onDismiss,
             icon = { CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 3.dp) },

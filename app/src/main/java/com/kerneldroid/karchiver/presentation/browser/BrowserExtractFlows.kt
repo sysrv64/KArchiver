@@ -359,21 +359,16 @@ internal fun BrowserExtractFlows(
             if (descriptorSource || isSfx || isSplitPart) deleteEmptyZip = false
         }
 
-        val checkMoltSpace = mode == ExtractDialogMode.SPACE_CHECK && canCheck && inspectSpace === defaultInspectSpace
-        var ordinarySpaceReady by remember(
-            routeRequest, spaceRefreshTick, passwordRevision, activeTaskCount, safAutoFallback, elevationScopes
-        ) { mutableStateOf(false) }
-        // Give the advisory ordinary route the first scan in this dialog. The
-        // common permit also covers a just-cancelled native Molt scan from Options.
-        val waitForOrdinary = checkMoltSpace && !ordinarySpaceReady
+        val checkMoltSpace = (mode == ExtractDialogMode.OPTIONS || mode == ExtractDialogMode.SPACE_CHECK) &&
+            canCheck && inspectSpace === defaultInspectSpace
         val inspectionRequest = remember(
             routeRequest, access, isLowSpaceArchive, canCheck, showLowSpaceOption, spaceRefreshTick, passwordRevision,
-            isLowSpaceRunning, activeTaskCount, elevationScopes, waitForOrdinary
+            isLowSpaceRunning, activeTaskCount, elevationScopes, checkMoltSpace
         ) { Any() }
         val inspectedLowSpacePlan by produceState<RoutedLowSpacePlan?>(null, inspectionRequest) {
             val dest = checkDestination
             val classified = access
-            if (waitForOrdinary || isLowSpaceRunning || activeTaskCount > 0 || !isLowSpaceArchive || dest == null || classified == null ||
+            if (isLowSpaceRunning || activeTaskCount > 0 || !isLowSpaceArchive || dest == null || classified == null ||
                 (!canCheck && !showLowSpaceOption)
             ) {
                 value = null
@@ -936,6 +931,8 @@ internal fun BrowserExtractFlows(
         }
 
         val showSpaceCheck = mode == ExtractDialogMode.SPACE_CHECK && canCheck && checkDestination != null
+        val prewarmSpaceCheck = (mode == ExtractDialogMode.OPTIONS || mode == ExtractDialogMode.SPACE_CHECK) &&
+            canCheck && checkDestination != null
         val spaceRequest = if (showSpaceCheck && inspectSpace !== defaultInspectSpace) {
             buildSpaceCheckRequest(
                 archive = file,
@@ -951,13 +948,13 @@ internal fun BrowserExtractFlows(
         // The ordinary worker picks a different storage route from destructive
         // Molt. Calculate each independently and bind both to the selected folder.
         val ordinaryRequest = remember(
-            showSpaceCheck, file, checkDestination, storageVolumes, forcedProviderVolumes,
+            prewarmSpaceCheck, file, checkDestination, storageVolumes, forcedProviderVolumes,
             grantedTrees, safAutoFallback, elevationMode, elevationScopes, passwordRevision,
             activeTaskCount, explicitVolumePaths, recoveryPanel, spaceRefreshTick
         ) { Any() }
         val observedOrdinarySpace by produceState<RoutedOrdinarySpace?>(null, ordinaryRequest) {
             val dest = checkDestination
-            if (!showSpaceCheck || inspectSpace !== defaultInspectSpace || dest == null) return@produceState
+            if (!prewarmSpaceCheck || inspectSpace !== defaultInspectSpace || dest == null) return@produceState
             val cacheDirectory = vm.repository.tempDir
             observeBrowserOrdinarySpace(
                 inspect = {
@@ -1000,16 +997,15 @@ internal fun BrowserExtractFlows(
                 },
                 publish = {
                     value = RoutedOrdinarySpace(ordinaryRequest, it)
-                    ordinarySpaceReady = true
                 }
             )
         }
         val currentOrdinarySpace = observedOrdinarySpace?.takeIf { it.request === ordinaryRequest }?.result
-        val observedMoltSpace by produceState<RoutedMoltSpace?>(null, showSpaceCheck, activeMoltInspection) {
+        val observedMoltSpace by produceState<RoutedMoltSpace?>(null, prewarmSpaceCheck, activeMoltInspection) {
             val inspected = activeMoltInspection
             val budget = inspected?.checkerBudget
             val dest = checkDestination
-            if (!checkMoltSpace || !showSpaceCheck || inspected == null || budget == null || dest == null) return@produceState
+            if (!checkMoltSpace || !prewarmSpaceCheck || inspected == null || budget == null || dest == null) return@produceState
             observeSpaceCheck(
                 inspect = {
                     val need = inspected.plan.lowSpaceRequiredBytes
@@ -1073,23 +1069,32 @@ internal fun BrowserExtractFlows(
                             enabled = folders.size < MoltVolumeFolderSelection.MAX_FOLDERS,
                             onClick = { pickingVolumeFolder = true }
                         ) { Text(stringResource(R.string.low_space_zip_volume_folders_add)) }
-                        if (scan == null) {
-                            LinearProgressIndicator(Modifier.fillMaxWidth())
-                        } else if (scan == MoltVolumeFolderSelection.Scan.Incomplete) {
-                            Text(
-                                stringResource(R.string.low_space_zip_volume_folders_incomplete),
-                                style = MaterialTheme.typography.bodySmall
-                            )
-                        } else if (paths == null) {
-                            Text(
-                                stringResource(R.string.low_space_zip_volume_folders_invalid),
-                                color = MaterialTheme.colorScheme.error,
-                                style = MaterialTheme.typography.bodySmall
-                            )
-                        } else {
-                            Text(stringResource(R.string.low_space_zip_volume_folders_count, paths.size))
-                            paths.forEach { part ->
-                                Text(part.absolutePath, style = MaterialTheme.typography.bodySmall)
+                        androidx.compose.foundation.layout.Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 24.dp),
+                            contentAlignment = Alignment.CenterStart
+                        ) {
+                            if (scan == null) {
+                                LinearProgressIndicator(Modifier.fillMaxWidth())
+                            } else if (scan == MoltVolumeFolderSelection.Scan.Incomplete) {
+                                Text(
+                                    stringResource(R.string.low_space_zip_volume_folders_incomplete),
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                            } else if (paths == null) {
+                                Text(
+                                    stringResource(R.string.low_space_zip_volume_folders_invalid),
+                                    color = MaterialTheme.colorScheme.error,
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                            } else {
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text(stringResource(R.string.low_space_zip_volume_folders_count, paths.size))
+                                    paths.forEach { part ->
+                                        Text(part.absolutePath, style = MaterialTheme.typography.bodySmall)
+                                    }
+                                }
                             }
                         }
                     }
@@ -1241,10 +1246,10 @@ internal fun BrowserExtractFlows(
                         if (KArchiverMotion.enabled) {
                             (fadeIn(animationSpec = tween(170, easing = ExtractDialogEasing)) togetherWith
                                 fadeOut(animationSpec = tween(95)))
-                                .using(SizeTransform(clip = false) { _, _ -> tween(180, easing = ExtractDialogEasing) })
+                                .using(SizeTransform(clip = true) { _, _ -> KArchiverMotion.dialogSize })
                         } else {
                             (EnterTransition.None togetherWith ExitTransition.None)
-                                .using(SizeTransform(clip = false) { _, _ -> snap() })
+                                .using(SizeTransform(clip = true) { _, _ -> snap() })
                         }
                     },
                     label = "extractDialogMode"
@@ -1481,9 +1486,12 @@ internal fun BrowserExtractFlows(
                                                     }
                                                 },
                                                 onOpenSpaceCheck = {
-                                                    // Re-observe the source actor and free space instead of displaying
-                                                    // the background eligibility calculation as a fresh estimate.
-                                                    spaceRefreshTick++
+                                                    if (currentOrdinarySpace == null ||
+                                                        currentOrdinarySpace == BrowserOrdinarySpaceResult.Stale ||
+                                                        currentMoltSpace is SpaceCheckResult.Unavailable
+                                                    ) {
+                                                        spaceRefreshTick++
+                                                    }
                                                     mode = ExtractDialogMode.SPACE_CHECK
                                                 },
                                                 hasPendingJob = canResumeHere && !journalUpdating,
@@ -1591,7 +1599,7 @@ internal fun BrowserExtractFlows(
                                 ExtractOptionVisibility(!recoveryPanel && (showMoltDetails || (!isSfx && optionSlots.showDelete))) {
                                     Column(
                                         modifier = Modifier.animateContentSize(
-                                            animationSpec = KArchiverMotion.snappySize,
+                                            animationSpec = KArchiverMotion.dialogSize,
                                             alignment = Alignment.TopStart
                                         ),
                                         verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -1664,10 +1672,12 @@ internal fun BrowserExtractFlows(
                                         }
                                     }
                                 }
-                                // Pending jobs can require a password even before inspection succeeds.
-                                val needsPassword = displayLowSpacePlan?.requiresPassword == true &&
-                                    (useLowSpaceMode || displayLowSpacePlan.eligible == false)
-                                ExtractOptionVisibility(!useLowSpaceMode || needsPassword || pendingForThis) {
+                                // Molt supports encrypted archives (ZIP/RAR/7z), including archives whose
+                                // payload encryption is not visible until entry extraction. Keep the field
+                                // permanently mounted across Standard and Molt so toggling never collapses
+                                // or snaps the dialog height.
+                                val needsPassword = displayLowSpacePlan?.requiresPassword == true
+                                if (!recoveryPanel || pendingForThis) {
                                     Column {
                                         Spacer(Modifier.height(2.dp))
                                         PasswordField(
@@ -2046,9 +2056,9 @@ internal fun ExtractOptionVisibility(visible: Boolean, content: @Composable () -
     AnimatedVisibility(
         visible = visible,
         enter = fadeIn(KArchiverMotion.fastFade) +
-            expandVertically(KArchiverMotion.snappySize, expandFrom = Alignment.Top),
+            expandVertically(KArchiverMotion.dialogSize, expandFrom = Alignment.Top),
         exit = fadeOut(KArchiverMotion.fastFade) +
-            shrinkVertically(KArchiverMotion.snappySize, shrinkTowards = Alignment.Top)
+            shrinkVertically(KArchiverMotion.dialogSize, shrinkTowards = Alignment.Top)
     ) { content() }
 }
 

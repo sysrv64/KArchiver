@@ -7,6 +7,7 @@
 package com.kerneldroid.karchiver.presentation.browser
 
 import com.kerneldroid.karchiver.presentation.components.AppSymbols
+import com.kerneldroid.karchiver.presentation.components.FluidDockSlot
 import com.kerneldroid.karchiver.presentation.components.Icon
 import com.kerneldroid.karchiver.presentation.components.SymbolIcon
 import com.kerneldroid.karchiver.presentation.components.horizontalEdgeFade
@@ -378,6 +379,11 @@ internal fun SelectionBottomBar(
     onOpenOverflow: (() -> Unit)? = null,
     overflowContent: (@Composable () -> Unit)? = null
 ) {
+    var retainedOnCopy by remember { mutableStateOf(onCopy) }
+    if (onCopy != null) retainedOnCopy = onCopy
+    var retainedOnShare by remember { mutableStateOf(onShare) }
+    if (onShare != null) retainedOnShare = onShare
+
     AnimatedVisibility(
         visible = visible,
         modifier = modifier,
@@ -405,7 +411,6 @@ internal fun SelectionBottomBar(
             ) {
                 HorizontalFloatingToolbar(
                     expanded = true,
-                    modifier = Modifier.animateContentSize(animationSpec = KArchiverMotion.snappySize),
                     colors = FloatingToolbarDefaults.standardFloatingToolbarColors(
                         toolbarContainerColor = barContainer,
                         toolbarContentColor = MaterialTheme.colorScheme.onSurface
@@ -413,31 +418,34 @@ internal fun SelectionBottomBar(
                     expandedShadowElevation = 0.dp,
                     collapsedShadowElevation = 0.dp,
                     content = {
-                        if (onCopy != null) {
-                            IconButton(onClick = onCopy) { Icon(AppSymbols.ContentCopy, stringResource(R.string.action_copy)) }
+                        FluidDockSlot(visible = onCopy != null) {
+                            IconButton(
+                                onClick = { retainedOnCopy?.invoke() },
+                                enabled = onCopy != null
+                            ) {
+                                Icon(AppSymbols.ContentCopy, stringResource(R.string.action_copy))
+                            }
                         }
                         IconButton(onClick = onCut) { Icon(AppSymbols.ContentCut, stringResource(R.string.action_cut)) }
                         IconButton(onClick = onDelete) {
                             Icon(AppSymbols.Delete, stringResource(R.string.action_delete), tint = MaterialTheme.colorScheme.error)
                         }
                         IconButton(onClick = onCompress) { Icon(AppSymbols.Archive, stringResource(R.string.action_compress)) }
-                        if (onShare != null) {
-                            IconButton(onClick = onShare) { Icon(AppSymbols.Share, stringResource(R.string.action_share)) }
+                        FluidDockSlot(visible = onShare != null) {
+                            IconButton(
+                                onClick = { retainedOnShare?.invoke() },
+                                enabled = onShare != null
+                            ) {
+                                Icon(AppSymbols.Share, stringResource(R.string.action_share))
+                            }
                         }
                     },
                     trailingContent = {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            AnimatedVisibility(
-                                visible = canExtract,
-                                enter = fadeIn(KArchiverMotion.fastFade) +
-                                    scaleIn(initialScale = 0.84f, animationSpec = KArchiverMotion.snappyFloat) +
-                                    expandHorizontally(animationSpec = KArchiverMotion.snappySize),
-                                exit = fadeOut(KArchiverMotion.fastFade) +
-                                    scaleOut(targetScale = 0.84f, animationSpec = KArchiverMotion.snappyFloat) +
-                                    shrinkHorizontally(animationSpec = KArchiverMotion.snappySize)
-                            ) {
+                            FluidDockSlot(visible = canExtract) {
                                 FilledTonalIconButton(
                                     onClick = onExtract,
+                                    enabled = canExtract,
                                     colors = IconButtonDefaults.filledTonalIconButtonColors(
                                         containerColor = MaterialTheme.colorScheme.primaryContainer,
                                         contentColor = MaterialTheme.colorScheme.onPrimaryContainer

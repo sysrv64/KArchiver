@@ -205,13 +205,16 @@ internal fun BatchRenameDialog(
                     }
                 }
 
-                // Active rule section
+                // Active rule section: keep a consistent minimum height across tabs and
+                // critically damped clipped size transitions so switching tabs never shakes the dialog.
                 AnimatedContent(
                     targetState = activeTab,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 122.dp),
+                    contentAlignment = Alignment.TopStart,
                     transitionSpec = {
                         fadeIn(KArchiverMotion.fastFade) togetherWith
                             fadeOut(KArchiverMotion.fastFade) using
-                            SizeTransform(clip = false) { _, _ -> KArchiverMotion.snappySize }
+                            SizeTransform(clip = true) { _, _ -> KArchiverMotion.dialogSize }
                     },
                     label = "batchRenameTab"
                 ) { tab ->

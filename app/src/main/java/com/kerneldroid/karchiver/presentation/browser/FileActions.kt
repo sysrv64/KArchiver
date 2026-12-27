@@ -12,6 +12,7 @@ import android.os.Environment
 import android.content.pm.ResolveInfo
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -1125,7 +1126,7 @@ fun OpenWithDialog(
             if (apps.isEmpty()) {
                 Text(stringResource(R.string.browser_no_apps_open))
             } else {
-                LazyColumn {
+                LazyColumn(modifier = Modifier.heightIn(max = 360.dp)) {
                     items(apps, key = { it.activityInfo.packageName + it.activityInfo.name }) { app ->
                         val fallbackLabel = remember(app) {
                             app.activityInfo.nonLocalizedLabel?.toString()
@@ -1150,17 +1151,31 @@ fun OpenWithDialog(
                                 .clickable { onPick(app) }
                                 .padding(vertical = 8.dp)
                         ) {
-                            val iconBitmap = icon
-                            if (iconBitmap != null) {
-                                Image(
-                                    bitmap = iconBitmap,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(32.dp)
-                                )
+                            Box(
+                                modifier = Modifier.size(32.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                val iconBitmap = icon
+                                if (iconBitmap != null) {
+                                    Image(
+                                        bitmap = iconBitmap,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(32.dp)
+                                    )
+                                } else {
+                                    Icon(
+                                        AppSymbols.Android,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
                             }
                             Text(
                                 label,
                                 style = MaterialTheme.typography.bodyLarge,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.padding(start = 12.dp)
                             )
                         }

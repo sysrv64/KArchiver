@@ -229,9 +229,7 @@ internal fun BatchExtractDialog(
         },
         text = {
             Column(
-                modifier = Modifier
-                    .verticalScroll(rememberScrollState())
-                    .animateContentSize(animationSpec = KArchiverMotion.snappySize),
+                modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text(stringResource(R.string.browser_destination), style = MaterialTheme.typography.labelLarge)
@@ -256,7 +254,7 @@ internal fun BatchExtractDialog(
                         showFolderPicker = true
                     }
                 )
-                if (extractDest == ExtractDest.CUSTOM) {
+                ExtractOptionVisibility(extractDest == ExtractDest.CUSTOM) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
