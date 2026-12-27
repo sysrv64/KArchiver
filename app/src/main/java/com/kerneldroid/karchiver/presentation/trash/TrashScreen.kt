@@ -71,8 +71,19 @@ import androidx.compose.material3.Surface
 import com.kerneldroid.karchiver.presentation.components.DismissibleSnackbarHost
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import com.kerneldroid.karchiver.presentation.browser.CompactBrowserGridMinimum
+import com.kerneldroid.karchiver.presentation.browser.CompactBrowserListPadding
+import com.kerneldroid.karchiver.presentation.browser.CompactBrowserMinimumRow
+import com.kerneldroid.karchiver.presentation.browser.CompactBrowserTextGap
+import com.kerneldroid.karchiver.presentation.browser.CompactChipStrip
+import com.kerneldroid.karchiver.presentation.browser.LocalCompactBrowserRows
+import com.kerneldroid.karchiver.presentation.browser.chipIconSize
+import com.kerneldroid.karchiver.presentation.browser.chipSpacing
+import com.kerneldroid.karchiver.presentation.browser.compactChipModifier
+import com.kerneldroid.karchiver.presentation.browser.compactChipTextStyle
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -494,55 +505,64 @@ fun TrashScreen(
                         // Intentional single-line horizontal scroll keeps the filter strip compact
                         // while edge fades signal additional Trash quick filters off-screen.
                         val chipScroll = rememberScrollState()
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalEdgeFade(chipScroll)
-                                .horizontalScroll(chipScroll)
-                                .padding(vertical = 4.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            FilterChip(
-                                shapes = FilterChipDefaults.shapes(),
-                                selected = selectedChip == TrashChipFilter.LARGE,
-                                onClick = {
-                                    haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
-                                    selectedChip = if (selectedChip == TrashChipFilter.LARGE) null else TrashChipFilter.LARGE
-                                },
-                                label = { Text(stringResource(R.string.library_filter_large), maxLines = 1) },
-                                leadingIcon = { Icon(AppSymbols.Storage, null, Modifier.size(18.dp)) }
-                            )
-                            FilterChip(
-                                shapes = FilterChipDefaults.shapes(),
-                                selected = selectedChip == TrashChipFilter.ARCHIVES,
-                                onClick = {
-                                    haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
-                                    selectedChip = if (selectedChip == TrashChipFilter.ARCHIVES) null else TrashChipFilter.ARCHIVES
-                                },
-                                label = { Text(stringResource(R.string.library_filter_archives), maxLines = 1) },
-                                leadingIcon = { Icon(AppSymbols.FolderZip, null, Modifier.size(18.dp)) }
-                            )
-                            FilterChip(
-                                shapes = FilterChipDefaults.shapes(),
-                                selected = todayOnly,
-                                onClick = {
-                                    haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
-                                    todayOnly = !todayOnly
-                                },
-                                label = { Text(stringResource(R.string.library_recents_filter_today), maxLines = 1) },
-                                leadingIcon = { Icon(AppSymbols.Schedule, null, Modifier.size(18.dp)) }
-                            )
-                            FilterChip(
-                                shapes = FilterChipDefaults.shapes(),
-                                selected = selectedChip == TrashChipFilter.MISSING,
-                                onClick = {
-                                    haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
-                                    selectedChip = if (selectedChip == TrashChipFilter.MISSING) null else TrashChipFilter.MISSING
-                                },
-                                label = { Text(stringResource(R.string.library_trash_filter_missing), maxLines = 1) },
-                                leadingIcon = { Icon(AppSymbols.ErrorOutline, null, Modifier.size(18.dp)) }
-                            )
+                        val compact = LocalCompactBrowserRows.current
+                        CompactChipStrip {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalEdgeFade(chipScroll)
+                                    .horizontalScroll(chipScroll)
+                                    .padding(vertical = if (compact) 0.dp else 4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(chipSpacing(compact)),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                val chipMod = compactChipModifier(compact)
+                                val chipStyle = compactChipTextStyle(compact)
+                                FilterChip(
+                                    modifier = chipMod,
+                                    shapes = FilterChipDefaults.shapes(),
+                                    selected = selectedChip == TrashChipFilter.LARGE,
+                                    onClick = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
+                                        selectedChip = if (selectedChip == TrashChipFilter.LARGE) null else TrashChipFilter.LARGE
+                                    },
+                                    label = { Text(stringResource(R.string.library_filter_large), style = chipStyle, maxLines = 1) },
+                                    leadingIcon = { Icon(AppSymbols.Storage, null, Modifier.size(chipIconSize(compact))) }
+                                )
+                                FilterChip(
+                                    modifier = chipMod,
+                                    shapes = FilterChipDefaults.shapes(),
+                                    selected = selectedChip == TrashChipFilter.ARCHIVES,
+                                    onClick = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
+                                        selectedChip = if (selectedChip == TrashChipFilter.ARCHIVES) null else TrashChipFilter.ARCHIVES
+                                    },
+                                    label = { Text(stringResource(R.string.library_filter_archives), style = chipStyle, maxLines = 1) },
+                                    leadingIcon = { Icon(AppSymbols.FolderZip, null, Modifier.size(chipIconSize(compact))) }
+                                )
+                                FilterChip(
+                                    modifier = chipMod,
+                                    shapes = FilterChipDefaults.shapes(),
+                                    selected = todayOnly,
+                                    onClick = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
+                                        todayOnly = !todayOnly
+                                    },
+                                    label = { Text(stringResource(R.string.library_recents_filter_today), style = chipStyle, maxLines = 1) },
+                                    leadingIcon = { Icon(AppSymbols.Schedule, null, Modifier.size(chipIconSize(compact))) }
+                                )
+                                FilterChip(
+                                    modifier = chipMod,
+                                    shapes = FilterChipDefaults.shapes(),
+                                    selected = selectedChip == TrashChipFilter.MISSING,
+                                    onClick = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
+                                        selectedChip = if (selectedChip == TrashChipFilter.MISSING) null else TrashChipFilter.MISSING
+                                    },
+                                    label = { Text(stringResource(R.string.library_trash_filter_missing), style = chipStyle, maxLines = 1) },
+                                    leadingIcon = { Icon(AppSymbols.ErrorOutline, null, Modifier.size(chipIconSize(compact))) }
+                                )
+                            }
                         }
                         if (filteredEntries.isNotEmpty()) {
                             val summaryText = buildString {
@@ -813,6 +833,7 @@ private fun TrashItemRow(
         animationSpec = KArchiverMotion.liquidColor,
         label = "trashRowColor"
     )
+    val compact = LocalCompactBrowserRows.current
     SegmentedListItem(
         onClick = onClick,
         onLongClick = onLongClick,
@@ -821,6 +842,8 @@ private fun TrashItemRow(
         colors = ListItemDefaults.segmentedColors(
             containerColor = containerColor
         ),
+        modifier = if (compact) Modifier.heightIn(min = CompactBrowserMinimumRow) else Modifier,
+        contentPadding = if (compact) CompactBrowserListPadding else ListItemDefaults.ContentPadding,
         leadingContent = {
             Box(
                 modifier = Modifier
@@ -847,12 +870,14 @@ private fun TrashItemRow(
                 )
             }
         },
-        supportingContent = {
-            Text(
-                text = entry.originalPath,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+        supportingContent = if (compact) null else {
+            {
+                Text(
+                    text = entry.originalPath,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         },
         trailingContent = {
             AnimatedContent(
@@ -927,7 +952,7 @@ private fun TrashItemRow(
             }
         }
     ) {
-        Column {
+        Column(verticalArrangement = if (compact) Arrangement.spacedBy(CompactBrowserTextGap) else Arrangement.Top) {
             Text(
                 text = entry.name,
                 maxLines = 1,
@@ -943,6 +968,7 @@ private fun TrashItemRow(
                     if (missing) append(missingLabel).append(" • ")
                     if (!entry.isDirectory) append(formatBytes(entry.size)).append(" • ")
                     append(timeLabel)
+                    if (compact) append(" • ").append(entry.originalPath)
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = if (missing) MaterialTheme.colorScheme.error
@@ -986,6 +1012,7 @@ private fun TrashGridCard(
         animationSpec = KArchiverMotion.liquidColor,
         label = "trashGridColor"
     )
+    val compact = LocalCompactBrowserRows.current
     Box {
         Surface(
             color = containerColor,
@@ -993,20 +1020,24 @@ private fun TrashGridCard(
             shape = shape,
             modifier = Modifier
                 .fillMaxWidth()
-                .then(if (equalShapes) Modifier.height(120.dp) else Modifier)
+                .then(when {
+                    equalShapes && compact -> Modifier.heightIn(min = CompactBrowserGridMinimum)
+                    equalShapes -> Modifier.height(120.dp)
+                    else -> Modifier
+                })
                 .clip(shape)
                 .combinedClickable(enabled = enabled, onClick = onClick, onLongClick = onLongClick)
         ) {
             Column(
                 modifier = if (equalShapes) {
-                    Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 10.dp)
+                    Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = if (compact) 6.dp else 10.dp)
                 } else {
-                    Modifier.padding(14.dp)
+                    Modifier.padding(if (compact) 10.dp else 14.dp)
                 },
                 verticalArrangement = if (equalShapes) {
-                    Arrangement.spacedBy(6.dp, Alignment.CenterVertically)
+                    Arrangement.spacedBy(if (compact) 4.dp else 6.dp, Alignment.CenterVertically)
                 } else {
-                    Arrangement.spacedBy(8.dp)
+                    Arrangement.spacedBy(if (compact) 4.dp else 8.dp)
                 },
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {

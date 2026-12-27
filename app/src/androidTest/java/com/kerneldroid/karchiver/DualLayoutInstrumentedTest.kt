@@ -63,12 +63,27 @@ class DualLayoutInstrumentedTest {
             val paneA = compose.onNodeWithTag(DualPaneATag).assertIsDisplayed()
             val paneB = compose.onNodeWithTag(DualPaneBTag).assertIsDisplayed()
             val chips = compose.onNodeWithTag(DualGlobalChipsTag).assertIsDisplayed()
-            val chipBottom = chips.fetchSemanticsNode().boundsInRoot.bottom
-            assertTrue(chipBottom <= minOf(paneA.fetchSemanticsNode().boundsInRoot.top, paneB.fetchSemanticsNode().boundsInRoot.top) + 1f)
+            val initialChipTop = chips.fetchSemanticsNode().boundsInRoot.top
+            val activePane = paneB.fetchSemanticsNode().boundsInRoot
+            assertTrue(initialChipTop >= activePane.top - 1f)
             compose.onNodeWithTag(BrowserFolderTitleTag, useUnmergedTree = true)
                 .assertIsDisplayed().assertTextEquals(b.name)
             compose.onNodeWithText("B · ${b.name}").assertDoesNotExist()
             assertEquals(1, compose.onAllNodesWithText(context.getString(R.string.library_filter_archives)).fetchSemanticsNodes().size)
+            // Chips must scroll away with the active list instead of staying pinned above dual panes.
+            compose.onNodeWithTag(BrowserFilesScrollTag).performTouchInput {
+                swipeUp(startY = centerY, endY = top)
+            }
+            compose.waitForIdle()
+            val scrolledChips = compose.onAllNodesWithTag(DualGlobalChipsTag).fetchSemanticsNodes()
+            assertTrue(
+                "Chips must scroll away with the active pane list in dual mode",
+                scrolledChips.isEmpty() || scrolledChips.first().boundsInRoot.top < initialChipTop - 10f
+            )
+            compose.onNodeWithTag(BrowserFilesScrollTag).performTouchInput {
+                swipeDown(startY = centerY, endY = bottom)
+            }
+            compose.waitForIdle()
 
             val grip = compose.onNodeWithTag(DualGripTag).assertIsDisplayed()
             val initialA = paneA.fetchSemanticsNode().boundsInRoot
@@ -103,7 +118,7 @@ class DualLayoutInstrumentedTest {
             assertEquals(BrowserPane.A, vm.dualBrowser.value.active)
             assertEquals(a, vm.state.value.currentDir)
             compose.onNodeWithText("A · ${a.name}").assertDoesNotExist()
-            chips.assertIsDisplayed()
+            compose.onNodeWithTag(DualGlobalChipsTag).assertIsDisplayed()
         } finally {
             runBlocking { withContext(Dispatchers.Main) { owner.viewModelStore.clear() } }
             root.deleteRecursively()

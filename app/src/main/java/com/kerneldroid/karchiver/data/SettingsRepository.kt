@@ -81,7 +81,6 @@ data class AppSettings(
     val barLifted: Boolean = true,
     val microAnimations: Boolean = true,
     val translucentFab: Boolean = false,
-    val dimFabMenu: Boolean = true,
     val apkSvgPreviews: Boolean = true,
     val elevationMode: String = "off",
     val elevatedAndroidData: Boolean = true,
@@ -171,7 +170,6 @@ class SettingsRepository(private val appContext: Context) {
         val ELEVATED_EXCLUDE_FROM_SEARCH = booleanPreferencesKey("elevated_exclude_from_search")
         val BAR_LIFTED = booleanPreferencesKey("bar_lifted")
         val TRANSLUCENT_FAB = booleanPreferencesKey("translucent_fab")
-        val DIM_FAB_MENU = booleanPreferencesKey("dim_fab_menu")
         val MICRO_ANIMATIONS = booleanPreferencesKey("micro_animations")
         val APK_SVG_PREVIEWS = booleanPreferencesKey("apk_svg_previews")
         val SAF_AUTO_FALLBACK = booleanPreferencesKey("saf_auto_fallback")
@@ -325,7 +323,6 @@ class SettingsRepository(private val appContext: Context) {
             barLifted = p[Keys.BAR_LIFTED] ?: true,
             microAnimations = p[Keys.MICRO_ANIMATIONS] ?: true,
             translucentFab = p[Keys.TRANSLUCENT_FAB] ?: false,
-            dimFabMenu = p[Keys.DIM_FAB_MENU] ?: true,
             apkSvgPreviews = p[Keys.APK_SVG_PREVIEWS] ?: true,
             elevationMode = run {
                 val stored = p[Keys.ELEVATION_MODE] ?: "off"
@@ -525,8 +522,6 @@ class SettingsRepository(private val appContext: Context) {
     suspend fun setBarLifted(value: Boolean) = appContext.dataStore.edit { it[Keys.BAR_LIFTED] = value }
 
     suspend fun setTranslucentFab(value: Boolean) = appContext.dataStore.edit { it[Keys.TRANSLUCENT_FAB] = value }
-
-    suspend fun setDimFabMenu(value: Boolean) = appContext.dataStore.edit { it[Keys.DIM_FAB_MENU] = value }
 
     suspend fun setMicroAnimations(value: Boolean) = appContext.dataStore.edit { it[Keys.MICRO_ANIMATIONS] = value }
 

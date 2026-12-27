@@ -271,6 +271,7 @@ internal fun DualPaneLayout(
         val tabShape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 0.dp, bottomEnd = 0.dp)
         val surfaceColor = MaterialTheme.colorScheme.surface
         val scrimColor = MaterialTheme.colorScheme.scrim
+        val tabBottomPadding = navBottom.coerceAtLeast(2.dp)
         val dockBody: @Composable () -> Unit = {
             Box(
                 Modifier
@@ -301,7 +302,7 @@ internal fun DualPaneLayout(
                 ) {
                     Row(
                         modifier = Modifier
-                            .padding(start = 12.dp, end = 6.dp, top = 2.dp, bottom = navBottom.coerceAtLeast(2.dp))
+                            .padding(start = 12.dp, end = 6.dp, top = 2.dp, bottom = tabBottomPadding)
                             .height(36.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.Center
@@ -410,7 +411,9 @@ private fun FolderSwitch(name: String, label: String, symbol: AppSymbol?, enable
     ) {
         TextButton(
             onClick = onClick, enabled = enabled,
-            modifier = Modifier.heightIn(min = if (compact) 34.dp else DualControlExtent)
+            modifier = Modifier
+                .defaultMinSize(minWidth = 1.dp, minHeight = if (compact) 34.dp else DualControlExtent)
+                .heightIn(min = if (compact) 34.dp else DualControlExtent)
                 .semantics { contentDescription = label },
             shape = RoundedCornerShape(8.dp),
             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)

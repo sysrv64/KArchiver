@@ -1141,7 +1141,6 @@ internal fun AppShell(
                 confirmDelete = settings?.confirmDelete != false,
                 autoRefresh = settings?.autoRefresh == true,
                 translucentFab = settings?.translucentFab == true,
-                dimFabMenu = settings?.dimFabMenu != false,
                 equalShapes = settings?.equalShapes == true,
                 saveIncomingArchives = settings?.saveIncomingArchives == true,
                 smartBrowserScroll = settings?.smartBrowserScroll != false,

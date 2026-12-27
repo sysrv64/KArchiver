@@ -130,7 +130,6 @@ fun BrowserScreen(
     confirmDelete: Boolean = true,
     autoRefresh: Boolean = false,
     translucentFab: Boolean = false,
-    dimFabMenu: Boolean = true,
     equalShapes: Boolean = false,
     saveIncomingArchives: Boolean = false,
     smartBrowserScroll: Boolean = true,
@@ -302,7 +301,7 @@ fun BrowserScreen(
         if (!canCreate) fabMenuExpanded = false
     }
     val dismissMenu = Modifier
-        .background(MaterialTheme.colorScheme.scrim.copy(alpha = if (dimFabMenu) 0.32f else 0f))
+        .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.32f))
         .clickable(interactionSource = null, indication = null) { fabMenuExpanded = false }
     var fabMenuHeight by remember { mutableIntStateOf(0) }
     var fabMenuCollapsedHeight by remember { mutableIntStateOf(Int.MAX_VALUE) }
@@ -720,6 +719,7 @@ fun BrowserScreen(
                 }
             }
         }
+        val compact = LocalCompactBrowserRows.current
         val browserChipsHeader: @Composable () -> Unit = {
             AnimatedContent(
                 targetState = chipMode,
@@ -737,96 +737,111 @@ fun BrowserScreen(
                         val chipScroll = rememberScrollState()
                         // Intentional single-line horizontal scroll keeps universal Browser quick
                         // filters compact while edge fades indicate additional chips off-screen.
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalEdgeFade(chipScroll)
-                                .horizontalScroll(chipScroll)
-                                .padding(vertical = 2.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            FilterChip(
-                                shapes = FilterChipDefaults.shapes(),
-                                selected = state.quickFilter == BrowserQuickFilter.ARCHIVES,
-                                onClick = {
-                                    haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
-                                    vm.setQuickFilter(if (state.quickFilter == BrowserQuickFilter.ARCHIVES) null else BrowserQuickFilter.ARCHIVES)
-                                },
-                                label = { Text(stringResource(R.string.library_filter_archives), maxLines = 1) },
-                                leadingIcon = { Icon(AppSymbols.FolderZip, null, Modifier.size(18.dp)) }
-                            )
-                            FilterChip(
-                                shapes = FilterChipDefaults.shapes(),
-                                selected = state.quickFilter == BrowserQuickFilter.MEDIA,
-                                onClick = {
-                                    haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
-                                    vm.setQuickFilter(if (state.quickFilter == BrowserQuickFilter.MEDIA) null else BrowserQuickFilter.MEDIA)
-                                },
-                                label = { Text(stringResource(R.string.library_recents_filter_media), maxLines = 1) },
-                                leadingIcon = { Icon(AppSymbols.Image, null, Modifier.size(18.dp)) }
-                            )
-                            FilterChip(
-                                shapes = FilterChipDefaults.shapes(),
-                                selected = state.quickFilter == BrowserQuickFilter.DOCUMENTS,
-                                onClick = {
-                                    haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
-                                    vm.setQuickFilter(if (state.quickFilter == BrowserQuickFilter.DOCUMENTS) null else BrowserQuickFilter.DOCUMENTS)
-                                },
-                                label = { Text(stringResource(R.string.library_recents_filter_documents), maxLines = 1) },
-                                leadingIcon = { Icon(AppSymbols.Description, null, Modifier.size(18.dp)) }
-                            )
-                            FilterChip(
-                                shapes = FilterChipDefaults.shapes(),
-                                selected = state.quickFilter == BrowserQuickFilter.APKS,
-                                onClick = {
-                                    haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
-                                    vm.setQuickFilter(if (state.quickFilter == BrowserQuickFilter.APKS) null else BrowserQuickFilter.APKS)
-                                },
-                                label = { Text(stringResource(R.string.library_recents_filter_apks), maxLines = 1) },
-                                leadingIcon = { Icon(AppSymbols.Android, null, Modifier.size(18.dp)) }
-                            )
-                            FilterChip(
-                                shapes = FilterChipDefaults.shapes(),
-                                selected = state.quickFilter == BrowserQuickFilter.LARGE,
-                                onClick = {
-                                    haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
-                                    vm.setQuickFilter(if (state.quickFilter == BrowserQuickFilter.LARGE) null else BrowserQuickFilter.LARGE)
-                                },
-                                label = { Text(stringResource(R.string.library_filter_large), maxLines = 1) },
-                                leadingIcon = { Icon(AppSymbols.Storage, null, Modifier.size(18.dp)) }
-                            )
+                        CompactChipStrip {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalEdgeFade(chipScroll)
+                                    .horizontalScroll(chipScroll)
+                                    .padding(vertical = if (compact) 0.dp else 2.dp),
+                                horizontalArrangement = Arrangement.spacedBy(chipSpacing(compact)),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                val chipMod = compactChipModifier(compact)
+                                val chipStyle = compactChipTextStyle(compact)
+                                FilterChip(
+                                    modifier = chipMod,
+                                    shapes = FilterChipDefaults.shapes(),
+                                    selected = state.quickFilter == BrowserQuickFilter.ARCHIVES,
+                                    onClick = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
+                                        vm.setQuickFilter(if (state.quickFilter == BrowserQuickFilter.ARCHIVES) null else BrowserQuickFilter.ARCHIVES)
+                                    },
+                                    label = { Text(stringResource(R.string.library_filter_archives), style = chipStyle, maxLines = 1) },
+                                    leadingIcon = { Icon(AppSymbols.FolderZip, null, Modifier.size(chipIconSize(compact))) }
+                                )
+                                FilterChip(
+                                    modifier = chipMod,
+                                    shapes = FilterChipDefaults.shapes(),
+                                    selected = state.quickFilter == BrowserQuickFilter.MEDIA,
+                                    onClick = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
+                                        vm.setQuickFilter(if (state.quickFilter == BrowserQuickFilter.MEDIA) null else BrowserQuickFilter.MEDIA)
+                                    },
+                                    label = { Text(stringResource(R.string.library_recents_filter_media), style = chipStyle, maxLines = 1) },
+                                    leadingIcon = { Icon(AppSymbols.Image, null, Modifier.size(chipIconSize(compact))) }
+                                )
+                                FilterChip(
+                                    modifier = chipMod,
+                                    shapes = FilterChipDefaults.shapes(),
+                                    selected = state.quickFilter == BrowserQuickFilter.DOCUMENTS,
+                                    onClick = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
+                                        vm.setQuickFilter(if (state.quickFilter == BrowserQuickFilter.DOCUMENTS) null else BrowserQuickFilter.DOCUMENTS)
+                                    },
+                                    label = { Text(stringResource(R.string.library_recents_filter_documents), style = chipStyle, maxLines = 1) },
+                                    leadingIcon = { Icon(AppSymbols.Description, null, Modifier.size(chipIconSize(compact))) }
+                                )
+                                FilterChip(
+                                    modifier = chipMod,
+                                    shapes = FilterChipDefaults.shapes(),
+                                    selected = state.quickFilter == BrowserQuickFilter.APKS,
+                                    onClick = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
+                                        vm.setQuickFilter(if (state.quickFilter == BrowserQuickFilter.APKS) null else BrowserQuickFilter.APKS)
+                                    },
+                                    label = { Text(stringResource(R.string.library_recents_filter_apks), style = chipStyle, maxLines = 1) },
+                                    leadingIcon = { Icon(AppSymbols.Android, null, Modifier.size(chipIconSize(compact))) }
+                                )
+                                FilterChip(
+                                    modifier = chipMod,
+                                    shapes = FilterChipDefaults.shapes(),
+                                    selected = state.quickFilter == BrowserQuickFilter.LARGE,
+                                    onClick = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
+                                        vm.setQuickFilter(if (state.quickFilter == BrowserQuickFilter.LARGE) null else BrowserQuickFilter.LARGE)
+                                    },
+                                    label = { Text(stringResource(R.string.library_filter_large), style = chipStyle, maxLines = 1) },
+                                    leadingIcon = { Icon(AppSymbols.Storage, null, Modifier.size(chipIconSize(compact))) }
+                                )
+                            }
                         }
                     }
                     1 -> {
                         val chipScroll = rememberScrollState()
                         // Intentional design: single-line scrollable chip row with edge fade.
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalEdgeFade(chipScroll)
-                                .horizontalScroll(chipScroll)
-                                .padding(vertical = 2.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
+                        CompactChipStrip {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalEdgeFade(chipScroll)
+                                    .horizontalScroll(chipScroll)
+                                    .padding(vertical = if (compact) 0.dp else 2.dp),
+                                horizontalArrangement = Arrangement.spacedBy(chipSpacing(compact)),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                            val chipMod = compactChipModifier(compact)
+                            val chipStyle = compactChipTextStyle(compact)
                             searchHistory.forEach { recentQuery ->
                                 SuggestionChip(
+                                    modifier = chipMod,
                                     onClick = {
                                         vm.setQuery(recentQuery)
                                         vm.recordSearchHistory(recentQuery)
                                     },
                                     label = {
-                                        Text(recentQuery, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(recentQuery, style = chipStyle, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     },
-                                    icon = { Icon(AppSymbols.History, null, Modifier.size(16.dp)) }
+                                    icon = { Icon(AppSymbols.History, null, Modifier.size(chipIconSize(compact))) }
                                 )
                             }
                             AssistChip(
+                                modifier = chipMod,
                                 onClick = { vm.clearSearchHistory() },
-                                label = { Text(stringResource(R.string.browser_search_history_clear)) },
-                                leadingIcon = { Icon(AppSymbols.Close, null, Modifier.size(16.dp)) }
+                                label = { Text(stringResource(R.string.browser_search_history_clear), style = chipStyle, maxLines = 1) },
+                                leadingIcon = { Icon(AppSymbols.Close, null, Modifier.size(chipIconSize(compact))) }
                             )
+                        }
                         }
                     }
                     else -> Box(Modifier.fillMaxWidth())
@@ -854,10 +869,12 @@ fun BrowserScreen(
             val accessBannerIssue = state.accessIssue
             val hasAccessBanner = accessBannerIssue != null && state.items.isNotEmpty()
             val listHeaderContent: (@Composable () -> Unit)? = when {
-                browserHasListHeader(!splitEnabled && chipMode != 2, hasSearchStatus, hasAccessBanner) -> {
+                browserHasListHeader(chipMode != 2, hasSearchStatus, hasAccessBanner) -> {
                     {
                         Column(Modifier.fillMaxWidth()) {
-                            if (!splitEnabled && chipMode != 2) browserChipsHeader()
+                            if (chipMode != 2) {
+                                Box(Modifier.fillMaxWidth().testTag(DualGlobalChipsTag)) { browserChipsHeader() }
+                            }
                             if (hasAccessBanner && accessBannerIssue != null) {
                                 AccessIssueBanner(
                                     issue = accessBannerIssue,
@@ -1192,12 +1209,8 @@ fun BrowserScreen(
         }
         }
         if (splitEnabled) {
-            Column(Modifier.fillMaxSize().padding(padding)) {
-                // The standard filter/history strip belongs to the one app bar,
-                // never to whichever of the two folders happens to be active.
-                Box(Modifier.fillMaxWidth().padding(horizontal = 12.dp).testTag(DualGlobalChipsTag)) { browserChipsHeader() }
-                DualPaneLayout(
-                modifier = Modifier.weight(1f).fillMaxWidth(),
+            DualPaneLayout(
+                modifier = Modifier.fillMaxSize().padding(padding),
                 state = state,
                 pair = pair,
                 volumes = volumes,
@@ -1282,7 +1295,6 @@ fun BrowserScreen(
                     }
                 }
                 )
-            }
         } else Box(Modifier.fillMaxSize().padding(padding)) { activeContent() }
     }
 
