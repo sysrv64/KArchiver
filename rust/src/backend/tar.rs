@@ -24,10 +24,11 @@ use crate::content_search::{MAX_SEARCH_MATCHES, Scanner};
 use crate::error::{ArchiveError, Result, classify_io};
 use crate::format::Format;
 use crate::io_util::{
-    AtomicFile, CancelReader, IO_BUF_CAP, LimitState, LimitedReader, Limits, PendingOutput,
-    apply_dir_mtimes_bottom_up, check_cancelled, create_dir_all_checked, fast_copy,
-    finish_bufwriter, log_warn, progress_add, progress_reset, reject_symlink_ancestors, safe_join,
-    safe_link_target, sanitize_entry_name, set_file_mode, set_file_mtime, worker_threads,
+    AtomicFile, CancelReader, FuseErrorReader, IO_BUF_CAP, LimitState, LimitedReader, Limits,
+    PendingOutput, XZ_MAX_DECODER_KIB, apply_dir_mtimes_bottom_up, check_cancelled,
+    create_dir_all_checked, fast_copy, finish_bufwriter, log_warn, progress_add, progress_reset,
+    reject_symlink_ancestors, safe_join, safe_link_target, sanitize_entry_name, set_file_mode,
+    set_file_mtime, worker_threads,
 };
 
 fn source_mtime(path: &Path) -> u64 {
@@ -259,11 +260,15 @@ fn open_tar_reader_from_file(file: File, format: Format) -> Result<Box<dyn Read>
     let buffered = BufReader::with_capacity(IO_BUF_CAP, file);
     let reader: Box<dyn Read> = match format {
         Format::Tar => Box::new(buffered),
-        Format::TarGz => Box::new(MultiGzDecoder::new(buffered)),
-        Format::TarBz2 => Box::new(MultiBzDecoder::new(buffered)),
-        Format::TarXz => Box::new(XzReader::new(buffered, true)),
-        Format::TarZst => Box::new(ZstdDecoder::new(buffered)?),
-        Format::TarLz4 => super::single::open_lz4(buffered)?,
+        Format::TarGz => Box::new(FuseErrorReader::new(MultiGzDecoder::new(buffered))),
+        Format::TarBz2 => Box::new(FuseErrorReader::new(MultiBzDecoder::new(buffered))),
+        Format::TarXz => Box::new(FuseErrorReader::new(XzReader::new_mem_limit(
+            buffered,
+            true,
+            XZ_MAX_DECODER_KIB,
+        ))),
+        Format::TarZst => Box::new(FuseErrorReader::new(ZstdDecoder::new(buffered)?)),
+        Format::TarLz4 => Box::new(FuseErrorReader::new(super::single::open_lz4(buffered)?)),
         other => {
             return Err(ArchiveError::Unsupported(format!(
                 "{} is not a tar format",
@@ -1084,6 +1089,7 @@ fn test_with_reader(
     let mut failures: Vec<TestFailure> = Vec::new();
     let mut total_size: u64 = 0;
     let mut count: usize = 0;
+    let mut stream_failed = false;
 
     for entry in entries {
         check_cancelled()?;
@@ -1096,7 +1102,8 @@ fn test_with_reader(
                 }
                 state.begin_entry("tar entry", Some(0))?;
                 push_test_failure(&mut failures, "tar entry".to_string(), err.to_string());
-                continue;
+                stream_failed = true;
+                break;
             }
         };
         let entry_type = entry.header().entry_type();
@@ -1213,12 +1220,14 @@ fn test_with_reader(
     }
     // Drain any trailing bytes (bounded by `wrap_outer_stream`) so outer stream
     // decoders (gzip/bzip2/xz/zstd/lz4) always verify their EOF checksum trailer.
-    let mut tail = tar.into_inner();
-    if let Err(e) = fast_copy(&mut tail, &mut io::sink()).map_err(classify_io) {
-        if e.is_fatal() {
-            return Err(e);
+    if !stream_failed {
+        let mut tail = tar.into_inner();
+        if let Err(e) = fast_copy(&mut tail, &mut io::sink()).map_err(classify_io) {
+            if e.is_fatal() {
+                return Err(e);
+            }
+            push_test_failure(&mut failures, String::new(), e.to_string());
         }
-        push_test_failure(&mut failures, String::new(), e.to_string());
     }
 
     Ok(TestReport {

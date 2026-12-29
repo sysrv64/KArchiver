@@ -148,11 +148,19 @@ pub fn compress(
 fn open_decoder_from_file(file: File, format: Format) -> Result<Box<dyn Read>> {
     let buffered = BufReader::with_capacity(IO_BUF_CAP, file);
     let reader: Box<dyn Read> = match format {
-        Format::Gzip => Box::new(MultiGzDecoder::new(buffered)),
-        Format::Bzip2 => Box::new(MultiBzDecoder::new(buffered)),
-        Format::Xz => Box::new(XzReader::new(buffered, true)),
-        Format::Zstd => Box::new(ZstdDecoder::new(buffered)?),
-        Format::Lz4 => open_lz4(buffered)?,
+        Format::Gzip => Box::new(crate::io_util::FuseErrorReader::new(MultiGzDecoder::new(
+            buffered,
+        ))),
+        Format::Bzip2 => Box::new(crate::io_util::FuseErrorReader::new(MultiBzDecoder::new(
+            buffered,
+        ))),
+        Format::Xz => Box::new(crate::io_util::FuseErrorReader::new(
+            XzReader::new_mem_limit(buffered, true, crate::io_util::XZ_MAX_DECODER_KIB),
+        )),
+        Format::Zstd => Box::new(crate::io_util::FuseErrorReader::new(ZstdDecoder::new(
+            buffered,
+        )?)),
+        Format::Lz4 => Box::new(crate::io_util::FuseErrorReader::new(open_lz4(buffered)?)),
         other => {
             return Err(ArchiveError::Unsupported(format!(
                 "{} is not a single-stream format",

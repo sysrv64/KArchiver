@@ -25,6 +25,10 @@ fn rejects_all_path_traversal_variants() {
         "a\\..\\..\\escape.txt",
         "/etc/passwd",
         "\\Windows\\System32\\cmd.exe",
+        "C:evil.txt",
+        "./x:x",
+        "././C:/evil.txt",
+        ".\\C:\\evil.txt",
         "dir/file\0.txt",
         "",
     ] {
@@ -33,6 +37,24 @@ fn rejects_all_path_traversal_variants() {
             "expected security rejection for {bad:?}"
         );
     }
+}
+
+#[test]
+fn corrupt_xz_tar_test_does_not_hang_on_failed_lzma2_header() {
+    // Regression for fuzz timeout: valid XZ stream + block header followed by
+    // an LZMA2 chunk header (0xE0) whose props decode fails; subsequent reads
+    // must fuse instead of spinning inside lzma_rust2::Lzma2Reader::read.
+    let dir = tempdir().unwrap();
+    let archive = dir.path().join("corrupt.tar.xz");
+    let mut payload = vec![
+        0xfd, 0x37, 0x7a, 0x58, 0x5a, 0x00, 0x00, 0x04, 0xe6, 0xd6, 0xb4, 0x46, // XZ stream header
+        0x02, 0x00, 0x21, 0x01, 0x16, 0x00, 0x00, 0x00, 0x74, 0x2f, 0xe5, 0xa3, // XZ block header
+        0xe0, 0x27, 0x65, 0x64, 0x20, 0x74, 0x6f, // LZMA2 chunk with invalid props / truncated RC
+    ];
+    payload.extend_from_slice(&[0u8; 32]);
+    fs::write(&archive, &payload).unwrap();
+    let report = backend::test_archive(&archive, Format::TarXz, &Limits::default()).unwrap();
+    assert!(!report.ok(), "corrupt tar.xz must report test failure");
 }
 
 #[test]

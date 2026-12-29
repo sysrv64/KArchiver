@@ -454,6 +454,48 @@ pub fn cancel_error() -> io::Error {
     io::Error::other(CANCEL_MARKER)
 }
 
+/// Maximum XZ/LZMA2 dictionary+decoder memory allowed for streaming archive
+/// reads (128 MiB). Covers all standard XZ presets (0..9 use <= 65 MiB) while
+/// preventing multi-gigabyte dictionary OOM bombs from untrusted headers.
+pub const XZ_MAX_DECODER_KIB: u32 = 128 * 1024;
+
+/// Wrapper around a [`Read`]er that fuses on the first non-`Interrupted` I/O
+/// error so callers cannot re-enter a decoder whose internal state may be
+/// poisoned (for example `lzma_rust2::Lzma2Reader` spinning after a failed
+/// chunk header).
+pub struct FuseErrorReader<R> {
+    inner: R,
+    failed: bool,
+}
+
+impl<R> FuseErrorReader<R> {
+    pub fn new(inner: R) -> Self {
+        Self {
+            inner,
+            failed: false,
+        }
+    }
+}
+
+impl<R: Read> Read for FuseErrorReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.failed {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "stream failed after prior read error",
+            ));
+        }
+        match self.inner.read(buf) {
+            Ok(n) => Ok(n),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => Err(e),
+            Err(e) => {
+                self.failed = true;
+                Err(e)
+            }
+        }
+    }
+}
+
 pub struct CancelReader<R> {
     inner: R,
     since_check: u64,
@@ -822,7 +864,11 @@ pub fn sanitize_entry_name(raw: &str) -> Result<String> {
     if clean.as_os_str().is_empty() {
         return Err(ArchiveError::invalid("entry name resolves to nothing"));
     }
-    Ok(clean.to_string_lossy().into_owned())
+    let clean_str = clean.to_string_lossy().into_owned();
+    if has_windows_drive_prefix(&clean_str) {
+        return Err(ArchiveError::security("drive letter in entry name"));
+    }
+    Ok(clean_str)
 }
 
 /// Join a validated entry name onto the destination root.
@@ -891,6 +937,7 @@ pub fn safe_link_target(root: &Path, link_path: &Path, target: &str) -> Result<P
 
     let mut cur = base.to_path_buf();
     let mut saw_non_dir_normal = false;
+    let mut saw_any_normal = false;
     for component in raw.components() {
         match component {
             Component::CurDir => {}
@@ -900,6 +947,7 @@ pub fn safe_link_target(root: &Path, link_path: &Path, target: &str) -> Result<P
                 )));
             }
             Component::ParentDir => {
+                saw_any_normal = true;
                 if cur == root || !cur.starts_with(root) {
                     return Err(ArchiveError::security(format!(
                         "symlink target escapes destination: {target:?}"
@@ -926,6 +974,12 @@ pub fn safe_link_target(root: &Path, link_path: &Path, target: &str) -> Result<P
                 }
             }
             Component::Normal(part) => {
+                if !saw_any_normal && has_windows_drive_prefix(&part.to_string_lossy()) {
+                    return Err(ArchiveError::security(format!(
+                        "drive letter in symlink target: {target:?}"
+                    )));
+                }
+                saw_any_normal = true;
                 cur.push(part);
                 match fs::symlink_metadata(&cur) {
                     Ok(md) if md.file_type().is_symlink() => {

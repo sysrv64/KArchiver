@@ -143,9 +143,9 @@ fn decoder<'a>(
     let reader: Box<dyn Read + 'a> = match format {
         Format::Gzip | Format::TarGz => Box::new(MultiGzDecoder::new(buffered)),
         Format::Bzip2 | Format::TarBz2 => Box::new(MultiBzDecoder::new(buffered)),
-        Format::Xz | Format::TarXz => {
-            Box::new(XzReader::new_mem_limit(buffered, true, MAX_DECODER_KIB))
-        }
+        Format::Xz | Format::TarXz => Box::new(crate::io_util::FuseErrorReader::new(
+            XzReader::new_mem_limit(buffered, true, MAX_DECODER_KIB),
+        )),
         Format::Zstd | Format::TarZst => {
             let mut d = ZstdDecoder::with_buffer(buffered).map_err(classify_io)?;
             d.window_log_max(ZSTD_WINDOW_LOG).map_err(classify_io)?;

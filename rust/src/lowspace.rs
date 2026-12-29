@@ -2782,10 +2782,8 @@ pub fn extract_compressed_tar_punch_hole(
     let decoder: Box<dyn Read> = match fmt {
         LowSpaceFormat::TarGz => Box::new(flate2::read::MultiGzDecoder::new(reader)),
         LowSpaceFormat::TarBz2 => Box::new(bzip2::read::MultiBzDecoder::new(reader)),
-        LowSpaceFormat::TarXz => Box::new(lzma_rust2::XzReader::new_mem_limit(
-            reader,
-            true,
-            128 * 1024,
+        LowSpaceFormat::TarXz => Box::new(crate::io_util::FuseErrorReader::new(
+            lzma_rust2::XzReader::new_mem_limit(reader, true, 128 * 1024),
         )),
         LowSpaceFormat::TarZst => Box::new(
             zstd::stream::read::Decoder::new(reader).map_err(|_| LowSpaceFailure::BadFormat)?,
