@@ -97,7 +97,9 @@ existing emulator showcase images. To create the separate fdroiddata metadata:
 python3 fdroid/metadata.py --ref HEAD > /tmp/com.kerneldroid.karchiver.yml
 ```
 
-The generated draft is intentionally disabled and always records an immutable
+The generated draft is intentionally disabled, with update checks disabled
+until the stable release naming and availability have been verified. It uses
+current fdroiddata categories and canonical build-field order, and always records an immutable
 Git commit, version and actual NDK. It includes submodule checkout, source-only
 native build setup, and deletion of test-only binary archives for the F-Droid
 build. No source is edited by this command. Do not add it to fdroiddata or
@@ -167,6 +169,25 @@ the blockers below; do not use scanner bypass options.
   the release recipe must point at an immutable full commit hash and report
   all pipeline warnings. Our metadata generator pins an exact revision and
   intentionally emits a local disabled draft, not a submission-ready MR.
+
+Additional project-specific examples:
+- [Hatch !59614](https://gitlab.com/fdroid/fdroiddata/-/merge_requests/59614):
+  its first pipeline failed build, schema, canonical metadata and update checks.
+  The successful revision fixed metadata ordering, removed test-only archives,
+  and disabled the unverified update rule. Keep our review draft's update
+  checks disabled until a stable tag pattern is validated. The MR was later
+  closed for incomplete submission template and maintenance history, not
+  because the corrected pipeline failed. Check the current inclusion policy,
+  not a particular reviewer's age threshold.
+- [XFiles !58477](https://gitlab.com/fdroid/fdroiddata/-/merge_requests/58477):
+  the initial APK build passed, but canonical metadata failed until a final
+  newline was added. The F-Droid variant also leaves out the non-free
+  Junrar dependency. KArchiver's locked RAR dependency is rars 0.13.3,
+  licensed Apache-2.0, not Junrar or UnRAR. Full dependency and builder
+  verification is still required. Reviewers also flagged test-archive scanner
+  warnings, the generated NDK path, and Markdown in store descriptions.
+  Keep store text plain or supported HTML; list only real features, and test
+  optional elevation and notifications on actual devices.
 
 References:
 - [Inclusion policy](https://f-droid.org/docs/Inclusion_Policy/)

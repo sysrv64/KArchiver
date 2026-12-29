@@ -36,9 +36,9 @@ def metadata(ref: str) -> str:
     ndk = one(r'^\s*ndkVersion\s*=\s*"([0-9.]+)"', gradle)
     # The generated YAML is an explicitly disabled review draft, not a claim
     # of policy acceptance or reproducibility. No fake signing fingerprint.
-    return fr"""# Review draft only. See docs/FDROID.md before enabling.
-Categories:
-  - File Management
+    return fr"""Categories:
+  - File Manager
+  - System
 License: GPL-3.0-only
 AuthorName: kerneldroid / sysrv64
 SourceCode: https://github.com/sysrv64/KArchiver
@@ -49,7 +49,7 @@ RepoType: git
 Repo: https://github.com/sysrv64/KArchiver.git
 
 Builds:
-  - versionName: '{name}'
+  - versionName: {name}
     versionCode: {code}
     disable: Draft pending public release, license and F-Droid build review
     commit: {commit}
@@ -60,18 +60,17 @@ Builds:
       - apt-get install -y rustup build-essential pkg-config
     gradle:
       - yes
-    gradleprops:
-      - karchiver.fdroid=true
     rm:
       - app/src/test/resources/molt
       - rust/tests/data
-    prebuild:
-      - bash ../fdroid/setup-toolchain.sh "$$SDK$$" "$$NDK$$"
+    prebuild: bash ../fdroid/setup-toolchain.sh "$$SDK$$" "$$NDK$$"
     ndk: {ndk}
+    gradleprops:
+      - karchiver.fdroid=true
 
 AutoUpdateMode: None
-UpdateCheckMode: Tags ^v[0-9]{{4}}\.[0-9]{{1,2}}\.[0-9]+$
-CurrentVersion: '{name}'
+UpdateCheckMode: None
+CurrentVersion: {name}
 CurrentVersionCode: {code}
 """
 
