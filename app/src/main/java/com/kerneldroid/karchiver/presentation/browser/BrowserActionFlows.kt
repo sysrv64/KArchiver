@@ -659,7 +659,8 @@ internal fun nameCollidesWithExisting(
     selfName: String? = null
 ): Boolean {
     if (trimmedName.isEmpty()) return false
-    if (selfName != null && trimmedName.equals(selfName, ignoreCase = true)) return false
+    // Exclude only the source entry, not a distinct sibling with different casing.
+    if (trimmedName == selfName) return false
     return trimmedName in existingNames
 }
 

@@ -3,11 +3,13 @@ package com.kerneldroid.karchiver.data
 import com.kerneldroid.karchiver.data.elevation.ElevatedEntry
 import com.kerneldroid.karchiver.data.elevation.ElevatedFS
 import java.io.File
+import java.nio.file.FileAlreadyExistsException
 import java.nio.file.Files
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 
 class FileRenameTest {
@@ -65,14 +67,23 @@ class FileRenameTest {
     @Test
     fun renameRejectsDistinctFileWithDifferentCaseOnCaseSensitiveFs() = runBlocking {
         val dir = tempDir()
-        val lower = File(dir, "doc.txt").apply { writeText("lower") }
-        val upper = File(dir, "Doc.txt").apply { writeText("upper") }
-        // Only run collision assertion if the host filesystem actually created two distinct files
-        if (!Files.isSameFile(lower.toPath(), upper.toPath())) {
-            val result = FileSystemRepository().renameFile(lower, "Doc.txt")
-            assertTrue(result.isFailure)
-            assertEquals("lower", lower.readText())
-            assertEquals("upper", upper.readText())
+        try {
+            val lower = File(dir, "temp.txt").apply { writeText("lower") }
+            val upper = File(dir, "TEMP.TXT")
+            // Do not overwrite the source or silently pass on a case-insensitive host.
+            assumeTrue("Requires a case-sensitive filesystem", upper.createNewFile())
+            upper.writeText("upper")
+
+            val repo = FileSystemRepository()
+            for ((source, target) in listOf(lower to upper, upper to lower)) {
+                val result = repo.renameFile(source, target.name)
+                assertTrue(result.exceptionOrNull() is FileAlreadyExistsException)
+                assertEquals("lower", lower.readText())
+                assertEquals("upper", upper.readText())
+                assertEquals(setOf("temp.txt", "TEMP.TXT"), dir.listFiles()!!.map { it.name }.toSet())
+            }
+        } finally {
+            dir.deleteRecursively()
         }
     }
 

@@ -35,6 +35,18 @@ class NameCollisionErrorTest {
     }
 
     @Test
+    fun nameCollisionCheckDoesNotIgnoreDistinctCaseVariant() {
+        val existing = setOf("temp.txt", "TEMP.TXT")
+        assertTrue(nameCollidesWithExisting("TEMP.TXT", existing, selfName = "temp.txt"))
+        assertTrue(nameCollidesWithExisting("temp.txt", existing, selfName = "TEMP.TXT"))
+        assertFalse(nameCollidesWithExisting("temp.txt", existing, selfName = "temp.txt"))
+        assertFalse(nameCollidesWithExisting("TEMP.TXT", existing, selfName = "TEMP.TXT"))
+        assertFalse(nameCollidesWithExisting("Temp.txt", existing, selfName = "temp.txt"))
+        assertTrue(nameCollidesWithExisting("TEMP.TXT", existing))
+        assertFalse(nameCollidesWithExisting("Temp.txt", existing))
+    }
+
+    @Test
     fun repositoryReturnsFileAlreadyExistsExceptionForCreateAndRenameCollisions() = runBlocking {
         val tempDir = Files.createTempDirectory("karchiver-collision-test").toFile()
         try {
