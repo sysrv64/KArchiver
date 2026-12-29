@@ -204,7 +204,7 @@ fun RecentsScreen(
 
     RoundedTopScaffold(
         barLifted = barLifted,
-        snackbarHost = { DismissibleSnackbarHost(snackbar, Modifier.navigationBarsPadding()) },
+        snackbarHost = { DismissibleSnackbarHost(snackbar, if (showScrollTop) Modifier else Modifier.navigationBarsPadding()) },
         floatingActionButton = {
             ScrollTopButton(
                 visible = showScrollTop,

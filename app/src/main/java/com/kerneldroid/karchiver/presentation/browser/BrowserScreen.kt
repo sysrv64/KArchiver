@@ -540,7 +540,7 @@ fun BrowserScreen(
             }
         },
         barLifted = barLifted,
-        snackbarHost = { DismissibleSnackbarHost(snackbar, Modifier.navigationBarsPadding()) },
+        snackbarHost = { DismissibleSnackbarHost(snackbar, if (canCreate) Modifier else Modifier.navigationBarsPadding()) },
         contentOverlay = {
             if (fabMenuExpanded && canCreate) Box(Modifier.fillMaxSize().then(dismissMenu))
         },
@@ -1084,151 +1084,13 @@ fun BrowserScreen(
                         }
                     }
                 }
-                SelectionBottomBar(
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .navigationBarsPadding(),
-                    visible = state.isSelectionMode,
-                    canExtract = allSelectedAreArchives,
-                    onCopy = {
-                        haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
-                        vm.copySelection()
-                    },
-                    onCut = {
-                        haptics.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate)
-                        vm.cutSelection()
-                    },
-                    onDelete = {
-                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                        if (confirmDelete) showDeleteConfirm = true
-                        else vm.deleteSelection { r ->
-                            showDeleteResultSnackbar(context, scope, snackbar, vm, vm.state.value.trashEnabled, r)
-                        }
-                    },
-                    onCompress = { showCompressDialog = true },
-                    onExtract = {
-                        if (selectedArchives.size == 1) {
-                            showExtract(selectedArchives.first().file)
-                        } else if (selectedArchives.size > 1) {
-                            pendingBatchExtract = selectedArchives.map { it.file }
-                        }
-                    },
-                    onShare = null,
-                    onOpenOverflow = { showOverflow = true },
-                    overflowContent = {
-                        val files = selectedItems.map { it.file }
-                        val single = files.singleOrNull()
-                        val canShareSelection = files.isNotEmpty() && files.none { it.isDirectory }
-                        val selectedPaths = files.map { it.absolutePath }
-                        val favCount = selectedPaths.count { it in state.favorites }
-                        val favState = when {
-                            selectedPaths.isEmpty() -> null
-                            favCount == 0 -> FavoriteSelectionState.NONE
-                            favCount == selectedPaths.size -> FavoriteSelectionState.ALL
-                            else -> FavoriteSelectionState.MIXED
-                        }
-                        FileOverflowMenu(
-                            expanded = showOverflow,
-                            onDismiss = { showOverflow = false },
-                            single = single != null,
-                            favoriteState = favState,
-                            onAddFavorites = {
-                                vm.clearSelection()
-                                scope.launch {
-                                    vm.addFavorites(selectedPaths)
-                                    snackbar.showSnackbar(context.getString(R.string.browser_added_favorites))
-                                }
-                            },
-                            onRemoveFavorites = {
-                                vm.clearSelection()
-                                scope.launch {
-                                    vm.removeFavorites(selectedPaths)
-                                    snackbar.showSnackbar(context.getString(R.string.browser_removed_favorites))
-                                }
-                            },
-                            onInvertFavorites = {
-                                vm.clearSelection()
-                                scope.launch {
-                                    vm.invertFavorites(selectedPaths)
-                                    snackbar.showSnackbar(context.getString(R.string.browser_favorites_updated))
-                                }
-                            },
-                            onRename = if (single != null) { { renameFile = single } } else null,
-                            onBatchRename = if (files.size > 1) { { showBatchRename = true } } else null,
-                            onProperties = { if (single != null) propsFile = single },
-                            onShare = if (canShareSelection) {
-                                {
-                                    scope.launch {
-                                        shareFiles(context, files, vm::stageFileForExternal).onFailure {
-                                            snackbar.showSnackbar(context.getString(R.string.browser_cannot_share))
-                                        }
-                                    }
-                                }
-                            } else null,
-                            onOpenWith = {
-                                if (single != null) {
-                                    scope.launch {
-                                        val resolved = if (single.isDirectory) {
-                                            Result.success(single)
-                                        } else {
-                                            prepareFileForExternal(context, single, vm::stageFileForExternal)
-                                        }
-                                        val target = resolved.getOrNull()
-                                        if (target == null) {
-                                            snackbar.showSnackbar(context.getString(R.string.browser_cannot_open_with))
-                                        } else {
-                                            val mime = if (target.isDirectory) "*/*"
-                                            else FormatRegistry.forExtension(target.extension).mime
-                                            openWithApps = queryOpenWith(context, target, mime)
-                                            openWithOriginalFile = single
-                                            openWithFile = target
-                                        }
-                                    }
-                                }
-                            },
-                            onInspectMoltSfx = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
-                                single != null && selectedItems.singleOrNull()?.isDirectory == false &&
-                                isMoltSfxName(single.name)
-                            ) { { sfxProbeRequest = single } } else null,
-                            onCopyPath = {
-                                copyPaths(context, files, quoteCopyPath)
-                                scope.launch {
-                                    snackbar.showSnackbar(
-                                        context.getString(
-                                            if (files.size == 1) R.string.browser_path_copied else R.string.browser_paths_copied
-                                        )
-                                    )
-                                }
-                            }
-                        )
-                    }
-                )
-                ClipboardFloatingBar(
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .navigationBarsPadding(),
-                    visible = !state.isSelectionMode && vm.clipboard != null,
-                    count = vm.clipboard?.first?.size ?: 0,
-                    onPaste = {
-                        vm.paste { r ->
-                            scope.launch {
-                                val res = snackbar.showSnackbar(
-                                    message = context.getString(if (r.isSuccess) R.string.browser_pasted else R.string.browser_paste_failed),
-                                    actionLabel = if (r.isSuccess) context.getString(R.string.action_undo) else null,
-                                    duration = SnackbarDuration.Short
-                                )
-                                if (res == SnackbarResult.ActionPerformed) vm.undo()
-                            }
-                        }
-                    },
-                    onCancel = vm::cancelClipboard
-                )
             }
         }
         }
+        Box(Modifier.fillMaxSize().padding(padding)) {
         if (splitEnabled) {
             DualPaneLayout(
-                modifier = Modifier.fillMaxSize().padding(padding),
+                modifier = Modifier.fillMaxSize(),
                 state = state,
                 pair = pair,
                 volumes = volumes,
@@ -1325,7 +1187,149 @@ fun BrowserScreen(
                     }
                 }
                 )
-        } else Box(Modifier.fillMaxSize().padding(padding)) { activeContent() }
+        } else {
+            activeContent()
+        }
+        SelectionBottomBar(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding(),
+            visible = state.isSelectionMode,
+            canExtract = allSelectedAreArchives,
+            onCopy = {
+                haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
+                vm.copySelection()
+            },
+            onCut = {
+                haptics.performHapticFeedback(HapticFeedbackType.GestureThresholdActivate)
+                vm.cutSelection()
+            },
+            onDelete = {
+                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                if (confirmDelete) showDeleteConfirm = true
+                else vm.deleteSelection { r ->
+                    showDeleteResultSnackbar(context, scope, snackbar, vm, vm.state.value.trashEnabled, r)
+                }
+            },
+            onCompress = { showCompressDialog = true },
+            onExtract = {
+                if (selectedArchives.size == 1) {
+                    showExtract(selectedArchives.first().file)
+                } else if (selectedArchives.size > 1) {
+                    pendingBatchExtract = selectedArchives.map { it.file }
+                }
+            },
+            onShare = null,
+            onOpenOverflow = { showOverflow = true },
+            overflowContent = {
+                val files = selectedItems.map { it.file }
+                val single = files.singleOrNull()
+                val canShareSelection = files.isNotEmpty() && files.none { it.isDirectory }
+                val selectedPaths = files.map { it.absolutePath }
+                val favCount = selectedPaths.count { it in state.favorites }
+                val favState = when {
+                    selectedPaths.isEmpty() -> null
+                    favCount == 0 -> FavoriteSelectionState.NONE
+                    favCount == selectedPaths.size -> FavoriteSelectionState.ALL
+                    else -> FavoriteSelectionState.MIXED
+                }
+                FileOverflowMenu(
+                    expanded = showOverflow,
+                    onDismiss = { showOverflow = false },
+                    single = single != null,
+                    favoriteState = favState,
+                    onAddFavorites = {
+                        vm.clearSelection()
+                        scope.launch {
+                            vm.addFavorites(selectedPaths)
+                            snackbar.showSnackbar(context.getString(R.string.browser_added_favorites))
+                        }
+                    },
+                    onRemoveFavorites = {
+                        vm.clearSelection()
+                        scope.launch {
+                            vm.removeFavorites(selectedPaths)
+                            snackbar.showSnackbar(context.getString(R.string.browser_removed_favorites))
+                        }
+                    },
+                    onInvertFavorites = {
+                        vm.clearSelection()
+                        scope.launch {
+                            vm.invertFavorites(selectedPaths)
+                            snackbar.showSnackbar(context.getString(R.string.browser_favorites_updated))
+                        }
+                    },
+                    onRename = if (single != null) { { renameFile = single } } else null,
+                    onBatchRename = if (files.size > 1) { { showBatchRename = true } } else null,
+                    onProperties = { if (single != null) propsFile = single },
+                    onShare = if (canShareSelection) {
+                        {
+                            scope.launch {
+                                shareFiles(context, files, vm::stageFileForExternal).onFailure {
+                                    snackbar.showSnackbar(context.getString(R.string.browser_cannot_share))
+                                }
+                            }
+                        }
+                    } else null,
+                    onOpenWith = {
+                        if (single != null) {
+                            scope.launch {
+                                val resolved = if (single.isDirectory) {
+                                    Result.success(single)
+                                } else {
+                                    prepareFileForExternal(context, single, vm::stageFileForExternal)
+                                }
+                                val target = resolved.getOrNull()
+                                if (target == null) {
+                                    snackbar.showSnackbar(context.getString(R.string.browser_cannot_open_with))
+                                } else {
+                                    val mime = if (target.isDirectory) "*/*"
+                                    else FormatRegistry.forExtension(target.extension).mime
+                                    openWithApps = queryOpenWith(context, target, mime)
+                                    openWithOriginalFile = single
+                                    openWithFile = target
+                                }
+                            }
+                        }
+                    },
+                    onInspectMoltSfx = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+                        single != null && selectedItems.singleOrNull()?.isDirectory == false &&
+                        isMoltSfxName(single.name)
+                    ) { { sfxProbeRequest = single } } else null,
+                    onCopyPath = {
+                        copyPaths(context, files, quoteCopyPath)
+                        scope.launch {
+                            snackbar.showSnackbar(
+                                context.getString(
+                                    if (files.size == 1) R.string.browser_path_copied else R.string.browser_paths_copied
+                                )
+                            )
+                        }
+                    }
+                )
+            }
+        )
+        ClipboardFloatingBar(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding(),
+            visible = !state.isSelectionMode && vm.clipboard != null,
+            count = vm.clipboard?.first?.size ?: 0,
+            onPaste = {
+                vm.paste { r ->
+                    scope.launch {
+                        val res = snackbar.showSnackbar(
+                            message = context.getString(if (r.isSuccess) R.string.browser_pasted else R.string.browser_paste_failed),
+                            actionLabel = if (r.isSuccess) context.getString(R.string.action_undo) else null,
+                            duration = SnackbarDuration.Short
+                        )
+                        if (res == SnackbarResult.ActionPerformed) vm.undo()
+                    }
+                }
+            },
+            onCancel = vm::cancelClipboard
+        )
+        }
     }
 
     if (showSortSheet) {

@@ -294,7 +294,7 @@ fun HistoryScreen(
 
     RoundedTopScaffold(
         barLifted = barLifted,
-        snackbarHost = { DismissibleSnackbarHost(snackbar, Modifier.navigationBarsPadding()) },
+        snackbarHost = { DismissibleSnackbarHost(snackbar, if (!searchActive && showScrollTop) Modifier else Modifier.navigationBarsPadding()) },
         floatingActionButton = {
             if (!searchActive) {
                 ScrollTopButton(
