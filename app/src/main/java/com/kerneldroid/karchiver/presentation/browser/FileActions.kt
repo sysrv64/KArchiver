@@ -1321,7 +1321,7 @@ suspend fun queryOpenWith(
         }.toMutableList()
         val offerTextEditor = FormatRegistry.isTextFile(target.name) ||
             target.extension.equals("svg", ignoreCase = true) ||
-            (FormatRegistry.isUnrecognizedFile(target.name) && FormatRegistry.isPlainTextFileCandidate(target))
+            (FormatRegistry.isUnrecognizedFile(target.name) && FormatRegistry.isPlainTextFileCandidate(target, maxBytes = Long.MAX_VALUE))
         if (offerTextEditor &&
             filtered.none { it.activityInfo.packageName == context.packageName }
         ) {

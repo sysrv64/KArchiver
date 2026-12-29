@@ -37,6 +37,9 @@ import com.kerneldroid.karchiver.text.api.LoadedTextDocument
 import com.kerneldroid.karchiver.text.api.TextAccessMode
 import com.kerneldroid.karchiver.text.api.TextDocumentBackend
 import com.kerneldroid.karchiver.text.api.TextDocumentSource
+import com.kerneldroid.karchiver.text.api.TextInputPayload
+import com.kerneldroid.karchiver.text.api.TEXT_EDITOR_BYTE_BUDGET
+import com.kerneldroid.karchiver.text.api.readTextForEditorCancellable
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
@@ -82,18 +85,29 @@ class KArchiverTextBackend internal constructor(
     override suspend fun loadDocument(
         source: TextDocumentSource,
         passwordChars: CharArray?
-    ): Result<LoadedTextDocument> = withContext(Dispatchers.IO) {
-        runCatching {
-            when (source) {
-                is TextDocumentSource.ArchiveEntry -> loadArchiveEntry(source, passwordChars)
-                is TextDocumentSource.LocalFile -> loadLocalFile(source)
-                is TextDocumentSource.UriDocument -> loadUriDocument(source)
-                is TextDocumentSource.Scratch -> LoadedTextDocument(
-                    source = source,
-                    bytes = ByteArray(0),
-                    accessMode = TextAccessMode.LOCAL_WRITABLE
-                )
+    ): Result<LoadedTextDocument> {
+        // withContext may discard a result when the UI is cancelled during
+        // dispatch. Reclaim its descriptor instead of leaking the paged reader.
+        var opened: LoadedTextDocument? = null
+        try {
+            return withContext(Dispatchers.IO) {
+                runCatching {
+                    when (source) {
+                        is TextDocumentSource.ArchiveEntry -> loadArchiveEntry(source, passwordChars)
+                        is TextDocumentSource.LocalFile -> loadLocalFile(source)
+                        is TextDocumentSource.UriDocument -> loadUriDocument(source)
+                        is TextDocumentSource.Scratch -> LoadedTextDocument(
+                            source = source,
+                            bytes = ByteArray(0),
+                            accessMode = TextAccessMode.LOCAL_WRITABLE
+                        )
+                    }.also { opened = it }
+                }
             }
+        } catch (e: CancellationException) {
+            opened?.pages?.let { runCatching { it.close() } }
+            opened?.bytes?.fill(0)
+            throw e
         }
     }
 
@@ -482,17 +496,16 @@ class KArchiverTextBackend internal constructor(
         val isRootPath = isAndroidSystemPath(canonFile.absolutePath)
         val settings = settingsRepo.settings.first()
         val openedModified = canonFile.lastModified()
-        val bytes = if (canonFile.canRead()) {
+        val payload = if (canonFile.canRead()) {
             if (!canonFile.isFile) error("Not a regular file")
-            canonFile.inputStream().use { ins -> readBoundedText(ins, canonFile.length().takeIf { it > 0L }) }
+            readTextForEditorCancellable(canonFile.inputStream(), canonFile.length().takeIf { it > 0L }, allowSeek = true)
         } else {
             val eng = elevationEngineFor(settings.elevationMode)
             if (eng != null && canUseElevatedForPath(canonFile.absolutePath, write = false, settings.elevatedScopes)) {
                 val pfd = eng.openReadFd(canonFile.absolutePath)
                 if (pfd != null) {
-                    ParcelFileDescriptor.AutoCloseInputStream(pfd).use { ins ->
-                        readBoundedText(ins)
-                    }
+                    val size = pfd.statSize.takeIf { it > 0L }
+                    readTextForEditorCancellable(ParcelFileDescriptor.AutoCloseInputStream(pfd), size, allowSeek = size != null)
                 } else {
                     val st = eng.stat(canonFile.absolutePath) ?: error("Cannot open elevated file")
                     if (st.isDirectory) error("Not a regular file")
@@ -510,7 +523,7 @@ class KArchiverTextBackend internal constructor(
                         if (!copied || !staged.isFile || !staged.canRead()) {
                             error("Cannot open elevated file")
                         }
-                        staged.inputStream().use { ins -> readBoundedText(ins, st.size) }
+                        TextInputPayload(staged.inputStream().use { ins -> readBoundedText(ins, st.size) })
                     } finally {
                         runCatching { deleteSingle(stageDir) }
                     }
@@ -518,43 +531,51 @@ class KArchiverTextBackend internal constructor(
             } else {
                 val volumes = runCatching { loadAppVolumes(appContext) }.getOrDefault(emptyList())
                 val pfd = safBridge.openReadFdFor(canonFile, volumes) ?: error("Permission denied")
-                ParcelFileDescriptor.AutoCloseInputStream(pfd).use { ins ->
-                    readBoundedText(ins)
-                }
+                val size = pfd.statSize.takeIf { it > 0L }
+                readTextForEditorCancellable(ParcelFileDescriptor.AutoCloseInputStream(pfd), size, allowSeek = size != null)
             }
         }
-        val savedModified = modifiedMillisForPath(canonFile.absolutePath)
-        if (openedModified > 0L && savedModified != openedModified) {
+        val bytes = payload.bytes
+        try {
+            val savedModified = modifiedMillisForPath(canonFile.absolutePath)
+            if (openedModified > 0L && savedModified != openedModified) {
+                bytes.fill(0)
+                throw TransferSourceChangedException(canonFile)
+            }
+            if (FormatRegistry.isUnrecognizedFile(canonFile.name) && !FormatRegistry.isPlainTextContent(bytes)) {
+                bytes.fill(0)
+                throw IOException(appContext.getString(R.string.browser_binary_not_text))
+            }
+            val mode = when {
+                payload.pages != null -> TextAccessMode.SAF_READ_ONLY
+                inCache -> TextAccessMode.SAF_READ_ONLY
+                isRootPath -> TextAccessMode.ROOT_READ_ONLY
+                canonFile.canWrite() -> TextAccessMode.LOCAL_WRITABLE
+                isAndroidDataOrObbPath(canonFile.absolutePath) &&
+                    shizukuOnlyEngine(settings.elevationMode) != null &&
+                    canUseElevatedForPath(canonFile.absolutePath, write = true, settings.elevatedScopes) ->
+                    TextAccessMode.SHIZUKU_WRITABLE
+                else -> TextAccessMode.SAF_READ_ONLY
+            }
+            val (charsetName, bomLen) = detectCharsetAndBom(bytes)
+            return LoadedTextDocument(
+                source = source.copy(path = canonFile.absolutePath, accessMode = mode),
+                bytes = if (payload.pages == null) bytes else byteArrayOf(),
+                accessMode = mode,
+                charsetName = charsetName,
+                bomLength = bomLen,
+                lineEnding = detectLineEnding(bytes, charsetName, bomLen),
+                lastModifiedMillis = savedModified,
+                pages = payload.pages
+            ).also { if (payload.pages != null) bytes.fill(0) }
+        } catch (e: Throwable) {
+            payload.pages?.let { runCatching { it.close() } }
             bytes.fill(0)
-            throw TransferSourceChangedException(canonFile)
+            throw e
         }
-        if (FormatRegistry.isUnrecognizedFile(canonFile.name) && !FormatRegistry.isPlainTextContent(bytes)) {
-            bytes.fill(0)
-            throw IOException(appContext.getString(R.string.browser_binary_not_text))
-        }
-        val mode = when {
-            inCache -> TextAccessMode.SAF_READ_ONLY
-            isRootPath -> TextAccessMode.ROOT_READ_ONLY
-            canonFile.canWrite() -> TextAccessMode.LOCAL_WRITABLE
-            isAndroidDataOrObbPath(canonFile.absolutePath) &&
-                shizukuOnlyEngine(settings.elevationMode) != null &&
-                canUseElevatedForPath(canonFile.absolutePath, write = true, settings.elevatedScopes) ->
-                TextAccessMode.SHIZUKU_WRITABLE
-            else -> TextAccessMode.SAF_READ_ONLY
-        }
-        val (charsetName, bomLen) = detectCharsetAndBom(bytes)
-        return LoadedTextDocument(
-            source = source.copy(path = canonFile.absolutePath, accessMode = mode),
-            bytes = bytes,
-            accessMode = mode,
-            charsetName = charsetName,
-            bomLength = bomLen,
-            lineEnding = detectLineEnding(bytes, charsetName, bomLen),
-            lastModifiedMillis = savedModified
-        )
     }
 
-    private fun loadUriDocument(source: TextDocumentSource.UriDocument): LoadedTextDocument {
+    private suspend fun loadUriDocument(source: TextDocumentSource.UriDocument): LoadedTextDocument {
         val uri = Uri.parse(source.uriString)
         val ownAuthority = "${appContext.packageName}.provider"
         val rawAuthority = uri.authority
@@ -569,18 +590,42 @@ class KArchiverTextBackend internal constructor(
         if (!source.canWrite) {
             loadExternalEditableDocument(uri, source)?.let { return it }
         }
-        val bytes = appContext.contentResolver.openInputStream(uri)?.use { readBoundedText(it) }
+        val asset = appContext.contentResolver.openAssetFileDescriptor(uri, "r")
             ?: error("Cannot open URI")
-        val mode = if (source.canWrite) TextAccessMode.LOCAL_WRITABLE else TextAccessMode.SAF_READ_ONLY
-        val (charsetName, bomLen) = detectCharsetAndBom(bytes)
-        return LoadedTextDocument(
-            source = source,
-            bytes = bytes,
-            accessMode = mode,
-            charsetName = charsetName,
-            bomLength = bomLen,
-            lineEnding = detectLineEnding(bytes, charsetName, bomLen)
+        val statSize = asset.parcelFileDescriptor.statSize
+        val wholeFile = asset.startOffset == 0L && statSize > 0 &&
+            (asset.declaredLength < 0L || asset.declaredLength == statSize)
+        // An asset descriptor may grant just a range of a larger file.
+        // Only an explicitly whole descriptor can be used for random access.
+        val input = try {
+            if (wholeFile) ParcelFileDescriptor.AutoCloseInputStream(asset.parcelFileDescriptor)
+            else asset.createInputStream()
+        } catch (e: Exception) {
+            runCatching { asset.close() }
+            throw e
+        }
+        val payload = readTextForEditorCancellable(
+            input, asset.declaredLength.takeIf { it >= 0 }, allowSeek = wholeFile
         )
+        val bytes = payload.bytes
+        try {
+            val writable = source.canWrite && payload.pages == null
+            val mode = if (writable) TextAccessMode.LOCAL_WRITABLE else TextAccessMode.SAF_READ_ONLY
+            val (charsetName, bomLen) = detectCharsetAndBom(bytes)
+            return LoadedTextDocument(
+                source = source.copy(canWrite = writable),
+                bytes = if (payload.pages == null) bytes else byteArrayOf(),
+                accessMode = mode,
+                charsetName = charsetName,
+                bomLength = bomLen,
+                lineEnding = detectLineEnding(bytes, charsetName, bomLen),
+                pages = payload.pages
+            ).also { if (payload.pages != null) bytes.fill(0) }
+        } catch (e: Throwable) {
+            payload.pages?.let { runCatching { it.close() } }
+            bytes.fill(0)
+            throw e
+        }
     }
 
     private fun loadExternalEditableDocument(
@@ -661,6 +706,7 @@ class KArchiverTextBackend internal constructor(
         val pfd = appContext.contentResolver.openFileDescriptor(uri, "r") ?: return null
         return ParcelFileDescriptor.AutoCloseInputStream(pfd).use { ins ->
             val before = regularIdentity(Os.fstat(pfd.fileDescriptor)) ?: return null
+            if (before.size > TEXT_EDITOR_BYTE_BUDGET) return null
             val path = verifiedSharedStoragePath(pfd, before) ?: return null
             val parent = directoryIdentity(File(path).parent ?: return null) ?: return null
             val content = readBounded(ins, MAX_TEXT_BYTES)
@@ -685,6 +731,7 @@ class KArchiverTextBackend internal constructor(
         val pfd = appContext.contentResolver.openFileDescriptor(uri, "r") ?: return null
         return ParcelFileDescriptor.AutoCloseInputStream(pfd).use { ins ->
             val before = regularIdentity(Os.fstat(pfd.fileDescriptor)) ?: return null
+            if (before.size > TEXT_EDITOR_BYTE_BUDGET) return null
             if (mediaStoreDescriptorPath(pfd, before) != path) return null
             val content = readBounded(ins, MAX_TEXT_BYTES)
             val after = regularIdentity(Os.fstat(pfd.fileDescriptor))

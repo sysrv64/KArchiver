@@ -733,7 +733,7 @@ internal fun BrowserViewModel.openFileImpl(context: Context, file: File) {
         val canRead = withContext(Dispatchers.IO) { file.canRead() }
         if (canRead) {
             val treatAsPlainText = withContext(Dispatchers.IO) {
-                FormatRegistry.isUnrecognizedFile(file.name) && FormatRegistry.isPlainTextFileCandidate(file)
+                FormatRegistry.isUnrecognizedFile(file.name) && FormatRegistry.isPlainTextFileCandidate(file, maxBytes = Long.MAX_VALUE)
             }
             if (treatAsPlainText && useDefaultTextEditor) {
                 launchDefaultTextEditor(context, file)

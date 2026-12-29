@@ -10,6 +10,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.core.content.FileProvider
 import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ActivityScenario
@@ -156,6 +157,49 @@ class KArchiverTextInstrumentedTest {
             assertEquals(Lifecycle.State.RESUMED, scenario.state)
         }
         TextSessionStore.remove(source.sessionKey)
+    }
+
+    @Test
+    fun largeLogUsesPagedReadOnlyViewAndCanJumpToEnd() {
+        val file = File(workDir, "large-regression.log")
+        file.outputStream().buffered().use { out ->
+            out.write("FIRST_WINDOW_MARKER\n".toByteArray())
+            val row = ("ordinary log message 😀 " + "x".repeat(4096) + "\n").toByteArray()
+            repeat(1024) { out.write(row) }
+            out.write("TAIL_WINDOW_MARKER\n".toByteArray())
+        }
+        val length = file.length()
+        val originalModified = file.lastModified()
+        val source = TextDocumentSource.LocalFile(file.absolutePath, TextAccessMode.LOCAL_WRITABLE)
+        runBlocking {
+            val backend = KArchiverTextBackend(context)
+            val loaded = backend.loadDocument(source).getOrThrow()
+            assertTrue(loaded.bytes.isEmpty())
+            assertTrue(loaded.accessMode.isReadOnly)
+            checkNotNull(loaded.pages).use { pages ->
+                assertTrue(pages.canSeek)
+                assertEquals(length, pages.size)
+                assertTrue(pages.first().text.startsWith("FIRST_WINDOW_MARKER"))
+                assertTrue(backend.saveDocument(loaded.source, "partial".toByteArray()).isFailure)
+            }
+        }
+        val intent = KArchiverTextRuntime.createLaunchIntent(context, source)
+        ActivityScenario.launch<KArchiverTextActivity>(intent).use { scenario ->
+            composeRule.waitUntil(timeoutMillis = 10_000L) {
+                composeRule.onAllNodesWithText("FIRST_WINDOW_MARKER", substring = true)
+                    .fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithText("End").performClick()
+            fun tailDisplayed() = composeRule.onAllNodesWithText("–$length of $length", substring = true)
+                .fetchSemanticsNodes().isNotEmpty()
+            composeRule.waitUntil(timeoutMillis = 10_000L) { tailDisplayed() }
+            assertEquals(Lifecycle.State.RESUMED, scenario.state)
+            scenario.recreate()
+            composeRule.waitUntil(timeoutMillis = 10_000L) { tailDisplayed() }
+        }
+        assertEquals(length, file.length())
+        assertEquals(originalModified, file.lastModified())
+        assertEquals(null, TextSessionStore.get(source.sessionKey))
     }
 
     @Test
