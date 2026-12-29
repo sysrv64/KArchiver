@@ -84,7 +84,7 @@ impl Read for Gated<'_> {
             return Err(io::Error::other("Sift cancelled"));
         }
         if !buf.is_empty() && self.left == 0 {
-            return Err(io::Error::other("Sift compressed read budget"));
+            return Err(crate::io_util::limit_error());
         }
         let want = buf.len().min(self.left.min(usize::MAX as u64) as usize);
         let n = self.file.read(&mut buf[..want])?;
@@ -271,18 +271,39 @@ pub(super) fn scan(file: File, len: u64, hint: Option<&str>, cx: &mut Context<'_
             cx.limit();
             continue;
         }
-        match e.with_reader(&mut input, zip::ZipReadOptions::new()) {
+        let mut open_failed = false;
+        let hit_limit = match e.with_reader(&mut input, zip::ZipReadOptions::new()) {
             Ok(mut entry) => {
                 if let Err(e) = cx.consume(&name, &mut entry, Some(size)) {
                     cx.check()?;
-                    if matches!(e, ArchiveError::Io(_)) {
-                        cx.report.skipped_corrupt += 1;
-                    } else {
-                        return Err(e);
+                    match e {
+                        ArchiveError::LimitExceeded(_) => {
+                            cx.limit();
+                            true
+                        }
+                        ArchiveError::Io(_) => {
+                            cx.report.skipped_corrupt += 1;
+                            false
+                        }
+                        _ => return Err(e),
                     }
+                } else {
+                    false
                 }
             }
-            Err(_) => cx.report.skipped_corrupt += 1,
+            Err(_) => {
+                open_failed = true;
+                true
+            }
+        };
+        if hit_limit && input.get_ref().left == 0 {
+            if !cx.report.truncated {
+                cx.limit();
+            }
+            break;
+        }
+        if open_failed {
+            cx.report.skipped_corrupt += 1;
         }
     }
     if let Some(k) = stamp

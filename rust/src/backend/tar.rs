@@ -24,11 +24,11 @@ use crate::content_search::{MAX_SEARCH_MATCHES, Scanner};
 use crate::error::{ArchiveError, Result, classify_io};
 use crate::format::Format;
 use crate::io_util::{
-    AtomicFile, CancelReader, FuseErrorReader, IO_BUF_CAP, LimitState, LimitedReader, Limits,
-    PendingOutput, XZ_MAX_DECODER_KIB, apply_dir_mtimes_bottom_up, check_cancelled,
-    create_dir_all_checked, fast_copy, finish_bufwriter, log_warn, progress_add, progress_reset,
-    reject_symlink_ancestors, safe_join, safe_link_target, sanitize_entry_name, set_file_mode,
-    set_file_mtime, worker_threads,
+    ArchiveSourceGuard, AtomicFile, CancelReader, FuseErrorReader, IO_BUF_CAP, LimitState,
+    LimitedReader, Limits, PendingOutput, XZ_MAX_DECODER_KIB, apply_dir_mtimes_bottom_up,
+    check_cancelled, create_dir_all_checked, fast_copy, finish_bufwriter, limit_error, log_warn,
+    progress_add, progress_reset, reject_symlink_ancestors, safe_join, sanitize_entry_name,
+    set_file_mode, set_file_mtime, worker_threads,
 };
 
 fn source_mtime(path: &Path) -> u64 {
@@ -283,6 +283,118 @@ fn open_tar_reader(archive: &Path, format: Format) -> Result<Box<dyn Read>> {
     open_tar_reader_from_file(File::open(archive)?, format)
 }
 
+const MAX_TAR_EXT_HEADER_BYTES: u64 = 1024 * 1024;
+
+fn parse_tar_header_size(field: &[u8]) -> Option<u64> {
+    if field.first().is_some_and(|b| b & 0x80 != 0) {
+        // GNU base-256 encoding (only non-negative sizes supported here).
+        if field.first().is_some_and(|b| b & 0x40 != 0) {
+            return None;
+        }
+        let mut val: u64 = 0;
+        for (i, &b) in field.iter().enumerate() {
+            let byte = if i == 0 { b & 0x7f } else { b };
+            val = val.checked_shl(8)?.checked_add(u64::from(byte))?;
+        }
+        return Some(val);
+    }
+    let s = std::str::from_utf8(field)
+        .ok()?
+        .trim_matches(|c: char| c == '\0' || c == ' ');
+    if s.is_empty() {
+        return Some(0);
+    }
+    u64::from_str_radix(s, 8).ok()
+}
+
+/// Inspects 512-byte TAR block boundaries and rejects oversized GNU LongName
+/// (`'L'`), GNU LongLink (`'K'`), PAX (`'x'`), or global PAX (`'g'`) extension
+/// headers before `tar::Archive::entries()` allocates a `Vec<u8>` via `read_to_end`.
+struct TarExtHeaderGuard<R> {
+    inner: R,
+    header_buf: [u8; 512],
+    header_filled: usize,
+    header_pos: usize,
+    header_ready: bool,
+    payload_remaining: u64,
+}
+
+impl<R> TarExtHeaderGuard<R> {
+    fn new(inner: R) -> Self {
+        Self {
+            inner,
+            header_buf: [0u8; 512],
+            header_filled: 0,
+            header_pos: 0,
+            header_ready: false,
+            payload_remaining: 0,
+        }
+    }
+}
+
+impl<R: Read> Read for TarExtHeaderGuard<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        loop {
+            if self.header_ready {
+                let avail = self.header_filled - self.header_pos;
+                let n = buf.len().min(avail);
+                buf[..n].copy_from_slice(&self.header_buf[self.header_pos..self.header_pos + n]);
+                self.header_pos += n;
+                if self.header_pos == self.header_filled {
+                    self.header_ready = false;
+                    self.header_filled = 0;
+                    self.header_pos = 0;
+                }
+                return Ok(n);
+            }
+            if self.payload_remaining > 0 {
+                let want = buf
+                    .len()
+                    .min(self.payload_remaining.min(usize::MAX as u64) as usize);
+                let n = self.inner.read(&mut buf[..want])?;
+                self.payload_remaining = self.payload_remaining.saturating_sub(n as u64);
+                return Ok(n);
+            }
+            let n = match self.inner.read(&mut self.header_buf[self.header_filled..512]) {
+                Ok(n) => n,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e),
+            };
+            if n == 0 {
+                if self.header_filled == 0 {
+                    return Ok(0);
+                }
+                self.header_pos = 0;
+                self.header_ready = true;
+                continue;
+            }
+            self.header_filled += n;
+            if self.header_filled == 512 {
+                let all_zero = self.header_buf.iter().all(|&b| b == 0);
+                if !all_zero {
+                    let typeflag = self.header_buf[156];
+                    if let Some(size) = parse_tar_header_size(&self.header_buf[124..136]) {
+                        if matches!(typeflag, b'L' | b'K' | b'x' | b'g')
+                            && size > MAX_TAR_EXT_HEADER_BYTES
+                        {
+                            return Err(limit_error());
+                        }
+                        self.payload_remaining = size
+                            .checked_add(511)
+                            .map(|v| (v / 512) * 512)
+                            .unwrap_or(u64::MAX);
+                    }
+                }
+                self.header_pos = 0;
+                self.header_ready = true;
+            }
+        }
+    }
+}
+
 /// Wrap the outer decompressed TAR stream with cancellation + a stream-level
 /// byte budget bounded by `limits.max_total_size`, `limits.read_budget`, and
 /// `ratio_allowance` (plus bounded 512-byte TAR header framing slack) so
@@ -305,7 +417,7 @@ fn wrap_outer_stream(
     let header_slack = (base_budget / 4).clamp(4096, 16 * 1024 * 1024);
     let outer_limit = base_budget.saturating_add(header_slack);
     Box::new(LimitedReader::without_progress(
-        CancelReader::new(reader),
+        CancelReader::new(TarExtHeaderGuard::new(reader)),
         outer_limit,
     ))
 }
@@ -439,6 +551,7 @@ fn extract_entry<R: Read>(
     archive_compressed: u64,
     filter: Option<&[String]>,
     dir_mtimes: &mut Vec<(PathBuf, u64)>,
+    source_guard: &ArchiveSourceGuard,
 ) -> Result<()> {
     check_cancelled()?;
     let entry_type = entry.header().entry_type();
@@ -509,41 +622,37 @@ fn extract_entry<R: Read>(
 
     if entry_type == EntryType::Symlink {
         let out = safe_join(root, &name)?;
+        source_guard.reject_overwrite(&out)?;
         let parent = out
             .parent()
             .ok_or_else(|| ArchiveError::invalid("symlink has no parent"))?;
         create_dir_all_checked(root, parent)?;
-        reject_symlink_ancestors(root, &out)?;
+        reject_symlink_ancestors(root, parent)?;
+        source_guard.reject_overwrite(&out)?;
         let target = entry
             .link_name()
             .map_err(ArchiveError::backend)?
             .ok_or_else(|| ArchiveError::invalid("symlink without target"))?;
         let target = target.to_string_lossy().into_owned();
-        safe_link_target(root, &out, &target)?;
         #[cfg(unix)]
-        if let Err(e) = std::os::unix::fs::symlink(&target, &out) {
-            if crate::io_util::is_nonfatal_symlink_error(&e) {
-                log_warn(format!(
-                    "skipping symlink {} -> {}: {e}",
-                    out.display(),
-                    target
-                ));
-                return Ok(());
-            }
-            return Err(e.into());
-        }
+        crate::io_util::create_or_replace_symlink(root, &out, &target)?;
         #[cfg(not(unix))]
-        log_warn(format!("skipping symlink {} -> {}", out.display(), target));
+        {
+            safe_link_target(root, &out, &target)?;
+            log_warn(format!("skipping symlink {} -> {}", out.display(), target));
+        }
         return Ok(());
     }
 
     if entry_type == EntryType::Link {
         let out = safe_join(root, &name)?;
+        source_guard.reject_overwrite(&out)?;
         let parent = out
             .parent()
             .ok_or_else(|| ArchiveError::invalid("hardlink has no parent"))?;
         create_dir_all_checked(root, parent)?;
         reject_symlink_ancestors(root, &out)?;
+        source_guard.reject_overwrite(&out)?;
         let target = entry
             .link_name()
             .map_err(ArchiveError::backend)?
@@ -571,11 +680,13 @@ fn extract_entry<R: Read>(
 
     let declared = entry.size();
     let out = safe_join(root, &name)?;
+    source_guard.reject_overwrite(&out)?;
     let parent = out
         .parent()
         .ok_or_else(|| ArchiveError::invalid("entry has no parent"))?;
     create_dir_all_checked(root, parent)?;
     reject_symlink_ancestors(root, &out)?;
+    source_guard.reject_overwrite(&out)?;
 
     state.check_entry_size(&name, declared)?;
     if archive_compressed > 0 {
@@ -637,13 +748,21 @@ pub fn extract_filtered(
 }
 
 pub fn extract_from_file(file: File, dest: &Path, format: Format, limits: &Limits) -> Result<()> {
+    let source_guard = ArchiveSourceGuard::from_file(&file);
     let archive_compressed = if format == Format::Tar {
         0
     } else {
         file.metadata().map(|m| m.len()).unwrap_or(0)
     };
     let reader = open_tar_reader_from_file(file, format)?;
-    extract_with_reader(reader, archive_compressed, dest, limits, None)
+    extract_with_reader(
+        reader,
+        archive_compressed,
+        dest,
+        limits,
+        None,
+        &source_guard,
+    )
 }
 
 fn extract_impl(
@@ -653,13 +772,21 @@ fn extract_impl(
     limits: &Limits,
     filter: Option<&[String]>,
 ) -> Result<()> {
+    let source_guard = ArchiveSourceGuard::from_path(archive);
     let archive_compressed = if format == Format::Tar {
         0
     } else {
         std::fs::metadata(archive).map(|m| m.len()).unwrap_or(0)
     };
     let reader = open_tar_reader(archive, format)?;
-    extract_with_reader(reader, archive_compressed, dest, limits, filter)
+    extract_with_reader(
+        reader,
+        archive_compressed,
+        dest,
+        limits,
+        filter,
+        &source_guard,
+    )
 }
 
 fn extract_with_reader(
@@ -668,6 +795,7 @@ fn extract_with_reader(
     dest: &Path,
     limits: &Limits,
     filter: Option<&[String]>,
+    source_guard: &ArchiveSourceGuard,
 ) -> Result<()> {
     progress_reset(0);
     std::fs::create_dir_all(dest)?;
@@ -687,6 +815,7 @@ fn extract_with_reader(
             archive_compressed,
             filter,
             &mut dir_mtimes,
+            source_guard,
         )?;
     }
     // Drain any trailing bytes (bounded by `wrap_outer_stream`) so outer stream

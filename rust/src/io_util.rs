@@ -718,7 +718,7 @@ impl LimitState {
     }
 }
 
-fn limit_error() -> io::Error {
+pub(crate) fn limit_error() -> io::Error {
     io::Error::other(format!("{LIMIT_MARKER}: read budget exhausted"))
 }
 
@@ -902,6 +902,15 @@ pub fn normalize_lexically(path: &Path) -> PathBuf {
 /// traversing any existing symlink (or collapsing `..` across a non-directory
 /// component that could later become a symlink) are accepted.
 pub fn safe_link_target(root: &Path, link_path: &Path, target: &str) -> Result<PathBuf> {
+    safe_link_target_inner(root, link_path, target, true)
+}
+
+fn safe_link_target_inner(
+    root: &Path,
+    link_path: &Path,
+    target: &str,
+    check_leaf: bool,
+) -> Result<PathBuf> {
     if target.is_empty() {
         return Err(ArchiveError::security("empty symlink target"));
     }
@@ -925,7 +934,6 @@ pub fn safe_link_target(root: &Path, link_path: &Path, target: &str) -> Result<P
             "symlink path escapes destination root",
         ));
     }
-    reject_symlink_ancestors(root, link_path)?;
     let base = link_path
         .parent()
         .ok_or_else(|| ArchiveError::security("symlink has no parent directory"))?;
@@ -933,6 +941,11 @@ pub fn safe_link_target(root: &Path, link_path: &Path, target: &str) -> Result<P
         return Err(ArchiveError::security(
             "symlink parent escapes destination root",
         ));
+    }
+    if check_leaf {
+        reject_symlink_ancestors(root, link_path)?;
+    } else {
+        reject_symlink_ancestors(root, base)?;
     }
 
     let mut cur = base.to_path_buf();
@@ -1131,12 +1144,202 @@ impl PendingOutput {
         &self.temp
     }
 
+    pub(crate) fn dest(&self) -> &Path {
+        &self.dest
+    }
+
     pub(crate) fn commit(self) -> Result<()> {
+        let _ = self.commit_stamped()?;
+        Ok(())
+    }
+
+    pub(crate) fn commit_stamped(self) -> Result<Option<OutputStamp>> {
         check_cancelled()?;
         validate_output_path(&self.dest)?;
         OutputStamp::verify(&self.dest, self.initial.as_ref())?;
-        self.temp.persist(&self.dest).map_err(|e| e.error)?;
+        let dest = self.dest.clone();
+        self.temp.persist(&dest).map_err(|e| e.error)?;
+        OutputStamp::read(&dest)
+    }
+
+    pub(crate) fn set_initial(&mut self, stamp: Option<OutputStamp>) {
+        self.initial = stamp;
+    }
+}
+
+/// Guards extraction against overwriting the source archive or any of its split
+/// segments (which would destroy the input mid-extraction).
+pub(crate) struct ArchiveSourceGuard {
+    paths: std::collections::HashSet<PathBuf>,
+    #[cfg(unix)]
+    inodes: std::collections::HashSet<(u64, u64)>,
+}
+
+impl ArchiveSourceGuard {
+    pub(crate) fn empty() -> Self {
+        Self {
+            paths: std::collections::HashSet::new(),
+            #[cfg(unix)]
+            inodes: std::collections::HashSet::new(),
+        }
+    }
+
+    pub(crate) fn from_paths(sources: &[PathBuf]) -> Self {
+        let mut guard = Self::empty();
+        for p in sources {
+            guard.add(p);
+        }
+        guard
+    }
+
+    pub(crate) fn from_path(source: &Path) -> Self {
+        let mut guard = Self::empty();
+        guard.add(source);
+        guard
+    }
+
+    pub(crate) fn from_file(file: &File) -> Self {
+        let mut guard = Self::empty();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if let Ok(meta) = file.metadata() {
+                guard.inodes.insert((meta.dev(), meta.ino()));
+            }
+        }
+        let _ = file;
+        guard
+    }
+
+    pub(crate) fn add(&mut self, p: &Path) {
+        self.paths.insert(p.to_path_buf());
+        if let Ok(canon) = fs::canonicalize(p) {
+            self.paths.insert(canon);
+        } else if let (Some(parent), Some(file_name)) = (p.parent(), p.file_name())
+            && let Ok(canon_parent) = fs::canonicalize(parent)
+        {
+            self.paths.insert(canon_parent.join(file_name));
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if let Ok(meta) = fs::symlink_metadata(p) {
+                self.inodes.insert((meta.dev(), meta.ino()));
+            }
+            if let Ok(meta) = fs::metadata(p) {
+                self.inodes.insert((meta.dev(), meta.ino()));
+            }
+        }
+    }
+
+    pub(crate) fn matches(&self, out: &Path) -> bool {
+        #[cfg(unix)]
+        let has_inodes = !self.inodes.is_empty();
+        #[cfg(not(unix))]
+        let has_inodes = false;
+        if self.paths.is_empty() && !has_inodes {
+            return false;
+        }
+        if self.paths.contains(out) {
+            return true;
+        }
+        if let Ok(canon) = fs::canonicalize(out)
+            && self.paths.contains(&canon)
+        {
+            return true;
+        }
+        if let (Some(parent), Some(file_name)) = (out.parent(), out.file_name())
+            && let Ok(canon_parent) = fs::canonicalize(parent)
+            && self.paths.contains(&canon_parent.join(file_name))
+        {
+            return true;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if let Ok(meta) = fs::symlink_metadata(out)
+                && self.inodes.contains(&(meta.dev(), meta.ino()))
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    pub(crate) fn reject_overwrite(&self, out: &Path) -> Result<()> {
+        if self.matches(out) {
+            return Err(ArchiveError::security(
+                "refusing to overwrite source archive during extraction",
+            ));
+        }
         Ok(())
+    }
+}
+
+/// Safely create or atomically replace a symlink leaf inside `root`.
+/// Ancestors of `out` are checked against symlinks, existing directories are
+/// refused, and existing file/symlink leaves are replaced atomically via a
+/// temporary symlink + `rename(2)`.
+#[cfg(unix)]
+pub(crate) fn create_or_replace_symlink(root: &Path, out: &Path, target: &str) -> Result<()> {
+    let parent = out
+        .parent()
+        .ok_or_else(|| ArchiveError::invalid("symlink has no parent"))?;
+    reject_symlink_ancestors(root, parent)?;
+    safe_link_target_inner(root, out, target, false)?;
+    match fs::symlink_metadata(out) {
+        Ok(md) if md.is_dir() && !md.file_type().is_symlink() => {
+            return Err(ArchiveError::invalid(format!(
+                "path exists and is a directory: {}",
+                out.display()
+            )));
+        }
+        Ok(_) => {
+            let pid = std::process::id();
+            let seq = NEXT_EPHEMERAL_TASK_ID
+                .fetch_sub(1, Ordering::Relaxed)
+                .unsigned_abs();
+            let temp = parent.join(format!(".karchiver-sym-{pid}-{seq}"));
+            if let Err(e) = std::os::unix::fs::symlink(target, &temp) {
+                if is_nonfatal_symlink_error(&e) {
+                    log_warn(format!(
+                        "skipping symlink {} -> {}: {e}",
+                        out.display(),
+                        target
+                    ));
+                    return Ok(());
+                }
+                return Err(e.into());
+            }
+            if let Err(e) = fs::rename(&temp, out) {
+                let _ = fs::remove_file(&temp);
+                if is_nonfatal_symlink_error(&e) {
+                    log_warn(format!(
+                        "skipping symlink {} -> {}: {e}",
+                        out.display(),
+                        target
+                    ));
+                    return Ok(());
+                }
+                return Err(e.into());
+            }
+            Ok(())
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            if let Err(e) = std::os::unix::fs::symlink(target, out) {
+                if is_nonfatal_symlink_error(&e) {
+                    log_warn(format!(
+                        "skipping symlink {} -> {}: {e}",
+                        out.display(),
+                        target
+                    ));
+                    return Ok(());
+                }
+                return Err(e.into());
+            }
+            Ok(())
+        }
+        Err(e) => Err(e.into()),
     }
 }
 
@@ -1361,7 +1564,7 @@ static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 /// Best-effort check for another editor or file manager finishing first.
 /// This is not a filesystem lock: equal-length, same-time in-place changes
 /// and a writer racing the final rename cannot always be detected.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct OutputStamp {
     len: u64,
     modified: Option<SystemTime>,

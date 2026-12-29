@@ -240,6 +240,16 @@ fn sevenz(mut file: File, cx: &mut Context<'_>) -> Result<()> {
         }
         let name = entry.name.replace('\\', "/");
         let folder = if entry.has_stream {
+            if let Some(counts) = hdr
+                .substreams_info
+                .as_ref()
+                .map(|ss| &ss.num_unpack_streams_in_folders)
+            {
+                while folder_index < counts.len() && counts[folder_index] == 0 {
+                    folder_index += 1;
+                    stream_index = 0;
+                }
+            }
             Some(
                 folders
                     .get(folder_index)

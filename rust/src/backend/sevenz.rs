@@ -29,10 +29,11 @@ use crate::backend::{
 use crate::content_search::{MAX_SEARCH_MATCHES, Scanner};
 use crate::error::{ArchiveError, CANCEL_MARKER, LIMIT_MARKER, Result, classify_io};
 use crate::io_util::{
-    AtomicFile, CancelReader, ConcatReader, IO_BUF_CAP, LimitState, LimitedReader, Limits,
-    PendingOutput, TaskId, apply_dir_mtimes_bottom_up, check_cancelled, create_dir_all_checked,
-    current_task, fast_copy, is_cancelled, log_warn, progress_add, progress_reset,
-    reject_symlink_ancestors, safe_join, sanitize_entry_name, set_file_mode, set_file_mtime,
+    ArchiveSourceGuard, AtomicFile, CancelReader, ConcatReader, IO_BUF_CAP, LimitState,
+    LimitedReader, Limits, PendingOutput, TaskId, apply_dir_mtimes_bottom_up, check_cancelled,
+    create_dir_all_checked, current_task, fast_copy, is_cancelled, log_warn, progress_add,
+    progress_reset, reject_symlink_ancestors, safe_join, sanitize_entry_name, set_file_mode,
+    set_file_mtime,
 };
 
 const SEVENZ_MEMORY_LIMIT_BYTES: usize = 256 * 1024 * 1024;
@@ -280,6 +281,254 @@ fn probe_encrypted_header<R: Read + Seek>(mut reader: R, limits: Option<&Limits>
     )
 }
 
+const SEVENZ_PPMD_MAX_MEM_DEFAULT: u64 = 64 * 1024 * 1024;
+const SEVENZ_PPMD_MAX_MEM_RELAXED: u64 = 128 * 1024 * 1024;
+const SEVENZ_LZMA_MAX_MEM_DEFAULT: u64 = 128 * 1024 * 1024;
+const SEVENZ_LZMA_MAX_MEM_RELAXED: u64 = 256 * 1024 * 1024;
+
+fn is_relaxed_limits(limits: Option<&Limits>) -> bool {
+    limits.is_some_and(|l| l.max_total_size > Limits::default().max_total_size)
+}
+
+fn lzma2_dict_bytes(prop: u8) -> Result<u64> {
+    let bits = prop & 0x3f;
+    if bits > 40 {
+        return Err(ArchiveError::invalid(format!(
+            "invalid LZMA2 dictionary property {prop}"
+        )));
+    }
+    if bits == 40 {
+        Ok(u32::MAX as u64)
+    } else {
+        Ok(((2u64 | (u64::from(bits) & 1)) << (bits / 2 + 11)).max(4096))
+    }
+}
+
+fn validate_sevenz_folders(folders: &[Folder], limits: Option<&Limits>) -> Result<()> {
+    let relaxed = is_relaxed_limits(limits);
+    let ppmd_cap = if relaxed {
+        SEVENZ_PPMD_MAX_MEM_RELAXED
+    } else {
+        SEVENZ_PPMD_MAX_MEM_DEFAULT
+    };
+    let lzma_cap = if relaxed {
+        SEVENZ_LZMA_MAX_MEM_RELAXED
+    } else {
+        SEVENZ_LZMA_MAX_MEM_DEFAULT
+    };
+    for folder in folders {
+        let mut folder_mem: u64 = 0;
+        for coder in &folder.coders {
+            let method = coder.method_id.as_slice();
+            let coder_mem: u64 = if method == zesven::codec::method::PPMD {
+                let props = coder.properties.as_deref().ok_or_else(|| {
+                    ArchiveError::invalid("7z PPMd coder missing properties")
+                })?;
+                if props.len() < 5 {
+                    return Err(ArchiveError::invalid("7z PPMd coder properties truncated"));
+                }
+                let mem_size = u64::from(u32::from_le_bytes([
+                    props[1], props[2], props[3], props[4],
+                ]));
+                if mem_size > ppmd_cap {
+                    return Err(ArchiveError::limit(format!(
+                        "7z PPMd memory {mem_size} exceeds limit {ppmd_cap}"
+                    )));
+                }
+                mem_size
+            } else if method == zesven::codec::method::LZMA {
+                let props = coder.properties.as_deref().ok_or_else(|| {
+                    ArchiveError::invalid("7z LZMA coder missing properties")
+                })?;
+                if props.len() < 5 {
+                    return Err(ArchiveError::invalid("7z LZMA coder properties truncated"));
+                }
+                let dict_size = u32::from_le_bytes([props[1], props[2], props[3], props[4]]);
+                let mem_kib = lzma_rust2::lzma_get_memory_usage_by_props(dict_size, props[0])
+                    .map_err(|e| ArchiveError::invalid(format!("invalid 7z LZMA props: {e}")))?;
+                let mem_bytes = u64::from(mem_kib).saturating_mul(1024);
+                if mem_bytes > lzma_cap || u64::from(dict_size) > lzma_cap {
+                    return Err(ArchiveError::limit(format!(
+                        "7z LZMA memory {mem_bytes} exceeds limit {lzma_cap}"
+                    )));
+                }
+                mem_bytes
+            } else if method == zesven::codec::method::LZMA2 {
+                let props = coder.properties.as_deref().ok_or_else(|| {
+                    ArchiveError::invalid("7z LZMA2 coder missing properties")
+                })?;
+                if props.is_empty() {
+                    return Err(ArchiveError::invalid("7z LZMA2 coder properties empty"));
+                }
+                let dict_bytes = lzma2_dict_bytes(props[0])?;
+                let mem_bytes = dict_bytes.saturating_add(64 * 1024);
+                if dict_bytes > lzma_cap {
+                    return Err(ArchiveError::limit(format!(
+                        "7z LZMA2 dictionary {dict_bytes} exceeds limit {lzma_cap}"
+                    )));
+                }
+                mem_bytes
+            } else {
+                0
+            };
+            folder_mem = folder_mem.saturating_add(coder_mem);
+            if folder_mem > SEVENZ_MEMORY_LIMIT_BYTES as u64 {
+                return Err(ArchiveError::limit(format!(
+                    "7z folder decoder workspace {folder_mem} exceeds limit {SEVENZ_MEMORY_LIMIT_BYTES}"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_sevenz_pack_info(
+    pack: Option<&PackInfo>,
+    folders: &[Folder],
+    source_len: u64,
+    sfx_offset: u64,
+) -> Result<()> {
+    let Some(pack) = pack else {
+        return Ok(());
+    };
+    let start_pos = sfx_offset
+        .checked_add(32)
+        .and_then(|v| v.checked_add(pack.pack_pos))
+        .ok_or_else(|| ArchiveError::invalid("7z pack offset overflow"))?;
+    let mut cursor = start_pos;
+    let mut pack_idx = 0usize;
+    for folder in folders {
+        let count = folder.packed_streams.len();
+        let mut folder_packed: u64 = 0;
+        for _ in 0..count {
+            let Some(&sz) = pack.pack_sizes.get(pack_idx) else {
+                break;
+            };
+            pack_idx += 1;
+            folder_packed = folder_packed.saturating_add(sz);
+            cursor = cursor
+                .checked_add(sz)
+                .ok_or_else(|| ArchiveError::invalid("7z pack stream overflow"))?;
+            if cursor > source_len {
+                return Err(ArchiveError::invalid(
+                    "7z pack stream extends beyond end of archive",
+                ));
+            }
+        }
+        if folder_packed > SEVENZ_MEMORY_LIMIT_BYTES as u64 {
+            return Err(ArchiveError::limit(format!(
+                "7z packed folder size {folder_packed} exceeds limit {SEVENZ_MEMORY_LIMIT_BYTES}"
+            )));
+        }
+    }
+    for &sz in pack.pack_sizes.iter().skip(pack_idx) {
+        cursor = cursor
+            .checked_add(sz)
+            .ok_or_else(|| ArchiveError::invalid("7z pack stream overflow"))?;
+        if cursor > source_len {
+            return Err(ArchiveError::invalid(
+                "7z pack stream extends beyond end of archive",
+            ));
+        }
+        if sz > SEVENZ_MEMORY_LIMIT_BYTES as u64 {
+            return Err(ArchiveError::limit(format!(
+                "7z packed stream size {sz} exceeds limit {SEVENZ_MEMORY_LIMIT_BYTES}"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn preflight_sevenz_source_reader<R: Read + Seek>(
+    reader: &mut R,
+    source_len: u64,
+    limits: Option<&Limits>,
+    powers_out: &mut Vec<u8>,
+) -> Result<u64> {
+    if reader.seek(SeekFrom::Start(0)).is_err() {
+        return Ok(0);
+    }
+    let start = match StartHeader::parse(reader) {
+        Ok(header) => header,
+        Err(_) => {
+            if reader.seek(SeekFrom::Start(0)).is_err() {
+                return Ok(0);
+            }
+            let Ok(Some(offset)) = find_signature(reader, None) else {
+                return Ok(0);
+            };
+            if reader.seek(SeekFrom::Start(offset)).is_err() {
+                return Ok(0);
+            }
+            let Ok(mut header) = StartHeader::parse(reader) else {
+                return Ok(0);
+            };
+            header.sfx_offset = offset;
+            header
+        }
+    };
+    if start.next_header_size == 0 {
+        return Ok(start.sfx_offset);
+    }
+    if start.next_header_size > ENCODED_HEADER_INSPECT_MAX_BYTES {
+        return Err(ArchiveError::limit(format!(
+            "7z next header size {} exceeds limit {ENCODED_HEADER_INSPECT_MAX_BYTES}",
+            start.next_header_size
+        )));
+    }
+    let next_pos = start.next_header_position();
+    let next_end = next_pos
+        .checked_add(start.next_header_size)
+        .ok_or_else(|| ArchiveError::invalid("7z next header offset overflow"))?;
+    if next_end > source_len {
+        return Err(ArchiveError::invalid(
+            "7z next header extends beyond end of archive",
+        ));
+    }
+    reader
+        .seek(SeekFrom::Start(next_pos))
+        .map_err(ArchiveError::Io)?;
+    let mut buf = vec![0u8; start.next_header_size as usize];
+    reader.read_exact(&mut buf).map_err(ArchiveError::Io)?;
+    if buf.first().copied() != Some(property_id::ENCODED_HEADER) {
+        return Ok(start.sfx_offset);
+    }
+    let mut cur = Cursor::new(&buf[1..]);
+    let res_limits = ResourceLimits::default();
+    let mut pack_info: Option<PackInfo> = None;
+    loop {
+        let mut prop = [0u8; 1];
+        if cur.read_exact(&mut prop).is_err() {
+            break;
+        }
+        match prop[0] {
+            property_id::END => break,
+            property_id::PACK_INFO => {
+                if let Ok(pack) = PackInfo::parse(&mut cur, &res_limits) {
+                    pack_info = Some(pack);
+                } else {
+                    break;
+                }
+            }
+            property_id::UNPACK_INFO => {
+                if let Ok(unpack) = UnpackInfo::parse(&mut cur, &res_limits) {
+                    collect_aes_powers_from_folders(&unpack.folders, powers_out);
+                    validate_sevenz_pack_info(
+                        pack_info.as_ref(),
+                        &unpack.folders,
+                        source_len,
+                        start.sfx_offset,
+                    )?;
+                    validate_sevenz_folders(&unpack.folders, limits)?;
+                }
+                break;
+            }
+            _ => break,
+        }
+    }
+    Ok(start.sfx_offset)
+}
+
 fn open_streaming_from_file(
     file: File,
     pw: Password,
@@ -288,8 +537,10 @@ fn open_streaming_from_file(
 ) -> Result<StreamingArchive<SevenZSource>> {
     let probe_file = file.try_clone().ok();
     let mut source = SevenZSource::Single(BufReader::with_capacity(IO_BUF_CAP, file));
+    let source_len = source.seek(SeekFrom::End(0)).unwrap_or(0);
     let mut preflight_powers = Vec::new();
-    inspect_encoded_header_kdf_powers_reader(&mut source, &mut preflight_powers);
+    let sfx_offset =
+        preflight_sevenz_source_reader(&mut source, source_len, limits, &mut preflight_powers)?;
     let _ = source.seek(SeekFrom::Start(0));
     validate_kdf_powers_for_open(&preflight_powers)?;
     let reader = StreamingArchive::open_with_config(source, pw, streaming_config_for(limits))
@@ -308,6 +559,13 @@ fn open_streaming_from_file(
     let mut all_powers = preflight_powers;
     collect_aes_powers_from_folders(reader.header().folders(), &mut all_powers);
     validate_kdf_powers_for_open(&all_powers)?;
+    validate_sevenz_pack_info(
+        reader.header().pack_info.as_ref(),
+        reader.header().folders(),
+        source_len,
+        sfx_offset,
+    )?;
+    validate_sevenz_folders(reader.header().folders(), limits)?;
     if let Some(notice) = detect_weak_kdf_notice(&all_powers) {
         log_warn(format!("7z open KDF notice: {notice}"));
         set_last_kdf_notice(Some(notice));
@@ -339,8 +597,10 @@ fn open_streaming(
     limits: Option<&Limits>,
 ) -> Result<StreamingArchive<SevenZSource>> {
     let mut source = open_source(archive)?;
+    let source_len = source.seek(SeekFrom::End(0)).unwrap_or(0);
     let mut preflight_powers = Vec::new();
-    inspect_encoded_header_kdf_powers_reader(&mut source, &mut preflight_powers);
+    let sfx_offset =
+        preflight_sevenz_source_reader(&mut source, source_len, limits, &mut preflight_powers)?;
     let _ = source.seek(SeekFrom::Start(0));
     validate_kdf_powers_for_open(&preflight_powers)?;
     let reader = StreamingArchive::open_with_config(source, pw, streaming_config_for(limits))
@@ -359,6 +619,13 @@ fn open_streaming(
     let mut all_powers = preflight_powers;
     collect_aes_powers_from_folders(reader.header().folders(), &mut all_powers);
     validate_kdf_powers_for_open(&all_powers)?;
+    validate_sevenz_pack_info(
+        reader.header().pack_info.as_ref(),
+        reader.header().folders(),
+        source_len,
+        sfx_offset,
+    )?;
+    validate_sevenz_folders(reader.header().folders(), limits)?;
     if let Some(notice) = detect_weak_kdf_notice(&all_powers) {
         log_warn(format!("7z open KDF notice: {notice}"));
         set_last_kdf_notice(Some(notice));
@@ -1842,6 +2109,7 @@ fn check_skipped_entries_for_extract(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn extract_entry(
     entry: &Entry,
     data: &mut dyn Read,
@@ -1850,6 +2118,7 @@ fn extract_entry(
     archive_compressed: u64,
     dir_mtimes: &mut Vec<(PathBuf, u64)>,
     have_password: bool,
+    source_guard: &ArchiveSourceGuard,
 ) -> Result<()> {
     check_cancelled()?;
     let name = entry.path.as_str().to_string();
@@ -1882,11 +2151,13 @@ fn extract_entry(
         ));
     }
     let out = safe_join(root, &name)?;
+    source_guard.reject_overwrite(&out)?;
     let parent = out
         .parent()
         .ok_or_else(|| ArchiveError::invalid("entry has no parent"))?;
     create_dir_all_checked(root, parent)?;
     reject_symlink_ancestors(root, &out)?;
+    source_guard.reject_overwrite(&out)?;
 
     state.begin_entry(&name, Some(declared))?;
     if archive_compressed > 0 {
@@ -2009,6 +2280,7 @@ pub fn extract_from_file(
     limits: &Limits,
     password: Option<&str>,
 ) -> Result<()> {
+    let source_guard = ArchiveSourceGuard::from_file(&file);
     let archive_compressed = file.metadata().map(|m| m.len()).unwrap_or(0);
     let (pw, have_password) = match password.filter(|p| !p.is_empty()) {
         Some(p) => password_of(p),
@@ -2022,6 +2294,7 @@ pub fn extract_from_file(
         limits,
         have_password,
         None,
+        &source_guard,
     )
 }
 
@@ -2032,6 +2305,10 @@ fn extract_impl(
     password: Option<&str>,
     filter: Option<&[String]>,
 ) -> Result<()> {
+    let source_guard = match resolve_split_segments(archive)? {
+        Some(segs) => ArchiveSourceGuard::from_paths(&segs),
+        None => ArchiveSourceGuard::from_path(archive),
+    };
     let (pw, have_password) = match password {
         Some(p) => password_of(p),
         None => (Password::new(""), false),
@@ -2045,6 +2322,7 @@ fn extract_impl(
         limits,
         have_password,
         filter,
+        &source_guard,
     )
 }
 
@@ -2055,6 +2333,7 @@ fn extract_with_archive(
     limits: &Limits,
     have_password: bool,
     filter: Option<&[String]>,
+    source_guard: &ArchiveSourceGuard,
 ) -> Result<()> {
     std::fs::create_dir_all(dest)?;
     let dest_root = std::fs::canonicalize(dest)?;
@@ -2110,6 +2389,7 @@ fn extract_with_archive(
             archive_compressed,
             &mut dir_mtimes,
             have_password,
+            source_guard,
         )?;
     }
 
@@ -2186,6 +2466,7 @@ fn search_content_with_archive(
 ) -> Result<Vec<ContentMatch>> {
     let limits = Limits::default();
     let mut state = LimitState::new(&limits);
+    check_skipped_entries_for_extract(&archive, archive_compressed, &mut state)?;
     let mut out: Vec<ContentMatch> = Vec::new();
     let mut iter = archive
         .entries()
@@ -2293,7 +2574,8 @@ pub fn search_content(
         None => (Password::new(""), false),
     };
     let archive_compressed = archive_compressed_size(archive);
-    let reader = open_streaming(archive, pw, have_password, None)?;
+    let default_limits = Limits::default();
+    let reader = open_streaming(archive, pw, have_password, Some(&default_limits))?;
     search_content_with_archive(
         reader,
         archive_compressed,
@@ -2316,7 +2598,8 @@ pub fn search_content_from_file(
         None => (Password::new(""), false),
     };
     let archive_compressed = file.metadata().map(|m| m.len()).unwrap_or(0);
-    let reader = open_streaming_from_file(file, pw, have_password, None)?;
+    let default_limits = Limits::default();
+    let reader = open_streaming_from_file(file, pw, have_password, Some(&default_limits))?;
     search_content_with_archive(
         reader,
         archive_compressed,
@@ -2338,7 +2621,8 @@ pub fn read_entry_bytes(
         None => (Password::new(""), false),
     };
     let archive_compressed = archive_compressed_size(archive);
-    let reader = open_streaming(archive, pw, have_password, None)?;
+    let default_limits = Limits::default();
+    let reader = open_streaming(archive, pw, have_password, Some(&default_limits))?;
     read_entry_bytes_with_archive(
         reader,
         archive_compressed,
@@ -2359,7 +2643,8 @@ pub fn read_entry_bytes_from_file(
         None => (Password::new(""), false),
     };
     let archive_compressed = file.metadata().map(|m| m.len()).unwrap_or(0);
-    let reader = open_streaming_from_file(file, pw, have_password, None)?;
+    let default_limits = Limits::default();
+    let reader = open_streaming_from_file(file, pw, have_password, Some(&default_limits))?;
     read_entry_bytes_with_archive(
         reader,
         archive_compressed,
@@ -2391,6 +2676,7 @@ fn read_entry_bytes_with_archive(
     }
     let limits = Limits::default();
     let mut state = LimitState::new(&limits);
+    check_skipped_entries_for_extract(&archive, archive_compressed, &mut state)?;
     let mut iter = archive
         .entries()
         .map_err(|e| map_open_err_pw(e, have_password))?;
@@ -2672,18 +2958,11 @@ fn test_with_archive(
             Err(e) => {
                 let already = limited.count();
                 state.account_bytes(already)?;
-                push_test_failure(&mut failures, name.clone(), e.to_string());
-                if let Err(de) = drain_entry(
-                    &mut reader,
-                    &mut state,
-                    archive_compressed,
-                    &name,
-                    declared.saturating_sub(already),
-                ) && de.is_fatal()
-                {
-                    return Err(de);
-                }
-                check_cancelled()?;
+                push_test_failure(&mut failures, name, e.to_string());
+                // Solid folder decoders (notably lzma-rust2's Lzma2Reader) can
+                // enter a poisoned infinite loop if read again after a decode
+                // error. Stop instead of draining or advancing the folder.
+                break;
             }
         }
     }
@@ -2939,6 +3218,7 @@ fn edit_impl_full(
     let archive_compressed = archive_compressed_size(archive);
     let af = AtomicFile::new(archive)?;
     let mut state = LimitState::new(limits);
+    check_skipped_entries_for_extract(&reader, archive_compressed, &mut state)?;
     let encrypt_header = reader.header().header_encrypted || have_password;
     let (kdf_cycles_power, kdf_notice) = if have_password {
         let existing_powers = inspect_archive_kdf_powers(archive, reader.header());

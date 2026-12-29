@@ -4,7 +4,7 @@
 //! targets RAR 5 with configurable compression level and optional header encryption.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::File;
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -24,9 +24,9 @@ use crate::backend::{
 use crate::content_search::{MAX_SEARCH_MATCHES, Scanner};
 use crate::error::{ArchiveError, CANCEL_MARKER, LIMIT_MARKER, Result, classify_io};
 use crate::io_util::{
-    AtomicFile, IO_BUF_CAP, LimitState, Limits, PendingOutput, apply_dir_mtimes_bottom_up,
-    check_cancelled, create_dir_all_checked, is_cancelled, log_warn, reject_symlink_ancestors,
-    safe_join, sanitize_entry_name, set_file_mode, set_file_mtime,
+    ArchiveSourceGuard, AtomicFile, IO_BUF_CAP, LimitState, Limits, OutputStamp, PendingOutput,
+    apply_dir_mtimes_bottom_up, check_cancelled, create_dir_all_checked, is_cancelled, log_warn,
+    reject_symlink_ancestors, safe_join, sanitize_entry_name, set_file_mode, set_file_mtime,
 };
 
 type RarsError = rars::Error;
@@ -57,9 +57,17 @@ fn read_options<'a>(password: Option<&'a [u8]>, limits: &Limits) -> ArchiveReadO
     } else {
         RAR_WORKSPACE_LIMIT_DEFAULT
     };
+    let header_count_limit = limits.max_entries.saturating_add(64) as u64;
+    let header_bytes_limit = if relaxed {
+        256 * 1024 * 1024
+    } else {
+        64 * 1024 * 1024
+    };
     ArchiveReadOptions::with_optional_password(password)
         .with_max_rar50_dictionary_bytes(dict_limit)
         .with_max_reader_workspace_bytes(workspace_limit)
+        .with_max_header_count(header_count_limit)
+        .with_max_header_bytes(header_bytes_limit)
 }
 
 /// Decode one independent RAR 2.9 payload from Molt's pinned source. Frame it
@@ -1475,7 +1483,9 @@ fn map_err(e: RarsError, have_password: bool) -> ArchiveError {
         | RarsError::MemberOutputLimitExceeded { .. }
         | RarsError::TotalOutputLimitExceeded { .. }
         | RarsError::Rar50BufferedDecodeLimitExceeded { .. }
-        | RarsError::Rar50ScratchLimitExceeded { .. } => ArchiveError::limit(msg),
+        | RarsError::Rar50ScratchLimitExceeded { .. }
+        | RarsError::HeaderCountLimitExceeded { .. }
+        | RarsError::HeaderBytesLimitExceeded { .. } => ArchiveError::limit(msg),
         RarsError::CrcMismatch { .. }
         | RarsError::Crc32Mismatch { .. }
         | RarsError::HashMismatch { .. } => ArchiveError::backend(msg),
@@ -2050,6 +2060,12 @@ fn extract_impl(
 ) -> Result<()> {
     std::fs::create_dir_all(dest)?;
     let dest_root = std::fs::canonicalize(dest)?;
+    let mut source_guard = ArchiveSourceGuard::from_path(archive);
+    if let Ok(Some(vols)) = resolve_rar_part_volumes(archive) {
+        for v in vols {
+            source_guard.add(&v);
+        }
+    }
     let clean = password.filter(|p| !p.is_empty());
     let have_password = clean.is_some();
     let volumes = open_volumes(archive, clean, limits)?;
@@ -2147,6 +2163,7 @@ fn extract_impl(
             &mut warnings,
             &mut counter,
             &cancel_cb,
+            &source_guard,
         )
     };
 
@@ -2173,11 +2190,35 @@ fn extract_impl(
     };
     // The RAR API reports decoder errors after callbacks have returned. Publish
     // staged entries only after it has verified the archive and all sizes.
-    for record in records {
+    // Chain stamps for duplicate paths and case-folded aliases on Android FUSE/FAT
+    // so legitimate multi-version/case-colliding archives do not abort mid-commit.
+    let mut committed_paths: HashMap<PathBuf, Option<OutputStamp>> = HashMap::new();
+    #[cfg(unix)]
+    let mut committed_inodes: HashSet<(u64, u64)> = HashSet::new();
+    for mut record in records {
+        let dest = record.output.dest().to_path_buf();
+        source_guard.reject_overwrite(&dest)?;
+        if let Some(prev_stamp) = committed_paths.get(&dest) {
+            record.output.set_initial(prev_stamp.clone());
+        } else {
+            #[cfg(unix)]
+            if let Ok(md) = std::fs::symlink_metadata(&dest) {
+                use std::os::unix::fs::MetadataExt;
+                if committed_inodes.contains(&(md.dev(), md.ino())) {
+                    record.output.set_initial(OutputStamp::read(&dest)?);
+                }
+            }
+        }
         if record.mtime_ms > 0 {
             let _ = set_file_mtime(record.output.path(), record.mtime_ms);
         }
-        record.output.commit()?;
+        let new_stamp = record.output.commit_stamped()?;
+        #[cfg(unix)]
+        if let Ok(md) = std::fs::symlink_metadata(&dest) {
+            use std::os::unix::fs::MetadataExt;
+            committed_inodes.insert((md.dev(), md.ino()));
+        }
+        committed_paths.insert(dest, new_stamp);
     }
     apply_dir_mtimes_bottom_up(dir_mtimes);
     for w in &warnings {
@@ -2197,6 +2238,7 @@ fn open_entry(
     warnings: &mut Vec<String>,
     counter: &mut usize,
     cancel: &ReadCancellation,
+    source_guard: &ArchiveSourceGuard,
 ) -> RarsResult<Box<dyn Write>> {
     if shared.borrow().abort.is_some() {
         return Err(rars::Error::Cancelled);
@@ -2206,7 +2248,11 @@ fn open_entry(
         shared.borrow_mut().abort = Some(ArchiveError::Cancelled);
         return Err(rars::Error::Cancelled);
     }
-    let declared = sizes.get_mut(&meta.name).and_then(VecDeque::pop_front);
+    let declared = if meta.is_directory {
+        None
+    } else {
+        sizes.get_mut(&meta.name).and_then(VecDeque::pop_front)
+    };
     let mtime_ms = mtimes
         .get_mut(&meta.name)
         .and_then(VecDeque::pop_front)
@@ -2265,6 +2311,10 @@ fn open_entry(
             return Err(rars::Error::Cancelled);
         }
     };
+    if let Err(e) = source_guard.reject_overwrite(&out) {
+        shared.borrow_mut().abort = Some(e);
+        return Err(rars::Error::Cancelled);
+    }
     if let Some(parent) = out.parent()
         && let Err(e) = create_dir_all_checked(dest_root, parent)
     {
@@ -2317,9 +2367,17 @@ fn open_entry(
 }
 
 pub fn list(archive: &Path) -> Result<Vec<String>> {
-    let volumes = open_volumes(archive, None, &Limits::default())?;
+    let limits = Limits::default();
+    let volumes = open_volumes(archive, None, &limits)?;
     let members = collect_members(&volumes, false)?;
-    let mut out = Vec::with_capacity(members.len());
+    if members.len() > limits.max_entries {
+        return Err(ArchiveError::limit(format!(
+            "entry count {} exceeds limit {}",
+            members.len(),
+            limits.max_entries
+        )));
+    }
+    let mut out = Vec::with_capacity(members.len().min(4096));
     for member in members {
         check_cancelled()?;
         out.push(member.meta.name_lossy());
@@ -2340,9 +2398,17 @@ pub fn list_detailed_with_password(archive: &Path, password: &str) -> Result<Pre
 
 fn list_detailed_impl(archive: &Path, password: Option<&[u8]>) -> Result<PreviewListing> {
     let have_password = password.is_some_and(|p| !p.is_empty());
-    let volumes = open_volumes(archive, password, &Limits::default())?;
+    let limits = Limits::default();
+    let volumes = open_volumes(archive, password, &limits)?;
     let members = collect_members(&volumes, have_password)?;
-    let mut out = Vec::with_capacity(members.len());
+    if members.len() > limits.max_entries {
+        return Err(ArchiveError::limit(format!(
+            "entry count {} exceeds limit {}",
+            members.len(),
+            limits.max_entries
+        )));
+    }
+    let mut out = Vec::with_capacity(members.len().min(4096));
     for member in &members {
         check_cancelled()?;
         let meta = &member.meta;
@@ -2697,6 +2763,12 @@ fn rar_archive_compressed_size(archive: &Path) -> u64 {
 
 fn test_impl(archive: &Path, limits: &Limits, password: Option<&[u8]>) -> Result<TestReport> {
     crate::io_util::progress_reset(0);
+    let mut source_guard = ArchiveSourceGuard::from_path(archive);
+    if let Ok(Some(vols)) = resolve_rar_part_volumes(archive) {
+        for v in vols {
+            source_guard.add(&v);
+        }
+    }
     let clean = password.filter(|p| !p.is_empty());
     let have_password = clean.is_some();
     let volumes = open_volumes(archive, clean, limits)?;
@@ -2705,11 +2777,21 @@ fn test_impl(archive: &Path, limits: &Limits, password: Option<&[u8]>) -> Result
     let mut state = LimitState::new(limits);
     let mut entries = 0usize;
     let mut total_size = 0u64;
+    let mut failures: Vec<TestFailure> = Vec::new();
     let mut member_sizes: HashMap<Vec<u8>, VecDeque<u64>> = HashMap::new();
     for member in &members {
         check_cancelled()?;
         entries += 1;
         let name = member.meta.name_lossy();
+        if !crate::io_util::is_root_dir_entry(&name) && sanitize_entry_name(&name).is_err() {
+            state.begin_entry(&name, Some(0))?;
+            crate::backend::push_test_failure(
+                &mut failures,
+                name,
+                "unsafe entry name".to_string(),
+            );
+            continue;
+        }
         if member.meta.is_directory {
             state.begin_entry(&name, Some(0))?;
             continue;
@@ -2774,7 +2856,7 @@ fn test_impl(archive: &Path, limits: &Limits, password: Option<&[u8]>) -> Result
         Ok(()) => Ok(TestReport {
             entries,
             total_size,
-            failures: Vec::new(),
+            failures,
             password_required: false,
         }),
         Err(e) => {
@@ -2782,18 +2864,22 @@ fn test_impl(archive: &Path, limits: &Limits, password: Option<&[u8]>) -> Result
             match mapped {
                 ArchiveError::PasswordRequired(_) | ArchiveError::WrongPassword(_) => Err(mapped),
                 other if other.is_fatal() => Err(other),
-                other => Ok(TestReport {
-                    entries,
-                    total_size: 0,
-                    failures: vec![TestFailure {
-                        name: archive
+                other => {
+                    crate::backend::push_test_failure(
+                        &mut failures,
+                        archive
                             .file_name()
                             .map(|n| n.to_string_lossy().into_owned())
                             .unwrap_or_else(|| "archive".to_string()),
-                        reason: other.to_string(),
-                    }],
-                    password_required: false,
-                }),
+                        other.to_string(),
+                    );
+                    Ok(TestReport {
+                        entries,
+                        total_size: 0,
+                        failures,
+                        password_required: false,
+                    })
+                }
             }
         }
     }

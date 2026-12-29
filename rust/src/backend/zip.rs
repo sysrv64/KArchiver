@@ -14,10 +14,11 @@ use crate::backend::{
 use crate::content_search::{MAX_SEARCH_MATCHES, Scanner};
 use crate::error::{ArchiveError, Result, classify_io};
 use crate::io_util::{
-    AtomicFile, CancelReader, ConcatReader, IO_BUF_CAP, LimitState, LimitedReader, Limits,
-    OutputStamp, PendingOutput, apply_dir_mtimes_bottom_up, check_cancelled, create_dir_all_checked, fast_copy,
-    log_warn, progress_add, progress_reset, reject_symlink_ancestors, safe_join, safe_link_target,
-    sanitize_entry_name, set_file_mode, set_file_mtime,
+    ArchiveSourceGuard, AtomicFile, CancelReader, ConcatReader, IO_BUF_CAP, LimitState,
+    LimitedReader, Limits, OutputStamp, PendingOutput, XZ_MAX_DECODER_KIB,
+    apply_dir_mtimes_bottom_up, check_cancelled, create_dir_all_checked, fast_copy, log_warn,
+    progress_add, progress_reset, reject_symlink_ancestors, safe_join, sanitize_entry_name,
+    set_file_mode, set_file_mtime,
 };
 use ::zip::read::{HasZipMetadata, ZipFile, ZipFileEntry};
 use ::zip::result::ZipError;
@@ -696,19 +697,150 @@ fn zip_unpacked_total<R: Read + Seek>(
     Ok(total)
 }
 
+fn check_zip_lzma_memory<R: Read + Seek>(
+    zip: &mut ZipArchive<R>,
+    index: usize,
+    name: &str,
+) -> Result<()> {
+    let mut raw = zip.by_index_raw(index).map_err(ArchiveError::backend)?;
+    if raw.compression() != CompressionMethod::Lzma || raw.encrypted() {
+        return Ok(());
+    }
+    let mut hdr = [0u8; 9];
+    if let Err(e) = raw.read_exact(&mut hdr) {
+        if e.kind() == io::ErrorKind::UnexpectedEof {
+            return Ok(());
+        }
+        return Err(ArchiveError::Io(e));
+    }
+    let prop_size = u16::from_le_bytes([hdr[2], hdr[3]]);
+    if prop_size != 5 {
+        return Err(ArchiveError::invalid(format!(
+            "entry '{name}' has unsupported LZMA property size {prop_size}"
+        )));
+    }
+    let props = hdr[4];
+    let dict_size = u32::from_le_bytes([hdr[5], hdr[6], hdr[7], hdr[8]]);
+    let mem_kib = lzma_rust2::lzma_get_memory_usage_by_props(dict_size, props)
+        .map_err(|e| ArchiveError::invalid(format!("entry '{name}' has invalid LZMA props: {e}")))?;
+    if mem_kib > XZ_MAX_DECODER_KIB {
+        return Err(ArchiveError::limit(format!(
+            "entry '{name}' LZMA decoder requires {mem_kib} KiB, over limit {XZ_MAX_DECODER_KIB} KiB"
+        )));
+    }
+    Ok(())
+}
+
+fn check_zip_metadata_before_open<R: Read + Seek>(
+    zip: &mut ZipArchive<R>,
+    index: usize,
+    state: &mut LimitState,
+    archive_compressed: u64,
+    password: Option<&[u8]>,
+    check_size_and_ratio: bool,
+) -> Result<(String, u64, u64, bool, bool, bool, CompressionMethod)> {
+    let meta = zip.by_index_data(index).map_err(ArchiveError::backend)?;
+    let name = catalog_name(&meta).into_owned();
+    let declared = meta.size();
+    let compressed = meta.compressed_size();
+    let is_dir = meta.is_dir();
+    let is_symlink = meta.is_symlink();
+    let encrypted = meta.encrypted();
+    let method = meta.compression();
+    if check_size_and_ratio && !is_dir && !is_symlink {
+        if encrypted && password.is_none() {
+            return Err(ArchiveError::password_required(format!(
+                "entry '{name}' is encrypted"
+            )));
+        }
+        state.check_entry_size(&name, declared)?;
+        state.check_ratio(&name, compressed, declared)?;
+        if archive_compressed > 0 {
+            state.check_ratio(
+                &name,
+                archive_compressed,
+                state.total_out().saturating_add(declared),
+            )?;
+        }
+    }
+    if method == CompressionMethod::Lzma && !is_dir && !encrypted {
+        check_zip_lzma_memory(zip, index, &name)?;
+    }
+    Ok((name, declared, compressed, is_dir, is_symlink, encrypted, method))
+}
+
+fn validate_zip_symlink_target(name: &str, target: &str) -> Result<()> {
+    if target.is_empty() {
+        return Err(ArchiveError::security("empty symlink target"));
+    }
+    if target.as_bytes().contains(&0) {
+        return Err(ArchiveError::security("NUL byte in symlink target"));
+    }
+    let normalized = target.replace('\\', "/");
+    if normalized.len() >= 2 && normalized.as_bytes()[0].is_ascii_alphabetic() && normalized.as_bytes()[1] == b':' {
+        return Err(ArchiveError::security(format!(
+            "drive letter in symlink target: {target:?}"
+        )));
+    }
+    if Path::new(&normalized).is_absolute() {
+        return Err(ArchiveError::security(format!(
+            "absolute symlink target: {target:?}"
+        )));
+    }
+    let clean = sanitize_entry_name(name)?;
+    let dummy_root = Path::new("/__karchiver_root__");
+    let link_path = dummy_root.join(clean);
+    let mut depth: isize = link_path
+        .parent()
+        .and_then(|p| p.strip_prefix(dummy_root).ok())
+        .map(|rel| rel.components().count() as isize)
+        .unwrap_or(0);
+    for comp in Path::new(&normalized).components() {
+        match comp {
+            std::path::Component::CurDir => {}
+            std::path::Component::RootDir | std::path::Component::Prefix(_) => {
+                return Err(ArchiveError::security(format!(
+                    "absolute symlink target: {target:?}"
+                )));
+            }
+            std::path::Component::ParentDir => {
+                if depth == 0 {
+                    return Err(ArchiveError::security(format!(
+                        "symlink target escapes destination: {target:?}"
+                    )));
+                }
+                depth -= 1;
+            }
+            std::path::Component::Normal(_) => {
+                depth += 1;
+            }
+        }
+    }
+    Ok(())
+}
+
 pub fn extract_from_file(
     file: File,
     dest: &Path,
     limits: &Limits,
     password: Option<&[u8]>,
 ) -> Result<()> {
+    let source_guard = ArchiveSourceGuard::from_file(&file);
     std::fs::create_dir_all(dest)?;
     let dest_root = std::fs::canonicalize(dest)?;
     let archive_compressed = file.metadata().map(|m| m.len()).unwrap_or(0);
     let pw = password.filter(|p| !p.is_empty());
     let mut zip = open_from_file(file)?;
     progress_reset(zip_unpacked_total(&zip, None)?);
-    extract_entries(&mut zip, &dest_root, limits, archive_compressed, pw, None)
+    extract_entries(
+        &mut zip,
+        &dest_root,
+        limits,
+        archive_compressed,
+        pw,
+        None,
+        &source_guard,
+    )
 }
 
 fn extract_impl(
@@ -722,6 +854,7 @@ fn extract_impl(
     let dest_root = std::fs::canonicalize(dest)?;
     match resolve_split_segments(archive)? {
         None => {
+            let source_guard = ArchiveSourceGuard::from_path(archive);
             let archive_compressed = std::fs::metadata(archive).map(|m| m.len()).unwrap_or(0);
             let mut zip = open_single(archive)?;
             progress_reset(zip_unpacked_total(&zip, filter)?);
@@ -732,9 +865,11 @@ fn extract_impl(
                 archive_compressed,
                 password,
                 filter,
+                &source_guard,
             )
         }
         Some(segments) => {
+            let source_guard = ArchiveSourceGuard::from_paths(&segments);
             let archive_compressed = segments_total_len(&segments);
             let mut zip = open_split(&segments)?;
             progress_reset(zip_unpacked_total(&zip, filter)?);
@@ -745,6 +880,7 @@ fn extract_impl(
                 archive_compressed,
                 password,
                 filter,
+                &source_guard,
             )
         }
     }
@@ -757,6 +893,7 @@ fn extract_entries<R: Read + Seek>(
     archive_compressed: u64,
     password: Option<&[u8]>,
     filter: Option<&[String]>,
+    source_guard: &ArchiveSourceGuard,
 ) -> Result<()> {
     let mut state = LimitState::new(limits);
     let mut dir_mtimes: Vec<(PathBuf, u64)> = Vec::new();
@@ -769,6 +906,15 @@ fn extract_entries<R: Read + Seek>(
                 continue;
             }
         }
+        let (_meta_name, _meta_declared, _meta_compressed, _meta_is_dir, _meta_is_symlink, _, _) =
+            check_zip_metadata_before_open(
+                zip,
+                i,
+                &mut state,
+                archive_compressed,
+                password,
+                true,
+            )?;
         let mut entry = open_entry(zip, i, password)?;
         let name = zip_entry_name(&entry);
         let declared = entry.size();
@@ -796,17 +942,19 @@ fn extract_entries<R: Read + Seek>(
 
         if entry.is_symlink() {
             state.begin_entry(&name, Some(0))?;
-            extract_symlink(&mut entry, &name, dest_root)?;
+            extract_symlink(&mut entry, &name, dest_root, source_guard)?;
             continue;
         }
 
         let out = safe_join(dest_root, &name)?;
+        source_guard.reject_overwrite(&out)?;
         {
             let parent = out
                 .parent()
                 .ok_or_else(|| ArchiveError::invalid("entry has no parent"))?;
             create_dir_all_checked(dest_root, parent)?;
             reject_symlink_ancestors(dest_root, &out)?;
+            source_guard.reject_overwrite(&out)?;
             state.begin_entry(&name, Some(declared))?;
             state.check_ratio(&name, compressed, declared)?;
             if archive_compressed > 0 {
@@ -873,35 +1021,34 @@ fn open_entry<'a, R: Read + Seek>(
         .map_err(map_open_err)
 }
 
-fn extract_symlink<R: Read>(entry: &mut R, name: &str, root: &Path) -> Result<()> {
+fn extract_symlink<R: Read>(
+    entry: &mut R,
+    name: &str,
+    root: &Path,
+    source_guard: &ArchiveSourceGuard,
+) -> Result<()> {
     let out = safe_join(root, name)?;
+    source_guard.reject_overwrite(&out)?;
     let parent = out
         .parent()
         .ok_or_else(|| ArchiveError::invalid("symlink has no parent"))?;
     create_dir_all_checked(root, parent)?;
-    reject_symlink_ancestors(root, &out)?;
+    reject_symlink_ancestors(root, parent)?;
+    source_guard.reject_overwrite(&out)?;
 
     let mut limited = LimitedReader::new(entry, 4096);
     let mut target = Vec::new();
     limited.read_to_end(&mut target).map_err(classify_io)?;
     let target =
         String::from_utf8(target).map_err(|_| ArchiveError::invalid("non-UTF-8 symlink target"))?;
-    safe_link_target(root, &out, &target)?;
 
     #[cfg(unix)]
-    if let Err(e) = std::os::unix::fs::symlink(&target, &out) {
-        if crate::io_util::is_nonfatal_symlink_error(&e) {
-            log_warn(format!(
-                "skipping symlink {} -> {}: {e}",
-                out.display(),
-                target
-            ));
-            return Ok(());
-        }
-        return Err(e.into());
-    }
+    crate::io_util::create_or_replace_symlink(root, &out, &target)?;
     #[cfg(not(unix))]
-    log_warn(format!("skipping symlink {} -> {}", out.display(), target));
+    {
+        crate::io_util::safe_link_target(root, &out, &target)?;
+        log_warn(format!("skipping symlink {} -> {}", out.display(), target));
+    }
 
     Ok(())
 }
@@ -1012,12 +1159,27 @@ fn verify_zip_password<R: Read + Seek>(
     let pw = password
         .filter(|p| !p.is_empty())
         .ok_or_else(|| ArchiveError::password_required("archive requires a password"))?;
+    let limits = Limits::default();
+    let state = LimitState::new(&limits);
+    {
+        let meta = zip.by_index_data(idx).map_err(ArchiveError::backend)?;
+        let meta_name = catalog_name(&meta).into_owned();
+        let meta_declared = meta.size();
+        let meta_compressed = meta.compressed_size();
+        if meta_declared > limits.max_entry_size {
+            return Err(ArchiveError::limit(format!(
+                "encrypted entry '{meta_name}' declares {meta_declared} bytes, over limit {}",
+                limits.max_entry_size
+            )));
+        }
+        if meta_compressed > 0 {
+            state.check_ratio(&meta_name, meta_compressed, meta_declared)?;
+        }
+    }
     let mut entry = open_entry(zip, idx, Some(pw))?;
     let entry_name = zip_entry_name(&entry);
     let declared = entry.size();
     let compressed = entry.compressed_size();
-    let limits = Limits::default();
-    let state = LimitState::new(&limits);
     if declared > limits.max_entry_size {
         return Err(ArchiveError::limit(format!(
             "encrypted entry '{entry_name}' declares {declared} bytes, over limit {}",
@@ -1206,6 +1368,21 @@ fn search_entries<R: Read + Seek>(
         if out.len() >= MAX_SEARCH_MATCHES {
             break;
         }
+        let pre = match check_zip_metadata_before_open(
+            zip,
+            i,
+            &mut state,
+            archive_compressed,
+            password,
+            false,
+        ) {
+            Ok(v) => v,
+            Err(e) if e.is_fatal() => return Err(e),
+            Err(_) => continue,
+        };
+        if pre.3 || pre.4 {
+            continue;
+        }
         let mut entry = match open_entry(zip, i, password) {
             Ok(e) => e,
             Err(e) if e.is_fatal() => return Err(e),
@@ -1338,24 +1515,32 @@ fn read_entry_bytes_inner<R: Read + Seek>(
     let mut state = LimitState::new(&limits);
     for i in 0..zip.len() {
         check_cancelled()?;
-        let name = {
+        let (name, is_dir, declared, method, encrypted) = {
             let metadata = zip.by_index_data(i).map_err(ArchiveError::backend)?;
             let name = catalog_name(&metadata);
             if trim_name(&name) != target {
                 continue;
             }
-            name.into_owned()
+            (
+                name.into_owned(),
+                metadata.is_dir(),
+                metadata.size(),
+                metadata.compression(),
+                metadata.encrypted(),
+            )
         };
-        let mut entry = open_entry(zip, i, pw)?;
-        if entry.is_dir() {
+        if is_dir {
             return Err(ArchiveError::invalid("entry is a directory"));
         }
-        let declared = entry.size();
         if declared > max_bytes {
             return Err(ArchiveError::limit(format!(
                 "entry '{target}' size {declared} exceeds max {max_bytes} bytes"
             )));
         }
+        if method == CompressionMethod::Lzma && !encrypted {
+            check_zip_lzma_memory(zip, i, &name)?;
+        }
+        let mut entry = open_entry(zip, i, pw)?;
         state.begin_entry(&name, Some(declared))?;
         let compressed = entry.compressed_size();
         let archive_ratio_rem = if archive_compressed > 0 {
@@ -1450,6 +1635,21 @@ fn test_entries<R: Read + Seek>(
                 continue;
             }
         }
+        match check_zip_metadata_before_open(
+            zip,
+            i,
+            &mut state,
+            archive_compressed,
+            password,
+            true,
+        ) {
+            Ok(_) => {}
+            Err(e) if e.is_fatal() => return Err(e),
+            Err(e) => {
+                push_test_failure(&mut failures, placeholder_name, e.to_string());
+                continue;
+            }
+        }
         let mut entry = match open_entry(zip, i, password) {
             Ok(e) => e,
             Err(e) if e.is_fatal() => return Err(e),
@@ -1471,6 +1671,29 @@ fn test_entries<R: Read + Seek>(
         }
         if crate::io_util::sanitize_entry_name(&name).is_err() {
             push_test_failure(&mut failures, name, "unsafe entry name".to_string());
+            continue;
+        }
+        if entry.is_symlink() {
+            let mut limited = LimitedReader::without_progress(&mut entry, 4096);
+            let mut target_bytes = Vec::new();
+            match limited.read_to_end(&mut target_bytes).map_err(classify_io) {
+                Ok(_) => match String::from_utf8(target_bytes) {
+                    Ok(target) => {
+                        if let Err(e) = validate_zip_symlink_target(&name, &target) {
+                            push_test_failure(&mut failures, name, e.to_string());
+                        }
+                    }
+                    Err(_) => {
+                        push_test_failure(
+                            &mut failures,
+                            name,
+                            "non-UTF-8 symlink target".to_string(),
+                        );
+                    }
+                },
+                Err(e) if e.is_fatal() => return Err(e),
+                Err(e) => push_test_failure(&mut failures, name, e.to_string()),
+            }
             continue;
         }
         match state.check_entry_size(&name, declared) {
@@ -1733,6 +1956,11 @@ fn open_for_edit(archive: &Path, password: Option<&[u8]>) -> Result<ZipArchive<B
     let file = File::open(archive)?;
     let mut zip =
         ZipArchive::new(BufReader::with_capacity(IO_BUF_CAP, file)).map_err(map_open_err)?;
+    if zip.has_overlapping_entries().map_err(map_open_err)? {
+        return Err(ArchiveError::security(
+            "ZIP archive has overlapping entries",
+        ));
+    }
     verify_zip_password(&mut zip, password)?;
     Ok(zip)
 }
@@ -1864,7 +2092,10 @@ pub fn delete_entries(archive: &Path, names: &[String], password: Option<&[u8]>)
                 &mut state,
             )?;
         } else {
+            let entry_bytes = entry.compressed_size().max(entry.size());
+            state.begin_entry(&name, Some(entry_bytes))?;
             writer.raw_copy_file(entry).map_err(ArchiveError::backend)?;
+            state.finish_entry(&name, Some(entry_bytes), entry_bytes)?;
         }
     }
     let buffered = writer.finish().map_err(ArchiveError::backend)?;
@@ -1961,10 +2192,10 @@ pub fn update_entry_bytes(
                 &mut state,
             )?;
         } else {
-            let entry_size = entry.size();
-            state.begin_entry(&name, Some(entry_size))?;
+            let entry_bytes = entry.compressed_size().max(entry.size());
+            state.begin_entry(&name, Some(entry_bytes))?;
             writer.raw_copy_file(entry).map_err(ArchiveError::backend)?;
-            state.finish_entry(&name, Some(entry_size), entry_size)?;
+            state.finish_entry(&name, Some(entry_bytes), entry_bytes)?;
         }
     }
     let file_size = content.len() as u64;
@@ -2124,9 +2355,12 @@ pub fn rename_entry(archive: &Path, from: &str, to: &str, password: Option<&[u8]
                 &mut state,
             )?;
         } else {
+            let entry_bytes = entry.compressed_size().max(entry.size());
+            state.begin_entry(&new_name, Some(entry_bytes))?;
             writer
-                .raw_copy_file_rename(entry, new_name)
+                .raw_copy_file_rename(entry, new_name.clone())
                 .map_err(ArchiveError::backend)?;
+            state.finish_entry(&new_name, Some(entry_bytes), entry_bytes)?;
         }
     }
     let buffered = writer.finish().map_err(ArchiveError::backend)?;
@@ -2244,7 +2478,10 @@ pub(crate) fn add_files_with_limits(
                 &mut state,
             )?;
         } else {
+            let entry_bytes = entry.compressed_size().max(entry.size());
+            state.begin_entry(&name, Some(entry_bytes))?;
             writer.raw_copy_file(entry).map_err(ArchiveError::backend)?;
+            state.finish_entry(&name, Some(entry_bytes), entry_bytes)?;
         }
     }
     let mut written_dirs: std::collections::HashSet<String> = kept_existing;
@@ -2421,6 +2658,8 @@ pub fn set_entry_meta(
                 &mut state,
             )?;
         } else if is_target {
+            let entry_bytes = entry.compressed_size().max(entry.size());
+            state.begin_entry(&entry_name, Some(entry_bytes))?;
             writer
                 .raw_copy_file_touch(
                     entry,
@@ -2428,8 +2667,12 @@ pub fn set_entry_meta(
                     entry_mode,
                 )
                 .map_err(ArchiveError::backend)?;
+            state.finish_entry(&entry_name, Some(entry_bytes), entry_bytes)?;
         } else {
+            let entry_bytes = entry.compressed_size().max(entry.size());
+            state.begin_entry(&entry_name, Some(entry_bytes))?;
             writer.raw_copy_file(entry).map_err(ArchiveError::backend)?;
+            state.finish_entry(&entry_name, Some(entry_bytes), entry_bytes)?;
         }
     }
     let buffered = writer.finish().map_err(ArchiveError::backend)?;

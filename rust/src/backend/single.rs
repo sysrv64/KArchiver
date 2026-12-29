@@ -196,12 +196,15 @@ fn extract_with_reader(
     compressed: u64,
     dest: &Path,
     limits: &Limits,
+    source_guard: &crate::io_util::ArchiveSourceGuard,
 ) -> Result<()> {
     progress_reset(0);
     std::fs::create_dir_all(dest)?;
     let dest_root = std::fs::canonicalize(dest)?;
     let out = safe_join(&dest_root, &name)?;
+    source_guard.reject_overwrite(&out)?;
     reject_symlink_ancestors(&dest_root, &out)?;
+    source_guard.reject_overwrite(&out)?;
 
     let mut state = LimitState::new(limits);
     state.begin_entry(&name, None)?;
@@ -224,18 +227,20 @@ fn extract_with_reader(
 
 /// Decompress a single stream into `dest`.
 pub fn extract(archive: &Path, dest: &Path, format: Format, limits: &Limits) -> Result<()> {
+    let source_guard = crate::io_util::ArchiveSourceGuard::from_path(archive);
     let name = output_name(archive)?;
     let compressed = std::fs::metadata(archive).map(|m| m.len()).unwrap_or(0);
     let reader = open_decoder(archive, format)?;
-    extract_with_reader(reader, name, compressed, dest, limits)
+    extract_with_reader(reader, name, compressed, dest, limits, &source_guard)
 }
 
 /// Decompress a single stream from an already-open [`File`] into `dest`.
 pub fn extract_from_file(file: File, dest: &Path, format: Format, limits: &Limits) -> Result<()> {
+    let source_guard = crate::io_util::ArchiveSourceGuard::from_file(&file);
     let name = output_name_opt(None)?;
     let compressed = file.metadata().map(|m| m.len()).unwrap_or(0);
     let reader = open_decoder_from_file(file, format)?;
-    extract_with_reader(reader, name, compressed, dest, limits)
+    extract_with_reader(reader, name, compressed, dest, limits, &source_guard)
 }
 
 pub fn extract_filtered(
