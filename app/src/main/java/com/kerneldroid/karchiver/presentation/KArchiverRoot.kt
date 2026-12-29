@@ -1075,7 +1075,7 @@ internal fun AppShell(
                 launchSingleTop = true
             }
         },
-        LocalQuoteCopyPath provides (settings?.copyPathQuotes == true),
+        LocalQuoteCopyPath provides (settings?.copyPathQuotes != false),
         LocalApkSvgPreviews provides (settings?.apkSvgPreviews != false),
         LocalGlimpseReadAccess provides glimpseAccess,
         LocalQuickIconSelect provides (settings?.quickIconSelect == true),

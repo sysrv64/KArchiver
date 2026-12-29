@@ -101,7 +101,7 @@ data class AppSettings(
     val seeDevicesInUi: Boolean = false,
     val autoRefresh: Boolean = false,
     val equalShapes: Boolean = false,
-    val copyPathQuotes: Boolean = false,
+    val copyPathQuotes: Boolean = true,
     val systemBrowsing: Boolean = false,
     val drawerTabs: List<String> = DEFAULT_DRAWER_TABS,
     val drawerGuideCompleted: Boolean = false,
@@ -365,7 +365,7 @@ class SettingsRepository(private val appContext: Context) {
             seeDevicesInUi = p[Keys.SEE_DEVICES_IN_UI] ?: false,
             autoRefresh = p[Keys.AUTO_REFRESH] ?: false,
             equalShapes = p[Keys.EQUAL_SHAPES] ?: false,
-            copyPathQuotes = p[Keys.COPY_PATH_QUOTES] ?: false,
+            copyPathQuotes = p[Keys.COPY_PATH_QUOTES] ?: true,
             systemBrowsing = p[Keys.ELEVATED_SYSTEM_PATHS] ?: p[Keys.SYSTEM_BROWSING] ?: false,
             drawerTabs = parseDrawerTabs(p[Keys.DRAWER_TABS]).ifEmpty {
                 migrateDrawerTabs(p[Keys.HISTORY_ENABLED] ?: true, p[Keys.TRASH_ENABLED] ?: false)
