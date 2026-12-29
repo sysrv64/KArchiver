@@ -101,6 +101,8 @@ class ArchiveExplorerViewModel(
     private var pendingStagingDir: File? = null
     private var safInitJob: Job? = null
     private var loadJob: Job? = null
+    private var rowsJob: Job? = null
+    private var rowsGeneration: Long = 0L
 
     @Volatile
     private var activeTaskId: Long = 0L
@@ -154,8 +156,11 @@ class ArchiveExplorerViewModel(
         activeSortAscending = ascending
         activeFoldersFirst = foldersFirst
         val listing = cachedListing ?: return
-        val rows = buildRows(_state.value.insidePath, listing)
-        _state.value = _state.value.copy(rows = rows)
+        applyRowsFor(
+            insidePath = _state.value.insidePath,
+            listing = listing,
+            clearSelection = false
+        )
     }
 
     fun syncConfig(password: String, elevationMode: String) {
@@ -203,6 +208,8 @@ class ArchiveExplorerViewModel(
         pendingPasswordAction = null
         pendingExtractPassword?.complete(null)
         clearPendingStagingDir()
+        rowsJob?.cancel()
+        rowsGeneration++
         loadJob?.cancel()
         val taskId = activeTaskId
         if (taskId > 0L) {
@@ -224,8 +231,11 @@ class ArchiveExplorerViewModel(
         if (_state.value.isLoading || pendingExtractPassword != null) return
         val normalized = normalizeInside(path)
         if (normalized == _state.value.insidePath) return
-        val rows = buildRows(normalized, cachedListing)
-        _state.value = _state.value.copy(insidePath = normalized, rows = rows, selected = emptySet())
+        applyRowsFor(
+            insidePath = normalized,
+            listing = cachedListing,
+            clearSelection = true
+        )
     }
 
     fun navigateUp(): Boolean {
@@ -245,8 +255,11 @@ class ArchiveExplorerViewModel(
         val trimmed = current.trimEnd('/')
         val idx = trimmed.lastIndexOf('/')
         val parent = if (idx < 0) "" else trimmed.substring(0, idx + 1)
-        val rows = buildRows(parent, cachedListing)
-        _state.value = _state.value.copy(insidePath = parent, rows = rows, selected = emptySet())
+        applyRowsFor(
+            insidePath = parent,
+            listing = cachedListing,
+            clearSelection = true
+        )
         return true
     }
 
@@ -728,18 +741,77 @@ class ArchiveExplorerViewModel(
         }
     }
 
+    private fun applyRowsFor(insidePath: String, listing: PreviewListing?, clearSelection: Boolean) {
+        rowsJob?.cancel()
+        val gen = ++rowsGeneration
+        if ((listing?.entries?.size ?: 0) <= SYNC_BUILD_ROWS_THRESHOLD) {
+            val rows = buildRows(insidePath, listing)
+            _state.value = if (clearSelection) {
+                _state.value.copy(insidePath = insidePath, rows = rows, selected = emptySet())
+            } else {
+                _state.value.copy(insidePath = insidePath, rows = rows)
+            }
+            return
+        }
+        val sortBy = activeSortBy
+        val ascending = activeSortAscending
+        val foldersFirst = activeFoldersFirst
+        _state.value = if (clearSelection) {
+            _state.value.copy(insidePath = insidePath, selected = emptySet(), isLoading = true)
+        } else {
+            _state.value.copy(insidePath = insidePath, isLoading = true)
+        }
+        rowsJob = viewModelScope.launch {
+            val rows = try {
+                withContext(Dispatchers.Default) {
+                    buildRows(insidePath, listing, sortBy, ascending, foldersFirst)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (oom: OutOfMemoryError) {
+                if (gen == rowsGeneration) handleFailure(oom, previewArchiveError(oom))
+                return@launch
+            }
+            if (gen != rowsGeneration) return@launch
+            _state.value = _state.value.copy(rows = rows, isLoading = false)
+        }
+    }
+
     private suspend fun doLoad() {
+        rowsJob?.cancel()
+        val gen = ++rowsGeneration
         _state.value = _state.value.copy(isLoading = true, error = null)
         val writable = withContext(Dispatchers.IO) {
             runCatching { archive.isFile && archive.canWrite() }.getOrDefault(false)
         }
         _state.value = _state.value.copy(isWritable = writable)
         ensureSafConfigured()
-        val result = repo.previewArchive(archive, currentPassword.ifEmpty { null }, elevationEngineFor(elevationMode), elevationMode)
+        val result = try {
+            repo.previewArchive(archive, currentPassword.ifEmpty { null }, elevationEngineFor(elevationMode), elevationMode)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (oom: OutOfMemoryError) {
+            handleFailure(oom, previewArchiveError(oom))
+            return
+        }
         result.fold(
             onSuccess = { listing ->
                 cachedListing = listing
-                val rows = buildRows(_state.value.insidePath, listing)
+                val inside = _state.value.insidePath
+                val sortBy = activeSortBy
+                val ascending = activeSortAscending
+                val foldersFirst = activeFoldersFirst
+                val rows = try {
+                    withContext(Dispatchers.Default) {
+                        buildRows(inside, listing, sortBy, ascending, foldersFirst)
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (oom: OutOfMemoryError) {
+                    handleFailure(oom, previewArchiveError(oom))
+                    return
+                }
+                if (gen != rowsGeneration) return
                 val openNotice = RustBridge.consumeArchiveEditNotice(0L)
                 val nextNotice = _state.value.editNotice ?: openNotice
                 _state.value = _state.value.copy(
@@ -766,7 +838,13 @@ class ArchiveExplorerViewModel(
         return "$t/"
     }
 
-    private fun buildRows(insidePath: String, listing: PreviewListing?): List<ExplorerRow> {
+    private fun buildRows(
+        insidePath: String,
+        listing: PreviewListing?,
+        sortBy: SortBy = activeSortBy,
+        ascending: Boolean = activeSortAscending,
+        foldersFirst: Boolean = activeFoldersFirst
+    ): List<ExplorerRow> {
         if (listing == null) return emptyList()
         val prefix = normalizeInside(insidePath)
         val sizes = HashMap<String, Long>()
@@ -826,7 +904,7 @@ class ArchiveExplorerViewModel(
                 encrypted = encryptedFlags.contains(path)
             )
         }
-        val baseComparator: Comparator<ExplorerRow> = when (activeSortBy) {
+        val baseComparator: Comparator<ExplorerRow> = when (sortBy) {
             SortBy.NAME -> compareBy<ExplorerRow> { it.displayName.lowercase() }.thenBy { it.displayName }
             SortBy.DATE -> compareBy<ExplorerRow> { it.modified }.thenBy { it.displayName.lowercase() }
             SortBy.SIZE -> compareBy<ExplorerRow> { it.size }.thenBy { it.displayName.lowercase() }
@@ -834,8 +912,8 @@ class ArchiveExplorerViewModel(
                 if (it.isDir) "" else it.displayName.substringAfterLast('.', "").lowercase()
             }.thenBy { it.displayName.lowercase() }
         }
-        val ordered = if (activeSortAscending) baseComparator else baseComparator.reversed()
-        val finalComparator = if (activeFoldersFirst) {
+        val ordered = if (ascending) baseComparator else baseComparator.reversed()
+        val finalComparator = if (foldersFirst) {
             compareBy<ExplorerRow> { !it.isDir }.then(ordered)
         } else {
             ordered
@@ -845,6 +923,7 @@ class ArchiveExplorerViewModel(
 
     companion object {
         private const val WAKELOCK_TIMEOUT_MS = 30L * 60L * 1000L
+        private const val SYNC_BUILD_ROWS_THRESHOLD = 2_000
         private fun nextTaskId(): Long = com.kerneldroid.karchiver.data.KArchiverTaskIdAllocator.next()
         private val cleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     }

@@ -401,24 +401,261 @@ private fun parseTestJson(json: String): TestReport {
     )
 }
 
-private fun parsePreviewJson(json: String): PreviewListing {
-    val root = org.json.JSONObject(json)
-    val encrypted = root.optBoolean("encrypted", false)
-    val array = root.optJSONArray("entries") ?: org.json.JSONArray()
-    val entries = ArrayList<PreviewEntry>(array.length())
-    for (i in 0 until array.length()) {
-        val o = array.getJSONObject(i)
-        entries.add(
-            PreviewEntry(
-                name = o.optString("name", ""),
-                size = o.optLong("size", 0L),
-                isDir = o.optBoolean("isDir", false),
-                encrypted = o.optBoolean("encrypted", false),
-                modified = o.optLong("modified", 0L),
-                mode = o.optInt("mode", 0)
-            )
-        )
+internal fun parsePreviewJson(json: String): PreviewListing {
+    var encrypted = false
+    val entries = ArrayList<PreviewEntry>()
+    val scanner = PreviewJsonScanner(json)
+    scanner.expect('{')
+    scanner.skipWs()
+    if (!scanner.consumeIf('}')) {
+        while (true) {
+            val key = scanner.readString()
+            scanner.expect(':')
+            when (key) {
+                "encrypted" -> encrypted = scanner.readBooleanOrDefault(false)
+                "entries" -> scanner.readEntries(entries)
+                else -> scanner.skipValue()
+            }
+            scanner.skipWs()
+            if (scanner.consumeIf('}')) break
+            scanner.expect(',')
+        }
     }
     return PreviewListing(entries = entries, encrypted = encrypted)
+}
+
+/**
+ * Pure-Kotlin streaming JSON scanner for [PreviewListing].
+ * Avoids materializing intermediate DOM `JSONObject`/`JSONArray` trees on huge archives
+ * and runs identically in JVM unit tests without `android.util.JsonReader` stubs.
+ */
+private class PreviewJsonScanner(private val src: String) {
+    private var pos = 0
+    private val len = src.length
+    private val scratch = StringBuilder(64)
+
+    fun skipWs() {
+        while (pos < len) {
+            when (src[pos]) {
+                ' ', '\t', '\r', '\n' -> pos++
+                else -> return
+            }
+        }
+    }
+
+    fun expect(ch: Char) {
+        skipWs()
+        if (pos >= len || src[pos] != ch) {
+            throw IllegalArgumentException("Expected '$ch' at offset $pos")
+        }
+        pos++
+    }
+
+    fun consumeIf(ch: Char): Boolean {
+        skipWs()
+        if (pos < len && src[pos] == ch) {
+            pos++
+            return true
+        }
+        return false
+    }
+
+    fun readEntries(out: MutableList<PreviewEntry>) {
+        skipWs()
+        if (consumeLiteral("null")) return
+        expect('[')
+        skipWs()
+        if (consumeIf(']')) return
+        while (true) {
+            skipWs()
+            out.add(readEntry())
+            skipWs()
+            if (consumeIf(']')) break
+            expect(',')
+        }
+    }
+
+    private fun readEntry(): PreviewEntry {
+        expect('{')
+        var name = ""
+        var size = 0L
+        var isDir = false
+        var encrypted = false
+        var modified = 0L
+        var mode = 0
+        skipWs()
+        if (!consumeIf('}')) {
+            while (true) {
+                val key = readString()
+                expect(':')
+                when (key) {
+                    "name" -> name = readStringOrDefault("")
+                    "size" -> size = readLongOrDefault(0L)
+                    "isDir" -> isDir = readBooleanOrDefault(false)
+                    "encrypted" -> encrypted = readBooleanOrDefault(false)
+                    "modified" -> modified = readLongOrDefault(0L)
+                    "mode" -> mode = readLongOrDefault(0L).toInt()
+                    else -> skipValue()
+                }
+                skipWs()
+                if (consumeIf('}')) break
+                expect(',')
+            }
+        }
+        return PreviewEntry(
+            name = name,
+            size = size,
+            isDir = isDir,
+            encrypted = encrypted,
+            modified = modified,
+            mode = mode
+        )
+    }
+
+    fun readString(): String {
+        expect('"')
+        scratch.setLength(0)
+        while (pos < len) {
+            val c = src[pos++]
+            if (c == '"') return scratch.toString()
+            if (c == '\\') {
+                if (pos >= len) throw IllegalArgumentException("Unterminated escape at offset $pos")
+                val esc = src[pos++]
+                when (esc) {
+                    '"', '\\', '/' -> scratch.append(esc)
+                    'b' -> scratch.append('\b')
+                    'f' -> scratch.append('\u000C')
+                    'n' -> scratch.append('\n')
+                    'r' -> scratch.append('\r')
+                    't' -> scratch.append('\t')
+                    'u' -> {
+                        if (pos + 4 > len) throw IllegalArgumentException("Truncated unicode escape at offset $pos")
+                        var code = 0
+                        for (i in 0 until 4) {
+                            val h = src[pos++]
+                            val digit = when (h) {
+                                in '0'..'9' -> h - '0'
+                                in 'a'..'f' -> h - 'a' + 10
+                                in 'A'..'F' -> h - 'A' + 10
+                                else -> throw IllegalArgumentException("Invalid hex digit '$h' at offset ${pos - 1}")
+                            }
+                            code = (code shl 4) or digit
+                        }
+                        scratch.append(code.toChar())
+                    }
+                    else -> throw IllegalArgumentException("Invalid escape '\\$esc' at offset ${pos - 1}")
+                }
+            } else {
+                scratch.append(c)
+            }
+        }
+        throw IllegalArgumentException("Unterminated string")
+    }
+
+    private fun readStringOrDefault(defaultValue: String): String {
+        skipWs()
+        if (pos >= len) return defaultValue
+        return when (src[pos]) {
+            '"' -> readString()
+            'n' -> {
+                skipValue()
+                defaultValue
+            }
+            else -> {
+                val start = pos
+                skipPrimitiveToken()
+                src.substring(start, pos)
+            }
+        }
+    }
+
+    fun readBooleanOrDefault(defaultValue: Boolean): Boolean {
+        skipWs()
+        if (consumeLiteral("true")) return true
+        if (consumeLiteral("false")) return false
+        if (pos < len && src[pos] == '"') {
+            return when (readString().lowercase()) {
+                "true" -> true
+                "false" -> false
+                else -> defaultValue
+            }
+        }
+        skipValue()
+        return defaultValue
+    }
+
+    private fun readLongOrDefault(defaultValue: Long): Long {
+        skipWs()
+        if (pos >= len) return defaultValue
+        if (src[pos] == '"') {
+            val s = readString()
+            return s.toLongOrNull() ?: s.toDoubleOrNull()?.toLong() ?: defaultValue
+        }
+        if (consumeLiteral("null")) return defaultValue
+        val start = pos
+        skipPrimitiveToken()
+        val raw = src.substring(start, pos)
+        if (raw.isEmpty()) return defaultValue
+        return raw.toLongOrNull() ?: raw.toDoubleOrNull()?.toLong() ?: defaultValue
+    }
+
+    fun skipValue() {
+        skipWs()
+        if (pos >= len) throw IllegalArgumentException("Unexpected end of JSON at offset $pos")
+        when (src[pos]) {
+            '"' -> {
+                readString()
+            }
+            '{' -> {
+                pos++
+                skipWs()
+                if (consumeIf('}')) return
+                while (true) {
+                    readString()
+                    expect(':')
+                    skipValue()
+                    skipWs()
+                    if (consumeIf('}')) return
+                    expect(',')
+                }
+            }
+            '[' -> {
+                pos++
+                skipWs()
+                if (consumeIf(']')) return
+                while (true) {
+                    skipValue()
+                    skipWs()
+                    if (consumeIf(']')) return
+                    expect(',')
+                }
+            }
+            else -> skipPrimitiveToken()
+        }
+    }
+
+    private fun skipPrimitiveToken() {
+        val start = pos
+        while (pos < len) {
+            when (src[pos]) {
+                ',', '}', ']', ' ', '\t', '\r', '\n' -> break
+                else -> pos++
+            }
+        }
+        if (pos == start) throw IllegalArgumentException("Unexpected char '${src[pos]}' at offset $pos")
+    }
+
+    private fun consumeLiteral(lit: String): Boolean {
+        if (!src.startsWith(lit, pos)) return false
+        val after = pos + lit.length
+        if (after < len) {
+            when (src[after]) {
+                ',', '}', ']', ' ', '\t', '\r', '\n' -> Unit
+                else -> return false
+            }
+        }
+        pos = after
+        return true
+    }
 }
 

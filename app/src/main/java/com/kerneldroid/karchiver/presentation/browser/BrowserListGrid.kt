@@ -34,7 +34,7 @@ import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.isSecondaryPressed
-import androidx.core.content.FileProvider
+import com.kerneldroid.karchiver.data.safeFileProviderUri
 import com.kerneldroid.karchiver.presentation.components.AppSymbols
 import com.kerneldroid.karchiver.presentation.components.FluidDockSlot
 import com.kerneldroid.karchiver.presentation.components.FluidSelectionBadge
@@ -428,7 +428,7 @@ private fun Modifier.desktopFileDragSource(
     return this.dragAndDropSource(
         transferData = {
             val uri = runCatching {
-                FileProvider.getUriForFile(context, "${context.packageName}.provider", item.file)
+                safeFileProviderUri(context, item.file)
             }.getOrNull() ?: return@dragAndDropSource null
             DragAndDropTransferData(
                 clipData = ClipData.newUri(context.contentResolver, item.name, uri),

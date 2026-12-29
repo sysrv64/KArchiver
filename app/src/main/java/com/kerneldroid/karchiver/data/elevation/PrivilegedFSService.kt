@@ -55,7 +55,13 @@ class PrivilegedFSService @JvmOverloads constructor(owner: Context? = null) : IP
         }
     }
 
+    private fun isAuthorizedCaller(): Boolean {
+        val uid = ownerUid ?: return true
+        return Binder.getCallingUid() == uid
+    }
+
     override fun destroy() {
+        if (!isAuthorizedCaller()) return
         try {
             System.exit(0)
         } catch (e: Exception) {
@@ -74,11 +80,13 @@ class PrivilegedFSService @JvmOverloads constructor(owner: Context? = null) : IP
     }
 
     override fun statPath(path: String?): String? {
+        if (!isAuthorizedCaller()) return null
         if (path == null || !path.startsWith('/')) return null
         return encodeEntry(File(path), requireStat = true)
     }
 
     override fun openDirectory(path: String?, namesOnly: Boolean): IDirectoryCursor? {
+        if (!isAuthorizedCaller()) return null
         if (path == null || !path.startsWith('/')) return null
         val dir = File(path)
         return openCursor(dir) { name ->
@@ -87,6 +95,7 @@ class PrivilegedFSService @JvmOverloads constructor(owner: Context? = null) : IP
     }
 
     override fun openMeasurementDirectory(path: String?): IDirectoryCursor? {
+        if (!isAuthorizedCaller()) return null
         if (path == null || !path.startsWith('/')) return null
         val dir = File(path)
         // The privileged namespace validates identity and bounds names before allocating
@@ -125,10 +134,12 @@ class PrivilegedFSService @JvmOverloads constructor(owner: Context? = null) : IP
     }
 
     override fun listDir(path: String?): List<String>? {
+        if (!isAuthorizedCaller()) return null
         return listDirPaged(path, 0, Int.MAX_VALUE)
     }
 
     override fun listDirPaged(path: String?, offset: Int, limit: Int): List<String>? {
+        if (!isAuthorizedCaller()) return null
         try {
             if (path.isNullOrEmpty() || offset < 0 || limit <= 0) return null
             val key = normalizeElevatedPath(path)
@@ -190,6 +201,7 @@ class PrivilegedFSService @JvmOverloads constructor(owner: Context? = null) : IP
     }
 
     override fun deleteAll(paths: List<String>?): Int {
+        if (!isAuthorizedCaller()) return FAILURE
         try {
             if (paths == null || paths.any { !isDeletablePath(it) }) return FAILURE
             for (raw in paths) {
@@ -203,6 +215,7 @@ class PrivilegedFSService @JvmOverloads constructor(owner: Context? = null) : IP
     }
 
     override fun makeDirs(path: String?): Int {
+        if (!isAuthorizedCaller()) return FAILURE
         try {
             if (path.isNullOrEmpty()) return FAILURE
             val dir = File(path)
@@ -218,6 +231,7 @@ class PrivilegedFSService @JvmOverloads constructor(owner: Context? = null) : IP
     }
 
     override fun setMode(path: String?, mode: Int): Int {
+        if (!isAuthorizedCaller()) return FAILURE
         try {
             if (path.isNullOrEmpty() || mode < 0) return FAILURE
             Os.chmod(path, mode and PERMISSION_MASK)
@@ -236,6 +250,7 @@ class PrivilegedFSService @JvmOverloads constructor(owner: Context? = null) : IP
     }
 
     override fun openFile(path: String?, mode: Int): ParcelFileDescriptor? {
+        if (!isAuthorizedCaller()) return null
         try {
             if (path.isNullOrEmpty()) return null
             val file = File(path)
@@ -325,6 +340,7 @@ class PrivilegedFSService @JvmOverloads constructor(owner: Context? = null) : IP
     }
 
     override fun renamePath(src: String?, dst: String?): Int {
+        if (!isAuthorizedCaller()) return FAILURE
         try {
             if (src.isNullOrEmpty() || dst.isNullOrEmpty()) return FAILURE
             val srcFile = File(src)
@@ -370,6 +386,7 @@ class PrivilegedFSService @JvmOverloads constructor(owner: Context? = null) : IP
     }
 
     override fun replacePath(src: String?, dst: String?): Int {
+        if (!isAuthorizedCaller()) return FAILURE
         try {
             if (src.isNullOrEmpty() || dst.isNullOrEmpty()) return FAILURE
             val srcFile = File(src)
@@ -400,6 +417,7 @@ class PrivilegedFSService @JvmOverloads constructor(owner: Context? = null) : IP
     }
 
     override fun copyPath(src: String?, dst: String?): Int {
+        if (!isAuthorizedCaller()) return FAILURE
         try {
             if (src.isNullOrEmpty() || dst.isNullOrEmpty()) return FAILURE
             val srcFile = File(src)
@@ -415,6 +433,7 @@ class PrivilegedFSService @JvmOverloads constructor(owner: Context? = null) : IP
     }
 
     override fun setLastModified(path: String?, millis: Long): Int {
+        if (!isAuthorizedCaller()) return FAILURE
         try {
             if (path.isNullOrEmpty() || millis < 0L) return FAILURE
             val file = File(path)

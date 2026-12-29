@@ -22,6 +22,7 @@ import com.kerneldroid.karchiver.text.api.KArchiverTextRuntime
 import com.kerneldroid.karchiver.text.api.TextAppearanceState
 import com.kerneldroid.karchiver.text.api.TextThemeMode
 import java.io.File
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -33,7 +34,11 @@ import kotlinx.coroutines.launch
 
 class KArchiverApp : Application(), SingletonImageLoader.Factory {
 
-    internal val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val appExceptionHandler = CoroutineExceptionHandler { _, t ->
+        KLog.e("KArchiverApp", "Uncaught coroutine error", t)
+    }
+
+    internal val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + appExceptionHandler)
 
     override fun onCreate() {
         super.onCreate()

@@ -20,21 +20,24 @@ object RustBridge {
 
     fun isLoaded(): Boolean {
         loaded?.let { return it }
-        val result = try {
-            System.loadLibrary("karchiver_rs")
-            loadError = null
-            true
-        } catch (e: UnsatisfiedLinkError) {
-            loadError = e
-            logLoadFailure("Failed to load native library karchiver_rs", e)
-            false
-        } catch (e: SecurityException) {
-            loadError = e
-            logLoadFailure("Security error loading native library karchiver_rs", e)
-            false
+        return synchronized(this) {
+            loaded?.let { return@synchronized it }
+            val result = try {
+                System.loadLibrary("karchiver_rs")
+                loadError = null
+                true
+            } catch (e: UnsatisfiedLinkError) {
+                loadError = e
+                logLoadFailure("Failed to load native library karchiver_rs", e)
+                false
+            } catch (e: SecurityException) {
+                loadError = e
+                logLoadFailure("Security error loading native library karchiver_rs", e)
+                false
+            }
+            loaded = result
+            result
         }
-        loaded = result
-        return result
     }
 
     @JvmStatic external fun setLogFile(path: String)

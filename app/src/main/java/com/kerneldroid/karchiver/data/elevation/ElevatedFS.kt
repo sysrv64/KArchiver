@@ -11,6 +11,7 @@ import java.nio.file.Files
 import java.nio.file.LinkOption
 import java.nio.file.StandardCopyOption
 import java.util.UUID
+import kotlinx.coroutines.CancellationException
 
 data class ElevatedScopes(
     val androidData: Boolean = true,
@@ -262,6 +263,8 @@ private suspend fun ElevatedFS.copyRemoteFileToLocal(
             part.renameTo(dstFile)
         }
         moved
+    } catch (e: CancellationException) {
+        throw e
     } catch (_: Throwable) {
         false
     } finally {
@@ -307,8 +310,8 @@ private suspend fun ElevatedFS.copyLocalNodeToRemote(
     dst.parentFile?.let { parent -> mkdirs(parent) }
     val output = openWrite(dst.absolutePath) ?: return false
     return try {
-        FileInputStream(src).use { ins ->
-            output.use { out ->
+        output.use { out ->
+            FileInputStream(src).use { ins ->
                 val buf = ByteArray(FD_COPY_BUFFER_SIZE)
                 while (true) {
                     val n = ins.read(buf)
@@ -318,6 +321,8 @@ private suspend fun ElevatedFS.copyLocalNodeToRemote(
             }
         }
         true
+    } catch (e: CancellationException) {
+        throw e
     } catch (_: Throwable) {
         false
     }

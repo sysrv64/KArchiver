@@ -4,15 +4,24 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.provider.DocumentsContract
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
+import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import java.io.File
+import java.io.IOException
 
-private val Context.safGrantsStore by preferencesDataStore(name = "saf_grants")
+private val Context.safGrantsStore by preferencesDataStore(
+    name = "saf_grants",
+    corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() }
+)
 
 data class SafGrantBinding(
     val volume: AppVolume,
@@ -35,7 +44,11 @@ class SafGrants(private val context: Context) {
     @Volatile
     private var persistedCacheAt: Long = 0L
 
-    val grants: Flow<Map<String, Uri>> = appContext.safGrantsStore.data.map { prefs ->
+    private val safeData: Flow<Preferences> = appContext.safGrantsStore.data.catch { e ->
+        if (e is IOException) emit(emptyPreferences()) else throw e
+    }
+
+    val grants: Flow<Map<String, Uri>> = safeData.map { prefs ->
         val out = LinkedHashMap<String, Uri>()
         for (entry in prefs[Keys.TREE_GRANTS] ?: emptySet()) {
             val sep = entry.indexOf('|')
@@ -51,7 +64,7 @@ class SafGrants(private val context: Context) {
         out
     }
 
-    val forcedSaf: Flow<Set<String>> = appContext.safGrantsStore.data.map { prefs ->
+    val forcedSaf: Flow<Set<String>> = safeData.map { prefs ->
         prefs[Keys.FORCE_SAF] ?: emptySet()
     }
 
@@ -63,10 +76,15 @@ class SafGrants(private val context: Context) {
             )
         } catch (_: Exception) {
         }
-        appContext.safGrantsStore.edit { prefs ->
-            val current = prefs[Keys.TREE_GRANTS] ?: emptySet()
-            prefs[Keys.TREE_GRANTS] =
-                current.filter { !it.startsWith(volumeId + "|") }.toSet() + (volumeId + "|" + treeUri.toString())
+        try {
+            appContext.safGrantsStore.edit { prefs ->
+                val current = prefs[Keys.TREE_GRANTS] ?: emptySet()
+                prefs[Keys.TREE_GRANTS] =
+                    current.filter { !it.startsWith(volumeId + "|") }.toSet() + (volumeId + "|" + treeUri.toString())
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: IOException) {
         }
         persistedCache = null
         persistedCacheAt = 0L
@@ -83,11 +101,16 @@ class SafGrants(private val context: Context) {
             } catch (_: Exception) {
             }
         }
-        appContext.safGrantsStore.edit { prefs ->
-            val currentGrants = prefs[Keys.TREE_GRANTS] ?: emptySet()
-            prefs[Keys.TREE_GRANTS] = currentGrants.filter { !it.startsWith(volumeId + "|") }.toSet()
-            val forced = prefs[Keys.FORCE_SAF] ?: emptySet()
-            prefs[Keys.FORCE_SAF] = forced - volumeId
+        try {
+            appContext.safGrantsStore.edit { prefs ->
+                val currentGrants = prefs[Keys.TREE_GRANTS] ?: emptySet()
+                prefs[Keys.TREE_GRANTS] = currentGrants.filter { !it.startsWith(volumeId + "|") }.toSet()
+                val forced = prefs[Keys.FORCE_SAF] ?: emptySet()
+                prefs[Keys.FORCE_SAF] = forced - volumeId
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: IOException) {
         }
         persistedCache = null
         persistedCacheAt = 0L

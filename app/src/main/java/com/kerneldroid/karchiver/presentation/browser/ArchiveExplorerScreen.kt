@@ -110,7 +110,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.text.input.TextFieldState
-import androidx.core.content.FileProvider
+import com.kerneldroid.karchiver.data.safeFileProviderUri
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -406,7 +406,7 @@ fun ArchiveExplorerRoute(
             rawMime
         }
         val uri = try {
-            FileProvider.getUriForFile(context, "${context.packageName}.provider", file)
+            safeFileProviderUri(context, file)
         } catch (_: Exception) {
             return
         }

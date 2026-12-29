@@ -324,9 +324,11 @@ internal fun stagePfd(
 ): File? {
     val out = File(dir, name)
     var created = false
+    var handedOff = false
     return try {
         checkTransferActive(isCancelled)
         val size = pfd.statSize.takeIf { it >= 0 }
+        handedOff = true
         android.os.ParcelFileDescriptor.AutoCloseInputStream(pfd).use { input ->
             Files.newOutputStream(out.toPath(), StandardOpenOption.CREATE_NEW).use { output ->
                 created = true
@@ -338,6 +340,8 @@ internal fun stagePfd(
         if (created) runCatching { out.delete() }
         e.rethrowIfTransferAborted()
         null
+    } finally {
+        if (!handedOff) closeQuietly(pfd)
     }
 }
 

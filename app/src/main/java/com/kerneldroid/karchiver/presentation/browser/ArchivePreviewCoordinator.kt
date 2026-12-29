@@ -51,6 +51,8 @@ internal class ArchivePreviewCoordinator(
                 Result.failure(failure)
             } catch (failure: LinkageError) {
                 Result.failure(failure)
+            } catch (failure: OutOfMemoryError) {
+                Result.failure(failure)
             }
             if (token != previewToken) return@launch
             result.fold(

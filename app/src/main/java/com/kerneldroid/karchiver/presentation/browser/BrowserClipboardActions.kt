@@ -3,7 +3,7 @@ package com.kerneldroid.karchiver.presentation.browser
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
-import androidx.core.content.FileProvider
+import com.kerneldroid.karchiver.data.safeFileProviderUri
 import androidx.lifecycle.viewModelScope
 import com.kerneldroid.karchiver.R
 import com.kerneldroid.karchiver.data.BatchRenameItem
@@ -779,7 +779,7 @@ private fun shareFile(
         rawMime
     }
     val uri = try {
-        FileProvider.getUriForFile(context, "${context.packageName}.provider", file)
+        safeFileProviderUri(context, file)
     } catch (_: Exception) {
         return false
     }

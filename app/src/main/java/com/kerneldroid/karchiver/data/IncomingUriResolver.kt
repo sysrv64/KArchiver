@@ -3,6 +3,8 @@ package com.kerneldroid.karchiver.data
 import android.content.ContentResolver
 import android.content.ContentUris
 import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -11,26 +13,33 @@ import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.system.Os
 import android.system.OsConstants
+import androidx.core.content.FileProvider
 import java.io.File
 import java.io.InputStream
 import java.nio.file.Files
 import java.nio.file.StandardOpenOption
 import kotlinx.coroutines.CancellationException
 
+fun safeFileProviderUri(context: Context, file: File): Uri {
+    if (IncomingUriResolver.isInsideProtectedDataDir(file, context, allowedSubdir = context.cacheDir)) {
+        throw SecurityException("Refusing to expose private app data")
+    }
+    return FileProvider.getUriForFile(context, "${context.packageName}.provider", file)
+}
+
 object IncomingUriResolver {
 
     internal const val MAX_CACHE_COPY_BYTES: Long = 4L * 1024L * 1024L * 1024L
 
     fun resolve(context: Context, uri: Uri): File? {
-        val dataDir = context.dataDir
         return when (uri.scheme?.lowercase()) {
             "file" -> uri.path?.let { File(it) }?.takeIf {
-                it.exists() && !isInsideAppDataDir(it, dataDir)
+                it.exists() && !isInsideProtectedDataDir(it, context) && opensAsRegularFile(it)
             }
             "content" -> {
                 val resolved = resolveContentPath(context, uri)
                 when {
-                    resolved != null && isInsideAppDataDir(resolved, dataDir) -> null
+                    resolved != null && isInsideProtectedDataDir(resolved, context) -> null
                     // A provider's descriptor may name a file that the app UID
                     // can stat but cannot open. Keep the granted URI route and
                     // its bounded private copy rather than an unusable path.
@@ -40,6 +49,32 @@ object IncomingUriResolver {
             }
             else -> null
         }
+    }
+
+    internal fun isInsideProtectedDataDir(
+        file: File,
+        context: Context,
+        allowedSubdir: File? = null
+    ): Boolean {
+        if (isInsideAppDataDir(file, context.dataDir, allowedSubdir)) return true
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            val deviceProtectedDataDir = runCatching {
+                context.createDeviceProtectedStorageContext().dataDir
+            }.getOrNull()
+            if (isInsideAppDataDir(file, deviceProtectedDataDir, allowedSubdir)) return true
+        }
+        return false
+    }
+
+    private fun hasReadableUriAccess(context: Context, uri: Uri): Boolean {
+        val granted = runCatching {
+            context.checkCallingOrSelfUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) ==
+                PackageManager.PERMISSION_GRANTED
+        }.getOrDefault(false)
+        if (granted) return true
+        return runCatching {
+            context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { true } ?: false
+        }.getOrDefault(false)
     }
 
     private fun opensAsRegularFile(file: File): Boolean = runCatching {
@@ -78,6 +113,7 @@ object IncomingUriResolver {
 
     internal fun resolveContentPath(context: Context, uri: Uri): File? {
         resolveViaProcFd(context.contentResolver, uri)?.let { return it }
+        if (!hasReadableUriAccess(context, uri)) return null
         resolveDocumentUri(context, uri)?.let { return it }
         resolveMediaDataColumn(context.contentResolver, uri, null, null)?.let { return it }
         resolveFileProviderPath(context, uri)?.let { return it }
@@ -167,7 +203,7 @@ object IncomingUriResolver {
             }
             "com.android.providers.downloads.documents" -> {
                 if (docId.startsWith("raw:")) {
-                    return File(docId.removePrefix("raw:")).takeIf { it.isFile }
+                    return resolveDownloadsRawPath(docId)
                 }
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && (docId.startsWith("msf:") || docId.startsWith("msd:"))) {
                     val mediaId = docId.substringAfter(':').toLongOrNull()
@@ -318,6 +354,15 @@ object IncomingUriResolver {
             if (candidate.isFile) return candidate
         }
         return null
+    }
+
+    internal fun resolveDownloadsRawPath(docId: String): File? {
+        if (!docId.startsWith("raw:")) return null
+        val raw = docId.removePrefix("raw:")
+        if (raw.isEmpty() || !raw.startsWith('/') || raw.split('/', '\\').any { it == ".." }) {
+            return null
+        }
+        return File(raw).takeIf { it.isFile }
     }
 
     internal fun resolveDownloadsFallbackFile(

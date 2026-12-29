@@ -136,13 +136,35 @@ class IncomingUriResolverTest {
     @Test
     fun isInsideAppDataDirRejectsIncomingCacheByDefault() {
         val dataDir = tempFolder.newFolder("app_data")
+        val cacheDir = File(dataDir, "cache").apply { mkdirs() }
         val incomingFile = File(dataDir, "cache/incoming/uuid/secret.zip").apply {
             parentFile?.mkdirs()
             writeText("cached")
         }
+        val dbFile = File(dataDir, "databases/history.db").apply {
+            parentFile?.mkdirs()
+            writeText("db")
+        }
         val externalFile = tempFolder.newFile("external.zip")
 
         assertTrue(IncomingUriResolver.isInsideAppDataDir(incomingFile, dataDir))
+        assertFalse(IncomingUriResolver.isInsideAppDataDir(incomingFile, dataDir, allowedSubdir = cacheDir))
+        assertTrue(IncomingUriResolver.isInsideAppDataDir(dbFile, dataDir, allowedSubdir = cacheDir))
         assertFalse(IncomingUriResolver.isInsideAppDataDir(externalFile, dataDir))
+    }
+
+    @Test
+    fun resolveDownloadsRawPathRejectsTraversalAndRelativePaths() {
+        val dir = tempFolder.newFolder("raw_dl")
+        val valid = File(dir, "ok.zip").apply { writeText("ok") }
+
+        assertEquals(
+            valid.canonicalFile,
+            IncomingUriResolver.resolveDownloadsRawPath("raw:${valid.absolutePath}")?.canonicalFile
+        )
+        assertNull(IncomingUriResolver.resolveDownloadsRawPath("raw:"))
+        assertNull(IncomingUriResolver.resolveDownloadsRawPath("raw:relative/ok.zip"))
+        assertNull(IncomingUriResolver.resolveDownloadsRawPath("raw:${dir.absolutePath}/../${dir.name}/ok.zip"))
+        assertNull(IncomingUriResolver.resolveDownloadsRawPath("msf:123"))
     }
 }

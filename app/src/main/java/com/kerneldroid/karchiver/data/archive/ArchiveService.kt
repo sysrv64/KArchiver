@@ -19,6 +19,7 @@ import com.kerneldroid.karchiver.data.FileSystemRepository
 import com.kerneldroid.karchiver.data.MediaScanHelper
 import com.kerneldroid.karchiver.data.RustBridge
 import com.kerneldroid.karchiver.data.SettingsRepository
+import com.kerneldroid.karchiver.data.log.KLog
 import com.kerneldroid.karchiver.data.elevation.elevationEngineFor
 import com.kerneldroid.karchiver.data.lowspace.moltPrivateJournalDirectory
 import com.kerneldroid.karchiver.data.lowspace.ordinaryArchiveMayExtract
@@ -35,6 +36,7 @@ import com.kerneldroid.karchiver.data.storage.SafGrants
 import com.kerneldroid.karchiver.data.storage.loadAppVolumes
 import java.io.File
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.DelicateCoroutinesApi
@@ -150,7 +152,10 @@ class ArchiveService : Service() {
         var lastTotal: Long = 0L
     }
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val serviceExceptionHandler = CoroutineExceptionHandler { _, t ->
+        KLog.e("ArchiveService", "Uncaught coroutine error", t)
+    }
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + serviceExceptionHandler)
     private val lock = Any()
     private val queue = ArrayDeque<Long>()
     private val specs = HashMap<Long, OpSpec>()
@@ -312,6 +317,7 @@ class ArchiveService : Service() {
 
     private suspend fun runTask(spec: OpSpec) {
         val id = spec.taskId
+        var finished = false
         synchronized(lock) {
             stallTrackers[id] = StallTracker(SystemClock.elapsedRealtime())
             speedWindows[id] = ArrayDeque()
@@ -322,6 +328,7 @@ class ArchiveService : Service() {
                 !TaskManager.isActive(id)
             if (preCancelled) {
                 finishTask(spec, OpOutcome.Cancelled)
+                finished = true
                 return
             }
             var outcome: OpOutcome = try {
@@ -340,7 +347,17 @@ class ArchiveService : Service() {
                 outcome = OpOutcome.Failed(getString(R.string.archive_stalled))
             }
             finishTask(spec, outcome)
+            finished = true
         } finally {
+            if (!finished && TaskManager.isActive(id)) {
+                runCatching {
+                    TaskManager.markFinished(
+                        id,
+                        TaskStatus.FAILED,
+                        getString(R.string.archive_operation_failed)
+                    )
+                }
+            }
             PasswordVault.wipe(id)
             TaskManager.clearStaging(id)
             TaskManager.clearLiveProgress(id)

@@ -103,7 +103,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.core.content.FileProvider
+import com.kerneldroid.karchiver.data.safeFileProviderUri
 import androidx.core.graphics.drawable.toBitmap
 import com.kerneldroid.karchiver.presentation.components.AdaptiveActionSurface
 import com.kerneldroid.karchiver.R
@@ -1210,7 +1210,7 @@ suspend fun prepareFileForExternal(
     val directlyShareable = !restrictedAndroid &&
         runCatching { file.canRead() }.getOrDefault(false) &&
         runCatching {
-            FileProvider.getUriForFile(context, "${context.packageName}.provider", file)
+            safeFileProviderUri(context, file)
         }.isSuccess
     if (directlyShareable) return@withContext Result.success(file)
     if (stageFile != null) return@withContext stageFile(file)
@@ -1248,7 +1248,7 @@ fun shareFiles(context: Context, files: List<File>): Result<Unit> = runCatching 
     }
     if (files.any { it.isDirectory }) error("Cannot share folders")
     if (files.size == 1) {
-        val uri = FileProvider.getUriForFile(context, "${context.packageName}.provider", files.first())
+        val uri = safeFileProviderUri(context, files.first())
         val intent = Intent(Intent.ACTION_SEND)
             .setType(context.contentResolver.getType(uri) ?: "*/*")
             .putExtra(Intent.EXTRA_STREAM, uri)
@@ -1257,7 +1257,7 @@ fun shareFiles(context: Context, files: List<File>): Result<Unit> = runCatching 
         return@runCatching
     }
     val uris = ArrayList(files.map {
-        FileProvider.getUriForFile(context, "${context.packageName}.provider", it)
+        safeFileProviderUri(context, it)
     })
     val intent = Intent(Intent.ACTION_SEND_MULTIPLE)
         .setType("*/*")
@@ -1302,7 +1302,7 @@ suspend fun queryOpenWith(
             file
         }
         val uri = runCatching {
-            FileProvider.getUriForFile(context, "${context.packageName}.provider", target)
+            safeFileProviderUri(context, target)
         }.getOrNull() ?: return@withContext emptyList()
         val pm = context.packageManager
         fun query(type: String) = pm.queryIntentActivities(
@@ -1367,7 +1367,7 @@ fun launchOpenWith(
             context.startActivity(settings)
             return@runCatching
         }
-        val uri = FileProvider.getUriForFile(context, "${context.packageName}.provider", file)
+        val uri = safeFileProviderUri(context, file)
         val intent = Intent(Intent.ACTION_VIEW)
             .setDataAndType(uri, mime)
             .setClassName(app.activityInfo.packageName, app.activityInfo.name)

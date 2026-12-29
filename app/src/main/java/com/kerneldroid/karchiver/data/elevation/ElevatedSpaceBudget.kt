@@ -31,8 +31,9 @@ private fun pinSpaceDirectory(path: String): Pair<ParcelFileDescriptor, Boolean>
                 if (!OsConstants.S_ISDIR(Os.fstat(next).st_mode)) return null
                 ParcelFileDescriptor.dup(next)
             } finally { Os.close(next) }
-            parent.close()
+            val prev = parent
             parent = child
+            prev.close()
         }
         transferred = true
         return parent to false

@@ -1,19 +1,29 @@
 package com.kerneldroid.karchiver.data
 
 import android.content.Context
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
+import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.kerneldroid.karchiver.data.log.KLog
+import java.io.IOException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
 import com.kerneldroid.karchiver.data.elevation.ElevatedScopes
 import kotlinx.coroutines.flow.map
 
-private val Context.dataStore by preferencesDataStore(name = "karchiver_settings")
+private val Context.dataStore by preferencesDataStore(
+    name = "karchiver_settings",
+    corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() }
+)
 
 enum class ThemeMode { SYSTEM, LIGHT, DARK, OLED }
 
@@ -202,7 +212,26 @@ class SettingsRepository(private val appContext: Context) {
         val SEARCH_HISTORY = stringPreferencesKey("search_history")
     }
 
-    val favoriteOrder: Flow<List<String>> = appContext.dataStore.data.map { p ->
+    private val safeData: Flow<Preferences> = appContext.dataStore.data.catch { e ->
+        if (e is IOException) {
+            KLog.w("SettingsRepository", "DataStore read failed", e)
+            emit(emptyPreferences())
+        } else {
+            throw e
+        }
+    }
+
+    private suspend fun safeEdit(transform: suspend (MutablePreferences) -> Unit) {
+        try {
+            appContext.dataStore.edit(transform)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: IOException) {
+            KLog.w("SettingsRepository", "DataStore write failed", e)
+        }
+    }
+
+    val favoriteOrder: Flow<List<String>> = safeData.map { p ->
         favoriteOrderOf(p)
     }
 
@@ -210,7 +239,7 @@ class SettingsRepository(private val appContext: Context) {
 
     suspend fun toggleFavorite(path: String): Boolean {
         var added = false
-        appContext.dataStore.edit { p ->
+        safeEdit { p ->
             val current = favoriteOrderOf(p)
             added = !current.contains(path)
             p[Keys.FAVORITE_ORDER] = (if (added) current + path else current - path).joinToString("\n")
@@ -218,13 +247,13 @@ class SettingsRepository(private val appContext: Context) {
         return added
     }
 
-    suspend fun removeFavorite(path: String) = appContext.dataStore.edit { p ->
+    suspend fun removeFavorite(path: String) = safeEdit { p ->
         p[Keys.FAVORITE_ORDER] = favoriteOrderOf(p).filter { it != path }.joinToString("\n")
     }
 
     suspend fun addFavorites(paths: Collection<String>): Int {
         var added = 0
-        appContext.dataStore.edit { p ->
+        safeEdit { p ->
             val current = favoriteOrderOf(p)
             val existing = current.toSet()
             val toAdd = paths.filter { it.isNotBlank() && it !in existing }.distinct()
@@ -239,7 +268,7 @@ class SettingsRepository(private val appContext: Context) {
     suspend fun removeFavorites(paths: Collection<String>): Int {
         val removeSet = paths.toSet()
         var removed = 0
-        appContext.dataStore.edit { p ->
+        safeEdit { p ->
             val current = favoriteOrderOf(p)
             val remaining = current.filter { it !in removeSet }
             removed = current.size - remaining.size
@@ -255,7 +284,7 @@ class SettingsRepository(private val appContext: Context) {
         val targetSet = targets.toSet()
         var added = 0
         var removed = 0
-        appContext.dataStore.edit { p ->
+        safeEdit { p ->
             val current = favoriteOrderOf(p)
             val existing = current.toSet()
             val toAdd = targets.filter { it !in existing }
@@ -267,7 +296,7 @@ class SettingsRepository(private val appContext: Context) {
         return added to removed
     }
 
-    suspend fun setFavoriteOrder(paths: List<String>) = appContext.dataStore.edit { p ->
+    suspend fun setFavoriteOrder(paths: List<String>) = safeEdit { p ->
         p[Keys.FAVORITE_ORDER] = paths.map { it.trim() }.filter { it.isNotEmpty() }.distinct().joinToString("\n")
     }
 
@@ -278,7 +307,7 @@ class SettingsRepository(private val appContext: Context) {
         return p[Keys.FAVORITES]?.filter { it.isNotEmpty() }?.sorted() ?: emptyList()
     }
 
-    val recentFolders: Flow<List<String>> = appContext.dataStore.data.map { p ->
+    val recentFolders: Flow<List<String>> = safeData.map { p ->
         p[Keys.RECENT_FOLDERS]
             ?.split("\n")
             ?.map { it.trim() }
@@ -286,7 +315,7 @@ class SettingsRepository(private val appContext: Context) {
             ?: emptyList()
     }
 
-    suspend fun pushRecentFolder(path: String) = appContext.dataStore.edit { p ->
+    suspend fun pushRecentFolder(path: String) = safeEdit { p ->
         val updated = (listOf(path) + (p[Keys.RECENT_FOLDERS]
             ?.split("\n")
             ?.map { it.trim() }
@@ -297,7 +326,7 @@ class SettingsRepository(private val appContext: Context) {
         p[Keys.RECENT_FOLDERS] = updated.joinToString("\n")
     }
 
-    val settings: Flow<AppSettings> = appContext.dataStore.data.map { p ->
+    val settings: Flow<AppSettings> = safeData.map { p ->
         AppSettings(
             openLastFolder = p[Keys.OPEN_LAST_FOLDER] ?: true,
             dualMode = p[Keys.DUAL_MODE] ?: false,
@@ -363,139 +392,139 @@ class SettingsRepository(private val appContext: Context) {
     }
 
     suspend fun setCompactBrowserRows(value: Boolean) =
-        appContext.dataStore.edit { it[Keys.COMPACT_BROWSER_ROWS] = value }
+        safeEdit { it[Keys.COMPACT_BROWSER_ROWS] = value }
 
     suspend fun setDualMode(value: Boolean) =
-        appContext.dataStore.edit { it[Keys.DUAL_MODE] = value }
+        safeEdit { it[Keys.DUAL_MODE] = value }
 
     suspend fun setSmartBrowserScroll(value: Boolean) =
-        appContext.dataStore.edit { it[Keys.SMART_BROWSER_SCROLL] = value }
+        safeEdit { it[Keys.SMART_BROWSER_SCROLL] = value }
 
     suspend fun setOpenLastFolder(value: Boolean) =
-        appContext.dataStore.edit { it[Keys.OPEN_LAST_FOLDER] = value }
+        safeEdit { it[Keys.OPEN_LAST_FOLDER] = value }
 
     suspend fun setUseKarchiverTextDefault(value: Boolean) =
-        appContext.dataStore.edit { it[Keys.USE_KARCHIVER_TEXT_DEFAULT] = value }
+        safeEdit { it[Keys.USE_KARCHIVER_TEXT_DEFAULT] = value }
 
     suspend fun setSaveIncomingArchives(value: Boolean) =
-        appContext.dataStore.edit { it[Keys.SAVE_INCOMING_ARCHIVES] = value }
+        safeEdit { it[Keys.SAVE_INCOMING_ARCHIVES] = value }
 
     suspend fun setLowSpaceZipEnabled(value: Boolean) =
-        appContext.dataStore.edit { it[Keys.LOW_SPACE_ZIP_ENABLED] = value }
+        safeEdit { it[Keys.LOW_SPACE_ZIP_ENABLED] = value }
 
     suspend fun setHideHidden(value: Boolean) =
-        appContext.dataStore.edit { it[Keys.HIDE_HIDDEN] = value }
+        safeEdit { it[Keys.HIDE_HIDDEN] = value }
 
-    suspend fun setLastPath(value: String?) = appContext.dataStore.edit { p ->
+    suspend fun setLastPath(value: String?) = safeEdit { p ->
         if (value == null) p.remove(Keys.LAST_PATH) else p[Keys.LAST_PATH] = value
     }
 
     suspend fun setThemeMode(value: ThemeMode) =
-        appContext.dataStore.edit { it[Keys.THEME_MODE] = value.name }
+        safeEdit { it[Keys.THEME_MODE] = value.name }
 
-    suspend fun setDynamicColor(value: Boolean) = appContext.dataStore.edit { p ->
+    suspend fun setDynamicColor(value: Boolean) = safeEdit { p ->
         p[Keys.DYNAMIC_COLOR] = value
         if (value) p.remove(Keys.SEED_COLOR)
     }
 
-    suspend fun setSeedColor(argb: Long) = appContext.dataStore.edit { p ->
+    suspend fun setSeedColor(argb: Long) = safeEdit { p ->
         p[Keys.SEED_COLOR] = argb
         p[Keys.DYNAMIC_COLOR] = false
     }
 
     suspend fun setDefaultSort(value: SortBy) =
-        appContext.dataStore.edit { it[Keys.DEFAULT_SORT] = value.name }
+        safeEdit { it[Keys.DEFAULT_SORT] = value.name }
 
     suspend fun setDefaultTypeFilter(value: TypeFilter) =
-        appContext.dataStore.edit { it[Keys.DEFAULT_TYPE_FILTER] = value.name }
+        safeEdit { it[Keys.DEFAULT_TYPE_FILTER] = value.name }
 
     suspend fun setDefaultView(value: String) =
-        appContext.dataStore.edit { it[Keys.DEFAULT_VIEW] = value }
+        safeEdit { it[Keys.DEFAULT_VIEW] = value }
 
     suspend fun setDefaultAscending(value: Boolean) =
-        appContext.dataStore.edit { it[Keys.DEFAULT_ASCENDING] = value }
+        safeEdit { it[Keys.DEFAULT_ASCENDING] = value }
 
     suspend fun setFoldersFirst(value: Boolean) =
-        appContext.dataStore.edit { it[Keys.FOLDERS_FIRST] = value }
+        safeEdit { it[Keys.FOLDERS_FIRST] = value }
 
     suspend fun setConfirmDelete(value: Boolean) =
-        appContext.dataStore.edit { it[Keys.CONFIRM_DELETE] = value }
+        safeEdit { it[Keys.CONFIRM_DELETE] = value }
 
-    suspend fun setDrawerTabs(ids: List<String>) = appContext.dataStore.edit { p ->
+    suspend fun setDrawerTabs(ids: List<String>) = safeEdit { p ->
         p[Keys.DRAWER_TABS] = ids.map { it.trim() }.filter { it.isNotEmpty() }.distinct().joinToString("\n")
     }
 
-    suspend fun resetAll(keepDrawerGuide: Boolean = false) = appContext.dataStore.edit { p ->
+    suspend fun resetAll(keepDrawerGuide: Boolean = false) = safeEdit { p ->
         p.clear()
         if (keepDrawerGuide) {
             p[Keys.DRAWER_GUIDE_COMPLETED] = true
         }
     }
 
-    suspend fun setDrawerGuideCompleted(value: Boolean) = appContext.dataStore.edit {
+    suspend fun setDrawerGuideCompleted(value: Boolean) = safeEdit {
         it[Keys.DRAWER_GUIDE_COMPLETED] = value
     }
 
-    suspend fun setBetaDisclaimerAccepted(value: Boolean) = appContext.dataStore.edit {
+    suspend fun setBetaDisclaimerAccepted(value: Boolean) = safeEdit {
         it[Keys.BETA_DISCLAIMER_ACCEPTED] = value
     }
 
     suspend fun setElevationMode(value: String) =
-        appContext.dataStore.edit {
+        safeEdit {
             it[Keys.ELEVATION_MODE] = value
             it.remove(Keys.NIGHTZUKU_ENABLED)
         }
 
     suspend fun setElevatedAndroidData(value: Boolean) =
-        appContext.dataStore.edit { it[Keys.ELEVATED_ANDROID_DATA] = value }
+        safeEdit { it[Keys.ELEVATED_ANDROID_DATA] = value }
 
     suspend fun setElevatedSystemPaths(value: Boolean) =
-        appContext.dataStore.edit {
+        safeEdit {
             it[Keys.ELEVATED_SYSTEM_PATHS] = value
             it[Keys.SYSTEM_BROWSING] = value
         }
 
     suspend fun setElevatedWriteAccess(value: Boolean) =
-        appContext.dataStore.edit { it[Keys.ELEVATED_WRITE_ACCESS] = value }
+        safeEdit { it[Keys.ELEVATED_WRITE_ACCESS] = value }
 
     suspend fun setElevatedExcludeFromSearch(value: Boolean) =
-        appContext.dataStore.edit { it[Keys.ELEVATED_EXCLUDE_FROM_SEARCH] = value }
+        safeEdit { it[Keys.ELEVATED_EXCLUDE_FROM_SEARCH] = value }
 
     suspend fun setSafAutoFallback(value: Boolean) =
-        appContext.dataStore.edit { it[Keys.SAF_AUTO_FALLBACK] = value }
+        safeEdit { it[Keys.SAF_AUTO_FALLBACK] = value }
 
     suspend fun setSeeDevicesInUi(value: Boolean) =
-        appContext.dataStore.edit { it[Keys.SEE_DEVICES_IN_UI] = value }
+        safeEdit { it[Keys.SEE_DEVICES_IN_UI] = value }
 
     suspend fun setAutoRefresh(value: Boolean) =
-        appContext.dataStore.edit { it[Keys.AUTO_REFRESH] = value }
+        safeEdit { it[Keys.AUTO_REFRESH] = value }
 
     suspend fun setSystemBrowsing(value: Boolean) =
-        appContext.dataStore.edit {
+        safeEdit {
             it[Keys.SYSTEM_BROWSING] = value
             it[Keys.ELEVATED_SYSTEM_PATHS] = value
         }
 
     suspend fun setEqualShapes(value: Boolean) =
-        appContext.dataStore.edit { it[Keys.EQUAL_SHAPES] = value }
+        safeEdit { it[Keys.EQUAL_SHAPES] = value }
 
     suspend fun setCopyPathQuotes(value: Boolean) =
-        appContext.dataStore.edit { it[Keys.COPY_PATH_QUOTES] = value }
+        safeEdit { it[Keys.COPY_PATH_QUOTES] = value }
 
     suspend fun setSearchInContent(value: Boolean) =
-        appContext.dataStore.edit { it[Keys.SEARCH_IN_CONTENT] = value }
+        safeEdit { it[Keys.SEARCH_IN_CONTENT] = value }
 
     suspend fun setSearchInArchives(value: Boolean) =
-        appContext.dataStore.edit { it[Keys.SEARCH_IN_ARCHIVES] = value }
+        safeEdit { it[Keys.SEARCH_IN_ARCHIVES] = value }
 
     suspend fun setSearchCaseSensitive(value: Boolean) =
-        appContext.dataStore.edit { it[Keys.SEARCH_CASE_SENSITIVE] = value }
+        safeEdit { it[Keys.SEARCH_CASE_SENSITIVE] = value }
 
     suspend fun setSearchMaxScanMb(value: Int) =
-        appContext.dataStore.edit { it[Keys.SEARCH_MAX_SCAN_MB] = value }
+        safeEdit { it[Keys.SEARCH_MAX_SCAN_MB] = value }
 
     suspend fun setDefaultCompressFormat(value: CompressFormat) =
-        appContext.dataStore.edit { it[Keys.DEFAULT_COMPRESS_FORMAT] = value.name }
+        safeEdit { it[Keys.DEFAULT_COMPRESS_FORMAT] = value.name }
 
     suspend fun setCompressionLevel(format: CompressFormat, level: Int) {
         val key = when (format) {
@@ -509,28 +538,28 @@ class SettingsRepository(private val appContext: Context) {
             CompressFormat.RAR -> Keys.RAR_COMPRESSION_LEVEL
         }
         val clamped = CompressionLevels.clamp(format, level)
-        appContext.dataStore.edit { it[key] = clamped }
+        safeEdit { it[key] = clamped }
     }
 
     suspend fun hideMissingHomeFolderPrompts() {
-        appContext.dataStore.edit { it[Keys.HIDE_MISSING_HOME_FOLDERS] = true }
+        safeEdit { it[Keys.HIDE_MISSING_HOME_FOLDERS] = true }
     }
 
     suspend fun setFavoritesCollapsed(value: Boolean) =
-        appContext.dataStore.edit { it[Keys.FAVORITES_COLLAPSED] = value }
+        safeEdit { it[Keys.FAVORITES_COLLAPSED] = value }
 
-    suspend fun setBarLifted(value: Boolean) = appContext.dataStore.edit { it[Keys.BAR_LIFTED] = value }
+    suspend fun setBarLifted(value: Boolean) = safeEdit { it[Keys.BAR_LIFTED] = value }
 
-    suspend fun setTranslucentFab(value: Boolean) = appContext.dataStore.edit { it[Keys.TRANSLUCENT_FAB] = value }
+    suspend fun setTranslucentFab(value: Boolean) = safeEdit { it[Keys.TRANSLUCENT_FAB] = value }
 
-    suspend fun setMicroAnimations(value: Boolean) = appContext.dataStore.edit { it[Keys.MICRO_ANIMATIONS] = value }
+    suspend fun setMicroAnimations(value: Boolean) = safeEdit { it[Keys.MICRO_ANIMATIONS] = value }
 
 
-    suspend fun setApkSvgPreviews(value: Boolean) = appContext.dataStore.edit { it[Keys.APK_SVG_PREVIEWS] = value }
+    suspend fun setApkSvgPreviews(value: Boolean) = safeEdit { it[Keys.APK_SVG_PREVIEWS] = value }
 
-    suspend fun setQuickIconSelect(value: Boolean) = appContext.dataStore.edit { it[Keys.QUICK_ICON_SELECT] = value }
+    suspend fun setQuickIconSelect(value: Boolean) = safeEdit { it[Keys.QUICK_ICON_SELECT] = value }
 
-    suspend fun addSearchHistory(query: String) = appContext.dataStore.edit { p ->
+    suspend fun addSearchHistory(query: String) = safeEdit { p ->
         val current = parseSearchHistory(p[Keys.SEARCH_HISTORY])
         val updated = updateSearchHistory(current, query)
         if (updated != current) {
@@ -538,7 +567,7 @@ class SettingsRepository(private val appContext: Context) {
         }
     }
 
-    suspend fun clearSearchHistory() = appContext.dataStore.edit { p ->
+    suspend fun clearSearchHistory() = safeEdit { p ->
         p.remove(Keys.SEARCH_HISTORY)
     }
 

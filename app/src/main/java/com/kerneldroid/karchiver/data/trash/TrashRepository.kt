@@ -1,6 +1,7 @@
 package com.kerneldroid.karchiver.data.trash
 
 import android.content.Context
+import android.database.sqlite.SQLiteException
 import com.kerneldroid.karchiver.R
 import com.kerneldroid.karchiver.data.CopyItem
 import com.kerneldroid.karchiver.data.FileItem
@@ -308,7 +309,17 @@ class TrashRepository private constructor(
         }
         val fallbackRoot = privateTrashRoot(appContext.filesDir)
         roots.add(appContext.filesDir to fallbackRoot)
-        val existing = dao.allOnce()
+        val existing = try {
+            dao.allOnce()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: SQLiteException) {
+            KLog.w(TAG, "reconcileFromDisk failed to read DAO", e)
+            return@mutate 0
+        } catch (e: IOException) {
+            KLog.w(TAG, "reconcileFromDisk I/O failure", e)
+            return@mutate 0
+        }
         val existingIds = existing.mapTo(HashSet(existing.size)) { it.id }
         val existingPaths = existing.mapTo(HashSet(existing.size)) { it.storedPath }
         val scan = scanDiskTrashEntries(
@@ -317,7 +328,13 @@ class TrashRepository private constructor(
             existingStoredPaths = existingPaths
         )
         for (entry in scan.recovered) {
-            withContext(NonCancellable) { dao.insert(entry) }
+            try {
+                withContext(NonCancellable) { dao.insert(entry) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: SQLiteException) {
+                KLog.w(TAG, "reconcileFromDisk failed to insert recovered entry", e)
+            }
         }
         for (staleDir in scan.staleEntryDirs) {
             // Best-effort metadata cleanup must not race an active cut.
@@ -363,7 +380,17 @@ class TrashRepository private constructor(
 
     suspend fun empty(elevated: ElevatedFS? = null): Result<Int> = withContext(Dispatchers.IO) {
         reconcileFromDisk(elevated)
-        val all = dao.allOnce()
+        val all = try {
+            dao.allOnce()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (e is SQLiteException || e is IOException) {
+                KLog.w(TAG, "empty failed to read DAO", e)
+                return@withContext Result.failure(e)
+            }
+            throw e
+        }
         val (deleted, failures) = deletePermanentlyAll(all, elevated)
         if (failures.isEmpty()) {
             Result.success(deleted)
