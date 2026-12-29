@@ -104,6 +104,7 @@ class BrowserViewModel(
     private var inactiveWatcher: DirectoryWatcher? = null
     private var inactiveDebounce: Job? = null
     private var inactiveRevision = 0L
+    private var inactiveNavigationRevision = 0L
     private var paneGeneration = 0L
     internal var clipboardVersion: Long = 0L
         private set
@@ -121,7 +122,7 @@ class BrowserViewModel(
         val pair = _dualBrowser.value
         if (enabled == (pair.inactive != null)) return
         inactiveJob?.cancel()
-        inactiveNavigationJob?.cancel()
+        cancelInactiveNavigation()
         inactiveRevision++
         if (!enabled) {
             _dualBrowser.value = pair.copy(inactive = null)
@@ -168,7 +169,7 @@ class BrowserViewModel(
         cachedDirItems = null
         _refreshing.value = false
         inactiveJob?.cancel()
-        inactiveNavigationJob?.cancel()
+        cancelInactiveNavigation()
         ++inactiveRevision
         val nextEpoch = paired.activeEpoch + 1
         val next = current.withPaneNavigation(inactive).copy(paneEpoch = nextEpoch)
@@ -188,6 +189,7 @@ class BrowserViewModel(
     }
 
     internal fun cancelInactiveNavigation() {
+        ++inactiveNavigationRevision
         inactiveNavigationJob?.cancel()
         inactiveNavigationJob = null
     }
@@ -202,10 +204,12 @@ class BrowserViewModel(
     internal fun navigateInactivePane(pane: BrowserPane, from: File, directory: File): Boolean {
         if (!isInactiveBrowserPane(pane, from) || _state.value.isSelectionMode || conflict.value != null) return false
         cancelInactiveNavigation()
+        val revision = inactiveNavigationRevision
         val policyMode = _state.value.elevationMode
         val policySystemBrowsing = _state.value.systemBrowsing
-        inactiveNavigationJob = viewModelScope.launch {
-            if (!canNavigateTo(directory) || !isInactiveBrowserPane(pane, from) ||
+        inactiveNavigationJob = viewModelScope.launch(Dispatchers.Main) {
+            if (!canNavigateTo(directory) || revision != inactiveNavigationRevision ||
+                !isInactiveBrowserPane(pane, from) ||
                 policyMode != _state.value.elevationMode || policySystemBrowsing != _state.value.systemBrowsing ||
                 _state.value.isSelectionMode || conflict.value != null) return@launch
             val pair = _dualBrowser.value
@@ -1456,7 +1460,7 @@ class BrowserViewModel(
 
     override fun onCleared() {
         inactiveJob?.cancel()
-        inactiveNavigationJob?.cancel()
+        cancelInactiveNavigation()
         undoRedo.clear()
         dismissConflictImpl()
         stopWatching()
