@@ -63,6 +63,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key as composeKey
@@ -123,6 +124,28 @@ import kotlinx.coroutines.launch
 
 private const val SCROLL_TOP_JUMP_THRESHOLD = 12
 private val FabMenuEdgeInset = 16.dp
+
+/** Keep the last settled browse listing independently for each physical pane.
+ * Search results are not observations of the ordinary folder's contents. */
+@Composable
+private fun rememberQuickChipsForPane(pane: BrowserUiState?): Boolean {
+    var previouslyVisible by remember { mutableStateOf(false) }
+    val visible = pane?.let {
+        browserQuickChipsVisible(
+            hasItems = it.items.isNotEmpty(),
+            hasQuickFilter = it.quickFilter != null,
+            hasAccessIssue = it.accessIssue != null,
+            loading = it.isLoading,
+            previouslyVisible = previouslyVisible
+        )
+    } ?: false
+    SideEffect {
+        if (pane == null || (!pane.isLoading && pane.query.isBlank())) {
+            previouslyVisible = visible
+        }
+    }
+    return visible
+}
 
 @Composable
 fun BrowserScreen(
@@ -328,6 +351,9 @@ fun BrowserScreen(
     val aMemory = remember { BrowserScrollMemory() }
     val bMemory = remember { BrowserScrollMemory() }
     val activeA = pair.active == BrowserPane.A
+    val quickChipsA = rememberQuickChipsForPane(if (activeA) state else pair.inactive)
+    val quickChipsB = rememberQuickChipsForPane(if (activeA) pair.inactive else state)
+    val quickChipsVisible = if (activeA) quickChipsA else quickChipsB
     val listState = if (activeA) aList else bList
     val gridState = if (activeA) aGrid else bGrid
     val tabletGridState = if (activeA) aTablet else bTablet
@@ -718,7 +744,7 @@ fun BrowserScreen(
     ) { padding ->
         val chipMode = when {
             state.accessIssue != null -> 2
-            !searchActive && state.items.isEmpty() && state.quickFilter == null -> 2
+            !searchActive && !quickChipsVisible -> 2
             !searchActive -> 0 // Universal quick-filter chips
             state.query.isBlank() && searchHistory.isNotEmpty() -> 1 // Search history chips
             else -> 2 // Collapsed during active search query
@@ -877,9 +903,6 @@ fun BrowserScreen(
                     showLoadingUi = false
                 }
             }
-            if (showLoadingUi && !state.searchDeep) {
-                LinearWavyProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 6.dp))
-            }
             val searchHeader = rememberSiftHeaderPresentation(state)
             val hasSearchStatus = searchHeader.composed
             val connectSearchHeader = siftHeaderJoinsNextRow(hasSearchStatus,
@@ -1036,11 +1059,10 @@ fun BrowserScreen(
                         val upAction: (() -> Unit)? = if (vm.canGoUp()) { { if (activeRowsStillCurrent()) vm.navigateUp() } } else null
                         val accessIssue = state.accessIssue
                         when {
-                            !hasSearchStatus && state.items.isEmpty() && (showLoadingUi || (state.isLoading && state.searchDeep)) -> {
-                            }
-                            !hasSearchStatus && state.items.isEmpty() && upAction == null && accessIssue != null ->
+                            !hasSearchStatus && state.items.isEmpty() && state.isLoading && state.searchDeep -> Unit
+                            !hasSearchStatus && !state.isLoading && state.items.isEmpty() && upAction == null && accessIssue != null ->
                                 AccessBlockedState(issue = accessIssue)
-                            !hasSearchStatus && state.items.isEmpty() && upAction == null -> Column(Modifier.fillMaxSize()) {
+                            !hasSearchStatus && !state.isLoading && state.items.isEmpty() && upAction == null -> Column(Modifier.fillMaxSize()) {
                                 if (listHeaderContent != null) {
                                     Box(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)) {
                                         listHeaderContent()
@@ -1080,6 +1102,14 @@ fun BrowserScreen(
                                 contextActions = itemContextActions,
                                 onDropUris = handleDropUris,
                                 flashingFilePath = flashingFilePath
+                            )
+                        }
+                        // Keep the same scrolling host and measure on every ordinary
+                        // navigation frame. The existing delayed indicator overlays
+                        // the list's top inset rather than pushing/recreating its header.
+                        if (state.isLoading && showLoadingUi && !state.searchDeep && !refreshing) {
+                            LinearWavyProgressIndicator(
+                                Modifier.align(Alignment.TopCenter).fillMaxWidth().padding(horizontal = 24.dp)
                             )
                         }
                     }
