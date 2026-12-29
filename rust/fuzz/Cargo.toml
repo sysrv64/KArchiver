@@ -1,0 +1,38 @@
+[package]
+name = "karchiver-fuzz"
+version = "0.1.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+karchiver_rs = { path = ".." }
+tempfile = "3.27"
+serde_json = "1"
+
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "pure_contracts"
+path = "fuzz_targets/pure_contracts.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "archive_roundtrip"
+path = "fuzz_targets/archive_roundtrip.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "archive_read"
+path = "fuzz_targets/archive_read.rs"
+test = false
+doc = false
+bench = false

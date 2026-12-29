@@ -1,0 +1,42 @@
+name: Native archive fuzzing
+on:
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: Campaign profile
+        required: true
+        default: release
+        type: choice
+        options: [smoke, release]
+  pull_request:
+    paths:
+      - 'rust/**'
+      - 'tests/fuzz/**'
+      - '.github/workflows/fuzz.yml'
+permissions:
+  contents: read
+concurrency:
+  group: native-fuzz-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  fuzz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    env:
+      PROFILE: ${{ inputs.profile || 'smoke' }}
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install pinned fuzz tools
+        run: |
+          rustup toolchain install nightly-2026-12-28 --profile minimal --component rust-src
+          cargo +nightly-2026-12-28 install cargo-fuzz --version 0.13.2 --locked
+      - name: Run host functional campaigns
+        run: python3 tests/fuzz/run.py --profile "$PROFILE" --output build/fuzz-evidence
+      - name: Preserve synthetic-input evidence
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: native-fuzz-${{ github.run_id }}
+          path: build/fuzz-evidence/
+          if-no-files-found: warn
+          retention-days: 7
