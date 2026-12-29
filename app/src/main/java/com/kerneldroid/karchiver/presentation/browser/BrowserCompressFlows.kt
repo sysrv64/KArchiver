@@ -12,14 +12,15 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
+import com.kerneldroid.karchiver.presentation.components.StableAlertDialog as AlertDialog
+import com.kerneldroid.karchiver.presentation.components.StableDialogScrollColumn
+import com.kerneldroid.karchiver.presentation.components.rememberDialogChildAction
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -49,7 +50,6 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.DialogProperties
 import com.kerneldroid.karchiver.R
 import com.kerneldroid.karchiver.data.CompressFormat
 import com.kerneldroid.karchiver.data.CompressionLevels
@@ -127,16 +127,13 @@ internal fun BrowserCompressFlow(
     val levelSpec = CompressionLevels.spec(format)
 
     AlertDialog(
-        modifier = Modifier.imePadding(),
-        properties = DialogProperties(decorFitsSystemWindows = false),
+        stableWidth = true,
         onDismissRequest = onDismiss,
         icon = { Icon(AppSymbols.Archive, null) },
         title = { Text(stringResource(R.string.browser_compress_title)) },
         text = {
-            Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
+            val pickFolder = rememberDialogChildAction(selectedItems.map { it.file.absolutePath }) { showCompressFolderPicker = true }
+            StableDialogScrollColumn(preferredHeight = 390.dp, spacing = 12.dp) {
                 // Intentional design: keep option chips in a single horizontally scrollable row
                 // with edge fade so the dialog stays vertically compact. Do not wrap with FlowRow.
                 Row(
@@ -173,7 +170,7 @@ internal fun BrowserCompressFlow(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(14.dp))
-                        .clickable { showCompressFolderPicker = true }
+                        .clickable(onClick = pickFolder)
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),

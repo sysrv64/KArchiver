@@ -1,3 +1,5 @@
+@file:OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+
 package com.kerneldroid.karchiver.presentation.browser
 
 import android.content.Context
@@ -11,10 +13,7 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
-import androidx.compose.animation.SizeTransform
-import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.CubicBezierEasing
-import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.shrinkVertically
@@ -27,6 +26,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -35,7 +36,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
+import com.kerneldroid.karchiver.presentation.components.StableAlertDialog as AlertDialog
+import com.kerneldroid.karchiver.presentation.components.StableDialogScrollColumn
+import com.kerneldroid.karchiver.presentation.components.rememberDialogChildAction
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.LinearProgressIndicator
@@ -372,7 +375,7 @@ internal fun BrowserExtractFlows(
             (mode == ExtractDialogMode.OPTIONS || mode == ExtractDialogMode.SPACE_CHECK) &&
             canCheck && inspectSpace === defaultInspectSpace
         RefreshSpaceOnForeground(
-            active = showSpaceCheck && inspectSpace === defaultInspectSpace,
+            active = showSpaceCheck,
             onRefresh = { spaceRefreshTick++ }
         )
         val inspectionRequest = remember(
@@ -1055,18 +1058,17 @@ internal fun BrowserExtractFlows(
             else -> lowSpacePlan?.takeUnless { it.eligible }
         }
 
-        if (draftVolumeFolders != null && !pickingVolumeFolder) {
+        if (draftVolumeFolders != null) {
             val folders = checkNotNull(draftVolumeFolders)
             val scan = currentVolumePreview?.scan
             val paths = (scan as? MoltVolumeFolderSelection.Scan.Ready)?.paths
             AlertDialog(
+                stableWidth = true,
+                stableHeight = 480.dp,
                 onDismissRequest = { draftVolumeFolders = null },
                 title = { Text(stringResource(R.string.low_space_zip_volume_folders_title)) },
                 text = {
-                    Column(
-                        Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
+                    StableDialogScrollColumn(preferredHeight = 360.dp, spacing = 8.dp) {
                         Text(stringResource(R.string.low_space_zip_volume_folders_description))
                         folders.forEachIndexed { index, folder ->
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -1201,6 +1203,8 @@ internal fun BrowserExtractFlows(
         // Preview is a child of these options. Retain destination and other draft choices
         // without stacking a second dialog window above the preview.
         if (!previewVisible) AlertDialog(
+            stableWidth = true,
+            stableHeight = 600.dp,
             onDismissRequest = dismiss@{
                 if (vm.preview.value.file == file) return@dismiss
                 when (mode) {
@@ -1253,15 +1257,16 @@ internal fun BrowserExtractFlows(
             text = {
                 AnimatedContent(
                     targetState = mode,
+                    modifier = Modifier.fillMaxSize(),
                     contentAlignment = Alignment.TopStart,
                     transitionSpec = {
                         if (KArchiverMotion.enabled) {
                             (fadeIn(animationSpec = tween(170, easing = ExtractDialogEasing)) togetherWith
                                 fadeOut(animationSpec = tween(95)))
-                                .using(SizeTransform(clip = true) { _, _ -> KArchiverMotion.dialogSize })
+                                .using(null)
                         } else {
                             (EnterTransition.None togetherWith ExitTransition.None)
-                                .using(SizeTransform(clip = true) { _, _ -> snap() })
+                                .using(null)
                         }
                     },
                     label = "extractDialogMode"
@@ -1304,7 +1309,10 @@ internal fun BrowserExtractFlows(
                         }
 
                         ExtractDialogMode.LOW_SPACE_RUN -> {
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Column(
+                                modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
                                 LowSpaceRunContent(
                                     progress = lowSpaceProgress,
                                     result = lowSpaceResult
@@ -1318,6 +1326,19 @@ internal fun BrowserExtractFlows(
                         }
 
                         ExtractDialogMode.OPTIONS -> {
+                            val pickFolder = rememberDialogChildAction(file.absolutePath to mode) {
+                                if (mode == ExtractDialogMode.OPTIONS) {
+                                    extractDest = ExtractDest.CUSTOM
+                                    showFolderPicker = true
+                                }
+                            }
+                            val openSpaceCheck = rememberDialogChildAction(file.absolutePath to mode) {
+                                if (mode == ExtractDialogMode.OPTIONS) {
+                                    requestedMoltBudget = true
+                                    spaceRefreshTick++
+                                    mode = ExtractDialogMode.SPACE_CHECK
+                                }
+                            }
                             // Keep the scrollable column free of animateContentSize so the dialog
                             // measures all options immediately on open instead of clamping vertically.
                             Column(
@@ -1433,10 +1454,7 @@ internal fun BrowserExtractFlows(
                                         selected = extractDest == ExtractDest.CUSTOM,
                                         title = stringResource(R.string.browser_choose_folder),
                                         subtitle = extractCustomDir?.absolutePath ?: stringResource(R.string.browser_tap_to_pick_folder),
-                                        onSelect = {
-                                            extractDest = ExtractDest.CUSTOM
-                                            showFolderPicker = true
-                                        }
+                                        onSelect = pickFolder
                                     )
 
                                     ExtractOptionVisibility(descriptorSource || needsExistingAccess) {
@@ -1498,11 +1516,7 @@ internal fun BrowserExtractFlows(
                                                         if (checked) extractDeleteAfter = false
                                                     }
                                                 },
-                                                onOpenSpaceCheck = {
-                                                    requestedMoltBudget = true
-                                                    spaceRefreshTick++
-                                                    mode = ExtractDialogMode.SPACE_CHECK
-                                                },
+                                                onOpenSpaceCheck = openSpaceCheck,
                                                 hasPendingJob = canResumeHere && !journalUpdating,
                                                 pendingJobDone = pendingJob?.filesDone ?: 0,
                                                 pendingJobTotal = pendingJob?.filesTotal ?: 0,
@@ -1605,14 +1619,10 @@ internal fun BrowserExtractFlows(
 
                                 val showMoltDetails = useLowSpaceMode && showLowSpaceOption &&
                                     displayLowSpacePlan?.eligible == true
+                                // The visibility transition owns the local size change.
+                                // Do not animate the same content height a second time.
                                 ExtractOptionVisibility(!recoveryPanel && (showMoltDetails || (!isSfx && optionSlots.showDelete))) {
-                                    Column(
-                                        modifier = Modifier.animateContentSize(
-                                            animationSpec = KArchiverMotion.dialogSize,
-                                            alignment = Alignment.TopStart
-                                        ),
-                                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                         if (showMoltDetails) {
                                             if (!descriptorSource && !isSfx && !isSplitPart && !groupedMolt && !displayRetainsMetadata) Row(
                                                 modifier = Modifier
@@ -1719,11 +1729,12 @@ internal fun BrowserExtractFlows(
                         } else {
                             injectedSpaceRefreshEnabled
                         }
+                        val pickFolder = rememberDialogChildAction(file.absolutePath to mode) { showFolderPicker = true }
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
-                            TextButton(onClick = { showFolderPicker = true }) {
+                            TextButton(onClick = pickFolder) {
                                 Text(stringResource(R.string.bridge_choose_folder))
                             }
                             SpaceCheckRefreshButton(enabled = refreshEnabled, onClick = { spaceRefreshTick++ })
@@ -1911,14 +1922,19 @@ internal fun BrowserExtractFlows(
                                     Text(stringResource(R.string.action_close))
                                 }
                             }
-                        } else Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        } else FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End)
+                        ) {
                             if (!isSfx) {
-                                TextButton(onClick = { vm.openPreview(file) }) { Text(stringResource(R.string.browser_preview)) }
-                                TextButton(onClick = {
+                                val openPreview = rememberDialogChildAction(file.absolutePath to mode) { vm.openPreview(file) }
+                                val openVerify = rememberDialogChildAction(file.absolutePath to mode) {
                                     onInlineVerifyChange(true)
                                     mode = ExtractDialogMode.VERIFY
                                     vm.verifyArchive(file)
-                                }) { Text(stringResource(R.string.browser_verify)) }
+                                }
+                                TextButton(onClick = openPreview) { Text(stringResource(R.string.browser_preview)) }
+                                TextButton(onClick = openVerify) { Text(stringResource(R.string.browser_verify)) }
                             }
                             TextButton(onClick = { onPendingExtractChange(null) }) {
                                 Text(stringResource(R.string.action_cancel))

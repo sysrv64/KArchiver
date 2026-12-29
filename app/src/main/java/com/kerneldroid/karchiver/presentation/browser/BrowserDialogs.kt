@@ -24,6 +24,7 @@ import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.TextObfuscationMode
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
+import com.kerneldroid.karchiver.presentation.components.StableAlertDialog as AlertDialog
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -397,6 +398,8 @@ internal fun PreviewSheet(
         shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp),
         containerColor = sheetBandColor
     ) {
+        // Both branches own the same sheet anchor from the first loading frame.
+        val previewViewport = Modifier.fillMaxWidth().fillMaxHeight(0.88f)
         val listing = preview.listing
         if (listing != null && !needsPassword && !preview.isLoading) {
             ArchiveExplorerRoute(
@@ -411,7 +414,7 @@ internal fun PreviewSheet(
                 sortAscending = sortAscending,
                 foldersFirst = foldersFirst,
                 onClose = { hideThen(onDismiss) },
-                modifier = Modifier.fillMaxHeight(0.88f),
+                modifier = previewViewport,
                 onExitToFolder = { folder -> hideThen { onExitToFolder(folder) } }
             )
         } else {
@@ -423,7 +426,7 @@ internal fun PreviewSheet(
                 onUnlock(entered)
             }
             Column(
-                modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
+                modifier = previewViewport.verticalScroll(rememberScrollState())
                     .padding(start = 24.dp, end = 24.dp, bottom = 20.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {

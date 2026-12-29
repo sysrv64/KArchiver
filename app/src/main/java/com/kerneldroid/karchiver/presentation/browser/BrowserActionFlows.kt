@@ -8,9 +8,7 @@ import android.net.Uri
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
-import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.CubicBezierEasing
-import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -20,9 +18,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.AlertDialog
+import com.kerneldroid.karchiver.presentation.components.StableAlertDialog as AlertDialog
+import com.kerneldroid.karchiver.presentation.components.StableNameSupportingText
+import com.kerneldroid.karchiver.presentation.components.StableDialogScrollColumn
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.LinearProgressIndicator
@@ -49,8 +50,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.pluralStringResource
@@ -180,9 +179,10 @@ internal fun BrowserActionFlows(
             submitError != null -> submitError
             else -> null
         }
-        val focusRequester = remember { FocusRequester() }
-        LaunchedEffect(Unit) { focusRequester.requestFocus() }
+        // A user tap, not dialog composition, opens the IME. Keep the filename
+        // selection in the draft without resizing the window during its first enter.
         AlertDialog(
+            stableWidth = true,
             onDismissRequest = { if (!submitting) onRenameFileChange(null) },
             icon = { Icon(AppSymbols.Edit, null) },
             title = { Text(stringResource(R.string.action_rename)) },
@@ -195,10 +195,10 @@ internal fun BrowserActionFlows(
                     },
                     label = { Text(stringResource(R.string.word_name)) },
                     isError = errorText != null,
-                    supportingText = errorText?.let { err -> { Text(err) } },
+                    supportingText = { StableNameSupportingText(errorText) },
                     enabled = !submitting,
                     singleLine = true,
-                    modifier = Modifier.fillMaxWidth().focusRequester(focusRequester)
+                    modifier = Modifier.fillMaxWidth()
                 )
             },
             confirmButton = {
@@ -510,6 +510,8 @@ internal fun BrowserActionFlows(
         val needsVerifyPassword = !isBusy && ((verifyReport?.passwordRequired == true) ||
             verifyError == R.string.browser_password_required || verifyError == R.string.browser_wrong_password)
         AlertDialog(
+            stableWidth = true,
+            stableHeight = 380.dp,
             onDismissRequest = { if (!isBusy) vm.closeVerify() },
             icon = {
                 Icon(
@@ -683,15 +685,16 @@ internal fun VerifyDialogBody(
     }
     AnimatedContent(
         targetState = stage,
+        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
         contentAlignment = Alignment.TopStart,
         transitionSpec = {
             if (KArchiverMotion.enabled) {
                 (fadeIn(animationSpec = tween(160, easing = VerifyDialogEasing)) togetherWith
                     fadeOut(animationSpec = tween(90)))
-                    .using(SizeTransform(clip = true) { _, _ -> KArchiverMotion.dialogSize })
+                    .using(null)
             } else {
                 (EnterTransition.None togetherWith ExitTransition.None)
-                    .using(SizeTransform(clip = true) { _, _ -> snap() })
+                    .using(null)
             }
         },
         label = "verifyStage"
@@ -779,10 +782,12 @@ internal fun ActiveTaskBannerDialog(
         TaskKind.MOVE -> R.string.browser_moving
     }
     AlertDialog(
+        stableWidth = true,
+        stableHeight = 245.dp,
         onDismissRequest = {},
         title = { Text(stringResource(titleRes)) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            StableDialogScrollColumn(preferredHeight = 112.dp, spacing = 12.dp) {
                 Text(activeOp.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (hasTotal) {
                     LinearProgressIndicator(
@@ -795,11 +800,12 @@ internal fun ActiveTaskBannerDialog(
                             formatBytes(activeOp.done),
                             formatBytes(activeOp.total),
                             percent
-                        )
+                        ),
+                        minLines = 2
                     )
                 } else {
                     LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                    Text(stringResource(R.string.browser_working))
+                    Text(stringResource(R.string.browser_working), minLines = 2)
                 }
             }
         },

@@ -43,7 +43,10 @@ import androidx.compose.foundation.pager.PagerDefaults
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
+import com.kerneldroid.karchiver.presentation.components.StableAlertDialog as AlertDialog
+import com.kerneldroid.karchiver.presentation.components.DialogWindowMotionEffect
+import com.kerneldroid.karchiver.presentation.components.rememberDialogChildAction
+import com.kerneldroid.karchiver.presentation.components.StableNameSupportingText
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DisplayMode
 import androidx.compose.material3.FilledTonalButton
@@ -87,6 +90,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
@@ -590,12 +594,12 @@ fun PropertiesSheet(
     var checksumProgress by remember(target) { mutableStateOf<Float?>(null) }
     var checksumError by remember(target) { mutableStateOf(false) }
     var compareOpen by remember(target) { mutableStateOf(false) }
+    var permissionsFocused by remember(target) { mutableStateOf(false) }
+    var compareFocused by remember(target) { mutableStateOf(false) }
     var compareHash by remember(target) { mutableStateOf("") }
     var copiedLabel by remember(target) { mutableStateOf<String?>(null) }
     val checksumScope = rememberCoroutineScope()
     val sheetSnackbarHostState = remember(target) { SnackbarHostState() }
-    val sheetFocusManager = LocalFocusManager.current
-    val sheetKeyboard = LocalSoftwareKeyboardController.current
     val context = LocalContext.current
     LaunchedEffect(target, reloadTick) {
         props = withContext(Dispatchers.IO) { runCatching { target.load() }.getOrNull() }
@@ -606,13 +610,20 @@ fun PropertiesSheet(
     AdaptiveActionSurface(
         onDismiss = onDismiss,
         skipPartiallyExpanded = true,
-        contentHandlesInsets = true
+        contentHandlesInsets = true,
+        stableDialogBodyHeight = 480.dp
     ) {
+        val openRename = rememberDialogChildAction(target) { showRename = true }
+        val openDatePicker = rememberDialogChildAction(target) { showDatePicker = true }
+        val childDialogVisible = showRename || showDatePicker || selectedDate != null
+        // Only the parent's own focused editor may consume its IME insets.
+        // A child closing with a still-animating keyboard must not move the sheet.
+        val parentEditorFocused = editMode && permissionsFocused || compareOpen && compareFocused
         Box(modifier = Modifier.fillMaxWidth()) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .then(if (!showRename) Modifier.imePadding() else Modifier)
+                .then(if (!childDialogVisible && parentEditorFocused && !isDialogPresentation) Modifier.imePadding() else Modifier)
                 .verticalScroll(rememberScrollState())
                 .then(if (isDialogPresentation) Modifier else Modifier.navigationBarsPadding())
                 .padding(horizontal = 20.dp)
@@ -640,7 +651,7 @@ fun PropertiesSheet(
                     )
                 }
                 if (canRename) {
-                    IconButton(onClick = { showRename = true }) {
+                    IconButton(onClick = openRename) {
                         Icon(AppSymbols.Edit, stringResource(R.string.action_rename))
                     }
                 }
@@ -650,11 +661,6 @@ fun PropertiesSheet(
                 stringResource(R.string.word_size),
                 p.sizeBytes?.let { formatBytes(it) } ?: stringResource(R.string.browser_unknown)
             )
-            val openDatePicker = {
-                sheetFocusManager.clearFocus()
-                sheetKeyboard?.hide()
-                showDatePicker = true
-            }
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.then(
@@ -720,7 +726,7 @@ fun PropertiesSheet(
                         supportingText = {
                             Text(parsed?.let { octalToSymbolic(it) } ?: stringResource(R.string.browser_three_octal_digits))
                         },
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.fillMaxWidth().onFocusChanged { permissionsFocused = it.hasFocus }
                     )
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -927,6 +933,7 @@ fun PropertiesSheet(
                                         }
                                     },
                                     modifier = Modifier.fillMaxWidth().focusRequester(compareFocus)
+                                        .onFocusChanged { compareFocused = it.hasFocus }
                                 )
                                 if (compareHash.isNotBlank()) {
                                     val matched = ChecksumCalculator.matchesHash(compareHash, cs.md5) ||
@@ -978,9 +985,9 @@ fun PropertiesSheet(
         }
         var submitting by remember(props?.path) { mutableStateOf(false) }
         var submitError by remember(props?.path) { mutableStateOf<String?>(null) }
-        val focusRequester = remember { FocusRequester() }
-        LaunchedEffect(Unit) { focusRequester.requestFocus() }
+        // Do not automatically open the IME while the alert is entering.
         AlertDialog(
+            stableWidth = true,
             onDismissRequest = { if (!submitting) showRename = false },
             icon = { Icon(AppSymbols.Edit, null) },
             title = { Text(stringResource(R.string.action_rename)) },
@@ -993,10 +1000,10 @@ fun PropertiesSheet(
                     },
                     label = { Text(stringResource(R.string.word_name)) },
                     isError = submitError != null,
-                    supportingText = submitError?.let { err -> { Text(err) } },
+                    supportingText = { StableNameSupportingText(submitError) },
                     enabled = !submitting,
                     singleLine = true,
-                    modifier = Modifier.fillMaxWidth().focusRequester(focusRequester)
+                    modifier = Modifier.fillMaxWidth()
                 )
             },
             confirmButton = {
@@ -1041,26 +1048,30 @@ fun PropertiesSheet(
         val dateState = rememberDatePickerState(
             initialSelectedDateMillis = localDate.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
         )
-        val dialogFocusManager = LocalFocusManager.current
-        val dialogKeyboard = LocalSoftwareKeyboardController.current
-        LaunchedEffect(dateState.displayMode) {
-            if (dateState.displayMode == DisplayMode.Picker) {
-                dialogFocusManager.clearFocus(force = true)
-                dialogKeyboard?.hide()
-            }
-        }
         DatePickerDialog(
             onDismissRequest = { showDatePicker = false },
             confirmButton = {
+                val openTimePicker = rememberDialogChildAction(target) {
+                    selectedDate = dateState.selectedDateMillis
+                }
                 TextButton(
                     enabled = dateState.selectedDateMillis != null,
-                    onClick = {
-                        selectedDate = dateState.selectedDateMillis
-                    }
+                    onClick = openTimePicker
                 ) { Text(stringResource(R.string.browser_set_time)) }
             },
             dismissButton = { TextButton(onClick = { showDatePicker = false }) { Text(stringResource(R.string.action_cancel)) } }
         ) {
+            DialogWindowMotionEffect()
+            val dialogFocusManager = LocalFocusManager.current
+            val dialogKeyboard = LocalSoftwareKeyboardController.current
+            var previousMode by remember { mutableStateOf(dateState.displayMode) }
+            LaunchedEffect(dateState.displayMode) {
+                if (previousMode != dateState.displayMode && dateState.displayMode == DisplayMode.Picker) {
+                    dialogFocusManager.clearFocus(force = true)
+                    dialogKeyboard?.hide()
+                }
+                previousMode = dateState.displayMode
+            }
             DatePicker(
                 state = dateState,
                 modifier = Modifier.verticalScroll(rememberScrollState())

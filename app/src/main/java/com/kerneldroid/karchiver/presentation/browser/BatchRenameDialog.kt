@@ -4,7 +4,6 @@ package com.kerneldroid.karchiver.presentation.browser
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
@@ -17,12 +16,15 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AssistChip
@@ -63,6 +65,7 @@ import com.kerneldroid.karchiver.data.FileItem
 import com.kerneldroid.karchiver.presentation.components.AppSymbols
 import com.kerneldroid.karchiver.presentation.components.Icon
 import com.kerneldroid.karchiver.presentation.components.horizontalEdgeFade
+import com.kerneldroid.karchiver.presentation.components.DialogWindowMotionEffect
 import com.kerneldroid.karchiver.ui.theme.KArchiverMotion
 
 private enum class BatchRenameTab { PATTERN, REPLACE, FORMAT }
@@ -112,18 +115,20 @@ internal fun BatchRenameDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
+        DialogWindowMotionEffect()
         Surface(
             shape = RoundedCornerShape(28.dp),
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
             tonalElevation = 6.dp,
             modifier = Modifier
-                .fillMaxWidth()
                 .padding(horizontal = 20.dp)
                 .widthIn(max = 420.dp)
+                .fillMaxWidth()
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
                     .padding(horizontal = 20.dp, vertical = 18.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
@@ -205,22 +210,24 @@ internal fun BatchRenameDialog(
                     }
                 }
 
-                // Active rule section: keep a consistent minimum height across tabs and
-                // critically damped clipped size transitions so switching tabs never shakes the dialog.
+                // The native window no longer follows the varying rule-page height.
+                // Each page can scroll internally at larger font scales.
                 AnimatedContent(
                     targetState = activeTab,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 122.dp),
+                    modifier = Modifier.fillMaxWidth().height(168.dp),
                     contentAlignment = Alignment.TopStart,
                     transitionSpec = {
-                        fadeIn(KArchiverMotion.fastFade) togetherWith
-                            fadeOut(KArchiverMotion.fastFade) using
-                            SizeTransform(clip = true) { _, _ -> KArchiverMotion.dialogSize }
+                        (fadeIn(KArchiverMotion.fastFade) togetherWith
+                            fadeOut(KArchiverMotion.fastFade)).using(null)
                     },
                     label = "batchRenameTab"
                 ) { tab ->
                     when (tab) {
                         BatchRenameTab.PATTERN -> {
-                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Column(
+                                modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
                                 OutlinedTextField(
                                     value = template,
                                     onValueChange = { template = it },
@@ -255,7 +262,10 @@ internal fun BatchRenameDialog(
                         }
 
                         BatchRenameTab.REPLACE -> {
-                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Column(
+                                modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -308,7 +318,10 @@ internal fun BatchRenameDialog(
                         }
 
                         BatchRenameTab.FORMAT -> {
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Column(
+                                modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -365,7 +378,7 @@ internal fun BatchRenameDialog(
                 // Crisp Preview section
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 24.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -419,7 +432,7 @@ internal fun BatchRenameDialog(
                         LazyColumn(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .heightIn(max = 160.dp),
+                                .height((preview.items.size.coerceIn(1, 3) * 52 + 8).dp),
                             contentPadding = PaddingValues(vertical = 4.dp)
                         ) {
                             itemsIndexed(

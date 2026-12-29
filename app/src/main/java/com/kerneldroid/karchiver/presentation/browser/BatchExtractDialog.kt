@@ -19,7 +19,9 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
+import com.kerneldroid.karchiver.presentation.components.StableAlertDialog as AlertDialog
+import com.kerneldroid.karchiver.presentation.components.StableDialogScrollColumn
+import com.kerneldroid.karchiver.presentation.components.rememberDialogChildAction
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.HorizontalDivider
@@ -214,6 +216,7 @@ internal fun BatchExtractDialog(
     }
 
     AlertDialog(
+        stableWidth = true,
         onDismissRequest = onDismiss,
         icon = { Icon(AppSymbols.FolderOpen, null) },
         title = {
@@ -228,10 +231,11 @@ internal fun BatchExtractDialog(
             )
         },
         text = {
-            Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
+            val pickFolder = rememberDialogChildAction(selectionKey) {
+                extractDest = ExtractDest.CUSTOM
+                showFolderPicker = true
+            }
+            StableDialogScrollColumn(preferredHeight = 390.dp, spacing = 8.dp) {
                 Text(stringResource(R.string.browser_destination), style = MaterialTheme.typography.labelLarge)
                 ExtractDestRow(
                     selected = extractDest == ExtractDest.NEW_FOLDER,
@@ -249,10 +253,7 @@ internal fun BatchExtractDialog(
                     selected = extractDest == ExtractDest.CUSTOM,
                     title = stringResource(R.string.browser_choose_folder),
                     subtitle = customDir?.absolutePath ?: stringResource(R.string.browser_tap_to_pick_folder),
-                    onSelect = {
-                        extractDest = ExtractDest.CUSTOM
-                        showFolderPicker = true
-                    }
+                    onSelect = pickFolder
                 )
                 ExtractOptionVisibility(extractDest == ExtractDest.CUSTOM) {
                     Row(

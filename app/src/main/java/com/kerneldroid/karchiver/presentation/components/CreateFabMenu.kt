@@ -9,7 +9,7 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.AlertDialog
+import com.kerneldroid.karchiver.presentation.components.StableAlertDialog as AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
@@ -161,6 +161,7 @@ fun CreateNameDialog(
         else -> null
     }
     AlertDialog(
+        stableWidth = true,
         onDismissRequest = { if (!isSubmitting) onDismiss() },
         icon = {
             Icon(
@@ -184,7 +185,7 @@ fun CreateNameDialog(
                 },
                 label = { Text(stringResource(R.string.word_name)) },
                 isError = errorText != null,
-                supportingText = errorText?.let { err -> { Text(err) } },
+                supportingText = { StableNameSupportingText(errorText) },
                 enabled = !isSubmitting,
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()

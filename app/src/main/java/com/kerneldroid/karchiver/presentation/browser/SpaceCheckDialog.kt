@@ -7,7 +7,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
+import com.kerneldroid.karchiver.presentation.components.StableAlertDialog as AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -251,6 +251,7 @@ internal fun SpaceCheckDialog(
     var refreshEnabled by remember(request) { mutableStateOf(false) }
     RefreshSpaceOnForeground(active = true, onRefresh = { attempt++ })
     AlertDialog(
+        stableWidth = true,
         onDismissRequest = onDismiss,
         title = { Text(stringResource(R.string.bridge_check_space)) },
         text = {

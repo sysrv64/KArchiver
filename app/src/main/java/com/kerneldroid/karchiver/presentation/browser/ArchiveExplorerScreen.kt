@@ -38,7 +38,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -48,7 +47,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import android.content.ClipData
 import android.content.ClipboardManager
 import com.kerneldroid.karchiver.data.formatBytes
-import androidx.compose.material3.AlertDialog
+import com.kerneldroid.karchiver.presentation.components.StableAlertDialog as AlertDialog
+import com.kerneldroid.karchiver.presentation.components.StableDialogScrollColumn
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenuGroup
 import androidx.compose.material3.DropdownMenuItem
@@ -109,7 +109,6 @@ import com.kerneldroid.karchiver.presentation.components.horizontalEdgeFade
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.DialogProperties
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.core.content.FileProvider
 import androidx.lifecycle.ViewModelStore
@@ -1230,16 +1229,12 @@ fun ArchiveExplorerRoute(
         val formatScroll = rememberScrollState()
         val finalName = normalizeArchiveName(name.ifBlank { defaultBase }, format)
         AlertDialog(
-            modifier = Modifier.imePadding(),
-            properties = DialogProperties(decorFitsSystemWindows = false),
+            stableWidth = true,
             onDismissRequest = { showCompressDialog = false },
             icon = { Icon(AppSymbols.Archive, null) },
             title = { Text(stringResource(R.string.archive_compress_title)) },
             text = {
-                Column(
-                    modifier = Modifier.verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
+                StableDialogScrollColumn(preferredHeight = 310.dp, spacing = 12.dp) {
                     // Intentional design: keep option chips in a single horizontally scrollable row
                     // with edge fade so the dialog stays vertically compact. Do not wrap with FlowRow.
                     Row(

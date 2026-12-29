@@ -20,6 +20,7 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import com.kerneldroid.karchiver.R
@@ -31,6 +32,7 @@ internal fun AdaptiveActionSurface(
     onDismiss: () -> Unit,
     skipPartiallyExpanded: Boolean = false,
     contentHandlesInsets: Boolean = false,
+    stableDialogBodyHeight: Dp? = null,
     content: @Composable () -> Unit
 ) {
     val stateHolder = rememberSaveableStateHolder()
@@ -41,6 +43,7 @@ internal fun AdaptiveActionSurface(
             properties = DialogProperties(usePlatformDefaultWidth = false),
             modifier = Modifier.padding(horizontal = 24.dp, vertical = 16.dp)
         ) {
+            DialogWindowMotionEffect()
             // BasicAlertDialog applies Material's dialog width bounds. Keep the dismiss
             // action outside the scrolling body even in a short desktop window.
             Surface(
@@ -48,7 +51,11 @@ internal fun AdaptiveActionSurface(
                 color = MaterialTheme.colorScheme.surfaceContainerHigh
             ) {
                 Column(Modifier.fillMaxWidth().padding(top = 20.dp)) {
-                    Box(Modifier.weight(1f, fill = false)) { body() }
+                    Box(Modifier.weight(1f, fill = false)) {
+                        if (stableDialogBodyHeight != null) {
+                            StableDialogViewport(stableDialogBodyHeight) { body() }
+                        } else body()
+                    }
                     TextButton(
                         onClick = onDismiss,
                         modifier = Modifier.align(Alignment.End).padding(horizontal = 16.dp, vertical = 4.dp)

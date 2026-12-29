@@ -1,17 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
-<set xmlns:android="http://schemas.android.com/apk/res/android"
+<!-- A floating Compose dialog is measured by Android while entering. Animate
+     opacity, not a pivot tied to its potentially changing window dimensions. -->
+<alpha xmlns:android="http://schemas.android.com/apk/res/android"
     android:interpolator="@interpolator/karchiver_dialog_enter"
-    android:shareInterpolator="true">
-    <alpha
-        android:duration="180"
-        android:fromAlpha="0.0"
-        android:toAlpha="1.0" />
-    <scale
-        android:duration="220"
-        android:fromXScale="0.96"
-        android:fromYScale="0.96"
-        android:pivotX="50%"
-        android:pivotY="50%"
-        android:toXScale="1.0"
-        android:toYScale="1.0" />
-</set>
+    android:duration="180"
+    android:fromAlpha="0.0"
+    android:toAlpha="1.0" />
