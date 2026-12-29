@@ -19,6 +19,33 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class GlimpseSvgInstrumentedTest {
+    @Test fun explicitDecoderRendersPixelArtExportWithCrispEdges() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val staged = File.createTempFile("glimpse-pixel-", ".svg", context.cacheDir)
+        try {
+            val blocks = (0 until 64 * 16).joinToString("") { n ->
+                """<rect x="${n % 64}" y="${n / 64}" width="1" height="1" fill="#ff0000"/>"""
+            }
+            staged.writeText(
+                """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"
+                    width="1024" height="1024" shape-rendering="crispEdges">$blocks</svg>"""
+            )
+            val request = ImageRequest.Builder(context).data(staged).size(192, 192)
+                .decoderFactory(glimpseSvgDecoder)
+                .memoryCachePolicy(CachePolicy.DISABLED).diskCachePolicy(CachePolicy.DISABLED)
+                .build()
+            val result = SingletonImageLoader.get(context).execute(request)
+            assertTrue(result.toString(), result is SuccessResult)
+            val bitmap = (result as SuccessResult).image.toBitmap()
+            assertEquals(192, bitmap.width)
+            assertEquals(192, bitmap.height)
+            assertEquals(Color.RED, bitmap.getPixel(96, 24))
+            assertEquals(Color.TRANSPARENT, bitmap.getPixel(96, 120))
+        } finally {
+            staged.delete()
+        }
+    }
+
     @Test fun explicitDecoderRendersStyledSvgWithLongPrologue() = runBlocking {
         // Deliberately supply no SVG MIME signal to this explicit thumbnail
         // request; broker reads are allowed to stage content independently.

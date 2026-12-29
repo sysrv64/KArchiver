@@ -38,10 +38,11 @@ internal object SvgPreviewSafety {
     private val presentation = setOf(
         "fill", "stroke", "fill-rule", "clip-rule", "stroke-linecap", "stroke-linejoin",
         "color", "display", "visibility", "stop-color", "text-anchor", "font-weight",
-        "font-family", "font-style", "clip-path", "vector-effect"
+        "font-family", "font-style", "clip-path", "vector-effect", "shape-rendering"
     )
     private val structural = setOf("id", "class", "version", "preserveAspectRatio", "gradientUnits", "spreadMethod",
         "clipPathUnits", "role", "aria-label", "aria-hidden", "focusable")
+    private val shapeRenderingHints = setOf("auto", "optimizeSpeed", "crispEdges", "geometricPrecision", "inherit")
     private val paintServers = setOf("linearGradient", "radialGradient")
     private val allowedTags = setOf(
         "svg", "g", "defs", "path", "rect", "circle", "ellipse", "line", "polyline",
@@ -190,6 +191,9 @@ internal object SvgPreviewSafety {
 
         private fun attr(name: String, value: String, clip: Boolean) {
             expect(value.length <= if (name in geometry) MAX_GEOMETRY else 2048)
+            // Pixel-art exporters commonly use crispEdges. This is a finite
+            // rendering hint, not a resource reference or executable feature.
+            if (name == "shape-rendering") expect(value.trim() in shapeRenderingHints)
             if (name in geometry) {
                 geometryChars += value.length
                 expect(geometryChars <= MAX_GEOMETRY)

@@ -51,6 +51,24 @@ class SvgPreviewSafetyTest {
     }
 
     @Test
+    fun pixelArtRenderingHintsAreAllowedWithoutOpeningResourceAccess() {
+        val blocks = (0 until 804).joinToString("") { n ->
+            """<rect x="${n % 64}" y="${n / 64}" width="1" height="1" fill="#31547a"/>"""
+        }
+        accepted(
+            svg(blocks, """width="1024" height="1024" viewBox="0 0 64 64" shape-rendering="crispEdges"""" ),
+            svg("""<g shape-rendering="geometricPrecision"><rect width="4" height="4"/></g>"""),
+            svg("""<rect style="shape-rendering:optimizeSpeed;fill:#123456" width="4" height="4"/>"""),
+            svg("""<style>.pixel { shape-rendering: crispEdges; }</style><rect class="pixel" width="4" height="4"/>""")
+        )
+        rejected(
+            svg("<rect/>", """shape-rendering="unexpected-value""""),
+            svg("<rect/>", """shape-rendering="url(#local)""""),
+            svg("""<rect style="shape-rendering: url(https://example.invalid/a)" />""")
+        )
+    }
+
+    @Test
     fun extremeRasterDimensionsNeverRoundDownToZero() {
         assertEquals(192 to 96, svgThumbnailDimensions(2f, 1f))
         assertEquals(1 to 192, svgThumbnailDimensions(0.001f, 1_000_000f))
