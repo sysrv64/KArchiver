@@ -2,6 +2,7 @@
 """Coverage-guided functional archive QA for this checkout, using generated fixtures only."""
 from __future__ import annotations
 import argparse
+import base64
 import bz2
 import gzip
 import hashlib
@@ -57,8 +58,21 @@ def seed_dir(path: Path) -> None:
             info = tarfile.TarInfo(name); info.size = len(payload); info.mode = 0o644; info.mtime = 0
             f.addfile(info, io.BytesIO(payload))
     tar = t.getvalue(); msg = b"KArchiver fixture\n"
-    data = {0: z.getvalue(), 2: tar, 3: gzip.compress(tar, mtime=0), 4: bz2.compress(tar),
-            5: lzma.compress(tar), 9: gzip.compress(msg, mtime=0), 10: bz2.compress(msg), 11: lzma.compress(msg)}
+    # Pre-encoded minimal valid fixtures for formats without stdlib Python encoders (7z, zstd, lz4).
+    sevenz_seed = base64.b64decode(
+        "N3q8ryccAAS2yXFSCAAAAAAAAAA2AAAAAAAAAPt/HGdmaXh0dXJlCgEEBgABCQgABwsBAAEBAAwICgGsLGB1AAAFAREXAHMAYQBtAHAAbABlAC4AdAB4AHQAAAAAAA=="
+    )
+    tar_zst_seed = base64.b64decode(
+        "KLUv/QBYTQYAkocbI6CnOf7/0f9eiPD4lJb1tT/LPhYE7u1wE/YaNdKaZLQaHkMZiPf4aV+aBunZirFwKBqPwNMOJsDOpN/kq0ryR3YcD6YjCJZaiu3uPtEQ4uVwSz4gHKOehsKv0bWMnrQtDLP/f8ba/2vPVvwg5GQgIAADmZFACx79qQf3UMAVwdpsQFUkczNt5WfC1VODP2DKugsSmcmbwl0dkHg/AfPpgDGpsaqi4wE02krglBhWgRatKeaWCoAMLhQlThucwS3G4ZjL2DS9"
+    )
+    tar_lz4_seed = base64.b64decode(
+        "BCJNGGRApyUBAAC/c2FtcGxlLnR4dAABAEZxMDAwMDY0NAgAPDAwMAgANTAwMRQAAAEArwAwMDc3NTYAIDCSAEYHWAB/dXN0YXIAMGwAUgZ2AA8JAHaPZml4dHVyZQqRAHYPiAD/Xc9uZXN0ZWQvZW1wdHkGBEUA1QMPAAQKBhQEAAEAfwAwMTExMTQABP9U7y4vLi9AUGF4SGVhZGVyfQNDANUBB+QBDBAARDAwMjMUAAABAK8AMDEwMjEwACB4jwBDClUADwAG7OAxOSBwYXRoPeizh+aWmQIEDwsG/9wgPz/0AQ/8CUcAAQAA1QMPAAYLETUkAAMBAE8AMDA2AAr/V1BoZWxsb6UBDwMA////////////////////////////////////+lAAAAAAAAAAAAB/G3sS"
+    )
+    zst_seed = base64.b64decode("KLUv/QRYkQAAS0FyY2hpdmVyIGZpeHR1cmUKbFUetw==")
+    lz4_seed = base64.b64decode("BCJNGGRApxIAAIBLQXJjaGl2ZXIgZml4dHVyZQoAAAAAdzJ+Rg==")
+    data = {0: z.getvalue(), 1: sevenz_seed, 2: tar, 3: gzip.compress(tar, mtime=0), 4: bz2.compress(tar),
+            5: lzma.compress(tar), 6: tar_zst_seed, 7: tar_lz4_seed, 9: gzip.compress(msg, mtime=0),
+            10: bz2.compress(msg), 11: lzma.compress(msg), 12: zst_seed, 13: lz4_seed}
     for i, payload in data.items():
         write("archive_read", f"{i:02d}-valid", bytes([i]) + payload)
         write("archive_read", f"{i:02d}-empty", bytes([i]))

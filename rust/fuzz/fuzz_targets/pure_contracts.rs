@@ -10,10 +10,21 @@ fuzz_target!(|data: &[u8]| {
     let name = String::from_utf8_lossy(a);
     let result = format::detect_from(&name, b);
     assert_eq!(result.ok(), format::detect_from(&name, b).ok());
+    if io_util::is_root_dir_entry(&name) {
+        assert!(io_util::sanitize_entry_name(&name).is_err());
+    }
     if let Ok(clean) = io_util::sanitize_entry_name(&name) {
         assert!(!clean.is_empty());
         assert!(Path::new(&clean).components().all(|c| matches!(c, Component::Normal(_))));
         assert_eq!(io_util::sanitize_entry_name(&clean).unwrap(), clean);
+    }
+    let _ = io_util::normalize_lexically(Path::new(&*name));
+    let target = String::from_utf8_lossy(b);
+    let root = Path::new("/fuzz_root");
+    let link_path = Path::new("/fuzz_root/a/link");
+    if let Ok(resolved) = io_util::safe_link_target(root, link_path, &target) {
+        assert!(resolved.starts_with(root));
+        assert!(resolved.components().all(|c| !matches!(c, Component::ParentDir)));
     }
     // Independent byte-by-byte search oracle; avoids depending on a second engine.
     let needle = a.iter().take(64).copied().collect::<Vec<_>>();
