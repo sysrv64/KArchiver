@@ -71,7 +71,10 @@ class ExternalFileSheetInstrumentedTest {
             .edit()
             .putBoolean("notif_perm_requested", true)
             .commit()
-        val documents = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS)
+        // The separately installed release gate never uses public Documents.
+        val documents = if (context.packageName == "com.kerneldroid.karchiver.releasegate") {
+            requireNotNull(context.getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS))
+        } else Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS)
         workDir = File(documents, "karchiver-sheet-${UUID.randomUUID()}")
         workDir.mkdirs()
         runBlocking {

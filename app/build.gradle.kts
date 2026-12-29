@@ -19,6 +19,10 @@ val bridgeSpaceCheck = providers.gradleProperty("karchiver.bridgeSpaceCheck")
     .map { it.toBooleanStrict() }.orElse(true)
 val testMode = providers.gradleProperty("karchiver.testMode")
     .map { it.toBooleanStrict() }.orElse(false).get()
+// Isolated, live-code device testing must never replace the installed production app.
+val releaseGate = providers.gradleProperty("karchiver.releaseGate")
+    .map { it.toBooleanStrict() }.orElse(false).get()
+require(!(testMode && releaseGate)) { "releaseGate requires live code; testMode is synthetic" }
 val generatedJniLibsDir = layout.buildDirectory.dir("generated/jniLibs")
 
 android {
@@ -95,6 +99,10 @@ android {
             if (testMode) {
                 applicationIdSuffix = ".testmode"
                 versionNameSuffix = "-test"
+            }
+            if (releaseGate) {
+                applicationIdSuffix = ".releasegate"
+                versionNameSuffix = "-releasegate"
             }
             isMinifyEnabled = false
             isShrinkResources = false
