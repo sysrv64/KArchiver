@@ -12,8 +12,10 @@ plugins {
 fun envValue(name: String): String? =
     providers.environmentVariable(name).orNull?.takeIf { it.isNotBlank() }
 
-val releaseKeystore = envValue("KARCHIVER_KEYSTORE")
-val ephemeralDebugKeystore = envValue("KARCHIVER_DEBUG_KEYSTORE")
+val fdroidBuild = providers.gradleProperty("karchiver.fdroid")
+    .map { it.toBooleanStrict() }.orElse(false).get()
+val releaseKeystore = if (fdroidBuild) null else envValue("KARCHIVER_KEYSTORE")
+val ephemeralDebugKeystore = if (fdroidBuild) null else envValue("KARCHIVER_DEBUG_KEYSTORE")
 // This flag controls a read-only estimate, not extraction or beta mode.
 val bridgeSpaceCheck = providers.gradleProperty("karchiver.bridgeSpaceCheck")
     .map { it.toBooleanStrict() }.orElse(true)
@@ -23,10 +25,20 @@ val testMode = providers.gradleProperty("karchiver.testMode")
 val releaseGate = providers.gradleProperty("karchiver.releaseGate")
     .map { it.toBooleanStrict() }.orElse(false).get()
 require(!(testMode && releaseGate)) { "releaseGate requires live code; testMode is synthetic" }
+require(!fdroidBuild || (!testMode && !releaseGate && bridgeSpaceCheck.get())) {
+    "F-Droid requires the normal production feature set"
+}
 val generatedJniLibsDir = layout.buildDirectory.dir("generated/jniLibs")
 
 android {
     namespace = "com.kerneldroid.karchiver"
+    // F-Droid rejects the optional Google Play dependency-info signing
+    // block. Keep GitHub and F-Droid release inputs equivalent.
+    dependenciesInfo {
+        includeInApk = false
+        includeInBundle = false
+    }
+    buildToolsVersion = "37.0.0"
     compileSdk {
         version = release(37) {
             minorApiLevel = 2
@@ -74,6 +86,11 @@ android {
 
     // Only the selected entry point is compiled. Release always uses live tasks.
     sourceSets {
+        if (fdroidBuild) {
+            // No checked-in or developer-staged native libraries: only the
+            // Cargo task's generated source directory is registered below.
+            getByName("main").jniLibs.setSrcDirs(emptyList<String>())
+        }
         if (testMode) {
             getByName("release").kotlin.srcDir("src/live/kotlin")
             getByName("debug").apply {
@@ -216,6 +233,15 @@ val cargoBuildTask = tasks.register<CargoBuildTask>("cargoBuild") {
     val resolvedNdkPath: String? = explicitNdkPath
         ?: pinnedNdkDir?.takeIf { pinnedNdkPresent }?.absolutePath
 
+    if (fdroidBuild) {
+        require(resolvedNdkPath != null) { "Install Android NDK ${android.ndkVersion}" }
+        val revision = providers.fileContents(layout.projectDirectory.file(
+            File(resolvedNdkPath, "source.properties").absolutePath
+        )).asText.orNull?.let { Properties().apply { load(it.reader()) }.getProperty("Pkg.Revision") }
+        require(revision == android.ndkVersion) {
+            "F-Droid requires Android NDK ${android.ndkVersion}; found $revision"
+        }
+    }
     workingDir = rustDir.asFile
     inputs.dir(rustDir.dir("src")).withPathSensitivity(PathSensitivity.RELATIVE)
     inputs.files(
@@ -237,7 +263,19 @@ val cargoBuildTask = tasks.register<CargoBuildTask>("cargoBuild") {
             outDir.walkBottomUp().filter { it.isFile && it.extension == "so" }.forEach { it.delete() }
         }
     }
-    executable = "cargo"
+    val cargoHome = envValue("CARGO_HOME") ?: File(
+        providers.systemProperty("user.home").get(), ".cargo"
+    ).absolutePath
+    val cargoBin = File(cargoHome, "bin")
+    if (fdroidBuild) {
+        environment("PATH", cargoBin.absolutePath + File.pathSeparator +
+            (envValue("PATH") ?: ""))
+    }
+    executable = if (fdroidBuild && File(cargoBin, "cargo").canExecute()) {
+        File(cargoBin, "cargo").absolutePath
+    } else "cargo"
+    inputs.file(rootProject.layout.projectDirectory.file("gradle/cargo-ndk.version"))
+        .withPathSensitivity(PathSensitivity.RELATIVE)
     argumentProviders.add(
         CommandLineArgumentProvider {
             listOf(

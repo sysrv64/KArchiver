@@ -54,7 +54,7 @@ Detailed guides live in the [Wiki](https://github.com/sysrv64/KArchiver/wiki):
 - [Building & Testing from Source](https://github.com/sysrv64/KArchiver/wiki/Building-and-Testing)
 - [Troubleshooting & Logs](https://github.com/sysrv64/KArchiver/wiki/Troubleshooting)
 
-See [SECURITY.md](SECURITY.md) for security guarantees and release verification instructions.
+See [SECURITY.md](SECURITY.md) for security guarantees and release verification instructions. For the planned F-Droid submission and source-only build, see [F-Droid preparation](docs/FDROID.md). The app is not listed there yet.
 
 ## Acknowledgements
 

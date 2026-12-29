@@ -1,0 +1,13 @@
+KArchiver is an offline file manager and archive utility for Android.
+
+• Create, open, extract and test ZIP, 7z, RAR and TAR-family archives. Support for split archives, encrypted archives and batch extraction varies by archive format.
+• Browse local, removable and granted storage. Use list or grid layouts, dual-pane browsing, favourites, trash and file search.
+• Preview images, supported SVG files, video frames and APK icons, or edit text documents.
+• Search within supported archives, and check available space before extraction.
+• Optional elevated storage access through Nightzuku, Shizuku or root is available on supported devices. These services are not required for ordinary file operations.
+
+The app does not request Internet access and does not include an in-app updater. It works offline. Android storage permissions are used to manage files, and the Android package installer is opened only when a user chooses to install an APK.
+
+Experimental low-space extraction (Molt) must be explicitly enabled. It permanently shortens the input archive as verified data is extracted. Keep a backup of important files before using this or any destructive file operation.
+
+Requires Android 8.0 or newer on arm64-v8a or x86_64.

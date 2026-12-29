@@ -1,0 +1,1 @@
+Improved Molt low-space archive extraction, split archive recovery, dual-pane browsing, Compact Mode, streaming search and bounded previews. Experimental features remain opt-in. Keep backups of important files.

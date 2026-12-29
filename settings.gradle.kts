@@ -5,12 +5,19 @@ pluginManagement {
         gradlePluginPortal()
     }
 }
+// Published builds resolve only public repositories. Local Nightzuku artifacts
+// are an explicit developer opt-in, never an F-Droid input.
+val fdroidBuild = providers.gradleProperty("karchiver.fdroid")
+    .map { it.toBooleanStrict() }.orElse(false).get()
+val localNightzuku = providers.gradleProperty("karchiver.localNightzuku")
+    .map { it.toBooleanStrict() }.orElse(false).get()
+require(!(fdroidBuild && localNightzuku)) { "F-Droid builds must use published dependencies" }
 dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
         google()
         mavenCentral()
-        mavenLocal {
+        if (localNightzuku) mavenLocal {
             content {
                 includeGroup("io.github.kerneldroid")
             }
@@ -20,7 +27,9 @@ dependencyResolutionManagement {
 rootProject.name = "KArchiver"
 include(":app")
 
-val karchiverTextDir = providers.gradleProperty("karchiver.tools.dir").orNull
+val toolsOverride = providers.gradleProperty("karchiver.tools.dir").orNull
+require(!fdroidBuild || toolsOverride == null) { "F-Droid must build the pinned tools submodule" }
+val karchiverTextDir = if (fdroidBuild) file("karchiver-tools/karchiver-text") else toolsOverride
     ?.let(::file)
     ?: listOf(
         file("karchiver-tools/karchiver-text"),

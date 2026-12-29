@@ -128,7 +128,7 @@ jobs:
           rustup target add --toolchain "$TOOLCHAIN" aarch64-linux-android x86_64-linux-android
 
       - name: Install cargo-ndk
-        run: command -v cargo-ndk >/dev/null 2>&1 || cargo install cargo-ndk --locked
+        run: cargo install cargo-ndk --version "=$(cat gradle/cargo-ndk.version)" --locked
 
       - name: Rust cache
         # Cargo cache is scoped to rust/ workspace; Cargo.lock is enforced via --locked.

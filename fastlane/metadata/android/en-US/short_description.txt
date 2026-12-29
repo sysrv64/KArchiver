@@ -1,0 +1,1 @@
+Offline archive utility and file manager with a native Rust core.
