@@ -8,17 +8,26 @@ internal enum class BrowserPane { A, B;
 
 internal data class DualBrowserState(
     val active: BrowserPane = BrowserPane.A,
-    val inactive: BrowserUiState? = null
+    val inactive: BrowserUiState? = null,
+    val activeEpoch: Long = 0L
 )
 
-/** Project only the navigation/search fields into the active browser. Preferences, history,
- * elevation, filters, clipboard, reveal and selection always belong to the live global model. */
+/** Capture both flows as a single UI frame; never attach old directory rows to the new pane. */
+internal data class BrowserRenderState(val state: BrowserUiState, val pair: DualBrowserState)
+
+internal fun browserRenderStateOrNull(state: BrowserUiState, pair: DualBrowserState): BrowserRenderState? =
+    if (state.paneEpoch == pair.activeEpoch) BrowserRenderState(state, pair) else null
+
+/** Project pane-local navigation, search and filters into the active browser. Global
+ * preferences, elevation, clipboard, reveal and selection belong to the live model. */
 internal fun BrowserUiState.withPaneNavigation(pane: BrowserUiState): BrowserUiState = copy(
     currentDir = pane.currentDir,
     items = pane.items,
     selected = emptySet(),
     isSelectionMode = false,
     query = pane.query,
+    quickFilter = pane.quickFilter,
+    typeFilter = pane.typeFilter,
     isLoading = pane.isLoading,
     searchDeep = pane.searchDeep,
     searchScanned = pane.searchScanned,
@@ -41,6 +50,16 @@ internal fun BrowserUiState.asInactivePane(): BrowserUiState = copy(
     isLoading = if (searchDeep) false else isLoading,
     searchStopped = searchStopped || searchDeep && isLoading
 )
+
+/** A route change in the passive pane must never mutate the active pane or leave a
+ * stopped Sift run attached to a different directory. Keep the pane's local filters. */
+internal fun BrowserUiState.forInactiveDirectory(directory: File): BrowserUiState =
+    asInactivePane().copy(
+        currentDir = directory, items = emptyList(), query = "", isLoading = true,
+        searchDeep = false, searchStopped = false, searchFailed = false,
+        searchScanned = 0, searchCapped = false, searchSkippedEncrypted = 0,
+        searchSkippedLimited = 0, searchCompletedAtMillis = null, accessIssue = null
+    )
 
 internal fun BrowserUiState.samePaneListing(other: BrowserUiState): Boolean =
     currentDir == other.currentDir && query == other.query && sortBy == other.sortBy &&

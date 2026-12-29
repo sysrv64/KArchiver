@@ -145,9 +145,12 @@ fun BrowserScreen(
     onOpenDrawer: () -> Unit
 ) {
     val quoteCopyPath = LocalQuoteCopyPath.current
-    val state by vm.state.collectAsStateWithLifecycle()
+    val render by vm.browserRenderState.collectAsStateWithLifecycle(
+        initialValue = vm.browserRenderSnapshot()
+    )
+    val state = render.state
+    val pair = render.pair
     val refreshing by vm.refreshing.collectAsStateWithLifecycle()
-    val pair by vm.dualBrowser.collectAsStateWithLifecycle()
     LaunchedEffect(dualMode) { vm.setDualModeEnabled(dualMode) }
     val splitEnabled = dualMode && pair.inactive != null
     val folderSize by vm.folderSize.collectAsStateWithLifecycle()
@@ -216,7 +219,15 @@ fun BrowserScreen(
         onPauseOrDispose { vm.stopWatching() }
     }
 
-    var searchActive by rememberSaveable { mutableStateOf(false) }
+    val aSearchActive = rememberSaveable { mutableStateOf(false) }
+    val bSearchActive = rememberSaveable { mutableStateOf(false) }
+    fun paneSearch(pane: BrowserPane) = if (pane == BrowserPane.A) aSearchActive else bSearchActive
+    var searchActive by paneSearch(pair.active)
+    LaunchedEffect(splitEnabled) {
+        // Disabling Dual Mode discards the second route; unlike an edge fold,
+        // a new pane must not inherit the discarded pane's empty search field.
+        if (!splitEnabled) paneSearch(pair.active.other()).value = false
+    }
     var flashingFileRevision by remember { mutableStateOf<Long?>(null) }
     LaunchedEffect(state.fileReveal?.revision) {
         if (state.fileReveal?.pending == true) searchActive = false
@@ -322,7 +333,7 @@ fun BrowserScreen(
     val tabletGridState = if (activeA) aTablet else bTablet
     val paneMemory = if (activeA) aMemory else bMemory
     val adaptive = rememberAdaptiveLayoutInfo()
-    val showScrollTop by remember(listState, gridState, tabletGridState) {
+    val showScrollTop by remember(listState, gridState, tabletGridState, state.viewMode, adaptive.isExpanded) {
         derivedStateOf {
             when {
                 state.viewMode == ViewMode.LIST && adaptive.isExpanded -> tabletGridState.firstVisibleItemIndex > 3
@@ -349,7 +360,7 @@ fun BrowserScreen(
     val renderedPane = pair.active
     val renderedDirectory = state.currentDir
     fun activeRowsStillCurrent(): Boolean =
-        vm.isActiveBrowserPane(renderedPane, renderedDirectory)
+        vm.isActiveBrowserPane(renderedPane, renderedDirectory, pair.activeEpoch)
     fun openItem(item: FileItem) {
         when {
             state.isSelectionMode -> vm.toggleSelect(item.file.absolutePath)
@@ -374,7 +385,7 @@ fun BrowserScreen(
         if (activeRowsStillCurrent()) vm.toggleSelect(item.file.absolutePath)
     }
 
-    val itemContextActions = remember(confirmDelete, state.isSelectionMode, pair.active, state.currentDir) {
+    val itemContextActions = remember(confirmDelete, state.isSelectionMode, pair.active, pair.activeEpoch, state.currentDir) {
         FileContextActions(
             onOpenOrExtract = onOpenOrExtract@{ item ->
                 if (!activeRowsStillCurrent()) return@onOpenOrExtract
@@ -434,6 +445,7 @@ fun BrowserScreen(
     }
 
     fun closeSearch() {
+        if (!activeRowsStillCurrent()) return
         if (state.query.isNotBlank()) vm.recordSearchHistory(state.query)
         searchActive = false
         if (state.query.isNotEmpty()) vm.setQuery("")
@@ -442,10 +454,13 @@ fun BrowserScreen(
     val canSwitchPane = !state.isSelectionMode && !fabMenuExpanded && pendingExtract == null &&
         preview.file == null && !showCompressDialog && !showDeleteConfirm && !showBatchRename &&
         renameFile == null && propsFile == null && createKind == null && conflict == null &&
-        pendingBatchExtract.isEmpty() && !showSortSheet && !showVolumePicker && !dialogVisible
+        pendingBatchExtract.isEmpty() && !showSortSheet && !showVolumePicker && !dialogVisible &&
+        !verifyActive && openWithFile == null && sfxProbeRequest == null && externalFile == null
+    val latestCanSwitchPane by rememberUpdatedState(canSwitchPane)
     fun activatePane(pane: BrowserPane): Boolean {
-        if (!canSwitchPane || !vm.activateBrowserPane(pane)) return false
-        searchActive = vm.state.value.query.isNotBlank()
+        if (!latestCanSwitchPane || !vm.activateBrowserPane(pane)) return false
+        // Keep an empty-but-open search field on its own pane as well as a query.
+        if (vm.state.value.query.isNotBlank()) paneSearch(pane).value = true
         return true
     }
 
@@ -457,6 +472,7 @@ fun BrowserScreen(
     }
 
     BackHandler(enabled = fabMenuExpanded || searchActive || state.isSelectionMode || vm.canGoUp()) {
+        if (!activeRowsStillCurrent()) return@BackHandler
         when {
             fabMenuExpanded -> fabMenuExpanded = false
             searchActive -> closeSearch()
@@ -470,7 +486,7 @@ fun BrowserScreen(
 
     RoundedTopScaffold(
         modifier = Modifier.onPreviewKeyEvent { event ->
-            if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+            if (event.type != KeyEventType.KeyDown || !activeRowsStillCurrent()) return@onPreviewKeyEvent false
             when {
                 event.isCtrlPressed && event.key == Key.F -> { searchActive = true; true }
                 event.key == Key.Escape -> when {
@@ -617,7 +633,7 @@ fun BrowserScreen(
                         SearchableTopBar(
                             searchActive = searchActive,
                             query = state.query,
-                            onQueryChange = vm::setQuery,
+                            onQueryChange = { if (activeRowsStillCurrent()) vm.setQuery(it) },
                             onCloseSearch = ::closeSearch,
                             label = "browserSearchBar",
                             onSearch = { q -> vm.recordSearchHistory(q) }
@@ -628,7 +644,7 @@ fun BrowserScreen(
                                     volumes = volumes,
                                     itemCount = state.items.size,
                                     canGoUp = vm.showsUpArrow(),
-                                    onNavigateUp = { vm.navigateUp() },
+                                    onNavigateUp = { if (activeRowsStillCurrent()) vm.navigateUp() },
                                     showMenuButton = showMenuButton,
                                     onOpenDrawer = onOpenDrawer,
                                     onOpenVolumes = openVolumesAction,
@@ -689,7 +705,7 @@ fun BrowserScreen(
                                             )
                                         }
                                     },
-                                    onNavigate = vm::navigateTo,
+                                    onNavigate = { if (activeRowsStillCurrent()) vm.navigateTo(it) },
                                     onOpenVolumes = openVolumesAction
                                 )
                             }
@@ -755,7 +771,7 @@ fun BrowserScreen(
                                     selected = state.quickFilter == BrowserQuickFilter.ARCHIVES,
                                     onClick = {
                                         haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
-                                        vm.setQuickFilter(if (state.quickFilter == BrowserQuickFilter.ARCHIVES) null else BrowserQuickFilter.ARCHIVES)
+                                        if (activeRowsStillCurrent()) vm.setQuickFilter(if (state.quickFilter == BrowserQuickFilter.ARCHIVES) null else BrowserQuickFilter.ARCHIVES)
                                     },
                                     label = { Text(stringResource(R.string.library_filter_archives), style = chipStyle, maxLines = 1) },
                                     leadingIcon = { Icon(AppSymbols.FolderZip, null, Modifier.size(chipIconSize(compact))) }
@@ -766,7 +782,7 @@ fun BrowserScreen(
                                     selected = state.quickFilter == BrowserQuickFilter.MEDIA,
                                     onClick = {
                                         haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
-                                        vm.setQuickFilter(if (state.quickFilter == BrowserQuickFilter.MEDIA) null else BrowserQuickFilter.MEDIA)
+                                        if (activeRowsStillCurrent()) vm.setQuickFilter(if (state.quickFilter == BrowserQuickFilter.MEDIA) null else BrowserQuickFilter.MEDIA)
                                     },
                                     label = { Text(stringResource(R.string.library_recents_filter_media), style = chipStyle, maxLines = 1) },
                                     leadingIcon = { Icon(AppSymbols.Image, null, Modifier.size(chipIconSize(compact))) }
@@ -777,7 +793,7 @@ fun BrowserScreen(
                                     selected = state.quickFilter == BrowserQuickFilter.DOCUMENTS,
                                     onClick = {
                                         haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
-                                        vm.setQuickFilter(if (state.quickFilter == BrowserQuickFilter.DOCUMENTS) null else BrowserQuickFilter.DOCUMENTS)
+                                        if (activeRowsStillCurrent()) vm.setQuickFilter(if (state.quickFilter == BrowserQuickFilter.DOCUMENTS) null else BrowserQuickFilter.DOCUMENTS)
                                     },
                                     label = { Text(stringResource(R.string.library_recents_filter_documents), style = chipStyle, maxLines = 1) },
                                     leadingIcon = { Icon(AppSymbols.Description, null, Modifier.size(chipIconSize(compact))) }
@@ -788,7 +804,7 @@ fun BrowserScreen(
                                     selected = state.quickFilter == BrowserQuickFilter.APKS,
                                     onClick = {
                                         haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
-                                        vm.setQuickFilter(if (state.quickFilter == BrowserQuickFilter.APKS) null else BrowserQuickFilter.APKS)
+                                        if (activeRowsStillCurrent()) vm.setQuickFilter(if (state.quickFilter == BrowserQuickFilter.APKS) null else BrowserQuickFilter.APKS)
                                     },
                                     label = { Text(stringResource(R.string.library_recents_filter_apks), style = chipStyle, maxLines = 1) },
                                     leadingIcon = { Icon(AppSymbols.Android, null, Modifier.size(chipIconSize(compact))) }
@@ -799,7 +815,7 @@ fun BrowserScreen(
                                     selected = state.quickFilter == BrowserQuickFilter.LARGE,
                                     onClick = {
                                         haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
-                                        vm.setQuickFilter(if (state.quickFilter == BrowserQuickFilter.LARGE) null else BrowserQuickFilter.LARGE)
+                                        if (activeRowsStillCurrent()) vm.setQuickFilter(if (state.quickFilter == BrowserQuickFilter.LARGE) null else BrowserQuickFilter.LARGE)
                                     },
                                     label = { Text(stringResource(R.string.library_filter_large), style = chipStyle, maxLines = 1) },
                                     leadingIcon = { Icon(AppSymbols.Storage, null, Modifier.size(chipIconSize(compact))) }
@@ -826,8 +842,10 @@ fun BrowserScreen(
                                 SuggestionChip(
                                     modifier = chipMod,
                                     onClick = {
-                                        vm.setQuery(recentQuery)
-                                        vm.recordSearchHistory(recentQuery)
+                                        if (activeRowsStillCurrent()) {
+                                            vm.setQuery(recentQuery)
+                                            vm.recordSearchHistory(recentQuery)
+                                        }
                                     },
                                     label = {
                                         Text(recentQuery, style = chipStyle, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -1217,8 +1235,9 @@ fun BrowserScreen(
                 canSwitch = canSwitchPane,
                 hideDock = state.isSelectionMode || vm.clipboard != null || fabMenuExpanded,
                 onActivate = ::activatePane,
+                onInactiveHidden = vm::cancelInactiveNavigation,
                 activeContent = activeContent,
-                inactiveContent = { pane ->
+                inactiveContent = { pane, isInteractive ->
                     val passiveList = if (activeA) bList else aList
                     val passiveGrid = if (activeA) bGrid else aGrid
                     val passiveTablet = if (activeA) bTablet else aTablet
@@ -1245,18 +1264,25 @@ fun BrowserScreen(
                         hasHeader = passiveHeaderContent != null, hasParent = parent,
                         list = passiveList, grid = passiveGrid, tablet = passiveTablet, memory = passiveMemory
                     )
-                    fun activateDisplayed(): Boolean =
-                        vm.dualBrowser.value.active != target &&
-                            vm.dualBrowser.value.inactive?.currentDir == pane.currentDir &&
-                            pane.elevationMode == vm.state.value.elevationMode && activatePane(target)
+                    fun canActOnDisplayed(): Boolean =
+                        isInteractive() && latestCanSwitchPane &&
+                            vm.dualBrowser.value.activeEpoch == pair.activeEpoch &&
+                            vm.isInactiveBrowserPane(target, pane.currentDir) &&
+                            pane.elevationMode == vm.state.value.elevationMode
+                    fun activateDisplayed(): Boolean = canActOnDisplayed() && activatePane(target)
                     val click: (FileItem) -> Unit = { item ->
-                        if (!pane.isLoading && activateDisplayed()) {
+                        if (!pane.isLoading && canActOnDisplayed()) {
                             haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
-                            if (item.isDirectory) vm.navigateTo(item.file)
-                            else if (FormatRegistry.isArchiveFile(item.name)) {
-                                vm.recordInteraction(item.file)
-                                showExtract(item.file)
-                            } else vm.openFile(context, item.file)
+                            if (item.isDirectory) {
+                                if (vm.navigateInactivePane(target, pane.currentDir, item.file)) {
+                                    paneSearch(target).value = false
+                                }
+                            } else if (activateDisplayed()) {
+                                if (FormatRegistry.isArchiveFile(item.name)) {
+                                    vm.recordInteraction(item.file)
+                                    showExtract(item.file)
+                                } else vm.openFile(context, item.file)
+                            }
                         }
                     }
                     val longClick: (FileItem) -> Unit = { item ->
@@ -1265,7 +1291,11 @@ fun BrowserScreen(
                             vm.toggleSelect(item.file.absolutePath)
                         }
                     }
-                    val up: (() -> Unit)? = if (parent) ({ if (activateDisplayed()) vm.navigateUp() }) else null
+                    val up: (() -> Unit)? = if (parent) ({
+                        if (canActOnDisplayed() && vm.navigateInactivePaneUp(target, pane.currentDir)) {
+                            paneSearch(target).value = false
+                        }
+                    }) else null
                     Column(Modifier.fillMaxSize()) {
                         if (pane.isLoading) {
                             LinearWavyProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp))

@@ -107,7 +107,10 @@ data class BrowserUiState(
     val searchStopped: Boolean = false,
     val searchFailed: Boolean = false,
     // Monotonic completion time, persisted only in the pane snapshot (not saved to disk).
-    val searchCompletedAtMillis: Long? = null
+    val searchCompletedAtMillis: Long? = null,
+    // Render ownership changes only on an explicit pane switch; never publish a
+    // directory under a different physical pane while the two StateFlows update.
+    internal val paneEpoch: Long = 0L
 )
 
 @StringRes

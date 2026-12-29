@@ -561,7 +561,7 @@ internal fun AppShell(
     LaunchedEffect(settings?.defaultTypeFilter, ready) {
         val s = settings ?: return@LaunchedEffect
         if (!ready) return@LaunchedEffect
-        vm.setTypeFilter(s.defaultTypeFilter)
+        vm.applyDefaultTypeFilter(s.defaultTypeFilter)
     }
 
     var lastElevatedScopes by remember { mutableStateOf<Triple<Boolean, Boolean, Boolean>?>(null) }

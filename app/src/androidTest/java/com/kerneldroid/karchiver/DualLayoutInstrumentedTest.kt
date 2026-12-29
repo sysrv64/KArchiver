@@ -70,6 +70,37 @@ class DualLayoutInstrumentedTest {
                 .assertIsDisplayed().assertTextEquals(b.name)
             compose.onNodeWithText("B · ${b.name}").assertDoesNotExist()
             assertEquals(1, compose.onAllNodesWithText(context.getString(R.string.library_filter_archives)).fetchSemanticsNodes().size)
+            // Regression: pressing ".." in the other physical pane does not switch
+            // the toolbar, move the chips, or send a second Back to the active folder.
+            fun rowInPane(tag: String, text: String) =
+                compose.onNode(hasAnyAncestor(hasTestTag(tag)) and hasText(text))
+            val parentSymbol = context.getString(R.string.browser_parent_folder_symbol)
+            rowInPane(DualPaneATag, parentSymbol).performClick()
+            compose.waitUntil(10_000) {
+                vm.dualBrowser.value.inactive?.let { it.currentDir == root && !it.isLoading } == true
+            }
+            assertEquals(BrowserPane.B, vm.dualBrowser.value.active)
+            assertEquals(b, vm.state.value.currentDir)
+            compose.onNodeWithTag(BrowserFolderTitleTag, useUnmergedTree = true).assertTextEquals(b.name)
+            assertEquals(1, compose.onAllNodes(hasTestTag(DualGlobalChipsTag) and
+                hasAnyAncestor(hasTestTag(DualPaneBTag))).fetchSemanticsNodes().size)
+            rowInPane(DualPaneATag, a.name).performClick()
+            compose.waitUntil(10_000) {
+                vm.dualBrowser.value.inactive?.let { it.currentDir == a && !it.isLoading } == true
+            }
+            rowInPane(DualPaneBTag, parentSymbol).performClick()
+            compose.waitUntil(10_000) { vm.state.value.currentDir == root && !vm.state.value.isLoading }
+            assertEquals(a, vm.dualBrowser.value.inactive?.currentDir)
+            assertEquals(BrowserPane.B, vm.dualBrowser.value.active)
+            rowInPane(DualPaneBTag, b.name).performClick()
+            compose.waitUntil(10_000) { vm.state.value.currentDir == b && !vm.state.value.isLoading }
+            androidx.test.espresso.Espresso.pressBack()
+            compose.waitUntil(10_000) { vm.state.value.currentDir == root && !vm.state.value.isLoading }
+            assertEquals(a, vm.dualBrowser.value.inactive?.currentDir)
+            assertEquals(BrowserPane.B, vm.dualBrowser.value.active)
+            rowInPane(DualPaneBTag, b.name).performClick()
+            compose.waitUntil(10_000) { vm.state.value.currentDir == b && !vm.state.value.isLoading }
+
             // Chips must scroll away with the active list instead of staying pinned above dual panes.
             compose.onNodeWithTag(BrowserFilesScrollTag).performTouchInput {
                 swipeUp(startY = centerY, endY = top)
@@ -108,15 +139,23 @@ class DualLayoutInstrumentedTest {
             drag(usable * .16f)
             assertTrue("Dragging down/right must move the divider", sizeA() > smaller)
             // Both edge folds: first keep B, then activate A and fold there.
+            val beforeFold = sizeA()
             drag((.08f - sizeA() / usable) * usable)
             compose.onNodeWithTag(DualDockTag).assertIsDisplayed()
             assertEquals(BrowserPane.B, vm.dualBrowser.value.active)
+            compose.onNodeWithTag(DualInactiveFilesScrollTag).assertDoesNotExist()
+            assertEquals(b, vm.state.value.currentDir)
+            assertEquals(a, vm.dualBrowser.value.inactive?.currentDir)
             compose.onNodeWithContentDescription(expand).performClick()
             grip.assertIsDisplayed()
+            assertEquals(beforeFold, sizeA(), 2f)
+            assertEquals(a, vm.dualBrowser.value.inactive?.currentDir)
             drag((.92f - sizeA() / usable) * usable)
             compose.onNodeWithTag(DualDockTag).assertIsDisplayed()
             assertEquals(BrowserPane.A, vm.dualBrowser.value.active)
             assertEquals(a, vm.state.value.currentDir)
+            compose.onNodeWithTag(DualInactiveFilesScrollTag).assertDoesNotExist()
+            assertEquals(b, vm.dualBrowser.value.inactive?.currentDir)
             compose.onNodeWithText("A · ${a.name}").assertDoesNotExist()
             compose.onNodeWithTag(DualGlobalChipsTag).assertIsDisplayed()
         } finally {

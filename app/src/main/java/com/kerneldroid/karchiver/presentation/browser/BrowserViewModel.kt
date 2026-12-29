@@ -62,6 +62,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
@@ -90,7 +92,15 @@ class BrowserViewModel(
 
     private val _dualBrowser = MutableStateFlow(DualBrowserState())
     internal val dualBrowser: StateFlow<DualBrowserState> = _dualBrowser
+    // Reject transitional combinations even if the collector observes the two
+    // synchronous state writes in different emissions.
+    internal fun browserRenderSnapshot() = BrowserRenderState(_state.value, _dualBrowser.value)
+    internal val browserRenderState = combine(_state, _dualBrowser) { state, pair ->
+        browserRenderStateOrNull(state, pair)
+    }.filterNotNull()
+    private var typeFilterDefault = TypeFilter.ALL
     private var inactiveJob: Job? = null
+    private var inactiveNavigationJob: Job? = null
     private var inactiveWatcher: DirectoryWatcher? = null
     private var inactiveDebounce: Job? = null
     private var inactiveRevision = 0L
@@ -111,23 +121,25 @@ class BrowserViewModel(
         val pair = _dualBrowser.value
         if (enabled == (pair.inactive != null)) return
         inactiveJob?.cancel()
+        inactiveNavigationJob?.cancel()
         inactiveRevision++
         if (!enabled) {
-            _dualBrowser.value = DualBrowserState(pair.active)
+            _dualBrowser.value = pair.copy(inactive = null)
             stopInactiveWatcher()
             return
         }
         val current = _state.value
         // A new pane begins at the authorized current route, not a guessed disk.
-        _dualBrowser.value = DualBrowserState(pair.active,
-            current.asInactivePane().copy(query = "", items = emptyList(), searchDeep = false,
-                searchStopped = false, searchScanned = 0, isLoading = true))
+        _dualBrowser.value = pair.copy(inactive = current.forInactiveDirectory(current.currentDir).copy(
+            quickFilter = null, typeFilter = typeFilterDefault
+        ))
         refreshInactivePane()
         syncInactiveWatcher()
     }
 
-    internal fun isActiveBrowserPane(pane: BrowserPane, directory: File): Boolean =
-        _dualBrowser.value.active == pane && _state.value.currentDir == directory
+    internal fun isActiveBrowserPane(pane: BrowserPane, directory: File, epoch: Long): Boolean =
+        _dualBrowser.value.active == pane && _dualBrowser.value.activeEpoch == epoch &&
+            _state.value.paneEpoch == epoch && _state.value.currentDir == directory
 
     internal fun activateBrowserPane(pane: BrowserPane): Boolean {
         val paired = _dualBrowser.value
@@ -156,21 +168,60 @@ class BrowserViewModel(
         cachedDirItems = null
         _refreshing.value = false
         inactiveJob?.cancel()
+        inactiveNavigationJob?.cancel()
         ++inactiveRevision
-        val next = current.withPaneNavigation(inactive)
+        val nextEpoch = paired.activeEpoch + 1
+        val next = current.withPaneNavigation(inactive).copy(paneEpoch = nextEpoch)
         val departed = if (pendingQuery) {
             val parsed = parseSearchQuery(current.query)
             val deep = parsed.requiresDeepSearch(searchOptions(current))
             current.asInactivePane().copy(items = emptyList(), searchDeep = deep,
                 searchStopped = deep, isLoading = !deep)
         } else current.asInactivePane()
-        _dualBrowser.value = DualBrowserState(pane, departed)
+        _dualBrowser.value = DualBrowserState(pane, departed, nextEpoch)
         _state.value = next
         _folderSize.value = FolderSizeState()
         if (next.isLoading && !next.searchDeep) refresh(refreshOther = false)
         if (departed.isLoading && !departed.searchDeep) refreshInactivePane()
         syncInactiveWatcher()
         return true
+    }
+
+    internal fun cancelInactiveNavigation() {
+        inactiveNavigationJob?.cancel()
+        inactiveNavigationJob = null
+    }
+
+    internal fun isInactiveBrowserPane(pane: BrowserPane, directory: File): Boolean {
+        val pair = _dualBrowser.value
+        return pair.active != pane && pair.inactive?.currentDir == directory
+    }
+
+    /** A folder or Parent folder row in the passive pane is local navigation, not
+     * a request to move the global toolbar, search controls or active pane. */
+    internal fun navigateInactivePane(pane: BrowserPane, from: File, directory: File): Boolean {
+        if (!isInactiveBrowserPane(pane, from) || _state.value.isSelectionMode || conflict.value != null) return false
+        cancelInactiveNavigation()
+        val policyMode = _state.value.elevationMode
+        val policySystemBrowsing = _state.value.systemBrowsing
+        inactiveNavigationJob = viewModelScope.launch {
+            if (!canNavigateTo(directory) || !isInactiveBrowserPane(pane, from) ||
+                policyMode != _state.value.elevationMode || policySystemBrowsing != _state.value.systemBrowsing ||
+                _state.value.isSelectionMode || conflict.value != null) return@launch
+            val pair = _dualBrowser.value
+            val saved = pair.inactive ?: return@launch
+            _dualBrowser.value = pair.copy(inactive = saved.forInactiveDirectory(directory))
+            recordInteraction(directory)
+            refreshInactivePane()
+            syncInactiveWatcher()
+        }
+        return true
+    }
+
+    internal fun navigateInactivePaneUp(pane: BrowserPane, from: File): Boolean {
+        if (!canGoUp(from)) return false
+        val parent = from.parentFile ?: return false
+        return navigateInactivePane(pane, from, parent)
     }
 
     /** The second listing is ordinary read-only browsing through the same repository.
@@ -514,6 +565,7 @@ class BrowserViewModel(
         if (repo.tempDir == null) {
             runCatching { repo.tempDir = ctx.cacheDir }
         }
+        typeFilterDefault = typeFilter
         _state.value = _state.value.copy(
             currentDir = dir,
             hideHidden = hideHidden,
@@ -1223,17 +1275,31 @@ class BrowserViewModel(
         persistExplorerPrefs(viewMode = mode)
     }
 
+    /** A settings change supplies the next new pane's default. Existing split
+     * panes keep their local choices, including the visible pane after folding
+     * or disabling Dual Mode. */
+    fun applyDefaultTypeFilter(filter: TypeFilter) {
+        typeFilterDefault = filter
+        if (_dualBrowser.value.inactive != null) return
+        if (_state.value.typeFilter == filter) return
+        _state.value = _state.value.copy(typeFilter = filter, fileReveal = null)
+        refresh(refreshOther = false)
+    }
+
     fun setTypeFilter(filter: TypeFilter) {
         if (_state.value.typeFilter == filter) return
         _state.value = _state.value.copy(typeFilter = filter, fileReveal = null)
-        settingsRepo?.let { repo -> viewModelScope.launch { repo.setDefaultTypeFilter(filter) } }
-        refresh()
+        if (_dualBrowser.value.inactive == null) {
+            typeFilterDefault = filter
+            settingsRepo?.let { repo -> viewModelScope.launch { repo.setDefaultTypeFilter(filter) } }
+        }
+        refresh(refreshOther = false)
     }
 
     fun setQuickFilter(filter: BrowserQuickFilter?) {
         if (_state.value.quickFilter == filter) return
         _state.value = _state.value.copy(quickFilter = filter, fileReveal = null)
-        refresh()
+        refresh(refreshOther = false)
     }
 
     private fun persistExplorerPrefs(
@@ -1390,6 +1456,7 @@ class BrowserViewModel(
 
     override fun onCleared() {
         inactiveJob?.cancel()
+        inactiveNavigationJob?.cancel()
         undoRedo.clear()
         dismissConflictImpl()
         stopWatching()

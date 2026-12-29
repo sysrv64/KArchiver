@@ -65,13 +65,16 @@ internal fun DualPaneLayout(
     canSwitch: Boolean,
     hideDock: Boolean = false,
     onActivate: (BrowserPane) -> Boolean,
+    onInactiveHidden: () -> Unit,
     activeContent: @Composable () -> Unit,
-    inactiveContent: @Composable (BrowserUiState) -> Unit
+    inactiveContent: @Composable (BrowserUiState, () -> Boolean) -> Unit
 ) {
     val other = pair.inactive ?: run { Box(modifier) { activeContent() }; return }
     var requested by rememberSaveable { mutableStateOf(false) }
     var ratio by rememberSaveable { mutableStateOf(0.5f) }
     var dragRatio by remember { mutableFloatStateOf(0.5f) }
+    var dragStartRatio by remember { mutableFloatStateOf(0.5f) }
+    var reopenRatio by rememberSaveable { mutableStateOf(0.5f) }
     var resizing by remember { mutableStateOf(false) }
     val motion = LocalMicroAnimationsEnabled.current
     val haptics = LocalHapticFeedback.current
@@ -89,6 +92,7 @@ internal fun DualPaneLayout(
         val latestActivate by rememberUpdatedState(onActivate)
         val latestActive by rememberUpdatedState(pair.active)
         val latestCanSwitch by rememberUpdatedState(canSwitch)
+        val latestInactiveHidden by rememberUpdatedState(onInactiveHidden)
         val activeTitle = stringResource(R.string.dual_active_pane)
         val expandTitle = stringResource(R.string.dual_expand)
         val collapseTitle = stringResource(R.string.dual_collapse)
@@ -115,15 +119,20 @@ internal fun DualPaneLayout(
         )
         val latestRatio by rememberUpdatedState(dualSplitRatio(animatedRatio, minimumRatio))
         val seamReady = expanded && expansion >= 0.999f
-        val dockReady = !expanded && !hideDock && expansion <= 0.001f
         val dockVisibility by animateFloatAsState(
             targetValue = if (hideDock) 0f else (1f - expansion),
             animationSpec = if (motion) KArchiverMotion.snappyFloat else snap(),
             label = "dualDockVisibility"
         )
+        val dockReady = !expanded && !hideDock && expansion <= 0.001f && dockVisibility >= 0.999f
+        val latestDockReady by rememberUpdatedState(dockReady)
         val dockSlidePx = with(density) { (48.dp + WindowInsets.navigationBars.getBottom(this).toDp()).toPx() }
         val latestSeamReady by rememberUpdatedState(seamReady)
         LaunchedEffect(seamReady) { if (!seamReady) resizing = false }
+        LaunchedEffect(expanded) {
+            // A constrained viewport can fold without a user drag.
+            if (!expanded) latestInactiveHidden()
+        }
         val gripLength by animateDpAsState(
             if (resizing) 52.dp else 40.dp,
             if (motion) KArchiverMotion.liquidCorner else snap(), label = "dualGripLength"
@@ -139,12 +148,15 @@ internal fun DualPaneLayout(
             haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
             return true
         }
-        fun fold() {
+        fun fold(restoreRatio: Float = latestRatio) {
+            latestInactiveHidden()
+            reopenRatio = dualSplitRatio(restoreRatio, minimumRatio)
             requested = false
             haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
         }
         fun expand() {
-            if (metrics.canExpand) {
+            if (metrics.canExpand && latestDockReady) {
+                ratio = dualSplitRatio(reopenRatio, minimumRatio)
                 requested = true
                 haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
             }
@@ -165,11 +177,8 @@ internal fun DualPaneLayout(
         val swapDirection = (if (pair.active == BrowserPane.A) -1f else 1f) *
             (if (LocalLayoutDirection.current == LayoutDirection.Rtl) -1f else 1f)
         val swapDistance = with(density) { 12.dp.toPx() }
-        val latestActiveBody by rememberUpdatedState(activeContent)
-        val latestInactiveBody by rememberUpdatedState(inactiveContent)
-        val activeBody = remember { movableContentOf { latestActiveBody() } }
-        val inactiveBody = remember { movableContentOf { pane: BrowserUiState -> latestInactiveBody(pane) } }
-
+        // Compose content inside its physical slot. Movable role-based content could
+        // carry remembered gesture/animation state into the other pane during handoff.
         val paneCorner = (14f * expansion).dp
         val paneContent: @Composable (BrowserPane) -> Unit = { pane ->
             val active = pane == pair.active
@@ -180,10 +189,10 @@ internal fun DualPaneLayout(
                     val v = swap.value.coerceIn(0f, 1f)
                     alpha = 0.78f + 0.22f * v
                     translationX = swapDistance * swapDirection * (1f - v)
-                } else if (expansion < 0.999f) Modifier.clearAndSetSemantics { }
+                } else if (!seamReady) Modifier.clearAndSetSemantics { }
                     .graphicsLayer { alpha = expansion } else Modifier)) {
-                if (active) activeBody()
-                else if (expansion > 0.001f) inactiveBody(other)
+                if (active) activeContent()
+                else if (expansion > 0.001f) inactiveContent(other) { latestSeamReady }
             }
         }
         val otherArrow = when {
@@ -195,7 +204,7 @@ internal fun DualPaneLayout(
         val navBottom = with(density) { WindowInsets.navigationBars.getBottom(this).toDp() }
         val seamSwitch: @Composable (Modifier) -> Unit = { base ->
             if (horizontal) DualIconAction(otherArrow, switchTitle, seamReady && canSwitch, base) {
-                switchPane(pair.active.other())
+                if (latestSeamReady) switchPane(pair.active.other())
             } else FolderSwitch(
                 name = folderName,
                 label = switchTitle,
@@ -205,7 +214,7 @@ internal fun DualPaneLayout(
                 compact = true,
                 alignStart = true
             ) {
-                switchPane(pair.active.other())
+                if (latestSeamReady) switchPane(pair.active.other())
             }
         }
         val handle: @Composable () -> Unit = {
@@ -223,9 +232,17 @@ internal fun DualPaneLayout(
                         stateDescription = activeDescription
                         progressBarRangeInfo = ProgressBarRangeInfo(effectiveRatio, minimumRatio..(1f - minimumRatio))
                         if (seamReady) {
-                            setProgress { ratio = dualSplitRatio(it, minimumRatio); true }
-                            customActions = listOf(CustomAccessibilityAction(collapseTitle) { fold(); true }) +
-                                if (canSwitch) listOf(CustomAccessibilityAction(switchTitle) { switchPane(pair.active.other()) }) else emptyList()
+                            setProgress {
+                                if (!latestSeamReady) false else {
+                                    ratio = dualSplitRatio(it, minimumRatio)
+                                    true
+                                }
+                            }
+                            customActions = listOf(CustomAccessibilityAction(collapseTitle) {
+                                if (!latestSeamReady) false else { fold(); true }
+                            }) + if (canSwitch) listOf(CustomAccessibilityAction(switchTitle) {
+                                latestSeamReady && switchPane(pair.active.other())
+                            }) else emptyList()
                         } else disabled()
                     }
                     .draggable(
@@ -233,16 +250,19 @@ internal fun DualPaneLayout(
                         enabled = seamReady, reverseDirection = reverse,
                         onDragStarted = {
                             dragRatio = latestRatio
+                            dragStartRatio = dragRatio
                             ratio = dragRatio
                             resizing = true
                         },
                         onDragStopped = {
                             resizing = false
                             if (latestSeamReady) dualCollapseTarget(dragRatio)?.let { target ->
-                                if (switchPane(target)) fold()
+                                if (switchPane(target)) fold(dragStartRatio)
                             }
                         }
-                    ).clickable(enabled = seamReady, onClickLabel = collapseTitle, onClick = ::fold),
+                    ).clickable(enabled = seamReady, onClickLabel = collapseTitle) {
+                        if (latestSeamReady) fold()
+                    },
                 contentAlignment = Alignment.Center
             ) {
                 // A clean rounded grabber bar without decorative dots or fold arrow buttons.
@@ -315,7 +335,7 @@ internal fun DualPaneLayout(
                             modifier = Modifier.weight(1f, fill = false),
                             compact = true
                         ) {
-                            switchPane(pair.active.other())
+                            if (latestDockReady) switchPane(pair.active.other())
                         }
                         if (metrics.canExpand) {
                             var travel by remember { mutableFloatStateOf(0f) }

@@ -9,10 +9,13 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.kerneldroid.karchiver.presentation.browser.BrowserViewModel
 import com.kerneldroid.karchiver.presentation.browser.BrowserPane
+import com.kerneldroid.karchiver.data.BrowserQuickFilter
+import com.kerneldroid.karchiver.data.TypeFilter
 import java.io.File
 import java.util.UUID
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
@@ -23,6 +26,73 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class DualBrowserInstrumentedTest {
+    @Test fun passiveBackAndFiltersStayIndependentAcrossSwitchesAndDisable() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val root = File(requireNotNull(context.getExternalFilesDir(null)), "dual-back-${UUID.randomUUID()}")
+        val a = File(root, "A")
+        val b = File(root, "B")
+        val owner = object : ViewModelStoreOwner { override val viewModelStore = ViewModelStore() }
+        assertTrue(a.mkdirs())
+        assertTrue(b.mkdirs())
+        File(a, "a.zip").writeText("archive fixture")
+        File(b, "b.txt").writeText("document fixture")
+        try {
+            withContext(Dispatchers.Main) {
+                val vm = ViewModelProvider(owner, ViewModelProvider.NewInstanceFactory())[BrowserViewModel::class.java]
+                vm.initialize(a.absolutePath, hideHidden = false, appContext = context)
+                withTimeout(10_000) { vm.state.first { !it.isLoading && it.currentDir == a } }
+                vm.setDualModeEnabled(true)
+                withTimeout(10_000) { vm.dualBrowser.first { it.inactive?.isLoading == false } }
+                // A fold can happen while a normal filesystem route is authorizing on IO.
+                assertTrue(vm.navigateInactivePane(BrowserPane.B, a, b))
+                vm.cancelInactiveNavigation()
+                delay(200)
+                assertEquals(a, vm.dualBrowser.value.inactive?.currentDir)
+                assertEquals(a, vm.state.value.currentDir)
+                vm.setQuickFilter(BrowserQuickFilter.ARCHIVES)
+                vm.setTypeFilter(TypeFilter.FILES)
+                withTimeout(10_000) { vm.state.first { !it.isLoading && it.typeFilter == TypeFilter.FILES } }
+                assertTrue(vm.navigateInactivePane(BrowserPane.B, a, b))
+                withTimeout(10_000) { vm.dualBrowser.first { it.inactive?.let { p -> p.currentDir == b && !p.isLoading } == true } }
+                assertEquals(BrowserPane.A, vm.dualBrowser.value.active)
+                assertEquals(a, vm.state.value.currentDir)
+                assertEquals(BrowserQuickFilter.ARCHIVES, vm.state.value.quickFilter)
+                assertNull(vm.dualBrowser.value.inactive?.quickFilter)
+                assertEquals(TypeFilter.ALL, vm.dualBrowser.value.inactive?.typeFilter)
+
+                val oldEpoch = vm.dualBrowser.value.activeEpoch
+                assertTrue(vm.activateBrowserPane(BrowserPane.B))
+                vm.setQuickFilter(BrowserQuickFilter.DOCUMENTS)
+                withTimeout(10_000) { vm.state.first { !it.isLoading && it.quickFilter == BrowserQuickFilter.DOCUMENTS } }
+                assertTrue(vm.activateBrowserPane(BrowserPane.A))
+                assertFalse(vm.isActiveBrowserPane(BrowserPane.A, a, oldEpoch))
+                assertEquals(BrowserQuickFilter.ARCHIVES, vm.state.value.quickFilter)
+                assertEquals(TypeFilter.FILES, vm.state.value.typeFilter)
+                assertTrue(vm.navigateInactivePaneUp(BrowserPane.B, b))
+                withTimeout(10_000) { vm.dualBrowser.first { it.inactive?.let { p -> p.currentDir == root && !p.isLoading } == true } }
+                assertEquals(BrowserPane.A, vm.dualBrowser.value.active)
+                assertEquals(a, vm.state.value.currentDir)
+                assertEquals(BrowserQuickFilter.DOCUMENTS, vm.dualBrowser.value.inactive?.quickFilter)
+                assertFalse(vm.navigateInactivePaneUp(BrowserPane.B, b)) // stale row
+
+                // Global default changes are for a new pane, not an override of existing filters.
+                vm.applyDefaultTypeFilter(TypeFilter.FOLDERS)
+                assertEquals(TypeFilter.FILES, vm.state.value.typeFilter)
+                assertEquals(TypeFilter.ALL, vm.dualBrowser.value.inactive?.typeFilter)
+                vm.setDualModeEnabled(false)
+                assertEquals(TypeFilter.FILES, vm.state.value.typeFilter)
+                assertEquals(a, vm.state.value.currentDir)
+                vm.setDualModeEnabled(true)
+                withTimeout(10_000) { vm.dualBrowser.first { it.inactive?.isLoading == false } }
+                assertEquals(TypeFilter.FOLDERS, vm.dualBrowser.value.inactive?.typeFilter)
+                assertNull(vm.dualBrowser.value.inactive?.quickFilter)
+            }
+        } finally {
+            withContext(Dispatchers.Main) { owner.viewModelStore.clear() }
+            root.deleteRecursively()
+        }
+    }
+
     @Test fun realIndependentFoldersOwnTheirSelectionAndPasteDestination() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val root = File(requireNotNull(context.getExternalFilesDir(null)), "dual-${UUID.randomUUID()}")
