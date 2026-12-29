@@ -556,7 +556,13 @@ class KArchiverTextBackend internal constructor(
 
     private fun loadUriDocument(source: TextDocumentSource.UriDocument): LoadedTextDocument {
         val uri = Uri.parse(source.uriString)
-        val isOwnProvider = uri.authority.equals("${appContext.packageName}.provider", ignoreCase = true)
+        val ownAuthority = "${appContext.packageName}.provider"
+        val rawAuthority = uri.authority
+        val authorityWithoutUser = rawAuthority?.substringAfterLast('@')
+        val authorityWithoutPort = authorityWithoutUser?.substringBefore(':')
+        val isOwnProvider = authorityWithoutUser.equals(ownAuthority, ignoreCase = true) ||
+            authorityWithoutPort.equals(ownAuthority, ignoreCase = true) ||
+            uri.host.equals(ownAuthority, ignoreCase = true)
         if (isOwnProvider) {
             error("Internal provider URIs are not allowed")
         }
