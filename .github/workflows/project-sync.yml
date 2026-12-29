@@ -3,7 +3,8 @@ name: Project Sync & PR Labels
 on:
   issues:
     types: [opened, reopened, transferred]
-  pull_request_target:
+  # Reads only PR title/node_id metadata via env; never checks out or executes PR code.
+  pull_request_target: # zizmor: ignore[dangerous-triggers]
     types: [opened, reopened, edited, ready_for_review]
   workflow_dispatch:
     inputs:
@@ -12,9 +13,7 @@ on:
         type: boolean
         default: true
 
-permissions:
-  issues: write
-  pull-requests: write
+permissions: {}
 
 concurrency:
   group: project-sync-${{ github.event_name }}-${{ github.event.issue.number || github.event.pull_request.number || github.ref }}
@@ -24,6 +23,8 @@ jobs:
   label-pr:
     name: Auto-label Pull Request
     if: github.event_name == 'pull_request_target'
+    permissions:
+      pull-requests: write
     runs-on: ubuntu-latest
     steps:
       - name: Apply PR-only type label from conventional title
@@ -81,6 +82,9 @@ jobs:
 
   add-to-android-project:
     name: Add to AndroidProject Kanban
+    permissions:
+      issues: read
+      pull-requests: read
     runs-on: ubuntu-latest
     steps:
       - name: Sync Issue/PR to personal AndroidProject

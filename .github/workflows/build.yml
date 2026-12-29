@@ -81,6 +81,8 @@ jobs:
           python3 -m unittest discover -s tests -p "test_*.py" -v
 
       - name: Set up JDK 21
+        # Gradle cache is scoped to this repo's build/test workflow; release APKs require separate signing secrets.
+        # zizmor: ignore[cache-poisoning]
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
@@ -129,6 +131,8 @@ jobs:
         run: command -v cargo-ndk >/dev/null 2>&1 || cargo install cargo-ndk --locked
 
       - name: Rust cache
+        # Cargo cache is scoped to rust/ workspace; Cargo.lock is enforced via --locked.
+        # zizmor: ignore[cache-poisoning]
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: rust
@@ -420,6 +424,8 @@ jobs:
 
       - name: AVD cache
         id: avd-cache
+        # AVD snapshot cache is used strictly by the contents: read android-test emulator job.
+        # zizmor: ignore[cache-poisoning]
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |

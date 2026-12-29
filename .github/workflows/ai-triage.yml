@@ -3,11 +3,12 @@ name: AI Triage
 on:
   issues:
     types: [opened]
-  pull_request_target:
+  # Checks out only default_branch with contents: read and persist-credentials: false; never runs PR code.
+  pull_request_target: # zizmor: ignore[dangerous-triggers]
     types: [opened]
   discussion_comment:
     types: [created]
-  issue_comment:
+  issue_comment: # zizmor: ignore[dangerous-triggers]
     types: [created]
   workflow_dispatch:
     inputs:
