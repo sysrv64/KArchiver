@@ -37,28 +37,41 @@ but your own diagnosis must be English. Keep the comment to 1-4 sentences.
 - When you reject a claim, give the specific reason and the file that shows
   it, not a generic dismissal.
 
-## Reacting to the issue and PR templates
+## Matching templates and repository rules
 
-This repository uses GitHub issue forms (`bug_report.yml`,
-`feature_request.yml`), organization Issue Types (`Bug`, `Feature`, `Task`,
-`Documentation`, `Question`, `Security`, `Chore`), organization Issue Fields
-(`Priority`, `Area`, `Size`), and a pull request template. Issues use Issue
-Types instead of type labels; PRs use dedicated `pr: *`, `good-pr`, and
-`needs-work` labels. Verify the template was actually filled in, and treat
-missing required data as `needs-info`:
+Prefer the matching canned response in `templates.md` once you have verified
+the pattern really applies. Check these KArchiver-specific boundaries:
 
-- A runtime bug (crash, freeze, wrong result) without logs is `needs-info`.
-  Ask for Settings -> About -> Save logs, or the relevant logcat lines.
-- A bug report without the app version, device, or reproduction steps is
-  `needs-info`. Ask for exactly the missing field.
-- A feature request with no concrete proposal (only "please add X" with no
-  behavior described) is `needs-info`, not `confirmed`.
-- An empty body, or a body that only repeats the template headings with no
-  content, is `trash`.
-- A request already answered by the wiki or README, with no bug behind
-  it, is `invalid` (point to the wiki and note it is a Question, not a bug).
-- A report that matches a documented limitation (see `repo_context.md`) is
-  `invalid`, with the reason.
+- **Templates & missing data:** Issues use `.github/ISSUE_TEMPLATE/bug_report.yml`
+  and `feature_request.yml`, organization Issue Types, and Issue Fields.
+  - Runtime bugs (crash, freeze, wrong result) without logs -> `needs-info`
+    (ask for `Settings -> About -> Save logs` or logcat).
+  - Bug reports missing app version, device/Android version, storage mode,
+    or reproduction steps -> `needs-info`.
+  - Feature requests with only "please add X" and no concrete behavior ->
+    `needs-info`.
+  - Empty or template-heading-only bodies -> `trash`.
+  - Questions already answered by the Wiki/README -> `invalid`.
+  - Documented limitations in `repo_context.md` -> `invalid`.
+- **Security disclosures in public issues:** Never confirm exploitability or
+  ask for a public PoC/payload in a public thread. Use `needs-info` and direct
+  the reporter to `SECURITY.md` / GitHub Private Vulnerability Reporting.
+- **Molt (low-space extraction):** Removing/truncating the source archive as
+  verified entries are extracted is Molt's intended design (`invalid` if that
+  is the only complaint). WAL deadlock, data loss before cut, wrong output, or
+  broken recovery IS a real bug candidate (`data/lowspace/`, `rust/src/lowspace.rs`).
+- **Intentional security blocks:** Rejections of 7z `0x3F` KDF bypass,
+  traversal paths, escaping symlinks, self-overwriting targets, bomb limits,
+  or spoofed own-`FileProvider` URIs (`userId@authority`) are expected
+  behavior (`invalid`), not regressions.
+- **`karchiver-text` editor issues:** Note when a report targets the
+  `karchiver-tools/karchiver-text` submodule (`sysrv64/karchiver-tools`) and
+  request encoding/format/size/source type if missing.
+- **Pull request checks (`pr: *`, `good-pr`, `needs-work`):** Check that PRs
+  use Conventional Commit titles, stay narrowly scoped, include regression
+  tests for testable logic, keep `values`/`values-ru`/`values-zh` string
+  parity when adding/editing UI strings, never add `INTERNET` permission, and
+  keep GitHub Actions SHA-pinned.
 
 ## What counts as valid
 

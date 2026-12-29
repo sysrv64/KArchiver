@@ -3,93 +3,132 @@
 ## About the project
 
 - **Name:** KArchiver
-- **One-line description:** An Android file manager with a built-in archive
-  tool: browse storage, and create, browse, extract and edit archives.
-- **Audience:** Android end users who manage files and archives on phones,
-  tablets, Android Desktop / Googlebook OS (HSUM), and Chromebooks, including
-  power users who use Nightzuku, Shizuku, or root for restricted paths.
+- **One-line description:** An offline Android file manager with a built-in
+  archive tool: browse storage, and create, browse, extract, verify, search,
+  and edit archives, plus a modular text/code/Markdown/LaTeX/JSON editor.
+- **Audience:** Android end users on phones, tablets, Android Desktop /
+  HSUM, and Chromebooks, including power users using Nightzuku, Shizuku, or
+  root for restricted paths.
 - **Links:** README — https://github.com/sysrv64/KArchiver/blob/main/README.md,
-  Wiki — https://github.com/sysrv64/KArchiver/wiki
+  Wiki — https://github.com/sysrv64/KArchiver/wiki,
+  Security policy — https://github.com/sysrv64/KArchiver/blob/main/SECURITY.md
 
 ## Tech stack
 
-- **Languages/versions:** Kotlin (Compose), Rust (core), Gradle/AGP, JDK 17.
-- **Frameworks/libraries:** Jetpack Compose with Material 3 Expressive,
-  Navigation Compose, DataStore, Room, Coil 3, kotlinx.serialization,
-  coroutines, modular `karchiver-text` editor (`sysrv64/karchiver-tools`);
-  Rust uses `zip`, `zesven`, `rars`, `tar`, `jni`.
-- **Infrastructure:** GitHub Actions builds debug, androidTest, and release APKs
-  on pushes to `main` and `dev` and runs instrumented tests on an emulator;
-  release APKs are signed with a keystore held in repository secrets. The app
-  targets Android 8.0+ (minSdk 26, targetSdk 37, compileSdk 37.2, Material 3 1.5.0, Compose BOM 2026.12.00).
+- **Languages / toolchains:**
+  - Kotlin `2.4.21` (Jetpack Compose with Material 3 Expressive, Compose BOM `2026.12.00`)
+  - Rust `1.100.1` (`rust/rust-toolchain.toml`, NDK `28.2.13676358`, `cargo-ndk`)
+  - Gradle `9.9.3`, AGP `9.5.3`, KSP `2.3.15`
+  - CI runs on JDK `21` (compiling with JVM target `17`)
+- **Android libraries / targets:**
+  - `minSdk 26` (Android 8.0+), `targetSdk 37`, `compileSdk 37.2`
+  - Navigation Compose, DataStore Preferences (`ReplaceFileCorruptionHandler`),
+    Room, Coil 3, Coroutines, Nightzuku API/provider, Shizuku v13
+  - Modular editor submodule: `karchiver-tools/karchiver-text` (`sysrv64/karchiver-tools`)
+- **Rust core crates (`rust/Cargo.toml`):**
+  - `zip`, `zesven` (7z), `rars` (RAR), `tar`, `flate2`, `bzip2`, `zstd`,
+    `lzma-rust2`, `ppmd-rust`, `lz4_flex`, `brotli-decompressor`, `walkdir`,
+    `crc32fast`, `twox-hash`, `serde`/`serde_json`, `jni`
+- **Security & quality tooling:**
+  - Offline-only app (no `android.permission.INTERNET` in app or tool manifests)
+  - `cargo-deny` (`rust/deny.toml`), `zizmor` workflow audit, `dependency-review-action`
+  - Coverage-guided native fuzzing (`tests/fuzz/run.py`, `rust/fuzz/`)
+  - Isolated live-code emulator release gate (`tests/release_gate/run.py`)
+- **CI workflows:**
+  - `.github/workflows/build.yml` — Python tests, Rust `cargo-deny` / clippy / tests, native `.so` build (`arm64-v8a`, `x86_64`), JVM tests, Lint, debug/release/androidTest APKs, SLSA build provenance attestation, and emulator tests.
+  - `.github/workflows/emulator.yml` — emulator verification (`real` / `static`) and UI screenshot capture into `screenshots/`.
+  - `.github/workflows/fuzz.yml` — bounded coverage-guided native fuzzing campaigns (`smoke` / `release`).
+  - `.github/workflows/security.yml` — SHA-pinned workflow audit (`zizmor`), PR dependency review, weekly read-only `cargo-deny` advisories check, and weekly action-update summary.
+  - `.github/workflows/ai-triage.yml` — least-privilege AI triage (`contents: read`, `issues/pull-requests/discussions: write`; no `contents: write` or `actions: write`).
+  - `.github/workflows/project-sync.yml` — syncs issues/PRs to `AndroidProject` and applies `pr: *` labels.
 
 ## Repository structure
 
 | Path | Purpose |
 |---|---|
-| `app/src/main/java/com/kerneldroid/karchiver/presentation/` | Compose UI: browser, archive explorer, drawer, settings, trash, recents, history. UI bugs go here. |
-| `app/src/main/java/com/kerneldroid/karchiver/data/` | Repositories and platform glue: filesystem access, SAF, elevation (Nightzuku/Shizuku/root), archive service, trash, settings, logging. Data/IO/permission bugs go here. |
-| `app/src/main/java/com/kerneldroid/karchiver/data/elevation/` | Root (persistent interactive shell), Nightzuku, and Shizuku (`IPrivilegedFS` v5, FD streaming, paginated listing, auto-rebind retry) engines. Bugs about `/data`, `/vendor`, system paths go here. |
-| `app/src/main/java/com/kerneldroid/karchiver/data/MediaScanHelper.kt` | MediaStore scanner for extracted trees and created archives so external Files apps see them immediately. |
-| `app/src/main/java/com/kerneldroid/karchiver/data/FileOpHistory.kt` | Bounded Undo / Redo stack for reversible browser file operations. |
-| `rust/src/` | The archive core: `jni_bridge.rs` (JNI ABI), `backend/` (zip, 7z via `zesven`, tar, rar, single-stream), `io_util.rs` (path safety, limits), `content_search.rs`. Archive read/write bugs go here. |
-| `rust/tests/` | Rust integration tests. |
-| `app/src/test/` | JVM unit tests for pure Kotlin logic. |
-| `app/src/androidTest/` | Android instrumented tests (Rust FUSE/archive tests, SAF/file workflows, UI & showcase screenshots). |
-| `.github/workflows/build.yml` | CI: builds debug/release/androidTest APKs and runs AndroidTest on emulator. |
-| `.github/workflows/emulator.yml` | Emulator verification (`real` / `static`) and UI screenshot capture into `screenshots/`. |
-| `.github/workflows/project-sync.yml` | Automatically syncs issues and PRs to personal Kanban `AndroidProject` and applies `pr: *` labels. |
-| `README.md`, [Wiki](https://github.com/sysrv64/KArchiver/wiki) | Feature list, architecture notes, and user documentation. |
+| `app/src/main/java/com/kerneldroid/karchiver/presentation/` | Compose UI: browser, archive explorer, drawer, settings, trash, recents, history, snackbars, dialogs. |
+| `app/src/main/java/com/kerneldroid/karchiver/presentation/browser/DualPaneLayout.kt`, `DualBrowserState.kt` | Dual Mode split/folded panes, isolated pane navigation, filters, seam resize, and edge folds. |
+| `app/src/main/java/com/kerneldroid/karchiver/data/` | Repositories, SAF bridge, settings DataStore, archive inspection/editing, streaming preview JSON parser, `MediaScanHelper`, `FileOpHistory`. |
+| `app/src/main/java/com/kerneldroid/karchiver/data/IncomingUriResolver.kt` | Incoming `content://` / `file://` resolution, protected app-data isolation, and `safeFileProviderUri`. |
+| `app/src/main/java/com/kerneldroid/karchiver/data/lowspace/` | Molt low-space destructive extraction (Kotlin engine, partial WAL journal, recovery/quarantine, SAF/elevated access). |
+| `app/src/main/java/com/kerneldroid/karchiver/data/search/SiftArchiveScanner.kt` | Sift bridge for bounded in-archive content search. |
+| `app/src/main/java/com/kerneldroid/karchiver/data/elevation/` | Root, Nightzuku, and Shizuku engines; `PrivilegedFSService.kt` (`IPrivilegedFS` v13, caller-UID authorization on Binder methods). |
+| `app/src/main/java/com/kerneldroid/karchiver/data/KArchiverTextBackend.kt` | Host backend connecting `:app` to `:karchiver-text` (local, SAF, elevated, and archive-entry documents; blocks own-provider URI bypasses). |
+| `karchiver-tools/karchiver-text/` | Submodule: offline text/code/Markdown/LaTeX/JSON editor and viewer (`TextCodec`, `TextSessionStore`, `JsonTools`, `TextPreviewRenderer`, `KArchiverTextActivity`). |
+| `rust/src/` | Native archive core: `jni_bridge.rs`, `io_util.rs` (path safety, symlink replacement, overwrite guard, limits), `content_search.rs`, `backend/` (zip, 7z, tar, rar, single-stream). |
+| `rust/src/lowspace.rs` | Rust Molt low-space reclamation, split-volume reader, hole-punch compressed tar, dual-slot journal, SHA-256 verification. |
+| `rust/src/sift/` | Rust Sift streaming archive content scanner and warm index. |
+| `rust/tests/`, `rust/fuzz/` | Rust unit/integration tests (`hardening.rs`, `molt_hardening.rs`, `lowspace.rs`, `security.rs`, `sift_contract.rs`) and libFuzzer targets. |
+| `app/src/test/`, `app/src/androidTest/` | JVM unit tests and Android instrumented tests (`ReleaseArchiveGateInstrumentedTest`, `DualLayoutInstrumentedTest`, `ExternalFileSheetInstrumentedTest`, `DialogStabilityInstrumentedTest`). |
+| `tests/fuzz/`, `tests/release_gate/` | Host fuzzing runner and isolated live-device release gate runner. |
 
 ## Conventions and code style
 
-- No comments in code (a hard project rule in both Kotlin and Rust).
-- All user-facing strings are in English.
+- Use Conventional Commits (`type(scope): summary`), e.g. `fix(molt): ...`,
+  `fix(core): ...`, `feat(settings): ...`, `ci(security): ...`, `docs(triage): ...`.
+- Write concise comments only where they explain non-obvious invariants,
+  security boundaries, or workarounds.
+- Keep user-facing strings localized across all three locales (`values`,
+  `values-ru`, `values-zh`) with matching keys and format specifiers.
 - No emojis in code, commits, or UI.
-- The app license is GPL-3.0-only; the Rust core is Apache-2.0.
-- A bug fix should come with a test when the logic is testable without a device.
+- Default user-safety settings: `confirmDelete = true` and `copyPathQuotes = true`.
+- App stays strictly offline (no `android.permission.INTERNET`).
+- License: GPL-3.0-only for the Android app, Apache-2.0 for the Rust core.
+- Bug fixes should include regression tests when testable without a device.
 
 ## What counts as a valid issue
 
-- The bug reproduces on the latest build from `main` or the latest release.
-- The report states the app version, the device and Android version, the
-  storage setup (internal / SD card / SAF / All files access / Nightzuku / Shizuku / root),
+- Reproduces on the latest build from `main`, `dev`, or the latest release.
+- States the app version, device and Android version, storage setup
+  (internal / SD card / SAF / All files access / Nightzuku / Shizuku / root),
   and clear reproduction steps.
-- For crashes, freezes or wrong output, the report includes logcat lines or
-  the saved log file (Settings -> About -> Save logs). A bug report without
-  logs is normally `needs-info`, not `confirmed`.
-- The claim points at a real behavior of this codebase, not at a fork or a
-  different app.
+- For crashes, freezes, or wrong output, includes logcat lines or the saved
+  log file (`Settings -> About -> Save logs`). A runtime bug report without logs
+  is normally `needs-info`, not `confirmed`.
+- Points to real behavior in this codebase, not a fork or a different app.
 
 ## Known limitations (not bugs)
 
-- Shell-backed Shizuku / Nightzuku runs as the `shell` user (UID 2000), so
-  SELinux blocks `/data`, `/data/data` and other users' storage; root (or
-  root-backed Nightzuku / Shizuku) is required for those. Issues reporting
-  "Shizuku can't open /data" are expected behavior.
-- Read-only partitions such as `/system` and `/vendor` cannot be written even
-  as root without a remount or an overlay.
-- In-place archive editing is not supported for RAR/CBR or single-stream formats
-  (`.gz`, `.bz2`, `.xz`, `.zst`, `.lz4`).
-- Thumbnails run as the app process, so files readable only through root,
-  Nightzuku, or Shizuku show a type icon instead of a preview.
-- Files opened from system paths are copied to the app cache first, so the
-  normal viewer can display them.
-- The debug APK is signed with a throwaway keystore per CI run, so a new debug
-  build does not install over an older debug build; that is expected.
+- **Molt destructive reclamation is by design:** Molt incrementally deletes or
+  truncates source archive data/extents as verified files are written to fit in
+  low free space. Reports complaining solely that Molt modifies/removes the
+  source archive are expected behavior (`invalid`). Real WAL corruption,
+  deadlock, wrong output, or premature pre-cut deletion IS a bug.
+- **Security rejections are intentional:** 7z archives with `0x3F` disabled
+  KDF bypass, path-traversal entries (`../`, absolute paths, Windows drive
+  prefixes), escaping symlinks, self-overwriting extraction targets,
+  zip/7z/tar/xz ratio/header/memory bombs, and own-`FileProvider` URI spoofing
+  (`userId@authority`) are intentionally rejected.
+- **Shell-backed Shizuku / Nightzuku (UID 2000):** SELinux blocks `/data`,
+  `/data/data`, and other users' storage. Root (or root-backed elevation) is
+  required for those paths.
+- **Read-only partitions:** `/system` and `/vendor` cannot be written even as
+  root without a remount or overlay.
+- **Archive editing limits:** In-place editing is not supported for RAR/CBR
+  or single-stream formats (`.gz`, `.bz2`, `.xz`, `.zst`, `.lz4`).
+- **Thumbnails on elevated paths:** Thumbnails run in the app process, so
+  files readable only via root/Nightzuku/Shizuku show a type icon.
+- **System-path viewer copies:** Files opened from restricted paths are staged
+  into private app cache first.
+- **Editor document cap:** `karchiver-text` enforces `MAX_DOCUMENT_BYTES` to
+  prevent OOM on huge files and keeps syntax highlighting bounded.
+- **Throwaway CI debug keystore:** Debug APK builds from CI are signed with an
+  ephemeral keystore per run and cannot upgrade over a previous debug build.
 
 ## What's out of scope
 
-- Support for Android below 8.0 (minSdk 26).
+- Android below 8.0 (`minSdk 26`).
 - Windows or iOS builds.
-- Features that require sending user data off the device; the app has no
-  network access and does not upload anything.
+- Features requiring network access, telemetry, or cloud uploads.
+- Automated dependency-bump PR bots (Renovate/Dependabot) — dependency checks
+  run read-only via `.github/workflows/security.yml` to keep git history clean.
 
 ## Issue and PR templates
 
-This repository uses GitHub issue forms:
-`.github/ISSUE_TEMPLATE/bug_report.yml` and
-`.github/ISSUE_TEMPLATE/feature_request.yml`. The bot must react to the
-template shape: verify the required fields are actually filled in, and when
-they are missing, label the issue `needs-info` and ask for the specific
-missing piece (version, reproduction steps, or logs) instead of guessing.
+This repository uses GitHub issue forms
+(`.github/ISSUE_TEMPLATE/bug_report.yml`,
+`.github/ISSUE_TEMPLATE/feature_request.yml`), organization Issue Types (`Bug`,
+`Feature`, `Task`, `Documentation`, `Question`, `Security`, `Chore`),
+organization Issue Fields (`Priority`, `Area`, `Size`), and
+`.github/PULL_REQUEST_TEMPLATE.md`. Verify required fields are actually filled
+in; ask for the exact missing item instead of guessing.
