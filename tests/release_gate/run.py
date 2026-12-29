@@ -363,7 +363,13 @@ def validate_apks(app: Path, test: Path, aapt: str, apksigner: str, out: Path) -
                 raise GateError("Unexpected Android instrumentation runner")
         code, signature = bounded_command([apksigner, "verify", "--print-certs", str(file)],
                                            out / f"{label}-signature.log", 60)
-        certs = set(re.findall(r"Signer #\d+ certificate SHA-256 digest: ([0-9a-fA-F]+)", signature))
+        certs = {
+            digest.lower()
+            for digest in re.findall(
+                r"(?m)^(?:Signer #\d+|V\d+(?:\.\d+)? Signer(?: #\d+)?:) certificate SHA-256 digest: ([0-9a-fA-F]+)\s*$",
+                signature,
+            )
+        }
         if code or not certs:
             raise GateError(f"{label} APK signature could not be validated")
         signer_sets.append(certs)

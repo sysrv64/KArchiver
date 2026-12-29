@@ -92,7 +92,7 @@ class DialogStabilityInstrumentedTest {
                             if (expanded.value) repeat(24) { Text("Result $it") }
                         }
                     },
-                    confirmButton = { TextButton(onClick = {}) { Text("Confirm", Modifier.testTag("stable-confirm")) } },
+                    confirmButton = { TextButton(onClick = {}, modifier = Modifier.testTag("stable-confirm")) { Text("Confirm") } },
                     dismissButton = {
                         if (extraActions.value) Column {
                             TextButton(onClick = {}) { Text("Additional action A") }

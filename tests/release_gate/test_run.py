@@ -67,12 +67,13 @@ class ParserTest(unittest.TestCase):
 class FakeTransport:
     def __init__(self, app, test, *, qemu="1", physical_existing=False, bad_apk=False,
                  skip_test=False, scale="1", two_devices=False, install_fail=False,
-                 mismatch_signer=False, wrong_target=False, api="35"):
+                 mismatch_signer=False, wrong_target=False, api="35", v2_signer_format=False):
         self.app, self.test = app, test
         self.qemu, self.physical_existing = qemu, physical_existing
         self.bad_apk, self.skip_test, self.scale = bad_apk, skip_test, scale
         self.two_devices, self.install_fail = two_devices, install_fail
         self.mismatch_signer, self.wrong_target, self.api = mismatch_signer, wrong_target, api
+        self.v2_signer_format = v2_signer_format
         self.commands = []
         self.installed = set()
 
@@ -127,6 +128,8 @@ class FakeTransport:
                 return 0, f'    E: instrumentation\n      A: android:name(0x01010003)="androidx.test.runner.AndroidJUnitRunner"\n      A: android:targetPackage(0x01010021)="{target}" (Raw: "{target}")'
         elif args[0] == "apksigner":
             digest = "abcd" if self.mismatch_signer and args[-1] == str(self.test) else "eeee"
+            if self.v2_signer_format:
+                return 0, f"V2 Signer: certificate SHA-256 digest: {digest}\n"
             return 0, f"Signer #1 certificate SHA-256 digest: {digest}"
         raise AssertionError(f"Unhandled mock command {args}")
 
@@ -223,6 +226,12 @@ class GateTest(unittest.TestCase):
         code, _ = self.run_gate(fake)
         self.assertEqual(2, code)
         self.assertFalse(fake.installed)
+
+    def test_build_tools_37_v2_signer_format_accepted(self):
+        fake = FakeTransport(self.app, self.test, v2_signer_format=True)
+        code, report = self.run_gate(fake)
+        self.assertEqual(0, code)
+        self.assertEqual(gate.SUCCESS, report["status"])
 
     def test_device_only_cannot_pass(self):
         fake = FakeTransport(self.app, self.test)
