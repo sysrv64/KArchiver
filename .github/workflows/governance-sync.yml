@@ -29,32 +29,36 @@ jobs:
     name: Apply Labels, Org Issue Types & Issue Fields
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Sync repository labels
         if: inputs.sync_labels == true
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          DRY_RUN: ${{ inputs.dry_run }}
         run: |
-          DRY_FLAG=""
-          if [ "${{ inputs.dry_run }}" = "true" ]; then DRY_FLAG="--dry-run"; fi
-          python3 .github/scripts/sync-github-governance.py \
-            --repo "${{ github.repository }}" \
-            --labels $DRY_FLAG
+          ARGS=(--repo "$REPO" --labels)
+          if [ "$DRY_RUN" = "true" ]; then ARGS+=(--dry-run); fi
+          python3 .github/scripts/sync-github-governance.py "${ARGS[@]}"
 
       - name: Sync organization Issue Types and Issue Fields
         if: inputs.sync_org_types == true || inputs.sync_org_fields == true
         env:
           GH_TOKEN: ${{ secrets.ORG_ADMIN_TOKEN || secrets.PROJECT_TOKEN }}
+          ORG: ${{ github.repository_owner }}
+          SYNC_ORG_TYPES: ${{ inputs.sync_org_types }}
+          SYNC_ORG_FIELDS: ${{ inputs.sync_org_fields }}
+          DRY_RUN: ${{ inputs.dry_run }}
         run: |
           if [ -z "$GH_TOKEN" ]; then
             echo "::warning::ORG_ADMIN_TOKEN (or PROJECT_TOKEN with org admin scopes) is not set; skipping org Issue Types/Fields sync."
             exit 0
           fi
-          FLAGS=""
-          if [ "${{ inputs.sync_org_types }}" = "true" ]; then FLAGS="$FLAGS --org-types"; fi
-          if [ "${{ inputs.sync_org_fields }}" = "true" ]; then FLAGS="$FLAGS --org-fields"; fi
-          if [ "${{ inputs.dry_run }}" = "true" ]; then FLAGS="$FLAGS --dry-run"; fi
-          python3 .github/scripts/sync-github-governance.py \
-            --org "${{ github.repository_owner }}" \
-            $FLAGS
+          ARGS=(--org "$ORG")
+          if [ "$SYNC_ORG_TYPES" = "true" ]; then ARGS+=(--org-types); fi
+          if [ "$SYNC_ORG_FIELDS" = "true" ]; then ARGS+=(--org-fields); fi
+          if [ "$DRY_RUN" = "true" ]; then ARGS+=(--dry-run); fi
+          python3 .github/scripts/sync-github-governance.py "${ARGS[@]}"

@@ -25,7 +25,9 @@ jobs:
     env:
       PROFILE: ${{ inputs.profile || 'smoke' }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Install pinned fuzz tools
         run: |
           rustup toolchain install nightly-2026-12-28 --profile minimal --component rust-src
@@ -34,7 +36,7 @@ jobs:
         run: python3 tests/fuzz/run.py --profile "$PROFILE" --output build/fuzz-evidence
       - name: Preserve synthetic-input evidence
         if: always()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: native-fuzz-${{ github.run_id }}
           path: build/fuzz-evidence/

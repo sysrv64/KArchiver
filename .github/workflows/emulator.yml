@@ -56,8 +56,7 @@ on:
         type: boolean
         default: false
 
-permissions:
-  contents: write
+permissions: {}
 
 concurrency:
   group: karchiver-emulator-${{ github.ref }}-${{ inputs.emulator_mode || 'real' }}-${{ inputs.task || 'all' }}
@@ -66,15 +65,18 @@ concurrency:
 jobs:
   build-apks:
     name: Build x86_64 Debug & AndroidTest APKs
+    permissions:
+      contents: read
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: recursive
+          persist-credentials: false
 
       - name: Set up JDK 21
-        uses: actions/setup-java@v5
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: 21
@@ -122,7 +124,7 @@ jobs:
         run: command -v cargo-ndk >/dev/null 2>&1 || cargo install cargo-ndk --locked
 
       - name: Rust cache
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: rust
 
@@ -153,7 +155,7 @@ jobs:
           ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest -x cargoBuild --no-daemon -x lint --stacktrace
 
       - name: Upload APKs for emulator job
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: karchiver-emulator-apks
           path: |
@@ -166,6 +168,8 @@ jobs:
   emulator-run:
     name: Emulator (${{ inputs.emulator_mode || 'real' }} / API ${{ inputs.api_level || '34' }} / ${{ inputs.task || 'all' }})
     needs: build-apks
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
@@ -174,12 +178,12 @@ jobs:
       API_LEVEL: ${{ inputs.api_level || '34' }}
       UI_THEME: ${{ inputs.theme || 'dark' }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
       - name: Download built APKs
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: karchiver-emulator-apks
           path: build/emulator-apks
@@ -226,7 +230,7 @@ jobs:
       - name: AVD cache (static emulator mode)
         id: avd-cache
         if: steps.profile.outputs.cache_avd == 'true'
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.android/avd/*
@@ -235,7 +239,7 @@ jobs:
 
       - name: Create cached AVD snapshot (static mode cache miss)
         if: steps.profile.outputs.cache_avd == 'true' && steps.avd-cache.outputs.cache-hit != 'true'
-        uses: reactivecircus/android-emulator-runner@v2
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         with:
           api-level: ${{ env.API_LEVEL }}
           target: aosp_atd
@@ -249,7 +253,7 @@ jobs:
           script: echo "Static AVD snapshot created"
 
       - name: Run full functional tests and screenshots on emulator
-        uses: reactivecircus/android-emulator-runner@v2
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         with:
           api-level: ${{ env.API_LEVEL }}
           target: ${{ steps.profile.outputs.target }}
@@ -260,11 +264,13 @@ jobs:
           ram-size: 3072M
           emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           disable-animations: true
-          script: python3 .github/scripts/run-instrumented-tests.py --apk-dir build/emulator-apks --mode "${{ steps.profile.outputs.runner_mode }}" --showcase-assets "$RUNNER_TEMP/showcase-assets" --screenshots-out screenshots --theme "$UI_THEME" --logcat-out build/androidTest-logcat.txt
+          script: python3 .github/scripts/run-instrumented-tests.py --apk-dir build/emulator-apks --mode "$RUNNER_MODE" --showcase-assets "$RUNNER_TEMP/showcase-assets" --screenshots-out screenshots --theme "$UI_THEME" --logcat-out build/androidTest-logcat.txt
+        env:
+          RUNNER_MODE: ${{ steps.profile.outputs.runner_mode }}
 
       - name: Upload captured screenshots
         if: steps.profile.outputs.runner_mode != 'functional'
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: karchiver-screenshots-${{ env.EMULATOR_MODE }}-api${{ env.API_LEVEL }}-${{ env.UI_THEME }}
           path: screenshots/*.webp
@@ -272,7 +278,7 @@ jobs:
 
       - name: Upload logcat on failure
         if: failure()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: karchiver-emulator-logcat
           path: build/androidTest-logcat.txt
