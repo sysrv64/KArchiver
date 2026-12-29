@@ -60,6 +60,12 @@ concurrency:
   cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 jobs:
+  fdroid-verification:
+    if: ${{ startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish_release == true) }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/fdroid-check.yml
+
   build:
     permissions:
       contents: write

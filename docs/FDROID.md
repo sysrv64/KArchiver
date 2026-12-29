@@ -64,6 +64,29 @@ under test resources and Rust tests/data; these are not production libraries.
 The scanner flags .zip, .gz and .bin files even when they are regression
 fixtures. Do not globally disable the scanner or allowlist the source tree.
 
+## Continuous verification on GitHub
+
+The existing signed GitHub release remains unchanged. On release tags and
+manual publishing requests, `.github/workflows/build.yml` also calls
+`fdroid-check.yml` as a separate, read-only verification job. The reusable
+workflow can be dispatched manually on a source revision before submitting.
+It requires the publicly licensed and pinned Tools submodule.
+
+Two clean runners independently build the same production package from source
+with identical pinned SDK, NDK, Rust and Gradle; one uses ordinary GitHub mode
+and one uses F-Droid mode. Neither receives signing credentials or a cached
+build output. The resulting unsigned APKs are retained as CI artifacts for
+seven days, not attached to GitHub Releases. The comparison checks the
+SHA-256 of the actual APK bytes and diagnoses differences without modifying
+either APK. It also checks package ID, version, exact native ABIs and the
+absence of signing blocks. A mismatch fails this separate verification;
+the existing publishing workflow does not depend on its completion.
+
+This is a useful independent-build gate on GitHub, not a substitute for
+F-Droid's own scanner, buildserver and signed-APK comparison. Before
+declaring reproducibility, compare the real upstream signed release to the
+official F-Droid build using their recommended tools and public signer.
+
 ## Generate review metadata
 
 Store descriptions, screenshots, icon and changelog in
