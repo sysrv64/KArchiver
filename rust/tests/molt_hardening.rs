@@ -20,19 +20,19 @@ fn sha256_hex_streaming_matches_known_vectors_across_block_boundaries() {
     );
     // 55, 56, 63, 64, 65 bytes cover every padding boundary condition (1 vs 2 tail blocks).
     assert_eq!(
-        sha256_hex(&vec![b'a'; 55]),
+        sha256_hex(&[b'a'; 55]),
         "9f4390f8d30c2dd92ec9f095b65e2b9ae9b0a925a5258e241c9f1e910f734318"
     );
     assert_eq!(
-        sha256_hex(&vec![b'a'; 56]),
+        sha256_hex(&[b'a'; 56]),
         "b35439a4ac6f0948b6d6f9e3c6af0f5f590ce20f1bde7090ef7970686ec6738a"
     );
     assert_eq!(
-        sha256_hex(&vec![b'a'; 64]),
+        sha256_hex(&[b'a'; 64]),
         "ffe054fe7ae0cb6dc65c3af9b61d5209f439851db43d0ba5997337df154668eb"
     );
     assert_eq!(
-        sha256_hex(&vec![b'a'; 65]),
+        sha256_hex(&[b'a'; 65]),
         "635361c48bb9eab14198e76ea8ab7f1a41685d6ad62aa9146d301d4f17eb0ae0"
     );
 }

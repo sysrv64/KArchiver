@@ -423,18 +423,17 @@ fn rar_duplicate_entry_extract_succeeds() {
         } else {
             0
         };
-        if hdr_type == 2 {
-            if let Some(rel) = bytes[body_start..body_end]
+        if hdr_type == 2
+            && let Some(rel) = bytes[body_start..body_end]
                 .windows(8)
                 .position(|w| w == b"tame.txt")
-            {
-                let name_pos = body_start + rel;
-                bytes[name_pos] = b's';
-                let new_crc = crc32(&bytes[body_start..body_end]);
-                bytes[crc_pos..crc_pos + 4].copy_from_slice(&new_crc.to_le_bytes());
-                patched = true;
-                break;
-            }
+        {
+            let name_pos = body_start + rel;
+            bytes[name_pos] = b's';
+            let new_crc = crc32(&bytes[body_start..body_end]);
+            bytes[crc_pos..crc_pos + 4].copy_from_slice(&new_crc.to_le_bytes());
+            patched = true;
+            break;
         }
         pos = body_end + data_size;
         if hdr_type == 5 {

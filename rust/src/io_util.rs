@@ -1289,10 +1289,10 @@ pub(crate) fn create_or_replace_symlink(root: &Path, out: &Path, target: &str) -
     safe_link_target_inner(root, out, target, false)?;
     match fs::symlink_metadata(out) {
         Ok(md) if md.is_dir() && !md.file_type().is_symlink() => {
-            return Err(ArchiveError::invalid(format!(
+            Err(ArchiveError::invalid(format!(
                 "path exists and is a directory: {}",
                 out.display()
-            )));
+            )))
         }
         Ok(_) => {
             let pid = std::process::id();
