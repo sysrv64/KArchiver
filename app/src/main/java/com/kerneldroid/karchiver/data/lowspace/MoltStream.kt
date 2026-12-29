@@ -33,6 +33,7 @@ internal object MoltStream {
         var position = offset
         var written = 0L
         val crc = CRC32()
+        val readError = java.util.concurrent.atomic.AtomicReference<Throwable?>()
         val input = object : java.io.InputStream() {
             override fun read(): Int {
                 val single = ByteArray(1)
@@ -40,14 +41,19 @@ internal object MoltStream {
             }
 
             override fun read(bytes: ByteArray, off: Int, len: Int): Int {
-                checkCancelled()
-                if (len == 0) return 0
-                if (position == end) return -1
-                val count = minOf(len.toLong(), end - position).toInt()
-                source.readFully(position, bytes, off, count)
-                decrypt?.invoke(bytes, off, count)
-                position += count
-                return count
+                return try {
+                    checkCancelled()
+                    if (len == 0) return 0
+                    if (position == end) return -1
+                    val count = minOf(len.toLong(), end - position).toInt()
+                    source.readFully(position, bytes, off, count)
+                    decrypt?.invoke(bytes, off, count)
+                    position += count
+                    count
+                } catch (t: Throwable) {
+                    readError.compareAndSet(null, t)
+                    -1
+                }
             }
         }
         val output = object : java.io.OutputStream() {
@@ -71,6 +77,7 @@ internal object MoltStream {
         } else {
             RustBridge.lowspaceStreamFilteredCodec(input, output, codec, filter, size)
         }
+        readError.get()?.let { throw it }
         if (!decoded ||
             position != end || written != size || (expectedCrc != null && crc.value != expectedCrc)
         ) {

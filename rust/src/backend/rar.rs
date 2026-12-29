@@ -1225,15 +1225,21 @@ fn pump_molt_rar(
     size: u64,
     mut consume: impl FnMut(&[u8]) -> Option<()>,
 ) -> Option<()> {
-    let mut buf = vec![0; 64 * 1024];
+    struct ZeroBuf(Vec<u8>);
+    impl Drop for ZeroBuf {
+        fn drop(&mut self) {
+            crate::io_util::wipe_bytes(&mut self.0);
+        }
+    }
+    let mut buf = ZeroBuf(vec![0; 64 * 1024]);
     let mut left = size;
     loop {
-        let n = reader.read(&mut buf).ok()?;
+        let n = reader.read(&mut buf.0).ok()?;
         if n == 0 {
             return (left == 0).then_some(());
         }
         left = left.checked_sub(n as u64)?;
-        consume(&buf[..n])?;
+        consume(&buf.0[..n])?;
     }
 }
 

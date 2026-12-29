@@ -301,11 +301,22 @@ internal class MoltPartialStream(
                 }
             }
         } catch(e: LowSpaceException) {
+            cleanupUntouchedCreate(r, access)
             runCatching { report(if(e.failure==LowSpaceFailure.CANCELLED) LowSpacePhase.PAUSED else LowSpacePhase.FAILED) }
             return if(e.failure==LowSpaceFailure.CANCELLED) LowSpaceRunResult.Paused(r.pending().filesDone,1,r.sourceSize-(access?.length ?: 0L))
                 else LowSpaceRunResult.Failed(e.failure,e.message)
         } catch(e: Exception) {
+            cleanupUntouchedCreate(r, access)
             return LowSpaceRunResult.Failed(LowSpaceFailure.IO_ERROR,e.message)
+        }
+    }
+
+    private fun cleanupUntouchedCreate(r: MoltPartialJournal.Record, access: LowSpaceArchiveAccess?) {
+        if (r.phase != MoltPartialJournal.Phase.CREATE || r.remaining != r.frames.size || access == null) return
+        runCatching {
+            verifySource(r, access, r.frames.size)
+            ledger.reclaim(r.scope)
+            wal.finish(r)
         }
     }
 

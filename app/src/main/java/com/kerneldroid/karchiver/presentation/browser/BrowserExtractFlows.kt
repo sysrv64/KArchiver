@@ -242,6 +242,7 @@ internal fun BrowserExtractFlows(
         var lowSpaceTaskId by remember(file.absolutePath) { mutableStateOf<Long?>(null) }
         var activeLowSpaceDestination by remember(file.absolutePath) { mutableStateOf<File?>(null) }
         var activeSourceIdentity by remember(file.absolutePath) { mutableStateOf<String?>(null) }
+        var activeSourceSplitBytes by remember(file.absolutePath) { mutableStateOf<Long?>(null) }
         var activeSourceLengths by remember(file.absolutePath) { mutableStateOf<List<Long>?>(null) }
         var pendingRefresh by remember(file.absolutePath) { mutableStateOf(0) }
         var quarantineSnapshot by remember(file.absolutePath) { mutableStateOf<LowSpacePendingStatus?>(null) }
@@ -543,8 +544,7 @@ internal fun BrowserExtractFlows(
         val recoveryPanel = recoveryOnly || pendingForSelectedMember
         val canQuarantine = (pendingStatus is LowSpacePendingStatus.Pending ||
             pendingStatus is LowSpacePendingStatus.Unreadable) &&
-            pendingJob?.partialOutput != true &&
-            (pendingStatus as? LowSpacePendingStatus.Unreadable)?.partialOutput != true &&
+            (pendingStatus is LowSpacePendingStatus.Unreadable || pendingJob?.partialOutput != true) &&
             (!recoveryOnly || (pendingForThis && !staleRecoveryLaunch)) &&
             (!pendingForSelectedMember || pendingForThis)
         val recoveryControls = moltRecoveryControls(
@@ -829,6 +829,12 @@ internal fun BrowserExtractFlows(
             // Retain the inspected/journalled source identity even if pause is
             // requested before the worker opens its descriptor.
             activeSourceIdentity = resumeIdentity
+            val chosenSplitBytes = when {
+                resumeOnly -> null
+                continuePaused -> activeSourceSplitBytes
+                else -> confirmedSplitBytes
+            }
+            activeSourceSplitBytes = chosenSplitBytes
             val chosenSplitLengths = when {
                 resumeOnly -> null
                 continuePaused -> activeSourceLengths
@@ -867,7 +873,7 @@ internal fun BrowserExtractFlows(
                     if (shouldPause()) {
                         LowSpaceRunResult.Paused(0, 0, 0L)
                     } else if (current.elevationMode != chosenElevation ||
-                        (!resumeOnly && !continuePaused && current != access) ||
+                        (!resumeOnly && current != access) ||
                         resumeIdentity == null
                     ) {
                         LowSpaceRunResult.Failed(LowSpaceFailure.IO_ERROR, "Storage actor changed")
@@ -886,7 +892,7 @@ internal fun BrowserExtractFlows(
                             )
                     } else withBrowserLowSpaceEngine(
                         resolver, current, lowSpaceJournalDir, writable = true, expectedIdentity = resumeIdentity,
-                        expectedSplitSize = confirmedSplitBytes, expectedSplitLengths = chosenSplitLengths,
+                        expectedSplitSize = chosenSplitBytes, expectedSplitLengths = chosenSplitLengths,
                         onCommittedOutputs = committedMedia::record
                     ) { engine, source, identity ->
                         operationIdentity = identity

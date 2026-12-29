@@ -314,20 +314,26 @@ internal class MoltFrame private constructor(
             fun checkCancelled() {
                 if (isCancelled()) throw LowSpaceException(LowSpaceFailure.CANCELLED, "Compressed stream paused")
             }
+            val readError = java.util.concurrent.atomic.AtomicReference<Throwable?>()
             val input = object : InputStream() {
                 override fun read(): Int {
                     val one = ByteArray(1)
                     return if (read(one, 0, 1) < 0) -1 else one[0].toInt() and 255
                 }
                 override fun read(buffer: ByteArray, offset: Int, count: Int): Int {
-                    checkCancelled()
-                    if (count == 0) return 0
-                    if (position == packedSize) return -1
-                    val size = minOf(count.toLong(), packedSize - position).toInt()
-                    source.readFully(position, buffer, offset, size)
-                    packedHash.update(buffer, offset, size)
-                    position += size
-                    return size
+                    return try {
+                        checkCancelled()
+                        if (count == 0) return 0
+                        if (position == packedSize) return -1
+                        val size = minOf(count.toLong(), packedSize - position).toInt()
+                        source.readFully(position, buffer, offset, size)
+                        packedHash.update(buffer, offset, size)
+                        position += size
+                        size
+                    } catch (t: Throwable) {
+                        readError.compareAndSet(null, t)
+                        -1
+                    }
                 }
             }
             val output = object : OutputStream() {
@@ -350,6 +356,7 @@ internal class MoltFrame private constructor(
             val restartIndex = if (hasTarRestarts(kind) || kind.standaloneFrame) LongArray(1 + 4096 * 2) else null
             val valid = if (restartIndex == null) RustBridge.lowspaceStreamFrame(input, output, codec)
                 else RustBridge.lowspaceStreamFrameRestarts(input, output, codec, restartIndex)
+            readError.get()?.let { throw it }
             checkCancelled()
             if (source.length != packedSize) {
                 throw LowSpaceException(LowSpaceFailure.SOURCE_CHANGED, "Compressed stream length changed")

@@ -449,6 +449,7 @@ internal object LowSpaceRarFormat {
             offset = data + packed
         }
         if (entries.isEmpty() && !allowEmpty) throw LowSpaceException(LowSpaceFailure.EMPTY, "Empty RAR")
+        LowSpaceZipFormat.requireConsistentOutputPaths(entries.asSequence().map { it.relativePath to it.isDirectory })
         val emptyBoundary = commentEnd ?: PREFIX_SIZE
         return StoredArchive(entries, length, rarStructureSha = structure.finish(),
             rarEmptyBoundary = emptyBoundary, rarUserMetadata = commentEnd != null,

@@ -297,9 +297,14 @@ class LowSpaceZipEngine(
         journal.abandonActiveCut(checkNotNull(job.journalGeneration))
     }
 
-    /** Explicit opt-out when recovery is blocked; raw recovery evidence remains app-private. */
+    /** Explicit opt-out when recovery is blocked; raw recovery evidence remains app-private.
+     * Healthy resumable partial jobs still refuse abandonment, while an unreadable/corrupt
+     * partial WAL can be quarantined so unrelated file operations are never permanently blocked. */
     fun quarantinePendingJob(): LowSpaceDiscardResult = editPendingJob {
-        refusePartialAbandon()
+        if (partialJournal.recognizes()) {
+            val readable = runCatching { partialPending() }.isSuccess
+            if (readable) refusePartialAbandon()
+        }
         journal.quarantine()
     }
 
@@ -4891,9 +4896,12 @@ class LowSpaceZipEngine(
             if (initialLengths != null || splitCapacity != null || (recordedIdentity != null && MoltSplitArchiveAccess.isSplitIdentity(recordedIdentity))) {
                 refuseSource()
             }
-            return PinnedSource(
-                openDirectLowSpaceArchive(file, writable, recordedIdentity ?: expectedDirectIdentity), writable, owned = true
-            )
+            val single = openDirectLowSpaceArchive(file, writable, recordedIdentity ?: expectedDirectIdentity)
+            if (writable && single.tryExclusiveLock() == LowSpaceAdvisoryLock.BUSY) {
+                single.close()
+                throw LowSpaceException(LowSpaceFailure.JOB_PENDING, "Archive is exclusively locked by another operation")
+            }
+            return PinnedSource(single, writable, owned = true)
         }
         if (expectedVolumeLengths != null || MoltSplitArchiveAccess.isDottedPart(file.name) || splitCapacity != null || classicRecovery != null ||
             (recordedIdentity != null && (MoltSplitArchiveAccess.isSplitIdentity(recordedIdentity) ||
@@ -4904,6 +4912,9 @@ class LowSpaceZipEngine(
         }
         if (!access.verifyNamedSource()) {
             throw LowSpaceException(LowSpaceFailure.SOURCE_CHANGED, "Authorized archive name or identity changed")
+        }
+        if (writable && access.tryExclusiveLock() == LowSpaceAdvisoryLock.BUSY) {
+            throw LowSpaceException(LowSpaceFailure.JOB_PENDING, "Archive is exclusively locked by another operation")
         }
         return PinnedSource(access, writable)
     }
@@ -4955,11 +4966,11 @@ class LowSpaceZipEngine(
         }
     }
 
-    private companion object {
-        val operationLock = ReentrantReadWriteLock()
-        val exclusiveClaim = AtomicBoolean(false)
+    internal companion object {
+        private val operationLock = ReentrantReadWriteLock()
+        private val exclusiveClaim = AtomicBoolean(false)
 
-        fun tryAcquireExclusive(): Boolean {
+        private fun tryAcquireExclusive(): Boolean {
             if (operationLock.isWriteLockedByCurrentThread || operationLock.readHoldCount > 0) return false
             if (!exclusiveClaim.compareAndSet(false, true)) return false
             return try {
@@ -4971,7 +4982,7 @@ class LowSpaceZipEngine(
             }
         }
 
-        fun releaseExclusive() {
+        private fun releaseExclusive() {
             try {
                 operationLock.writeLock().unlock()
             } finally {
@@ -4979,7 +4990,7 @@ class LowSpaceZipEngine(
             }
         }
 
-        inline fun <T> withStatusReadLock(onBusy: () -> T, block: () -> T): T {
+        private inline fun <T> withStatusReadLock(onBusy: () -> T, block: () -> T): T {
             if (operationLock.isWriteLockedByCurrentThread || exclusiveClaim.get() ||
                 !operationLock.readLock().tryLock()
             ) return onBusy()
@@ -4990,15 +5001,20 @@ class LowSpaceZipEngine(
             }
         }
 
-        const val RENAME_OK = 0
-        const val RENAME_EXISTS = 1
-        const val RENAME_UNAVAILABLE = 2
-        const val STORAGE_BLOCK = 4096L
-        const val TAR_TRAILER_BYTES = 1024
-        fun blockBytes(bytes: Long, unit: Long = STORAGE_BLOCK): Long = ((bytes + unit - 1) / unit) * unit
-        const val IO_BUFFER_SIZE = 256 * 1024
-        const val PROGRESS_INTERVAL_BYTES = 256L * 1024L
-        const val MIN_RESERVE_BYTES = 16L * 1024L * 1024L
-        const val MAX_RESERVE_BYTES = 64L * 1024L * 1024L
+        private const val RENAME_OK = 0
+        private const val RENAME_EXISTS = 1
+        private const val RENAME_UNAVAILABLE = 2
+        private const val STORAGE_BLOCK = 4096L
+        private const val TAR_TRAILER_BYTES = 1024
+        internal fun blockBytes(bytes: Long, unit: Long = STORAGE_BLOCK): Long {
+            require(unit > 0L)
+            if (bytes <= 0L) return 0L
+            if (bytes > Long.MAX_VALUE - (unit - 1L)) return Long.MAX_VALUE
+            return ((bytes + unit - 1L) / unit) * unit
+        }
+        private const val IO_BUFFER_SIZE = 256 * 1024
+        private const val PROGRESS_INTERVAL_BYTES = 256L * 1024L
+        private const val MIN_RESERVE_BYTES = 16L * 1024L * 1024L
+        private const val MAX_RESERVE_BYTES = 64L * 1024L * 1024L
     }
 }

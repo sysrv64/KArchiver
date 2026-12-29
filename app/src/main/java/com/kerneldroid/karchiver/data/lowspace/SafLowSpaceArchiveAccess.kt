@@ -93,6 +93,9 @@ class SafLowSpaceArchiveAccess private constructor(
         retryInterrupted { Os.fsync(descriptor.fileDescriptor) }
     }
 
+    override fun tryExclusiveLock(): LowSpaceAdvisoryLock =
+        if (!writable) LowSpaceAdvisoryLock.UNAVAILABLE else LowSpaceRustBridge.tryExclusiveLockFd(descriptor.fd)
+
     override fun punchHole(start: Long, end: Long, blockSize: Long): Long {
         if (!writable) return -1L
         return LowSpaceRustBridge.punchHoleFd(descriptor.fd, start, end, blockSize)

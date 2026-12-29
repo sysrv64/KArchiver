@@ -1792,6 +1792,9 @@ struct MoltInput<'env, 'local> {
 impl std::io::Read for MoltInput<'_, '_> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         use jni::{JValue, jni_sig, jni_str};
+        if self.env.exception_check() {
+            return Err(std::io::Error::other("pending JNI exception"));
+        }
         let len = buf.len().min(MOLT_CHUNK);
         let count = self
             .env
@@ -2063,6 +2066,9 @@ impl std::io::Read for MoltExtent<'_, '_> {
             array,
             scratch,
         } = &mut *io;
+        if env.exception_check() {
+            return Err(std::io::Error::other("pending JNI exception"));
+        }
         let read = env
             .call_method(
                 source,
@@ -2328,6 +2334,9 @@ fn pump_decoder_checked<'env, 'local: 'env, D: std::io::Read>(
             return None;
         }
         let io = reader(&mut decoder).get_mut();
+        if io.env.exception_check() {
+            return None;
+        }
         let bytes = &mut io.scratch[..count];
         for (dst, src) in bytes.iter_mut().zip(&output.0) {
             *dst = *src as i8;
@@ -2755,6 +2764,12 @@ fn lowspace_stream_frame<'local>(
                 }
             }
             if let Some(index) = restarts {
+                if reader.input.env.exception_check() {
+                    return None;
+                }
+                if index.len(reader.input.env).ok()? < restart_index.len() {
+                    return None;
+                }
                 restart_index[0] = i64::try_from((restart_index.len() - 1) / 2).ok()?;
                 index.set_region(reader.input.env, 0, &restart_index).ok()?;
             }
@@ -2781,6 +2796,9 @@ fn pump_frame<'env, 'local: 'env, D: std::io::Read>(
         }
         *decoded = decoded.checked_add(count as u64)?;
         let io = &mut reader(&mut decoder).input;
+        if io.env.exception_check() {
+            return None;
+        }
         let bytes = &mut io.scratch[..count];
         for (dst, src) in bytes.iter_mut().zip(&output.0) {
             *dst = *src as i8;
@@ -2893,6 +2911,9 @@ impl std::io::Read for MoltRarSource {
         let count = self
             .vm
             .attach_current_thread(|env| -> jni::errors::Result<i32> {
+                if env.exception_check() {
+                    return Ok(-1);
+                }
                 if self.position != self.java_position {
                     env.call_method(
                         self.source.as_ref(),
@@ -3044,7 +3065,16 @@ fn stream_rar_source<'local>(
                 scratch: vec![0; MOLT_CHUNK],
             };
             let array = env.new_byte_array(MOLT_CHUNK).ok()?;
-            let mut scratch = vec![0i8; MOLT_CHUNK];
+            struct WipedI8(Vec<i8>);
+            impl Drop for WipedI8 {
+                fn drop(&mut self) {
+                    self.0.iter_mut().for_each(|b| unsafe {
+                        std::ptr::write_volatile(b, 0);
+                    });
+                    std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+                }
+            }
+            let mut scratch = WipedI8(vec![0i8; MOLT_CHUNK]);
             backend::rar::stream_molt_rar_source(
                 source,
                 backend::rar::MoltRarRecord {
@@ -3056,7 +3086,10 @@ fn stream_rar_source<'local>(
                 },
                 &password.0,
                 |bytes| {
-                    let chunk = scratch.get_mut(..bytes.len())?;
+                    if env.exception_check() {
+                        return None;
+                    }
+                    let chunk = scratch.0.get_mut(..bytes.len())?;
                     for (out, b) in chunk.iter_mut().zip(bytes) {
                         *out = *b as i8;
                     }

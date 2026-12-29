@@ -313,23 +313,58 @@ const SHA256_K: [u32; 64] = [
     0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
 ];
 
-/// Computes a lowercase hexadecimal SHA-256 digest without external crate overhead.
+fn map_write_io_err(e: io::Error) -> LowSpaceFailure {
+    if e.kind() == io::ErrorKind::StorageFull {
+        LowSpaceFailure::InsufficientSpace
+    } else {
+        LowSpaceFailure::IoError
+    }
+}
+
+fn register_path_collision(
+    files: &mut HashSet<String>,
+    dirs: &mut HashSet<String>,
+    norm: &str,
+    is_dir: bool,
+) -> Result<(), LowSpaceFailure> {
+    if norm.is_empty() {
+        return Ok(());
+    }
+    let key = collision_key(norm);
+    // Walk parent directory prefixes so file "foo" vs child "foo/bar" collides.
+    let mut prefix = String::new();
+    let parts: Vec<&str> = norm.split('/').filter(|p| !p.is_empty()).collect();
+    for part in parts.iter().take(parts.len().saturating_sub(1)) {
+        if !prefix.is_empty() {
+            prefix.push('/');
+        }
+        prefix.push_str(part);
+        let pkey = collision_key(&prefix);
+        if files.contains(&pkey) {
+            return Err(LowSpaceFailure::DuplicatePath);
+        }
+        dirs.insert(pkey);
+    }
+    if is_dir {
+        if files.contains(&key) {
+            return Err(LowSpaceFailure::DuplicatePath);
+        }
+        dirs.insert(key);
+    } else if dirs.contains(&key) || !files.insert(key) {
+        return Err(LowSpaceFailure::DuplicatePath);
+    }
+    Ok(())
+}
+
+/// Computes a lowercase hexadecimal SHA-256 digest without external crate overhead
+/// or heap-allocating a copy of the input slice.
 pub fn sha256_hex(data: &[u8]) -> String {
     let mut h: [u32; 8] = [
         0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
         0x5be0cd19,
     ];
-    let bit_len = (data.len() as u64).wrapping_mul(8);
-    let mut padded = Vec::with_capacity(data.len() + 72);
-    padded.extend_from_slice(data);
-    padded.push(0x80);
-    while padded.len() % 64 != 56 {
-        padded.push(0);
-    }
-    padded.extend_from_slice(&bit_len.to_be_bytes());
-
     let mut w = [0u32; 64];
-    for chunk in padded.as_chunks::<64>().0 {
+    let compress = |state: &mut [u32; 8], w: &mut [u32; 64], chunk: &[u8; 64]| {
         for (i, word) in w.iter_mut().take(16).enumerate() {
             let b = &chunk[i * 4..i * 4 + 4];
             *word = u32::from_be_bytes([b[0], b[1], b[2], b[3]]);
@@ -342,7 +377,7 @@ pub fn sha256_hex(data: &[u8]) -> String {
                 .wrapping_add(w[i - 7])
                 .wrapping_add(s1);
         }
-        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = *state;
         for i in 0..64 {
             let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
             let ch = (e & f) ^ ((!e) & g);
@@ -363,14 +398,30 @@ pub fn sha256_hex(data: &[u8]) -> String {
             b = a;
             a = t1.wrapping_add(t2);
         }
-        h[0] = h[0].wrapping_add(a);
-        h[1] = h[1].wrapping_add(b);
-        h[2] = h[2].wrapping_add(c);
-        h[3] = h[3].wrapping_add(d);
-        h[4] = h[4].wrapping_add(e);
-        h[5] = h[5].wrapping_add(f);
-        h[6] = h[6].wrapping_add(g);
-        h[7] = h[7].wrapping_add(hh);
+        state[0] = state[0].wrapping_add(a);
+        state[1] = state[1].wrapping_add(b);
+        state[2] = state[2].wrapping_add(c);
+        state[3] = state[3].wrapping_add(d);
+        state[4] = state[4].wrapping_add(e);
+        state[5] = state[5].wrapping_add(f);
+        state[6] = state[6].wrapping_add(g);
+        state[7] = state[7].wrapping_add(hh);
+    };
+
+    let (blocks, remainder) = data.as_chunks::<64>();
+    for chunk in blocks {
+        compress(&mut h, &mut w, chunk);
+    }
+    let bit_len = (data.len() as u64).wrapping_mul(8);
+    let mut tail = [0u8; 128];
+    let rem_len = remainder.len();
+    tail[..rem_len].copy_from_slice(remainder);
+    tail[rem_len] = 0x80;
+    let total_tail = if rem_len + 1 + 8 <= 64 { 64 } else { 128 };
+    tail[total_tail - 8..total_tail].copy_from_slice(&bit_len.to_be_bytes());
+    let (tail_blocks, _) = tail[..total_tail].as_chunks::<64>();
+    for chunk in tail_blocks {
+        compress(&mut h, &mut w, chunk);
     }
 
     let mut out = String::with_capacity(64);
@@ -1190,6 +1241,7 @@ pub fn scan_tar_members(
     let mut header = [0u8; 512];
     let mut members = Vec::new();
     let mut seen = HashSet::new();
+    let mut seen_dirs = HashSet::new();
     let mut offset = 0u64;
     let mut total_bytes = 0u64;
     let mut pending_start: Option<u64> = None;
@@ -1300,10 +1352,8 @@ pub fn scan_tar_members(
         }
         let normalized =
             sanitize_relative_path(&raw_name, is_dir).ok_or(LowSpaceFailure::UnsafePath)?;
+        register_path_collision(&mut seen, &mut seen_dirs, &normalized, is_dir)?;
         if !is_dir && !normalized.is_empty() {
-            if !seen.insert(collision_key(&normalized)) {
-                return Err(LowSpaceFailure::DuplicatePath);
-            }
             if eff_size > limits.max_entry_bytes {
                 return Err(LowSpaceFailure::RatioLimitExceeded);
             }
@@ -2008,6 +2058,7 @@ fn inspect_zip_units(
     let mut largest = 0u64;
     let mut requires_password = false;
     let mut seen = HashSet::new();
+    let mut seen_dirs = HashSet::new();
 
     for i in 0..count {
         let entry = archive
@@ -2032,13 +2083,9 @@ fn inspect_zip_units(
         })?;
         let raw = entry.size();
         let packed = entry.compressed_size();
+        register_path_collision(&mut seen, &mut seen_dirs, &norm, is_dir)
+            .map_err(|f| (f, format!("Duplicate or conflicting path: {norm}")))?;
         if !is_dir && !norm.is_empty() {
-            if !seen.insert(collision_key(&norm)) {
-                return Err((
-                    LowSpaceFailure::DuplicatePath,
-                    format!("Duplicate path: {norm}"),
-                ));
-            }
             if raw > limits.max_entry_bytes {
                 return Err((
                     LowSpaceFailure::RatioLimitExceeded,
@@ -2273,6 +2320,7 @@ pub fn extract_tar_backward_with_journal(
         )?;
     }
     let mut buf = vec![0u8; IO_BUFFER_SIZE];
+    let mut cut_started = false;
 
     while retained > 0 {
         let batch_start =
@@ -2283,28 +2331,47 @@ pub fn extract_tar_backward_with_journal(
         let mut verified_results = Vec::with_capacity(batch.len());
         for member in batch.iter().rev() {
             let (count, bytes, dir) =
-                extract_one_tar_member(&mut file, member, dest_dir, &mut buf)?;
+                match extract_one_tar_member(&mut file, member, dest_dir, &mut buf) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        if let Some(jdir) = journal_dir
+                            && !cut_started
+                            && still_source(&file, archive_path, original_size).is_ok()
+                        {
+                            clear_journal(jdir, archive_path);
+                        }
+                        return Err(e);
+                    }
+                };
             if let Some(dir) = dir {
                 dirty_dirs.insert(dir);
             }
             verified_results.push((count, bytes));
         }
-        sync_output_tree(&dirty_dirs, dest_dir)?;
+        if let Err(e) = sync_output_tree(&dirty_dirs, dest_dir) {
+            if let Some(jdir) = journal_dir
+                && !cut_started
+                && still_source(&file, archive_path, original_size).is_ok()
+            {
+                clear_journal(jdir, archive_path);
+            }
+            return Err(e);
+        }
         if journal_dir.is_some() {
             still_source(&file, archive_path, current_size)?;
             // Put the terminator where the first removed member started. The
             // remaining prefix is readable even if interrupted before truncate.
             file.seek(SeekFrom::Start(boundary))
                 .map_err(|_| LowSpaceFailure::IoError)?;
+            cut_started = true;
             file.write_all(&[0; 2 * TAR_BLOCK as usize])
-                .map_err(|_| LowSpaceFailure::IoError)?;
-            file.sync_all().map_err(|_| LowSpaceFailure::IoError)?;
+                .map_err(map_write_io_err)?;
+            file.sync_all().map_err(map_write_io_err)?;
             let remainder = boundary
                 .checked_add(2 * TAR_BLOCK)
                 .ok_or(LowSpaceFailure::BadFormat)?;
-            file.set_len(remainder)
-                .map_err(|_| LowSpaceFailure::IoError)?;
-            file.sync_all().map_err(|_| LowSpaceFailure::IoError)?;
+            file.set_len(remainder).map_err(map_write_io_err)?;
+            file.sync_all().map_err(map_write_io_err)?;
             current_size = remainder;
         }
         retained = batch_start;
@@ -2399,11 +2466,10 @@ fn extract_one_tar_member(
             src.read_exact(&mut buf[..to_read])
                 .map_err(|_| LowSpaceFailure::IoError)?;
             crc = crc32_update(crc, &buf[..to_read]);
-            out.write_all(&buf[..to_read])
-                .map_err(|_| LowSpaceFailure::IoError)?;
+            out.write_all(&buf[..to_read]).map_err(map_write_io_err)?;
             remaining -= to_read as u64;
         }
-        out.sync_all().map_err(|_| LowSpaceFailure::IoError)?;
+        out.sync_all().map_err(map_write_io_err)?;
         Ok(())
     })();
     res?;
@@ -2718,8 +2784,7 @@ fn extract_one_zip_unit(
                 return Err(LowSpaceFailure::RatioLimitExceeded);
             }
             written_crc = crc32_update(written_crc, &buf[..n]);
-            out.write_all(&buf[..n])
-                .map_err(|_| LowSpaceFailure::IoError)?;
+            out.write_all(&buf[..n]).map_err(map_write_io_err)?;
         }
         if written != u.uncompressed_size {
             return Err(if u.encrypted {
@@ -2728,7 +2793,7 @@ fn extract_one_zip_unit(
                 LowSpaceFailure::VerifyFailed
             });
         }
-        out.sync_all().map_err(|_| LowSpaceFailure::IoError)?;
+        out.sync_all().map_err(map_write_io_err)?;
         Ok(written)
     })();
 
@@ -2780,20 +2845,31 @@ pub fn extract_compressed_tar_punch_hole(
         .map_err(|_| LowSpaceFailure::IoError)?
         .len();
     let decoder: Box<dyn Read> = match fmt {
-        LowSpaceFormat::TarGz => Box::new(flate2::read::MultiGzDecoder::new(reader)),
-        LowSpaceFormat::TarBz2 => Box::new(bzip2::read::MultiBzDecoder::new(reader)),
+        LowSpaceFormat::TarGz => Box::new(crate::io_util::FuseErrorReader::new(
+            flate2::read::MultiGzDecoder::new(reader),
+        )),
+        LowSpaceFormat::TarBz2 => Box::new(crate::io_util::FuseErrorReader::new(
+            bzip2::read::MultiBzDecoder::new(reader),
+        )),
         LowSpaceFormat::TarXz => Box::new(crate::io_util::FuseErrorReader::new(
             lzma_rust2::XzReader::new_mem_limit(reader, true, 128 * 1024),
         )),
-        LowSpaceFormat::TarZst => Box::new(
-            zstd::stream::read::Decoder::new(reader).map_err(|_| LowSpaceFailure::BadFormat)?,
-        ),
-        LowSpaceFormat::TarLz4 => Box::new(lz4_flex::frame::FrameDecoder::new(reader)),
+        LowSpaceFormat::TarZst => {
+            let mut z =
+                zstd::stream::read::Decoder::new(reader).map_err(|_| LowSpaceFailure::BadFormat)?;
+            z.window_log_max(25)
+                .map_err(|_| LowSpaceFailure::BadFormat)?;
+            Box::new(crate::io_util::FuseErrorReader::new(z))
+        }
+        LowSpaceFormat::TarLz4 => Box::new(crate::io_util::FuseErrorReader::new(
+            lz4_flex::frame::FrameDecoder::new(reader),
+        )),
         _ => return Err(LowSpaceFailure::NotZip),
     };
 
     let mut archive = tar::Archive::new(decoder);
     let mut seen = HashSet::new();
+    let mut seen_dirs = HashSet::new();
     let mut dirty_dirs = HashSet::new();
     let mut files_extracted = 0u64;
     let mut bytes_extracted = 0u64;
@@ -2820,6 +2896,7 @@ pub fn extract_compressed_tar_punch_hole(
             .to_string_lossy()
             .into_owned();
         let norm = sanitize_relative_path(&raw_path, is_dir).ok_or(LowSpaceFailure::UnsafePath)?;
+        register_path_collision(&mut seen, &mut seen_dirs, &norm, is_dir)?;
         if is_dir {
             if !norm.is_empty() {
                 let target = safe_join(dest_dir, &norm)?;
@@ -2827,9 +2904,6 @@ pub fn extract_compressed_tar_punch_hole(
                 dirty_dirs.insert(target);
             }
             continue;
-        }
-        if !seen.insert(collision_key(&norm)) {
-            return Err(LowSpaceFailure::DuplicatePath);
         }
         let size = entry
             .header()
@@ -2867,14 +2941,14 @@ pub fn extract_compressed_tar_punch_hole(
                 {
                     return Err(LowSpaceFailure::RatioLimitExceeded);
                 }
+                check_ratio(original_size, bytes_extracted.saturating_add(written), limits)?;
                 crc = crc32_update(crc, &buf[..n]);
-                out.write_all(&buf[..n])
-                    .map_err(|_| LowSpaceFailure::IoError)?;
+                out.write_all(&buf[..n]).map_err(map_write_io_err)?;
             }
             if written != size {
                 return Err(LowSpaceFailure::VerifyFailed);
             }
-            out.sync_all().map_err(|_| LowSpaceFailure::IoError)?;
+            out.sync_all().map_err(map_write_io_err)?;
             Ok(())
         })();
         copy_res?;
@@ -2893,6 +2967,9 @@ pub fn extract_compressed_tar_punch_hole(
     }
 
     sync_output_tree(&dirty_dirs, dest_dir)?;
+    if files_extracted == 0 && dirty_dirs.is_empty() {
+        return Err(LowSpaceFailure::Empty);
+    }
     // Consume decoder trailers, including integrity checks, before optional deletion.
     // A nonzero tail may be another TAR: it has not been extracted.
     let mut decoder = archive.into_inner();
@@ -3387,6 +3464,7 @@ pub fn discover_split_volumes(path: &Path) -> Result<Vec<SplitVolumePart>, LowSp
         if !parts.is_empty() {
             return Ok(parts);
         }
+        return Err(LowSpaceFailure::MultiVolume);
     }
 
     // Case 2: native split ZIP (`archive.z01`, `archive.z02`, ..., `archive.zip`).
@@ -3436,6 +3514,9 @@ pub fn discover_split_volumes(path: &Path) -> Result<Vec<SplitVolumePart>, LowSp
                 len,
             });
             return Ok(parts);
+        }
+        if !lower.ends_with(".zip") {
+            return Err(LowSpaceFailure::MultiVolume);
         }
     }
 
@@ -3503,7 +3584,15 @@ impl Read for SplitVolumeReader {
             return Ok(0);
         };
         if self.active_idx != idx {
-            let f = File::open(&self.parts[idx].path)?;
+            let f = open_nofollow_read(&self.parts[idx].path)
+                .map_err(|_| io::Error::other("failed to safely open split volume"))?;
+            let actual_len = f.metadata()?.len();
+            if actual_len != self.parts[idx].len {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "split volume size changed during read",
+                ));
+            }
             self.active_file = Some(f);
             self.active_idx = idx;
         }

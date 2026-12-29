@@ -158,6 +158,7 @@ internal object LowSpaceSevenZ {
         val sha = sha256Digest().apply {
             update(tail, metadataInTail.toInt(), tail.size - metadataInTail.toInt())
         }.digest().toHex()
+        LowSpaceZipFormat.requireConsistentOutputPaths(entries.asSequence().map { it.relativePath to it.isDirectory })
         return StoredArchive(entries, source.length, sevenZHeaderKdf = protection,
             sevenZIndexProof = SevenZIndexProof(start, at, offset + tail.size, sha))
     }
@@ -611,9 +612,12 @@ internal object LowSpaceSevenZ {
             if (folder.bcj2Aes.isNotEmpty()) {
                 input.configureDecryption(folder.packedParts, folder.bcj2Aes, keys)
             }
-            if (!RustBridge.lowspaceStreamSevenZBcj2(input, sink, folder.bcj2Plan, input.length, size) ||
-                written != size || crc.value != expectedCrc
-            ) throw verificationFailure()
+            if (!RustBridge.lowspaceStreamSevenZBcj2(input, sink, folder.bcj2Plan, input.length, size)) {
+                input.rethrowReadError()
+                throw verificationFailure()
+            }
+            input.rethrowReadError()
+            if (written != size || crc.value != expectedCrc) throw verificationFailure()
             input.verifyComplete()
         }
     }
@@ -682,22 +686,33 @@ private class SevenZBcj2Source(
         length = logical
     }
 
+    private val readError = java.util.concurrent.atomic.AtomicReference<Throwable?>()
+
+    fun rethrowReadError() {
+        readError.get()?.let { throw it }
+    }
+
     fun readAt(position: Long, bytes: ByteArray, off: Int, count: Int): Int {
-        checkCancelled()
-        if (position < 0 || count < 0 || position > length - count) invalid()
-        if (count == 0) return 0
-        if (branches.isEmpty()) {
-            source.readFully(offset + position, bytes, off, count)
-        } else {
-            val branch = branches.firstOrNull {
-                position >= it.logicalStart && position - it.logicalStart < it.logicalLength
-            } ?: invalid()
-            val at = position - branch.logicalStart
-            if (count > branch.logicalLength - at) invalid()
-            if (branch.aes == null) source.readFully(branch.physicalStart + at, bytes, off, count)
-            else branch.aes.readFully(at, bytes, off, count)
+        return try {
+            checkCancelled()
+            if (position < 0 || count < 0 || position > length - count) invalid()
+            if (count == 0) return 0
+            if (branches.isEmpty()) {
+                source.readFully(offset + position, bytes, off, count)
+            } else {
+                val branch = branches.firstOrNull {
+                    position >= it.logicalStart && position - it.logicalStart < it.logicalLength
+                } ?: invalid()
+                val at = position - branch.logicalStart
+                if (count > branch.logicalLength - at) invalid()
+                if (branch.aes == null) source.readFully(branch.physicalStart + at, bytes, off, count)
+                else branch.aes.readFully(at, bytes, off, count)
+            }
+            count
+        } catch (t: Throwable) {
+            readError.compareAndSet(null, t)
+            -1
         }
-        return count
     }
 
     fun verifyComplete() = branches.forEach { it.aes?.verifyComplete() }

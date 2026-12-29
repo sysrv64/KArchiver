@@ -90,15 +90,21 @@ internal object MoltZstdProjection {
         val result = LongArray(indices.size * 3)
         val packedSize = source.length
         var read = 0L
+        val readError = java.util.concurrent.atomic.AtomicReference<Throwable?>()
         val input = object : InputStream() {
             override fun read(): Int = error("Only bulk reads are supported")
             override fun read(buffer: ByteArray, start: Int, length: Int): Int {
-                if (cancelled()) throw LowSpaceException(LowSpaceFailure.CANCELLED, "Zstandard survey paused")
-                if (length == 0) return 0
-                if (read == packedSize) return -1
-                val n = minOf(length.toLong(), packedSize - read).toInt()
-                source.readFully(read, buffer, start, n); read += n
-                return n
+                return try {
+                    if (cancelled()) throw LowSpaceException(LowSpaceFailure.CANCELLED, "Zstandard survey paused")
+                    if (length == 0) return 0
+                    if (read == packedSize) return -1
+                    val n = minOf(length.toLong(), packedSize - read).toInt()
+                    source.readFully(read, buffer, start, n); read += n
+                    n
+                } catch (t: Throwable) {
+                    readError.compareAndSet(null, t)
+                    -1
+                }
             }
         }
         val ok = try {
@@ -108,6 +114,7 @@ internal object MoltZstdProjection {
             // It cannot attest to new Zstandard cut candidates.
             false
         }
+        readError.get()?.let { throw it }
         if (cancelled()) throw LowSpaceException(LowSpaceFailure.CANCELLED, "Zstandard survey paused")
         if (!ok || read != packedSize || source.length != packedSize) return emptyList()
         return indices.mapIndexedNotNull { i, index ->

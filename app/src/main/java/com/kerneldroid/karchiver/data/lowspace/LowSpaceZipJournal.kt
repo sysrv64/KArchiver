@@ -1096,13 +1096,17 @@ internal class LowSpaceZipJournal(private val dir: File) {
      */
     fun quarantine() {
         if (!hasPending()) throw corrupt("no active journal")
+        val partialPresence = File(dir, MoltPartialJournal.PRESENCE)
+        val tmpPartialPresence = File(dir, "${MoltPartialJournal.PRESENCE}.tmp")
         val candidates = listOf(
             stateFile to MAX_STATE_BYTES.toLong(),
             patchFile to MAX_PATCH_BYTES.toLong(),
             oldPatchFile to MAX_PATCH_BYTES.toLong(),
             progressFile to MAX_STATE_BYTES.toLong(),
             tmpStateFile to MAX_STATE_BYTES.toLong(),
-            tmpProgressFile to MAX_STATE_BYTES.toLong()
+            tmpProgressFile to MAX_STATE_BYTES.toLong(),
+            partialPresence to MAX_STATE_BYTES.toLong(),
+            tmpPartialPresence to MAX_STATE_BYTES.toLong()
         )
         val present = candidates.filter { (file, _) -> !Files.notExists(file.toPath(), LinkOption.NOFOLLOW_LINKS) }
         for ((file, limit) in present) {
@@ -1187,7 +1191,8 @@ internal class LowSpaceZipJournal(private val dir: File) {
         if (root.canonicalFile != root || !Files.isDirectory(root.toPath(), LinkOption.NOFOLLOW_LINKS) ||
             !Files.notExists(stateFile.toPath(), LinkOption.NOFOLLOW_LINKS)
         ) return
-        val temps = listOf(tmpStateFile, tmpProgressFile, File(dir, "${patchFile.name}.tmp"), File(dir, "${oldPatchFile.name}.tmp"))
+        val temps = listOf(tmpStateFile, tmpProgressFile, File(dir, "${patchFile.name}.tmp"),
+            File(dir, "${oldPatchFile.name}.tmp"), File(dir, "${MoltPartialJournal.PRESENCE}.tmp"))
         var changed = false
         for (temp in temps) {
             if (Files.isRegularFile(temp.toPath(), LinkOption.NOFOLLOW_LINKS)) {
@@ -1201,7 +1206,8 @@ internal class LowSpaceZipJournal(private val dir: File) {
      * cut depends on these names. Never delete a recovery backup directory. */
     private fun deleteAuxiliaryFiles() {
         for (file in listOf(patchFile, oldPatchFile, progressFile, tmpStateFile, tmpProgressFile,
-            File(dir, "${patchFile.name}.tmp"), File(dir, "${oldPatchFile.name}.tmp"))) {
+            File(dir, "${patchFile.name}.tmp"), File(dir, "${oldPatchFile.name}.tmp"),
+            File(dir, MoltPartialJournal.PRESENCE), File(dir, "${MoltPartialJournal.PRESENCE}.tmp"))) {
             Files.deleteIfExists(file.toPath())
         }
         fsyncDir(dir)
@@ -1218,6 +1224,8 @@ internal class LowSpaceZipJournal(private val dir: File) {
         Files.deleteIfExists(progressFile.toPath())
         fsyncDir(dir)
         Files.deleteIfExists(stateFile.toPath())
+        fsyncDir(dir)
+        Files.deleteIfExists(File(dir, MoltPartialJournal.PRESENCE).toPath())
         fsyncDir(dir)
         deleteAuxiliaryFiles()
     }

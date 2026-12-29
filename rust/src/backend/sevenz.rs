@@ -1667,9 +1667,10 @@ fn molt_layout(
     // folder census and metadata-boundary checks below.
     if files.iter().any(|file| {
         file.is_anti
-            || file
-                .attributes
-                .is_some_and(|attrs| attrs & 0x440 != 0 || attrs & 0xf000_0000 == 0xa000_0000)
+            || file.attributes.is_some_and(|attrs| {
+                let ftype = (attrs >> 16) & 0xf000;
+                attrs & 0x440 != 0 || (ftype != 0 && !matches!(ftype, 0x8000 | 0x4000))
+            })
     }) {
         return None;
     }

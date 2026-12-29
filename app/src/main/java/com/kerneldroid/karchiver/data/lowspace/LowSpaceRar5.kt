@@ -758,6 +758,7 @@ internal object LowSpaceRar5 {
             offset = end
         }
         if (entries.isEmpty() && !allowEmpty) throw LowSpaceException(LowSpaceFailure.EMPTY, "Empty RAR5")
+        LowSpaceZipFormat.requireConsistentOutputPaths(entries.asSequence().map { it.relativePath to it.isDirectory })
         val emptyBoundary = commentEnd ?: main.end
         val plannedRecovery = recovery?.let {
             it.copy(groups = planRecoveryGroups(entries, emptyBoundary, source.length, it.percent))
