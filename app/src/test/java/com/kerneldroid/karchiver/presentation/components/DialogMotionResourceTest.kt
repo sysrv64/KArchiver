@@ -2,6 +2,7 @@ package com.kerneldroid.karchiver.presentation.components
 
 import java.io.File
 import javax.xml.parsers.DocumentBuilderFactory
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -48,4 +49,39 @@ class DialogMotionResourceTest {
                 })
         }
     }
+
+    private val sourceRoot = sequenceOf(File("src/main/java"), File("app/src/main/java"))
+        .first { it.isDirectory }
+        .resolve("com/kerneldroid/karchiver/presentation")
+
+    // These are source-level contracts supplementing the Compose layout tests;
+    // there is intentionally no claim about rendered bounds from a JVM test.
+    @Test fun sharedDialogDoesNotForceAnInputBodyToAFixedHeight() {
+        val source = sourceRoot.resolve("components/StableAlertDialog.kt").readText()
+        val alert = source.substringAfter("internal fun StableAlertDialog(")
+            .substringBefore("internal fun DialogScrollColumn(")
+        val scrollColumn = source.substringAfter("internal fun DialogScrollColumn(")
+            .substringBefore("internal fun StableNameSupportingText(")
+        assertFalse(alert.contains("stableHeight"))
+        assertFalse(alert.contains("fillMaxSize("))
+        assertFalse(alert.contains(".height("))
+        assertTrue(alert.contains("text = text"))
+        assertFalse(scrollColumn.contains("preferredHeight"))
+        assertFalse(scrollColumn.contains(".height("))
+        assertFalse(scrollColumn.contains("fillMaxHeight("))
+        assertTrue(scrollColumn.contains(".verticalScroll("))
+    }
+
+    @Test fun nativeDialogOptionsAnimateOpacityInsteadOfInterpolatingWindowSize() {
+        val extract = sourceRoot.resolve("browser/BrowserExtractFlows.kt").readText()
+        val optionalContent = extract.substringAfter("internal fun ExtractOptionVisibility(")
+            .substringBefore("/** Explain route availability")
+        assertTrue(optionalContent.contains("fadeIn("))
+        assertTrue(optionalContent.contains("fadeOut("))
+        assertFalse(optionalContent.contains("expandVertically("))
+        assertFalse(optionalContent.contains("shrinkVertically("))
+        assertFalse(extract.contains("stableHeight ="))
+        assertFalse(extract.contains("Modifier.fillMaxSize()"))
+    }
+
 }

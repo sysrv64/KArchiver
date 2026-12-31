@@ -12,7 +12,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import com.kerneldroid.karchiver.presentation.components.StableAlertDialog as AlertDialog
-import com.kerneldroid.karchiver.presentation.components.StableDialogScrollColumn
+import com.kerneldroid.karchiver.presentation.components.DialogScrollColumn
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
@@ -247,12 +247,11 @@ fun SettingsElevationScreen(
     if (showElevationDialog) {
         AlertDialog(
             stableWidth = true,
-            stableHeight = 448.dp,
             onDismissRequest = { showElevationDialog = false },
             icon = { Icon(AppSymbols.Security, null) },
             title = { Text(stringResource(R.string.settings_category_elevation)) },
             text = {
-                StableDialogScrollColumn(preferredHeight = 300.dp, spacing = 4.dp) {
+                DialogScrollColumn(spacing = 4.dp) {
                     ChoiceRow(
                         selected = settings.elevationMode == "off",
                         title = stringResource(R.string.settings_elevation_off),

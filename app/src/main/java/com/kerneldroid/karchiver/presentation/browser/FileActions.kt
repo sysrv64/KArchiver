@@ -610,8 +610,7 @@ fun PropertiesSheet(
     AdaptiveActionSurface(
         onDismiss = onDismiss,
         skipPartiallyExpanded = true,
-        contentHandlesInsets = true,
-        stableDialogBodyHeight = 480.dp
+        contentHandlesInsets = true
     ) {
         val openRename = rememberDialogChildAction(target) { showRename = true }
         val openDatePicker = rememberDialogChildAction(target) { showDatePicker = true }

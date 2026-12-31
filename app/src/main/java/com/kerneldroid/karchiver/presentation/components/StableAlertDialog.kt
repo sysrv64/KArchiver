@@ -5,15 +5,13 @@ import android.view.Window
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.ime
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -72,8 +70,8 @@ internal fun DialogWindowMotionEffect() {
 }
 
 /** Keep Material's actual alert layout, semantics, button wrapping and dismissal.
- * Short alerts stay compact. Long asynchronous forms can choose a single width
- * constrained by the native window and Material's 560dp maximum. */
+ * Stabilize only the width and window animation. Height is determined by title,
+ * body and actions under the current window constraints; scroll only on overflow. */
 @Composable
 internal fun StableAlertDialog(
     onDismissRequest: () -> Unit,
@@ -91,7 +89,6 @@ internal fun StableAlertDialog(
     tonalElevation: Dp = AlertDialogDefaults.TonalElevation,
     properties: DialogProperties = DialogProperties(),
     stableWidth: Boolean = false,
-    stableHeight: Dp? = null,
 ) {
     val widthModifier = if (stableWidth) modifier.widthIn(max = 560.dp).fillMaxWidth() else modifier
     AlertDialog(
@@ -100,18 +97,11 @@ internal fun StableAlertDialog(
             DialogWindowMotionEffect()
             confirmButton()
         },
-        modifier = if (stableHeight != null) widthModifier.height(stableHeight) else widthModifier,
+        modifier = widthModifier,
         dismissButton = dismissButton,
         icon = icon,
         title = title,
-        text = if (stableHeight != null && text != null) {
-            {
-                // Material measures title/actions first and weights its text slot.
-                // Fill only that remaining space; even a wrapping footer cannot
-                // change the window height. The body remains scrollable.
-                Box(Modifier.fillMaxSize(), propagateMinConstraints = true) { text() }
-            }
-        } else text,
+        text = text,
         shape = shape,
         containerColor = containerColor,
         iconContentColor = iconContentColor,
@@ -122,31 +112,19 @@ internal fun StableAlertDialog(
     )
 }
 
-/** A content-state-independent viewport; height() obeys the actual remaining
- * Material alert constraints (including narrow windows, buttons and IME). Its
- * children may scroll; the native window no longer chases each measured row. */
+/** Material reserves room for the title and footer before measuring this body.
+ * The scroll container wraps its content until the remaining window height is
+ * exhausted. Never force a dp height (or fillMaxHeight) for an input form:
+ * that can clip an otherwise fitting field and cause needless scrolling. */
 @Composable
-internal fun StableDialogViewport(
-    preferredHeight: Dp,
-    modifier: Modifier = Modifier,
-    content: @Composable BoxScope.() -> Unit,
-) {
-    Box(
-        modifier = modifier.fillMaxWidth().height(preferredHeight),
-        propagateMinConstraints = true,
-        content = content,
-    )
-}
-
-@Composable
-internal fun StableDialogScrollColumn(
-    preferredHeight: Dp,
+internal fun DialogScrollColumn(
     spacing: Dp,
     modifier: Modifier = Modifier,
+    scrollState: ScrollState = rememberScrollState(),
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Column(
-        modifier = modifier.fillMaxWidth().height(preferredHeight).verticalScroll(rememberScrollState()),
+        modifier = modifier.fillMaxWidth().verticalScroll(scrollState),
         verticalArrangement = Arrangement.spacedBy(spacing),
         content = content,
     )

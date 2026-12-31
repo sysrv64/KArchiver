@@ -20,7 +20,6 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import com.kerneldroid.karchiver.R
@@ -32,7 +31,6 @@ internal fun AdaptiveActionSurface(
     onDismiss: () -> Unit,
     skipPartiallyExpanded: Boolean = false,
     contentHandlesInsets: Boolean = false,
-    stableDialogBodyHeight: Dp? = null,
     content: @Composable () -> Unit
 ) {
     val stateHolder = rememberSaveableStateHolder()
@@ -52,9 +50,7 @@ internal fun AdaptiveActionSurface(
             ) {
                 Column(Modifier.fillMaxWidth().padding(top = 20.dp)) {
                     Box(Modifier.weight(1f, fill = false)) {
-                        if (stableDialogBodyHeight != null) {
-                            StableDialogViewport(stableDialogBodyHeight) { body() }
-                        } else body()
+                        body()
                     }
                     TextButton(
                         onClick = onDismiss,

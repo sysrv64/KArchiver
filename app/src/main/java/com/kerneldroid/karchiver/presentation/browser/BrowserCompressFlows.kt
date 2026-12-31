@@ -1,11 +1,6 @@
 package com.kerneldroid.karchiver.presentation.browser
 
 import android.os.StatFs
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -19,7 +14,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.verticalScroll
 import com.kerneldroid.karchiver.presentation.components.StableAlertDialog as AlertDialog
-import com.kerneldroid.karchiver.presentation.components.StableDialogScrollColumn
+import com.kerneldroid.karchiver.presentation.components.DialogScrollColumn
 import com.kerneldroid.karchiver.presentation.components.rememberDialogChildAction
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
@@ -60,7 +55,6 @@ import com.kerneldroid.karchiver.data.suggestedArchiveName
 import com.kerneldroid.karchiver.presentation.components.AppSymbols
 import com.kerneldroid.karchiver.presentation.components.Icon
 import com.kerneldroid.karchiver.presentation.components.horizontalEdgeFade
-import com.kerneldroid.karchiver.ui.theme.KArchiverMotion
 import java.io.File
 import java.nio.file.Files
 import kotlinx.coroutines.CoroutineScope
@@ -133,7 +127,7 @@ internal fun BrowserCompressFlow(
         title = { Text(stringResource(R.string.browser_compress_title)) },
         text = {
             val pickFolder = rememberDialogChildAction(selectedItems.map { it.file.absolutePath }) { showCompressFolderPicker = true }
-            StableDialogScrollColumn(preferredHeight = 390.dp, spacing = 12.dp) {
+            DialogScrollColumn(spacing = 12.dp) {
                 // Intentional design: keep option chips in a single horizontally scrollable row
                 // with edge fade so the dialog stays vertically compact. Do not wrap with FlowRow.
                 Row(
@@ -252,11 +246,7 @@ internal fun BrowserCompressFlow(
                         }
                     }
                 }
-                AnimatedVisibility(
-                    visible = format == CompressFormat.ZIP,
-                    enter = fadeIn(KArchiverMotion.fastFade) + expandVertically(KArchiverMotion.dialogSize, expandFrom = Alignment.Top),
-                    exit = fadeOut(KArchiverMotion.fastFade) + shrinkVertically(KArchiverMotion.dialogSize, shrinkTowards = Alignment.Top)
-                ) {
+                ExtractOptionVisibility(format == CompressFormat.ZIP) {
                     val splitOptions = listOf(
                         0L to R.string.browser_split_off,
                         10L * 1024L * 1024L to R.string.browser_split_10mb,

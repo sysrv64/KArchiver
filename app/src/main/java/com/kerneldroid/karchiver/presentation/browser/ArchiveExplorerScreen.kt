@@ -48,7 +48,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import com.kerneldroid.karchiver.data.formatBytes
 import com.kerneldroid.karchiver.presentation.components.StableAlertDialog as AlertDialog
-import com.kerneldroid.karchiver.presentation.components.StableDialogScrollColumn
+import com.kerneldroid.karchiver.presentation.components.DialogScrollColumn
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenuGroup
 import androidx.compose.material3.DropdownMenuItem
@@ -1237,7 +1237,7 @@ fun ArchiveExplorerRoute(
             icon = { Icon(AppSymbols.Archive, null) },
             title = { Text(stringResource(R.string.archive_compress_title)) },
             text = {
-                StableDialogScrollColumn(preferredHeight = 310.dp, spacing = 12.dp) {
+                DialogScrollColumn(spacing = 12.dp) {
                     // Intentional design: keep option chips in a single horizontally scrollable row
                     // with edge fade so the dialog stays vertically compact. Do not wrap with FlowRow.
                     Row(

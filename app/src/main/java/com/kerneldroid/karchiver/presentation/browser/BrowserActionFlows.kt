@@ -18,12 +18,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import com.kerneldroid.karchiver.presentation.components.StableAlertDialog as AlertDialog
 import com.kerneldroid.karchiver.presentation.components.StableNameSupportingText
-import com.kerneldroid.karchiver.presentation.components.StableDialogScrollColumn
+import com.kerneldroid.karchiver.presentation.components.DialogScrollColumn
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.LinearProgressIndicator
@@ -511,7 +510,6 @@ internal fun BrowserActionFlows(
             verifyError == R.string.browser_password_required || verifyError == R.string.browser_wrong_password)
         AlertDialog(
             stableWidth = true,
-            stableHeight = 380.dp,
             onDismissRequest = { if (!isBusy) vm.closeVerify() },
             icon = {
                 Icon(
@@ -686,7 +684,7 @@ internal fun VerifyDialogBody(
     }
     AnimatedContent(
         targetState = stage,
-        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+        modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
         contentAlignment = Alignment.TopStart,
         transitionSpec = {
             if (KArchiverMotion.enabled) {
@@ -784,11 +782,10 @@ internal fun ActiveTaskBannerDialog(
     }
     AlertDialog(
         stableWidth = true,
-        stableHeight = 245.dp,
         onDismissRequest = {},
         title = { Text(stringResource(titleRes)) },
         text = {
-            StableDialogScrollColumn(preferredHeight = 112.dp, spacing = 12.dp) {
+            DialogScrollColumn(spacing = 12.dp) {
                 Text(activeOp.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (hasTotal) {
                     LinearProgressIndicator(

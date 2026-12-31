@@ -15,8 +15,6 @@ import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
@@ -26,7 +24,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -37,7 +34,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import com.kerneldroid.karchiver.presentation.components.StableAlertDialog as AlertDialog
-import com.kerneldroid.karchiver.presentation.components.StableDialogScrollColumn
+import com.kerneldroid.karchiver.presentation.components.DialogScrollColumn
 import com.kerneldroid.karchiver.presentation.components.rememberDialogChildAction
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
@@ -1070,11 +1067,10 @@ internal fun BrowserExtractFlows(
             val paths = (scan as? MoltVolumeFolderSelection.Scan.Ready)?.paths
             AlertDialog(
                 stableWidth = true,
-                stableHeight = 480.dp,
                 onDismissRequest = { draftVolumeFolders = null },
                 title = { Text(stringResource(R.string.low_space_zip_volume_folders_title)) },
                 text = {
-                    StableDialogScrollColumn(preferredHeight = 360.dp, spacing = 8.dp) {
+                    DialogScrollColumn(spacing = 8.dp) {
                         Text(stringResource(R.string.low_space_zip_volume_folders_description))
                         folders.forEachIndexed { index, folder ->
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -1210,7 +1206,6 @@ internal fun BrowserExtractFlows(
         // without stacking a second dialog window above the preview.
         if (!previewVisible) AlertDialog(
             stableWidth = true,
-            stableHeight = 600.dp,
             onDismissRequest = dismiss@{
                 if (vm.preview.value.file == file) return@dismiss
                 when (mode) {
@@ -1263,7 +1258,7 @@ internal fun BrowserExtractFlows(
             text = {
                 AnimatedContent(
                     targetState = mode,
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier.fillMaxWidth(),
                     contentAlignment = Alignment.TopStart,
                     transitionSpec = {
                         if (KArchiverMotion.enabled) {
@@ -1316,7 +1311,7 @@ internal fun BrowserExtractFlows(
 
                         ExtractDialogMode.LOW_SPACE_RUN -> {
                             Column(
-                                modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+                                modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 LowSpaceRunContent(
@@ -1625,8 +1620,8 @@ internal fun BrowserExtractFlows(
 
                                 val showMoltDetails = useLowSpaceMode && showLowSpaceOption &&
                                     displayLowSpacePlan?.eligible == true
-                                // The visibility transition owns the local size change.
-                                // Do not animate the same content height a second time.
+                                // Fade optional content without interpolating native dialog
+                                // height. Measure the real controls at their natural size.
                                 ExtractOptionVisibility(!recoveryPanel && (showMoltDetails || (!isSfx && optionSlots.showDelete))) {
                                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                         if (showMoltDetails) {
@@ -2104,10 +2099,11 @@ private data class CheckedArchiveDeletion(val selected: File, val plan: ArchiveD
 internal fun ExtractOptionVisibility(visible: Boolean, content: @Composable () -> Unit) {
     AnimatedVisibility(
         visible = visible,
-        enter = fadeIn(KArchiverMotion.fastFade) +
-            expandVertically(KArchiverMotion.dialogSize, expandFrom = Alignment.Top),
-        exit = fadeOut(KArchiverMotion.fastFade) +
-            shrinkVertically(KArchiverMotion.dialogSize, shrinkTowards = Alignment.Top)
+        // Size interpolation in a wrap-content native dialog makes WindowManager
+        // reposition it every frame. Fade the optional content while keeping
+        // its full measured height, then remove that space on exit.
+        enter = fadeIn(KArchiverMotion.fastFade),
+        exit = fadeOut(KArchiverMotion.fastFade)
     ) { content() }
 }
 

@@ -1,7 +1,6 @@
 package com.kerneldroid.karchiver.presentation.browser
 
 import android.content.Context
-import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -20,7 +19,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import com.kerneldroid.karchiver.presentation.components.StableAlertDialog as AlertDialog
-import com.kerneldroid.karchiver.presentation.components.StableDialogScrollColumn
+import com.kerneldroid.karchiver.presentation.components.DialogScrollColumn
 import com.kerneldroid.karchiver.presentation.components.rememberDialogChildAction
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
@@ -235,7 +234,7 @@ internal fun BatchExtractDialog(
                 extractDest = ExtractDest.CUSTOM
                 showFolderPicker = true
             }
-            StableDialogScrollColumn(preferredHeight = 390.dp, spacing = 8.dp) {
+            DialogScrollColumn(spacing = 8.dp) {
                 Text(stringResource(R.string.browser_destination), style = MaterialTheme.typography.labelLarge)
                 ExtractDestRow(
                     selected = extractDest == ExtractDest.NEW_FOLDER,

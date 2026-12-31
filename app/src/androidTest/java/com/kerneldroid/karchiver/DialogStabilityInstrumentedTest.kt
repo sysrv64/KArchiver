@@ -7,7 +7,12 @@ import android.view.ViewGroup
 import android.view.inspector.WindowInspector
 import androidx.compose.ui.window.DialogWindowProvider
 import android.view.Window
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -45,7 +50,8 @@ import com.kerneldroid.karchiver.ui.theme.KArchiverTheme
 import com.kerneldroid.karchiver.presentation.components.CreateKind
 import com.kerneldroid.karchiver.presentation.components.CreateNameDialog
 import com.kerneldroid.karchiver.presentation.components.StableAlertDialog
-import com.kerneldroid.karchiver.presentation.components.StableDialogScrollColumn
+import com.kerneldroid.karchiver.presentation.components.DialogScrollColumn
+import com.kerneldroid.karchiver.presentation.components.KArchiverPasswordField
 import com.kerneldroid.karchiver.presentation.components.dialogWindowFromView
 import java.io.File
 import java.util.concurrent.atomic.AtomicReference
@@ -60,6 +66,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.CompletableDeferred
 import org.junit.Assert.*
+import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
 
@@ -72,7 +79,7 @@ class DialogStabilityInstrumentedTest {
         return Rect(xy[0], xy[1], xy[0] + decorView.width, xy[1] + decorView.height)
     }
 
-    @Test fun realNativeWindowAndFooterDoNotResizeWhenAsyncBodyChangesOrReopens() {
+    @Test fun nativeDialogWrapsContentAndKeepsFooterReachableAcrossUpdates() {
         val open = mutableStateOf(true)
         val expanded = mutableStateOf(false)
         val extraActions = mutableStateOf(false)
@@ -81,13 +88,12 @@ class DialogStabilityInstrumentedTest {
             MaterialTheme {
                 if (open.value) StableAlertDialog(
                     stableWidth = true,
-                    stableHeight = 360.dp,
                     onDismissRequest = { open.value = false },
                     title = { Text("Archive information") },
                     text = {
                         val view = LocalView.current
                         SideEffect { windowRef.set(dialogWindowFromView(view)) }
-                        StableDialogScrollColumn(180.dp, 4.dp, Modifier.testTag("stable-body")) {
+                        DialogScrollColumn(4.dp, Modifier.testTag("dialog-body")) {
                             Text("First line")
                             if (expanded.value) repeat(24) { Text("Result $it") }
                         }
@@ -103,8 +109,7 @@ class DialogStabilityInstrumentedTest {
             }
         }
         val button = compose.onNodeWithTag("stable-confirm").assertIsDisplayed()
-        val body = compose.onNodeWithTag("stable-body").assertIsDisplayed()
-        val initialButton = button.fetchSemanticsNode().boundsInRoot
+        val body = compose.onNodeWithTag("dialog-body").assertIsDisplayed()
         val initialBody = body.fetchSemanticsNode().boundsInRoot
         val native = compose.runOnIdle { requireNotNull(windowRef.get()) }
         val initialWindow = compose.runOnIdle {
@@ -113,36 +118,95 @@ class DialogStabilityInstrumentedTest {
         }
 
         compose.runOnIdle { expanded.value = true }
-        compose.waitForIdle()
-        assertEquals(initialButton, button.fetchSemanticsNode().boundsInRoot)
-        assertEquals(initialBody, body.fetchSemanticsNode().boundsInRoot)
+        val expandedBody = body.fetchSemanticsNode().boundsInRoot
+        assertTrue(expandedBody.height > initialBody.height)
+        val expandedButton = button.fetchSemanticsNode().boundsInRoot
         compose.onNodeWithText("Result 23").performScrollTo().assertIsDisplayed()
-        assertEquals(initialButton, button.fetchSemanticsNode().boundsInRoot)
+        assertEquals(expandedButton, button.fetchSemanticsNode().boundsInRoot)
         compose.runOnIdle {
             assertSame(native, windowRef.get())
-            assertEquals(initialWindow, native.screenBounds())
+            assertEquals(initialWindow.width(), native.screenBounds().width())
             extraActions.value = true
         }
         compose.onNodeWithText("Additional action B").assertIsDisplayed()
         button.assertIsDisplayed()
-        compose.runOnIdle {
-            // The extra footer may consume vertical text space, but the actual
-            // native window must keep both its edges and center unchanged.
-            assertEquals(initialWindow, native.screenBounds())
-            open.value = false
+        val finalRect = compose.runOnIdle {
+            assertSame(native, windowRef.get())
+            native.screenBounds()
         }
+        compose.runOnIdle { open.value = false }
         button.assertDoesNotExist()
         compose.runOnIdle { open.value = true }
         button.assertIsDisplayed()
         compose.runOnIdle {
             val reopened = requireNotNull(windowRef.get())
             assertNotSame(native, reopened)
-            assertEquals(initialWindow, reopened.screenBounds())
+            assertEquals(finalRect, reopened.screenBounds())
             assertEquals(R.style.Animation_KArchiver_Dialog, reopened.attributes.windowAnimations)
         }
     }
 
-    @Test fun actualSpaceCheckDialogRetryStaysInPlaceAcrossResultAndRefresh() {
+    @Test fun fittingLongFormShowsEntirePasswordWithoutScrolling() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val config = context.resources.configuration
+        assumeTrue(config.screenHeightDp >= 780 && config.fontScale <= 1.3f)
+        val scroll = AtomicReference<ScrollState>()
+        compose.setContent {
+            MaterialTheme {
+                StableAlertDialog(
+                    stableWidth = true,
+                    onDismissRequest = {},
+                    title = { Text("Archive") },
+                    text = {
+                        val state = rememberScrollState()
+                        SideEffect { scroll.set(state) }
+                        DialogScrollColumn(spacing = 6.dp, scrollState = state) {
+                            // Representative long options body that still fits the
+                            // available window. The password must not be cut off by
+                            // an artificial form-height cap.
+                            Spacer(Modifier.height(355.dp))
+                            KArchiverPasswordField("", {}, label = "Password")
+                        }
+                    },
+                    confirmButton = { TextButton(onClick = {}) { Text("Extract") } },
+                    dismissButton = { TextButton(onClick = {}) { Text("Cancel") } }
+                )
+            }
+        }
+        compose.onNode(hasSetTextAction()).assertIsDisplayed()
+        compose.onNodeWithText("Extract").assertIsDisplayed()
+        compose.runOnIdle { assertEquals(0, scroll.get().maxValue) }
+    }
+
+    @Test fun constrainedDialogScrollsBodyButNotActions() {
+        val scroll = AtomicReference<ScrollState>()
+        compose.setContent {
+            MaterialTheme {
+                StableAlertDialog(
+                    modifier = Modifier.heightIn(max = 300.dp),
+                    stableWidth = true,
+                    onDismissRequest = {},
+                    title = { Text("Archive") },
+                    text = {
+                        val state = rememberScrollState()
+                        SideEffect { scroll.set(state) }
+                        DialogScrollColumn(spacing = 6.dp, scrollState = state) {
+                            Spacer(Modifier.height(355.dp))
+                            KArchiverPasswordField("", {}, label = "Password")
+                        }
+                    },
+                    confirmButton = { TextButton(onClick = {}) { Text("Extract") } }
+                )
+            }
+        }
+        val button = compose.onNodeWithText("Extract").assertIsDisplayed()
+        val before = button.fetchSemanticsNode().boundsInRoot
+        compose.runOnIdle { assertTrue(scroll.get().maxValue > 0) }
+        compose.onNode(hasSetTextAction()).performScrollTo().assertIsDisplayed()
+        assertEquals(before, button.fetchSemanticsNode().boundsInRoot)
+    }
+
+    @Test fun actualSpaceCheckDialogRetryRemainsAvailableAcrossResultAndRefresh() {
         val pending = AtomicReference(CompletableDeferred<SpaceCheckResult>())
         val request = SpaceCheckRequest(
             archive = File("/fixture/archive.zip"),
@@ -158,27 +222,26 @@ class DialogStabilityInstrumentedTest {
             }
         }
         val refresh = compose.onNodeWithContentDescription(refreshLabel).assertIsDisplayed().assertIsNotEnabled()
-        val initial = refresh.fetchSemanticsNode().boundsInRoot
         pending.get().complete(SpaceCheckResult.Unavailable(SpaceCheckResult.Reason.STALE))
         compose.waitUntil(5_000) {
             val node = refresh.fetchSemanticsNode()
             !node.config.contains(androidx.compose.ui.semantics.SemanticsProperties.Disabled)
         }
         refresh.assertIsEnabled()
-        assertEquals(initial, refresh.fetchSemanticsNode().boundsInRoot)
+        refresh.assertIsDisplayed()
         pending.set(CompletableDeferred())
         refresh.performClick()
         refresh.assertIsNotEnabled()
-        assertEquals(initial, refresh.fetchSemanticsNode().boundsInRoot)
+        refresh.assertIsDisplayed()
         pending.get().complete(SpaceCheckResult.Unavailable())
         compose.waitUntil(5_000) {
             !refresh.fetchSemanticsNode().config.contains(androidx.compose.ui.semantics.SemanticsProperties.Disabled)
         }
-        assertEquals(initial, refresh.fetchSemanticsNode().boundsInRoot)
+        refresh.assertIsDisplayed()
     }
 
     @SdkSuppress(minSdkVersion = 29)
-    @Test fun realExtractionDialogCheckSpaceRefreshBackAndNestedPickerKeepNativeRect() {
+    @Test fun realExtractionDialogCheckSpaceRefreshBackAndNestedPickerKeepNativeWindow() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val root = File(requireNotNull(context.getExternalFilesDir(null)), "dialog-check-${UUID.randomUUID()}")
         assertTrue(root.mkdirs())
@@ -225,34 +288,34 @@ class DialogStabilityInstrumentedTest {
             }
             compose.onNodeWithText(archive.name).assertIsDisplayed()
             val main = compose.runOnIdle { visibleDialogWindows().single() }
-            val rect = compose.runOnIdle { main.screenBounds() }
+            val width = compose.runOnIdle { main.screenBounds().width() }
 
-            // A fast initial result should never change the native frame during the
-            // actual Options -> Check Space fade, even if its body/footer change.
+            // Changing modes may require more or less space, but must keep
+            // the same native dialog and stable width through the fade.
             val checkSpace = compose.onNodeWithText(spaceLabel).performScrollTo()
             compose.mainClock.autoAdvance = false
             checkSpace.performClick()
-            sampleNativeFrames(main, rect)
+            sampleNativeFrames(main, width)
             compose.mainClock.autoAdvance = true
             val refresh = compose.onNodeWithContentDescription(refreshLabel).assertIsDisplayed()
             compose.waitUntil(5_000) { inspections.get() >= 1 }
             refresh.assertIsEnabled()
             compose.runOnIdle {
                 assertSame(main, visibleDialogWindows().single())
-                assertEquals(rect, main.screenBounds())
+                assertEquals(width, main.screenBounds().width())
             }
 
             val prior = inspections.get()
             pending.set(CompletableDeferred())
             compose.mainClock.autoAdvance = false
             refresh.performClick()
-            sampleNativeFrames(main, rect)
+            sampleNativeFrames(main, width)
             compose.mainClock.autoAdvance = true
             refresh.assertIsNotEnabled()
             pending.get().complete(SpaceCheckResult.Unavailable())
             compose.waitUntil(5_000) { inspections.get() > prior }
             refresh.assertIsEnabled()
-            compose.runOnIdle { assertEquals(rect, main.screenBounds()) }
+            compose.runOnIdle { assertEquals(width, main.screenBounds().width()) }
 
             // Exercise the same foreground refresh effect used by production while
             // holding the actual alert window open.
@@ -265,32 +328,33 @@ class DialogStabilityInstrumentedTest {
                 lifecycleOwner.lifecycle.currentState = Lifecycle.State.RESUMED
             }
             compose.waitUntil(5_000) { inspections.get() > beforeResume }
-            compose.runOnIdle { assertEquals(rect, main.screenBounds()) }
+            compose.runOnIdle { assertEquals(width, main.screenBounds().width()) }
 
             compose.mainClock.autoAdvance = false
             compose.onNodeWithText(context.getString(R.string.bridge_back)).performClick()
-            sampleNativeFrames(main, rect)
+            sampleNativeFrames(main, width)
             compose.mainClock.autoAdvance = true
             compose.onNodeWithText(archive.name).assertIsDisplayed()
             compose.runOnIdle { assertSame(main, visibleDialogWindows().single()) }
             compose.onNodeWithText(spaceLabel).performScrollTo().performClick()
             refresh.assertIsEnabled()
-            compose.runOnIdle { assertEquals(rect, main.screenBounds()) }
+            compose.runOnIdle { assertEquals(width, main.screenBounds().width()) }
 
             // The actual Space Check folder picker must stack over, not recreate,
             // the extraction alert. Back returns to the original native window.
+            val pickerParentRect = compose.runOnIdle { main.screenBounds() }
             compose.onNodeWithText(context.getString(R.string.bridge_choose_folder)).performClick()
             compose.waitUntil(5_000) { visibleDialogWindowsOnMain().size == 2 }
             compose.runOnIdle {
                 assertTrue(visibleDialogWindows().contains(main))
-                assertEquals(rect, main.screenBounds())
+                assertEquals(pickerParentRect, main.screenBounds())
             }
             androidx.test.espresso.Espresso.pressBack()
             compose.waitUntil(5_000) { visibleDialogWindowsOnMain().size == 1 }
             refresh.assertIsDisplayed()
             compose.runOnIdle {
                 assertSame(main, visibleDialogWindows().single())
-                assertEquals(rect, main.screenBounds())
+                assertEquals(pickerParentRect, main.screenBounds())
                 opened.value = null
             }
         } finally {
@@ -367,12 +431,15 @@ class DialogStabilityInstrumentedTest {
         return ref.get()
     }
 
-    private fun sampleNativeFrames(window: Window, expected: Rect) {
+    private fun sampleNativeFrames(window: Window, expectedWidth: Int) {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         repeat(14) {
             compose.mainClock.advanceTimeByFrame()
             instrumentation.waitForIdleSync()
-            instrumentation.runOnMainSync { assertEquals(expected, window.screenBounds()) }
+            instrumentation.runOnMainSync {
+                assertSame(window, visibleDialogWindows().single())
+                assertEquals(expectedWidth, window.screenBounds().width())
+            }
         }
     }
 
