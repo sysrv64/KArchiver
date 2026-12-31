@@ -88,7 +88,6 @@ data class AppSettings(
     val defaultAscending: Boolean = true,
     val foldersFirst: Boolean = true,
     val confirmDelete: Boolean = true,
-    val barLifted: Boolean = true,
     val microAnimations: Boolean = true,
     val translucentFab: Boolean = false,
     val apkSvgPreviews: Boolean = true,
@@ -178,7 +177,6 @@ class SettingsRepository(private val appContext: Context) {
         val ELEVATED_SYSTEM_PATHS = booleanPreferencesKey("elevated_system_paths")
         val ELEVATED_WRITE_ACCESS = booleanPreferencesKey("elevated_write_access")
         val ELEVATED_EXCLUDE_FROM_SEARCH = booleanPreferencesKey("elevated_exclude_from_search")
-        val BAR_LIFTED = booleanPreferencesKey("bar_lifted")
         val TRANSLUCENT_FAB = booleanPreferencesKey("translucent_fab")
         val MICRO_ANIMATIONS = booleanPreferencesKey("micro_animations")
         val APK_SVG_PREVIEWS = booleanPreferencesKey("apk_svg_previews")
@@ -349,7 +347,6 @@ class SettingsRepository(private val appContext: Context) {
             defaultAscending = p[Keys.DEFAULT_ASCENDING] ?: true,
             foldersFirst = p[Keys.FOLDERS_FIRST] ?: true,
             confirmDelete = p[Keys.CONFIRM_DELETE] ?: true,
-            barLifted = p[Keys.BAR_LIFTED] ?: true,
             microAnimations = p[Keys.MICRO_ANIMATIONS] ?: true,
             translucentFab = p[Keys.TRANSLUCENT_FAB] ?: false,
             apkSvgPreviews = p[Keys.APK_SVG_PREVIEWS] ?: true,
@@ -547,8 +544,6 @@ class SettingsRepository(private val appContext: Context) {
 
     suspend fun setFavoritesCollapsed(value: Boolean) =
         safeEdit { it[Keys.FAVORITES_COLLAPSED] = value }
-
-    suspend fun setBarLifted(value: Boolean) = safeEdit { it[Keys.BAR_LIFTED] = value }
 
     suspend fun setTranslucentFab(value: Boolean) = safeEdit { it[Keys.TRANSLUCENT_FAB] = value }
 

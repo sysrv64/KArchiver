@@ -60,10 +60,10 @@ class KArchiverApp : Application(), SingletonImageLoader.Factory {
                     seedColor = s.seedColor,
                     microAnimations = s.microAnimations,
                     equalShapes = s.equalShapes,
-                    barLifted = s.barLifted
+                    barLifted = true
                 )
             }
-            .stateIn(appScope, SharingStarted.Eagerly, TextAppearanceState())
+            .stateIn(appScope, SharingStarted.Eagerly, TextAppearanceState(barLifted = true))
         runCatching { android.system.Os.setenv("TMPDIR", cacheDir.absolutePath, true) }
             .onFailure { KLog.w("KArchiverApp", "Failed to set TMPDIR", it) }
         if (RustBridge.isLoaded()) {

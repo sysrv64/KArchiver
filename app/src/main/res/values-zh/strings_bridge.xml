@@ -2,7 +2,7 @@
 <resources>
     <string name="low_space_zip_title">Molt</string>
     <string name="low_space_zip_section">测试版</string>
-    <string name="low_space_zip_subtitle">直接在解压对话框中逐批解压 ZIP/ZIP64/CBZ（支持子文件夹和 ZipCrypto/AES）、单文件 GZIP、BZIP2、XZ、Zstandard 和 LZ4、TAR（包括受支持的压缩归档） 和部分 RAR 4/5/7, CBR, 7z 归档，支持校验缩减、Shizuku 或 SAF 源文件访问和在“进程”中暂停/继续（默认关闭）。</string>
+    <string name="low_space_zip_subtitle">校验解压文件后永久缩减受支持的源归档，节省解压空间。</string>
     <string name="low_space_zip_api_note">需要 Android 9 或更高版本。</string>
     <string name="low_space_zip_beta_title">启用 Molt（测试版）？</string>
     <string name="low_space_zip_beta_message">此功能仍处于测试阶段。在解压对话框中开启后，已解压的文件会在校验通过后使源归档（ZIP/ZIP64/CBZ、单文件 GZIP、BZIP2、XZ、Zstandard 和 LZ4、TAR（包括受支持的压缩归档） 或支持的 RAR 4/5/7, CBR, 7z）就地永久缩减，以便重新利用目标存储卷上实际释放的空间。\n\n请务必备份重要归档，关闭可能修改归档或输出文件夹的其他应用，并在完成前不要清除应用数据。</string>

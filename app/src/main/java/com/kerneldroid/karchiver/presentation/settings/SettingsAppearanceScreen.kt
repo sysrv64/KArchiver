@@ -267,23 +267,15 @@ fun SettingsAppearanceScreen(
         Column(verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
             SettingSwitch(
                 index = 0,
-                count = 4,
-                title = stringResource(R.string.settings_elevated_top_bar),
-                subtitle = stringResource(R.string.settings_elevated_top_bar_subtitle),
-                checked = settings.barLifted,
-                onCheckedChange = { scope.launch { repo.setBarLifted(it) } }
-            )
-            SettingSwitch(
-                index = 1,
-                count = 4,
+                count = 3,
                 title = stringResource(R.string.settings_micro_animations),
                 subtitle = stringResource(R.string.settings_micro_animations_subtitle),
                 checked = settings.microAnimations,
                 onCheckedChange = { scope.launch { repo.setMicroAnimations(it) } }
             )
             SettingSwitch(
-                index = 2,
-                count = 4,
+                index = 1,
+                count = 3,
                 title = stringResource(R.string.settings_translucent_fab),
                 subtitle = stringResource(R.string.settings_translucent_fab_subtitle),
                 checked = settings.translucentFab,
@@ -294,7 +286,7 @@ fun SettingsAppearanceScreen(
                     haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
                     showResetDrawerConfirm = true
                 },
-                shapes = ListItemDefaults.segmentedShapes(index = 3, count = 4),
+                shapes = ListItemDefaults.segmentedShapes(index = 2, count = 3),
                 colors = ListItemDefaults.segmentedColors(
                     containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
                 ),

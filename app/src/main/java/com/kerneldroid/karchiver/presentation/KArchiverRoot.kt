@@ -1067,7 +1067,8 @@ internal fun AppShell(
     }
     val mainScaffoldContent = remember {
         movableContentOf<Boolean> { isExpanded ->
-        val currentBarLifted = settings?.barLifted ?: true
+        // Elevated bar is part of the app chrome, not a persisted preference.
+        val currentBarLifted = true
         val activeRoute = backStack?.destination?.route
     CompositionLocalProvider(
         LocalOpenElevation provides { key: String ->

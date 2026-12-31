@@ -169,8 +169,6 @@
     <string name="settings_apk_svg_previews">Glimpse</string>
     <string name="settings_apk_svg_previews_subtitle">加载 APK/APKS/APKM/XAPK 安装包和 Android/data、Android/obb 应用文件夹的应用图标，以及 SVG 文件预览。</string>
     <string name="settings_section_interface">界面</string>
-    <string name="settings_elevated_top_bar">悬浮顶栏</string>
-    <string name="settings_elevated_top_bar_subtitle">使用更明亮的顶栏表面，与内容区域区分。</string>
     <string name="settings_translucent_fab">半透明新建按钮</string>
     <string name="settings_translucent_fab_subtitle">菜单收起时，将加号按钮设为半透明。</string>
     <string name="settings_micro_animations">微动画</string>
