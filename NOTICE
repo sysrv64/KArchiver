@@ -41,6 +41,12 @@ workflows. KArchiver implements these features independently:
   handling. The documented time-boxed search interaction also inspired
   Deep Search pause/continue rounds; implemented independently.
 
+Spanvisor
+---------
+Spanvisor 0.2.0-beta.1 (https://github.com/sysv86/Spanvisor)
+Copyright 2026 kerneldroid (sysrv64). Apache-2.0; see rust/LICENSE.
+Used for bounded selected-member views in Sift solid 7z search.
+
 Rust Brotli Dependencies
 ------------------------
 

@@ -11,6 +11,7 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 crc32fast = "1.5"
+spanvisor = "=0.2.0-beta.1"
 twox-hash = { version = "2.1", default-features = false, features = ["xxhash64"] }
 jni = { version = "0.22.4" }
 zip = { version = "9.10", default-features = false, features = ["deflate-flate2-zlib-rs", "bzip2", "lzma", "zstd", "aes-crypto", "zeroize"] }

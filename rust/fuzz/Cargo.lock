@@ -695,6 +695,7 @@ dependencies = [
  "rars",
  "serde",
  "serde_json",
+ "spanvisor",
  "tar",
  "tempfile",
  "thiserror",
@@ -1071,6 +1072,12 @@ name = "slab"
 version = "0.4.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
+
+[[package]]
+name = "spanvisor"
+version = "0.2.0-beta.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cc373096ae721d7a25a4f910b1a513ec467386a1fcc69fdce4487cb31bed02c2"
 
 [[package]]
 name = "syn"
