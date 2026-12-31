@@ -4,6 +4,8 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import com.kerneldroid.karchiver.data.safeFileProviderUri
+import com.kerneldroid.karchiver.data.ShareStaging
+import com.kerneldroid.karchiver.data.canStageForExternal
 import androidx.lifecycle.viewModelScope
 import com.kerneldroid.karchiver.R
 import com.kerneldroid.karchiver.data.BatchRenameItem
@@ -206,7 +208,9 @@ internal fun BrowserViewModel.resolveConflictImpl(policy: ConflictPolicy) {
 }
 
 internal fun BrowserViewModel.dismissConflictImpl() {
+    val previous = _conflict.value
     _conflict.value = null
+    if (previous is ConflictRequest.Extract) previous.password?.close()
     pendingPasteDone = null
     pendingExtractDone = null
     pendingExtractContext = null
@@ -741,15 +745,19 @@ internal fun BrowserViewModel.openFileImpl(context: Context, file: File) {
             }
             if (shareFile(context, file, originalFile = file, treatAsPlainText = treatAsPlainText)) return@launch
         }
+        if (!withContext(Dispatchers.IO) { canStageForExternal(context, file) }) return@launch
         val staged = repository.stageForOpen(file, elevationEngine()).getOrNull() ?: return@launch
         val stagedPlainText = withContext(Dispatchers.IO) {
             FormatRegistry.isUnrecognizedFile(staged.name) && FormatRegistry.isPlainTextFileCandidate(staged)
         }
         if (stagedPlainText && useDefaultTextEditor) {
+            withContext(Dispatchers.IO) { ShareStaging.discard(context.cacheDir, staged) }
             launchDefaultTextEditor(context, file)
             return@launch
         }
-        shareFile(context, staged, originalFile = file, treatAsPlainText = stagedPlainText)
+        if (!shareFile(context, staged, originalFile = file, treatAsPlainText = stagedPlainText)) {
+            withContext(Dispatchers.IO) { ShareStaging.discard(context.cacheDir, staged) }
+        }
     }
 }
 

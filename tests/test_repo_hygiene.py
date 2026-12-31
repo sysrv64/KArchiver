@@ -160,12 +160,12 @@ class TestRepoHygiene(unittest.TestCase):
         file_providers = [
             p
             for p in providers
-            if p.attrib.get(f"{ANDROID_NS}name") == "androidx.core.content.FileProvider"
+            if p.attrib.get(f"{ANDROID_NS}name") == ".data.ReadOnlyShareProvider"
         ]
         self.assertEqual(
             len(file_providers),
             1,
-            "AndroidManifest.xml must declare androidx.core.content.FileProvider",
+            "AndroidManifest.xml must declare read-only share FileProvider",
         )
         fp = file_providers[0]
         self.assertEqual(
@@ -188,6 +188,12 @@ class TestRepoHygiene(unittest.TestCase):
         self.assertTrue(res_ref.startswith("@xml/"), f"Unexpected FileProvider resource ref: {res_ref!r}")
         xml_path = RES_DIR / "xml" / f"{res_ref.removeprefix('@xml/')}.xml"
         self.assertTrue(xml_path.is_file(), f"Missing FileProvider paths resource: {xml_path.relative_to(REPO_ROOT)}")
+        paths = ET.parse(xml_path).getroot()
+        self.assertEqual(
+            {(entry.tag, entry.attrib.get("name"), entry.attrib.get("path")) for entry in paths},
+            {("external-path", "external", "."), ("cache-path", "share_out", "share-out/")},
+            "FileProvider roots must be ordinary shared storage and explicitly staged outgoing files only",
+        )
 
     def test_no_internet_permission_in_manifest(self) -> None:
         self.assertTrue(MANIFEST_PATH.is_file(), "AndroidManifest.xml not found")

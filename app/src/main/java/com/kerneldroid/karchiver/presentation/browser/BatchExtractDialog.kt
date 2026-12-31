@@ -160,6 +160,7 @@ internal fun BatchExtractDialog(
             prompt.deferred.complete(null)
         }
         AlertDialog(
+            secureContent = true,
             onDismissRequest = ::skip,
             icon = { Icon(AppSymbols.Lock, null) },
             title = { Text(prompt.archive.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
@@ -217,6 +218,7 @@ internal fun BatchExtractDialog(
     }
 
     AlertDialog(
+        secureContent = true,
         stableWidth = true,
         animateSize = false,
         onDismissRequest = onDismiss,

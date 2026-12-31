@@ -11,7 +11,8 @@
 //!   commit record and cannot authorize freeing source blocks. An explicit
 //!   non-reclaiming request can still stream to verified output files.
 //!
-//! Passwords are borrowed; JNI owns and wipes its copy via its existing RAII guard.
+//! This experimental transaction engine is retained for host regression and fuzzing;
+//! it is not compiled into the Android library. Android uses its established Molt WAL.
 
 use std::collections::HashSet;
 use std::fs::{self, File, OpenOptions};
@@ -23,6 +24,8 @@ use zip::ZipArchive;
 use zip::result::ZipError;
 
 use crate::format::{self, Format};
+#[cfg(test)]
+use crate::molt_primitives::{rename_no_replace, set_new_file_mtime};
 
 /// 256 KiB sequential I/O buffer tuned for modern Android UFS storage.
 pub const IO_BUFFER_SIZE: usize = 256 * 1024;
@@ -262,44 +265,19 @@ struct ZipUnit {
 }
 
 // ---------------------------------------------------------------------------
-// Built-in IEEE CRC-32 (0xEDB88320) & FIPS 180-4 SHA-256 (zero extra crates)
+// Shared IEEE CRC-32 & FIPS 180-4 SHA-256 (no new dependencies)
 // ---------------------------------------------------------------------------
 
-const fn make_crc32_table() -> [u32; 256] {
-    let mut table = [0u32; 256];
-    let mut i = 0usize;
-    while i < 256 {
-        let mut crc = i as u32;
-        let mut j = 0;
-        while j < 8 {
-            if crc & 1 != 0 {
-                crc = (crc >> 1) ^ 0xEDB8_8320;
-            } else {
-                crc >>= 1;
-            }
-            j += 1;
-        }
-        table[i] = crc;
-        i += 1;
-    }
-    table
-}
-
-const CRC32_TABLE: [u32; 256] = make_crc32_table();
-
-/// Incrementally updates an IEEE CRC-32 accumulator.
+/// Incrementally updates a finalized IEEE CRC-32 accumulator (initial value zero).
 pub fn crc32_update(crc: u32, bytes: &[u8]) -> u32 {
-    let mut c = !crc;
-    for &b in bytes {
-        let idx = ((c ^ b as u32) & 0xFF) as usize;
-        c = (c >> 8) ^ CRC32_TABLE[idx];
-    }
-    !c
+    let mut state = crc32fast::Hasher::new_with_initial(crc);
+    state.update(bytes);
+    state.finalize()
 }
 
 /// Computes the IEEE CRC-32 checksum of a slice.
 pub fn crc32_digest(bytes: &[u8]) -> u32 {
-    crc32_update(0, bytes)
+    crc32fast::hash(bytes)
 }
 
 const SHA256_K: [u32; 64] = [
@@ -651,108 +629,6 @@ fn batch_count(sizes: impl Iterator<Item = u64>, blk: u64) -> usize {
     count
 }
 
-/// Move one already synced staged file without replacing an existing destination.
-/// JNI ABI: 0 moved, 1 conflict, 2 unavailable, 3 other I/O/validation error.
-pub(crate) fn rename_no_replace(source: &Path, target: &Path) -> i32 {
-    if !source.is_absolute()
-        || !target.is_absolute()
-        || source.parent() != target.parent()
-        || source == target
-        || source.file_name().is_none()
-        || target.file_name().is_none()
-    {
-        return 3;
-    }
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    {
-        use std::ffi::CString;
-        use std::os::unix::ffi::OsStrExt;
-        let (Ok(src), Ok(dst)) = (
-            CString::new(source.as_os_str().as_bytes()),
-            CString::new(target.as_os_str().as_bytes()),
-        ) else {
-            return 3;
-        };
-        // SAFETY: both CString buffers are valid for the duration of syscall;
-        // renameat2 never overwrites an existing destination with this flag.
-        let result = unsafe {
-            libc::syscall(
-                libc::SYS_renameat2,
-                libc::AT_FDCWD,
-                src.as_ptr(),
-                libc::AT_FDCWD,
-                dst.as_ptr(),
-                libc::RENAME_NOREPLACE,
-            )
-        };
-        if result == 0 {
-            return 0;
-        }
-        match io::Error::last_os_error().raw_os_error() {
-            Some(libc::EEXIST) => 1,
-            Some(libc::ENOSYS | libc::EINVAL | libc::EOPNOTSUPP) => 2,
-            _ => 3,
-        }
-    }
-    #[cfg(not(any(target_os = "linux", target_os = "android")))]
-    {
-        2
-    }
-}
-
-/// Best-effort timestamp on a newly created regular output. Apply it to the
-/// reopened and identity-checked descriptor, never to an unchecked pathname.
-#[cfg(unix)]
-pub(crate) fn set_new_file_mtime(
-    path: &Path,
-    device: u64,
-    inode: u64,
-    size: u64,
-    modified_millis: i64,
-) -> bool {
-    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-    use std::time::{Duration, UNIX_EPOCH};
-
-    if !path.is_absolute() {
-        return false;
-    }
-    let duration = Duration::from_millis(modified_millis.unsigned_abs());
-    let target = if modified_millis < 0 {
-        UNIX_EPOCH.checked_sub(duration)
-    } else {
-        UNIX_EPOCH.checked_add(duration)
-    };
-    let Some(target) = target else {
-        return false;
-    };
-    let matches = |metadata: &fs::Metadata| {
-        metadata.is_file()
-            && metadata.dev() == device
-            && metadata.ino() == inode
-            && metadata.nlink() == 1
-            && metadata.len() == size
-    };
-    if !fs::symlink_metadata(path).is_ok_and(|metadata| matches(&metadata)) {
-        return false;
-    }
-    let Ok(file) = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
-        .open(path)
-    else {
-        return false;
-    };
-    let Ok(metadata) = file.metadata() else {
-        return false;
-    };
-    matches(&metadata) && file.set_modified(target).is_ok()
-}
-
-#[cfg(not(unix))]
-pub(crate) fn set_new_file_mtime(_: &Path, _: u64, _: u64, _: u64, _: i64) -> bool {
-    false
-}
-
 fn open_nofollow_read(path: &Path) -> Result<File, LowSpaceFailure> {
     #[cfg(any(target_os = "linux", target_os = "android"))]
     {
@@ -1050,60 +926,23 @@ fn save_tail_bytes(
 // Hole punching (`fallocate(FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE)`)
 // ---------------------------------------------------------------------------
 
-/// Reclaims whole filesystem blocks inside `[start, end)` from a seekable archive
-/// file using `fallocate(FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE)` on Linux/Android.
-/// Returns the number of logical bytes punched (0 if range is smaller than one block).
+/// Reclaims whole filesystem blocks inside `[start, end)`.
+/// Retains the experimental host engine's public failure mapping.
 pub fn punch_hole_aligned(
     file: &File,
     start: u64,
     end: u64,
     blksize: u64,
 ) -> Result<u64, LowSpaceFailure> {
-    let eff_blk = blksize.max(4096);
-    let punch_start = align_up(start, eff_blk);
-    let punch_end = align_down(end, eff_blk);
-    if punch_end <= punch_start {
-        return Ok(0);
-    }
-    let len = punch_end - punch_start;
-
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    {
-        use std::os::unix::io::AsRawFd;
-        let mode = libc::FALLOC_FL_PUNCH_HOLE | libc::FALLOC_FL_KEEP_SIZE;
-        #[cfg(target_os = "android")]
-        let rc = {
-            let offset =
-                libc::off64_t::try_from(punch_start).map_err(|_| LowSpaceFailure::BadFormat)?;
-            let length = libc::off64_t::try_from(len).map_err(|_| LowSpaceFailure::BadFormat)?;
-            // SAFETY: file owns a valid FD; offsets are nonnegative and checked.
-            unsafe { libc::fallocate64(file.as_raw_fd(), mode, offset, length) }
-        };
-        #[cfg(target_os = "linux")]
-        let rc = {
-            let offset =
-                libc::off_t::try_from(punch_start).map_err(|_| LowSpaceFailure::BadFormat)?;
-            let length = libc::off_t::try_from(len).map_err(|_| LowSpaceFailure::BadFormat)?;
-            // SAFETY: file owns a valid FD; offsets match the target's off_t ABI.
-            unsafe { libc::fallocate(file.as_raw_fd(), mode, offset, length) }
-        };
-        if rc != 0 {
-            let err = io::Error::last_os_error();
-            return match err.raw_os_error() {
-                Some(libc::EOPNOTSUPP | libc::ENOSYS | libc::EINVAL | libc::EPERM) => {
-                    Err(LowSpaceFailure::PunchHoleUnsupported)
-                }
-                _ => Err(LowSpaceFailure::IoError),
-            };
+    crate::molt_primitives::punch_hole_aligned(file, start, end, blksize).map_err(|error| {
+        match error {
+            crate::molt_primitives::PunchError::InvalidRange => LowSpaceFailure::BadFormat,
+            crate::molt_primitives::PunchError::Unsupported => {
+                LowSpaceFailure::PunchHoleUnsupported
+            }
+            crate::molt_primitives::PunchError::Io => LowSpaceFailure::IoError,
         }
-        Ok(len)
-    }
-
-    #[cfg(not(any(target_os = "linux", target_os = "android")))]
-    {
-        let _ = (file, len);
-        Err(LowSpaceFailure::PunchHoleUnsupported)
-    }
+    })
 }
 
 /// Prove that this filesystem really drops allocated blocks, rather than

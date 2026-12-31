@@ -113,6 +113,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.text.input.TextFieldState
 import com.kerneldroid.karchiver.data.safeFileProviderUri
+import com.kerneldroid.karchiver.data.ShareStaging
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -128,6 +129,7 @@ import com.kerneldroid.karchiver.data.deleteSingle
 import com.kerneldroid.karchiver.data.MediaScanHelper
 import com.kerneldroid.karchiver.data.PreviewEntry
 import com.kerneldroid.karchiver.data.PreviewListing
+import com.kerneldroid.karchiver.data.archive.ArchivePassword
 import com.kerneldroid.karchiver.data.SettingsRepository
 import com.kerneldroid.karchiver.data.SortBy
 import com.kerneldroid.karchiver.data.archive.TaskManager
@@ -162,7 +164,7 @@ import java.nio.file.Files
 @Composable
 fun ArchiveExplorerRoute(
     archive: File,
-    password: String,
+    password: ArchivePassword?,
     viewMode: ViewMode,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
@@ -376,30 +378,43 @@ fun ArchiveExplorerRoute(
 
     suspend fun stageSelectionToCache(tag: String, paths: List<String>): File? {
         if (paths.isEmpty()) return null
-        val dir = File(context.cacheDir, "explorer-" + tag + "-" + System.nanoTime())
+        // Only a user-requested external handoff is provider-visible. Tree copy,
+        // compression and archive editing keep their separate private staging.
+        var request: File? = null
         var keep = false
-        var created = false
         try {
-            withContext(Dispatchers.IO) { created = dir.mkdir() }
-            if (!created) {
-                addError = context.getString(R.string.archive_extract_entries_failed)
-                return null
+            withContext(Dispatchers.IO) {
+                request = if (tag in setOf("open", "share", "openwith")) {
+                    ShareStaging.createRequest(context.cacheDir)
+                } else {
+                    File(context.cacheDir, "explorer-" + tag + "-" + System.nanoTime()).also {
+                        check(it.mkdir()) { "Cannot create archive staging directory" }
+                    }
+                }
             }
+            val dir = checkNotNull(request)
             if (!vm.extractPaths(paths, dir)) return null
             keep = true
             return dir
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            addError = context.getString(R.string.archive_extract_entries_failed)
+            return null
         } finally {
-            if (created && !keep) withContext(NonCancellable + Dispatchers.IO) { runCatching { deleteSingle(dir) } }
+            if (!keep) withContext(NonCancellable + Dispatchers.IO) {
+                request?.let { runCatching { deleteSingle(it) } }
+            }
         }
     }
 
-    fun openStagedFile(file: File, entryPath: String? = null, treatAsPlainText: Boolean = false) {
+    fun openStagedFile(file: File, entryPath: String? = null, treatAsPlainText: Boolean = false): Boolean {
         val ext = file.extension.lowercase()
         if (FormatRegistry.isArchiveFile(file.name)) {
             scope.launch {
                 snackbar.showSnackbar(context.getString(R.string.archive_nested_extract_to_open))
             }
-            return
+            return false
         }
         val rawMime = FormatRegistry.forExtension(ext).mime
         val mime = if (rawMime == "application/octet-stream" && (FormatRegistry.isTextFile(file.name) || treatAsPlainText)) {
@@ -410,7 +425,7 @@ fun ArchiveExplorerRoute(
         val uri = try {
             safeFileProviderUri(context, file)
         } catch (_: Exception) {
-            return
+            return false
         }
         if (entryPath != null) {
             val pwChars = vm.currentPasswordChars()
@@ -473,8 +488,10 @@ fun ArchiveExplorerRoute(
                 scope.launch {
                     snackbar.showSnackbar(context.getString(R.string.browser_cannot_open_with))
                 }
+                return false
             }
         }
+        return true
     }
 
     fun openEntryFile(entryPath: String) {
@@ -521,7 +538,9 @@ fun ArchiveExplorerRoute(
                     withContext(Dispatchers.IO) { runCatching { deleteSingle(dir) } }
                     launchArchiveEntryInTextEditor()
                 } else {
-                    openStagedFile(staged, normalizedPath, treatAsPlainText = treatAsPlainText)
+                    if (!openStagedFile(staged, normalizedPath, treatAsPlainText = treatAsPlainText)) {
+                        withContext(Dispatchers.IO) { ShareStaging.discard(context.cacheDir, staged) }
+                    }
                 }
             } else {
                 withContext(Dispatchers.IO) { runCatching { deleteSingle(dir) } }
@@ -1234,6 +1253,7 @@ fun ArchiveExplorerRoute(
         val formatScroll = rememberScrollState()
         val finalName = normalizeArchiveName(name.ifBlank { defaultBase }, format)
         AlertDialog(
+            secureContent = format.supportsPassword,
             stableWidth = true,
             animateSize = false,
             onDismissRequest = { showCompressDialog = false },
@@ -1389,6 +1409,7 @@ fun ArchiveExplorerRoute(
         var retryPassword by remember(promptErr) { mutableStateOf("") }
         val isWrong = promptErr == R.string.browser_wrong_password
         AlertDialog(
+            secureContent = true,
             onDismissRequest = vm::dismissPasswordPrompt,
             icon = { Icon(AppSymbols.Lock, null) },
             title = { Text(archive.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },

@@ -1,5 +1,7 @@
 package com.kerneldroid.karchiver.data
 
+import com.kerneldroid.karchiver.data.elevation.ElevatedFS
+import com.kerneldroid.karchiver.data.elevation.RootEngine
 import java.io.File
 import java.nio.file.Files
 
@@ -59,4 +61,14 @@ internal inline fun <T> withArchiveInputSlot(cache: File, fileName: String, bloc
     } finally {
         runCatching { deleteSingle(dir) }
     }
+}
+
+/** Parser staging is not a general privileged file-manager copy operation. */
+internal suspend fun stageElevatedArchiveInput(engine: ElevatedFS, archive: File, destination: File): Boolean {
+    if (engine !== RootEngine) return engine.copyInto(archive, destination)
+    val parent = destination.parentFile ?: return false
+    val budget = (parent.usableSpace - 16L * 1024L * 1024L).coerceAtLeast(0L)
+    // An unsafe/oversized source is a final rejection, not permission to
+    // retry the same input via the general root copy path.
+    return engine.stageFileForAppRead(archive, destination, budget)
 }

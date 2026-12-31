@@ -81,6 +81,7 @@ fun KArchiverPasswordField(
     imeAction: ImeAction = ImeAction.Done,
     onDone: (() -> Unit)? = null,
 ) {
+    SecureWindowEffect()
     var visible by remember { mutableStateOf(false) }
     OutlinedTextField(
         value = value,

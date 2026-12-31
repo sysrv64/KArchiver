@@ -3,6 +3,8 @@ package com.kerneldroid.karchiver.presentation.browser
 import androidx.annotation.StringRes
 import com.kerneldroid.karchiver.R
 import com.kerneldroid.karchiver.data.archive.isArchiveCancellationMessage
+import com.kerneldroid.karchiver.data.archive.ArchivePassword
+import com.kerneldroid.karchiver.data.archive.withChars
 import com.kerneldroid.karchiver.data.FileSystemRepository
 import com.kerneldroid.karchiver.data.RustBridge
 import com.kerneldroid.karchiver.data.elevation.ElevatedFS
@@ -29,6 +31,7 @@ internal class ArchivePreviewCoordinator(
 
     private var previewToken = 0
     private var previewJob: Job? = null
+    private var previewPassword: ArchivePassword? = null
     private var verifyToken = 0
     private var verifyJob: Job? = null
     @Volatile private var verifyTaskId: Long = 0L
@@ -41,10 +44,15 @@ internal class ArchivePreviewCoordinator(
     ) {
         val token = ++previewToken
         previewJob?.cancel()
-        _preview.value = ArchivePreviewUiState(file = file, isLoading = true, passwordUsed = password)
+        previewPassword?.close()
+        val secret = ArchivePassword.fromInput(password)
+        previewPassword = secret
+        _preview.value = ArchivePreviewUiState(file = file, isLoading = true)
         previewJob = scope.launch {
             val result = try {
-                repo.previewArchive(file, password.ifEmpty { null }, elevated, elevationMode)
+                secret.withChars { chars ->
+                    repo.previewArchive(file, elevated = elevated, elevationMode = elevationMode, passwordChars = chars)
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
@@ -61,18 +69,18 @@ internal class ArchivePreviewCoordinator(
                     _preview.value = ArchivePreviewUiState(
                         file = file,
                         listing = listing,
-                        passwordUsed = password,
+                        passwordUsed = secret,
                         securityNotice = notice
                     )
                 },
                 onFailure = { e ->
-                    _preview.value = ArchivePreviewUiState(
-                        file = file,
-                        error = previewArchiveError(e),
-                        passwordUsed = password
-                    )
+                    secret?.close()
+                    previewPassword = null
+                    _preview.value = ArchivePreviewUiState(file = file, error = previewArchiveError(e))
                 }
             )
+        }.also { job ->
+            job.invokeOnCompletion { failure -> if (failure != null) secret?.close() }
         }
     }
 
@@ -80,6 +88,8 @@ internal class ArchivePreviewCoordinator(
         previewToken++
         previewJob?.cancel()
         previewJob = null
+        previewPassword?.close()
+        previewPassword = null
         _preview.value = ArchivePreviewUiState()
     }
 
@@ -97,26 +107,29 @@ internal class ArchivePreviewCoordinator(
         val token = ++verifyToken
         val taskId = 0x4000_0000L + token
         verifyTaskId = taskId
-        _verify.value = VerifyUiState(file = file, isLoading = true, passwordUsed = password)
+        val secret = ArchivePassword.fromInput(password)
+        _verify.value = VerifyUiState(file = file, isLoading = true, attempt = token)
         verifyJob = scope.launch {
             _verifyActive.value = true
             try {
-                val result = repo.testArchive(
-                    file,
-                    password.ifEmpty { null },
-                    elevated,
-                    elevationMode,
-                    taskId = taskId
-                )
+                val result = secret.withChars { chars ->
+                    repo.testArchive(
+                        file,
+                        elevated = elevated,
+                        elevationMode = elevationMode,
+                        taskId = taskId,
+                        passwordChars = chars
+                    )
+                }
                 result.fold(
                     onSuccess = { report ->
                         if (token == verifyToken) {
-                            _verify.value = VerifyUiState(file = file, report = report, passwordUsed = password)
+                            _verify.value = VerifyUiState(file = file, report = report, attempt = token)
                         }
                     },
                     onFailure = { e ->
                         if (token == verifyToken) {
-                            _verify.value = VerifyUiState(file = file, error = verifyMessage(e), passwordUsed = password)
+                            _verify.value = VerifyUiState(file = file, error = verifyMessage(e), attempt = token)
                         }
                     }
                 )
@@ -128,7 +141,7 @@ internal class ArchivePreviewCoordinator(
                     verifyTaskId = 0L
                 }
             }
-        }
+        }.also { job -> job.invokeOnCompletion { secret?.close() } }
     }
 
     fun closeVerify() {

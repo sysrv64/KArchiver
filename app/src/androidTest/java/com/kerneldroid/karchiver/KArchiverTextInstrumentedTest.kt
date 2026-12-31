@@ -321,7 +321,7 @@ class KArchiverTextInstrumentedTest {
             zos.write("Opened from archive via system picker".toByteArray(Charsets.UTF_8))
             zos.closeEntry()
         }
-        val stageDir = File(context.cacheDir, "explorer-open-${UUID.randomUUID()}").apply { mkdirs() }
+        val stageDir = com.kerneldroid.karchiver.data.ShareStaging.createRequest(context.cacheDir)
         val stagedFile = File(stageDir, "from_picker.txt").apply {
             writeText("Opened from archive via system picker")
         }
@@ -368,7 +368,7 @@ class KArchiverTextInstrumentedTest {
             zos.write("MainActivity picker handoff succeeded".toByteArray(Charsets.UTF_8))
             zos.closeEntry()
         }
-        val stageDir = File(context.cacheDir, "explorer-open-${UUID.randomUUID()}").apply { mkdirs() }
+        val stageDir = com.kerneldroid.karchiver.data.ShareStaging.createRequest(context.cacheDir)
         val stagedFile = File(stageDir, "handoff.txt").apply {
             writeText("MainActivity picker handoff succeeded")
         }

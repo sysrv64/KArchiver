@@ -1950,7 +1950,7 @@ pub(crate) fn decode_molt_sevenz(frame: Vec<u8>, size: usize, password: &str) ->
         zesven::Archive::open_with_password_and_limits(reader, Password::new(password), limits)
             .ok()?;
     let output = archive.extract_entry_to_vec_by_index(0).ok()?;
-    (output.len() == size && crate::lowspace::crc32_digest(&output) == expected_crc)
+    (output.len() == size && crc32fast::hash(&output) == expected_crc)
         .then_some(output)
 }
 

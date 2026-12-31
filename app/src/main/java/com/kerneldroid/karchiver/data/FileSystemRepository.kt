@@ -8,10 +8,14 @@ import com.kerneldroid.karchiver.data.elevation.elevatedUidFor
 import com.kerneldroid.karchiver.data.elevation.isAndroidDataOrObbPath
 import com.kerneldroid.karchiver.data.elevation.isAndroidSystemPath
 import com.kerneldroid.karchiver.data.elevation.preferredActiveEngine
+import com.kerneldroid.karchiver.data.elevation.protectedPreviewPath
 import com.kerneldroid.karchiver.data.storage.AppVolume
 import com.kerneldroid.karchiver.data.storage.SafBridge
 import java.io.File
 import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.StandardOpenOption
+import java.nio.file.attribute.BasicFileAttributes
 import java.nio.file.attribute.PosixFilePermissions
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
@@ -506,47 +510,64 @@ class FileSystemRepository {
     suspend fun stageForOpen(file: File, elevated: ElevatedFS? = null): Result<File> = withContext(Dispatchers.IO) {
         runCatchingCancellable {
             val cache = tempDir ?: error("No cache directory")
-            val staging = File(cache, "open").apply { mkdirs() }
             // A receiving app may open its FileProvider URI after the next handoff.
-            // Keep the display name, but give every request a distinct backing file.
+            // Each explicit request has an independent, private backing file.
             val cancelled = transferCancellation()
-            val request = Files.createTempDirectory(staging.toPath(), "share-").toFile()
-            val dest = File(request, file.name.ifEmpty { "file" })
+            val request = ShareStaging.createRequest(cache)
+            val dest = File(request, file.name.takeUnless { it.isEmpty() || it == "." || it == ".." } ?: "file")
+            val maxBytes = (request.usableSpace - 16L * 1024L * 1024L).coerceAtLeast(0L)
             var ready = false
             try {
                 val copied = stageOpenThroughAuthorizedRoute(
                     preferSaf = useSafFirst(file),
                     localReadable = file.canRead(),
                     copyLocal = {
-                        file.inputStream().use { input -> dest.outputStream().use { transferStream(input, it, cancelled) } }
+                        val path = file.toPath()
+                        val attrs = Files.readAttributes(path, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+                        if (!attrs.isRegularFile) error("Only regular files may be shared")
+                        Files.newInputStream(path, LinkOption.NOFOLLOW_LINKS).use { input ->
+                            Files.newOutputStream(dest.toPath(), StandardOpenOption.CREATE_NEW).use { output ->
+                                transferStream(input, output, cancelled, expectedBytes = attrs.size(), maxBytes = maxBytes)
+                            }
+                        }
+                        val after = Files.readAttributes(path, BasicFileAttributes::class.java, LinkOption.NOFOLLOW_LINKS)
+                        if (!after.isRegularFile || attrs.fileKey() != after.fileKey() || attrs.size() != after.size() ||
+                            attrs.lastModifiedTime() != after.lastModifiedTime()
+                        ) error("Source changed while preparing share")
                         true
                     },
                     copySaf = {
                         val pfd = if (safAutoFallback) safBridge?.openReadFdFor(file, safVolumes) else null
-                        if (pfd == null) false else stagePfd(pfd, request, dest.name, cancelled) != null
+                        if (pfd == null) false else stagePfd(pfd, request, dest.name, cancelled, maxBytes) != null
                     },
                     copyElevated = {
                         val engine = elevated?.takeIf { canUseElevatedForPath(file.absolutePath, write = false) }
-                        if (engine == null) false else {
-                            var staged = if (engine is com.kerneldroid.karchiver.data.elevation.RootEngine) {
-                                engine.stageFileForAppRead(file, dest) && dest.exists() && dest.canRead()
-                            } else {
-                                engine.copyInto(file, dest) && dest.exists() && dest.canRead()
+                        when {
+                            engine == null -> false
+                            engine is com.kerneldroid.karchiver.data.elevation.RootEngine -> {
+                                // A policy/size rejection is final for this route; do not retry
+                                // through an unbounded shell copy or a different descriptor.
+                                engine.stageFileForAppRead(file, dest, maxBytes)
                             }
-                            if (!staged) {
-                                val pfd = engine.openReadFd(file.absolutePath)
-                                if (pfd != null) {
-                                    android.os.ParcelFileDescriptor.AutoCloseInputStream(pfd).use { input ->
-                                        dest.outputStream().use { transferStream(input, it, cancelled) }
-                                    }
-                                    staged = dest.exists()
+                            else -> {
+                                val pfd = if (protectedPreviewPath(file.absolutePath, android.os.Process.myUid())) {
+                                    engine.openPreviewFd(file.absolutePath)
+                                } else {
+                                    engine.openReadFd(file.absolutePath)
                                 }
+                                if (pfd == null) false
+                                else if (!runCatching { android.system.OsConstants.S_ISREG(Os.fstat(pfd.fileDescriptor).st_mode) }.getOrDefault(false)) {
+                                    closeQuietly(pfd)
+                                    false
+                                } else stagePfd(pfd, request, dest.name, cancelled, maxBytes) != null
                             }
-                            staged
                         }
                     }
                 )
-                if (!copied) error("Could not read file through its authorized storage route")
+                if (!copied || !Files.isRegularFile(dest.toPath(), LinkOption.NOFOLLOW_LINKS) ||
+                    !dest.canRead() || dest.length() > maxBytes
+                ) error("Could not read file through its authorized storage route")
+                checkTransferActive(cancelled)
                 ready = true
                 dest
             } finally {
@@ -616,8 +637,11 @@ class FileSystemRepository {
         archive: File,
         password: String? = null,
         elevated: ElevatedFS? = null,
-        elevationMode: String = "off"
-    ): Result<PreviewListing> = previewArchiveImpl(archive, password, elevated, elevationMode)
+        elevationMode: String = "off",
+        passwordChars: CharArray? = null
+    ): Result<PreviewListing> = withBorrowedPassword(password, passwordChars) {
+        previewArchiveImpl(archive, it, elevated, elevationMode)
+    }
 
     suspend fun searchArchiveContent(
         archive: File,
@@ -632,31 +656,43 @@ class FileSystemRepository {
         password: String? = null,
         elevated: ElevatedFS? = null,
         elevationMode: String = "off",
-        taskId: Long = 0L
-    ): Result<TestReport> = testArchiveImpl(archive, password, elevated, elevationMode, taskId)
+        taskId: Long = 0L,
+        passwordChars: CharArray? = null
+    ): Result<TestReport> = withBorrowedPassword(password, passwordChars) {
+        testArchiveImpl(archive, it, elevated, elevationMode, taskId)
+    }
 
     suspend fun deleteArchiveEntries(
         archive: File,
         names: List<String>,
-        password: String?,
-        taskId: Long = 0L
-    ): Result<Unit> = deleteArchiveEntriesImpl(archive, names, password, taskId)
+        password: String? = null,
+        taskId: Long = 0L,
+        passwordChars: CharArray? = null
+    ): Result<Unit> = withBorrowedPassword(password, passwordChars) {
+        deleteArchiveEntriesImpl(archive, names, it, taskId)
+    }
 
     suspend fun renameArchiveEntry(
         archive: File,
         from: String,
         to: String,
-        password: String?,
-        taskId: Long = 0L
-    ): Result<Unit> = renameArchiveEntryImpl(archive, from, to, password, taskId)
+        password: String? = null,
+        taskId: Long = 0L,
+        passwordChars: CharArray? = null
+    ): Result<Unit> = withBorrowedPassword(password, passwordChars) {
+        renameArchiveEntryImpl(archive, from, to, it, taskId)
+    }
 
     suspend fun addFilesToArchive(
         archive: File,
         sources: List<File>,
         destDir: String,
-        password: String?,
-        taskId: Long = 0L
-    ): Result<Unit> = addFilesToArchiveImpl(archive, sources, destDir, password, taskId)
+        password: String? = null,
+        taskId: Long = 0L,
+        passwordChars: CharArray? = null
+    ): Result<Unit> = withBorrowedPassword(password, passwordChars) {
+        addFilesToArchiveImpl(archive, sources, destDir, it, taskId)
+    }
 
     suspend fun setArchiveEntryMeta(
         archive: File,
@@ -664,6 +700,9 @@ class FileSystemRepository {
         modifiedMillis: Long,
         mode: Int,
         password: String? = null,
-        taskId: Long = 0L
-    ): Result<Unit> = setArchiveEntryMetaImpl(archive, entryName, modifiedMillis, mode, password, taskId)
+        taskId: Long = 0L,
+        passwordChars: CharArray? = null
+    ): Result<Unit> = withBorrowedPassword(password, passwordChars) {
+        setArchiveEntryMetaImpl(archive, entryName, modifiedMillis, mode, it, taskId)
+    }
 }

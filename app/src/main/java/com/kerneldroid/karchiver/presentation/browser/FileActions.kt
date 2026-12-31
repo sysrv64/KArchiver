@@ -8,6 +8,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.Environment
 import android.content.pm.ResolveInfo
 import androidx.compose.animation.AnimatedVisibility
@@ -104,6 +105,8 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.kerneldroid.karchiver.data.safeFileProviderUri
+import com.kerneldroid.karchiver.data.ShareStaging
+import com.kerneldroid.karchiver.data.canStageForExternal
 import androidx.core.graphics.drawable.toBitmap
 import com.kerneldroid.karchiver.presentation.components.AdaptiveActionSurface
 import com.kerneldroid.karchiver.R
@@ -1208,6 +1211,9 @@ suspend fun prepareFileForExternal(
     file: File,
     stageFile: (suspend (File) -> Result<File>)? = null
 ): Result<File> = withContext(Dispatchers.IO) {
+    if (!canStageForExternal(context, file)) {
+        return@withContext Result.failure(SecurityException("Refusing to expose private app data"))
+    }
     val path = file.absolutePath
     val restrictedAndroid = isAndroidDataOrObbPath(path) && !isOwnAppExternalDataPath(path)
     val directlyShareable = !restrictedAndroid &&
@@ -1216,8 +1222,11 @@ suspend fun prepareFileForExternal(
             safeFileProviderUri(context, file)
         }.isSuccess
     if (directlyShareable) return@withContext Result.success(file)
-    if (stageFile != null) return@withContext stageFile(file)
-    Result.success(file)
+    if (stageFile == null) return@withContext Result.failure(SecurityException("File requires external handoff staging"))
+    val staged = stageFile(file).getOrElse { return@withContext Result.failure(it) }
+    runCatching { safeFileProviderUri(context, staged) }.onFailure {
+        if (staged != file) ShareStaging.discard(context.cacheDir, staged)
+    }.map { staged }
 }
 
 suspend fun shareFiles(
@@ -1232,12 +1241,21 @@ suspend fun shareFiles(
     val hasDir = withContext(Dispatchers.IO) { files.any { it.isDirectory } }
     if (hasDir) return Result.failure(IllegalStateException("Cannot share folders"))
     val resolved = ArrayList<File>(files.size)
-    for (file in files) {
-        val prepared = prepareFileForExternal(context, file, stageFile)
-        val staged = prepared.getOrElse { return Result.failure(it) }
-        resolved.add(staged)
+    val newlyStaged = ArrayList<File>()
+    var handedOff = false
+    try {
+        for (file in files) {
+            val prepared = prepareFileForExternal(context, file, stageFile)
+            val staged = prepared.getOrElse { return Result.failure(it) }
+            resolved.add(staged)
+            if (file != staged) newlyStaged.add(staged)
+        }
+        return shareFiles(context, resolved).also { handedOff = it.isSuccess }
+    } finally {
+        if (!handedOff) withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
+            newlyStaged.forEach { ShareStaging.discard(context.cacheDir, it) }
+        }
     }
-    return shareFiles(context, resolved)
 }
 
 fun shareFiles(context: Context, files: List<File>): Result<Unit> = runCatching {
@@ -1255,6 +1273,7 @@ fun shareFiles(context: Context, files: List<File>): Result<Unit> = runCatching 
         val intent = Intent(Intent.ACTION_SEND)
             .setType(context.contentResolver.getType(uri) ?: "*/*")
             .putExtra(Intent.EXTRA_STREAM, uri)
+            .apply { clipData = ClipData.newRawUri(files.first().name, uri) }
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         context.startActivity(Intent.createChooser(intent, context.getString(R.string.action_share)))
         return@runCatching
@@ -1265,6 +1284,11 @@ fun shareFiles(context: Context, files: List<File>): Result<Unit> = runCatching 
     val intent = Intent(Intent.ACTION_SEND_MULTIPLE)
         .setType("*/*")
         .putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+        .apply {
+            clipData = ClipData.newRawUri(files.first().name, uris.first()).also { clip ->
+                uris.drop(1).forEach { clip.addItem(ClipData.Item(it)) }
+            }
+        }
         .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     context.startActivity(Intent.createChooser(intent, context.getString(R.string.action_share)))
 }
@@ -1285,11 +1309,15 @@ internal fun ResolveInfo.isKArchiverText(context: Context): Boolean =
             activityInfo.name == "com.kerneldroid.karchiver.text.ui.KArchiverTextActivity")
 
 internal suspend fun queryArchiveOpenWith(context: Context, entryPath: String): List<ResolveInfo> {
-    // FileProvider only builds a URI here. Nothing is created, opened or shared.
+    // Handler discovery has no file or grant. Use the same provider scheme
+    // without creating or exposing a general-cache placeholder.
     val name = entryPath.substringAfterLast('/')
     if (name.isBlank() || name == "." || name == "..") return emptyList()
-    val placeholder = File(context.cacheDir, "explorer-chooser/$name")
-    return queryOpenWith(context, placeholder, FormatRegistry.forExtension(placeholder.extension).mime)
+    val uri = Uri.Builder().scheme("content").authority("${context.packageName}.provider")
+        .appendPath("share_out").appendPath("chooser").appendPath(name).build()
+    return withContext(Dispatchers.IO) {
+        queryOpenWithUri(context, File(name), FormatRegistry.forExtension(File(name).extension).mime, uri, inspectFile = false)
+    }
 }
 
 suspend fun queryOpenWith(
@@ -1307,35 +1335,42 @@ suspend fun queryOpenWith(
         val uri = runCatching {
             safeFileProviderUri(context, target)
         }.getOrNull() ?: return@withContext emptyList()
-        val pm = context.packageManager
-        fun query(type: String) = pm.queryIntentActivities(
-            Intent(Intent.ACTION_VIEW)
-                .setDataAndType(uri, type)
-                .addCategory(Intent.CATEGORY_DEFAULT),
-            0
-        )
-        val found = query(mime).ifEmpty { query("*/*") }
-        val textAlias = "com.kerneldroid.karchiver.text.ui.ExternalTextOpenActivity"
-        val textActivity = "com.kerneldroid.karchiver.text.ui.KArchiverTextActivity"
-        val filtered = found.filter {
-            it.activityInfo.packageName != context.packageName ||
-                it.activityInfo.name == textAlias ||
-                it.activityInfo.name == textActivity
-        }.toMutableList()
-        val offerTextEditor = FormatRegistry.isTextFile(target.name) ||
-            target.extension.equals("svg", ignoreCase = true) ||
-            (FormatRegistry.isUnrecognizedFile(target.name) && FormatRegistry.isPlainTextFileCandidate(target, maxBytes = Long.MAX_VALUE))
-        if (offerTextEditor &&
-            filtered.none { it.activityInfo.packageName == context.packageName }
-        ) {
-            val ownText = query("text/plain").firstOrNull {
-                it.activityInfo.packageName == context.packageName &&
-                    (it.activityInfo.name == textAlias || it.activityInfo.name == textActivity)
-            }
-            if (ownText != null) filtered.add(0, ownText)
-        }
-        filtered.distinctBy { it.activityInfo.packageName + "/" + it.activityInfo.name }
+        queryOpenWithUri(context, target, mime, uri)
     }
+
+private fun queryOpenWithUri(
+    context: Context, target: File, mime: String, uri: Uri, inspectFile: Boolean = true
+): List<ResolveInfo> {
+    val pm = context.packageManager
+    fun query(type: String) = pm.queryIntentActivities(
+        Intent(Intent.ACTION_VIEW)
+            .setDataAndType(uri, type)
+            .addCategory(Intent.CATEGORY_DEFAULT),
+        0
+    )
+    val found = query(mime).ifEmpty { query("*/*") }
+    val textAlias = "com.kerneldroid.karchiver.text.ui.ExternalTextOpenActivity"
+    val textActivity = "com.kerneldroid.karchiver.text.ui.KArchiverTextActivity"
+    val filtered = found.filter {
+        it.activityInfo.packageName != context.packageName ||
+            it.activityInfo.name == textAlias ||
+            it.activityInfo.name == textActivity
+    }.toMutableList()
+    val offerTextEditor = FormatRegistry.isTextFile(target.name) ||
+        target.extension.equals("svg", ignoreCase = true) ||
+        (inspectFile && FormatRegistry.isUnrecognizedFile(target.name) &&
+            FormatRegistry.isPlainTextFileCandidate(target, maxBytes = Long.MAX_VALUE))
+    if (offerTextEditor &&
+        filtered.none { it.activityInfo.packageName == context.packageName }
+    ) {
+        val ownText = query("text/plain").firstOrNull {
+            it.activityInfo.packageName == context.packageName &&
+                (it.activityInfo.name == textAlias || it.activityInfo.name == textActivity)
+        }
+        if (ownText != null) filtered.add(0, ownText)
+    }
+    return filtered.distinctBy { it.activityInfo.packageName + "/" + it.activityInfo.name }
+}
 
 fun launchOpenWith(
     context: Context,

@@ -1555,116 +1555,99 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_takeArchiv
     })
 }
 
+/// Bounded binary metadata only. No archive handle or write operation is
+/// exposed by these projection helpers.
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceInspectJson<
+pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceXzIndexSize<
     'local,
 >(
     env: EnvUnowned<'local>,
     _class: JClass<'local>,
-    archive_path: JString<'local>,
-) -> JString<'local> {
+    footer: JByteArray<'local>,
+) -> jint {
     with_safe_env(env, |env| {
-        let path = match read_string(env, &archive_path) {
-            Ok(p) => p,
-            Err(e) => {
-                throw(env, e.to_string());
-                return JString::default();
+        catch_unwind(AssertUnwindSafe(|| {
+            if footer.len(env).ok()? != 12 {
+                return None;
             }
-        };
-        let outcome = catch_unwind(AssertUnwindSafe(|| {
-            let plan = crate::lowspace::inspect_lowspace(
-                Path::new(&path),
-                &crate::lowspace::LowSpaceLimits::default(),
-            );
-            serde_json::to_string(&plan).unwrap_or_else(|_| "{}".into())
-        }));
-        match outcome {
-            Ok(json) => env.new_string(json).unwrap_or_default(),
-            Err(_) => {
-                throw(env, "lowspaceInspectJson failed: internal panic");
-                JString::default()
-            }
-        }
+            let footer = env.convert_byte_array(&footer).ok()?;
+            crate::molt_xz_index::index_size(&footer).and_then(|n| jint::try_from(n).ok())
+        }))
+        .ok()
+        .flatten()
+        .unwrap_or(-1)
     })
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceExtractJson<
+pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceXzReadIndex<
     'local,
 >(
     env: EnvUnowned<'local>,
     _class: JClass<'local>,
-    archive_path: JString<'local>,
-    dest_dir: JString<'local>,
-    journal_dir: JString<'local>,
-    password: JByteArray<'local>,
-    delete_after: jboolean,
-    require_punch_hole: jboolean,
-) -> JString<'local> {
+    index: JByteArray<'local>,
+    footer: JByteArray<'local>,
+) -> JLongArray<'local> {
+    use crate::molt_xz_index::{self, MAX_INDEX};
     with_safe_env(env, |env| {
-        let archive = match read_string(env, &archive_path) {
-            Ok(p) => p,
-            Err(e) => {
-                throw(env, e.to_string());
-                return JString::default();
+        catch_unwind(AssertUnwindSafe(|| {
+            if !(8..=MAX_INDEX).contains(&index.len(env).ok()?) || footer.len(env).ok()? != 12 {
+                return None;
             }
-        };
-        let dest = match read_string(env, &dest_dir) {
-            Ok(p) => p,
-            Err(e) => {
-                throw(env, e.to_string());
-                return JString::default();
+            let index = env.convert_byte_array(&index).ok()?;
+            let footer = env.convert_byte_array(&footer).ok()?;
+            let (id, records) = molt_xz_index::read_index(&index, &footer)?;
+            let mut result = Vec::with_capacity(1 + 2 * records.len());
+            result.push(jlong::from(id));
+            for record in records {
+                result.push(jlong::try_from(record.size).ok()?);
+                result.push(jlong::try_from(record.output).ok()?);
             }
-        };
-        let jdir = match read_optional_string(env, &journal_dir) {
-            Ok(value) => value,
-            Err(e) => {
-                throw(env, e.to_string());
-                return JString::default();
+            let array = JLongArray::new(env, result.len()).ok()?;
+            array.set_region(env, 0, &result).ok()?;
+            Some(array)
+        }))
+        .ok()
+        .flatten()
+        .unwrap_or_default()
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceXzEncodeIndex<
+    'local,
+>(
+    env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    records: JLongArray<'local>,
+    check: jint,
+) -> JByteArray<'local> {
+    use crate::molt_xz_index::{self, MAX_BLOCKS, Record};
+    with_safe_env(env, |env| {
+        catch_unwind(AssertUnwindSafe(|| {
+            let len = records.len(env).ok()?;
+            if !(2..=2 * MAX_BLOCKS).contains(&len) || len % 2 != 0 {
+                return None;
             }
-        };
-        let pw_bytes = if password.is_null() {
-            None
-        } else {
-            match read_password(env, &password) {
-                Ok(value) => Some(value),
-                Err(e) => {
-                    throw(env, e.to_string());
-                    return JString::default();
-                }
-            }
-        };
-        let limits = crate::lowspace::LowSpaceLimits {
-            require_punch_hole,
-            ..Default::default()
-        };
-        let outcome = catch_unwind(AssertUnwindSafe(|| {
-            let res = crate::lowspace::extract_lowspace_auto(
-                Path::new(&archive),
-                Path::new(&dest),
-                jdir.as_deref().map(Path::new),
-                pw_bytes
-                    .as_ref()
-                    .map(|p| p.0.as_slice())
-                    .filter(|p| !p.is_empty()),
-                delete_after,
-                &limits,
-            );
-            match res {
-                Ok(summary) => serde_json::json!({ "ok": true, "summary": summary }).to_string(),
-                Err(fail) => {
-                    serde_json::json!({ "ok": false, "failure": fail, "message": fail.to_string() })
-                        .to_string()
-                }
-            }
-        }));
-        match outcome {
-            Ok(json) => env.new_string(json).unwrap_or_default(),
-            Err(_) => {
-                throw(env, "lowspaceExtractJson failed: internal panic");
-                JString::default()
-            }
-        }
+            let mut pairs = vec![0; len];
+            records.get_region(env, 0, &mut pairs).ok()?;
+            let records: Vec<Record> = pairs
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|pair| {
+                    Some(Record {
+                        size: u64::try_from(pair[0]).ok()?,
+                        output: u64::try_from(pair[1]).ok()?,
+                    })
+                })
+                .collect::<Option<_>>()?;
+            let output = molt_xz_index::encode_index(&records, u8::try_from(check).ok()?)?;
+            env.byte_array_from_slice(&output).ok()
+        }))
+        .ok()
+        .flatten()
+        .unwrap_or_default()
     })
 }
 
@@ -3458,7 +3441,7 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceRe
             return 3;
         };
         catch_unwind(AssertUnwindSafe(|| {
-            crate::lowspace::rename_no_replace(Path::new(&source), Path::new(&output))
+            crate::molt_primitives::rename_no_replace(Path::new(&source), Path::new(&output))
         }))
         .unwrap_or(3)
     })
@@ -3481,7 +3464,7 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceSe
             return false;
         };
         catch_unwind(AssertUnwindSafe(|| {
-            crate::lowspace::set_new_file_mtime(
+            crate::molt_primitives::set_new_file_mtime(
                 Path::new(&path),
                 device as u64,
                 inode as u64,
@@ -3493,84 +3476,102 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceSe
     })
 }
 
+/// Host and Android use the same native, read-only allocation evidence.
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceRestoreZipJson<
+pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspacePartialAllocatedBytes<
     'local,
 >(
     env: EnvUnowned<'local>,
     _class: JClass<'local>,
-    truncated_path: JString<'local>,
-    tail_path: JString<'local>,
-    output_path: JString<'local>,
-    expected_tail_sha256: JString<'local>,
-) -> JString<'local> {
-    with_safe_env(env, |env| {
-        let truncated = match read_string(env, &truncated_path) {
-            Ok(p) => p,
-            Err(e) => {
-                throw(env, e.to_string());
-                return JString::default();
-            }
-        };
-        let tail = match read_string(env, &tail_path) {
-            Ok(p) => p,
-            Err(e) => {
-                throw(env, e.to_string());
-                return JString::default();
-            }
-        };
-        let output = match read_string(env, &output_path) {
-            Ok(p) => p,
-            Err(e) => {
-                throw(env, e.to_string());
-                return JString::default();
-            }
-        };
-        let sha = read_optional_string(env, &expected_tail_sha256).unwrap_or(None);
-        let outcome = catch_unwind(AssertUnwindSafe(|| {
-            let res = crate::lowspace::restore_zip_from_tail(
-                Path::new(&truncated),
-                Path::new(&tail),
-                Path::new(&output),
-                sha.as_deref(),
-            );
-            match res {
-                Ok(summary) => serde_json::json!({ "ok": true, "summary": summary }).to_string(),
-                Err(fail) => {
-                    serde_json::json!({ "ok": false, "failure": fail, "message": fail.to_string() })
-                        .to_string()
-                }
-            }
-        }));
-        match outcome {
-            Ok(json) => env.new_string(json).unwrap_or_default(),
-            Err(_) => {
-                throw(env, "lowspaceRestoreZipJson failed: internal panic");
-                JString::default()
-            }
-        }
-    })
+    path: JString<'local>,
+    dev: jlong,
+    ino: jlong,
+) -> jlong {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        with_safe_env(env, |env| {
+            catch_unwind(AssertUnwindSafe(|| {
+                let path = read_string(env, &path).ok()?;
+                let bytes = crate::molt_allocation::allocated_bytes(
+                    Path::new(&path),
+                    dev as u64,
+                    ino as u64,
+                )?;
+                jlong::try_from(bytes).ok()
+            }))
+            .ok()
+            .flatten()
+            .unwrap_or(-1)
+        })
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    {
+        let _ = (env, path, dev, ino);
+        -1
+    }
 }
 
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspaceSupportsPunchHole<
+pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspacePartialDenseSource<
     'local,
 >(
-    mut env: EnvUnowned<'local>,
+    env: EnvUnowned<'local>,
     _class: JClass<'local>,
-    dir_path: JString<'local>,
+    path: JString<'local>,
+    dev: jlong,
+    ino: jlong,
+    length: jlong,
 ) -> jboolean {
-    let outcome = catch_unwind(AssertUnwindSafe(|| {
-        env.with_env(|env| -> std::result::Result<jboolean, jni::errors::Error> {
-            let dir = match read_string(env, &dir_path) {
-                Ok(p) => p,
-                Err(_) => return Ok(false),
-            };
-            Ok(crate::lowspace::supports_punch_hole(Path::new(&dir)))
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        with_safe_env(env, |env| {
+            catch_unwind(AssertUnwindSafe(|| {
+                let path = read_string(env, &path).ok()?;
+                crate::molt_allocation::dense_source(
+                    Path::new(&path),
+                    dev as u64,
+                    ino as u64,
+                    u64::try_from(length).ok()?,
+                )
+            }))
+            .ok()
+            .flatten()
+            .is_some()
         })
-        .resolve::<jni::errors::ThrowRuntimeExAndDefault>()
-    }));
-    outcome.unwrap_or(false)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    {
+        let _ = (env, path, dev, ino, length);
+        false
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspacePartialDirectoryUnit<
+    'local,
+>(
+    env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    path: JString<'local>,
+) -> jlong {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        with_safe_env(env, |env| {
+            catch_unwind(AssertUnwindSafe(|| {
+                let path = read_string(env, &path).ok()?;
+                crate::molt_allocation::directory_unit(Path::new(&path))
+                    .and_then(|unit| jlong::try_from(unit).ok())
+            }))
+            .ok()
+            .flatten()
+            .unwrap_or(0)
+        })
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    {
+        let _ = (env, path);
+        0
+    }
 }
 
 /// Acquire a cooperative nonblocking lock on an already authorized regular
@@ -3824,14 +3825,14 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspacePu
             return -1;
         }
         let outcome = catch_unwind(AssertUnwindSafe(|| {
-            // SAFETY: dup creates an owned descriptor so the caller's ParcelFileDescriptor stays open.
-            let duped = unsafe { libc::dup(fd) };
+            // SAFETY: duplicate with close-on-exec; the caller keeps its own descriptor.
+            let duped = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 0) };
             if duped < 0 {
                 return -1;
             }
             let file = unsafe { std::fs::File::from_raw_fd(duped) };
             let eff_blk = if blksize > 0 { blksize as u64 } else { 4096 };
-            match crate::lowspace::punch_hole_aligned(&file, start as u64, end as u64, eff_blk) {
+            match crate::molt_primitives::punch_hole_aligned(&file, start as u64, end as u64, eff_blk) {
                 Ok(punched) => i64::try_from(punched).unwrap_or(i64::MAX),
                 Err(_) => -1,
             }

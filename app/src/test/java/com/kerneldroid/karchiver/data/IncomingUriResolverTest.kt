@@ -136,7 +136,7 @@ class IncomingUriResolverTest {
     @Test
     fun isInsideAppDataDirRejectsIncomingCacheByDefault() {
         val dataDir = tempFolder.newFolder("app_data")
-        val cacheDir = File(dataDir, "cache").apply { mkdirs() }
+        File(dataDir, "cache").apply { mkdirs() }
         val incomingFile = File(dataDir, "cache/incoming/uuid/secret.zip").apply {
             parentFile?.mkdirs()
             writeText("cached")
@@ -148,8 +148,7 @@ class IncomingUriResolverTest {
         val externalFile = tempFolder.newFile("external.zip")
 
         assertTrue(IncomingUriResolver.isInsideAppDataDir(incomingFile, dataDir))
-        assertFalse(IncomingUriResolver.isInsideAppDataDir(incomingFile, dataDir, allowedSubdir = cacheDir))
-        assertTrue(IncomingUriResolver.isInsideAppDataDir(dbFile, dataDir, allowedSubdir = cacheDir))
+        assertTrue(IncomingUriResolver.isInsideAppDataDir(dbFile, dataDir))
         assertFalse(IncomingUriResolver.isInsideAppDataDir(externalFile, dataDir))
     }
 

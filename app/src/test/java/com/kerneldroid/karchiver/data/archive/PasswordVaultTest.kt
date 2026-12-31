@@ -47,4 +47,15 @@ class PasswordVaultTest {
         PasswordVault.wipeChars(buf)
         assertTrue(buf.all { it == '\u0000' })
     }
+    @Test
+    fun mutableHandoffOwnsSeparateCopy() {
+        val borrowed = "fixture".toCharArray()
+        PasswordVault.putChars(111L, borrowed)
+        borrowed.fill('x')
+        val taken = PasswordVault.take(111L)
+        assertArrayEquals("fixture".toCharArray(), taken)
+        PasswordVault.wipeChars(taken)
+        assertTrue(taken!!.all { it == '\u0000' })
+        assertNull(PasswordVault.take(111L))
+    }
 }

@@ -90,7 +90,7 @@ pub(crate) fn decode_molt_member(packed: &[u8], size: usize, crc: u32) -> Option
     header[15] = 2;
     header[16..20].copy_from_slice(&crc.to_le_bytes());
     header[24..].copy_from_slice(&[29, 0x33, 1, 0, 32, 0, 0, 0, b'x']);
-    let checksum = crate::lowspace::crc32_digest(&header[2..]) as u16;
+    let checksum = crc32fast::hash(&header[2..]) as u16;
     header[..2].copy_from_slice(&checksum.to_le_bytes());
     frame.extend_from_slice(&header);
     frame.extend_from_slice(packed);
@@ -110,7 +110,7 @@ pub(crate) fn decode_molt_member(packed: &[u8], size: usize, crc: u32) -> Option
 fn molt_member_checks_size_and_crc() {
     let data = b"hello";
     let packed = rars::codec::rar29::unpack29_encode_literals(data).unwrap();
-    let crc = crate::lowspace::crc32_digest(data);
+    let crc = crc32fast::hash(data);
     assert_eq!(decode_molt_member(&packed, data.len(), crc).unwrap(), data);
     assert!(decode_molt_member(&packed, data.len(), crc ^ 1).is_none());
     assert!(decode_molt_member(&packed, usize::MAX, crc).is_none());
@@ -552,7 +552,7 @@ pub(crate) fn molt_rar4_plain_header(window: &[u8], password: &[u8]) -> Option<V
     data.0[16..].copy_from_slice(&window[24..8 + padded]);
     cipher.decrypt_in_place(&mut data.0[16..]).ok()?;
     let crc = u16::from_le_bytes(data.0[..2].try_into().ok()?);
-    if crate::lowspace::crc32_digest(&data.0[2..length]) as u16 != crc {
+    if crc32fast::hash(&data.0[2..length]) as u16 != crc {
         return None;
     }
     Some(data.0[..length].to_vec())
@@ -660,7 +660,7 @@ pub(crate) fn molt_rar4_scan_headers(
         cipher.decrypt_in_place(&mut plain.0[16..]).map_err(|_| 1)?;
         let header = &plain.0[..plain_len];
         let crc = u16::from_le_bytes(header[..2].try_into().map_err(|_| 1)?);
-        if crate::lowspace::crc32_digest(&header[2..]) as u16 != crc {
+        if crc32fast::hash(&header[2..]) as u16 != crc {
             return Err(1);
         }
         let end = header == END;
@@ -800,7 +800,7 @@ fn molt_rar4_hidden_scanner_evicts_initial_ciphers_and_rejects_salt_heavy_work()
     header[26..28].copy_from_slice(&1u16.to_le_bytes());
     header[28] = 0x20;
     header[32] = b'x';
-    let crc = crate::lowspace::crc32_digest(&header[2..33]) as u16;
+    let crc = crc32fast::hash(&header[2..33]) as u16;
     header[..2].copy_from_slice(&crc.to_le_bytes());
     let mut records = Vec::new();
     for i in 1..=65u8 {

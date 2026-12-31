@@ -476,8 +476,8 @@ class PrivilegedFSService @JvmOverloads constructor(owner: Context? = null) : IP
         val commands = listOf(
             listOf("touch", "-m", "-d", "@$epochSec", "--", targetPath),
             listOf("touch", "-m", "-t", stamp, "--", targetPath),
-            listOf("touch", "-d", "@$epochSec", targetPath),
-            listOf("touch", "-t", stamp, targetPath)
+            listOf("touch", "-d", "@$epochSec", "--", targetPath),
+            listOf("touch", "-t", stamp, "--", targetPath)
         )
         for (cmd in commands) {
             val exit = runCommandExitCode(cmd)

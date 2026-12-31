@@ -84,13 +84,14 @@ class ArchiveService : Service() {
             password: String?,
             elevationMode: String,
             onlyNames: List<String>? = null,
-            relaxLimits: Boolean = false
+            relaxLimits: Boolean = false,
+            passwordChars: CharArray? = null
         ) {
             val spec = OpSpec(
                 taskId, OpKind.EXTRACT, archive.name, listOf(archive), destDir, elevationMode,
                 onlyNames = onlyNames, relaxLimits = relaxLimits
             )
-            startServiceOrFail(context, spec, password)
+            startServiceOrFail(context, spec, password, passwordChars)
         }
 
         fun startCompressTask(
@@ -103,13 +104,14 @@ class ArchiveService : Service() {
             elevationMode: String,
             level: Int = -1,
             encryptHeader: Boolean = true,
-            splitSizeBytes: Long = 0L
+            splitSizeBytes: Long = 0L,
+            passwordChars: CharArray? = null
         ) {
             val spec = OpSpec(
                 taskId, OpKind.COMPRESS, dest.name, sources, dest, elevationMode, format,
                 level = level, encryptHeader = encryptHeader, splitSizeBytes = splitSizeBytes
             )
-            startServiceOrFail(context, spec, password)
+            startServiceOrFail(context, spec, password, passwordChars)
         }
 
         fun startPasteTask(
@@ -131,10 +133,19 @@ class ArchiveService : Service() {
             startServiceOrFail(context, spec, null)
         }
 
-        private fun startServiceOrFail(context: Context, spec: OpSpec, password: String?) {
+        private fun startServiceOrFail(
+            context: Context,
+            spec: OpSpec,
+            password: String?,
+            passwordChars: CharArray? = null
+        ) {
             val taskId = spec.taskId
             try {
-                if (!password.isNullOrEmpty()) PasswordVault.put(taskId, password)
+                if (passwordChars != null) {
+                    if (passwordChars.isNotEmpty()) PasswordVault.putChars(taskId, passwordChars)
+                } else if (!password.isNullOrEmpty()) {
+                    PasswordVault.put(taskId, password)
+                }
                 check(TaskManager.registerStart(spec)) { "Task could not be queued" }
                 checkNotNull(context.startForegroundService(buildServiceStartIntent(context, taskId))) {
                     "Archive service unavailable"

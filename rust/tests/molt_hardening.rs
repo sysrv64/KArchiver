@@ -1,3 +1,5 @@
+#![cfg(not(target_os = "android"))]
+
 //! Regression tests for Phase 2 Molt hardening fixes.
 
 use std::fs;

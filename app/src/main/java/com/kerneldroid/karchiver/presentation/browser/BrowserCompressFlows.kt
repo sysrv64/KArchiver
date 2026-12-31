@@ -125,6 +125,7 @@ internal fun BrowserCompressFlow(
     if (levelSpec != null) lastLevelSpec = levelSpec
 
     AlertDialog(
+        secureContent = format.supportsPassword,
         stableWidth = true,
         animateSize = false,
         onDismissRequest = onDismiss,

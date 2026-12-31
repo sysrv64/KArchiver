@@ -9,12 +9,15 @@ import java.io.IOException
 import java.io.InputStream
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
+import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -134,12 +137,16 @@ object RootEngine : ElevatedFS {
     }
 
     /** A passive check can use this authenticated UID-0 shell, never spawn or reconnect su. */
-    private suspend fun <T> inspectActiveShell(command: String, decode: (String, Process) -> T?): T? =
+    private suspend fun <T> inspectActiveShell(
+        command: String,
+        decode: (String, Process) -> T?,
+        timeoutMs: Long = 4_000L
+    ): T? =
         withContext(Dispatchers.IO) {
             shellLock.withLock {
                 val session = shellProcess?.takeIf { it.isAlive } ?: return@withLock null
                 if (status.value != RootStatus.Available) return@withLock null
-                val answer = sendLocked(command, timeoutMs = 4_000L)
+                val answer = sendLocked(command, timeoutMs = timeoutMs)
                 if (answer !is ExecOutcome.Done) {
                     destroyShellLocked()
                     _status.value = RootStatus.Unknown
@@ -230,63 +237,70 @@ object RootEngine : ElevatedFS {
     private fun isOwnAppDataPath(path: String): Boolean =
         isOwnAppDataPathForPackage(path, com.kerneldroid.karchiver.BuildConfig.APPLICATION_ID)
 
-    suspend fun stageFileForAppRead(src: File, dst: File, maxBytes: Long = -1L): Boolean {
+    /**
+     * Export one existing, authorized ordinary file into app-private cache.
+     * Unknown size, symbolic paths, unexpected output and existing targets all fail closed.
+     */
+    suspend fun stageFileForAppRead(src: File, dst: File, maxBytes: Long): Boolean =
+        stagePrivateRead(src, dst, maxBytes, activeOnly = false, timeoutMs = 600_000L)
+
+    private suspend fun stagePrivateRead(
+        src: File, dst: File, maxBytes: Long, activeOnly: Boolean, timeoutMs: Long
+    ): Boolean {
+        var temporary: File? = null
         return try {
-            if (isSameOrDescendantPath(src, dst)) {
-                KLog.e(TAG, "stageFileForAppRead rejected: destination is same as or inside source")
-                return false
-            }
-            val uid = runCatching { android.system.Os.getuid() }.getOrElse {
-                runCatching { android.os.Process.myUid() }.getOrDefault(-1)
-            }
-            val gid = runCatching { android.system.Os.getgid() }.getOrDefault(uid)
-            if (uid <= 0 || gid <= 0) {
-                KLog.e(TAG, "stageFileForAppRead rejected: invalid app uid/gid")
-                return false
-            }
-            val parentDir = dst.parentFile ?: dst.absoluteFile.parentFile ?: return false
-            if (!parentDir.exists()) parentDir.mkdirs()
-            val tmpFile = File(parentDir, ".${dst.name}.${UUID.randomUUID()}.karchiver-stage-tmp")
-            val qSrc = shellQuote(src.absolutePath)
-            val qDst = shellQuote(dst.absolutePath)
-            val qTmp = shellQuote(tmpFile.absolutePath)
-            val qParent = shellQuote(parentDir.absolutePath)
-            val sizeGuard = if (maxBytes > 0L) {
-                " && { sz=\$(stat -L -c %s -- $qSrc 2>/dev/null); case \"\$sz\" in ''|*[!0-9]*) true;; *) [ \"\$sz\" -le $maxBytes ];; esac; }"
-            } else {
-                ""
-            }
-            val fullCmd = "([ -f $qSrc ]$sizeGuard && mkdir -p -- $qParent && " +
-                "(cp -Lf -- $qSrc $qTmp 2>/dev/null || cat -- $qSrc > $qTmp) && " +
-                "[ ! -L $qTmp ] && [ -f $qTmp ] && " +
-                "chown $uid:$gid -- $qTmp && chmod 0600 -- $qTmp && " +
-                "mv -f -- $qTmp $qDst) || { rm -f -- $qTmp 2>/dev/null || true; false; }"
-            runShellBool(fullCmd, timeoutMs = 600_000L)
+            val source = src.absolutePath
+            if (!isRootStagePath(source) || !canUseElevatedForPath(source, write = false) ||
+                maxBytes < 0L || isSameOrDescendantPath(src, dst)
+            ) return false
+
+            val uid = android.os.Process.myUid()
+            if (uid <= 0) return false
+            val parent = dst.absoluteFile.parentFile?.canonicalFile ?: return false
+            if (!isPrivateRootStageDirectory(parent.path, com.kerneldroid.karchiver.BuildConfig.APPLICATION_ID, uid) ||
+                !parent.isDirectory || !parent.canWrite()
+            ) return false
+
+            val budget = minOf(maxBytes, (parent.usableSpace - 16L * 1024L * 1024L).coerceAtLeast(0L))
+            val target = File(parent, dst.name)
+            if (Files.exists(target.toPath(), LinkOption.NOFOLLOW_LINKS)) return false
+
+            // The application, not UID 0, creates and publishes the temporary.
+            // The parent is private to this installation; no recursive root mkdir,
+            // root chown or root rename is needed for staging.
+            val tmp = Files.createTempFile(parent.toPath(), ".karchiver-stage-", ".tmp").toFile()
+            temporary = tmp
+            val command = rootStageCopyCommand(source, tmp.absolutePath, budget)
+            val copied = if (activeOnly) {
+                inspectActiveShell(command, { _, _ -> true }, timeoutMs) == true
+            } else runShellBool(command, timeoutMs = timeoutMs)
+            if (!copied) return false
+            if (!Files.isRegularFile(tmp.toPath(), LinkOption.NOFOLLOW_LINKS) ||
+                tmp.length() > budget ||
+                !canUseElevatedForPath(source, write = false)
+            ) return false
+
+            // No replacement: an existing destination is never overwritten.
+            Files.move(tmp.toPath(), target.toPath())
+            true
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (_: Exception) {
             KLog.e(TAG, "stageFileForAppRead failed")
             false
+        } finally {
+            temporary?.delete()
         }
     }
 
-    /** Existing authorized Root shell, one named regular file, bounded before and during copy. */
+    /** Passive previews may reuse an authenticated shell, never launch or reconnect su. */
     internal suspend fun stageGlimpseFile(src: File, dst: File, limit: Long): Boolean {
         if (status.value != RootStatus.Available || limit !in 1..(128L * 1024 * 1024)) return false
         val uid = android.os.Process.myUid()
-        val gid = android.system.Os.getgid()
-        if (gid <= 0 || !protectedPreviewPath(src.absolutePath, uid) ||
+        if (!protectedPreviewPath(src.absolutePath, uid) ||
             !canUseElevatedForPath(src.absolutePath, write = false)
         ) return false
-        val source = shellQuote(src.absolutePath)
-        val target = shellQuote(dst.absolutePath)
-        val command = "( [ -f $source ] && [ ! -L $source ] && " +
-            "[ \"\$(readlink -f -- $source)\" = $source ] && exec 3< $source && " +
-            "[ -f /proc/self/fd/3 ] && [ \"\$(readlink /proc/self/fd/3)\" = $source ] && " +
-            "sz=\$(stat -L -c %s /proc/self/fd/3) && [ \"\$sz\" -gt 0 ] && [ \"\$sz\" -le $limit ] && " +
-            "(set -C; head -c \"\$((sz + 1))\" <&3 > $target) && " +
-            "[ \"\$(stat -c %s $target)\" = \"\$sz\" ] && " +
-            "[ \"\$(stat -L -c %s /proc/self/fd/3)\" = \"\$sz\" ] && " +
-            "chown $uid:$gid -- $target && chmod 0600 -- $target )"
-        return runShellBool(command, timeoutMs = 10_000)
+        return stagePrivateRead(src, dst, limit, activeOnly = true, timeoutMs = 10_000L)
     }
 
     override suspend fun copyInto(src: File, dst: File): Boolean {

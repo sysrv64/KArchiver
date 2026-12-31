@@ -60,6 +60,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
+import androidx.compose.ui.window.SecureFlagPolicy
 import androidx.core.view.WindowCompat
 import com.kerneldroid.karchiver.R
 import com.kerneldroid.karchiver.ui.theme.KArchiverMotion
@@ -130,15 +131,17 @@ internal fun FixedViewportDialogWindowEffect() {
 internal fun SmoothDialogHost(
     onDismissRequest: () -> Unit,
     properties: DialogProperties = DialogProperties(),
+    secureContent: Boolean = false,
     content: @Composable () -> Unit,
 ) {
+    if (secureContent) SecureWindowEffect()
     val latestDismiss by rememberUpdatedState(onDismissRequest)
     Dialog(
         onDismissRequest = onDismissRequest,
         properties = DialogProperties(
             dismissOnBackPress = properties.dismissOnBackPress,
             dismissOnClickOutside = properties.dismissOnClickOutside,
-            securePolicy = properties.securePolicy,
+            securePolicy = if (secureContent) SecureFlagPolicy.SecureOn else properties.securePolicy,
             usePlatformDefaultWidth = false,
             decorFitsSystemWindows = false,
         )
@@ -191,6 +194,7 @@ internal fun StableAlertDialog(
     properties: DialogProperties = DialogProperties(),
     stableWidth: Boolean = false,
     animateSize: Boolean = true,
+    secureContent: Boolean = false,
 ) {
     val motion = LocalMicroAnimationsEnabled.current && KArchiverMotion.enabled
     val cardModifier = (if (stableWidth) {
@@ -202,6 +206,7 @@ internal fun StableAlertDialog(
     SmoothDialogHost(
         onDismissRequest = onDismissRequest,
         properties = properties,
+        secureContent = secureContent,
     ) {
         Surface(
             modifier = cardModifier,

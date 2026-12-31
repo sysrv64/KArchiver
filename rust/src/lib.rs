@@ -9,7 +9,14 @@ pub mod content_search;
 pub mod error;
 pub mod format;
 pub mod io_util;
+// The experimental transaction engine is host-only. Android uses its
+// established WAL and the small native primitives below.
+#[cfg(not(target_os = "android"))]
 pub mod lowspace;
+#[cfg(any(target_os = "linux", target_os = "android"))]
+mod molt_allocation;
+mod molt_primitives;
+mod molt_xz_index;
 
 mod jni_bridge;
 #[cfg(any(target_os = "linux", target_os = "android"))]

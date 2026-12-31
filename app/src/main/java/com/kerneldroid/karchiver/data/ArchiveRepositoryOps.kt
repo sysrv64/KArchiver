@@ -507,7 +507,7 @@ private suspend fun FileSystemRepository.extractElevated(
             if (!extractedViaFd) {
                 checkTransferActive(stop)
                 val staged = File(inputDir, archive.name)
-                val copiedIn = TaskManager.withStaging(taskId) { eng.copyInto(archive, staged) }
+                val copiedIn = TaskManager.withStaging(taskId) { stageElevatedArchiveInput(eng, archive, staged) }
                 if (!copiedIn) error("Cannot read file")
                 try {
                     normalExtract(staged, effectiveDest, password, onlyNames, taskId, relaxLimits, passwordChars)

@@ -51,6 +51,7 @@ import com.kerneldroid.karchiver.data.LocaleStore
 import com.kerneldroid.karchiver.data.findActivity
 import com.kerneldroid.karchiver.data.log.LogReport
 import com.kerneldroid.karchiver.data.SettingsRepository
+import com.kerneldroid.karchiver.data.ShareStaging
 import com.kerneldroid.karchiver.data.deleteSingle
 import com.kerneldroid.karchiver.data.elevation.RootEngine
 import coil3.SingletonImageLoader
@@ -308,6 +309,7 @@ fun SettingsAboutScreen(
                                 runCatching { File(appCtx.cacheDir, "karchiver-rust.log").delete() }
                                 runCatching { File(appCtx.cacheDir, "karchiver-rust.log.1").delete() }
                                 runCatching { deleteSingle(File(appCtx.cacheDir, "open")) }
+                                runCatching { deleteSingle(ShareStaging.root(appCtx.cacheDir)) }
                                 runCatching {
                                     appCtx.cacheDir.listFiles()?.forEach { child ->
                                         val name = child.name

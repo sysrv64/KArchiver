@@ -1,5 +1,6 @@
 package com.kerneldroid.karchiver.data.lowspace
 
+import com.kerneldroid.karchiver.data.RustBridge
 import java.io.ByteArrayOutputStream
 import java.util.TreeMap
 import java.util.zip.CRC32
@@ -47,55 +48,35 @@ internal object MoltXzProjection {
 
     private data class Record(val size: Long, val out: Long)
     private data class Index(val records: List<Record>, val id: Int)
-    private fun encodeIndex(records: List<Record>, id: Int): ByteArray {
-        val stream = ByteArrayOutputStream()
-        fun vli(value: Long) {
-            var n = value
-            while (n >= 128L) { stream.write((n.toInt() and 127) or 128); n = n ushr 7 }
-            stream.write(n.toInt())
+    private fun encodeIndex(records: List<Record>, id: Int): ByteArray? {
+        if (records.size !in 1..MAX_BLOCKS || checkSize(id) == 0 || !RustBridge.isLoaded()) return null
+        val pairs = LongArray(records.size * 2)
+        records.forEachIndexed { i, record ->
+            pairs[2 * i] = record.size
+            pairs[2 * i + 1] = record.out
         }
-        stream.write(0); vli(records.size.toLong())
-        for (r in records) { vli(r.size); vli(r.out) }
-        while ((stream.size() and 3) != 0) stream.write(0)
-        stream.write(le(crc32(stream.toByteArray()), 4))
-        val back = le(stream.size().toLong() / 4 - 1, 4) + byteArrayOf(0, id.toByte())
-        stream.write(le(crc32(back), 4)); stream.write(back); stream.write(0x59); stream.write(0x5a)
-        return stream.toByteArray()
+        return runCatching { RustBridge.lowspaceXzEncodeIndex(pairs, id) }.getOrNull()
+            ?.takeIf { it.size in 20..MAX_INDEX + 12 }
     }
 
     private fun indexSize(footer: ByteArray): Int? {
-        if (footer.size != 12 || footer[10] != 0x59.toByte() || footer[11] != 0x5a.toByte() ||
-            footer[8] != 0.toByte() || checkSize(u(footer[9])) == 0 ||
-            u32(footer, 0) != crc32(footer.copyOfRange(4, 10))) return null
-        val n = (1L + u32(footer, 4)) * 4
-        return n.takeIf { it in 8L..MAX_INDEX.toLong() }?.toInt()
+        if (footer.size != 12 || !RustBridge.isLoaded()) return null
+        return runCatching { RustBridge.lowspaceXzIndexSize(footer) }.getOrNull()?.takeIf { it in 8..MAX_INDEX }
     }
 
     private fun readIndex(index: ByteArray, footer: ByteArray): Index? {
-        if (indexSize(footer) != index.size || index[0] != 0.toByte() ||
-            u32(index, index.size - 4) != crc32(index, index.size - 4)) return null
-        var pos = 1
-        fun vli(): Long? {
-            var value = 0L
-            for (i in 0..8) {
-                if (pos >= index.size - 4) return null
-                val byte = u(index[pos++])
-                value = value or ((byte and 127).toLong() shl (i * 7))
-                if (byte < 128) return value.takeUnless { i != 0 && byte == 0 }
-            }
-            return null
+        if (index.size !in 8..MAX_INDEX || footer.size != 12 || !RustBridge.isLoaded()) return null
+        val result = runCatching { RustBridge.lowspaceXzReadIndex(index, footer) }.getOrNull() ?: return null
+        if (result.size !in 3..MAX_BLOCKS * 2 + 1 || result.size % 2 == 0 ||
+            result[0] !in 0L..255L || checkSize(result[0].toInt()) == 0) return null
+        val records = ArrayList<Record>((result.size - 1) / 2)
+        for (pos in 1 until result.size step 2) {
+            val size = result[pos]
+            val output = result[pos + 1]
+            if (size !in 5L..MAX_SOURCE || output !in 1L..MAX_OUTPUT) return null
+            records.add(Record(size, output))
         }
-        val count = vli() ?: return null
-        if (count !in 1L..MAX_BLOCKS.toLong()) return null
-        val records = ArrayList<Record>(count.toInt())
-        repeat(count.toInt()) {
-            val size = vli() ?: return null
-            val out = vli() ?: return null
-            if (size !in 5L..MAX_SOURCE || out !in 1L..MAX_OUTPUT) return null
-            records.add(Record(size, out))
-        }
-        if (index.size - 4 - pos !in 0..3 || (pos until index.size - 4).any { index[it] != 0.toByte() }) return null
-        return Index(records, u(footer[9]))
+        return Index(records, result[0].toInt())
     }
 
     private val crc64Table = LongArray(256) { i ->
@@ -103,36 +84,44 @@ internal object MoltXzProjection {
         repeat(8) { n = (n ushr 1) xor if (n and 1L != 0L) 0xc96c5795d7870f42UL.toLong() else 0 }
         n
     }
-    private class Check(private val id: Int) {
-        private val crc = if (id == 1) CRC32() else null
-        private val sha = if (id == 10) sha256Digest() else null
-        private var value = -1L
-        fun add(b: ByteArray, at: Int, n: Int) {
-            when (id) {
-                1 -> crc!!.update(b, at, n)
-                4 -> for (i in at until at + n)
+    private interface Check {
+        fun add(b: ByteArray, at: Int, n: Int)
+        fun finish(): ByteArray
+    }
+
+    private fun check(id: Int): Check = when (id) {
+        1 -> object : Check {
+            private val crc = CRC32()
+            override fun add(b: ByteArray, at: Int, n: Int) = crc.update(b, at, n)
+            override fun finish(): ByteArray = le(crc.value, 4)
+        }
+        4 -> object : Check {
+            private var value = -1L
+            override fun add(b: ByteArray, at: Int, n: Int) {
+                for (i in at until at + n)
                     value = (value ushr 8) xor crc64Table[(value.toInt() xor b[i].toInt()) and 255]
-                else -> sha!!.update(b, at, n)
             }
+            override fun finish(): ByteArray = le(value.inv(), 8)
         }
-        fun finish(): ByteArray = when (id) {
-            1 -> le(crc!!.value, 4)
-            4 -> le(value.inv(), 8)
-            else -> sha!!.digest()
+        10 -> object : Check {
+            private val sha = sha256Digest()
+            override fun add(b: ByteArray, at: Int, n: Int) = sha.update(b, at, n)
+            override fun finish(): ByteArray = sha.digest()
         }
+        else -> throw LowSpaceException(LowSpaceFailure.BAD_FORMAT, "Unsupported XZ check")
     }
 
     private data class Cut(val entry: Int, val at: Long, val decoded: Long, val target: Long,
                            val block: Int, val blockStart: Long, val blockOut: Long, val whole: Boolean)
-    private fun marker(c: Cut, idx: Index, data: ByteArray, check: ByteArray): ByteArray {
+    private fun marker(c: Cut, idx: Index, data: ByteArray, retainedCheck: ByteArray): ByteArray? {
         val b = ByteArrayOutputStream()
         val retained = idx.records.take(c.block).toMutableList()
         fun padBody(body: Long) { repeat((padded(body) - body).toInt()) { b.write(0) } }
         if (!c.whole) {
             b.write(0) // EOS after a complete LZMA2 chunk, no need for a reset there.
             val body = c.at - c.blockStart + 1
-            padBody(body); b.write(check)
-            retained.add(Record(body + check.size, c.decoded - c.blockOut))
+            padBody(body); b.write(retainedCheck)
+            retained.add(Record(body + retainedCheck.size, c.decoded - c.blockOut))
         }
         b.write(rawHeader)
         if (data.isNotEmpty()) {
@@ -141,10 +130,10 @@ internal object MoltXzProjection {
         b.write(compressedEof)
         val body = (rawHeader.size + compressedEof.size + if (data.isEmpty()) 0 else 3 + data.size).toLong()
         padBody(body)
-        val endCheck = Check(idx.id).apply { add(data, 0, data.size); add(eof, 0, END) }.finish()
+        val endCheck = check(idx.id).apply { add(data, 0, data.size); add(eof, 0, END) }.finish()
         b.write(endCheck)
         retained.add(Record(body + endCheck.size, data.size + END.toLong()))
-        b.write(encodeIndex(retained, idx.id))
+        b.write(encodeIndex(retained, idx.id) ?: return null)
         return b.toByteArray()
     }
 
@@ -193,7 +182,7 @@ internal object MoltXzProjection {
         val pad = (padded(body) - body).toInt()
         if (idx.records.last() != Record(body + checkN, carry + END.toLong()) ||
             at + pad + checkN != indexAt || (at until at + pad).any { b[it] != 0.toByte() }) return false
-        val expected = Check(idx.id).apply { add(b, dataAt, carry); add(eof, 0, END) }.finish()
+        val expected = check(idx.id).apply { add(b, dataAt, carry); add(eof, 0, END) }.finish()
         return expected.indices.all { b[at + pad + it] == expected[it] }
     }
 
@@ -306,7 +295,7 @@ internal object MoltXzProjection {
         while (all.size / stride > maxCuts) stride *= 2
         val selected = all.filterIndexed { i, _ -> (i + 1) % stride == 0 }
         val data = selected.map { ByteArray((it.target - it.decoded).toInt()) }
-        val checks = selected.map { Check(idx.id) }
+        val checks = selected.map { check(idx.id) }
         var offset = 0L
         MoltFrame.decode(LowSpaceFormatKind.TAR_XZ, src, limits, cancelled) { b, base, count ->
             val end = offset + count
@@ -322,7 +311,7 @@ internal object MoltXzProjection {
             offset = end
         }.use(proof::verifyReplay)
         return selected.mapIndexedNotNull { i, c ->
-            val marker = marker(c, idx, data[i], checks[i].finish())
+            val marker = marker(c, idx, data[i], checks[i].finish()) ?: return@mapIndexedNotNull null
             if (c.at + marker.size >= bytes || !validMarker(marker, c.at)) return@mapIndexedNotNull null
             val view = LowSpaceZipEngine.TrailerView(src, c.at, marker, c.at + marker.size)
             try {

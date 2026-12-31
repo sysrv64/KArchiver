@@ -470,42 +470,18 @@ internal class MoltPartialStream(
         /** The forecast is eligible only when the direct source reports both
          * full allocated backing and no interior SEEK_HOLE; actual available
          * space still gates writes (shared extents need not fund later cuts). */
-        fun denseSource(f:File,identity:String,size:Long):Boolean = runCatching {
-            val id=directNamedIdentity(f)
-            if(id.toString()!=identity || f.length()!=size || allocated(f,id)<size) return@runCatching false
-            val eof=if(Build.VERSION.SDK_INT>0) {
-                val fd=Os.open(f.path,OsConstants.O_RDONLY or OsConstants.O_NOFOLLOW or OsConstants.O_NONBLOCK,0)
-                try {
-                    val before=Os.fstat(fd)
-                    if(before.directIdentity()!=id || before.st_size!=size) refuseSource()
-                    // Linux SEEK_HOLE=4 (some API levels lack the named constant).
-                    Os.lseek(fd,0L,4).also {
-                        val after=Os.fstat(fd)
-                        if(after.directIdentity()!=id || after.st_size!=size) refuseSource()
-                    }
-                } finally { Os.close(fd) }
-            } else {
-                val p=ProcessBuilder("/usr/bin/python3","-c",
-                    "import os,sys; f=os.open(sys.argv[1],os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK); s=os.fstat(f); assert str(s.st_dev)+':'+str(s.st_ino)==sys.argv[2] and s.st_nlink==1 and s.st_size==int(sys.argv[3]); print(os.lseek(f,0,os.SEEK_HOLE)); os.close(f)",
-                    f.path,identity,size.toString()).start()
-                val n=p.inputStream.bufferedReader().use { it.readText().trim().toLong() }
-                if(p.waitFor()!=0) refuseSource()
-                n
-            }
-            eof==size && directNamedIdentity(f)==id && f.length()==size
+        fun denseSource(f: File, identity: String, size: Long): Boolean = runCatching {
+            val id = directNamedIdentity(f)
+            if (size <= 0 || id.toString() != identity || f.length() != size || !RustBridge.isLoaded())
+                return@runCatching false
+            RustBridge.lowspacePartialDenseSource(f.path, id.device, id.inode, size) &&
+                directNamedIdentity(f) == id && f.length() == size
         }.getOrDefault(false)
 
-        private fun allocated(f:File,id:DirectSourceIdentity):Long {
-            if(directNamedIdentity(f)!=id) refuseSource()
-            val result=if(Build.VERSION.SDK_INT>0) Math.multiplyExact(Os.lstat(f.path).st_blocks,512L)
-            else {
-                // The SDK-stub JVM harness has no stat(2) bridge.
-                val p=ProcessBuilder("/usr/bin/stat","-c","%b",f.path).start()
-                val n=p.inputStream.bufferedReader().use { it.readText().trim().toLong() }
-                if(p.waitFor()!=0) refuseSource()
-                Math.multiplyExact(n,512L)
-            }
-            if(directNamedIdentity(f)!=id || result<0) refuseSource()
+        private fun allocated(f: File, id: DirectSourceIdentity): Long {
+            if (directNamedIdentity(f) != id || !RustBridge.isLoaded()) refuseSource()
+            val result = runCatching { RustBridge.lowspacePartialAllocatedBytes(f.path, id.device, id.inode) }.getOrDefault(-1L)
+            if (directNamedIdentity(f) != id || result < 0) refuseSource()
             return result
         }
         private fun probeDestination(dest:File,parent:DirectSourceIdentity):Boolean {

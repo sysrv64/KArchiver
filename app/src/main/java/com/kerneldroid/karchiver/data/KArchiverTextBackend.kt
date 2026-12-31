@@ -1168,6 +1168,7 @@ class KArchiverTextBackend internal constructor(
         val topSegment = rel.substringBefore('/')
         return topSegment == "incoming" ||
             topSegment == "open" ||
+            topSegment == ShareStaging.DIRECTORY && ShareStaging.contains(appContext.cacheDir, canonicalFile) ||
             topSegment.startsWith("explorer-") ||
             topSegment.startsWith("elevated-") ||
             topSegment.startsWith("saf-")

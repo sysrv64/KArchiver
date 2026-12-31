@@ -1,5 +1,7 @@
 package com.kerneldroid.karchiver.presentation.browser
 
+import com.kerneldroid.karchiver.data.archive.ArchivePassword
+import com.kerneldroid.karchiver.data.archive.withChars
 import android.content.Context
 import android.os.PowerManager
 import androidx.annotation.StringRes
@@ -66,7 +68,7 @@ data class ExplorerUiState(
 
 class ArchiveExplorerViewModel(
     private val archive: File,
-    initialPassword: String = "",
+    initialPassword: ArchivePassword? = null,
     private val repo: FileSystemRepository = FileSystemRepository(),
     elevationMode: String = "off",
     tempDir: File? = null,
@@ -92,14 +94,22 @@ class ArchiveExplorerViewModel(
     )
     val state: StateFlow<ExplorerUiState> = _state
 
-    private var currentPassword: String = initialPassword
+    // The preview coordinator owns the original. This explorer owns its
+    // duplicate, and each in-flight operation borrows a detached snapshot.
+    private var configuredPassword = initialPassword
+    private var currentPassword: ArchivePassword? = initialPassword?.duplicate()
 
-    fun currentPasswordChars(): CharArray? =
-        currentPassword.takeIf { it.isNotEmpty() }?.toCharArray()
+    fun currentPasswordChars(): CharArray? = currentPassword?.copyChars()
+
+    private fun replacePassword(next: ArchivePassword?) {
+        val previous = currentPassword
+        currentPassword = next
+        previous?.close()
+    }
     private var elevationMode: String = elevationMode
     private var cachedListing: PreviewListing? = initialListing
     private var pendingPasswordAction: (suspend () -> Unit)? = null
-    private var pendingExtractPassword: CompletableDeferred<String?>? = null
+    private var pendingExtractPassword: CompletableDeferred<Boolean>? = null
     private var pendingStagingDir: File? = null
     private var safInitJob: Job? = null
     private var loadJob: Job? = null
@@ -167,11 +177,12 @@ class ArchiveExplorerViewModel(
         )
     }
 
-    fun syncConfig(password: String, elevationMode: String) {
-        val passwordChanged = password.isNotEmpty() && password != currentPassword
+    fun syncConfig(password: ArchivePassword?, elevationMode: String) {
+        val passwordChanged = password != null && password !== configuredPassword
         val elevationChanged = elevationMode != this.elevationMode
         if (passwordChanged) {
-            currentPassword = password
+            configuredPassword = password
+            replacePassword(password?.duplicate())
         }
         if (elevationChanged) {
             this.elevationMode = elevationMode
@@ -210,7 +221,7 @@ class ArchiveExplorerViewModel(
 
     fun cancelActiveOperation() {
         pendingPasswordAction = null
-        pendingExtractPassword?.complete(null)
+        pendingExtractPassword?.complete(false)
         clearPendingStagingDir()
         rowsJob?.cancel()
         rowsGeneration++
@@ -229,6 +240,8 @@ class ArchiveExplorerViewModel(
 
     override fun onCleared() {
         cancelActiveOperation()
+        replacePassword(null)
+        configuredPassword = null
     }
 
     fun openDir(path: String) {
@@ -304,7 +317,7 @@ class ArchiveExplorerViewModel(
     }
 
     fun dismissPasswordPrompt() {
-        pendingExtractPassword?.complete(null)
+        pendingExtractPassword?.complete(false)
         pendingPasswordAction = null
         clearPendingStagingDir()
         if (_state.value.passwordPromptError == null) return
@@ -312,10 +325,10 @@ class ArchiveExplorerViewModel(
     }
 
     fun submitPassword(newPassword: String) {
-        currentPassword = newPassword
+        replacePassword(ArchivePassword.fromInput(newPassword))
         _state.value = _state.value.copy(passwordPromptError = null, error = null)
         pendingExtractPassword?.let {
-            it.complete(newPassword)
+            it.complete(true)
             return
         }
         val pending = pendingPasswordAction
@@ -445,7 +458,9 @@ class ArchiveExplorerViewModel(
             val result = runHeavyOp(withTaskId = true) { taskId ->
                 opTaskId = taskId
                 withMoltFileMutation(appCtx?.moltPrivateJournalDirectory(), listOf(archive)) {
-                    repo.deleteArchiveEntries(archive, paths, currentPassword.ifEmpty { null }, taskId = taskId)
+                    currentPassword.withChars { chars ->
+                        repo.deleteArchiveEntries(archive, paths, taskId = taskId, passwordChars = chars)
+                    }
                 }
             }
             result.fold(
@@ -524,7 +539,9 @@ class ArchiveExplorerViewModel(
             val result = runHeavyOp(withTaskId = true) { taskId ->
                 opTaskId = taskId
                 withMoltFileMutation(appCtx?.moltPrivateJournalDirectory(), listOf(archive)) {
-                    repo.renameArchiveEntry(archive, from, target, currentPassword.ifEmpty { null }, taskId = taskId)
+                    currentPassword.withChars { chars ->
+                        repo.renameArchiveEntry(archive, from, target, taskId = taskId, passwordChars = chars)
+                    }
                 }
             }
             result.fold(
@@ -565,7 +582,9 @@ class ArchiveExplorerViewModel(
             val result = runHeavyOp(withTaskId = true) { taskId ->
                 opTaskId = taskId
                 withMoltFileMutation(appCtx?.moltPrivateJournalDirectory(), listOf(archive)) {
-                    repo.setArchiveEntryMeta(archive, path, millis, -1, currentPassword.ifEmpty { null }, taskId = taskId)
+                    currentPassword.withChars { chars ->
+                        repo.setArchiveEntryMeta(archive, path, millis, -1, taskId = taskId, passwordChars = chars)
+                    }
                 }
             }
             result.fold(
@@ -606,7 +625,9 @@ class ArchiveExplorerViewModel(
             val result = runHeavyOp(withTaskId = true) { taskId ->
                 opTaskId = taskId
                 withMoltFileMutation(appCtx?.moltPrivateJournalDirectory(), listOf(archive)) {
-                    repo.setArchiveEntryMeta(archive, path, -1L, mode, currentPassword.ifEmpty { null }, taskId = taskId)
+                    currentPassword.withChars { chars ->
+                        repo.setArchiveEntryMeta(archive, path, -1L, mode, taskId = taskId, passwordChars = chars)
+                    }
                 }
             }
             result.fold(
@@ -652,7 +673,9 @@ class ArchiveExplorerViewModel(
             val result = runHeavyOp(withTaskId = true) { taskId ->
                 opTaskId = taskId
                 withMoltFileMutation(appCtx?.moltPrivateJournalDirectory(), listOf(archive)) {
-                    repo.addFilesToArchive(archive, sources, dest, currentPassword.ifEmpty { null }, taskId = taskId)
+                    currentPassword.withChars { chars ->
+                        repo.addFilesToArchive(archive, sources, dest, taskId = taskId, passwordChars = chars)
+                    }
                 }
             }
             result.fold(
@@ -712,15 +735,17 @@ class ArchiveExplorerViewModel(
             while (true) {
                 val result = runHeavyOp(withTaskId = true) { taskId ->
                     withMoltOrdinaryExtraction(appCtx?.moltPrivateJournalDirectory(), archive, destDir) {
-                        repo.extract(
-                            archive = archive,
-                            destDir = destDir,
-                            password = currentPassword.ifEmpty { null },
-                            elevated = elevationEngineFor(elevationMode),
-                            elevationMode = elevationMode,
-                            onlyNames = paths,
-                            taskId = taskId
-                        )
+                        currentPassword.withChars { chars ->
+                            repo.extract(
+                                archive = archive,
+                                destDir = destDir,
+                                elevated = elevationEngineFor(elevationMode),
+                                elevationMode = elevationMode,
+                                onlyNames = paths,
+                                taskId = taskId,
+                                passwordChars = chars
+                            )
+                        }
                     }
                 }
                 val error = result.exceptionOrNull() ?: return true
@@ -731,12 +756,11 @@ class ArchiveExplorerViewModel(
                 }
                 // Resume the original caller, including its staged files and
                 // follow-up copy/share/cut/compress work, after the password prompt.
-                val answer = CompletableDeferred<String?>()
+                val answer = CompletableDeferred<Boolean>()
                 pendingExtractPassword = answer
                 handleFailure(error, fallback)
-                val password = try { answer.await() } finally { pendingExtractPassword = null }
-                if (password == null) return false
-                currentPassword = password
+                val submitted = try { answer.await() } finally { pendingExtractPassword = null }
+                if (!submitted) return false
                 _state.value = _state.value.copy(isLoading = true, passwordPromptError = null, error = null)
             }
         } catch (_: CancellationException) {
@@ -792,7 +816,14 @@ class ArchiveExplorerViewModel(
         }
         ensureSafConfigured()
         val result = try {
-            repo.previewArchive(archive, currentPassword.ifEmpty { null }, elevationEngineFor(elevationMode), elevationMode)
+            currentPassword.withChars { chars ->
+                repo.previewArchive(
+                    archive,
+                    elevated = elevationEngineFor(elevationMode),
+                    elevationMode = elevationMode,
+                    passwordChars = chars
+                )
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (oom: OutOfMemoryError) {

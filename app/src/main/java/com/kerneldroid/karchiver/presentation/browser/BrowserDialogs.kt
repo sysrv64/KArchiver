@@ -36,6 +36,8 @@ import com.kerneldroid.karchiver.presentation.components.AdaptiveActionSurface
 import com.kerneldroid.karchiver.presentation.components.KArchiverPasswordField
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.SecureFlagPolicy
+import com.kerneldroid.karchiver.presentation.components.SecureWindowEffect
 import com.kerneldroid.karchiver.R
 import com.kerneldroid.karchiver.data.SortBy
 import com.kerneldroid.karchiver.data.TypeFilter
@@ -280,6 +282,7 @@ internal data class ExtractLimitRetry(
 
 @Composable
 internal fun CompressionPasswordField(state: TextFieldState, label: String) {
+    SecureWindowEffect()
     var visible by remember { mutableStateOf(false) }
     OutlinedSecureTextField(
         state = state,
@@ -367,6 +370,7 @@ internal fun PreviewSheet(
     onExitToFolder: (File) -> Unit,
     onUnlock: (String) -> Unit
 ) {
+    SecureWindowEffect()
     val needsPassword = preview.error == R.string.browser_password_required ||
         preview.error == R.string.browser_wrong_password
     val sheetState = rememberBottomSheetState(
@@ -396,7 +400,8 @@ internal fun PreviewSheet(
         onDismissRequest = { if (!closeInProgress) onDismiss() },
         sheetState = sheetState,
         shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp),
-        containerColor = sheetBandColor
+        containerColor = sheetBandColor,
+        properties = ModalBottomSheetProperties(securePolicy = SecureFlagPolicy.SecureOn)
     ) {
         // Both branches own the same sheet anchor from the first loading frame.
         val previewViewport = Modifier.fillMaxWidth().fillMaxHeight(0.88f)

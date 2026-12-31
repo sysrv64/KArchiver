@@ -127,22 +127,14 @@ object RustBridge {
     @JvmStatic external fun lowspaceDecodeRar29(packed: ByteArray, size: Int, crc: Long): ByteArray?
     @JvmStatic external fun lowspaceRenameNoReplace(sourcePath: String, outputPath: String): Int
     @JvmStatic external fun lowspaceSetNewFileMtime(path: String, device: Long, inode: Long, size: Long, modifiedMillis: Long): Boolean
-    @JvmStatic external fun lowspaceInspectJson(archivePath: String): String
-    @JvmStatic external fun lowspaceExtractJson(
-        archivePath: String,
-        destDir: String,
-        journalDir: String,
-        password: ByteArray,
-        deleteAfter: Boolean,
-        requirePunchHole: Boolean,
-    ): String
-    @JvmStatic external fun lowspaceRestoreZipJson(
-        truncatedPath: String,
-        tailPath: String,
-        outputPath: String,
-        expectedTailSha256: String,
-    ): String
-    @JvmStatic external fun lowspaceSupportsPunchHole(dirPath: String): Boolean
+    /** Bounded XZ binary metadata; no source or journal mutation. */
+    @JvmStatic external fun lowspaceXzIndexSize(footer: ByteArray): Int
+    @JvmStatic external fun lowspaceXzReadIndex(index: ByteArray, footer: ByteArray): LongArray?
+    @JvmStatic external fun lowspaceXzEncodeIndex(records: LongArray, check: Int): ByteArray?
+    /** Read-only exact-source allocation evidence; -1/false/0 indicates unproven. */
+    @JvmStatic external fun lowspacePartialAllocatedBytes(path: String, dev: Long, ino: Long): Long
+    @JvmStatic external fun lowspacePartialDenseSource(path: String, dev: Long, ino: Long, length: Long): Boolean
+    @JvmStatic external fun lowspacePartialDirectoryUnit(path: String): Long
     /** Returns punched logical byte count (>= 0), or -1 if unsupported or failed. */
     @JvmStatic external fun lowspacePunchHoleFd(fd: Int, start: Long, end: Long, blksize: Long): Long
     /** Nonblocking flock on an existing pinned fd: 0 acquired, 1 busy, 2 unavailable. */
@@ -227,24 +219,3 @@ internal fun formatArchiveEditSecurityNotice(context: android.content.Context, r
             )
     }
 }
-
-internal inline fun <T> withWipedPassword(password: String, block: (ByteArray) -> T): T {
-    val bytes = password.toByteArray(Charsets.UTF_8)
-    try { return block(bytes) } finally { bytes.fill(0) }
-}
-
-internal inline fun <T> withWipedPasswordSource(
-    password: String?,
-    passwordChars: CharArray?,
-    block: (ByteArray) -> T
-): T {
-    if (passwordChars != null) {
-        val bb = Charsets.UTF_8.encode(java.nio.CharBuffer.wrap(passwordChars))
-        val bytes = ByteArray(bb.remaining())
-        bb.get(bytes)
-        if (bb.hasArray()) bb.array().fill(0)
-        try { return block(bytes) } finally { bytes.fill(0) }
-    }
-    return withWipedPassword(password.orEmpty(), block)
-}
-

@@ -60,6 +60,7 @@ import com.kerneldroid.karchiver.R
 import com.kerneldroid.karchiver.data.ConflictPolicy
 import com.kerneldroid.karchiver.data.FileItem
 import com.kerneldroid.karchiver.data.FormatRegistry
+import com.kerneldroid.karchiver.data.ShareStaging
 import com.kerneldroid.karchiver.data.IncomingUriResolver
 import com.kerneldroid.karchiver.data.MediaScanHelper
 import com.kerneldroid.karchiver.data.archive.ArchiveTask
@@ -274,11 +275,15 @@ internal fun BrowserActionFlows(
         OpenWithDialog(
             apps = openWithApps,
             packageManager = context.packageManager,
-            onDismiss = onDismissOpenWith,
+            onDismiss = {
+                onDismissOpenWith()
+                scope.launch(Dispatchers.IO) { ShareStaging.discard(context.cacheDir, openWithFile) }
+            },
             onPick = { app ->
                 val mime = if (openWithFile.isDirectory) "*/*"
                 else FormatRegistry.forExtension(openWithFile.extension).mime
                 launchOpenWith(context, openWithFile, mime, app, originalFile = openWithOriginalFile).onFailure {
+                    scope.launch(Dispatchers.IO) { ShareStaging.discard(context.cacheDir, openWithFile) }
                     scope.launch { snackbar.showSnackbar(context.getString(R.string.browser_cannot_open_with)) }
                 }
                 onDismissOpenWith()
@@ -502,13 +507,14 @@ internal fun BrowserActionFlows(
     }
 
     if (showStandaloneVerify && verifyFile != null) {
-        var verifyPassword by remember(verifyFile.absolutePath, verify.passwordUsed) { mutableStateOf("") }
+        var verifyPassword by remember(verifyFile.absolutePath, verify.attempt) { mutableStateOf("") }
         val isBusy = verify.isLoading || verifyActive
         val verifyReport = verify.report
         val verifyError = verify.error
         val needsVerifyPassword = !isBusy && ((verifyReport?.passwordRequired == true) ||
             verifyError == R.string.browser_password_required || verifyError == R.string.browser_wrong_password)
         AlertDialog(
+            secureContent = true,
             stableWidth = true,
             onDismissRequest = { if (!isBusy) vm.closeVerify() },
             icon = {

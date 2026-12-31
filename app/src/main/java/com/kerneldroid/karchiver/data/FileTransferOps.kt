@@ -320,7 +320,8 @@ internal fun stagePfd(
     pfd: android.os.ParcelFileDescriptor,
     dir: File,
     name: String,
-    isCancelled: () -> Boolean = { false }
+    isCancelled: () -> Boolean = { false },
+    maxBytes: Long = Long.MAX_VALUE
 ): File? {
     val out = File(dir, name)
     var created = false
@@ -332,7 +333,7 @@ internal fun stagePfd(
         android.os.ParcelFileDescriptor.AutoCloseInputStream(pfd).use { input ->
             Files.newOutputStream(out.toPath(), StandardOpenOption.CREATE_NEW).use { output ->
                 created = true
-                transferStream(input, output, isCancelled, expectedBytes = size)
+                transferStream(input, output, isCancelled, expectedBytes = size, maxBytes = maxBytes)
             }
         }
         out

@@ -5,6 +5,7 @@ import androidx.annotation.StringRes
 import com.kerneldroid.karchiver.R
 import kotlinx.coroutines.CancellationException
 import com.kerneldroid.karchiver.data.archive.isArchiveCancellationMessage
+import com.kerneldroid.karchiver.data.archive.ArchivePassword
 import com.kerneldroid.karchiver.data.DirectoryAccessIssue
 import com.kerneldroid.karchiver.data.FileItem
 import com.kerneldroid.karchiver.data.PreviewListing
@@ -27,7 +28,7 @@ data class ArchivePreviewUiState(
     val isLoading: Boolean = false,
     val listing: PreviewListing? = null,
     @StringRes val error: Int? = null,
-    val passwordUsed: String = "",
+    val passwordUsed: ArchivePassword? = null,
     val securityNotice: String? = null
 )
 
@@ -36,7 +37,7 @@ data class VerifyUiState(
     val isLoading: Boolean = false,
     val report: TestReport? = null,
     @StringRes val error: Int? = null,
-    val passwordUsed: String = ""
+    val attempt: Int = 0
 )
 
 sealed interface ConflictRequest {
@@ -56,7 +57,7 @@ sealed interface ConflictRequest {
 
     data class Extract(
         val archive: File,
-        val password: String,
+        val password: ArchivePassword?,
         val topLevel: List<String>,
         override val destDir: File,
         override val existingNames: Set<String>,

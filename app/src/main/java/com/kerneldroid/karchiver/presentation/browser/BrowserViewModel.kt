@@ -1577,6 +1577,8 @@ class BrowserViewModel(
     }
 
     override fun onCleared() {
+        previewCoordinator.closePreview()
+        previewCoordinator.closeVerify()
         inactiveJob?.cancel()
         BrowserPane.entries.forEach(::cancelPaneNavigation)
         undoRedo.clear()

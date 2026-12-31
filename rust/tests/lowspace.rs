@@ -1,3 +1,5 @@
+#![cfg(not(target_os = "android"))]
+
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::Path;

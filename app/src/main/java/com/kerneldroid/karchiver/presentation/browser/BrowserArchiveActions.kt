@@ -9,6 +9,8 @@ import com.kerneldroid.karchiver.data.CompressFormat
 import com.kerneldroid.karchiver.data.ConflictPolicy
 import com.kerneldroid.karchiver.data.DirectoryListingResult
 import com.kerneldroid.karchiver.data.FormatRegistry
+import com.kerneldroid.karchiver.data.archive.ArchivePassword
+import com.kerneldroid.karchiver.data.archive.withChars
 import com.kerneldroid.karchiver.data.archive.TaskManager
 import com.kerneldroid.karchiver.data.archive.moltMutationMessageRes
 import com.kerneldroid.karchiver.data.lowspace.moltPrivateJournalDirectory
@@ -118,6 +120,7 @@ internal fun BrowserViewModel.startCompressImpl(
     }
     val effectiveLevel = levelOverride ?: compressionLevelFor(format)
     clearSelection()
+    val secret = ArchivePassword.fromInput(password)
     viewModelScope.launch {
         val taken = repository.listNames(destDir, elevationEngine())
         val finalName = withContext(Dispatchers.IO) {
@@ -128,17 +131,20 @@ internal fun BrowserViewModel.startCompressImpl(
         }
         val dest = File(destDir, finalName)
         val startRes = runCatching {
-            TaskManager.startCompress(
-                context,
-                files,
-                dest,
-                format,
-                password.ifEmpty { null },
-                _state.value.elevationMode,
-                level = effectiveLevel,
-                encryptHeader = encryptHeader,
-                splitSizeBytes = splitSizeBytes
-            )
+            secret.withChars { chars ->
+                TaskManager.startCompress(
+                    context,
+                    files,
+                    dest,
+                    format,
+                    null,
+                    _state.value.elevationMode,
+                    level = effectiveLevel,
+                    encryptHeader = encryptHeader,
+                    splitSizeBytes = splitSizeBytes,
+                    passwordChars = chars
+                )
+            }
         }
         startRes.fold(
             onSuccess = { taskId ->
@@ -147,7 +153,7 @@ internal fun BrowserViewModel.startCompressImpl(
             },
             onFailure = { err -> onDone(Result.failure(err)) }
         )
-    }
+    }.invokeOnCompletion { secret?.close() }
 }
 
 private suspend fun BrowserViewModel.extractionListing(dir: File): DirectoryListingResult = withContext(Dispatchers.IO) {
@@ -170,6 +176,7 @@ internal fun BrowserViewModel.startExtractToImpl(
         onDone(Result.failure(IllegalArgumentException("Not archive")), destDir)
         return
     }
+    val secret = ArchivePassword.fromInput(password)
     viewModelScope.launch {
         val dest = destDir
         val elevated = elevationEngine()
@@ -187,12 +194,14 @@ internal fun BrowserViewModel.startExtractToImpl(
         val topLevel = if (existing.isEmpty()) {
             emptyList()
         } else {
-            val listing = repository.previewArchive(
-                file,
-                password.ifEmpty { null },
-                elevated,
-                _state.value.elevationMode
-            )
+            val listing = secret.withChars { chars ->
+                repository.previewArchive(
+                    file,
+                    elevated = elevated,
+                    elevationMode = _state.value.elevationMode,
+                    passwordChars = chars
+                )
+            }
             val error = listing.exceptionOrNull()
             if (error != null) {
                 if (relaxLimits && isResourceLimitError(error)) {
@@ -213,11 +222,16 @@ internal fun BrowserViewModel.startExtractToImpl(
             return@launch
         }
         if (conflicts.isNotEmpty()) {
+            // Never replace a dialog that owns another pending operation/password.
+            if (_conflict.value != null) {
+                onDone(Result.failure(IllegalStateException("Another file conflict is pending")), dest)
+                return@launch
+            }
             pendingExtractDone = onDone
             pendingExtractContext = context.applicationContext as? android.app.Application
             _conflict.value = ConflictRequest.Extract(
                 archive = file,
-                password = password,
+                password = secret?.duplicate(),
                 topLevel = topLevel,
                 destDir = dest,
                 existingNames = existing,
@@ -227,19 +241,20 @@ internal fun BrowserViewModel.startExtractToImpl(
             )
             return@launch
         }
-        performExtract(context, file, dest, password, null, onDone, relaxLimits)
-    }
+        performExtract(context, file, dest, secret, null, onDone, relaxLimits)
+    }.invokeOnCompletion { secret?.close() }
 }
 
 internal fun BrowserViewModel.performExtract(
     context: Context,
     file: File,
     destDir: File,
-    password: String,
+    password: ArchivePassword?,
     onlyNames: List<String>?,
     onDone: (Result<Unit>, File) -> Unit,
     relaxLimits: Boolean = false
 ) {
+    val secret = password?.duplicate()
     viewModelScope.launch {
         // Conflict and password dialogs can outlive their first journal snapshot.
         // Recheck at the final submit point, not only when rendering the button.
@@ -252,15 +267,18 @@ internal fun BrowserViewModel.performExtract(
             return@launch
         }
         val startRes = runCatching {
-            TaskManager.startExtract(
-                context,
-                file,
-                destDir,
-                password.ifEmpty { null },
-                _state.value.elevationMode,
-                onlyNames,
-                relaxLimits = relaxLimits
-            )
+            secret.withChars { chars ->
+                TaskManager.startExtract(
+                    context,
+                    file,
+                    destDir,
+                    null,
+                    _state.value.elevationMode,
+                    onlyNames,
+                    relaxLimits = relaxLimits,
+                    passwordChars = chars
+                )
+            }
         }
         startRes.fold(
             onSuccess = { taskId ->
@@ -269,7 +287,7 @@ internal fun BrowserViewModel.performExtract(
             },
             onFailure = { err -> onDone(Result.failure(err), destDir) }
         )
-    }
+    }.invokeOnCompletion { secret?.close() }
 }
 
 internal fun BrowserViewModel.resolveExtractConflict(
@@ -281,21 +299,31 @@ internal fun BrowserViewModel.resolveExtractConflict(
     pendingExtractContext = null
     pendingExtractDone = null
     if (context == null) {
+        request.password?.close()
         done(Result.failure(Exception("Extraction context lost")), request.destDir)
         return
     }
     when (policy) {
-        ConflictPolicy.REPLACE -> if (request.wouldReplaceSource) {
-            done(Result.failure(ExtractionWouldReplaceSource()), request.destDir)
-        } else {
-            performExtract(context, request.archive, request.destDir, request.password, null, done, request.relaxLimits)
+        ConflictPolicy.REPLACE -> try {
+            if (request.wouldReplaceSource) {
+                done(Result.failure(ExtractionWouldReplaceSource()), request.destDir)
+            } else {
+                performExtract(context, request.archive, request.destDir, request.password, null, done, request.relaxLimits)
+            }
+        } finally {
+            request.password?.close()
         }
         ConflictPolicy.SKIP -> {
             viewModelScope.launch {
                 val only = try {
-                    val listing = repository.previewArchive(
-                        request.archive, request.password.ifEmpty { null }, elevationEngine(), _state.value.elevationMode
-                    ).getOrThrow()
+                    val listing = request.password.withChars { chars ->
+                        repository.previewArchive(
+                            request.archive,
+                            elevated = elevationEngine(),
+                            elevationMode = _state.value.elevationMode,
+                            passwordChars = chars
+                        )
+                    }.getOrThrow()
                     withContext(Dispatchers.Default) {
                         availableExtractionEntries(request.destDir, listing.entries, ::extractionListing)
                     }
@@ -315,7 +343,7 @@ internal fun BrowserViewModel.resolveExtractConflict(
                         done(if (result.isSuccess) Result.failure(PartialExtraction()) else result, dest)
                     }, request.relaxLimits
                 )
-            }
+            }.invokeOnCompletion { request.password?.close() }
         }
         ConflictPolicy.KEEP_BOTH -> {
             viewModelScope.launch {
@@ -346,7 +374,7 @@ internal fun BrowserViewModel.resolveExtractConflict(
                 performExtract(
                     context, request.archive, targetDir, request.password, null, done, request.relaxLimits
                 )
-            }
+            }.invokeOnCompletion { request.password?.close() }
         }
     }
 }

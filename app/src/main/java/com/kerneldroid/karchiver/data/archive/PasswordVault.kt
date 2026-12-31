@@ -11,9 +11,22 @@ object PasswordVault {
     private val vault = ConcurrentHashMap<Long, CharArray>()
 
     fun put(taskId: Long, password: String) {
-        val copy = password.toCharArray()
-        val previous = vault.put(taskId, copy)
-        wipeChars(previous)
+        putOwned(taskId, password.toCharArray())
+    }
+
+    /** The caller retains ownership; the task vault owns only its copy. */
+    fun putChars(taskId: Long, password: CharArray) {
+        putOwned(taskId, password.copyOf())
+    }
+
+    private fun putOwned(taskId: Long, copy: CharArray) {
+        try {
+            val previous = vault.put(taskId, copy)
+            wipeChars(previous)
+        } catch (failure: Throwable) {
+            wipeChars(copy)
+            throw failure
+        }
     }
 
     fun take(taskId: Long): CharArray? = vault.remove(taskId)

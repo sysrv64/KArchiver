@@ -3,8 +3,6 @@ package com.kerneldroid.karchiver.data
 import android.content.ContentResolver
 import android.content.ContentUris
 import android.content.Context
-import android.content.Intent
-import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -13,16 +11,25 @@ import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.system.Os
 import android.system.OsConstants
+import android.system.StructStat
 import androidx.core.content.FileProvider
+import com.kerneldroid.karchiver.data.elevation.isAndroidDataOrObbPath
 import java.io.File
 import java.io.InputStream
 import java.nio.file.Files
+import java.nio.file.LinkOption
 import java.nio.file.StandardOpenOption
 import kotlinx.coroutines.CancellationException
 
 fun safeFileProviderUri(context: Context, file: File): Uri {
-    if (IncomingUriResolver.isInsideProtectedDataDir(file, context, allowedSubdir = context.cacheDir)) {
-        throw SecurityException("Refusing to expose private app data")
+    if (IncomingUriResolver.isInsideProtectedDataDir(file, context) &&
+        !ShareStaging.contains(context.cacheDir, file)
+    ) throw SecurityException("Refusing to expose private app data")
+    if (isAndroidDataOrObbPath(file.canonicalPath) && !isOwnAppExternalDataPath(file.canonicalPath, context.packageName)) {
+        throw SecurityException("Protected external storage requires staging")
+    }
+    if (!Files.isRegularFile(file.toPath(), LinkOption.NOFOLLOW_LINKS) || !file.canRead()) {
+        throw SecurityException("Only readable regular files may be shared")
     }
     return FileProvider.getUriForFile(context, "${context.packageName}.provider", file)
 }
@@ -53,31 +60,20 @@ object IncomingUriResolver {
 
     internal fun isInsideProtectedDataDir(
         file: File,
-        context: Context,
-        allowedSubdir: File? = null
+        context: Context
     ): Boolean {
-        if (isInsideAppDataDir(file, context.dataDir, allowedSubdir)) return true
+        if (isInsideAppDataDir(file, context.dataDir)) return true
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             val deviceProtectedDataDir = runCatching {
                 context.createDeviceProtectedStorageContext().dataDir
             }.getOrNull()
-            if (isInsideAppDataDir(file, deviceProtectedDataDir, allowedSubdir)) return true
+            if (isInsideAppDataDir(file, deviceProtectedDataDir)) return true
         }
         return false
     }
 
-    private fun hasReadableUriAccess(context: Context, uri: Uri): Boolean {
-        val granted = runCatching {
-            context.checkCallingOrSelfUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) ==
-                PackageManager.PERMISSION_GRANTED
-        }.getOrDefault(false)
-        if (granted) return true
-        return runCatching {
-            context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { true } ?: false
-        }.getOrDefault(false)
-    }
-
-    private fun opensAsRegularFile(file: File): Boolean = runCatching {
+    /** A path is acceptable only if the app can independently open the same regular file. */
+    private fun opensAsRegularFile(file: File, expected: StructStat? = null): Boolean = runCatching {
         val named = Os.lstat(file.absolutePath)
         if (!OsConstants.S_ISREG(named.st_mode)) return@runCatching false
         val fd = Os.open(
@@ -85,48 +81,46 @@ object IncomingUriResolver {
         )
         try {
             val opened = Os.fstat(fd)
-            OsConstants.S_ISREG(opened.st_mode) && named.st_dev == opened.st_dev && named.st_ino == opened.st_ino
+            OsConstants.S_ISREG(opened.st_mode) &&
+                named.st_dev == opened.st_dev && named.st_ino == opened.st_ino &&
+                (expected == null || (expected.st_dev == opened.st_dev && expected.st_ino == opened.st_ino))
         } finally {
             Os.close(fd)
         }
     }.getOrDefault(false)
 
-    internal fun isInsideAppDataDir(
-        file: File,
-        dataDir: File?,
-        allowedSubdir: File? = null
-    ): Boolean {
+    internal fun isInsideAppDataDir(file: File, dataDir: File?): Boolean {
         if (dataDir == null) return false
-        val canonData = runCatching { dataDir.canonicalFile }.getOrElse { dataDir.absoluteFile }
-        val canonFile = runCatching { file.canonicalFile }.getOrElse { file.absoluteFile }
-        val dataPath = canonData.path.trimEnd('/')
-        val filePath = canonFile.path
-        val inData = filePath == dataPath || filePath.startsWith("$dataPath/")
-        if (!inData) return false
-        if (allowedSubdir != null) {
-            val canonAllowed = runCatching { allowedSubdir.canonicalFile }.getOrElse { allowedSubdir.absoluteFile }
-            val allowedPath = canonAllowed.path.trimEnd('/')
-            if (filePath.startsWith("$allowedPath/")) return false
+        return try {
+            val root = dataDir.canonicalFile.toPath()
+            file.canonicalFile.toPath().startsWith(root)
+        } catch (_: Exception) {
+            true
         }
-        return true
     }
 
-    internal fun resolveContentPath(context: Context, uri: Uri): File? {
-        resolveViaProcFd(context.contentResolver, uri)?.let { return it }
-        if (!hasReadableUriAccess(context, uri)) return null
-        resolveDocumentUri(context, uri)?.let { return it }
-        resolveMediaDataColumn(context.contentResolver, uri, null, null)?.let { return it }
-        resolveFileProviderPath(context, uri)?.let { return it }
-        return null
-    }
-
-    internal fun resolveViaProcFd(resolver: ContentResolver, uri: Uri): File? = runCatching {
-        resolver.openFileDescriptor(uri, "r")?.use { pfd ->
+    /**
+     * Provider metadata and URI path components are only hints. A content
+     * grant authorizes the descriptor's bytes, not an unrelated local path.
+     * Keep the descriptor open until the candidate's device/inode is checked.
+     * When identity cannot be established (pipes, virtual documents, mount
+     * aliases), use the existing bounded private stream-copy route instead.
+     */
+    internal fun resolveContentPath(context: Context, uri: Uri): File? = runCatching {
+        context.contentResolver.openFileDescriptor(uri, "r")?.use { pfd ->
+            val granted = Os.fstat(pfd.fileDescriptor)
+            if (!OsConstants.S_ISREG(granted.st_mode)) return@use null
             val fdPath = "/proc/self/fd/${pfd.fd}"
             val target = runCatching { Os.readlink(fdPath) }.getOrNull()
-                ?: runCatching { File(fdPath).canonicalPath }.getOrNull()
-                ?: return@use null
-            normalizeRealPath(target)?.takeIf { it.isFile }
+            val candidates = sequence {
+                if (target != null && !target.endsWith(" (deleted)")) {
+                    normalizeRealPath(target)?.let { yield(it) }
+                }
+                resolveDocumentUri(context, uri)?.let { yield(it) }
+                resolveMediaDataColumn(context.contentResolver, uri, null, null)?.let { yield(it) }
+                resolveFileProviderPath(context, uri)?.let { yield(it) }
+            }
+            candidates.firstOrNull { opensAsRegularFile(it, granted) }
         }
     }.getOrNull()
 

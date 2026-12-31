@@ -10,6 +10,7 @@ import com.kerneldroid.karchiver.data.KArchiverTextBackend
 import com.kerneldroid.karchiver.data.LocaleStore
 import com.kerneldroid.karchiver.data.RustBridge
 import com.kerneldroid.karchiver.data.SettingsRepository
+import com.kerneldroid.karchiver.data.ShareStaging
 import com.kerneldroid.karchiver.data.ThemeMode
 import com.kerneldroid.karchiver.data.UndoStaging
 import com.kerneldroid.karchiver.data.deleteSingle
@@ -114,6 +115,7 @@ class KArchiverApp : Application(), SingletonImageLoader.Factory {
                 }
             }
         }
+        ShareStaging.cleanup(cacheDir, stagingCutoff)
         runCatching {
             cacheDir.listFiles()?.forEach { child ->
                 val name = child.name

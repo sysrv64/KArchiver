@@ -236,7 +236,7 @@ internal fun BrowserExtractFlows(
         }
         var password by remember(file.absolutePath) { mutableStateOf("") }
         var passwordRevision by remember(file.absolutePath) { mutableStateOf(0) }
-        var verifyPassword by remember(file.absolutePath, verify.passwordUsed) { mutableStateOf("") }
+        var verifyPassword by remember(file.absolutePath, verify.attempt) { mutableStateOf("") }
         var lowSpaceProgress by remember(file.absolutePath) { mutableStateOf<LowSpaceProgress?>(null) }
         var lowSpaceResult by remember(file.absolutePath) { mutableStateOf<LowSpaceRunResult?>(null) }
         var lowSpaceTaskId by remember(file.absolutePath) { mutableStateOf<Long?>(null) }
@@ -1275,6 +1275,7 @@ internal fun BrowserExtractFlows(
         // Preview is a child of these options. Retain destination and other draft choices
         // without stacking a second dialog window above the preview.
         if (!previewVisible && (!preparingOptions || routeCheckFailed || showSlowPreparation)) AlertDialog(
+            secureContent = true,
             stableWidth = true,
             modifier = Modifier.widthIn(max = 400.dp),
             onDismissRequest = dismiss@{
@@ -2067,6 +2068,7 @@ internal fun BrowserExtractFlows(
             }
         }
         AlertDialog(
+            secureContent = true,
             onDismissRequest = { extractPasswordRetry = null },
             icon = { Icon(AppSymbols.Lock, null) },
             title = { Text(retry.file.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },

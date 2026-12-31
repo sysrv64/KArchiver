@@ -10,7 +10,7 @@ import kotlinx.coroutines.withContext
 
 internal suspend fun FileSystemRepository.previewArchiveImpl(
     archive: File,
-    password: String?,
+    password: CharArray?,
     elevated: ElevatedFS?,
     elevationMode: String
 ): Result<PreviewListing> = withContext(Dispatchers.IO) {
@@ -27,7 +27,7 @@ internal suspend fun FileSystemRepository.previewArchiveImpl(
     }
 }
 
-private suspend fun FileSystemRepository.tryPfdPreview(archive: File, password: String?): PreviewListing? {
+private suspend fun FileSystemRepository.tryPfdPreview(archive: File, password: CharArray?): PreviewListing? {
     if (!safAutoFallback) return null
     val bridge = safBridge ?: return null
     if (!RustBridge.isLoaded()) return null
@@ -35,10 +35,10 @@ private suspend fun FileSystemRepository.tryPfdPreview(archive: File, password: 
     if (archiveReadable) return null
     val pfd = bridge.openReadFdFor(archive, safVolumes) ?: return null
     return try {
-        val json = if (password.isNullOrEmpty()) {
+        val json = if ((password == null || password.isEmpty())) {
             RustBridge.listArchiveDetailedFd(pfd.fd, archive.name)
         } else {
-            withWipedPassword(password) { RustBridge.listArchiveDetailedWithPasswordFd(pfd.fd, it, archive.name) }
+            withWipedPasswordChars(password) { RustBridge.listArchiveDetailedWithPasswordFd(pfd.fd, it, archive.name) }
         }
         parsePreviewJson(json)
     } catch (e: Exception) {
@@ -49,21 +49,21 @@ private suspend fun FileSystemRepository.tryPfdPreview(archive: File, password: 
     }
 }
 
-private fun normalPreview(archive: File, password: String?): PreviewListing {
+private fun normalPreview(archive: File, password: CharArray?): PreviewListing {
     if (!RustBridge.isLoaded()) {
         throw IllegalStateException(NATIVE_ENGINE_UNAVAILABLE)
     }
-    val json = if (password.isNullOrEmpty()) {
+    val json = if ((password == null || password.isEmpty())) {
         RustBridge.listArchiveDetailed(archive.absolutePath)
     } else {
-        withWipedPassword(password) { RustBridge.listArchiveDetailedWithPassword(archive.absolutePath, it) }
+        withWipedPasswordChars(password) { RustBridge.listArchiveDetailedWithPassword(archive.absolutePath, it) }
     }
     return parsePreviewJson(json)
 }
 
 private suspend fun FileSystemRepository.previewElevated(
     archive: File,
-    password: String?,
+    password: CharArray?,
     eng: ElevatedFS,
     mode: String
 ): Result<PreviewListing> {
@@ -77,10 +77,10 @@ private suspend fun FileSystemRepository.previewElevated(
         var fdOut: PreviewListing? = null
         if (pfd != null) {
             try {
-                val json = if (password.isNullOrEmpty()) {
+                val json = if ((password == null || password.isEmpty())) {
                     RustBridge.listArchiveDetailedFd(pfd.fd, archive.name)
                 } else {
-                    withWipedPassword(password) { RustBridge.listArchiveDetailedWithPasswordFd(pfd.fd, it, archive.name) }
+                    withWipedPasswordChars(password) { RustBridge.listArchiveDetailedWithPasswordFd(pfd.fd, it, archive.name) }
                 }
                 fdOut = parsePreviewJson(json)
             } catch (e: Exception) {
@@ -92,7 +92,7 @@ private suspend fun FileSystemRepository.previewElevated(
         val out: PreviewListing = fdOut ?: run {
             val tmp = tempDir ?: error("No temp dir")
             withArchiveInputSlot(tmp, archive.name) { staged ->
-                if (!eng.copyInto(archive, staged)) error("Cannot read file")
+                if (!stageElevatedArchiveInput(eng, archive, staged)) error("Cannot read file")
                 normalPreview(staged, password)
             }
         }
@@ -125,7 +125,7 @@ internal suspend fun FileSystemRepository.searchArchiveContentImpl(
         if (pfd != null) {
             try {
                 return@recoverCatching parseSearchJson(
-                    withWipedPassword("") { RustBridge.searchArchiveContentFd(pfd.fd, needle, caseSensitive, maxBytes, it, archive.name) }
+                    withWipedPasswordChars(null) { RustBridge.searchArchiveContentFd(pfd.fd, needle, caseSensitive, maxBytes, it, archive.name) }
                 )
             } catch (fdErr: Exception) {
                 if (isNonRetryableArchiveError(fdErr)) throw fdErr
@@ -135,7 +135,7 @@ internal suspend fun FileSystemRepository.searchArchiveContentImpl(
         }
         val tmp = tempDir ?: throw e
         withArchiveInputSlot(tmp, archive.name) { staged ->
-            if (!eng.copyInto(archive, staged)) throw e
+            if (!stageElevatedArchiveInput(eng, archive, staged)) throw e
             normalSearchArchiveContent(staged, needle, caseSensitive, maxBytes)
         }
     }
@@ -148,7 +148,7 @@ private fun normalSearchArchiveContent(
     maxBytes: Long
 ): List<ArchiveContentMatch> {
     if (!RustBridge.isLoaded()) throw IllegalStateException(NATIVE_ENGINE_UNAVAILABLE)
-    val json = withWipedPassword("") { RustBridge.searchArchiveContent(archive.absolutePath, needle, caseSensitive, maxBytes, it) }
+    val json = withWipedPasswordChars(null) { RustBridge.searchArchiveContent(archive.absolutePath, needle, caseSensitive, maxBytes, it) }
     return parseSearchJson(json)
 }
 
@@ -165,7 +165,7 @@ private suspend fun FileSystemRepository.tryPfdSearchArchiveContent(
     if (archiveReadable) return null
     val pfd = bridge.openReadFdFor(archive, safVolumes) ?: return null
     return try {
-        parseSearchJson(withWipedPassword("") { RustBridge.searchArchiveContentFd(pfd.fd, needle, caseSensitive, maxBytes, it, archive.name) })
+        parseSearchJson(withWipedPasswordChars(null) { RustBridge.searchArchiveContentFd(pfd.fd, needle, caseSensitive, maxBytes, it, archive.name) })
     } catch (e: Exception) {
         if (isNonRetryableArchiveError(e)) throw e
         null
@@ -176,7 +176,7 @@ private suspend fun FileSystemRepository.tryPfdSearchArchiveContent(
 
 internal suspend fun FileSystemRepository.testArchiveImpl(
     archive: File,
-    password: String?,
+    password: CharArray?,
     elevated: ElevatedFS?,
     elevationMode: String,
     taskId: Long
@@ -192,7 +192,7 @@ internal suspend fun FileSystemRepository.testArchiveImpl(
     }
 }
 
-private suspend fun FileSystemRepository.tryPfdTest(archive: File, password: String?, taskId: Long = 0L): TestReport? {
+private suspend fun FileSystemRepository.tryPfdTest(archive: File, password: CharArray?, taskId: Long = 0L): TestReport? {
     if (!safAutoFallback) return null
     val bridge = safBridge ?: return null
     if (!RustBridge.isLoaded()) return null
@@ -200,10 +200,10 @@ private suspend fun FileSystemRepository.tryPfdTest(archive: File, password: Str
     if (archiveReadable) return null
     val pfd = bridge.openReadFdFor(archive, safVolumes) ?: return null
     return try {
-        val json = if (password.isNullOrEmpty()) {
+        val json = if ((password == null || password.isEmpty())) {
             RustBridge.testArchiveFd(taskId, pfd.fd, archive.name)
         } else {
-            withWipedPassword(password) { RustBridge.testArchiveWithPasswordFd(taskId, pfd.fd, it, archive.name) }
+            withWipedPasswordChars(password) { RustBridge.testArchiveWithPasswordFd(taskId, pfd.fd, it, archive.name) }
         }
         parseTestJson(json)
     } catch (e: Exception) {
@@ -214,21 +214,21 @@ private suspend fun FileSystemRepository.tryPfdTest(archive: File, password: Str
     }
 }
 
-private fun normalTest(archive: File, password: String?, taskId: Long = 0L): TestReport {
+private fun normalTest(archive: File, password: CharArray?, taskId: Long = 0L): TestReport {
     if (!RustBridge.isLoaded()) {
         throw IllegalStateException(NATIVE_ENGINE_UNAVAILABLE)
     }
-    val json = if (password.isNullOrEmpty()) {
+    val json = if ((password == null || password.isEmpty())) {
         RustBridge.testArchive(taskId, archive.absolutePath)
     } else {
-        withWipedPassword(password) { RustBridge.testArchiveWithPassword(taskId, archive.absolutePath, it) }
+        withWipedPasswordChars(password) { RustBridge.testArchiveWithPassword(taskId, archive.absolutePath, it) }
     }
     return parseTestJson(json)
 }
 
 private suspend fun FileSystemRepository.testElevated(
     archive: File,
-    password: String?,
+    password: CharArray?,
     eng: ElevatedFS,
     mode: String,
     taskId: Long = 0L
@@ -243,10 +243,10 @@ private suspend fun FileSystemRepository.testElevated(
         var fdOut: TestReport? = null
         if (pfd != null) {
             try {
-                val json = if (password.isNullOrEmpty()) {
+                val json = if ((password == null || password.isEmpty())) {
                     RustBridge.testArchiveFd(taskId, pfd.fd, archive.name)
                 } else {
-                    withWipedPassword(password) { RustBridge.testArchiveWithPasswordFd(taskId, pfd.fd, it, archive.name) }
+                    withWipedPasswordChars(password) { RustBridge.testArchiveWithPasswordFd(taskId, pfd.fd, it, archive.name) }
                 }
                 fdOut = parseTestJson(json)
             } catch (e: Exception) {
@@ -258,7 +258,7 @@ private suspend fun FileSystemRepository.testElevated(
         val out: TestReport = fdOut ?: run {
             val tmp = tempDir ?: error("No temp dir")
             withArchiveInputSlot(tmp, archive.name) { staged ->
-                if (!eng.copyInto(archive, staged)) error("Cannot read file")
+                if (!stageElevatedArchiveInput(eng, archive, staged)) error("Cannot read file")
                 normalTest(staged, password, taskId)
             }
         }
@@ -273,7 +273,7 @@ private suspend fun FileSystemRepository.testElevated(
 internal suspend fun FileSystemRepository.deleteArchiveEntriesImpl(
     archive: File,
     names: List<String>,
-    password: String?,
+    password: CharArray?,
     taskId: Long = 0L
 ): Result<Unit> = withContext(Dispatchers.IO) {
     if (names.isEmpty()) return@withContext Result.success(Unit)
@@ -282,13 +282,13 @@ internal suspend fun FileSystemRepository.deleteArchiveEntriesImpl(
         if (!archive.isFile || !archive.canWrite()) error("Editing requires a writable local file")
         if (isRarArchive(archive)) error("Editing RAR archives is not supported")
         if (taskId > 0L) {
-            withWipedPassword(password.orEmpty()) {
+            withWipedPasswordChars(password) {
                 RustBridge.deleteArchiveEntriesWithTask(taskId, archive.absolutePath, names.toTypedArray(), it)
             }
-        } else if (password.isNullOrEmpty()) {
+        } else if ((password == null || password.isEmpty())) {
             RustBridge.deleteArchiveEntries(archive.absolutePath, names.toTypedArray())
         } else {
-            withWipedPassword(password) { RustBridge.deleteArchiveEntriesWithPassword(archive.absolutePath, names.toTypedArray(), it) }
+            withWipedPasswordChars(password) { RustBridge.deleteArchiveEntriesWithPassword(archive.absolutePath, names.toTypedArray(), it) }
         }
     }
 }
@@ -297,7 +297,7 @@ internal suspend fun FileSystemRepository.renameArchiveEntryImpl(
     archive: File,
     from: String,
     to: String,
-    password: String?,
+    password: CharArray?,
     taskId: Long = 0L
 ): Result<Unit> = withContext(Dispatchers.IO) {
     runCatching {
@@ -305,13 +305,13 @@ internal suspend fun FileSystemRepository.renameArchiveEntryImpl(
         if (!archive.isFile || !archive.canWrite()) error("Editing requires a writable local file")
         if (isRarArchive(archive)) error("Editing RAR archives is not supported")
         if (taskId > 0L) {
-            withWipedPassword(password.orEmpty()) {
+            withWipedPasswordChars(password) {
                 RustBridge.renameArchiveEntryWithTask(taskId, archive.absolutePath, from, to, it)
             }
-        } else if (password.isNullOrEmpty()) {
+        } else if ((password == null || password.isEmpty())) {
             RustBridge.renameArchiveEntry(archive.absolutePath, from, to)
         } else {
-            withWipedPassword(password) { RustBridge.renameArchiveEntryWithPassword(archive.absolutePath, from, to, it) }
+            withWipedPasswordChars(password) { RustBridge.renameArchiveEntryWithPassword(archive.absolutePath, from, to, it) }
         }
     }
 }
@@ -320,7 +320,7 @@ internal suspend fun FileSystemRepository.addFilesToArchiveImpl(
     archive: File,
     sources: List<File>,
     destDir: String,
-    password: String?,
+    password: CharArray?,
     taskId: Long = 0L
 ): Result<Unit> = withContext(Dispatchers.IO) {
     if (sources.isEmpty()) return@withContext Result.success(Unit)
@@ -330,13 +330,13 @@ internal suspend fun FileSystemRepository.addFilesToArchiveImpl(
         if (isRarArchive(archive)) error("Editing RAR archives is not supported")
         val srcPaths = sources.map { it.absolutePath }.toTypedArray()
         if (taskId > 0L) {
-            withWipedPassword(password.orEmpty()) {
+            withWipedPasswordChars(password) {
                 RustBridge.addFilesToArchiveWithTask(taskId, archive.absolutePath, srcPaths, destDir, it)
             }
-        } else if (password.isNullOrEmpty()) {
+        } else if ((password == null || password.isEmpty())) {
             RustBridge.addFilesToArchive(archive.absolutePath, srcPaths, destDir)
         } else {
-            withWipedPassword(password) { RustBridge.addFilesToArchiveWithPassword(archive.absolutePath, srcPaths, destDir, it) }
+            withWipedPasswordChars(password) { RustBridge.addFilesToArchiveWithPassword(archive.absolutePath, srcPaths, destDir, it) }
         }
     }
 }
@@ -346,14 +346,14 @@ internal suspend fun FileSystemRepository.setArchiveEntryMetaImpl(
     entryName: String,
     modifiedMillis: Long,
     mode: Int,
-    password: String?,
+    password: CharArray?,
     taskId: Long = 0L
 ): Result<Unit> = withContext(Dispatchers.IO) {
     runCatching {
         if (!RustBridge.isLoaded()) throw IllegalStateException(NATIVE_ENGINE_UNAVAILABLE)
         if (isRarArchive(archive)) error("Editing RAR archives is not supported")
         if (!archive.isFile || !archive.canWrite()) error("Editing requires a writable local file")
-        withWipedPassword(password.orEmpty()) {
+        withWipedPasswordChars(password) {
             if (taskId > 0L) {
                 RustBridge.setArchiveEntryMetaWithTask(taskId, archive.absolutePath, entryName, modifiedMillis, mode, it)
             } else {

@@ -2,6 +2,7 @@ package com.kerneldroid.karchiver.data.lowspace
 
 import android.os.Build
 import android.system.Os
+import com.kerneldroid.karchiver.data.RustBridge
 import java.io.File
 
 /** Bounded partial-stream allocation estimates. All ranges are half-open. */
@@ -18,17 +19,14 @@ internal object MoltPartialAllocation {
     // proof, shared extents need not actually release the forecast space.
     fun forDirectory(dest: File): Long = runCatching {
         val existing = generateSequence(dest) { it.parentFile }.first { it.isDirectory }
+        if (RustBridge.isLoaded()) {
+            val native = runCatching { RustBridge.lowspacePartialDirectoryUnit(existing.canonicalPath) }.getOrDefault(0L)
+            if (native in DEFAULT_UNIT..1024L * 1024L) return@runCatching unit(native, native)
+        }
         if (Build.VERSION.SDK_INT > 0) {
             val stat = Os.statvfs(existing.path)
             unit(stat.f_frsize, stat.f_bsize)
-        } else {
-            // Host SDK stubs do not provide statvfs; existing GNU stat
-            // dependency supplies the same fundamental/transfer units.
-            val p = ProcessBuilder("/usr/bin/stat", "-f", "-c", "%S %s", existing.path).start()
-            val values = p.inputStream.bufferedReader().use { it.readText().trim().split(' ').map(String::toLong) }
-            if (p.waitFor() != 0 || values.size != 2) refuseSource()
-            unit(values[0], values[1])
-        }
+        } else DEFAULT_UNIT
     }.getOrDefault(DEFAULT_UNIT)
 
     private fun up(bytes:Long,unit:Long):Long =
