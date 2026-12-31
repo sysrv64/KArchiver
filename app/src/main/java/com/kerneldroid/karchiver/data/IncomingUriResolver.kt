@@ -31,7 +31,10 @@ fun safeFileProviderUri(context: Context, file: File): Uri {
     if (!Files.isRegularFile(file.toPath(), LinkOption.NOFOLLOW_LINKS) || !file.canRead()) {
         throw SecurityException("Only readable regular files may be shared")
     }
-    return FileProvider.getUriForFile(context, "${context.packageName}.provider", file)
+    val uri = FileProvider.getUriForFile(context, "${context.packageName}.provider", file)
+    val admitted = ShareProviderAdmission.resolve(context, uri)
+    if (admitted.file != file.canonicalFile) throw SecurityException("Share path changed")
+    return uri
 }
 
 object IncomingUriResolver {

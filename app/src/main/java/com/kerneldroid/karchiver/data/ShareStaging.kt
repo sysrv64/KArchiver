@@ -1,10 +1,17 @@
 package com.kerneldroid.karchiver.data
 
 import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.database.Cursor
+import android.database.MatrixCursor
 import android.net.Uri
+import android.os.Binder
 import android.os.ParcelFileDescriptor
+import android.os.Process
 import android.system.Os
-import android.system.OsConstants
+import android.provider.OpenableColumns
+import android.webkit.MimeTypeMap
 import androidx.core.content.FileProvider
 import java.io.File
 import java.io.FileNotFoundException
@@ -71,23 +78,64 @@ internal object ShareStaging {
 }
 
 /**
- * The provider is deliberately read-only, even if a future caller accidentally
- * sets a write grant. AndroidX provides the canonical root/path check and Android
- * enforces the receiver's per-URI grant before entering these methods.
+ * Android enforces the caller's URI grant; the provider also checks it before
+ * admitting a foreign caller. Only exact file READ grants are issued by the
+ * app. Revalidate path scope on every data or metadata operation, not just
+ * when creating the URI, and do not ask FileProvider to reopen a checked path.
  */
 class ReadOnlyShareProvider : FileProvider() {
+    private fun admitted(uri: Uri): ShareProviderAdmission.Source {
+        val ctx = checkNotNull(context)
+        val caller = Binder.getCallingUid()
+        if (caller != Process.myUid() && ctx.checkUriPermission(
+                uri, Binder.getCallingPid(), caller, Intent.FLAG_GRANT_READ_URI_PERMISSION
+            ) != PackageManager.PERMISSION_GRANTED) {
+            throw SecurityException("Share requires a read URI grant")
+        }
+        return ShareProviderAdmission.resolve(ctx, uri)
+    }
+
     override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
         if (mode != "r") throw FileNotFoundException("Share provider is read-only")
-        val pfd = super.openFile(uri, mode) ?: throw FileNotFoundException("File unavailable")
-        try {
-            if (!OsConstants.S_ISREG(Os.fstat(pfd.fileDescriptor).st_mode)) {
-                throw FileNotFoundException("Only regular files may be shared")
+        return admitted(uri).open()
+    }
+
+    override fun query(
+        uri: Uri,
+        projection: Array<out String>?,
+        selection: String?,
+        selectionArgs: Array<out String>?,
+        sortOrder: String?
+    ): Cursor {
+        val source = admitted(uri)
+        // Preserve FileProvider's OpenableColumns behavior, but read metadata
+        // from the same verified regular descriptor used to establish access.
+        val size = source.open().use { Os.fstat(it.fileDescriptor).st_size }
+        val columns = ArrayList<String>()
+        val values = ArrayList<Any>()
+        for (column in projection ?: arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE)) {
+            when (column) {
+                OpenableColumns.DISPLAY_NAME -> {
+                    columns.add(column)
+                    values.add(uri.getQueryParameter("displayName") ?: source.file.name)
+                }
+                OpenableColumns.SIZE -> {
+                    columns.add(column)
+                    values.add(size)
+                }
             }
-            return pfd
-        } catch (e: Exception) {
-            pfd.close()
-            throw e
         }
+        return MatrixCursor(columns.toTypedArray(), 1).apply { addRow(values) }
+    }
+
+    // A resolver may ask for MIME before granting access. Return only a type
+    // inferred from the URI's already visible extension, without filesystem I/O.
+    override fun getType(uri: Uri): String {
+        val extension = runCatching {
+            ShareProviderAdmission.route(uri, "${checkNotNull(context).packageName}.provider")
+                .parts.last().substringAfterLast('.', missingDelimiterValue = "")
+        }.getOrDefault("")
+        return MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension) ?: "application/octet-stream"
     }
 
     override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?): Int {

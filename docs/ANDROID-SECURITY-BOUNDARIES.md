@@ -15,8 +15,18 @@ formats, access actors and recovery models.
   and a new destination name. No root-owned output publication is needed.
 - External handoffs from protected locations use an individual share request
   directory. The read-only provider has no root-path or general private data
-  mapping. Incoming content grants are matched to the independently readable
-  named file's identity, or handled by the bounded cache-copy path.
+  mapping. The remaining primary external-storage root enables zero-copy
+  sharing of ordinary, potentially large files: only explicitly selected
+  individual file URIs receive read grants, not directory or prefix grants.
+  At open/query, the provider rechecks the storage scope and private request
+  boundary, then pins non-link directory/file descriptors and verifies that
+  the named regular file matches the opened descriptor. Metadata uses that
+  descriptor too, while MIME lookup is extension-only. The grant remains a
+  standard path-scoped Android grant: a later regular file at the same allowed
+  path may be shared through that URI while the grant is valid. This is not a
+  content snapshot or protection against another writer changing the bytes.
+  Incoming content grants are matched to the independently readable named
+  file's identity, or handled by the bounded cache-copy path.
 - Archive credentials have explicit mutable owners; temporary JNI buffers
   are cleared in finally blocks. Sensitive in-app windows are marked secure
   only for the lifetime of the relevant composition.

@@ -1,5 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
+    <!-- Primary storage is a path mapping for zero-copy, explicitly granted
+         regular files only. ReadOnlyShareProvider enforces the boundary at
+         open/query. Never replace it with a general exported FileProvider. -->
     <external-path name="external" path="." />
     <cache-path name="share_out" path="share-out/" />
 </paths>

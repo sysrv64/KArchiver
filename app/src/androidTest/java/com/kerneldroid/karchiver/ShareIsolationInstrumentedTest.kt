@@ -1,6 +1,9 @@
 package com.kerneldroid.karchiver
 
 import android.content.Context
+import android.net.Uri
+import android.provider.OpenableColumns
+import android.system.Os
 import android.view.WindowManager
 import androidx.core.content.FileProvider
 import androidx.test.core.app.ActivityScenario
@@ -26,7 +29,7 @@ class ShareIsolationInstrumentedTest {
         val privateFile = File(context.filesDir, "private-${UUID.randomUUID()}").apply { writeText("private") }
         val request = ShareStaging.createRequest(context.cacheDir)
         val share = File(request, "sample.txt").apply { writeText("shared") }
-        val external = File(requireNotNull(context.getExternalFilesDir(null)), "sample-${UUID.randomUUID()}.txt")
+        val external = File(requireNotNull(context.getExternalFilesDir(null)), "sample + % ${UUID.randomUUID()}.txt")
             .apply { writeText("public fixture") }
         val resolver = context.contentResolver
         val authority = "${context.packageName}.provider"
@@ -45,6 +48,12 @@ class ShareIsolationInstrumentedTest {
             assertEquals("shared", share.readText())
             val publicUri = safeFileProviderUri(context, external)
             assertEquals("public fixture", resolver.openInputStream(publicUri)?.bufferedReader()?.use { it.readText() })
+            resolver.query(publicUri, null, null, null, null)?.use { cursor ->
+                assertTrue(cursor.moveToFirst())
+                assertEquals(external.name, cursor.getString(cursor.getColumnIndexOrThrow(OpenableColumns.DISPLAY_NAME)))
+                assertEquals(external.length(), cursor.getLong(cursor.getColumnIndexOrThrow(OpenableColumns.SIZE)))
+            } ?: fail("Missing FileProvider metadata")
+            assertEquals("text/plain", resolver.getType(publicUri))
             assertEquals(external.canonicalFile, IncomingUriResolver.resolve(context, publicUri)?.canonicalFile)
             assertNull(IncomingUriResolver.resolve(context, uri))
         } finally {
@@ -52,6 +61,39 @@ class ShareIsolationInstrumentedTest {
             privateFile.delete()
             external.delete()
             ShareStaging.discard(context.cacheDir, share)
+        }
+    }
+
+    /** Same-UID integration: exercise provider open and metadata policy independently of minting. */
+    @Test
+    fun providerRechecksRegularFileAndRequestScopeAtOpenAndQuery() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val authority = "${context.packageName}.provider"
+        val request = ShareStaging.createRequest(context.cacheDir)
+        val shared = File(request, "regular.txt").apply { writeText("shared fixture") }
+        val other = File(request, "other.txt").apply { writeText("other fixture") }
+        val outsideRequest = File(ShareStaging.root(context.cacheDir), "ordinary-${UUID.randomUUID()}.txt")
+            .apply { writeText("unshared fixture") }
+        val resolver = context.contentResolver
+        fun denied(uri: Uri) {
+            assertTrue(runCatching { resolver.openFileDescriptor(uri, "r")?.close() }.isFailure)
+            assertTrue(runCatching { resolver.query(uri, null, null, null, null)?.close() }.isFailure)
+        }
+        try {
+            // A raw URI generated using the broad FileProvider root does not
+            // itself authorize a private staging file or a directory.
+            denied(FileProvider.getUriForFile(context, authority, outsideRequest))
+            denied(FileProvider.getUriForFile(context, authority, request))
+            val sharedUri = safeFileProviderUri(context, shared)
+            assertEquals("shared fixture", resolver.openInputStream(sharedUri)?.bufferedReader()?.use { it.readText() })
+            assertTrue(shared.delete())
+            Os.symlink(other.path, shared.path)
+            denied(sharedUri)
+            assertEquals("other fixture", other.readText())
+        } finally {
+            shared.delete()
+            outsideRequest.delete()
+            ShareStaging.discard(context.cacheDir, other)
         }
     }
 

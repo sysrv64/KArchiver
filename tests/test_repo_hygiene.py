@@ -195,6 +195,22 @@ class TestRepoHygiene(unittest.TestCase):
             "FileProvider roots must be ordinary shared storage and explicitly staged outgoing files only",
         )
 
+    def test_share_provider_handoff_does_not_grant_prefix_access(self) -> None:
+        # Only inspect production sources that mint share-provider URIs. SAF
+        # has its own incoming tree grants and is intentionally not constrained
+        # by this handoff invariant.
+        for source_dir in (REPO_ROOT / "app/src/main", REPO_ROOT / "app/src/live"):
+            for path in source_dir.rglob("*"):
+                if path.suffix not in {".kt", ".java"}:
+                    continue
+                source = path.read_text(encoding="utf-8")
+                if "safeFileProviderUri" in source or "FileProvider.getUriForFile" in source:
+                    self.assertNotIn(
+                        "FLAG_GRANT_PREFIX_URI_PERMISSION",
+                        source,
+                        f"Share provider handoffs must grant an exact file URI: {path.relative_to(REPO_ROOT)}",
+                    )
+
     def test_no_internet_permission_in_manifest(self) -> None:
         self.assertTrue(MANIFEST_PATH.is_file(), "AndroidManifest.xml not found")
         root = ET.parse(MANIFEST_PATH).getroot()
