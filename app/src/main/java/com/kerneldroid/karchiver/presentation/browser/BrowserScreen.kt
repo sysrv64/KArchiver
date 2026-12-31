@@ -673,7 +673,7 @@ fun BrowserScreen(
                             searchActive = searchActive,
                             query = state.query,
                             onQueryChange = { if (activeRowsStillCurrent()) vm.setQuery(it) },
-                            onCloseSearch = ::closeSearch,
+                            onCloseSearch = { closeSearch() },
                             label = "browserSearchBar",
                             onSearch = { q -> vm.recordSearchHistory(q) }
                         ) {
@@ -1162,7 +1162,7 @@ fun BrowserScreen(
                 volumes = volumes,
                 canSwitch = canSwitchPane,
                 hideDock = state.isSelectionMode || vm.clipboard != null || fabMenuExpanded,
-                onActivate = ::activatePane,
+                onActivate = { activatePane(it) },
                 onInactiveHidden = vm::cancelHiddenPaneNavigation,
                 activeContent = activeContent,
                 inactiveContent = { pane, isInteractive ->
