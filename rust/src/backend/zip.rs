@@ -1165,13 +1165,14 @@ fn verify_zip_password<R: Read + Seek>(
     zip: &mut ZipArchive<R>,
     password: Option<&[u8]>,
 ) -> Result<()> {
-    verify_zip_password_checked(zip, password, false)
+    verify_zip_password_checked(zip, password, false, 0)
 }
 
 fn verify_zip_password_checked<R: Read + Seek>(
     zip: &mut ZipArchive<R>,
     password: Option<&[u8]>,
     isolated: bool,
+    archive_compressed: u64,
 ) -> Result<()> {
     const ISOLATED_VERIFY_BYTES: u64 = 128 * 1024 * 1024;
     let max_verify = if isolated {
@@ -1245,11 +1246,16 @@ fn verify_zip_password_checked<R: Read + Seek>(
             limits.max_entry_size
         )));
     }
-    if compressed > 0 {
-        state.check_ratio(&entry_name, compressed, declared)?;
+    let effective_compressed = if compressed > 0 {
+        compressed
+    } else {
+        archive_compressed
+    };
+    if effective_compressed > 0 {
+        state.check_ratio(&entry_name, effective_compressed, declared)?;
     }
-    let ratio_cap = if compressed > 0 {
-        state.ratio_allowance(compressed)
+    let ratio_cap = if effective_compressed > 0 {
+        state.ratio_allowance(effective_compressed)
     } else {
         u64::MAX
     };
@@ -1275,8 +1281,8 @@ fn verify_zip_password_checked<R: Read + Seek>(
             Ok(0) => break,
             Ok(n) => {
                 read_total = read_total.saturating_add(n as u64);
-                if compressed > 0 && read_total > ratio_cap {
-                    state.check_ratio(&entry_name, compressed, read_total)?;
+                if effective_compressed > 0 && read_total > ratio_cap {
+                    state.check_ratio(&entry_name, effective_compressed, read_total)?;
                     return Err(ArchiveError::limit(format!(
                         "encrypted entry '{entry_name}' exceeds compression ratio allowance"
                     )));
@@ -1330,9 +1336,10 @@ pub(crate) fn inspect_from_file(
     password: Option<&[u8]>,
     budget: &mut super::inspection::CatalogBudget,
 ) -> Result<PreviewListing> {
+    let archive_compressed = file.metadata().map(|m| m.len()).unwrap_or(0);
     let mut archive = open_inspection_archive(file)?;
     if let Some(pw) = password.filter(|p| !p.is_empty()) {
-        verify_zip_password_checked(&mut archive, Some(pw), true)?;
+        verify_zip_password_checked(&mut archive, Some(pw), true, archive_compressed)?;
     }
     detailed_entries_checked(&archive, super::inspection::MAX_ENTRIES, |entry| {
         budget.check(entry)

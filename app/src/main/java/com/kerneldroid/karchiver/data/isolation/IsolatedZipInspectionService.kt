@@ -70,6 +70,8 @@ class IsolatedZipInspectionService : Service() {
                         sendFailure(callback)
                     } catch (_: LinkageError) {
                         sendFailure(callback)
+                    } catch (_: VirtualMachineError) {
+                        sendFailure(callback)
                     } finally {
                         password.fill(0)
                     }

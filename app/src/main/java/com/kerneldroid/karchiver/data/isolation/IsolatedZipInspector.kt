@@ -152,11 +152,14 @@ internal object IsolatedZipInspector {
                 // UID classifier is unavailable; the explicitly isolated OS
                 // service binding and private one-shot callback are the boundary.
                 val uid = Binder.getCallingUid()
+                if (uid <= 0 || uid == Process.myUid() ||
+                    (Build.VERSION.SDK_INT >= 34 && !Process.isIsolatedUid(uid))
+                ) {
+                    runCatching { memory?.close() }
+                    return
+                }
                 try {
                     if (!exchange.claimReply()) return
-                    if (uid <= 0 || uid == Process.myUid() ||
-                        (Build.VERSION.SDK_INT >= 34 && !Process.isIsolatedUid(uid))
-                    ) throw IsolatedInspectionException()
                     if (SystemClock.elapsedRealtime() >= deadline) {
                         throw IsolatedInspectionException(ArchiveInspectionStatus.TIMEOUT)
                     }
@@ -189,6 +192,8 @@ internal object IsolatedZipInspector {
                     exchange.reply(snapshot)
                 } catch (typed: IsolatedInspectionException) {
                     exchange.replyFailed(typed)
+                } catch (_: OutOfMemoryError) {
+                    exchange.replyFailed(IsolatedInspectionException(ArchiveInspectionStatus.LIMIT))
                 } catch (_: Exception) {
                     exchange.replyFailed(IsolatedInspectionException())
                 } finally {

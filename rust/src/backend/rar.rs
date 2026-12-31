@@ -2504,6 +2504,16 @@ pub(crate) fn inspect_from_file(
     Ok(PreviewListing::new(out))
 }
 
+#[cfg(any(test, feature = "isolated-zip-inspection"))]
+fn trim_rar_name(value: &str) -> String {
+    let normalized = value.replace('\\', "/");
+    let mut s = normalized.as_str();
+    while let Some(rest) = s.strip_prefix("./") {
+        s = rest;
+    }
+    s.trim_end_matches('/').to_string()
+}
+
 #[cfg(feature = "isolated-zip-inspection")]
 pub(crate) fn inspect_read_from_file(
     file: File,
@@ -2513,9 +2523,7 @@ pub(crate) fn inspect_read_from_file(
     limits: &Limits,
 ) -> Result<Vec<u8>> {
     let compressed = file.metadata()?.len();
-    let target = sanitize_entry_name(entry_name)?
-        .trim_matches('/')
-        .to_string();
+    let target = trim_rar_name(&sanitize_entry_name(entry_name)?);
     let have_password = password.is_some_and(|p| !p.is_empty());
     let (cancel, _guard) = scoped_read_cancellation();
     let mut state = LimitState::new(limits);
@@ -2536,7 +2544,7 @@ pub(crate) fn inspect_read_from_file(
             state.check_ratio(&name, meta.packed_size, meta.unpacked_size)?;
             state.finish_entry(&name, Some(meta.unpacked_size), meta.unpacked_size)?;
         }
-        if name.trim_matches('/') == target {
+        if trim_rar_name(&name) == target {
             if found.is_some() {
                 return Err(ArchiveError::invalid("ambiguous RAR entry"));
             }
@@ -3292,5 +3300,14 @@ mod tests {
         .unwrap();
         let unenc_names = list(&plain_hdr).unwrap();
         assert_eq!(unenc_names, vec!["secret.txt".to_string()]);
+    }
+
+    #[test]
+    fn trim_rar_name_preserves_leading_slash_and_normalizes_dot_slash() {
+        assert_eq!(trim_rar_name("note.txt"), "note.txt");
+        assert_eq!(trim_rar_name("./note.txt"), "note.txt");
+        assert_eq!(trim_rar_name(".\\./dir\\note.txt/"), "dir/note.txt");
+        assert_ne!(trim_rar_name("/note.txt"), "note.txt");
+        assert_ne!(trim_rar_name("\\note.txt"), "note.txt");
     }
 }

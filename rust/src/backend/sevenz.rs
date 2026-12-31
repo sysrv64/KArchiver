@@ -277,12 +277,20 @@ fn resource_limits_for(limits: Option<&Limits>) -> zesven::ResourceLimits {
         .ratio_limit(Some(zesven::RatioLimit::new(cfg.max_compression_ratio)))
 }
 
-fn probe_encrypted_header<R: Read + Seek>(mut reader: R, limits: Option<&Limits>) -> bool {
+fn probe_encrypted_header<R: Read + Seek>(
+    mut reader: R,
+    limits: Option<&Limits>,
+    isolated: bool,
+) -> bool {
     if reader.seek(SeekFrom::Start(0)).is_err() {
         return false;
     }
+    let mut res_limits = resource_limits_for(limits);
+    if isolated {
+        res_limits = res_limits.max_header_bytes(8 * 1024 * 1024);
+    }
     matches!(
-        zesven::Archive::open_with_limits(reader, resource_limits_for(limits)),
+        zesven::Archive::open_with_limits(reader, res_limits),
         Err(zesven::Error::PasswordRequired)
     )
 }
@@ -291,6 +299,7 @@ const SEVENZ_PPMD_MAX_MEM_DEFAULT: u64 = 64 * 1024 * 1024;
 const SEVENZ_PPMD_MAX_MEM_RELAXED: u64 = 128 * 1024 * 1024;
 const SEVENZ_LZMA_MAX_MEM_DEFAULT: u64 = 128 * 1024 * 1024;
 const SEVENZ_LZMA_MAX_MEM_RELAXED: u64 = 256 * 1024 * 1024;
+const SEVENZ_ZSTD_MAX_MEM: u64 = 128 * 1024 * 1024;
 
 fn is_relaxed_limits(limits: Option<&Limits>) -> bool {
     limits.is_some_and(|l| l.max_total_size > Limits::default().max_total_size)
@@ -376,6 +385,8 @@ fn validate_sevenz_folders(folders: &[Folder], limits: Option<&Limits>) -> Resul
                     )));
                 }
                 mem_bytes
+            } else if method == zesven::codec::method::ZSTD {
+                SEVENZ_ZSTD_MAX_MEM
             } else {
                 0
             };
@@ -636,12 +647,13 @@ fn open_streaming_from_source(
                             super::inspection::InspectionReader::new(pf),
                         ),
                         limits,
+                        true,
                     )
                 } else {
-                    probe_encrypted_header(BufReader::with_capacity(IO_BUF_CAP, pf), limits)
+                    probe_encrypted_header(BufReader::with_capacity(IO_BUF_CAP, pf), limits, false)
                 }
                 #[cfg(not(feature = "isolated-zip-inspection"))]
-                probe_encrypted_header(BufReader::with_capacity(IO_BUF_CAP, pf), limits)
+                probe_encrypted_header(BufReader::with_capacity(IO_BUF_CAP, pf), limits, false)
             };
             if encrypted_header {
                 return if have_password {
@@ -708,7 +720,7 @@ fn open_streaming(
     let reader = StreamingArchive::open_with_config(source, pw, streaming_config_for(limits))
         .map_err(|e| {
             if let Ok(probe_src) = open_source(archive)
-                && probe_encrypted_header(probe_src, limits)
+                && probe_encrypted_header(probe_src, limits, false)
             {
                 return if have_password {
                     ArchiveError::wrong_password("incorrect password")
@@ -2618,9 +2630,36 @@ pub(crate) fn inspect_read_from_file(
     let (archive, have_password) = open_inspection_archive(file, password, limits)?;
     let target = trim_name(&sanitize_entry_name(entry_name)?);
     let mut found = None;
+    let mut pre_state = LimitState::new(limits);
+    if let Some(unpack) = archive.header().unpack_info.as_ref() {
+        let mut total_folder_out = 0u64;
+        for folder in &unpack.folders {
+            let folder_out = folder
+                .final_unpack_size()
+                .ok_or_else(|| ArchiveError::limit("7z folder unpack size overflow"))?;
+            total_folder_out = total_folder_out
+                .checked_add(folder_out)
+                .ok_or_else(|| ArchiveError::limit("7z folder unpack budget overflow"))?;
+        }
+        if total_folder_out > limits.max_total_size {
+            return Err(ArchiveError::limit("isolated 7z folder output budget"));
+        }
+        if compressed > 0 {
+            pre_state.check_ratio("7z-folders", compressed, total_folder_out)?;
+        }
+    }
     for entry in archive.entries_list() {
         check_cancelled()?;
-        if trim_name(entry.path.as_str()) == target {
+        let name = entry.path.as_str();
+        let is_target = trim_name(name) == target;
+        if found.is_none() && !entry.is_directory {
+            pre_state.begin_entry(name, Some(entry.size))?;
+            pre_state.account_bytes(entry.size)?;
+            if compressed > 0 {
+                pre_state.check_ratio(name, compressed, pre_state.total_out())?;
+            }
+        }
+        if is_target {
             if found.is_some() {
                 return Err(ArchiveError::invalid("ambiguous 7z entry"));
             }
@@ -2896,12 +2935,15 @@ fn read_entry_bytes_with_archive(
         let entry = item.entry().clone();
         let name = entry.path.as_str().to_string();
         let trimmed = trim_name(&name);
-        state.begin_entry(&name, Some(0))?;
+        state.begin_entry(&name, Some(entry.size))?;
         if entry.is_directory {
             if trimmed == target {
                 return Err(ArchiveError::invalid("entry is a directory"));
             }
             continue;
+        }
+        if archive_compressed > 0 {
+            state.check_ratio(&name, archive_compressed, state.total_out().saturating_add(entry.size))?;
         }
         let ratio_rem = if archive_compressed > 0 {
             state
@@ -5324,5 +5366,32 @@ Buffers:          131072 kB
             Some("7z_kdf_preserved:21")
         );
         assert_eq!(take_kdf_notice_for_task(91002), None);
+    }
+
+    #[test]
+    fn stacked_zstd_coders_exceed_folder_memory_budget() {
+        let zstd_coder = || zesven::format::streams::Coder {
+            method_id: zesven::codec::method::ZSTD.to_vec(),
+            num_in_streams: 1,
+            num_out_streams: 1,
+            properties: None,
+        };
+        let single = Folder {
+            coders: vec![zstd_coder()],
+            bind_pairs: Vec::new(),
+            packed_streams: vec![0],
+            unpack_sizes: vec![16],
+            unpack_crc: None,
+        };
+        assert!(validate_sevenz_folders(&[single], None).is_ok());
+
+        let triple = Folder {
+            coders: vec![zstd_coder(), zstd_coder(), zstd_coder()],
+            bind_pairs: Vec::new(),
+            packed_streams: vec![0],
+            unpack_sizes: vec![16],
+            unpack_crc: None,
+        };
+        assert!(validate_sevenz_folders(&[triple], None).is_err());
     }
 }
