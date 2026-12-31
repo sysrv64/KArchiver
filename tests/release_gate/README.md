@@ -15,7 +15,7 @@ profile introduced in the fuzzing commit.
   the complete gate INCOMPLETE. arm64-v8a or x86_64, at least 128 MiB free
   app-specific external space.
   Keep real animation scales positive for the dialog stability tests.
-  A viewport capable of presenting Dual Mode is required for the full UI gate.
+  Swipe Spaces exercises the same full-screen browser on compact and wide viewports.
 * The host fuzz campaign has its own prerequisites in tests/fuzz/README.md.
   On hosts without those prerequisites, the combined gate is INCOMPLETE.
 
@@ -101,7 +101,7 @@ are nonzero exits, and the host fuzz phase is separately required.
 | Rejection and publication | Invalid/truncated archives, existing destination preservation, bounded path validation, duplicate ZIP names (strict rejection by destructive Molt; deterministic ordinary handling), absent split volume and restored split set, wrong/correct passwords |
 | Molt | Read-only estimates under synthetic zero available bytes, bounded entry limit; actual pause between cut batches, reopen journal, resume and exact tree; source retained when required and removed only after success |
 | Android filesystem and service | FUSE handling of supported symlink cases, ZIP CRC, descriptor reads; copy/rename/search, foreground service compress/extract queue and cancellation |
-| UI | Real Compose/Android dialog window bounds, Check Space result/retry/back, nested folder picker, loading preview back, dual-pane focus/folds/filtering, ordinary/deep search exclusion, cancelled browser initialization |
+| UI | Real Compose/Android dialog window bounds, Check Space result/retry/back, nested folder picker, loading preview back, Swipe Spaces navigation, search and shared clipboard, ordinary/deep search exclusion, cancelled browser initialization |
 | Host fuzz | Separate integrated release-profile campaign and machine-readable report |
 
 The selected tests operate on generated fixtures in unique app-private or

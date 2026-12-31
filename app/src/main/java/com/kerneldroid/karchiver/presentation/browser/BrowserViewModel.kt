@@ -108,7 +108,7 @@ class BrowserViewModel(
     private var paneGeneration = 0L
     internal var clipboardVersion: Long = 0L
         private set
-    internal var pastePreparing = false
+    internal var pastePreparing by mutableStateOf(false)
     internal var clipboardPasteVersion: Long? = null
 
     internal fun selectionProof(): PaneSelectionProof =
@@ -147,7 +147,7 @@ class BrowserViewModel(
         if (pane == paired.active) return true
         val inactive = paired.inactive ?: return false
         val current = _state.value
-        if (current.isSelectionMode || conflict.value != null) return false
+        if (current.isSelectionMode || conflict.value != null || pastePreparing) return false
         // A pending debounce may not yet have committed the query's new rows.
         val pendingQuery = searchDebounce?.isActive == true
         // Flush only the search/list/navigation belonging to the departing pane.
@@ -174,8 +174,8 @@ class BrowserViewModel(
         cachedDirItems = null
         _refreshing.value = false
         inactiveJob?.cancel()
-        // Route checks already issued by either physical pane survive this role
-        // switch. A fold explicitly cancels only the pane that becomes hidden.
+        // Route checks already issued by either space survive a swipe; only
+        // disabling Swipe Spaces discards the hidden space's request.
         ++inactiveRevision
         val nextEpoch = paired.activeEpoch + 1
         val next = current.withPaneNavigation(inactive).copy(paneEpoch = nextEpoch)

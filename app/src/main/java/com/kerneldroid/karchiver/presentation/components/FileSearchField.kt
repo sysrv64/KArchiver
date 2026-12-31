@@ -43,7 +43,8 @@ internal fun FileSearchField(
     onQueryChange: (String) -> Unit,
     onClose: () -> Unit,
     placeholder: String? = null,
-    onSearch: ((String) -> Unit)? = null
+    onSearch: ((String) -> Unit)? = null,
+    autoFocus: Boolean = true
 ) {
     val focusRequester = remember { FocusRequester() }
     val focusManager = LocalFocusManager.current
@@ -53,7 +54,7 @@ internal fun FileSearchField(
         animationSpec = if (LocalMicroAnimationsEnabled.current) spring() else snap(),
         label = "searchFocusGrow"
     )
-    LaunchedEffect(Unit) { focusRequester.requestFocus() }
+    LaunchedEffect(autoFocus) { if (autoFocus) focusRequester.requestFocus() }
     val resolvedPlaceholder = placeholder ?: stringResource(R.string.library_search_files)
     SearchBar(
         inputField = {
@@ -97,6 +98,7 @@ internal fun SearchableTopBar(
     placeholder: String? = null,
     label: String = "searchableTopBar",
     onSearch: ((String) -> Unit)? = null,
+    autoFocus: Boolean = true,
     normalContent: @Composable () -> Unit
 ) {
     AnimatedContent(
@@ -117,7 +119,8 @@ internal fun SearchableTopBar(
                 onQueryChange = onQueryChange,
                 onClose = onCloseSearch,
                 placeholder = placeholder,
-                onSearch = onSearch
+                onSearch = onSearch,
+                autoFocus = autoFocus
             )
         } else {
             normalContent()

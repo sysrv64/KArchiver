@@ -47,6 +47,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerDefaults
+import androidx.compose.foundation.pager.rememberPagerState
 import com.kerneldroid.karchiver.presentation.components.StableAlertDialog as AlertDialog
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.AssistChip
@@ -79,6 +82,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -98,6 +102,12 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
@@ -128,8 +138,11 @@ import com.kerneldroid.karchiver.ui.theme.KArchiverMotion
 import com.kerneldroid.karchiver.ui.theme.LocalMicroAnimationsEnabled
 import java.io.File
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 
+internal const val SwipeSpacesHostTag = "browser-swipe-spaces"
+internal const val BrowserChipsTag = "browser-chips"
 private const val SCROLL_TOP_JUMP_THRESHOLD = 12
 private val FabMenuEdgeInset = 16.dp
 
@@ -193,12 +206,15 @@ fun BrowserScreen(
     val pair = render.presentedPair
     val refreshing by vm.refreshing.collectAsStateWithLifecycle()
     LaunchedEffect(dualMode) { vm.setDualModeEnabled(dualMode) }
-    val splitEnabled = dualMode && pair.inactive != null
-    var dualExpanded by remember { mutableStateOf(false) }
-    val splitExpanded = splitEnabled && dualExpanded
-    val toolbarPane = dualToolbarPane(pair.active, splitExpanded)
-    val latestToolbarPane by rememberUpdatedState(toolbarPane)
-    val toolbarState = pair.snapshotFor(toolbarPane, state) ?: state
+    // Preference key is deliberately kept for installations upgrading from
+    // Dual Mode. A single full-width page owns all interactive browser UI.
+    val spacesEnabled = dualMode && pair.inactive != null
+    val pagerState = rememberPagerState(initialPage = pair.active.ordinal, pageCount = { 2 })
+    var pagerInitialized by remember(pagerState, spacesEnabled) { mutableStateOf(false) }
+    val pagerOwnsActivePage = !spacesEnabled ||
+        (pagerInitialized && !pagerState.isScrollInProgress && pagerState.settledPage == pair.active.ordinal)
+    val toolbarPane = pair.active
+    val toolbarState = state
     val folderSize by vm.folderSize.collectAsStateWithLifecycle()
     var pullFingerHeld by remember(state.currentDir, pair.active) { mutableStateOf(false) }
     var measurementStartedByDrag by remember(state.currentDir, pair.active) { mutableStateOf(false) }
@@ -213,8 +229,8 @@ fun BrowserScreen(
     val preview by vm.preview.collectAsStateWithLifecycle()
     val verify by vm.verify.collectAsStateWithLifecycle()
     val volumes by vm.volumes.collectAsStateWithLifecycle()
-    LaunchedEffect(volumes, splitEnabled) {
-        if (splitEnabled) vm.refreshInactivePane()
+    LaunchedEffect(volumes, spacesEnabled) {
+        if (spacesEnabled) vm.refreshInactivePane()
     }
     val grantRequest by vm.grantRequest.collectAsStateWithLifecycle()
     val defaultCompressFormat by vm.defaultCompressFormat.collectAsStateWithLifecycle()
@@ -261,12 +277,14 @@ fun BrowserScreen(
     val bSearchActive = rememberSaveable { mutableStateOf(false) }
     fun paneSearch(pane: BrowserPane) = if (pane == BrowserPane.A) aSearchActive else bSearchActive
     var searchActive by paneSearch(pair.active)
-    val toolbarSearchActive = paneSearch(toolbarPane).value
-    LaunchedEffect(splitEnabled) {
-        // Disabling Dual Mode discards the second route; unlike an edge fold,
-        // a new pane must not inherit the discarded pane's empty search field.
-        if (!splitEnabled) {
-            dualExpanded = false
+    val toolbarSearchActive = searchActive
+    var focusSearchOnOpen by remember { mutableStateOf(false) }
+    val focusManager = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    LaunchedEffect(spacesEnabled) {
+        // Disabling Swipe Spaces discards only the hidden space. The visible
+        // directory and its ordinary controls stay exactly where they were.
+        if (!spacesEnabled) {
             paneSearch(pair.active.other()).value = false
         }
     }
@@ -404,7 +422,9 @@ fun BrowserScreen(
     val renderedPane = pair.active
     val renderedDirectory = state.currentDir
     fun activeRowsStillCurrent(): Boolean =
-        vm.isActiveBrowserPane(renderedPane, renderedDirectory, pair.activeEpoch)
+        (!spacesEnabled || (pagerInitialized && !pagerState.isScrollInProgress &&
+            pagerState.settledPage == renderedPane.ordinal)) &&
+            vm.isActiveBrowserPane(renderedPane, renderedDirectory, pair.activeEpoch)
     fun openItem(item: FileItem) {
         when {
             state.isSelectionMode -> vm.toggleSelect(item.file.absolutePath)
@@ -491,11 +511,13 @@ fun BrowserScreen(
     fun closeSearch() {
         if (!activeRowsStillCurrent()) return
         if (state.query.isNotBlank()) vm.recordSearchHistory(state.query)
+        focusSearchOnOpen = false
         searchActive = false
         if (state.query.isNotEmpty()) vm.setQuery("")
     }
 
-    val canSwitchPane = !state.isSelectionMode && !fabMenuExpanded && pendingExtract == null &&
+    val canSwitchPane = !state.isSelectionMode && !fabMenuExpanded && !showOverflow &&
+        !vm.pastePreparing && grantTarget == null && grantRequest == null && pendingExtract == null &&
         preview.file == null && !showCompressDialog && !showDeleteConfirm && !showBatchRename &&
         renameFile == null && propsFile == null && createKind == null && conflict == null &&
         pendingBatchExtract.isEmpty() && !showSortSheet && !showVolumePicker && !dialogVisible &&
@@ -505,51 +527,58 @@ fun BrowserScreen(
         if (!latestCanSwitchPane || vm.dualBrowser.value.activeEpoch != pair.activeEpoch ||
             !vm.activateBrowserPane(pane)
         ) return false
-        // Keep an empty-but-open search field on its own pane as well as a query.
+        // A search can be restored without reopening the IME. The query,
+        // chips and search-open flag belong only to that physical space.
+        focusSearchOnOpen = false
+        focusManager.clearFocus(force = true)
+        keyboard?.hide()
         if (vm.state.value.query.isNotBlank()) paneSearch(pane).value = true
         return true
     }
+    val latestActivatePane by rememberUpdatedState<(BrowserPane) -> Boolean> { activatePane(it) }
+    val latestSpaceEnabled by rememberUpdatedState(spacesEnabled)
 
-    // Toolbar and passive-header actions carry the pane and path displayed when
-    // the control was created. A delayed callback may not follow a focus swap.
-    fun claimDisplayedPane(pane: BrowserPane, directory: File): Boolean {
-        if (vm.dualBrowser.value.activeEpoch != pair.activeEpoch) return false
-        if (vm.isActiveBrowserPane(pane, directory, pair.activeEpoch)) return true
-        return vm.isInactiveBrowserPane(pane, directory) && activatePane(pane) &&
-            vm.state.value.currentDir == directory
-    }
-
-    fun claimToolbarPane(): Boolean = latestToolbarPane == toolbarPane &&
-        claimDisplayedPane(toolbarPane, toolbarState.currentDir)
-
-    fun navigateDisplayedPane(pane: BrowserPane, from: File, destination: File) {
-        if (vm.dualBrowser.value.activeEpoch != pair.activeEpoch) return
-        if (vm.isActiveBrowserPane(pane, from, pair.activeEpoch)) {
-            paneSearch(pane).value = false
-            vm.navigateTo(destination)
-        } else if (latestCanSwitchPane && vm.navigateInactivePane(pane, from, destination)) {
-            paneSearch(pane).value = false
+    // The native pager owns drag/slop/fling and lays out one page at rest.
+    // The ViewModel owns commits: never switch on transient currentPage,
+    // cancelled drags or partially visible adjacent rows.
+    LaunchedEffect(pagerState, spacesEnabled) {
+        if (!spacesEnabled) return@LaunchedEffect
+        val initial = vm.dualBrowser.value.active.ordinal
+        if (pagerState.settledPage != initial) pagerState.scrollToPage(initial)
+        pagerInitialized = true
+        snapshotFlow { pagerState.settledPage }.collect { settled ->
+            val live = vm.dualBrowser.value.active
+            val target = BrowserPane.entries[settled]
+            if (target != live) {
+                if (!latestSpaceEnabled || !latestActivatePane(target)) {
+                    pagerState.scrollToPage(live.ordinal)
+                }
+            }
         }
     }
+    fun claimDisplayedPane(pane: BrowserPane, directory: File): Boolean =
+        pane == renderedPane && directory == renderedDirectory && activeRowsStillCurrent()
+
+    fun claimToolbarPane(): Boolean = claimDisplayedPane(toolbarPane, toolbarState.currentDir)
 
     fun navigateToolbar(destination: File) {
-        if (latestToolbarPane == toolbarPane) {
-            navigateDisplayedPane(toolbarPane, toolbarState.currentDir, destination)
+        if (claimToolbarPane()) {
+            paneSearch(toolbarPane).value = false
+            focusSearchOnOpen = false
+            vm.navigateTo(destination)
         }
     }
 
     fun openToolbarSearch(): Boolean {
         if (!claimToolbarPane()) return false
+        focusSearchOnOpen = true
         paneSearch(toolbarPane).value = true
         return true
     }
 
     fun closeToolbarSearch() {
         if (!claimToolbarPane()) return
-        val query = vm.state.value.query
-        if (query.isNotBlank()) vm.recordSearchHistory(query)
-        paneSearch(toolbarPane).value = false
-        if (query.isNotEmpty()) vm.setQuery("")
+        closeSearch()
     }
 
     val openVolumesAction: () -> Unit = openVolumes@{
@@ -567,7 +596,8 @@ fun BrowserScreen(
         }
     }
 
-    BackHandler(enabled = fabMenuExpanded || searchActive || state.isSelectionMode || vm.canGoUp()) {
+    BackHandler(enabled = (spacesEnabled && !pagerOwnsActivePage) || fabMenuExpanded || searchActive ||
+        state.isSelectionMode || vm.canGoUp()) {
         if (!activeRowsStillCurrent()) return@BackHandler
         when {
             fabMenuExpanded -> fabMenuExpanded = false
@@ -687,9 +717,9 @@ fun BrowserScreen(
                     CreateFabMenu(
                         expanded = fabMenuExpanded,
                         translucent = translucentFab,
-                        onExpandedChange = { fabMenuExpanded = it },
-                        onCreateFolder = { createKind = CreateKind.FOLDER },
-                        onCreateFile = { createKind = CreateKind.FILE },
+                        onExpandedChange = { if (activeRowsStillCurrent()) fabMenuExpanded = it },
+                        onCreateFolder = { if (activeRowsStillCurrent()) createKind = CreateKind.FOLDER },
+                        onCreateFile = { if (activeRowsStillCurrent()) createKind = CreateKind.FILE },
                         modifier = Modifier.onSizeChanged { size ->
                             fabMenuHeight = size.height
                             if (!fabMenuExpanded && size.height < fabMenuCollapsedHeight) {
@@ -735,7 +765,8 @@ fun BrowserScreen(
                                 onQueryChange = { if (claimToolbarPane()) vm.setQuery(it) },
                                 onCloseSearch = { closeToolbarSearch() },
                                 label = "browserSearchBar",
-                                onSearch = { q -> if (claimToolbarPane()) vm.recordSearchHistory(q) }
+                                onSearch = { q -> if (claimToolbarPane()) vm.recordSearchHistory(q) },
+                                autoFocus = !spacesEnabled || focusSearchOnOpen
                             ) {
                                 Column {
                                     BrowserTopBar(
@@ -800,7 +831,8 @@ fun BrowserScreen(
                                         volumes = volumes,
                                         systemBrowsing = vm.canBrowseSystem(),
                                         isFavorite = isCurrentFavorite,
-                                        onToggleFavorite = {
+                                        onToggleFavorite = favorite@{
+                                            if (!claimToolbarPane()) return@favorite
                                             haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
                                             scope.launch {
                                                 val added = vm.toggleFavorite(currentPath)
@@ -813,7 +845,6 @@ fun BrowserScreen(
                                         },
                                         onNavigate = { navigateToolbar(it) },
                                         onOpenVolumes = openVolumesAction,
-                                        modifier = if (splitExpanded) Modifier.testTag(DualUpperBreadcrumbsTag) else Modifier
                                     )
                                 }
                             }
@@ -836,8 +867,8 @@ fun BrowserScreen(
         val aChipMode = chipModeFor(BrowserPane.A, pair.snapshotFor(BrowserPane.A, state))
         val bChipMode = chipModeFor(BrowserPane.B, pair.snapshotFor(BrowserPane.B, state))
         val chipMode = if (activeA) aChipMode else bChipMode
-        LaunchedEffect(chipMode, splitEnabled) {
-            if (!splitEnabled && chipMode == 1) {
+        LaunchedEffect(chipMode, spacesEnabled) {
+            if (chipMode == 1 && (!spacesEnabled || focusSearchOnOpen)) {
                 when {
                     state.viewMode == ViewMode.LIST && adaptive.isExpanded ->
                         tabletGridState.scrollToItem(0)
@@ -1018,8 +1049,7 @@ fun BrowserScreen(
                     {
                         Column(Modifier.fillMaxWidth().onSizeChanged { listHeaderHeightPx = it.height }) {
                             if (chipComposed) {
-                                val chipTag = if (splitExpanded && activeA) DualUpperChipsTag else DualGlobalChipsTag
-                                Box(Modifier.fillMaxWidth().testTag(chipTag)) {
+                                Box(Modifier.fillMaxWidth().testTag(BrowserChipsTag)) {
                                     browserChipsHeader(pair.active, state) { activeRowsStillCurrent() }
                                 }
                             }
@@ -1229,129 +1259,94 @@ fun BrowserScreen(
         }
         }
         Box(Modifier.fillMaxSize().padding(padding)) {
-        if (splitEnabled) {
-            DualPaneLayout(
-                modifier = Modifier.fillMaxSize(),
-                state = state,
-                pair = pair,
-                volumes = volumes,
-                canSwitch = canSwitchPane,
-                hideDock = state.isSelectionMode || vm.clipboard != null || fabMenuExpanded,
-                onActivate = { activatePane(it) },
-                onInactiveHidden = vm::cancelHiddenPaneNavigation,
-                onExpandedChange = { dualExpanded = it },
-                lowerHeader = { pane, isInteractive ->
-                    Breadcrumbs(
-                        current = pane.currentDir,
-                        volumes = volumes,
-                        systemBrowsing = vm.canBrowseSystem(),
-                        compactPane = true,
-                        modifier = Modifier.testTag(DualLowerBreadcrumbsTag),
-                        onNavigate = { destination ->
-                            if (isInteractive()) navigateDisplayedPane(BrowserPane.B, pane.currentDir, destination)
+        if (spacesEnabled) {
+            val switchLabel = stringResource(R.string.swipe_spaces_switch)
+            val flingBehavior = PagerDefaults.flingBehavior(
+                state = pagerState,
+                snapAnimationSpec = if (motion) tween(180) else snap()
+            )
+            HorizontalPager(
+                state = pagerState,
+                modifier = Modifier.fillMaxSize().testTag(SwipeSpacesHostTag).semantics {
+                    // No visual dock, handle, indicator or tab selector.
+                    // TalkBack/switch access can use the same one-page handoff.
+                    customActions = if (canSwitchPane && pagerOwnsActivePage) listOf(
+                        CustomAccessibilityAction(switchLabel) {
+                            scope.launch { pagerState.animateScrollToPage(pair.active.other().ordinal,
+                                animationSpec = if (motion) tween(180) else snap()) }
+                            true
                         }
-                    )
+                    ) else emptyList()
                 },
-                activeContent = activeContent,
-                inactiveContent = { pane, isInteractive ->
-                    val passiveList = if (activeA) bList else aList
-                    val passiveGrid = if (activeA) bGrid else aGrid
-                    val passiveTablet = if (activeA) bTablet else aTablet
-                    val passiveMemory = if (activeA) bMemory else aMemory
-                    val target = pair.active.other()
-                    val parent = vm.canGoUp(pane.currentDir)
-                    val stopped = pane.searchDeep && pane.searchStopped
-                    val banner = pane.accessIssue?.takeIf { pane.items.isNotEmpty() }
-                    val passiveChips = target == BrowserPane.A &&
-                        browserChipStripComposed(aChipTransition.currentState, aChipTransition.targetState)
-                    val passiveHeaderContent: (@Composable () -> Unit)? =
-                        if (passiveChips || dualHasPassiveHeader(stopped, banner != null)) {
-                            {
-                                Column(Modifier.fillMaxWidth()) {
-                                    if (passiveChips) {
-                                        Box(Modifier.fillMaxWidth().testTag(DualUpperChipsTag)) {
-                                            browserChipsHeader(target, pane) { isInteractive() && latestCanSwitchPane }
+                flingBehavior = flingBehavior,
+                userScrollEnabled = pagerInitialized && canSwitchPane,
+                beyondViewportPageCount = 0,
+                key = { BrowserPane.entries[it] }
+            ) { page ->
+                val paneId = BrowserPane.entries[page]
+                if (paneId == pair.active) {
+                    activeContent()
+                } else {
+                    val pane = pair.inactive
+                    if (pane != null) {
+                        // This adjacent page is only a read-only presentation
+                        // during a swipe. No hidden dialog, task, selection,
+                        // navigation or file action is ever composed here.
+                        val passiveList = if (paneId == BrowserPane.A) aList else bList
+                        val passiveGrid = if (paneId == BrowserPane.A) aGrid else bGrid
+                        val passiveTablet = if (paneId == BrowserPane.A) aTablet else bTablet
+                        val passiveMemory = if (paneId == BrowserPane.A) aMemory else bMemory
+                        val parent = vm.canGoUp(pane.currentDir)
+                        val banner = pane.accessIssue?.takeIf { pane.items.isNotEmpty() }
+                        val passiveTransition = if (paneId == BrowserPane.A) aChipTransition else bChipTransition
+                        val passiveChips = browserChipStripComposed(passiveTransition.currentState, passiveTransition.targetState)
+                        val passiveSearch = rememberSiftHeaderPresentation(pane)
+                        val passiveHeader: (@Composable () -> Unit)? =
+                            if (passiveChips || banner != null || passiveSearch.composed) {
+                                {
+                                    Column(Modifier.fillMaxWidth()) {
+                                        if (passiveChips) {
+                                            browserChipsHeader(paneId, pane) { false }
                                         }
+                                        if (banner != null) AccessIssueBanner(banner)
+                                        if (passiveSearch.composed) DeepSearchStatusCard(
+                                            state = pane,
+                                            onPause = {}, onContinue = {}, onStop = {}, onRestart = {},
+                                            connectedToNextRow = pane.items.isNotEmpty() || parent,
+                                            visibilityFraction = passiveSearch.fraction
+                                        )
                                     }
-                                    if (stopped) Text(
-                                        stringResource(R.string.dual_search_stopped),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                    )
-                                    if (banner != null) AccessIssueBanner(banner)
                                 }
+                            } else null
+                        KeepBrowserScrollAnchor(
+                            enabled = smartBrowserScroll, state = pane, expanded = adaptive.isExpanded,
+                            hasHeader = passiveHeader != null, hasParent = parent,
+                            list = passiveList, grid = passiveGrid, tablet = passiveTablet, memory = passiveMemory
+                        )
+                        val up: (() -> Unit)? = if (parent) ({}) else null
+                        Box(Modifier.fillMaxSize().clearAndSetSemantics {}) {
+                            // The same row/grid dimensions and scroll state as
+                            // the active page; all callbacks are inert until
+                            // settledPage upgrades it to the single owner.
+                            when (pane.viewMode) {
+                                ViewMode.LIST -> FileList(
+                                    state = pane, listState = passiveList, tabletGridState = passiveTablet,
+                                    onItemClick = {}, onItemLongClick = {}, onNavigateUp = up,
+                                    equalShapes = equalShapes, headerContent = passiveHeader
+                                )
+                                else -> FileGrid(
+                                    state = pane, gridState = passiveGrid,
+                                    onItemClick = {}, onItemLongClick = {}, onNavigateUp = up,
+                                    equalShapes = equalShapes, headerContent = passiveHeader
+                                )
                             }
-                        } else null
-                    KeepBrowserScrollAnchor(
-                        enabled = smartBrowserScroll, state = pane, expanded = adaptive.isExpanded,
-                        hasHeader = passiveHeaderContent != null, hasParent = parent,
-                        list = passiveList, grid = passiveGrid, tablet = passiveTablet, memory = passiveMemory
-                    )
-                    fun canActOnDisplayed(): Boolean =
-                        isInteractive() && latestCanSwitchPane &&
-                            vm.dualBrowser.value.activeEpoch == pair.activeEpoch &&
-                            vm.isInactiveBrowserPane(target, pane.currentDir) &&
-                            pane.elevationMode == vm.state.value.elevationMode
-                    fun activateDisplayed(): Boolean = canActOnDisplayed() && activatePane(target)
-                    val click: (FileItem) -> Unit = { item ->
-                        if (!pane.isLoading && canActOnDisplayed()) {
-                            haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
-                            if (item.isDirectory) {
-                                if (vm.navigateInactivePane(target, pane.currentDir, item.file)) {
-                                    paneSearch(target).value = false
-                                }
-                            } else if (activateDisplayed()) {
-                                if (FormatRegistry.isArchiveFile(item.name)) {
-                                    vm.recordInteraction(item.file)
-                                    showExtract(item.file)
-                                } else vm.openFile(context, item.file)
-                            }
-                        }
-                    }
-                    val longClick: (FileItem) -> Unit = { item ->
-                        if (!pane.isLoading && activateDisplayed()) {
-                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                            vm.toggleSelect(item.file.absolutePath)
-                        }
-                    }
-                    val up: (() -> Unit)? = if (parent) ({
-                        if (canActOnDisplayed() && vm.navigateInactivePaneUp(target, pane.currentDir)) {
-                            paneSearch(target).value = false
-                        }
-                    }) else null
-                    Box(Modifier.fillMaxSize()) {
-                        // Keep the passive pane's own lazy host mounted while it
-                        // loads. The progress overlay never consumes a row or moves
-                        // the parent/header, and finished empty rows fade in there.
-                        when (pane.viewMode) {
-                            ViewMode.LIST -> FileList(
-                                state = pane, listState = passiveList, tabletGridState = passiveTablet,
-                                onItemClick = click, onItemLongClick = longClick, onNavigateUp = up,
-                                equalShapes = equalShapes,
-                                headerContent = passiveHeaderContent,
-                                bottomPadding = 16.dp,
-                                scrollTag = DualInactiveFilesScrollTag
-                            )
-                            else -> FileGrid(
-                                state = pane, gridState = passiveGrid, onItemClick = click,
-                                onItemLongClick = longClick, onNavigateUp = up,
-                                equalShapes = equalShapes, headerContent = passiveHeaderContent,
-                                bottomPadding = 16.dp, scrollTag = DualInactiveFilesScrollTag
-                            )
-                        }
-                        AnimatedVisibility(
-                            visible = pane.isLoading,
-                            modifier = Modifier.align(Alignment.TopCenter),
-                            enter = if (motion) fadeIn(tween(BROWSER_EMPTY_MOTION_MILLIS)) else EnterTransition.None,
-                            exit = if (motion) fadeOut(tween(BROWSER_EMPTY_MOTION_MILLIS)) else ExitTransition.None
-                        ) {
-                            LinearWavyProgressIndicator(
-                                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)
+                            if (pane.isLoading) LinearWavyProgressIndicator(
+                                Modifier.align(Alignment.TopCenter).fillMaxWidth().padding(horizontal = 24.dp)
                             )
                         }
                     }
                 }
-                )
+            }
         } else {
             activeContent()
         }
@@ -1480,7 +1475,8 @@ fun BrowserScreen(
                 .navigationBarsPadding(),
             visible = !state.isSelectionMode && vm.clipboard != null,
             count = vm.clipboard?.first?.size ?: 0,
-            onPaste = {
+            onPaste = paste@{
+                if (!activeRowsStillCurrent()) return@paste
                 vm.paste { r ->
                     scope.launch {
                         val res = snackbar.showSnackbar(

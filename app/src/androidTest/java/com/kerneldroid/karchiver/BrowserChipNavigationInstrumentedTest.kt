@@ -63,7 +63,7 @@ class BrowserChipNavigationInstrumentedTest {
                 }
             }
 
-            val chips = compose.onNodeWithTag(DualGlobalChipsTag)
+            val chips = compose.onNodeWithTag(BrowserChipsTag)
             val scroll = compose.onNodeWithTag(BrowserFilesScrollTag)
             fun chipTop(): Float {
                 val chipBounds = chips.assertIsDisplayed().fetchSemanticsNode().boundsInRoot

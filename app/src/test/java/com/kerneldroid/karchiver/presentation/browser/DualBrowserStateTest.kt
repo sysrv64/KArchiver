@@ -34,23 +34,15 @@ class DualBrowserStateTest {
         assertFalse(activated.samePaneListing(b))
     }
 
-    @Test fun splitToolbarKeepsFirstPaneSnapshotWhileLowerNavigationChanges() {
-        val a = BrowserUiState(currentDir = File("/A"), query = "upper",
-            quickFilter = BrowserQuickFilter.MEDIA)
-        val b = BrowserUiState(currentDir = File("/B"), query = "lower",
-            quickFilter = BrowserQuickFilter.DOCUMENTS)
+    @Test fun fullScreenToolbarAlwaysUsesTheSettledSpaceSnapshot() {
+        val a = BrowserUiState(currentDir = File("/A"), query = "first", quickFilter = BrowserQuickFilter.MEDIA)
+        val b = BrowserUiState(currentDir = File("/B"), query = "second", quickFilter = BrowserQuickFilter.DOCUMENTS)
         val pair = DualBrowserState(BrowserPane.B, a)
-        assertEquals(BrowserPane.A, dualToolbarPane(pair.active, expanded = true))
-        assertEquals(a, pair.snapshotFor(dualToolbarPane(pair.active, true), b))
-        assertEquals(a, pair.snapshotFor(BrowserPane.A, b.forInactiveDirectory(File("/B/child"))))
-        assertEquals(b.currentDir, pair.snapshotFor(BrowserPane.B, b)?.currentDir)
-        // The sole visible B pane is the toolbar owner again after folding.
-        assertEquals(BrowserPane.B, dualToolbarPane(pair.active, expanded = false))
-        assertEquals(b, pair.snapshotFor(dualToolbarPane(pair.active, false), b))
-        // Activating A does not alter its route, nor copy the lower pane's search.
+        assertEquals(b, pair.snapshotFor(pair.active, b))
+        assertEquals(a, pair.snapshotFor(BrowserPane.A, b))
         val switched = DualBrowserState(BrowserPane.A, b)
-        assertEquals(a, switched.snapshotFor(dualToolbarPane(switched.active, true), a))
-        assertEquals(b, switched.snapshotFor(BrowserPane.B, a))
+        assertEquals(a, switched.snapshotFor(switched.active, a))
+        assertEquals("second", switched.snapshotFor(BrowserPane.B, a)?.query)
     }
 
     @Test fun identicalPathsWithDifferentFiltersDoNotShareListing() {
@@ -147,51 +139,4 @@ class DualBrowserStateTest {
         assertEquals(BrowserPane.A, BrowserPane.B.other())
     }
 
-    @Test fun stoppedSearchOrPartialAccessAddsExactlyOnePassiveLazyHeader() {
-        assertFalse(dualHasPassiveHeader(false, false))
-        assertTrue(dualHasPassiveHeader(true, false))
-        assertTrue(dualHasPassiveHeader(false, true))
-        assertTrue(dualHasPassiveHeader(true, true))
-        assertEquals(1, browserFileRowPrefix(dualHasPassiveHeader(true, true), false))
-        assertEquals(2, browserFileRowPrefix(dualHasPassiveHeader(true, false), true))
-    }
-
-    @Test fun expansionRequiresResizeTravelRatherThanAStuckHalfSplit() {
-        assertFalse(dualPaneMetrics(390f, 428f, 1f).canExpand)
-        assertFalse(dualPaneMetrics(390f, 459f, 1f).canExpand)
-        val split = dualPaneMetrics(390f, 460f, 1f)
-        assertTrue(split.canExpand)
-        assertTrue(split.minRatio < 0.5f)
-    }
-
-    @Test fun constrainedFoldDoesNotReopenFromToolbarHeightFeedback() {
-        assertTrue(dualCanAutoExpand(390f, 480f, 1f, constrainedFold = false))
-        assertFalse(dualCanAutoExpand(390f, 444f, 1f, constrainedFold = false))
-        // Removing a breadcrumb gives back 36dp: do not immediately re-expand.
-        assertFalse(dualCanAutoExpand(390f, 480f, 1f, constrainedFold = true))
-        assertTrue(dualCanAutoExpand(390f, 516f, 1f, constrainedFold = true))
-        assertTrue(dualCanAutoExpand(844f, 250f, 1f, constrainedFold = false))
-        assertFalse(dualCanAutoExpand(844f, 250f, 1f, constrainedFold = true))
-        assertTrue(dualCanAutoExpand(844f, 300f, 1f, constrainedFold = true))
-    }
-
-    @Test fun constrainedLayoutsFoldOnTinyOrHighFontWindowsAndRestoreRatioOnlyWhenRoomy() {
-        assertFalse(dualPaneMetrics(320f, 390f, 1f).canExpand)
-        val phone = dualPaneMetrics(390f, 600f, 1f)
-        assertTrue(phone.canExpand)
-        assertFalse(phone.horizontal)
-        assertFalse(dualPaneMetrics(390f, 600f, 2f).canExpand)
-        val landscape = dualPaneMetrics(844f, 250f, 1f)
-        assertTrue(landscape.canExpand)
-        assertTrue(landscape.horizontal)
-        val tablet = dualPaneMetrics(1120f, 550f, 1.3f)
-        assertTrue(tablet.canExpand)
-        assertTrue(tablet.horizontal)
-        assertEquals(phone.minRatio, dualSplitRatio(0.01f, phone.minRatio), .001f)
-        assertEquals(1f - phone.minRatio, dualSplitRatio(.95f, phone.minRatio), .001f)
-        assertEquals(.5f, dualSplitRatio(Float.NaN), .001f)
-        assertEquals(BrowserPane.B, dualCollapseTarget(.1f))
-        assertEquals(BrowserPane.A, dualCollapseTarget(.9f))
-        assertNull(dualCollapseTarget(.5f))
-    }
 }

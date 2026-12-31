@@ -77,8 +77,9 @@ UI = {
         "passiveBackAndFiltersStayIndependentAcrossSwitchesAndDisable",
         "realIndependentFoldersOwnTheirSelectionAndPasteDestination",
     },
-    "DualLayoutInstrumentedTest": {
-        "ordinaryToolbarAndGlobalChipsSurviveSwitchResizeAndBothEdgeFolds",
+    "SwipeSpacesInstrumentedTest": {
+        "swipesKeepBothFullScreenPathsAndSearchIndependent",
+        "selectionPreventsPageSwitchButSharedClipboardSurvivesIt",
     },
     "SiftBrowserInstrumentedTest": {
         "exclusionAppliesToOrdinarySearchInBothPanesButNotBrowsing",

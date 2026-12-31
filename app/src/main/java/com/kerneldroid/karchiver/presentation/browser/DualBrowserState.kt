@@ -19,11 +19,6 @@ internal data class BrowserRenderState(val state: BrowserUiState, val pair: Dual
 }
 
 
-/** The main toolbar is attached to the physical first pane while both panes
- * are displayed. A single/folded pane owns the toolbar regardless of its id. */
-internal fun dualToolbarPane(active: BrowserPane, expanded: Boolean): BrowserPane =
-    if (expanded) BrowserPane.A else active
-
 internal fun DualBrowserState.snapshotFor(pane: BrowserPane, current: BrowserUiState): BrowserUiState? =
     if (pane == active) current else inactive
 
@@ -95,48 +90,3 @@ internal fun BrowserUiState.samePaneListing(other: BrowserUiState): Boolean =
         systemBrowsing == other.systemBrowsing
 
 internal data class PaneSelectionProof(val generation: Long, val path: File, val selected: Set<String>)
-
-internal const val DUAL_SPLIT_MIN = 0.30f
-internal const val DUAL_SPLIT_MAX = 0.70f
-internal fun dualSplitRatio(request: Float, minimum: Float = DUAL_SPLIT_MIN): Float {
-    val min = minimum.coerceIn(DUAL_SPLIT_MIN, 0.5f)
-    return if (request.isFinite()) request.coerceIn(min, 1f - min) else 0.5f
-}
-
-internal fun dualCollapseTarget(request: Float): BrowserPane? = when {
-    request <= 0.18f -> BrowserPane.B
-    request >= 0.82f -> BrowserPane.A
-    else -> null
-}
-
-
-internal data class DualPaneMetrics(val horizontal: Boolean, val canExpand: Boolean, val minRatio: Float)
-
-/** Use constrained content size after the app bar/insets, not device size or orientation. */
-internal fun dualPaneMetrics(width: Float, height: Float, fontScale: Float): DualPaneMetrics {
-    val font = fontScale.coerceAtLeast(1f)
-    val horizontal = width >= 680f * font.coerceAtMost(1.4f) && height >= 224f * font
-    val minimum = if (horizontal) 260f * font.coerceAtMost(1.4f) else 190f * font
-    val available = ((if (horizontal) width else height) - 48f).coerceAtLeast(1f)
-    val crossAxis = if (horizontal) height else width
-    // Keep real 48dp targets and at least 32dp of usable resize travel. At the
-    // exact two-pane minimum a divider would appear movable but remain fixed.
-    return DualPaneMetrics(horizontal, available >= minimum * 2f + 32f && crossAxis >= 144f,
-        (minimum / available).coerceIn(DUAL_SPLIT_MIN, 0.5f))
-}
-
-
-/** After a constrained fold, wait for enough additional vertical clearance to
- * absorb the different main toolbar/breadcrumb height. An explicit dock tap
- * may retry at the normal minimum, but resize must not cause a fold/reopen loop. */
-internal fun dualCanAutoExpand(width: Float, height: Float, fontScale: Float, constrainedFold: Boolean): Boolean {
-    val metrics = dualPaneMetrics(width, height, fontScale)
-    if (!metrics.canExpand || !constrainedFold) return metrics.canExpand
-    val reserve = 56f * fontScale.coerceAtLeast(1f)
-    val restored = dualPaneMetrics(width, (height - reserve).coerceAtLeast(0f), fontScale)
-    return restored.canExpand && restored.horizontal == metrics.horizontal
-}
-
-internal const val DualInactiveFilesScrollTag = "dual-inactive-files-scroll"
-internal fun dualHasPassiveHeader(stoppedSearch: Boolean, partialAccess: Boolean): Boolean =
-    stoppedSearch || partialAccess
