@@ -143,6 +143,11 @@ pub(crate) fn push_test_failure(
     reason: String,
 ) {
     if failures.len() < MAX_TEST_FAILURES {
+        #[cfg(feature = "isolated-zip-inspection")]
+        let (name, reason) = (
+            inspection::bound_diagnostic(name),
+            inspection::bound_diagnostic(reason),
+        );
         failures.push(TestFailure { name, reason });
     }
 }

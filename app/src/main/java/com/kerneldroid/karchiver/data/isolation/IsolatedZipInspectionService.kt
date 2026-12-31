@@ -33,6 +33,9 @@ class IsolatedZipInspectionService : Service() {
             archive: ParcelFileDescriptor?,
             nameHint: String?,
             password: ByteArray?,
+            operation: Int,
+            entryName: String?,
+            maxBytes: Long,
             callback: IArchiveInspectionCallback?
         ) {
             if (!ownerCalling()) {
@@ -51,10 +54,18 @@ class IsolatedZipInspectionService : Service() {
                 return
             }
 
+            val request = try {
+                ArchiveInspectionOperation.fromRequest(operation, entryName, maxBytes)
+            } catch (failure: IsolatedInspectionException) {
+                runCatching { archive.close() }
+                password.fill(0)
+                runCatching { callback.onResult(failure.status.code, null) }
+                return
+            }
             try {
                 Thread({
                     try {
-                        archive.use { runInspection(it, nameHint, password, callback) }
+                        archive.use { runInspection(it, nameHint, password, request, callback) }
                     } catch (_: Exception) {
                         sendFailure(callback)
                     } catch (_: LinkageError) {
@@ -80,6 +91,7 @@ class IsolatedZipInspectionService : Service() {
         archive: ParcelFileDescriptor,
         nameHint: String,
         password: ByteArray,
+        operation: ArchiveInspectionOperation,
         callback: IArchiveInspectionCallback
     ) {
         val before = ZipInspectionDescriptor.readOnlyRegular(archive)
@@ -100,7 +112,14 @@ class IsolatedZipInspectionService : Service() {
             check(memory.setProtect(OsConstants.PROT_READ or OsConstants.PROT_WRITE))
             val mapping = memory.mapReadWrite()
             val result = try {
-                RustBridge.inspectArchiveFd(archive.fd, nameHint, password, mapping)
+                if (operation.kind == ArchiveInspectionOperation.Kind.CATALOG) {
+                    RustBridge.inspectArchiveFd(archive.fd, nameHint, password, mapping)
+                } else {
+                    RustBridge.inspectArchiveOperationFd(
+                        archive.fd, nameHint, password, operation.kind.code,
+                        operation.entryName, operation.maxBytes, mapping
+                    )
+                }
             } finally {
                 password.fill(0)
                 SharedMemory.unmap(mapping)
@@ -108,7 +127,9 @@ class IsolatedZipInspectionService : Service() {
             val after = ZipInspectionDescriptor.readOnlyRegular(archive)
             if (after == null || !ZipInspectionDescriptor.unchanged(before, after)) {
                 callback.onResult(ArchiveInspectionStatus.INVALID.code, null)
-            } else if (result in ArchiveInspectionWire.HEADER_BYTES..ArchiveInspectionPolicy.MAX_RESULT_BYTES) {
+            } else if (result == 0 && operation.acceptsLength(result)) {
+                callback.onResult(0, null)
+            } else if (result > 0 && operation.acceptsLength(result)) {
                 // Drop the writable mapping BEFORE reducing protection. Android
                 // does not revoke rights on mappings already created.
                 check(memory.setProtect(OsConstants.PROT_READ))

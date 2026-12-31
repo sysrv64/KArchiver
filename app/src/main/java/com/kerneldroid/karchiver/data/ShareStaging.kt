@@ -39,6 +39,16 @@ internal object ShareStaging {
         return Files.createTempDirectory(verifiedRoot(cache).toPath(), "share-").toFile()
     }
 
+    /** The caller has allocated a fresh private share request. No grants or
+     * previous file contents are accepted for a new isolated handoff. */
+    fun requireEmptyRequest(cache: File, request: File) {
+        val root = verifiedRoot(cache)
+        check(request.name.startsWith("share-") && request.canonicalFile == request.absoluteFile &&
+            request.parentFile?.canonicalFile == root &&
+            Files.isDirectory(request.toPath(), LinkOption.NOFOLLOW_LINKS) &&
+            request.list()?.isEmpty() == true) { "Invalid empty share request" }
+    }
+
     private fun requestFor(cache: File, file: File): File? = runCatching {
         val root = verifiedRoot(cache)
         val parent = root.toPath()

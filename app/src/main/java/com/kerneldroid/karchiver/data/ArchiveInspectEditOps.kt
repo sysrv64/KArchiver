@@ -4,6 +4,10 @@ package com.kerneldroid.karchiver.data
 import com.kerneldroid.karchiver.data.elevation.ElevatedFS
 import com.kerneldroid.karchiver.data.elevation.elevatedUidFor
 import com.kerneldroid.karchiver.data.elevation.requireCaps
+import com.kerneldroid.karchiver.data.isolation.ArchiveInspectionOperation
+import com.kerneldroid.karchiver.data.isolation.ArchiveInspectionPolicy
+import com.kerneldroid.karchiver.data.isolation.ArchiveInspectionStatus
+import com.kerneldroid.karchiver.data.isolation.IsolatedInspectionException
 import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -188,6 +192,11 @@ internal suspend fun FileSystemRepository.testArchiveImpl(
     elevationMode: String,
     taskId: Long
 ): Result<TestReport> = withContext(Dispatchers.IO) {
+    if (isolatedArchiveInspectionEnabled()) {
+        return@withContext runCatchingCancellable {
+            verifyArchiveIsolated(archive, password, elevated, elevationMode)
+        }
+    }
     runCatching {
         normalTest(archive, password, taskId)
     }.recoverCatching { e ->
@@ -387,6 +396,79 @@ private fun parseSearchJson(json: String): List<ArchiveContentMatch> {
     return matches
 }
 
+/** A worker reply is advisory. Require the exact flat report schema before
+ * exposing a result; missing/default fields must never mean verification OK. */
+internal fun parseIsolatedTestReport(json: String): TestReport {
+    try {
+        require(json.length in 1..ArchiveInspectionOperation.MAX_VERIFY_REPORT_BYTES)
+        val reader = PreviewJsonScanner(json, strictStrings = true)
+        reader.expect('{')
+        val seen = HashSet<String>(5)
+        var ok: Boolean? = null
+        var entries: Int? = null
+        var totalSize: Long? = null
+        var passwordRequired: Boolean? = null
+        var failures: List<TestFailure>? = null
+        while (!reader.consumeIf('}')) {
+            val key = reader.readString()
+            require(seen.add(key))
+            reader.expect(':')
+            when (key) {
+                "ok" -> ok = reader.readRequiredBoolean()
+                "entries" -> entries = reader.readRequiredNonNegativeLong().also {
+                    require(it <= ArchiveInspectionPolicy.MAX_ENTRIES)
+                }.toInt()
+                "totalSize" -> totalSize = reader.readRequiredNonNegativeLong()
+                "passwordRequired" -> passwordRequired = reader.readRequiredBoolean()
+                "failures" -> {
+                    val items = ArrayList<TestFailure>()
+                    reader.expect('[')
+                    if (!reader.consumeIf(']')) {
+                        while (true) {
+                            require(items.size < 1_000)
+                            reader.expect('{')
+                            var name: String? = null
+                            var reason: String? = null
+                            repeat(2) { index ->
+                                val field = reader.readString()
+                                reader.expect(':')
+                                when (field) {
+                                    "name" -> { require(name == null); name = reader.readString() }
+                                    "reason" -> { require(reason == null); reason = reader.readString() }
+                                    else -> error("Invalid verification field")
+                                }
+                                if (index == 0) reader.expect(',')
+                            }
+                            reader.expect('}')
+                            items.add(TestFailure(requireNotNull(name), requireNotNull(reason)))
+                            if (reader.consumeIf(']')) break
+                            reader.expect(',')
+                        }
+                    }
+                    failures = items
+                }
+                else -> error("Invalid verification field")
+            }
+            if (reader.consumeIf('}')) break
+            reader.expect(',')
+            // Do not accept a trailing comma.
+            require(!reader.consumeIf('}'))
+        }
+        reader.requireEnd()
+        require(seen.size == 5)
+        val report = TestReport(requireNotNull(entries), requireNotNull(totalSize),
+            requireNotNull(failures), requireNotNull(passwordRequired))
+        require(ok == report.ok)
+        if (report.ok) require(report.totalSize <= 256L * 1024L * 1024L)
+        if (report.passwordRequired) throw IsolatedInspectionException(ArchiveInspectionStatus.PASSWORD_REQUIRED)
+        return report
+    } catch (typed: IsolatedInspectionException) {
+        throw typed
+    } catch (_: Exception) {
+        throw IsolatedInspectionException(ArchiveInspectionStatus.INVALID)
+    }
+}
+
 private fun parseTestJson(json: String): TestReport {
     val root = org.json.JSONObject(json)
     val array = root.optJSONArray("failures") ?: org.json.JSONArray()
@@ -436,7 +518,7 @@ internal fun parsePreviewJson(json: String): PreviewListing {
  * Avoids materializing intermediate DOM `JSONObject`/`JSONArray` trees on huge archives
  * and runs identically in JVM unit tests without `android.util.JsonReader` stubs.
  */
-private class PreviewJsonScanner(private val src: String) {
+private class PreviewJsonScanner(private val src: String, private val strictStrings: Boolean = false) {
     private var pos = 0
     private val len = src.length
     private val scratch = StringBuilder(64)
@@ -553,6 +635,7 @@ private class PreviewJsonScanner(private val src: String) {
                     else -> throw IllegalArgumentException("Invalid escape '\\$esc' at offset ${pos - 1}")
                 }
             } else {
+                if (strictStrings) require(c.code >= 0x20)
                 scratch.append(c)
             }
         }
@@ -574,6 +657,26 @@ private class PreviewJsonScanner(private val src: String) {
                 src.substring(start, pos)
             }
         }
+    }
+
+    fun readRequiredBoolean(): Boolean {
+        skipWs()
+        if (consumeLiteral("true")) return true
+        if (consumeLiteral("false")) return false
+        error("Invalid boolean")
+    }
+
+    fun readRequiredNonNegativeLong(): Long {
+        skipWs()
+        val start = pos
+        while (pos < len && src[pos] in '0'..'9') pos++
+        require(pos > start && (pos == start + 1 || src[start] != '0'))
+        return requireNotNull(src.substring(start, pos).toLongOrNull())
+    }
+
+    fun requireEnd() {
+        skipWs()
+        require(pos == len)
     }
 
     fun readBooleanOrDefault(defaultValue: Boolean): Boolean {

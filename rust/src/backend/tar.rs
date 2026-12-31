@@ -1080,6 +1080,8 @@ pub fn read_entry_bytes(
         archive_compressed,
         entry_name,
         max_bytes,
+        &Limits::default(),
+        false,
     )
 }
 
@@ -1095,6 +1097,8 @@ pub fn read_entry_bytes_from_file(
         archive_compressed,
         entry_name,
         max_bytes,
+        &Limits::default(),
+        false,
     )
 }
 
@@ -1103,15 +1107,17 @@ fn read_entry_bytes_with_reader(
     archive_compressed: u64,
     entry_name: &str,
     max_bytes: u64,
+    limits: &Limits,
+    isolated: bool,
 ) -> Result<Vec<u8>> {
     let target = trim_tar_name(&sanitize_entry_name(entry_name)?);
     if target.is_empty() {
         return Err(ArchiveError::invalid("empty entry name"));
     }
-    let limits = Limits::default();
-    let mut state = LimitState::new(&limits);
-    let outer = wrap_outer_stream(reader, archive_compressed, &limits);
+    let mut state = LimitState::new(limits);
+    let outer = wrap_outer_stream(reader, archive_compressed, limits);
     let mut tar = Archive::new(outer);
+    let mut selected = None;
     for entry in tar.entries().map_err(classify_io)? {
         check_cancelled()?;
         let entry = entry.map_err(classify_io)?;
@@ -1128,6 +1134,9 @@ fn read_entry_bytes_with_reader(
         state.begin_entry(&name, Some(declared))?;
         if trimmed != target {
             continue;
+        }
+        if isolated && selected.is_some() {
+            return Err(ArchiveError::invalid("ambiguous TAR entry"));
         }
         if entry.header().entry_type() == EntryType::Directory {
             return Err(ArchiveError::invalid("entry is a directory"));
@@ -1156,9 +1165,58 @@ fn read_entry_bytes_with_reader(
                 "entry '{target}' exceeds max {max_bytes} bytes"
             )));
         }
-        return Ok(buf);
+        if !isolated {
+            return Ok(buf);
+        }
+        if buf.len() as u64 != declared {
+            return Err(ArchiveError::invalid("isolated TAR member size mismatch"));
+        }
+        selected = Some(buf);
+    }
+    if isolated {
+        // Complete the outer compression stream before publishing selected
+        // bytes, including its final checksum/trailer, and reject duplicates.
+        let mut tail = tar.into_inner();
+        fast_copy(&mut tail, &mut io::sink()).map_err(classify_io)?;
+        if let Some(data) = selected {
+            return Ok(data);
+        }
     }
     Err(ArchiveError::invalid(format!("entry '{target}' not found")))
+}
+
+#[cfg(feature = "isolated-zip-inspection")]
+pub(crate) fn inspect_read_from_file(
+    file: File,
+    format: Format,
+    entry_name: &str,
+    max_bytes: u64,
+    limits: &Limits,
+) -> Result<Vec<u8>> {
+    let compressed = if format == Format::Tar {
+        0
+    } else {
+        file.metadata()?.len()
+    };
+    let reader =
+        open_tar_reader_source(super::inspection::InspectionReader::new(file), format, true)?;
+    read_entry_bytes_with_reader(reader, compressed, entry_name, max_bytes, limits, true)
+}
+
+#[cfg(feature = "isolated-zip-inspection")]
+pub(crate) fn inspect_test_from_file(
+    file: File,
+    format: Format,
+    limits: &Limits,
+) -> Result<TestReport> {
+    let compressed = if format == Format::Tar {
+        0
+    } else {
+        file.metadata()?.len()
+    };
+    let reader =
+        open_tar_reader_source(super::inspection::InspectionReader::new(file), format, true)?;
+    test_with_reader(reader, compressed, limits)
 }
 
 fn test_link_target(entry: &tar::Entry<'_, impl Read>, name: &str) -> Result<()> {

@@ -7,6 +7,7 @@ import com.kerneldroid.karchiver.data.archive.ArchivePassword
 import com.kerneldroid.karchiver.data.archive.withChars
 import com.kerneldroid.karchiver.data.FileSystemRepository
 import com.kerneldroid.karchiver.data.RustBridge
+import com.kerneldroid.karchiver.data.isolation.IsolatedInspectionException
 import com.kerneldroid.karchiver.data.elevation.ElevatedFS
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -177,6 +178,7 @@ internal class ArchivePreviewCoordinator(
 
     @StringRes
     private fun verifyMessage(e: Throwable): Int {
+        if (e is IsolatedInspectionException) return isolatedPreviewError(e.status)
         val msg = e.message ?: ""
         return when {
             msg.contains("0x3F", ignoreCase = true) ||

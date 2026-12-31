@@ -12,11 +12,17 @@ import com.kerneldroid.karchiver.data.elevation.ElevatedFS
 import com.kerneldroid.karchiver.data.elevation.RootEngine
 import com.kerneldroid.karchiver.data.elevation.elevatedUidFor
 import com.kerneldroid.karchiver.data.elevation.requireCaps
+import com.kerneldroid.karchiver.data.isolation.ArchiveInspectionPolicy
 import com.kerneldroid.karchiver.data.isolation.ArchiveInspectionStatus
 import com.kerneldroid.karchiver.data.isolation.IsolatedInspectionException
 import com.kerneldroid.karchiver.data.isolation.IsolatedZipInspector
+import com.kerneldroid.karchiver.data.isolation.ZipInspectionDescriptor
 import java.io.File
 import java.io.IOException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 
@@ -59,18 +65,118 @@ internal suspend fun FileSystemRepository.inspectArchiveThroughAuthorizedRoute(
     password: CharArray?,
     elevated: ElevatedFS?,
     elevationMode: String,
-): PreviewListing {
+): PreviewListing = withAuthorizedIsolatedArchive(archive, elevated, elevationMode) { descriptor ->
+    IsolatedZipInspector.inspectDescriptor(descriptor, archive.name, password)
+}
+
+/** A read operation receives only an already-authorized regular descriptor.
+ * Storage and parser lifetimes remain independent. */
+@TargetApi(29)
+internal suspend fun FileSystemRepository.readArchiveMemberIsolated(
+    archive: File,
+    entryName: String,
+    maxBytes: Long,
+    password: CharArray?,
+    elevated: ElevatedFS? = null,
+    elevationMode: String = "off",
+): ByteArray = withContext(Dispatchers.IO) {
+    check(isolatedArchiveInspectionEnabled())
+    withAuthorizedIsolatedArchive(archive, elevated, elevationMode, MAX_READ_STAGE_BYTES) { descriptor ->
+        IsolatedZipInspector.readEntryDescriptor(descriptor, archive.name, entryName, maxBytes, password)
+    }
+}
+
+@TargetApi(29)
+internal suspend fun FileSystemRepository.verifyArchiveIsolated(
+    archive: File,
+    password: CharArray?,
+    elevated: ElevatedFS?,
+    elevationMode: String,
+): TestReport {
+    check(isolatedArchiveInspectionEnabled())
+    return withAuthorizedIsolatedArchive(archive, elevated, elevationMode, MAX_READ_STAGE_BYTES) { descriptor ->
+        parseIsolatedTestReport(IsolatedZipInspector.verifyDescriptor(descriptor, archive.name, password))
+    }
+}
+
+/** Private handoff is a read operation. The app chooses the requested output
+ * name and publishes only bytes from a bounded member response. The isolated
+ * worker never sees a destination pathname or writable descriptor. */
+@TargetApi(29)
+internal suspend fun FileSystemRepository.stageArchiveMembersIsolated(
+    archive: File,
+    members: List<IsolatedHandoffMember>,
+    cache: File,
+    request: File,
+    password: CharArray?,
+    elevated: ElevatedFS?,
+    elevationMode: String,
+): Unit = withContext(Dispatchers.IO) {
+    check(isolatedArchiveInspectionEnabled())
+    ShareStaging.requireEmptyRequest(cache, request)
+    validateIsolatedHandoffMembers(members)
+    var complete = false
+    try {
+        withTimeoutOrNull(90_000L) {
+            withAuthorizedIsolatedArchive(archive, elevated, elevationMode, MAX_READ_STAGE_BYTES) { descriptor ->
+                val before = ZipInspectionDescriptor.readOnlyRegular(descriptor)
+                    ?: throw IsolatedInspectionException(ArchiveInspectionStatus.INVALID)
+                var remaining = MAX_ISOLATED_HANDOFF_BYTES
+                for (member in members) {
+                    currentCoroutineContext().ensureActive()
+                    val bytes = IsolatedZipInspector.readEntryDescriptor(
+                        descriptor, archive.name, member.archiveName,
+                        minOf(remaining, ArchiveInspectionPolicy.MAX_RESULT_BYTES.toLong()), password
+                    )
+                    try {
+                        currentCoroutineContext().ensureActive()
+                        if (bytes.size.toLong() != member.expectedSize || bytes.size.toLong() > remaining) {
+                            throw IsolatedInspectionException(ArchiveInspectionStatus.INVALID)
+                        }
+                        writeIsolatedHandoffMember(request, member.relativePath, bytes)
+                        remaining -= bytes.size.toLong()
+                    } finally {
+                        bytes.fill(0)
+                    }
+                }
+                val after = ZipInspectionDescriptor.readOnlyRegular(descriptor)
+                if (after == null || !ZipInspectionDescriptor.unchanged(before, after)) {
+                    throw IsolatedInspectionException(ArchiveInspectionStatus.INVALID)
+                }
+            }
+            true
+        } ?: throw IsolatedInspectionException(ArchiveInspectionStatus.TIMEOUT)
+        complete = true
+    } finally {
+        // A password retry starts with the same empty, private request.
+        // No URI is granted until the entire operation has returned success.
+        if (!complete) withContext(NonCancellable + Dispatchers.IO) {
+            request.listFiles()?.forEach { deleteSingle(it) }
+        }
+    }
+}
+
+private const val MAX_READ_STAGE_BYTES = 512L * 1024L * 1024L
+
+@TargetApi(29)
+private suspend fun <T> FileSystemRepository.withAuthorizedIsolatedArchive(
+    archive: File,
+    elevated: ElevatedFS?,
+    elevationMode: String,
+    maxStageBytes: Long = Long.MAX_VALUE,
+    operation: suspend (ParcelFileDescriptor) -> T,
+): T {
     check(Build.VERSION.SDK_INT >= 29)
     if (IsolatedArchiveSourcePolicy.explicitSplit(archive.name)) unsupportedSplit()
 
-    suspend fun inspect(pfd: ParcelFileDescriptor): PreviewListing = pfd.use {
+    suspend fun inspect(pfd: ParcelFileDescriptor): T = pfd.use {
         // The worker deliberately does not spool virtual documents, pipes, or
         // device nodes into its memory or filesystem. A provider must supply
         // an actual ordinary, read-only seekable descriptor.
         if (!OsConstants.S_ISREG(Os.fstat(it.fileDescriptor).st_mode)) {
             throw IsolatedInspectionException(ArchiveInspectionStatus.UNSUPPORTED)
         }
-        IsolatedZipInspector.inspectDescriptor(it, archive.name, password)
+        operation(it)
     }
 
     suspend fun fromSaf(): ParcelFileDescriptor? {
@@ -90,7 +196,7 @@ internal suspend fun FileSystemRepository.inspectArchiveThroughAuthorizedRoute(
             // Fixed companion probes avoid scanning huge directories in the
             // UI path. The worker independently validates single-volume ZIP.
             rejectKnownClassicCompanions(archive)
-            return inspectOwnedLocal(pfd, archive.name, password)
+            return operation(pfd)
         }
     }
 
@@ -110,13 +216,20 @@ internal suspend fun FileSystemRepository.inspectArchiveThroughAuthorizedRoute(
     if (engine !== RootEngine) throw IOException("Cannot obtain a read-only archive descriptor")
     val cache = tempDir ?: throw IOException("Private archive staging is unavailable")
     return withArchiveInputSlot(cache, archive.name) { staged ->
-        if (!stageElevatedArchiveInput(engine, archive, staged)) {
-            throw IOException("Cannot stage archive through its authorized storage route")
+        val copied = if (maxStageBytes == Long.MAX_VALUE) {
+            stageElevatedArchiveInput(engine, archive, staged)
+        } else {
+            // Respect the existing private staging route and its free-space
+            // reserve, with a stricter cap for member reading/verification.
+            val parent = staged.parentFile ?: throw IOException("Private staging directory unavailable")
+            val available = (parent.usableSpace - 16L * 1024L * 1024L).coerceAtLeast(0L)
+            RootEngine.stageFileForAppRead(archive, staged, minOf(available, maxStageBytes))
         }
+        if (!copied) throw IOException("Cannot stage archive through its authorized storage route")
         currentCoroutineContext().ensureActive()
         val source = openLocalInspectionSource(staged)
             ?: throw IOException("Cannot open privately staged archive")
-        source.use { inspectOwnedLocal(it, archive.name, password) }
+        source.use { operation(it) }
     }
 }
 
@@ -128,10 +241,6 @@ private fun kotlin.coroutines.CoroutineContext.ensureActiveOrClose(pfd: ParcelFi
         throw e
     }
 }
-
-@TargetApi(29)
-private suspend fun inspectOwnedLocal(pfd: ParcelFileDescriptor, name: String, password: CharArray?): PreviewListing =
-    IsolatedZipInspector.inspectDescriptor(pfd, name, password)
 
 private fun sameInspectionSource(a: StructStat, b: StructStat): Boolean =
     a.st_dev == b.st_dev && a.st_ino == b.st_ino

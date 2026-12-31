@@ -59,6 +59,16 @@ object RustBridge {
     @JvmStatic external fun listArchiveDetailedFd(fd: Int, nameHint: String): String
     /** Writes a bounded binary metadata frame into a direct buffer; negative return is a typed failure. */
     @JvmStatic external fun inspectArchiveFd(fd: Int, nameHint: String, password: ByteArray, output: java.nio.ByteBuffer): Int
+    /** Reads one member or verification report into a direct buffer; zero is valid member length. */
+    @JvmStatic external fun inspectArchiveOperationFd(
+        fd: Int,
+        nameHint: String,
+        password: ByteArray,
+        operation: Int,
+        entryName: String,
+        maxBytes: Long,
+        output: java.nio.ByteBuffer
+    ): Int
     @JvmStatic external fun listArchiveDetailedWithPasswordFd(fd: Int, password: ByteArray, nameHint: String): String
     @JvmStatic external fun testArchiveFd(taskId: Long, fd: Int, nameHint: String): String
     @JvmStatic external fun testArchiveWithPasswordFd(taskId: Long, fd: Int, password: ByteArray, nameHint: String): String

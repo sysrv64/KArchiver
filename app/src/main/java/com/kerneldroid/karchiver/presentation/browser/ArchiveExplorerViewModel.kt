@@ -9,6 +9,11 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.kerneldroid.karchiver.R
 import com.kerneldroid.karchiver.data.isolation.IsolatedInspectionException
+import com.kerneldroid.karchiver.data.isolation.ArchiveInspectionStatus
+import com.kerneldroid.karchiver.data.IsolatedHandoffMember
+import com.kerneldroid.karchiver.data.MAX_ISOLATED_HANDOFF_MEMBERS
+import com.kerneldroid.karchiver.data.stageArchiveMembersIsolated
+import com.kerneldroid.karchiver.data.runCatchingCancellable
 import com.kerneldroid.karchiver.data.lowspace.moltPrivateJournalDirectory
 import com.kerneldroid.karchiver.data.lowspace.MoltMutationDenied
 import com.kerneldroid.karchiver.data.lowspace.withMoltFileMutation
@@ -742,37 +747,83 @@ class ArchiveExplorerViewModel(
     suspend fun extractAll(destDir: File): Boolean =
         extractWithRetry(null, destDir, R.string.archive_extract_archive_failed)
 
-    private suspend fun extractWithRetry(paths: List<String>?, destDir: File, @StringRes fallback: Int): Boolean {
-        if (operationUnavailable()) return false
-        _state.value = _state.value.copy(isLoading = true, error = null)
-        try {
-            while (true) {
-                val result = runHeavyOp(withTaskId = true) { taskId ->
-                    withMoltOrdinaryExtraction(appCtx?.moltPrivateJournalDirectory(), archive, destDir) {
+    /** Only the user-chosen external handoff uses this small-file read path.
+     * Ordinary extraction, tree copy and compression retain their mutation owner. */
+    internal suspend fun stageIsolatedHandoff(paths: List<String>, destDir: File): Boolean =
+        withArchivePasswordRetry(R.string.archive_extract_entries_failed) {
+            runHeavyOp(withTaskId = false) {
+                withMoltOrdinaryExtraction(appCtx?.moltPrivateJournalDirectory(), archive, destDir) {
+                    runCatchingCancellable {
+                        val cache = appCtx?.cacheDir
+                            ?: throw IsolatedInspectionException(ArchiveInspectionStatus.UNAVAILABLE)
+                        if (paths.isEmpty() || paths.size > MAX_ISOLATED_HANDOFF_MEMBERS) {
+                            throw IsolatedInspectionException(ArchiveInspectionStatus.LIMIT)
+                        }
+                        val entries = cachedListing?.entries
+                            ?: throw IsolatedInspectionException(ArchiveInspectionStatus.INVALID)
+                        val members = withContext(Dispatchers.Default) {
+                            val requested = paths.map(::normalizeArchiveEntryPath)
+                            if (requested.any(String::isEmpty) || requested.toSet().size != requested.size) {
+                                throw IsolatedInspectionException(ArchiveInspectionStatus.INVALID)
+                            }
+                            val matching = entries.groupBy { normalizeArchiveEntryPath(it.name) }
+                            requested.map { path ->
+                                val member = matching[path]?.singleOrNull()
+                                    ?: throw IsolatedInspectionException(ArchiveInspectionStatus.INVALID)
+                                if (member.isDir) throw IsolatedInspectionException(ArchiveInspectionStatus.UNSUPPORTED)
+                                IsolatedHandoffMember(member.name, path, member.size)
+                            }
+                        }
                         currentPassword.withChars { chars ->
-                            repo.extract(
-                                archive = archive,
-                                destDir = destDir,
-                                elevated = elevationEngineFor(elevationMode),
-                                elevationMode = elevationMode,
-                                onlyNames = paths,
-                                taskId = taskId,
-                                passwordChars = chars
+                            repo.stageArchiveMembersIsolated(
+                                archive, members, cache, destDir, chars,
+                                elevationEngineFor(elevationMode), elevationMode
                             )
                         }
                     }
                 }
-                val error = result.exceptionOrNull() ?: return true
+            }
+        }
+
+    private suspend fun extractWithRetry(paths: List<String>?, destDir: File, @StringRes fallback: Int): Boolean =
+        withArchivePasswordRetry(fallback) {
+            runHeavyOp(withTaskId = true) { taskId ->
+                withMoltOrdinaryExtraction(appCtx?.moltPrivateJournalDirectory(), archive, destDir) {
+                    currentPassword.withChars { chars ->
+                        repo.extract(
+                            archive = archive,
+                            destDir = destDir,
+                            elevated = elevationEngineFor(elevationMode),
+                            elevationMode = elevationMode,
+                            onlyNames = paths,
+                            taskId = taskId,
+                            passwordChars = chars
+                        )
+                    }
+                }
+            }
+        }
+
+    private suspend fun withArchivePasswordRetry(
+        @StringRes fallback: Int,
+        operation: suspend () -> Result<Unit>,
+    ): Boolean {
+        if (operationUnavailable()) return false
+        _state.value = _state.value.copy(isLoading = true, error = null)
+        try {
+            while (true) {
+                val error = operation().exceptionOrNull() ?: return true
                 val kind = if (isCancellationFailure(error)) PasswordErrorKind.NONE else classifyPasswordError(error)
+                val message = if (error is IsolatedInspectionException) isolatedPreviewError(error.status) else fallback
                 if (kind == PasswordErrorKind.NONE) {
-                    handleFailure(error, fallback)
+                    handleFailure(error, message)
                     return false
                 }
                 // Resume the original caller, including its staged files and
-                // follow-up copy/share/cut/compress work, after the password prompt.
+                // follow-up work, after the password prompt.
                 val answer = CompletableDeferred<Boolean>()
                 pendingExtractPassword = answer
-                handleFailure(error, fallback)
+                handleFailure(error, message)
                 val submitted = try { answer.await() } finally { pendingExtractPassword = null }
                 if (!submitted) return false
                 _state.value = _state.value.copy(isLoading = true, passwordPromptError = null, error = null)

@@ -23,9 +23,9 @@ use crate::content_search::Scanner;
 use crate::error::{ArchiveError, Result, classify_io};
 use crate::format::Format;
 use crate::io_util::{
-    IO_BUF_CAP, fast_copy, worker_threads,
-    AtomicFile, LimitState, LimitedReader, Limits, PendingOutput, check_cancelled,
-    finish_bufwriter, progress_reset, reject_symlink_ancestors, safe_join, set_file_mode,
+    AtomicFile, IO_BUF_CAP, LimitState, LimitedReader, Limits, PendingOutput, check_cancelled,
+    fast_copy, finish_bufwriter, progress_reset, reject_symlink_ancestors, safe_join,
+    set_file_mode, worker_threads,
 };
 
 mod lz4;
@@ -102,7 +102,10 @@ pub fn compress(
     progress_reset(md.len());
     check_cancelled()?;
     let allowance = state.allowance(Some(md.len()));
-    let mut limited = LimitedReader::new(BufReader::with_capacity(IO_BUF_CAP, File::open(src)?), allowance);
+    let mut limited = LimitedReader::new(
+        BufReader::with_capacity(IO_BUF_CAP, File::open(src)?),
+        allowance,
+    );
     let buf = BufWriter::with_capacity(IO_BUF_CAP, out);
 
     match format {
@@ -146,7 +149,15 @@ pub fn compress(
 }
 
 fn open_decoder_from_file(file: File, format: Format) -> Result<Box<dyn Read>> {
-    let buffered = BufReader::with_capacity(IO_BUF_CAP, file);
+    open_decoder_source(file, format, false)
+}
+
+fn open_decoder_source<R: Read + 'static>(
+    source: R,
+    format: Format,
+    isolated: bool,
+) -> Result<Box<dyn Read>> {
+    let buffered = BufReader::with_capacity(IO_BUF_CAP, source);
     let reader: Box<dyn Read> = match format {
         Format::Gzip => Box::new(crate::io_util::FuseErrorReader::new(MultiGzDecoder::new(
             buffered,
@@ -155,11 +166,23 @@ fn open_decoder_from_file(file: File, format: Format) -> Result<Box<dyn Read>> {
             buffered,
         ))),
         Format::Xz => Box::new(crate::io_util::FuseErrorReader::new(
-            XzReader::new_mem_limit(buffered, true, crate::io_util::XZ_MAX_DECODER_KIB),
+            XzReader::new_mem_limit(
+                buffered,
+                true,
+                if isolated {
+                    crate::io_util::XZ_MAX_DECODER_KIB.min(64 * 1024)
+                } else {
+                    crate::io_util::XZ_MAX_DECODER_KIB
+                },
+            ),
         )),
-        Format::Zstd => Box::new(crate::io_util::FuseErrorReader::new(ZstdDecoder::new(
-            buffered,
-        )?)),
+        Format::Zstd => {
+            let mut decoder = ZstdDecoder::new(buffered)?;
+            if isolated {
+                decoder.window_log_max(26)?;
+            }
+            Box::new(crate::io_util::FuseErrorReader::new(decoder))
+        }
         Format::Lz4 => Box::new(crate::io_util::FuseErrorReader::new(open_lz4(buffered)?)),
         other => {
             return Err(ArchiveError::Unsupported(format!(
@@ -209,9 +232,7 @@ fn extract_with_reader(
     let mut state = LimitState::new(limits);
     state.begin_entry(&name, None)?;
     check_cancelled()?;
-    let allowance = state
-        .allowance(None)
-        .min(state.ratio_allowance(compressed));
+    let allowance = state.allowance(None).min(state.ratio_allowance(compressed));
     let mut limited = LimitedReader::new(reader, allowance);
     let (pending, file) = PendingOutput::new(&out)?;
     let mut writer = BufWriter::with_capacity(IO_BUF_CAP, file);
@@ -357,7 +378,7 @@ pub fn read_entry_bytes(
     }
     let compressed = std::fs::metadata(archive).map(|m| m.len()).unwrap_or(0);
     let reader = open_decoder(archive, format)?;
-    read_entry_bytes_with_reader(reader, &expected, compressed, max_bytes)
+    read_entry_bytes_with_reader(reader, &expected, compressed, max_bytes, &Limits::default())
 }
 
 pub fn read_entry_bytes_from_file(
@@ -378,7 +399,7 @@ pub fn read_entry_bytes_from_file(
     }
     let compressed = file.metadata().map(|m| m.len()).unwrap_or(0);
     let reader = open_decoder_from_file(file, format)?;
-    read_entry_bytes_with_reader(reader, &expected, compressed, max_bytes)
+    read_entry_bytes_with_reader(reader, &expected, compressed, max_bytes, &Limits::default())
 }
 
 fn read_entry_bytes_with_reader(
@@ -386,14 +407,12 @@ fn read_entry_bytes_with_reader(
     name: &str,
     compressed: u64,
     max_bytes: u64,
+    limits: &Limits,
 ) -> Result<Vec<u8>> {
     check_cancelled()?;
-    let limits = Limits::default();
-    let mut state = LimitState::new(&limits);
+    let mut state = LimitState::new(limits);
     state.begin_entry(name, None)?;
-    let allowance = state
-        .allowance(None)
-        .min(state.ratio_allowance(compressed));
+    let allowance = state.allowance(None).min(state.ratio_allowance(compressed));
     let cap = max_bytes.min(allowance).saturating_add(1);
     let mut limited = LimitedReader::without_progress(reader, cap);
     let mut buf = Vec::new();
@@ -446,9 +465,7 @@ fn test_with_reader(
     let mut state = LimitState::new(limits);
     state.begin_entry(&name, None)?;
     check_cancelled()?;
-    let allowance = state
-        .allowance(None)
-        .min(state.ratio_allowance(compressed));
+    let allowance = state.allowance(None).min(state.ratio_allowance(compressed));
     let mut limited = LimitedReader::new(reader, allowance);
     let mut sink = io::sink();
     match fast_copy(&mut limited, &mut sink).map_err(classify_io) {
@@ -500,5 +517,35 @@ pub fn test_from_file(file: File, format: Format, limits: &Limits) -> Result<Tes
     let name = output_name_opt(None)?;
     let compressed = file.metadata().map(|m| m.len()).unwrap_or(0);
     let reader = open_decoder_from_file(file, format)?;
+    test_with_reader(reader, name, compressed, limits)
+}
+
+#[cfg(feature = "isolated-zip-inspection")]
+pub(crate) fn inspect_read_from_file(
+    file: File,
+    format: Format,
+    entry_name: &str,
+    max_bytes: u64,
+    limits: &Limits,
+) -> Result<Vec<u8>> {
+    let expected = output_name_opt(None)?;
+    let target = crate::io_util::sanitize_entry_name(entry_name)?;
+    if target.trim_matches('/') != expected.trim_matches('/') {
+        return Err(ArchiveError::invalid("entry not found"));
+    }
+    let compressed = file.metadata()?.len();
+    let reader = open_decoder_source(super::inspection::InspectionReader::new(file), format, true)?;
+    read_entry_bytes_with_reader(reader, &expected, compressed, max_bytes, limits)
+}
+
+#[cfg(feature = "isolated-zip-inspection")]
+pub(crate) fn inspect_test_from_file(
+    file: File,
+    format: Format,
+    limits: &Limits,
+) -> Result<TestReport> {
+    let name = output_name_opt(None)?;
+    let compressed = file.metadata()?.len();
+    let reader = open_decoder_source(super::inspection::InspectionReader::new(file), format, true)?;
     test_with_reader(reader, name, compressed, limits)
 }

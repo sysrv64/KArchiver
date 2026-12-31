@@ -1,6 +1,6 @@
-//! Bounded metadata-only inspection of one already-open read-only archive.
+//! Bounded read-only inspection of one already-open archive.
 //!
-//! No path resolution, temporary files, extraction, or output handles. The
+//! No path resolution, temporary files, filesystem extraction, or output files. The
 //! existing format backends remain the parsing authority. This layer supplies
 //! stricter resource admission and a small binary result for the worker IPC.
 
@@ -20,6 +20,49 @@ pub const MAX_HINT_BYTES: usize = 4096;
 pub(crate) const MAX_METADATA_BYTES: u64 = 8 * 1024 * 1024;
 pub(crate) const MAX_READ_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_TAR_SCAN_BYTES: u64 = 512 * 1024 * 1024;
+pub const OP_MEMBER: i32 = 1;
+pub const OP_VERIFY: i32 = 2;
+const MAX_OPERATION_ENTRY_BYTES: u64 = 128 * 1024 * 1024;
+const MAX_OPERATION_TOTAL_BYTES: u64 = 256 * 1024 * 1024;
+
+fn operation_limits() -> Limits {
+    Limits {
+        max_entries: MAX_ENTRIES,
+        max_entry_size: MAX_OPERATION_ENTRY_BYTES,
+        max_total_size: MAX_OPERATION_TOTAL_BYTES,
+        read_budget: MAX_OPERATION_TOTAL_BYTES,
+        max_compression_ratio: Limits::default().max_compression_ratio,
+    }
+}
+
+// Keep existing verifier diagnostics useful without retaining arbitrarily long
+// repeated names/reasons produced by untrusted metadata. Ordinary verification
+// semantics are unchanged outside this thread-local scope.
+thread_local! { static BOUNDED_DIAGNOSTICS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+struct DiagnosticGuard(bool);
+impl DiagnosticGuard {
+    fn enter() -> Self {
+        Self(BOUNDED_DIAGNOSTICS.with(|c| c.replace(true)))
+    }
+}
+impl Drop for DiagnosticGuard {
+    fn drop(&mut self) {
+        BOUNDED_DIAGNOSTICS.with(|c| c.set(self.0));
+    }
+}
+pub(crate) fn bound_diagnostic(mut value: String) -> String {
+    if BOUNDED_DIAGNOSTICS.with(std::cell::Cell::get) && value.len() > 512 {
+        let mut end = 509;
+        while !value.is_char_boundary(end) {
+            end -= 1;
+        }
+        value.truncate(end);
+        value.push_str("...");
+        value.shrink_to_fit();
+    }
+    value
+}
+
 const MAGIC: u32 = 0x4b414932; // KAI2
 const VERSION: u8 = 2;
 const HEADER_BYTES: usize = 10;
@@ -192,8 +235,12 @@ fn tar_limits() -> Limits {
     }
 }
 
-/// Single-file descriptor only. The caller retains ownership of its FD.
-pub fn inspect_fd(fd: i32, name_hint: &str, password: &[u8], output: &mut [u8]) -> Result<usize> {
+/// Establish the same read-only, single-descriptor policy for every operation.
+fn prepare<'a>(
+    fd: i32,
+    name_hint: &str,
+    password: &'a [u8],
+) -> Result<(File, Format, Option<&'a str>)> {
     if !valid_name_hint(name_hint) {
         return Err(ArchiveError::invalid("invalid inspection name hint"));
     }
@@ -207,14 +254,19 @@ pub fn inspect_fd(fd: i32, name_hint: &str, password: &[u8], output: &mut [u8]) 
             "multipart descriptor inspection".into(),
         ));
     }
-    let mut budget = CatalogBudget::new(output.len())?;
     let mut file = read_only_file(fd)?;
-    let _hint = NameHintGuard::new(Some(name_hint.to_owned()));
     let head = io_util::read_head_from_reader(&mut file)?;
     file.seek(SeekFrom::Start(0))?;
     let format = format::detect_from_head(&head, Some(name_hint))?;
     validate_compressor_magic(format, &head)?;
-    let password = (!pw.is_empty()).then_some(pw);
+    Ok((file, format, (!pw.is_empty()).then_some(pw)))
+}
+
+/// Single-file descriptor only. The caller retains ownership of its FD.
+pub fn inspect_fd(fd: i32, name_hint: &str, password: &[u8], output: &mut [u8]) -> Result<usize> {
+    let mut budget = CatalogBudget::new(output.len())?;
+    let (file, format, password) = prepare(fd, name_hint, password)?;
+    let _hint = NameHintGuard::new(Some(name_hint.to_owned()));
     let listing = match format {
         Format::Zip => {
             super::zip::inspect_from_file(file, password.map(str::as_bytes), &mut budget)
@@ -238,6 +290,163 @@ pub fn inspect_fd(fd: i32, name_hint: &str, password: &[u8], output: &mut [u8]) 
         )),
     }?;
     write_listing(&listing, output)
+}
+
+/// Selected member bytes or a full bounded integrity report. No partial
+/// content/report is copied into the shared mapping on any failure.
+pub fn inspect_operation_fd(
+    fd: i32,
+    name_hint: &str,
+    password: &[u8],
+    operation: i32,
+    entry_name: &str,
+    max_bytes: u64,
+    output: &mut [u8],
+) -> Result<usize> {
+    if output.len() > MAX_RESULT_BYTES || max_bytes > output.len() as u64 {
+        return Err(ArchiveError::limit("inspection operation output capacity"));
+    }
+    match operation {
+        OP_MEMBER if !entry_name.is_empty() && entry_name.len() <= MAX_NAME_BYTES => {
+            io_util::sanitize_entry_name(entry_name)?;
+        }
+        OP_VERIFY if entry_name.is_empty() && max_bytes > 0 => {}
+        _ => return Err(ArchiveError::invalid("invalid inspection operation")),
+    }
+    let (file, format, password) = prepare(fd, name_hint, password)?;
+    let _hint = NameHintGuard::new(Some(name_hint.to_owned()));
+    let limits = operation_limits();
+    let data = match operation {
+        OP_MEMBER => match format {
+            Format::Zip => super::zip::inspect_read_from_file(
+                file,
+                entry_name,
+                password.map(str::as_bytes),
+                max_bytes,
+                &limits,
+            ),
+            Format::SevenZ => super::sevenz::inspect_read_from_file(
+                file, entry_name, password, max_bytes, &limits,
+            ),
+            Format::Rar => super::rar::inspect_read_from_file(
+                file,
+                entry_name,
+                password.map(str::as_bytes),
+                max_bytes,
+                &limits,
+            ),
+            f if f.is_tar() && password.is_none() => {
+                super::tar::inspect_read_from_file(file, f, entry_name, max_bytes, &limits)
+            }
+            f if f.is_single_stream() && password.is_none() => {
+                super::single::inspect_read_from_file(file, f, entry_name, max_bytes, &limits)
+            }
+            _ => Err(ArchiveError::Unsupported(
+                "password is not supported by this format".into(),
+            )),
+        }?,
+        OP_VERIFY => {
+            let _diagnostics = DiagnosticGuard::enter();
+            let report = match format {
+                Format::Zip => {
+                    super::zip::inspect_test_from_file(file, password.map(str::as_bytes), &limits)
+                }
+                Format::SevenZ => super::sevenz::inspect_test_from_file(file, password, &limits),
+                Format::Rar => {
+                    super::rar::inspect_test_from_file(file, password.map(str::as_bytes), &limits)
+                }
+                f if f.is_tar() && password.is_none() => {
+                    super::tar::inspect_test_from_file(file, f, &limits)
+                }
+                f if f.is_single_stream() && password.is_none() => {
+                    super::single::inspect_test_from_file(file, f, &limits)
+                }
+                _ => Err(ArchiveError::Unsupported(
+                    "password is not supported by this format".into(),
+                )),
+            }?;
+            encode_report(report, max_bytes as usize)?
+        }
+        _ => unreachable!("operation validated"),
+    };
+    io_util::check_cancelled()?;
+    if data.len() as u64 > max_bytes {
+        return Err(ArchiveError::limit("inspection operation result"));
+    }
+    output[..data.len()].copy_from_slice(&data);
+    Ok(data.len())
+}
+
+fn encode_report(report: super::TestReport, max: usize) -> Result<Vec<u8>> {
+    #[derive(serde::Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Dto<'a> {
+        ok: bool,
+        entries: usize,
+        total_size: u64,
+        failures: Vec<Failure<'a>>,
+        password_required: bool,
+    }
+    #[derive(serde::Serialize)]
+    struct Failure<'a> {
+        name: &'a str,
+        reason: &'a str,
+    }
+    struct BoundedWriter {
+        bytes: Vec<u8>,
+        max: usize,
+    }
+    impl io::Write for BoundedWriter {
+        fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+            if data.len() > self.max.saturating_sub(self.bytes.len()) {
+                return Err(io_util::limit_error());
+            }
+            self.bytes.extend_from_slice(data);
+            Ok(data.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    if report.password_required {
+        return Err(ArchiveError::password_required(
+            "archive requires a password",
+        ));
+    }
+    if report.entries > MAX_ENTRIES || report.total_size > MAX_OPERATION_TOTAL_BYTES {
+        return Err(ArchiveError::limit("inspection verification report budget"));
+    }
+    let dto = Dto {
+        ok: report.ok(),
+        entries: report.entries,
+        total_size: report.total_size,
+        failures: report
+            .failures
+            .iter()
+            .take(128)
+            .map(|f| Failure {
+                name: &f.name,
+                reason: &f.reason,
+            })
+            .chain((report.failures.len() > 128).then_some(Failure {
+                name: "",
+                reason: "Additional failure diagnostics omitted.",
+            }))
+            .collect(),
+        password_required: false,
+    };
+    let mut output = BoundedWriter {
+        bytes: Vec::new(),
+        max: max.min(1024 * 1024),
+    };
+    serde_json::to_writer(&mut output, &dto).map_err(|e| {
+        if e.to_string().contains(crate::error::LIMIT_MARKER) {
+            ArchiveError::limit("inspection verification result")
+        } else {
+            ArchiveError::backend(e)
+        }
+    })?;
+    Ok(output.bytes)
 }
 
 fn read_only_file(fd: i32) -> Result<File> {

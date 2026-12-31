@@ -113,6 +113,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.text.input.TextFieldState
 import com.kerneldroid.karchiver.data.safeFileProviderUri
 import com.kerneldroid.karchiver.data.ShareStaging
+import com.kerneldroid.karchiver.data.isolatedArchiveInspectionEnabled
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -394,7 +395,13 @@ fun ArchiveExplorerRoute(
                 }
             }
             val dir = checkNotNull(request)
-            if (!vm.extractPaths(paths, dir)) return null
+            val handoff = tag == "open" || tag == "openwith" || tag == "share"
+            val staged = if (handoff && isolatedArchiveInspectionEnabled()) {
+                vm.stageIsolatedHandoff(paths, dir)
+            } else {
+                vm.extractPaths(paths, dir)
+            }
+            if (!staged) return null
             keep = true
             return dir
         } catch (e: CancellationException) {
@@ -932,7 +939,7 @@ fun ArchiveExplorerRoute(
                         style = MaterialTheme.typography.bodyMedium,
                         modifier = Modifier.weight(1f)
                     )
-                    if (!state.isLoading && canRetryIsolatedPreview(state.error)) {
+                    if (!state.isLoading && !state.listingAvailable && canRetryIsolatedPreview(state.error)) {
                         TextButton(onClick = vm::refresh) {
                             Text(stringResource(R.string.action_retry))
                         }

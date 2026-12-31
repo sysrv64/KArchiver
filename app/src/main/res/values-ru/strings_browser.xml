@@ -344,9 +344,9 @@
     <string name="swipe_spaces_position">Пространство %1$d из %2$d</string>
     <string name="swipe_spaces_position_short">%1$d/%2$d</string>
     <string name="browser_isolation_invalid">Не удалось проверить этот архив при изолированном чтении.</string>
-    <string name="browser_isolation_limit">Архив превышает лимиты изолированного предпросмотра.</string>
-    <string name="browser_isolation_unsupported">Для изолированного предпросмотра нужен поддерживаемый однотомный архив с произвольным доступом.</string>
-    <string name="browser_isolation_failed">Изолированный предпросмотр не удался. Автоматический повтор другим обработчиком не выполнялся.</string>
+    <string name="browser_isolation_limit">Архив превышает лимиты изолированной операции.</string>
+    <string name="browser_isolation_unsupported">Для изолированной операции нужен поддерживаемый однотомный архив с произвольным доступом.</string>
+    <string name="browser_isolation_failed">Изолированная операция не удалась. Автоматический повтор другим обработчиком не выполнялся.</string>
     <string name="browser_isolation_busy">Инспекция архивов занята. Повторите попытку.</string>
     <string name="browser_isolation_timeout">Истекло время ожидания инспекции архива.</string>
     <string name="browser_isolation_unavailable">Изолированная инспекция архивов недоступна.</string>

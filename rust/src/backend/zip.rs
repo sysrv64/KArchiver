@@ -713,6 +713,15 @@ fn check_zip_lzma_memory<R: Read + Seek>(
     index: usize,
     name: &str,
 ) -> Result<()> {
+    check_zip_lzma_memory_capped(zip, index, name, XZ_MAX_DECODER_KIB)
+}
+
+fn check_zip_lzma_memory_capped<R: Read + Seek>(
+    zip: &mut ZipArchive<R>,
+    index: usize,
+    name: &str,
+    max_kib: u32,
+) -> Result<()> {
     let mut raw = zip.by_index_raw(index).map_err(ArchiveError::backend)?;
     if raw.compression() != CompressionMethod::Lzma || raw.encrypted() {
         return Ok(());
@@ -735,9 +744,9 @@ fn check_zip_lzma_memory<R: Read + Seek>(
     let mem_kib = lzma_rust2::lzma_get_memory_usage_by_props(dict_size, props).map_err(|e| {
         ArchiveError::invalid(format!("entry '{name}' has invalid LZMA props: {e}"))
     })?;
-    if mem_kib > XZ_MAX_DECODER_KIB {
+    if mem_kib > max_kib {
         return Err(ArchiveError::limit(format!(
-            "entry '{name}' LZMA decoder requires {mem_kib} KiB, over limit {XZ_MAX_DECODER_KIB} KiB"
+            "entry '{name}' LZMA decoder requires {mem_kib} KiB, over limit {max_kib} KiB"
         )));
     }
     Ok(())
@@ -1293,18 +1302,16 @@ pub fn list_detailed_from_file(file: File, password: Option<&[u8]>) -> Result<Pr
 }
 
 #[cfg(feature = "isolated-zip-inspection")]
-pub(crate) fn inspect_from_file(
+fn open_inspection_archive(
     file: File,
-    password: Option<&[u8]>,
-    budget: &mut super::inspection::CatalogBudget,
-) -> Result<PreviewListing> {
+) -> Result<ZipArchive<BufReader<super::inspection::InspectionReader>>> {
     let (file, count, directory) = crate::sift::admit_inspection(file)?;
     let cfg = ::zip::read::Config {
         archive_offset: ::zip::read::ArchiveOffset::Known(0),
     };
     let reader =
         BufReader::with_capacity(IO_BUF_CAP, super::inspection::InspectionReader::new(file));
-    let mut archive = ZipArchive::with_config(cfg, reader).map_err(|e| match e {
+    let archive = ZipArchive::with_config(cfg, reader).map_err(|e| match e {
         ZipError::Io(e) => classify_io(e),
         other => map_open_err(other),
     })?;
@@ -1314,12 +1321,99 @@ pub(crate) fn inspect_from_file(
     {
         return Err(ArchiveError::invalid("ambiguous ZIP catalog"));
     }
+    Ok(archive)
+}
+
+#[cfg(feature = "isolated-zip-inspection")]
+pub(crate) fn inspect_from_file(
+    file: File,
+    password: Option<&[u8]>,
+    budget: &mut super::inspection::CatalogBudget,
+) -> Result<PreviewListing> {
+    let mut archive = open_inspection_archive(file)?;
     if let Some(pw) = password.filter(|p| !p.is_empty()) {
         verify_zip_password_checked(&mut archive, Some(pw), true)?;
     }
     detailed_entries_checked(&archive, super::inspection::MAX_ENTRIES, |entry| {
         budget.check(entry)
     })
+}
+
+#[cfg(feature = "isolated-zip-inspection")]
+fn admit_inspection_member<R: Read + Seek>(
+    archive: &mut ZipArchive<R>,
+    index: usize,
+) -> Result<()> {
+    let entry = archive
+        .by_index_data(index)
+        .map_err(ArchiveError::backend)?;
+    let method = entry.compression();
+    let name = catalog_name(&entry).into_owned();
+    let encrypted = entry.encrypted();
+    match method {
+        CompressionMethod::Stored | CompressionMethod::Deflated | CompressionMethod::Bzip2 => {
+            Ok(())
+        }
+        CompressionMethod::Lzma if !encrypted => {
+            check_zip_lzma_memory_capped(archive, index, &name, XZ_MAX_DECODER_KIB.min(64 * 1024))
+        }
+        _ => Err(ArchiveError::Unsupported(
+            "isolated ZIP codec has no independent decoder bound".into(),
+        )),
+    }
+}
+
+#[cfg(feature = "isolated-zip-inspection")]
+pub(crate) fn inspect_read_from_file(
+    file: File,
+    entry_name: &str,
+    password: Option<&[u8]>,
+    max_bytes: u64,
+    limits: &Limits,
+) -> Result<Vec<u8>> {
+    let compressed = file.metadata()?.len();
+    let mut archive = open_inspection_archive(file)?;
+    let target = trim_name(&sanitize_entry_name(entry_name)?);
+    let mut found = None;
+    for i in 0..archive.len() {
+        check_cancelled()?;
+        let entry = archive.by_index_data(i).map_err(ArchiveError::backend)?;
+        if trim_name(&catalog_name(&entry)) == target {
+            if found.is_some() {
+                return Err(ArchiveError::invalid("ambiguous ZIP entry"));
+            }
+            if entry.is_dir() || entry.is_symlink() {
+                return Err(ArchiveError::invalid("entry is not a regular file"));
+            }
+            let declared = entry.size();
+            if declared > max_bytes || declared > limits.max_entry_size {
+                return Err(ArchiveError::limit("isolated ZIP member output"));
+            }
+            found = Some((i, declared));
+        }
+    }
+    let (index, declared) = found.ok_or_else(|| ArchiveError::invalid("entry not found"))?;
+    admit_inspection_member(&mut archive, index)?;
+    let data = read_entry_bytes_inner(&mut archive, compressed, entry_name, password, max_bytes)?;
+    if data.len() as u64 != declared {
+        return Err(ArchiveError::invalid("isolated ZIP member size mismatch"));
+    }
+    Ok(data)
+}
+
+#[cfg(feature = "isolated-zip-inspection")]
+pub(crate) fn inspect_test_from_file(
+    file: File,
+    password: Option<&[u8]>,
+    limits: &Limits,
+) -> Result<TestReport> {
+    let compressed = file.metadata()?.len();
+    let mut archive = open_inspection_archive(file)?;
+    for index in 0..archive.len() {
+        check_cancelled()?;
+        admit_inspection_member(&mut archive, index)?;
+    }
+    test_entries(&mut archive, limits, compressed, password)
 }
 
 pub fn list_detailed_with_password(archive: &Path, password: &[u8]) -> Result<PreviewListing> {
@@ -1748,9 +1842,19 @@ fn test_entries<R: Read + Seek>(
             continue;
         }
         if entry.is_symlink() {
-            let mut limited = LimitedReader::without_progress(&mut entry, 4096);
+            // Read links as metadata, never follow them. Their actual bytes
+            // also consume the bounded verification budget.
+            state.check_entry_size(&name, declared)?;
+            state.check_ratio(&name, compressed, declared)?;
+            let mut limited =
+                LimitedReader::without_progress(&mut entry, state.allowance(None).min(4096));
             let mut target_bytes = Vec::new();
-            match limited.read_to_end(&mut target_bytes).map_err(classify_io) {
+            let read = limited.read_to_end(&mut target_bytes).map_err(classify_io);
+            state.account_bytes(limited.count())?;
+            match read {
+                Ok(_) if limited.count() != declared => {
+                    push_test_failure(&mut failures, name, "symlink size mismatch".into())
+                }
                 Ok(_) => match String::from_utf8(target_bytes) {
                     Ok(target) => {
                         if let Err(e) = validate_zip_symlink_target(&name, &target) {

@@ -920,6 +920,109 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_inspectArc
     })
 }
 
+/// Read one member or verify an archive in the isolated worker, with bounded
+/// raw/JSON output. Zero is a successful empty member, not an error.
+#[cfg(feature = "isolated-zip-inspection")]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_inspectArchiveOperationFd<
+    'local,
+>(
+    env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    fd: jint,
+    name_hint: JString<'local>,
+    password: JByteArray<'local>,
+    operation: jint,
+    entry_name: JString<'local>,
+    max_bytes: jlong,
+    output: jni::objects::JByteBuffer<'local>,
+) -> jint {
+    use backend::inspection as inspect;
+    with_safe_env(env, |env| {
+        let result = catch_unwind(AssertUnwindSafe(|| -> Result<usize> {
+            let _guard = TaskGuard::ephemeral();
+            let invalid = |_| ArchiveError::invalid("invalid inspection arguments");
+            if name_hint.is_null() || password.is_null() || entry_name.is_null() || output.is_null()
+            {
+                return Err(ArchiveError::invalid("null inspection argument"));
+            }
+            if max_bytes < 0 || max_bytes > inspect::MAX_RESULT_BYTES as jlong {
+                return Err(ArchiveError::limit("inspection result length"));
+            }
+            let chars = env
+                .call_method(
+                    &name_hint,
+                    jni::jni_str!("length"),
+                    jni::jni_sig!("()I"),
+                    &[],
+                )
+                .and_then(|v| v.i())
+                .map_err(invalid)?;
+            let entry_chars = env
+                .call_method(
+                    &entry_name,
+                    jni::jni_str!("length"),
+                    jni::jni_sig!("()I"),
+                    &[],
+                )
+                .and_then(|v| v.i())
+                .map_err(invalid)?;
+            let password_len = password.len(env).map_err(invalid)?;
+            if chars < 0
+                || chars as usize > inspect::MAX_HINT_BYTES
+                || entry_chars < 0
+                || entry_chars as usize > inspect::MAX_NAME_BYTES
+                || password_len > inspect::MAX_PASSWORD_BYTES
+            {
+                return Err(ArchiveError::limit("inspection argument length"));
+            }
+            if env
+                .call_method(
+                    &output,
+                    jni::jni_str!("isReadOnly"),
+                    jni::jni_sig!("()Z"),
+                    &[],
+                )
+                .and_then(|v| v.z())
+                .map_err(invalid)?
+            {
+                return Err(ArchiveError::invalid("read-only inspection output"));
+            }
+            let capacity = env.get_direct_buffer_capacity(&output).map_err(invalid)?;
+            if capacity == 0
+                || capacity > inspect::MAX_RESULT_BYTES
+                || max_bytes as usize > capacity
+            {
+                return Err(ArchiveError::limit("inspection output capacity"));
+            }
+            let addr = env.get_direct_buffer_address(&output).map_err(invalid)?;
+            let name = read_string(env, &name_hint)?;
+            let entry = read_string(env, &entry_name)?;
+            let password = read_password(env, &password)?;
+            // SAFETY: As with the catalog JNI, the caller exclusively owns the
+            // live direct mapping throughout this synchronous operation.
+            let output = unsafe { std::slice::from_raw_parts_mut(addr, capacity) };
+            inspect::inspect_operation_fd(
+                fd,
+                &name,
+                &password.0,
+                operation,
+                &entry,
+                max_bytes as u64,
+                output,
+            )
+        }));
+        if env.exception_check() {
+            env.exception_clear();
+        }
+        match result {
+            Ok(Ok(bytes)) => bytes as jint,
+            Ok(Err(e)) => inspect::status(&e),
+            Err(_) => inspect::FAILED,
+        }
+    })
+}
+
 /// `listArchiveDetailedFd(fd: Int, nameHint: String): String` (JSON preview)
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_listArchiveDetailedFd<

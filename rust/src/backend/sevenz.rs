@@ -2568,20 +2568,16 @@ pub fn list_detailed_from_file(file: File, password: Option<&str>) -> Result<Pre
 }
 
 #[cfg(feature = "isolated-zip-inspection")]
-pub(crate) fn inspect_from_file(
+fn open_inspection_archive(
     file: File,
     password: Option<&str>,
-    budget: &mut super::inspection::CatalogBudget,
-) -> Result<PreviewListing> {
-    use super::inspection::{InspectionReader, MAX_ENTRIES};
+    limits: &Limits,
+) -> Result<(StreamingArchive<SevenZSource>, bool)> {
+    use super::inspection::InspectionReader;
     set_last_kdf_notice(None);
     let (pw, have_password) = match password.filter(|p| !p.is_empty()) {
         Some(p) => password_of(p),
         None => (Password::new(""), false),
-    };
-    let limits = Limits {
-        max_entries: MAX_ENTRIES,
-        ..Limits::default()
     };
     let probe_file = file.try_clone().ok();
     let source = SevenZSource::Inspection(BufReader::with_capacity(
@@ -2589,11 +2585,83 @@ pub(crate) fn inspect_from_file(
         InspectionReader::new(file),
     ));
     let reader =
-        open_streaming_from_source(source, probe_file, pw, have_password, Some(&limits), true)?;
+        open_streaming_from_source(source, probe_file, pw, have_password, Some(limits), true)?;
     if reader.has_skipped_entries() {
         return Err(ArchiveError::invalid("7z catalog contains skipped entries"));
     }
+    Ok((reader, have_password))
+}
+
+#[cfg(feature = "isolated-zip-inspection")]
+pub(crate) fn inspect_from_file(
+    file: File,
+    password: Option<&str>,
+    budget: &mut super::inspection::CatalogBudget,
+) -> Result<PreviewListing> {
+    let limits = Limits {
+        max_entries: super::inspection::MAX_ENTRIES,
+        ..Limits::default()
+    };
+    let (reader, _) = open_inspection_archive(file, password, &limits)?;
     list_detailed_entries(reader, |entry| budget.check(entry))
+}
+
+#[cfg(feature = "isolated-zip-inspection")]
+pub(crate) fn inspect_read_from_file(
+    file: File,
+    entry_name: &str,
+    password: Option<&str>,
+    max_bytes: u64,
+    limits: &Limits,
+) -> Result<Vec<u8>> {
+    let compressed = file.metadata()?.len();
+    let (archive, have_password) = open_inspection_archive(file, password, limits)?;
+    let target = trim_name(&sanitize_entry_name(entry_name)?);
+    let mut found = None;
+    for entry in archive.entries_list() {
+        check_cancelled()?;
+        if trim_name(entry.path.as_str()) == target {
+            if found.is_some() {
+                return Err(ArchiveError::invalid("ambiguous 7z entry"));
+            }
+            if entry.is_directory || entry.is_symlink {
+                return Err(ArchiveError::invalid("entry is not a regular file"));
+            }
+            if entry.size > max_bytes {
+                return Err(ArchiveError::limit("isolated 7z member output"));
+            }
+            if entry.size != 0 && entry.crc32.is_none() {
+                return Err(ArchiveError::Unsupported(
+                    "7z selected member lacks a stored CRC".into(),
+                ));
+            }
+            found = Some(entry.size);
+        }
+    }
+    let declared = found.ok_or_else(|| ArchiveError::invalid("entry not found"))?;
+    let data = read_entry_bytes_with_archive(
+        archive,
+        compressed,
+        entry_name,
+        have_password,
+        max_bytes,
+        limits,
+    )?;
+    if data.len() as u64 != declared {
+        return Err(ArchiveError::invalid("isolated 7z member size mismatch"));
+    }
+    Ok(data)
+}
+
+#[cfg(feature = "isolated-zip-inspection")]
+pub(crate) fn inspect_test_from_file(
+    file: File,
+    password: Option<&str>,
+    limits: &Limits,
+) -> Result<TestReport> {
+    let compressed = file.metadata()?.len();
+    let (archive, have_password) = open_inspection_archive(file, password, limits)?;
+    test_with_archive(archive, compressed, limits, have_password)
 }
 
 fn search_content_with_archive(
@@ -2769,6 +2837,7 @@ pub fn read_entry_bytes(
         entry_name,
         have_password,
         max_bytes,
+        &default_limits,
     )
 }
 
@@ -2791,6 +2860,7 @@ pub fn read_entry_bytes_from_file(
         entry_name,
         have_password,
         max_bytes,
+        &default_limits,
     )
 }
 
@@ -2800,6 +2870,7 @@ fn read_entry_bytes_with_archive(
     entry_name: &str,
     have_password: bool,
     max_bytes: u64,
+    limits: &Limits,
 ) -> Result<Vec<u8>> {
     let target = trim_name(&sanitize_entry_name(entry_name)?);
     if target.is_empty() {
@@ -2814,8 +2885,7 @@ fn read_entry_bytes_with_archive(
             }
         }
     }
-    let limits = Limits::default();
-    let mut state = LimitState::new(&limits);
+    let mut state = LimitState::new(limits);
     check_skipped_entries_for_extract(&archive, archive_compressed, &mut state)?;
     let mut iter = archive
         .entries()

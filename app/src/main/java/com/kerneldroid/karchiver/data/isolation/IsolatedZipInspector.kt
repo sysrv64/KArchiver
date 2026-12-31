@@ -23,7 +23,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.UUID
 
-/** FD-only metadata inspection. Route selection and descriptor acquisition belong to the caller. */
+/** FD-only read operations. Route selection and descriptor acquisition belong to the caller. */
 internal object IsolatedZipInspector {
     private val queue = ArchiveInspectionQueue()
 
@@ -46,7 +46,35 @@ internal object IsolatedZipInspector {
         pfd: ParcelFileDescriptor,
         nameHint: String,
         password: CharArray?
-    ): PreviewListing {
+    ): PreviewListing = inspect(pfd, nameHint, password, ArchiveInspectionOperation.catalog()) { snapshot, checkActive ->
+        ArchiveInspectionWire.read(snapshot, checkActive)
+    }
+
+    suspend fun readEntryDescriptor(
+        pfd: ParcelFileDescriptor,
+        nameHint: String,
+        entryName: String,
+        maxBytes: Long,
+        password: CharArray?
+    ): ByteArray = inspect(pfd, nameHint, password, ArchiveInspectionOperation.read(entryName, maxBytes)) { snapshot, _ ->
+        snapshot
+    }
+
+    suspend fun verifyDescriptor(
+        pfd: ParcelFileDescriptor,
+        nameHint: String,
+        password: CharArray?
+    ): String = inspect(pfd, nameHint, password, ArchiveInspectionOperation.verify()) { snapshot, _ ->
+        ArchiveInspectionOperation.decodeVerification(snapshot)
+    }
+
+    private suspend fun <T : Any> inspect(
+        pfd: ParcelFileDescriptor,
+        nameHint: String,
+        password: CharArray?,
+        operation: ArchiveInspectionOperation,
+        decode: (ByteArray, () -> Unit) -> T
+    ): T {
         if (Build.VERSION.SDK_INT < 29) throw IsolatedInspectionException(ArchiveInspectionStatus.UNSUPPORTED)
         val context = appContext ?: throw IsolatedInspectionException(ArchiveInspectionStatus.UNAVAILABLE)
         if (!ArchiveInspectionPolicy.acceptsNameHint(nameHint)) {
@@ -68,7 +96,7 @@ internal object IsolatedZipInspector {
                         ParcelFileDescriptor.dup(pfd.fileDescriptor).use { source ->
                             val before = ZipInspectionDescriptor.readOnlyRegular(source)
                                 ?: throw IsolatedInspectionException(ArchiveInspectionStatus.INVALID)
-                            val listing = inspectSelected(context, source, nameHint, password, deadline)
+                            val listing = inspectSelected(context, source, nameHint, password, operation, deadline, decode)
                             val after = ZipInspectionDescriptor.readOnlyRegular(source)
                             val original = ZipInspectionDescriptor.readOnlyRegular(pfd)
                             if (after == null || original == null ||
@@ -96,13 +124,15 @@ internal object IsolatedZipInspector {
     }
 
     @TargetApi(29)
-    private suspend fun inspectSelected(
+    private suspend fun <T : Any> inspectSelected(
         context: Context,
         archive: ParcelFileDescriptor,
         nameHint: String,
         password: CharArray?,
-        deadline: Long
-    ): PreviewListing {
+        operation: ArchiveInspectionOperation,
+        deadline: Long,
+        decode: (ByteArray, () -> Unit) -> T
+    ): T {
         val exchange = ArchiveInspectionExchange<IIsolatedZipInspection>()
 
         val connection = object : ServiceConnection {
@@ -130,16 +160,21 @@ internal object IsolatedZipInspector {
                     if (SystemClock.elapsedRealtime() >= deadline) {
                         throw IsolatedInspectionException(ArchiveInspectionStatus.TIMEOUT)
                     }
+                    if (!operation.acceptsResponse(result, memory != null)) {
+                        throw IsolatedInspectionException(ArchiveInspectionStatus.INVALID)
+                    }
                     if (result < 0) {
-                        if (memory != null) throw IsolatedInspectionException()
                         throw IsolatedInspectionException(
                             ArchiveInspectionStatus.fromCode(result) ?: ArchiveInspectionStatus.FAILED
                         )
                     }
-                    if (memory == null ||
-                        memory.size != ArchiveInspectionPolicy.MAX_RESULT_BYTES ||
-                        result !in ArchiveInspectionWire.HEADER_BYTES..ArchiveInspectionPolicy.MAX_RESULT_BYTES
-                    ) throw IsolatedInspectionException()
+                    if (result == 0) {
+                        exchange.reply(ByteArray(0))
+                        return
+                    }
+                    if (memory == null || memory.size != ArchiveInspectionPolicy.MAX_RESULT_BYTES) {
+                        throw IsolatedInspectionException(ArchiveInspectionStatus.INVALID)
+                    }
 
                     // Close this handle in this callback no matter who wins
                     // timeout/death/cancellation. No closable resource is ever
@@ -201,7 +236,7 @@ internal object IsolatedZipInspector {
                     throw IsolatedInspectionException(ArchiveInspectionStatus.LIMIT)
                 }
                 try {
-                    worker.inspect(archive, nameHint, bytes, callback)
+                    worker.inspect(archive, nameHint, bytes, operation.kind.code, operation.entryName, operation.maxBytes, callback)
                 } catch (_: android.os.RemoteException) {
                     throw IsolatedInspectionException(ArchiveInspectionStatus.INTERRUPTED)
                 }
@@ -213,7 +248,7 @@ internal object IsolatedZipInspector {
                 if (SystemClock.elapsedRealtime() >= deadline) throw IsolatedInspectionException(ArchiveInspectionStatus.TIMEOUT)
             }
             // The parser only receives the private immutable snapshot.
-            val listing = ArchiveInspectionWire.read(snapshot, ::checkRequest)
+            val listing = decode(snapshot, ::checkRequest)
             checkRequest()
             completed = true
             return listing

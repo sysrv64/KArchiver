@@ -2439,30 +2439,61 @@ fn preview_member(member: &rars::ArchiveMember) -> PreviewEntry {
 }
 
 #[cfg(feature = "isolated-zip-inspection")]
-pub(crate) fn inspect_from_file(
-    file: File,
-    password: Option<&[u8]>,
-    budget: &mut super::inspection::CatalogBudget,
-) -> Result<PreviewListing> {
-    use super::inspection::{InspectionReader, MAX_ENTRIES, MAX_METADATA_BYTES};
-    let have_password = password.is_some_and(|p| !p.is_empty());
-    let limits = Limits {
-        max_entries: MAX_ENTRIES,
-        ..Limits::default()
-    };
-    let (cancel, _guard) = scoped_read_cancellation();
-    let options = read_options(password, &limits)
+fn inspection_options<'a>(
+    password: Option<&'a [u8]>,
+    limits: &Limits,
+    cancel: &'a ReadCancellation,
+    total_cap: u64,
+) -> ArchiveReadOptions<'a> {
+    use super::inspection::MAX_METADATA_BYTES;
+    read_options(password, limits)
         .with_max_header_bytes(MAX_METADATA_BYTES)
         .with_max_reader_workspace_bytes(32 * 1024 * 1024)
         .with_max_rar50_dictionary_bytes(32 * 1024 * 1024)
         .with_threads(1)
         .with_rar50_decode_workers(0)
-        .with_cancellation(&cancel);
-    let archive = ArchiveReader::read_reader_with_options(InspectionReader::new(file), options)
-        .map_err(|e| map_err(e, have_password))?;
+        .with_max_rar50_buffered_member_bytes(16 * 1024 * 1024)
+        .with_max_member_output_bytes(limits.max_entry_size)
+        .with_max_total_output_bytes(total_cap)
+        .with_solid_skip_budget(total_cap)
+        .with_strict_member_sizes(true)
+        .with_cancellation(cancel)
+}
+
+#[cfg(feature = "isolated-zip-inspection")]
+fn open_inspection_archive(
+    file: File,
+    options: ArchiveReadOptions<'_>,
+    have_password: bool,
+) -> Result<rars::Archive> {
+    let archive = ArchiveReader::read_reader_with_options(
+        super::inspection::InspectionReader::new(file),
+        options,
+    )
+    .map_err(|e| map_err(e, have_password))?;
     if archive.is_volume() {
         return Err(ArchiveError::Unsupported("multipart RAR inspection".into()));
     }
+    Ok(archive)
+}
+
+#[cfg(feature = "isolated-zip-inspection")]
+pub(crate) fn inspect_from_file(
+    file: File,
+    password: Option<&[u8]>,
+    budget: &mut super::inspection::CatalogBudget,
+) -> Result<PreviewListing> {
+    let have_password = password.is_some_and(|p| !p.is_empty());
+    let limits = Limits {
+        max_entries: super::inspection::MAX_ENTRIES,
+        ..Limits::default()
+    };
+    let (cancel, _guard) = scoped_read_cancellation();
+    let archive = open_inspection_archive(
+        file,
+        inspection_options(password, &limits, &cancel, limits.max_total_size),
+        have_password,
+    )?;
     let mut out = Vec::new();
     for member in archive.members() {
         check_cancelled()?;
@@ -2471,6 +2502,142 @@ pub(crate) fn inspect_from_file(
         out.push(entry);
     }
     Ok(PreviewListing::new(out))
+}
+
+#[cfg(feature = "isolated-zip-inspection")]
+pub(crate) fn inspect_read_from_file(
+    file: File,
+    entry_name: &str,
+    password: Option<&[u8]>,
+    max_bytes: u64,
+    limits: &Limits,
+) -> Result<Vec<u8>> {
+    let compressed = file.metadata()?.len();
+    let target = sanitize_entry_name(entry_name)?
+        .trim_matches('/')
+        .to_string();
+    let have_password = password.is_some_and(|p| !p.is_empty());
+    let (cancel, _guard) = scoped_read_cancellation();
+    let mut state = LimitState::new(limits);
+    let total_cap = state.ratio_allowance(compressed).min(limits.max_total_size);
+    let archive = open_inspection_archive(
+        file,
+        inspection_options(password, limits, &cancel, total_cap),
+        have_password,
+    )?;
+    let mut found = None;
+    for (index, member) in archive.members().enumerate() {
+        check_cancelled()?;
+        let meta = &member.meta;
+        let name = meta.name_lossy().replace('\\', "/");
+        if archive.is_solid() {
+            // Solid history is decoded before selected data, even if discarded.
+            state.begin_entry(&name, Some(meta.unpacked_size))?;
+            state.check_ratio(&name, meta.packed_size, meta.unpacked_size)?;
+            state.finish_entry(&name, Some(meta.unpacked_size), meta.unpacked_size)?;
+        }
+        if name.trim_matches('/') == target {
+            if found.is_some() {
+                return Err(ArchiveError::invalid("ambiguous RAR entry"));
+            }
+            if meta.is_directory
+                || meta.is_redirection
+                || (meta.attr_source() == rars::AttrSource::Unix
+                    && meta.file_attr & 0o170000 == 0o120000)
+            {
+                return Err(ArchiveError::invalid("entry is not a regular file"));
+            }
+            if meta.unpacked_size > max_bytes {
+                return Err(ArchiveError::limit("isolated RAR member output"));
+            }
+            if meta.is_encrypted && !have_password {
+                return Err(ArchiveError::password_required(
+                    "archive entry requires a password",
+                ));
+            }
+            state.check_ratio(&name, meta.packed_size, meta.unpacked_size)?;
+            found = Some((index, meta.unpacked_size));
+        }
+    }
+    if archive.is_solid() && state.total_out() > total_cap {
+        return Err(ArchiveError::limit("solid RAR decode budget"));
+    }
+    let (index, declared) = found.ok_or_else(|| ArchiveError::invalid("entry not found"))?;
+    let options = inspection_options(password, limits, &cancel, total_cap);
+    let data = archive
+        .read_member_at_with_options(index, options)
+        .map_err(|e| map_err(e, have_password))?
+        .ok_or_else(|| ArchiveError::invalid("RAR entry has no readable payload"))?;
+    if data.len() as u64 != declared {
+        return Err(ArchiveError::invalid("isolated RAR member size mismatch"));
+    }
+    Ok(data)
+}
+
+#[cfg(feature = "isolated-zip-inspection")]
+pub(crate) fn inspect_test_from_file(
+    file: File,
+    password: Option<&[u8]>,
+    limits: &Limits,
+) -> Result<TestReport> {
+    let compressed = file.metadata()?.len();
+    let have_password = password.is_some_and(|p| !p.is_empty());
+    let (cancel, _guard) = scoped_read_cancellation();
+    let mut state = LimitState::new(limits);
+    let cap = state.ratio_allowance(compressed).min(limits.max_total_size);
+    let archive = open_inspection_archive(
+        file,
+        inspection_options(password, limits, &cancel, cap),
+        have_password,
+    )?;
+    let mut entries = 0usize;
+    let mut failures = Vec::new();
+    for member in archive.members() {
+        check_cancelled()?;
+        entries += 1;
+        let meta = &member.meta;
+        let name = meta.name_lossy();
+        if sanitize_entry_name(&name).is_err() && !crate::io_util::is_root_dir_entry(&name) {
+            crate::backend::push_test_failure(
+                &mut failures,
+                name.clone(),
+                "unsafe entry name".into(),
+            );
+        }
+        if meta.is_encrypted && !have_password {
+            return Err(ArchiveError::password_required(
+                "archive requires a password",
+            ));
+        }
+        let declared = if meta.is_directory {
+            0
+        } else {
+            meta.unpacked_size
+        };
+        state.begin_entry(&name, Some(declared))?;
+        state.check_ratio(&name, meta.packed_size, declared)?;
+        state.finish_entry(&name, Some(declared), declared)?;
+    }
+    if state.total_out() > cap {
+        return Err(ArchiveError::limit("isolated RAR decoded output"));
+    }
+    let result = archive
+        .test_with_options(inspection_options(password, limits, &cancel, cap))
+        .map_err(|e| map_err(e, have_password));
+    let total_size = match result {
+        Ok(()) => state.total_out(),
+        Err(e) if e.is_fatal() || matches!(e, ArchiveError::Unsupported(_)) => return Err(e),
+        Err(e) => {
+            crate::backend::push_test_failure(&mut failures, String::new(), e.to_string());
+            0
+        }
+    };
+    Ok(TestReport {
+        entries,
+        total_size,
+        failures,
+        password_required: false,
+    })
 }
 
 pub fn read_entry_bytes(

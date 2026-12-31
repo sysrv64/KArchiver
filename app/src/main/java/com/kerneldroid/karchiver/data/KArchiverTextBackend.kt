@@ -383,25 +383,74 @@ class KArchiverTextBackend internal constructor(
         source: TextDocumentSource.ArchiveEntry,
         passwordChars: CharArray?
     ): LoadedTextDocument {
-        if (!RustBridge.isLoaded()) error("Native engine unavailable")
+        if (!isolatedArchiveInspectionEnabled() && !RustBridge.isLoaded()) error("Native engine unavailable")
         val archive = canonicalOrNull(File(source.archivePath)) ?: error("Invalid archive path")
         if (isOwnPrivatePath(archive.absolutePath) && !isAllowedStagedCacheFile(archive)) {
             error("Access to application private files is denied")
         }
         val openedModified = archive.lastModified()
+        val bytes = if (isolatedArchiveInspectionEnabled()) {
+            val settings = settingsRepo.settings.first()
+            val repository = FileSystemRepository().apply {
+                tempDir = appContext.cacheDir
+                safBridge = this@KArchiverTextBackend.safBridge
+                safVolumes = loadAppVolumes(appContext)
+                safPreferredVolumes = safGrants.forcedSaf.first()
+                safAutoFallback = settings.safAutoFallback
+                elevatedScopes = settings.elevatedScopes
+            }
+            repository.readArchiveMemberIsolated(
+                archive, source.entryPath, MAX_TEXT_BYTES, passwordChars,
+                elevationEngineFor(settings.elevationMode), settings.elevationMode
+            )
+        } else {
+            loadArchiveEntryLegacyBytes(archive, source.entryPath, passwordChars)
+        }
+        val savedModified = modifiedMillisForPath(archive.absolutePath)
+        if (openedModified > 0L && savedModified != openedModified) {
+            bytes.fill(0)
+            throw TransferSourceChangedException(archive)
+        }
+        val editable = source.editable &&
+            FormatRegistry.isEditableArchiveName(archive.name) &&
+            archive.isFile &&
+            archive.canWrite() &&
+            !isInsideCacheDir(archive) &&
+            !isAndroidSystemPath(archive.absolutePath)
+        if (FormatRegistry.isUnrecognizedFile(source.displayName) && !FormatRegistry.isPlainTextContent(bytes)) {
+            bytes.fill(0)
+            throw IOException(appContext.getString(R.string.browser_binary_not_text))
+        }
+        val (charsetName, bomLen) = detectCharsetAndBom(bytes)
+        return LoadedTextDocument(
+            source = source.copy(editable = editable),
+            bytes = bytes,
+            accessMode = if (editable) TextAccessMode.ARCHIVE_EDITABLE else TextAccessMode.ARCHIVE_READ_ONLY,
+            charsetName = charsetName,
+            bomLength = bomLen,
+            lineEnding = detectLineEnding(bytes, charsetName, bomLen),
+            lastModifiedMillis = savedModified
+        )
+    }
+
+    private suspend fun loadArchiveEntryLegacyBytes(
+        archive: File,
+        entryPath: String,
+        passwordChars: CharArray?,
+    ): ByteArray {
         val taskId = KArchiverTaskIdAllocator.next()
         val cancelHandle = currentCoroutineContext()[Job]?.invokeOnCompletion { cause ->
             if (cause is CancellationException) {
                 runCatching { RustBridge.cancelTask(taskId) }
             }
         }
-        val bytes = try {
+        return try {
             withWipedPasswordSource(null, passwordChars) { pwBytes ->
                 if (archive.canRead()) {
                     RustBridge.readArchiveEntryBytes(
                         taskId = taskId,
                         archivePath = archive.absolutePath,
-                        entryName = source.entryPath,
+                        entryName = entryPath,
                         password = pwBytes,
                         maxBytes = MAX_TEXT_BYTES
                     )
@@ -414,7 +463,7 @@ class KArchiverTextBackend internal constructor(
                             RustBridge.readArchiveEntryBytesFd(
                                 taskId = taskId,
                                 fd = pfd.fd,
-                                entryName = source.entryPath,
+                                entryName = entryPath,
                                 password = pwBytes,
                                 maxBytes = MAX_TEXT_BYTES,
                                 nameHint = archive.name
@@ -449,7 +498,7 @@ class KArchiverTextBackend internal constructor(
                             RustBridge.readArchiveEntryBytes(
                                 taskId = taskId,
                                 archivePath = staged.absolutePath,
-                                entryName = source.entryPath,
+                                entryName = entryPath,
                                 password = pwBytes,
                                 maxBytes = MAX_TEXT_BYTES
                             )
@@ -462,28 +511,6 @@ class KArchiverTextBackend internal constructor(
         } finally {
             cancelHandle?.dispose()
         }
-        val savedModified = modifiedMillisForPath(archive.absolutePath)
-        if (openedModified > 0L && savedModified != openedModified) throw TransferSourceChangedException(archive)
-        val editable = source.editable &&
-            FormatRegistry.isEditableArchiveName(archive.name) &&
-            archive.isFile &&
-            archive.canWrite() &&
-            !isInsideCacheDir(archive) &&
-            !isAndroidSystemPath(archive.absolutePath)
-        if (FormatRegistry.isUnrecognizedFile(source.displayName) && !FormatRegistry.isPlainTextContent(bytes)) {
-            bytes.fill(0)
-            throw IOException(appContext.getString(R.string.browser_binary_not_text))
-        }
-        val (charsetName, bomLen) = detectCharsetAndBom(bytes)
-        return LoadedTextDocument(
-            source = source.copy(editable = editable),
-            bytes = bytes,
-            accessMode = if (editable) TextAccessMode.ARCHIVE_EDITABLE else TextAccessMode.ARCHIVE_READ_ONLY,
-            charsetName = charsetName,
-            bomLength = bomLen,
-            lineEnding = detectLineEnding(bytes, charsetName, bomLen),
-            lastModifiedMillis = savedModified
-        )
     }
 
     private suspend fun loadLocalFile(source: TextDocumentSource.LocalFile): LoadedTextDocument {
