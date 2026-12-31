@@ -1138,7 +1138,7 @@ fun BrowserScreen(
                         // Keep the same scrolling host and measure on every ordinary
                         // navigation frame. The existing delayed indicator overlays
                         // the list's top inset rather than pushing/recreating its header.
-                        AnimatedVisibility(
+                        androidx.compose.animation.AnimatedVisibility(
                             visible = state.isLoading && showLoadingUi && !state.searchDeep && !refreshing,
                             modifier = Modifier.align(Alignment.TopCenter),
                             enter = if (motion) fadeIn(tween(BROWSER_EMPTY_MOTION_MILLIS)) else EnterTransition.None,
