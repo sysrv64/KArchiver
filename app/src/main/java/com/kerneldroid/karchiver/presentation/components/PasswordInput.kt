@@ -27,6 +27,8 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.kerneldroid.karchiver.R
+import com.kerneldroid.karchiver.data.isolation.ArchiveInspectionStatus
+import com.kerneldroid.karchiver.data.isolation.IsolatedInspectionException
 
 enum class PasswordErrorKind {
     NONE,
@@ -35,6 +37,11 @@ enum class PasswordErrorKind {
 }
 
 fun classifyPasswordError(error: Throwable?): PasswordErrorKind {
+    if (error is IsolatedInspectionException) return when (error.status) {
+        ArchiveInspectionStatus.PASSWORD_REQUIRED -> PasswordErrorKind.REQUIRED
+        ArchiveInspectionStatus.WRONG_PASSWORD -> PasswordErrorKind.WRONG
+        else -> PasswordErrorKind.NONE
+    }
     val msg = error?.message ?: return PasswordErrorKind.NONE
     return classifyPasswordMessage(msg)
 }

@@ -12,6 +12,8 @@ import com.kerneldroid.karchiver.data.elevation.ElevatedFS
 import com.kerneldroid.karchiver.data.elevation.RootEngine
 import com.kerneldroid.karchiver.data.elevation.elevatedUidFor
 import com.kerneldroid.karchiver.data.elevation.requireCaps
+import com.kerneldroid.karchiver.data.isolation.ArchiveInspectionStatus
+import com.kerneldroid.karchiver.data.isolation.IsolatedInspectionException
 import com.kerneldroid.karchiver.data.isolation.IsolatedZipInspector
 import java.io.File
 import java.io.IOException
@@ -46,7 +48,7 @@ internal object IsolatedArchiveSourcePolicy {
 }
 
 private fun unsupportedSplit(): Nothing =
-    throw SecurityException("Unsupported isolated inspection: split archives require a verified volume set")
+    throw IsolatedInspectionException(ArchiveInspectionStatus.UNSUPPORTED)
 
 /** Only acquisition failures can select another already-authorized storage route.
  * No parser, password, resource-limit, worker-death or source-change exception
@@ -66,7 +68,7 @@ internal suspend fun FileSystemRepository.inspectArchiveThroughAuthorizedRoute(
         // device nodes into its memory or filesystem. A provider must supply
         // an actual ordinary, read-only seekable descriptor.
         if (!OsConstants.S_ISREG(Os.fstat(it.fileDescriptor).st_mode)) {
-            throw SecurityException("Unsupported isolated inspection: a seekable regular archive is required")
+            throw IsolatedInspectionException(ArchiveInspectionStatus.UNSUPPORTED)
         }
         IsolatedZipInspector.inspectDescriptor(it, archive.name, password)
     }
@@ -142,7 +144,7 @@ private fun openLocalInspectionSource(file: File): ParcelFileDescriptor? {
         return null
     }
     if (!OsConstants.S_ISREG(named.st_mode)) {
-        throw SecurityException("Unsupported isolated inspection: source must be an ordinary file")
+        throw IsolatedInspectionException(ArchiveInspectionStatus.UNSUPPORTED)
     }
     val fd = try {
         Os.open(file.absolutePath,

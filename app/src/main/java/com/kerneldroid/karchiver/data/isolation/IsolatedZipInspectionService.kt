@@ -51,9 +51,6 @@ class IsolatedZipInspectionService : Service() {
                 return
             }
 
-            // Keep the watchdog until destruction, even if a client accepts the
-            // callback but never unbinds. No persistent parser process or cache.
-            watchdog.postDelayed(terminate, ArchiveInspectionPolicy.TIMEOUT_MS)
             try {
                 Thread({
                     try {
@@ -130,7 +127,13 @@ class IsolatedZipInspectionService : Service() {
         runCatching { callback.onResult(ArchiveInspectionStatus.FAILED.code, null) }
     }
 
-    override fun onBind(intent: Intent?): IBinder? = if (isolated()) endpoint else null
+    override fun onBind(intent: Intent?): IBinder? {
+        if (!isolated()) return null
+        // Bound even when the client disappears before sending the first request.
+        // Do not extend lifetime for new requests or an accepted callback.
+        watchdog.postDelayed(terminate, ArchiveInspectionPolicy.TIMEOUT_MS)
+        return endpoint
+    }
 
     override fun onDestroy() {
         super.onDestroy()

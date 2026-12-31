@@ -313,4 +313,12 @@
     <string name="swipe_spaces_switch">Switch to other space</string>
     <string name="swipe_spaces_position">Space %1$d of %2$d</string>
     <string name="swipe_spaces_position_short">%1$d/%2$d</string>
+    <string name="browser_isolation_invalid">Archive inspection could not validate this file.</string>
+    <string name="browser_isolation_limit">Archive exceeds the isolated preview resource limits.</string>
+    <string name="browser_isolation_unsupported">Isolated preview requires a supported single-volume archive and a seekable file.</string>
+    <string name="browser_isolation_failed">Isolated preview failed. No automatic parser retry was made.</string>
+    <string name="browser_isolation_busy">Archive inspection is busy. Try again.</string>
+    <string name="browser_isolation_timeout">Archive inspection timed out.</string>
+    <string name="browser_isolation_unavailable">Isolated archive inspection is unavailable.</string>
+    <string name="browser_isolation_interrupted">The archive inspection worker stopped before completing.</string>
 </resources>

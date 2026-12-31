@@ -16,16 +16,12 @@ import android.system.OsConstants
 import com.kerneldroid.karchiver.data.PreviewListing
 import com.kerneldroid.karchiver.data.withWipedPasswordChars
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.UUID
-import java.util.concurrent.atomic.AtomicBoolean
-import kotlin.coroutines.CoroutineContext
 
 /** FD-only metadata inspection. Route selection and descriptor acquisition belong to the caller. */
 internal object IsolatedZipInspector {
@@ -52,7 +48,7 @@ internal object IsolatedZipInspector {
         password: CharArray?
     ): PreviewListing {
         if (Build.VERSION.SDK_INT < 29) throw IsolatedInspectionException(ArchiveInspectionStatus.UNSUPPORTED)
-        val context = appContext ?: throw IsolatedInspectionException()
+        val context = appContext ?: throw IsolatedInspectionException(ArchiveInspectionStatus.UNAVAILABLE)
         if (!ArchiveInspectionPolicy.acceptsNameHint(nameHint)) {
             throw IsolatedInspectionException(ArchiveInspectionStatus.INVALID)
         }
@@ -65,7 +61,7 @@ internal object IsolatedZipInspector {
         // here, not after acquiring the mutex.
         val deadline = SystemClock.elapsedRealtime() + ArchiveInspectionPolicy.TIMEOUT_MS
         try {
-            return withTimeout(ArchiveInspectionPolicy.TIMEOUT_MS) {
+            return withTimeoutOrNull(ArchiveInspectionPolicy.TIMEOUT_MS) {
                 queue.withRequest {
                     withContext(Dispatchers.IO) {
                         checkDeadline(deadline)
@@ -84,10 +80,8 @@ internal object IsolatedZipInspector {
                         }
                     }
                 }
-            }
+            } ?: throw IsolatedInspectionException(ArchiveInspectionStatus.TIMEOUT)
         } catch (cancelled: CancellationException) {
-            if (cancelled is TimeoutCancellationException &&
-                currentCoroutineContext().isActiveForInspection()) throw IsolatedInspectionException()
             throw cancelled
         } catch (typed: IsolatedInspectionException) {
             throw typed
@@ -98,7 +92,7 @@ internal object IsolatedZipInspector {
 
     private suspend fun checkDeadline(deadline: Long) {
         currentCoroutineContext().ensureActive()
-        if (SystemClock.elapsedRealtime() >= deadline) throw IsolatedInspectionException()
+        if (SystemClock.elapsedRealtime() >= deadline) throw IsolatedInspectionException(ArchiveInspectionStatus.TIMEOUT)
     }
 
     @TargetApi(29)
@@ -109,25 +103,16 @@ internal object IsolatedZipInspector {
         password: CharArray?,
         deadline: Long
     ): PreviewListing {
-        val service = CompletableDeferred<IIsolatedZipInspection>()
-        val reply = CompletableDeferred<ByteArray>()
-        val accepted = AtomicBoolean(false)
-        val closed = AtomicBoolean(false)
-
-        fun failed() {
-            val failure = IsolatedInspectionException()
-            service.completeExceptionally(failure)
-            reply.completeExceptionally(failure)
-        }
+        val exchange = ArchiveInspectionExchange<IIsolatedZipInspection>()
 
         val connection = object : ServiceConnection {
             override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
                 val endpoint = IIsolatedZipInspection.Stub.asInterface(binder)
-                if (endpoint == null) failed() else service.complete(endpoint)
+                if (endpoint == null) exchange.unavailable() else exchange.connected(endpoint)
             }
-            override fun onServiceDisconnected(name: ComponentName?) = failed()
-            override fun onBindingDied(name: ComponentName?) = failed()
-            override fun onNullBinding(name: ComponentName?) = failed()
+            override fun onServiceDisconnected(name: ComponentName?) = exchange.interrupted()
+            override fun onBindingDied(name: ComponentName?) = exchange.interrupted()
+            override fun onNullBinding(name: ComponentName?) = exchange.unavailable()
         }
 
         val callback = object : IArchiveInspectionCallback.Stub() {
@@ -138,11 +123,13 @@ internal object IsolatedZipInspector {
                 // service binding and private one-shot callback are the boundary.
                 val uid = Binder.getCallingUid()
                 try {
-                    if (closed.get() || !accepted.compareAndSet(false, true)) return
+                    if (!exchange.claimReply()) return
                     if (uid <= 0 || uid == Process.myUid() ||
-                        (Build.VERSION.SDK_INT >= 34 && !Process.isIsolatedUid(uid)) ||
-                        SystemClock.elapsedRealtime() >= deadline
+                        (Build.VERSION.SDK_INT >= 34 && !Process.isIsolatedUid(uid))
                     ) throw IsolatedInspectionException()
+                    if (SystemClock.elapsedRealtime() >= deadline) {
+                        throw IsolatedInspectionException(ArchiveInspectionStatus.TIMEOUT)
+                    }
                     if (result < 0) {
                         if (memory != null) throw IsolatedInspectionException()
                         throw IsolatedInspectionException(
@@ -164,52 +151,66 @@ internal object IsolatedZipInspector {
                     } finally {
                         SharedMemory.unmap(mapped)
                     }
-                    reply.complete(snapshot)
+                    exchange.reply(snapshot)
                 } catch (typed: IsolatedInspectionException) {
-                    reply.completeExceptionally(typed)
+                    exchange.replyFailed(typed)
                 } catch (_: Exception) {
-                    reply.completeExceptionally(IsolatedInspectionException())
+                    exchange.replyFailed(IsolatedInspectionException())
                 } finally {
                     runCatching { memory?.close() }
                 }
             }
         }
 
-        var bound = false
+        var bindingAttempted = false
         var endpoint: IIsolatedZipInspection? = null
         var remote: IBinder? = null
-        val died = IBinder.DeathRecipient { failed() }
+        val died = IBinder.DeathRecipient { exchange.interrupted() }
         var linked = false
         var completed = false
         try {
             checkDeadline(deadline)
-            bound = context.bindIsolatedService(
-                Intent(context, IsolatedZipInspectionService::class.java),
-                Context.BIND_AUTO_CREATE,
-                "archive_" + UUID.randomUUID().toString().replace("-", ""),
-                context.mainExecutor,
-                connection
-            )
-            if (!bound) throw IsolatedInspectionException()
-            val worker = service.await()
+            // Even an unsuccessful binding attempt may register a connection.
+            bindingAttempted = true
+            val bound = try {
+                context.bindIsolatedService(
+                    Intent(context, IsolatedZipInspectionService::class.java),
+                    Context.BIND_AUTO_CREATE,
+                    "archive_" + UUID.randomUUID().toString().replace("-", ""),
+                    context.mainExecutor,
+                    connection
+                )
+            } catch (_: RuntimeException) {
+                throw IsolatedInspectionException(ArchiveInspectionStatus.UNAVAILABLE)
+            }
+            if (!bound) throw IsolatedInspectionException(ArchiveInspectionStatus.UNAVAILABLE)
+            val worker = exchange.awaitConnection()
             checkDeadline(deadline)
             endpoint = worker
             val binder = worker.asBinder()
             remote = binder
-            binder.linkToDeath(died, 0)
-            linked = true
+            try {
+                binder.linkToDeath(died, 0)
+                linked = true
+            } catch (_: android.os.RemoteException) {
+                throw IsolatedInspectionException(ArchiveInspectionStatus.INTERRUPTED)
+            }
 
             withWipedPasswordChars(password) { bytes ->
                 if (bytes.size > ArchiveInspectionPolicy.MAX_PASSWORD_BYTES) {
                     throw IsolatedInspectionException(ArchiveInspectionStatus.LIMIT)
                 }
-                worker.inspect(archive, nameHint, bytes, callback)
+                try {
+                    worker.inspect(archive, nameHint, bytes, callback)
+                } catch (_: android.os.RemoteException) {
+                    throw IsolatedInspectionException(ArchiveInspectionStatus.INTERRUPTED)
+                }
             }
-            val snapshot = reply.await()
+            val snapshot = exchange.awaitReply()
             val request = currentCoroutineContext()
             fun checkRequest() {
                 request.ensureActive()
-                if (SystemClock.elapsedRealtime() >= deadline) throw IsolatedInspectionException()
+                if (SystemClock.elapsedRealtime() >= deadline) throw IsolatedInspectionException(ArchiveInspectionStatus.TIMEOUT)
             }
             // The parser only receives the private immutable snapshot.
             val listing = ArchiveInspectionWire.read(snapshot, ::checkRequest)
@@ -223,13 +224,10 @@ internal object IsolatedZipInspector {
         } catch (_: Exception) {
             throw IsolatedInspectionException()
         } finally {
-            closed.set(true)
+            exchange.close()
             if (!completed) runCatching { endpoint?.cancel() }
             if (linked) runCatching { remote?.unlinkToDeath(died, 0) }
-            if (bound) runCatching { context.unbindService(connection) }
+            if (bindingAttempted) runCatching { context.unbindService(connection) }
         }
     }
-
-    private fun CoroutineContext.isActiveForInspection(): Boolean =
-        this[kotlinx.coroutines.Job]?.isActive != false
 }

@@ -8,6 +8,7 @@ import androidx.annotation.StringRes
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.kerneldroid.karchiver.R
+import com.kerneldroid.karchiver.data.isolation.IsolatedInspectionException
 import com.kerneldroid.karchiver.data.lowspace.moltPrivateJournalDirectory
 import com.kerneldroid.karchiver.data.lowspace.MoltMutationDenied
 import com.kerneldroid.karchiver.data.lowspace.withMoltFileMutation
@@ -359,6 +360,7 @@ class ArchiveExplorerViewModel(
 
     private fun isCancellationFailure(e: Throwable): Boolean {
         if (e is CancellationException) return true
+        if (e is IsolatedInspectionException) return false
         val msg = e.message ?: return false
         return com.kerneldroid.karchiver.data.archive.isArchiveCancellationMessage(msg)
     }

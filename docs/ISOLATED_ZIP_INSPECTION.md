@@ -6,6 +6,8 @@ native readers; it is not a second archive engine or a destructive task service.
 
 ## Activation and device testing
 
+Follow the [beta acceptance and rollout matrix](ISOLATED_INSPECTION_BETA_ACCEPTANCE.md) before changing the default.
+
 The feature is **off by default until device parity is verified**. Both debug
 and release can explicitly compile the matching native feature from source.
 The normal release, F-Droid and synthetic Test Mode are unchanged with the
@@ -74,7 +76,11 @@ A versioned, bounded binary catalog is written by native code into anonymous
 SharedMemory, rather than allocating a JSON string or copying archive bytes
 over Binder. The request/result has a 30-second total deadline, one active request and
 at most one waiting request. Further requests return a retryable busy
-message without falling back to the main parser.
+message without falling back to the main parser. The caller distinguishes
+its own deadline, binding unavailability and worker interruption. The
+watchdog starts at binding; a completed or abandoned exchange retires its
+worker and ignores late callbacks. Transient errors have localized messages
+and an explicit same-route retry, not an automatic parser downgrade.
 The Android worker unmaps its writable view and uses read-only mapping
 protection before sending the result. A small Binder callback transports
 status, length and the shared-memory handle. The receiver validates the
@@ -131,6 +137,6 @@ Standard conflict handling and Molt plan/check space/run/recovery in the same
 opt-in build; do not substitute preview equivalence for those destructive
 operation tests.
 
-This is a production-shaped opt-in base, not a claim of device-tested full
+This is an opt-in beta foundation, not a claim of device-tested full
 archive isolation. Read-only preview coverage is provided independently of the
 much broader extraction/security boundary.

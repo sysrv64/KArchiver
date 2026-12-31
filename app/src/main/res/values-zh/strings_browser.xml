@@ -298,4 +298,12 @@
     <string name="swipe_spaces_switch">切换到另一个空间</string>
     <string name="swipe_spaces_position">空间 %1$d / %2$d</string>
     <string name="swipe_spaces_position_short">%1$d/%2$d</string>
+    <string name="browser_isolation_invalid">隔离检查无法验证此压缩包。</string>
+    <string name="browser_isolation_limit">压缩包超出了隔离预览的资源限制。</string>
+    <string name="browser_isolation_unsupported">隔离预览需要受支持的单卷压缩包和可随机访问的文件。</string>
+    <string name="browser_isolation_failed">隔离预览失败。未自动切换解析器重试。</string>
+    <string name="browser_isolation_busy">压缩包检查正忙，请重试。</string>
+    <string name="browser_isolation_timeout">压缩包检查超时。</string>
+    <string name="browser_isolation_unavailable">隔离压缩包检查不可用。</string>
+    <string name="browser_isolation_interrupted">压缩包检查进程在完成前停止。</string>
 </resources>

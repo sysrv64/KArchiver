@@ -1,0 +1,115 @@
+# Isolated archive preview: beta acceptance and rollout
+
+Status: **opt-in beta foundation**. Do not turn on the feature by default
+merely because a host build, JNI compilation, or unit test passed. This
+checklist concerns ordinary preview use; it is not an integrity-verification
+or extraction certificate. See [the design and current limits](ISOLATED_ZIP_INSPECTION.md).
+
+## Build and test on disposable devices
+
+Use a clean checkout with the pinned submodule, Android SDK/NDK, Kotlin/Gradle
+and Rust toolchains. Build the matching JNI feature from source; do not mix
+prebuilt native libraries with this configuration. Use the isolated debug app
+ID, rather than overwriting a user's installed KArchiver.
+
+```sh
+./gradlew :app:assembleDebug :app:assembleDebugAndroidTest \
+  -Pkarchiver.releaseGate=true \
+  -Pkarchiver.testMode=false \
+  -Pkarchiver.isolatedArchiveInspection=true
+```
+
+Alternatively, manually run the **Isolated archive preview beta** GitHub Actions workflow. It builds the disposable debug APK and matching instrumentation APK from native source and runs the selected host tests. It does not install on a device, publish a release, or access release-signing credentials. A green workflow is not device acceptance.
+
+Select an authorized, disposable emulator or test phone. With the device
+explicitly selected, run the positive fixture classes using the project's
+Android instrumentation runner. For a checkout with exactly one authorized
+device, Gradle can run the classes directly:
+
+```sh
+./gradlew :app:connectedDebugAndroidTest \
+  -Pkarchiver.releaseGate=true \
+  -Pkarchiver.testMode=false \
+  -Pkarchiver.isolatedArchiveInspection=true \
+  -Pandroid.testInstrumentationRunnerArguments.class=com.kerneldroid.karchiver.data.isolation.IsolatedArchiveFormatParityInstrumentedTest,com.kerneldroid.karchiver.data.isolation.IsolatedArchiveBetaAcceptanceInstrumentedTest
+```
+
+The additional beta class uses only ordinary generated fixtures in the
+test app's private cache: nested folders, empty content, non-ASCII filenames,
+and a 2,048-entry ZIP (approximately 4 MiB of uncompressed payload). It
+compares each isolated listing with the existing catalog, opens it again,
+checks ordinary client cancellation followed by reopen, and compares
+SHA-256, length and modification time. The cancellation check proves an
+observed cancelled caller and successful reuse; it does **not** itself
+measure the exact instant at which the operating system terminates a worker.
+
+Do not count skipped tests as a pass. Do not interpret host compilation as
+a device test. On API 26–28 the ordinary preview implementation remains in
+use; beta isolation is available only on API 29+.
+
+## Acceptance matrix
+
+| Device/runtime | Required evidence |
+| --- | --- |
+| API 29, arm64 | Both positive fixture classes pass; normal lifecycle and navigation |
+| Current Android, arm64 physical device | Both classes pass; ordinary SAF preview and repeated open/close behavior |
+| Current Android, x86_64 emulator | Both classes pass using the matching JNI ABI |
+| API 26–28 | Ordinary preview continues to work, with no isolated-feature claim |
+| Feature-off build | Preview behavior remains compatible with the existing implementation |
+| Representative OEM hardware | Preview and Back/reopen do not leave a stale loading screen; localized transient messages offer explicit same-path retry |
+
+For each supported single-file family, compare the displayed listing
+(metadata, names, count, ordering, encrypted state) with an opt-out build
+using the **same locally generated, ordinary archive**. Include empty
+directories, nested directories, ordinary encrypted fixtures, and a larger
+catalog. Record the actual version, ABI, API, device, test class, case count,
+result, elapsed time, and whether the source digest remained unchanged.
+Record normal user cancellation/reopen separately. Where ordinary use surfaces a transient failure, confirm the user-visible localized message and explicit retry preserve the same path and that Back still returns correctly. Record whether retry succeeds or remains unavailable, without interpreting retry as a main-process fallback. Measure several cold and
+warm preview openings before making performance claims; if memory or timing
+measurements are unavailable, mark them as unavailable rather than estimating.
+
+Also exercise ordinary app-specific storage and an authorized, seekable
+Storage Access Framework document using the normal picker. Root, Shizuku,
+Nightzuku, and provider-specific permission behavior need separate authorized
+testing; local-file fixture success is not evidence for those routes. The
+existing operation-specific verification, extraction, editing, search, Check
+Space and Molt recovery suites must pass independently in the opt-in build.
+An isolated preview result is advisory metadata, not proof that extraction
+can safely proceed.
+
+## Release decision
+
+1. Keep the normal release flag off until the matrix above has recorded
+   actual device results.
+2. Build an explicitly marked opt-in beta from source. Report the feature
+   state and supported API range in the beta notes.
+3. Collect ordinary-use reports: format, device/API/ABI, preview outcome,
+   cancellation/reopen behavior and elapsed time. Do not request private
+   archive contents or passwords. Prefer reproducible synthetic examples.
+4. Compare the opt-in and opt-out builds before choosing a default. A missing,
+   skipped or blocked check leaves the affected acceptance entry incomplete.
+5. If ordinary preview, navigation, or lifecycle regresses, stop expansion
+   and publish the next build with the flag off while preserving the normal
+   engine and on-disk user data. Do not silently retry a selected isolated
+   request using the main-process parser.
+6. The eventual stable release also requires independent archive-operation,
+   release-signing/R8, supported-device, and regression checks.
+
+A suggested beta-report template is provided below (fill only observed data).
+
+```text
+Commit / version:
+Build feature state:
+Device / API / ABI:
+Native source build verified:
+Positive fixture results (pass/fail/skip):
+Normal local and SAF preview:
+Localized transient message and same-path retry (if observed):
+Large catalog / cancellation / reopen:
+Archive source hash unchanged:
+Preview timings (sample count, median, range):
+Memory measurements (method or unavailable):
+Independent operation checks:
+Remaining blockers:
+Decision: PASS / FAIL / INCOMPLETE
+```

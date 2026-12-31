@@ -1,0 +1,73 @@
+name: Isolated archive preview beta
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: isolated-inspection-beta-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  beta:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Prepare Android toolchain
+        run: |
+          SDK="${ANDROID_HOME:?Android SDK unavailable}"
+          SDKMANAGER="$SDK/cmdline-tools/latest/bin/sdkmanager"
+          "$SDKMANAGER" --install "platforms;android-37.2" "build-tools;37.0.0" "ndk;28.2.13676358"
+          if [ ! -e "$SDK/platforms/android-37" ]; then
+            ln -s android-37.2 "$SDK/platforms/android-37"
+          fi
+          echo "ANDROID_NDK_HOME=$SDK/ndk/28.2.13676358" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_ROOT=$SDK/ndk/28.2.13676358" >> "$GITHUB_ENV"
+
+      - name: Prepare pinned Rust toolchain
+        run: |
+          TOOLCHAIN=$(grep -E '^\s*channel\s*=' rust/rust-toolchain.toml | cut -d'"' -f2)
+          rustup toolchain install "$TOOLCHAIN" --component rustfmt --component clippy
+          rustup target add --toolchain "$TOOLCHAIN" aarch64-linux-android x86_64-linux-android
+          cargo install cargo-ndk --version "=$(cat gradle/cargo-ndk.version)" --locked
+
+      - name: Validate native library
+        working-directory: rust
+        run: |
+          cargo clippy --locked --features isolated-zip-inspection --all-targets -- -D warnings
+          cargo test --locked --features isolated-zip-inspection --test isolated_inspection
+
+      - name: Build disposable beta and its instrumentation
+        run: |
+          chmod +x ./gradlew
+          ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest \
+            :app:testDebugUnitTest \
+            --tests '*ArchiveInspection*Test' \
+            --tests '*ZipInspectionPolicyTest' \
+            --tests '*IsolatedArchiveSourcePolicyTest' \
+            --tests '*IsolatedPreviewPresentationTest' \
+            -Pkarchiver.releaseGate=true \
+            -Pkarchiver.isolatedArchiveInspection=true \
+            --no-daemon --stacktrace
+
+      - name: Keep disposable debug and instrumentation APKs
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: isolated-inspection-beta-device-test
+          path: |
+            app/build/outputs/apk/debug/*.apk
+            app/build/outputs/apk/androidTest/debug/*.apk
+          if-no-files-found: error
+          retention-days: 7

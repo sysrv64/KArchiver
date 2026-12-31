@@ -1,5 +1,6 @@
 package com.kerneldroid.karchiver.presentation.browser
 
+import com.kerneldroid.karchiver.data.isolation.IsolatedInspectionException
 import java.io.IOException
 import java.nio.file.AccessDeniedException
 
@@ -10,6 +11,8 @@ private val nativeAccessDenied = Regex(
 )
 
 internal fun isArchiveAccessDenied(error: Throwable): Boolean {
+    // Worker outcomes describe inspection, not storage authorization.
+    if (error is IsolatedInspectionException) return false
     if (error is AccessDeniedException || error is SecurityException) return true
     if (error !is IOException) return false
     val message = error.message.orEmpty()

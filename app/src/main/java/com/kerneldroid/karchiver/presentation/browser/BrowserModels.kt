@@ -6,6 +6,8 @@ import com.kerneldroid.karchiver.R
 import kotlinx.coroutines.CancellationException
 import com.kerneldroid.karchiver.data.archive.isArchiveCancellationMessage
 import com.kerneldroid.karchiver.data.archive.ArchivePassword
+import com.kerneldroid.karchiver.data.isolation.ArchiveInspectionStatus
+import com.kerneldroid.karchiver.data.isolation.IsolatedInspectionException
 import com.kerneldroid.karchiver.data.DirectoryAccessIssue
 import com.kerneldroid.karchiver.data.FileItem
 import com.kerneldroid.karchiver.data.PreviewListing
@@ -117,6 +119,7 @@ data class BrowserUiState(
 
 @StringRes
 internal fun previewArchiveError(e: Throwable): Int {
+    if (e is IsolatedInspectionException) return isolatedPreviewError(e.status)
     val msg = e.message ?: ""
     return when {
         msg.contains("0x3F", ignoreCase = true) ||
@@ -128,4 +131,30 @@ internal fun previewArchiveError(e: Throwable): Int {
         msg.contains("unsupported", ignoreCase = true) -> R.string.browser_preview_unsupported
         else -> R.string.browser_could_not_read_archive
     }
+}
+
+
+@StringRes
+internal fun isolatedPreviewError(status: ArchiveInspectionStatus): Int = when (status) {
+    ArchiveInspectionStatus.INVALID -> R.string.browser_isolation_invalid
+    ArchiveInspectionStatus.PASSWORD_REQUIRED -> R.string.browser_password_required
+    ArchiveInspectionStatus.WRONG_PASSWORD -> R.string.browser_wrong_password
+    ArchiveInspectionStatus.LIMIT -> R.string.browser_isolation_limit
+    ArchiveInspectionStatus.UNSUPPORTED -> R.string.browser_isolation_unsupported
+    ArchiveInspectionStatus.FAILED -> R.string.browser_isolation_failed
+    ArchiveInspectionStatus.CANCELLED -> R.string.browser_cancelled
+    ArchiveInspectionStatus.BUSY -> R.string.browser_isolation_busy
+    ArchiveInspectionStatus.TIMEOUT -> R.string.browser_isolation_timeout
+    ArchiveInspectionStatus.UNAVAILABLE -> R.string.browser_isolation_unavailable
+    ArchiveInspectionStatus.INTERRUPTED -> R.string.browser_isolation_interrupted
+}
+
+/** An explicit retry repeats the same authorized isolated route. */
+internal fun canRetryIsolatedPreview(@StringRes error: Int?): Boolean = when (error) {
+    R.string.browser_isolation_busy,
+    R.string.browser_isolation_timeout,
+    R.string.browser_isolation_unavailable,
+    R.string.browser_isolation_interrupted,
+    R.string.browser_isolation_failed -> true
+    else -> false
 }

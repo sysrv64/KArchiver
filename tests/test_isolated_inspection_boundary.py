@@ -38,6 +38,18 @@ class IsolatedInspectionBoundaryTest(unittest.TestCase):
         self.assertIn("return@withContext runCatchingCancellable", dispatch)
         self.assertIn("inspectArchiveThroughAuthorizedRoute", dispatch)
 
+    def test_beta_job_is_disposable_source_build(self):
+        workflow = (ROOT / ".github" / "workflows" / "isolated-inspection-beta.yml").read_text()
+        self.assertIn("workflow_dispatch:", workflow)
+        self.assertIn("contents: read", workflow)
+        self.assertIn("persist-credentials: false", workflow)
+        self.assertIn("-Pkarchiver.releaseGate=true", workflow)
+        self.assertIn("-Pkarchiver.isolatedArchiveInspection=true", workflow)
+        self.assertIn(":app:assembleDebugAndroidTest", workflow)
+        self.assertNotIn("prebuiltNative=true", workflow)
+        self.assertNotIn("assembleRelease", workflow)
+        self.assertNotIn("secrets.", workflow)
+
     def test_worker_has_only_fd_and_shared_memory_contract(self):
         aidl = (MAIN / "aidl" / "com" / "kerneldroid" / "karchiver" / "data" / "isolation"
                 / "IIsolatedZipInspection.aidl").read_text()

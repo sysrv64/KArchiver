@@ -932,6 +932,11 @@ fun ArchiveExplorerRoute(
                         style = MaterialTheme.typography.bodyMedium,
                         modifier = Modifier.weight(1f)
                     )
+                    if (!state.isLoading && canRetryIsolatedPreview(state.error)) {
+                        TextButton(onClick = vm::refresh) {
+                            Text(stringResource(R.string.action_retry))
+                        }
+                    }
                     IconButton(
                         onClick = { vm.dismissError(); addError = null },
                         modifier = Modifier.size(32.dp)

@@ -386,7 +386,8 @@ internal fun PreviewSheet(
     foldersFirst: Boolean = true,
     onDismiss: () -> Unit,
     onExitToFolder: (File) -> Unit,
-    onUnlock: (String) -> Unit
+    onUnlock: (String) -> Unit,
+    onRetry: () -> Unit = { onUnlock("") }
 ) {
     SecureWindowEffect()
     val needsPassword = preview.error == R.string.browser_password_required ||
@@ -492,6 +493,10 @@ internal fun PreviewSheet(
                     if (needsPassword && !preview.isLoading) {
                         Button(onClick = ::unlock, enabled = password.isNotEmpty()) {
                             Text(stringResource(R.string.browser_unlock))
+                        }
+                    } else if (!preview.isLoading && canRetryIsolatedPreview(preview.error)) {
+                        Button(onClick = onRetry) {
+                            Text(stringResource(R.string.action_retry))
                         }
                     }
                 }

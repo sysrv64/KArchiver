@@ -47,11 +47,14 @@ internal enum class ArchiveInspectionStatus(val code: Int, val message: String) 
     UNSUPPORTED(-5, "unsupported isolated archive inspection format"),
     FAILED(-6, "isolated archive inspection failed; no unsafe retry"),
     CANCELLED(-7, "cancelled"),
-    // Client-side admission only, never a native/IPC status.
-    BUSY(-8, "isolated archive inspection busy; retry later");
+    // Client-side lifecycle outcomes only, never a native/IPC status.
+    BUSY(-8, "isolated archive inspection busy; retry later"),
+    TIMEOUT(-9, "isolated archive inspection timed out"),
+    UNAVAILABLE(-10, "isolated archive inspection service unavailable"),
+    INTERRUPTED(-11, "isolated archive inspection worker disconnected");
 
     companion object {
-        fun fromCode(code: Int): ArchiveInspectionStatus? = entries.firstOrNull { it != BUSY && it.code == code }
+        fun fromCode(code: Int): ArchiveInspectionStatus? = entries.firstOrNull { it.code in -7..-1 && it.code == code }
     }
 }
 
