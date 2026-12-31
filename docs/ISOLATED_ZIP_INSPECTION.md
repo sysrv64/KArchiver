@@ -1,6 +1,6 @@
 # Descriptor-only Android archive inspection
 
-This service performs read-only archive **catalog inspection** in a dedicated,
+This service performs read-only archive **catalog inspection, bounded member decoding and integrity verification** in a dedicated,
 nonexported Android isolated-UID process. It reuses the archive engine's existing
 native readers; it is not a second archive engine or a destructive task service.
 
@@ -41,16 +41,19 @@ the feature enabled.
 
 | Input or operation | With archive isolation enabled on API 29+ |
 |---|---|
-| Local ordinary readable single-file archive | Read-only pinned descriptor, isolated catalog |
+| Local ordinary readable single-file archive | Read-only pinned descriptor, isolated read operations |
 | Existing authorized SAF seekable regular FD | Same descriptor path; respect preferred SAF storage |
 | Authorized Shizuku/Nightzuku regular FD | Same descriptor path; existing permission/session checks |
-| Authorized root storage without FD transport | Existing bounded private byte staging, then isolated catalog; remove the stage |
+| Authorized root storage without FD transport | Existing bounded private byte staging, then isolated read; remove the stage |
 | Virtual/nonregular/nonseekable provider (e.g. pipe) | Explicit unsupported; no parser fallback |
 | Named split ZIP/7z/RAR or recognized classic companion | Explicit unsupported; requires a future verified descriptor-vector reader |
-| Ordinary ZIP/ZIP64, 7z, RAR, TAR family, single-stream formats | Existing format-specific catalog reader within enforced resource budgets |
+| Ordinary ZIP/ZIP64, 7z, RAR, TAR family, single-stream formats | Existing format-specific readers within enforced resource budgets |
 | Password-protected archives | Existing reader's password semantics, typed password-needed/wrong-password results |
 | Standard or Molt Preview / ArchiveExplorer | Shared read-only catalog; no duplicated engine |
-| Standard overwrite/conflict scan, extraction, verification, archive editing, search, Check Space and Molt WAL/preflight | Existing specialized operation-owned paths, outside this sandbox |
+| KArchiver Text opening an archive member | Isolated member decode; existing 2 MiB text entry budget; save remains operation-owned |
+| ArchiveExplorer Open / Open with / Share | Isolated member decode; parent publishes selected bytes to a fresh private share request |
+| Verify archive | Isolated full integrity reader within operation budgets; report validated by parent |
+| Standard overwrite/conflict scan, extraction to a user destination, tree copy, compression, archive editing, search, Check Space and Molt WAL/preflight | Existing specialized operation-owned paths, outside this sandbox |
 
 No parser retry in the main process follows a selected worker's failure,
 cancel, timeout, malformed reply, resource limit, unsupported format, or source
@@ -64,6 +67,8 @@ metadata proves allocation, verified retained prefixes, cut offsets, source
 identity, destination durability or WAL state. Standard overwrite decisions
 also retain their existing operation-owned conflict scan, not an advisory
 worker reply. Destructive extraction and recovery repeat their own checks.
+Even a successful isolated Verify result is an advisory integrity report, not
+authorization to publish output, overwrite another file, or continue a WAL.
 A future specialized read-only Molt parser boundary can share the same IPC
 architecture but must have a distinct typed contract; it cannot replace these
 proofs or move the mutation owner.
@@ -72,9 +77,12 @@ proofs or move the mutation owner.
 
 The worker is single-use and receives a read-only ordinary file descriptor,
 a bounded basename hint and a bounded mutable UTF-8 credential buffer.
-A versioned, bounded binary catalog is written by native code into anonymous
-SharedMemory, rather than allocating a JSON string or copying archive bytes
-over Binder. The request/result has a 30-second total deadline, one active request and
+One operation is selected per worker: catalog, exact member read, or Verify.
+A versioned binary catalog, bounded raw member bytes, or a bounded UTF-8
+verification report is returned in anonymous SharedMemory; no archive
+contents are transported inline via Binder. Empty member results are a
+successful zero-length response, not a missing-data failure. The selected
+member is an archive-internal identifier, never a filesystem output path. The request/result has a 30-second total deadline, one active request and
 at most one waiting request. Further requests return a retryable busy
 message without falling back to the main parser. The caller distinguishes
 its own deadline, binding unavailability and worker interruption. The
@@ -102,7 +110,39 @@ a legitimate very large member rather than accept a partially checked
 password. Encrypted-header 7z/RAR require a password; data-only encryption
 can still expose metadata, and metadata inspection does not authenticate
 every member of any archive. Ambiguous ZIP catalogs (including duplicate
-names) are refused. The strict mode does not perform integrity verification.
+names) are refused. Catalog inspection alone is not integrity verification.
+
+## Member and Verify budgets
+
+The read/Verify adapters reuse the existing native decoders for the 14
+single-file format families. They enforce a 256 MiB physical read budget
+per decoder invocation (plus bounded ZIP catalog preflight), 128 MiB decoded
+per member, 256 MiB decoded total (plus bounded TAR framing allowance),
+and the existing bounded metadata/workspace policies. Member output is
+limited to the requested bound and 16 MiB; the text editor requests at most
+2 MiB. The verification result is limited to 1 MiB, with bounded failure
+details and an explicit omission indication where necessary. The parent
+validates the complete report schema and its consistency; missing fields
+never become a successful empty report. ZIP Zstd and encrypted ZIP LZMA
+operations are explicitly unsupported under this read-side policy; catalog
+support is unchanged. Unencrypted ZIP LZMA uses a bounded dictionary. Integrity verification uses
+format-native checksums where present; uncompressed TAR offers structural
+and size verification rather than a payload checksum. No statement of
+cryptographic authenticity is made.
+Untrusted or unsupported archive interpretations receive typed failures,
+not an in-process retry.
+
+An isolated external handoff supports at most 32 selected regular files,
+16 MiB per file and 64 MiB total, with a 90-second batch deadline. The same
+authorized source descriptor remains pinned through the batch. The app
+creates only the selected relative paths in its own fresh private share
+request, using create-only outputs; the worker receives neither a writable
+descriptor nor a destination. The app grants no URI before the whole batch
+succeeds, removes partial outputs on failure, and uses the existing Molt
+publication guard. Root-only input staging for these new operations is
+limited to 512 MiB and the available-space reserve. This is not the
+unrestricted extraction engine; large or split archives may legitimately
+require the feature-off implementation.
 The ordinary non-isolated mode remains available when the feature is
 disabled; no automatic downgrade is permitted after a worker failure.
 ZIP64 sizes/offsets are supported within the catalog budget, not arbitrarily
@@ -137,6 +177,6 @@ Standard conflict handling and Molt plan/check space/run/recovery in the same
 opt-in build; do not substitute preview equivalence for those destructive
 operation tests.
 
-This is an opt-in beta foundation, not a claim of device-tested full
-archive isolation. Read-only preview coverage is provided independently of the
-much broader extraction/security boundary.
+This is an opt-in read-side beta foundation, not a claim of device-tested
+full archive isolation. Read-side coverage is separate from the much broader
+transactional extraction/security boundary.

@@ -50,6 +50,19 @@ class IsolatedInspectionBoundaryTest(unittest.TestCase):
         self.assertNotIn("assembleRelease", workflow)
         self.assertNotIn("secrets.", workflow)
 
+    def test_read_operations_use_the_shared_authorized_route(self):
+        route = (BASE / "data" / "ArchiveIsolationRoute.kt").read_text()
+        self.assertIn("IsolatedZipInspector.readEntryDescriptor", route)
+        self.assertIn("IsolatedZipInspector.verifyDescriptor", route)
+        self.assertIn("withAuthorizedIsolatedArchive", route)
+        dispatch = (BASE / "data" / "ArchiveInspectEditOps.kt").read_text()
+        self.assertIn("verifyArchiveIsolated(archive, password, elevated, elevationMode)", dispatch)
+        editor = (BASE / "data" / "KArchiverTextBackend.kt").read_text()
+        self.assertIn("repository.readArchiveMemberIsolated(", editor)
+        explorer = (BASE / "presentation" / "browser" / "ArchiveExplorerScreen.kt").read_text()
+        self.assertIn("handoff && isolatedArchiveInspectionEnabled()", explorer)
+        self.assertIn("vm.stageIsolatedHandoff(paths, dir)", explorer)
+
     def test_worker_has_only_fd_and_shared_memory_contract(self):
         aidl = (MAIN / "aidl" / "com" / "kerneldroid" / "karchiver" / "data" / "isolation"
                 / "IIsolatedZipInspection.aidl").read_text()

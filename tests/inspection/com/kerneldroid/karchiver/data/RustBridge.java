@@ -22,6 +22,10 @@ public final class RustBridge {
     public static native int inspectArchiveFd(
             int fd, String nameHint, byte[] password, ByteBuffer output);
 
+    public static native int inspectArchiveOperationFd(
+            int fd, String nameHint, byte[] password, int operation,
+            String entryName, long maxBytes, ByteBuffer output);
+
     private static int rawFd(FileDescriptor descriptor) throws ReflectiveOperationException {
         Field field = FileDescriptor.class.getDeclaredField("fd");
         field.setAccessible(true);
@@ -61,6 +65,25 @@ public final class RustBridge {
                 require(new String(name, StandardCharsets.UTF_8).equals("example.txt"),
                         "Incorrect catalog name");
                 require(frame.getLong() == 3, "Incorrect catalog size");
+                ByteBuffer member = ByteBuffer.allocateDirect(1024);
+                int memberSize = inspectArchiveOperationFd(fd, "fixture.zip", new byte[0],
+                        1, "example.txt", 3, member);
+                require(memberSize == 3, "Incorrect member length: " + memberSize);
+                require(member.get() == 1 && member.get() == 2 && member.get() == 3,
+                        "Incorrect member contents");
+
+                ByteBuffer verification = ByteBuffer.allocateDirect(1024);
+                int reportSize = inspectArchiveOperationFd(fd, "fixture.zip", new byte[0],
+                        2, "", verification.capacity(), verification);
+                require(reportSize > 0 && reportSize <= verification.capacity(), "Incorrect report length");
+                byte[] reportBytes = new byte[reportSize];
+                verification.get(reportBytes);
+                String report = new String(reportBytes, StandardCharsets.UTF_8);
+                require(report.contains("\"ok\":true") && report.contains("\"entries\":1")
+                        && report.contains("\"totalSize\":3") && report.contains("\"failures\":[]")
+                        && report.contains("\"passwordRequired\":false"),
+                        "Incorrect ordinary verification report");
+
                 require(inspectArchiveFd(fd, "fixture.zip", new byte[0], ByteBuffer.allocate(1024)) < 0,
                         "Heap buffer must be refused");
                 require(inspectArchiveFd(fd, "fixture.zip", new byte[0],

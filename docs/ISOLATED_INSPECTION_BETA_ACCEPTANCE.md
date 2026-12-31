@@ -2,8 +2,8 @@
 
 Status: **opt-in beta foundation**. Do not turn on the feature by default
 merely because a host build, JNI compilation, or unit test passed. This
-checklist concerns ordinary preview use; it is not an integrity-verification
-or extraction certificate. See [the design and current limits](ISOLATED_ZIP_INSPECTION.md).
+checklist covers ordinary preview, member reading, private handoff and Verify; it is not an
+extraction or security certification. See [the design and current limits](ISOLATED_ZIP_INSPECTION.md).
 
 ## Build and test on disposable devices
 
@@ -31,7 +31,7 @@ device, Gradle can run the classes directly:
   -Pkarchiver.releaseGate=true \
   -Pkarchiver.testMode=false \
   -Pkarchiver.isolatedArchiveInspection=true \
-  -Pandroid.testInstrumentationRunnerArguments.class=com.kerneldroid.karchiver.data.isolation.IsolatedArchiveFormatParityInstrumentedTest,com.kerneldroid.karchiver.data.isolation.IsolatedArchiveBetaAcceptanceInstrumentedTest
+  -Pandroid.testInstrumentationRunnerArguments.class=com.kerneldroid.karchiver.data.isolation.IsolatedArchiveFormatParityInstrumentedTest,com.kerneldroid.karchiver.data.isolation.IsolatedArchiveBetaAcceptanceInstrumentedTest,com.kerneldroid.karchiver.data.isolation.IsolatedArchiveReadAcceptanceInstrumentedTest
 ```
 
 The additional beta class uses only ordinary generated fixtures in the
@@ -43,6 +43,13 @@ SHA-256, length and modification time. The cancellation check proves an
 observed cancelled caller and successful reuse; it does **not** itself
 measure the exact instant at which the operating system terminates a worker.
 
+The read acceptance class checks both descriptor and repository paths for
+ordinary ZIP members (nested UTF-8 filename, binary content and a zero-byte
+member), a correct-password encrypted ZIP, and Verify report parity with
+the existing JNI implementation on ZIP, 7z, TAR and TAR.GZ. It compares
+original file SHA-256, length and modification time after use. These
+ordinary fixtures are app-private and generated locally.
+
 Do not count skipped tests as a pass. Do not interpret host compilation as
 a device test. On API 26–28 the ordinary preview implementation remains in
 use; beta isolation is available only on API 29+.
@@ -51,9 +58,9 @@ use; beta isolation is available only on API 29+.
 
 | Device/runtime | Required evidence |
 | --- | --- |
-| API 29, arm64 | Both positive fixture classes pass; normal lifecycle and navigation |
-| Current Android, arm64 physical device | Both classes pass; ordinary SAF preview and repeated open/close behavior |
-| Current Android, x86_64 emulator | Both classes pass using the matching JNI ABI |
+| API 29, arm64 | All three positive fixture classes pass; normal lifecycle and navigation |
+| Current Android, arm64 physical device | All three classes pass; ordinary SAF preview and repeated open/close behavior |
+| Current Android, x86_64 emulator | All three classes pass using the matching JNI ABI |
 | API 26–28 | Ordinary preview continues to work, with no isolated-feature claim |
 | Feature-off build | Preview behavior remains compatible with the existing implementation |
 | Representative OEM hardware | Preview and Back/reopen do not leave a stale loading screen; localized transient messages offer explicit same-path retry |
@@ -64,6 +71,13 @@ using the **same locally generated, ordinary archive**. Include empty
 directories, nested directories, ordinary encrypted fixtures, and a larger
 catalog. Record the actual version, ABI, API, device, test class, case count,
 result, elapsed time, and whether the source digest remained unchanged.
+Also test opening a text member, opening a supported image or other
+small file with an external app, and sharing selected ordinary files.
+The read-acceptance class includes a bounded private handoff with a nested
+and empty member. Confirm actual chooser/share behavior on the device,
+including return/back navigation and cleanup. Record these separately from
+ordinary extraction of a tree to a user-selected destination.
+
 Record normal user cancellation/reopen separately. Where ordinary use surfaces a transient failure, confirm the user-visible localized message and explicit retry preserve the same path and that Back still returns correctly. Record whether retry succeeds or remains unavailable, without interpreting retry as a main-process fallback. Measure several cold and
 warm preview openings before making performance claims; if memory or timing
 measurements are unavailable, mark them as unavailable rather than estimating.
@@ -74,7 +88,7 @@ Nightzuku, and provider-specific permission behavior need separate authorized
 testing; local-file fixture success is not evidence for those routes. The
 existing operation-specific verification, extraction, editing, search, Check
 Space and Molt recovery suites must pass independently in the opt-in build.
-An isolated preview result is advisory metadata, not proof that extraction
+A preview or isolated Verify report cannot authorize extraction or mutation. An isolated preview result is advisory metadata, not proof that extraction
 can safely proceed.
 
 ## Release decision
@@ -109,6 +123,7 @@ Large catalog / cancellation / reopen:
 Archive source hash unchanged:
 Preview timings (sample count, median, range):
 Memory measurements (method or unavailable):
+Member bytes and Verify parity (format / pass / fail / skip):
 Independent operation checks:
 Remaining blockers:
 Decision: PASS / FAIL / INCOMPLETE
