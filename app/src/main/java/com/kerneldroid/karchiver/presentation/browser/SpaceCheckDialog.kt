@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import com.kerneldroid.karchiver.presentation.components.StableAlertDialog as AlertDialog
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -119,6 +118,9 @@ internal fun SpaceCheckContent(
             }
         }
         val current = result
+        // Loading feedback has stable geometry; the reset result is visible
+        // immediately so a quote for an old request cannot animate back in.
+        SpaceCheckLoadingIndicator(current == null)
         when (current) {
             null -> {
                 Surface(
@@ -146,7 +148,6 @@ internal fun SpaceCheckContent(
                             style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
                             fontWeight = FontWeight.Medium
                         )
-                        LinearProgressIndicator(Modifier.fillMaxWidth())
                     }
                 }
                 Text(

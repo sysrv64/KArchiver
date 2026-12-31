@@ -1,6 +1,5 @@
 package com.kerneldroid.karchiver.presentation.browser
 
-import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -153,16 +152,7 @@ internal fun EngineSpaceCheckContent(
                 estimate?.packedSourceBytes?.let { formatBytes(it) } ?: unknown)
             SpaceMetricRow(stringResource(R.string.space_check_declared),
                 estimate?.declaredBytes?.let { formatBytes(it) } ?: unknown)
-            val loadingAlpha by animateFloatAsState(
-                targetValue = if (isScanning) 1f else 0f,
-                animationSpec = KArchiverMotion.fastFade,
-                label = "spaceRefresh"
-            )
-            if (loadingAlpha > 0f) {
-                LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp).alpha(loadingAlpha))
-            } else {
-                Spacer(Modifier.height(2.dp))
-            }
+            SpaceCheckLoadingIndicator(isScanning)
             when (ordinary) {
                 null -> {
                     Surface(
@@ -278,12 +268,27 @@ internal fun SpaceCheckViewport(
     content: @Composable ColumnScope.() -> Unit
 ) {
     Column(
-        modifier = Modifier.fillMaxWidth()
-            .animateContentSize(KArchiverMotion.dialogSize)
-            .verticalScroll(rememberScrollState()),
+        // The dialog window wraps its content. Do not interpolate viewport
+        // height: native WindowManager would recenter on every frame.
+        modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(12.dp),
         content = content
     )
+}
+
+/** Reserve only the indicator's own height, including while it fades out. No prior estimate is retained. */
+@Composable
+internal fun SpaceCheckLoadingIndicator(scanning: Boolean) {
+    val loadingAlpha by animateFloatAsState(
+        targetValue = if (scanning) 1f else 0f,
+        animationSpec = KArchiverMotion.fastFade,
+        label = "spaceRefresh"
+    )
+    if (loadingAlpha > 0f) {
+        LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp).alpha(loadingAlpha))
+    } else {
+        Spacer(Modifier.height(2.dp))
+    }
 }
 
 /** One footer row, including Back, so narrow dialogs do not stack a second action row. */
