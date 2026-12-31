@@ -27,4 +27,6 @@ Sift reads one archive layer; it does not recursively extract embedded archives.
 - **7Z and RAR**: eligible members of single-volume archives are searchable. Solid blocks may require decoding preceding entries. Oversized dictionaries/blocks, unsupported coder chains, and protected content are not decoded.
 - **Standalone gzip, bzip2, xz, Zstandard and LZ4**: treated as one member named after the file without its final compression suffix. Unknown member sizes do not satisfy size filters.
 
+For supported solid 7z folders, [Spanvisor 0.2.0-beta.1](https://crates.io/crates/spanvisor) retains only selected member ranges during the existing full-folder decode. All decoded bytes still count toward Sift’s limits, and available folder and member CRCs are checked before matches are accepted. Selected payload is limited to 32 MiB per folder and 64 MiB across concurrent captures; quota refusals count as skipped limits. This does not reduce the required solid decode or change the other formats.
+
 Only metadata is cached, not text or passwords. A direct file's path, modification time or size change invalidates its metadata index. SAF/elevated descriptors do not share this cache.

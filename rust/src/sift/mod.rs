@@ -8,6 +8,7 @@ use std::io::{Read, Seek, SeekFrom};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 mod complex;
+mod folder_capture;
 mod streams;
 mod text;
 mod zip_scan;

@@ -6,6 +6,7 @@
 //! RAR uses the library's seekable source, private workspace ceilings and
 //! verified member reads. Multivolume inputs are not reopened by pathname.
 
+use super::folder_capture::{FOLDER_LIMIT, FolderCapture};
 use super::{Context, MAX_ENTRIES, MIB};
 use crate::{ArchiveError, Format, Result};
 use std::fs::File;
@@ -24,7 +25,6 @@ use zesven::format::{
 
 const HEADER_LIMIT: u64 = 4 * MIB;
 const DICT_LIMIT: u64 = 16 * MIB;
-const FOLDER_LIMIT: u64 = 32 * MIB;
 
 pub(super) fn scan(file: File, format: Format, cx: &mut Context<'_>) -> Result<()> {
     match format {
@@ -345,6 +345,32 @@ fn sevenz(mut file: File, cx: &mut Context<'_>) -> Result<()> {
             cx.limit();
             continue;
         }
+        // Admit selected member spans before decoding. Retain only those bytes;
+        // all solid predecessors still count against the existing decode budget.
+        let mut spans = Vec::new();
+        if spans.try_reserve_exact(members.len()).is_err() {
+            cx.limit();
+            continue;
+        }
+        let mut at = 0u64;
+        for (idx, selected) in &members {
+            cx.check()?;
+            let next = at
+                .checked_add(hdr.entries()[*idx].size)
+                .ok_or_else(|| ArchiveError::invalid("7z member offset overflow"))?;
+            if *selected {
+                spans.push(at..next);
+            }
+            at = next;
+        }
+        let capture = match FolderCapture::new(decoded_size, &spans, f.unpack_crc) {
+            Ok(capture) => capture,
+            Err(ArchiveError::LimitExceeded(_)) => {
+                cx.limit();
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
         file.seek(SeekFrom::Start(begin))?;
         let input = BufReader::new((&mut file).take(size));
         let mut decoder = match bounded_decoder(input, f, decoded_size) {
@@ -359,10 +385,10 @@ fn sevenz(mut file: File, cx: &mut Context<'_>) -> Result<()> {
             }
             Err(e) => return Err(e),
         };
-        // Limit the entire solid block, including unselected predecessors. Verify its
-        // CRC before publishing any matches; individual CRCs are checked too.
-        let data = match checked_read(&mut *decoder, decoded_size, cx.cancelled) {
-            Ok(data) => data,
+        // Verify the entire folder CRC before exposing any selected ranges.
+        // A missing CRC is not represented as successful verification.
+        let (delivery, ticket) = match capture.decode(&mut *decoder, cx.cancelled) {
+            Ok(capture) => capture,
             Err(ArchiveError::Cancelled) => return Err(ArchiveError::Cancelled),
             Err(_) => {
                 cx.charge(decoded_size)?;
@@ -370,18 +396,29 @@ fn sevenz(mut file: File, cx: &mut Context<'_>) -> Result<()> {
                 continue;
             }
         };
-        if check_crc(&data, f.unpack_crc).is_err() {
-            cx.charge(decoded_size)?;
-            cx.report.skipped_corrupt += 1;
-            continue;
-        }
-        let mut at = 0usize;
+        let views = match delivery.open(ticket) {
+            Ok(views) => views,
+            Err(spanvisor::Error::Allocation) => {
+                cx.charge(decoded_size)?;
+                cx.limit();
+                continue;
+            }
+            Err(error) => return Err(ArchiveError::invalid(error)),
+        };
+        let mut selected_views = views.into_iter();
         for (idx, selected) in members {
             let entry = &hdr.entries()[idx];
-            let next = at + entry.size as usize;
-            let bytes = &data[at..next];
-            at = next;
-            if !selected || entry.size > cx.member_limit().min(cx.total_left()) {
+            if !selected {
+                cx.charge(entry.size)?;
+                continue;
+            }
+            let bytes = selected_views
+                .next()
+                .ok_or_else(|| ArchiveError::invalid("missing selected 7z member view"))?;
+            if bytes.len() as u64 != entry.size {
+                return Err(ArchiveError::invalid("7z selected member view length"));
+            }
+            if entry.size > cx.member_limit().min(cx.total_left()) {
                 cx.charge(entry.size)?;
                 continue;
             }

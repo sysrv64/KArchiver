@@ -233,3 +233,43 @@ fn visibility_prunes_names_and_payloads_on_cold_and_warm_index() {
         );
     }
 }
+
+#[test]
+fn solid_7z_search_retains_selected_members_and_charges_the_full_folder() {
+    use karchiver_rs::backend::CompressionOptions;
+    use karchiver_rs::{Format, backend, io_util::Limits};
+    let dir = tempdir().unwrap();
+    let root = dir.path().join("tree");
+    std::fs::create_dir(&root).unwrap();
+    let mut skipped = b"needle in an unselected member\n".to_vec();
+    skipped.resize(128 * 1024, b'x');
+    let wanted = b"first line\nneedle in selected member\n";
+    std::fs::write(root.join("a-skip.txt"), &skipped).unwrap();
+    std::fs::write(root.join("b-target.txt"), wanted).unwrap();
+    std::fs::write(root.join("c-skip.txt"), &skipped).unwrap();
+    let path = dir.path().join("solid.7z");
+    backend::compress(
+        &[root],
+        &path,
+        Format::SevenZ,
+        &Limits::default(),
+        &CompressionOptions {
+            level: Some(1),
+            ..CompressionOptions::default()
+        },
+    )
+    .unwrap();
+    let result = scan(
+        &path,
+        json!({
+            "includeIndex": true,
+            "needles": ["needle"],
+            "candidates": ["tree/b-target.txt"],
+        }),
+    );
+    assert_eq!(result["matches"].as_array().unwrap().len(), 1, "{result}");
+    assert_eq!(result["matches"][0]["name"], "tree/b-target.txt");
+    assert_eq!(result["matches"][0]["line"], 2);
+    assert_eq!(result["skippedCorrupt"], 0);
+    assert_eq!(result["scannedBytes"], 2 * skipped.len() + wanted.len());
+}
