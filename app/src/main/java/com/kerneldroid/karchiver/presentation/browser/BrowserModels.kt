@@ -122,6 +122,7 @@ internal fun previewArchiveError(e: Throwable): Int {
         msg.contains("wrong password", ignoreCase = true) -> R.string.browser_wrong_password
         msg.contains("password required", ignoreCase = true) -> R.string.browser_password_required
         e is CancellationException || isArchiveCancellationMessage(msg) -> R.string.browser_cancelled
+        isArchiveAccessDenied(e) -> R.string.archive_access_unavailable
         msg.contains("unsupported", ignoreCase = true) -> R.string.browser_preview_unsupported
         else -> R.string.browser_could_not_read_archive
     }

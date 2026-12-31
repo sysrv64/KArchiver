@@ -13,6 +13,8 @@
     <string name="archive_nothing_to_compress">Нечего сжимать</string>
     <string name="archive_add_files">Добавить файлы</string>
     <string name="archive_dismiss">Закрыть</string>
+    <string name="archive_access_unavailable">Доступ к хранилищу запрещён или не удалось его подтвердить.</string>
+    <string name="archive_preview_unavailable">Предпросмотр недоступен</string>
     <string name="archive_read_only">Архив доступен только для чтения</string>
     <string name="archive_empty_folder">Пустая папка</string>
     <string name="archive_copy">Копировать</string>

@@ -33,6 +33,16 @@ class ArchiveRoutingTest {
     }
 
     @Test
+    fun explicitDenialIsNotReportedAsUnreadableFormatOrGenericFailure() {
+        val denied = java.nio.file.AccessDeniedException("archive.zip")
+        assertEquals(R.string.archive_access_unavailable, previewArchiveError(denied))
+        assertEquals(R.string.archive_access_unavailable,
+            archiveOpMessageImpl(denied, R.string.browser_extracted, R.string.browser_extraction_failed))
+        assertEquals(R.string.low_space_zip_err_access_unavailable,
+            lowSpaceFailureRes(com.kerneldroid.karchiver.data.lowspace.LowSpaceFailure.ACCESS_UNAVAILABLE))
+    }
+
+    @Test
     fun cancellationLikeFileNamesAreStillRealFailures() {
         val ex = IOException("Could not open cancelled invoices.zip")
         assertEquals(R.string.browser_could_not_read_archive, previewArchiveError(ex))

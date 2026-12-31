@@ -63,6 +63,7 @@
     <string name="low_space_zip_err_journal">Не удалось проверить журнал восстановления.</string>
     <string name="low_space_zip_err_not_zip">Molt не смог проверить структуру архива.</string>
     <string name="low_space_zip_err_staging_limit">Достигнут предел записей временных файлов Molt. Непроверенные файлы и записи сохранены. Восстанови исходное хранилище и повтори то же задание; не удаляй неизвестные .kpart-файлы.</string>
+    <string name="low_space_zip_err_access_unavailable">Molt не смог подтвердить доступ к архиву или папке назначения.</string>
     <string name="low_space_zip_err_io">Ошибка чтения или записи хранилища.</string>
     <string name="low_space_zip_open_subtitle">Доступно прямо в диалоге распаковки архивов</string>
     <string name="low_space_zip_err_job_pending">Сначала возобновите незавершённую операцию с архивом.</string>

@@ -63,6 +63,7 @@
     <string name="low_space_zip_err_journal">无法验证恢复日志。</string>
     <string name="low_space_zip_err_not_zip">Molt 无法验证归档结构。</string>
     <string name="low_space_zip_err_staging_limit">Molt 的暂存记录已达到上限。未经验证的临时文件和记录已保留。请恢复原存储并重试同一任务；不要删除未知的 .kpart 文件。</string>
+    <string name="low_space_zip_err_access_unavailable">Molt 无法验证对压缩包或目标文件夹的访问权限。</string>
     <string name="low_space_zip_err_io">存储读写失败。</string>
     <string name="low_space_zip_open_subtitle">直接在归档解压对话框中使用</string>
     <string name="low_space_zip_err_job_pending">请先继续未完成的归档操作。</string>

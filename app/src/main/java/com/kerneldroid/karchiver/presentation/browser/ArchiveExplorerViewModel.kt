@@ -60,7 +60,8 @@ data class ExplorerUiState(
     @StringRes val error: Int? = null,
     @StringRes val passwordPromptError: Int? = null,
     val archiveName: String = "",
-    val editNotice: String? = null
+    val editNotice: String? = null,
+    val listingAvailable: Boolean = false
 )
 
 class ArchiveExplorerViewModel(
@@ -85,7 +86,8 @@ class ArchiveExplorerViewModel(
         ExplorerUiState(
             archiveName = archive.name,
             isLoading = initialListing == null,
-            editNotice = initialNotice
+            editNotice = initialNotice,
+            listingAvailable = initialListing != null
         )
     )
     val state: StateFlow<ExplorerUiState> = _state
@@ -137,7 +139,9 @@ class ArchiveExplorerViewModel(
             _state.value = _state.value.copy(rows = initialRows, isLoading = false)
             viewModelScope.launch(Dispatchers.IO) {
                 val writable = runCatching { archive.isFile && archive.canWrite() }.getOrDefault(false)
-                _state.value = _state.value.copy(isWritable = writable)
+                if (_state.value.listingAvailable) {
+                    _state.value = _state.value.copy(isWritable = writable)
+                }
             }
         } else {
             refresh()
@@ -369,7 +373,9 @@ class ArchiveExplorerViewModel(
             PasswordErrorKind.NONE -> {
                 pendingPasswordAction = null
                 val msg = e.message.orEmpty()
-                val resolvedError = if (msg.contains("0x3F", ignoreCase = true) ||
+                val resolvedError = if (isArchiveAccessDenied(e)) {
+                    R.string.archive_access_unavailable
+                } else if (msg.contains("0x3F", ignoreCase = true) ||
                     msg.contains("disabled key derivation", ignoreCase = true)
                 ) {
                     R.string.archive_kdf_disabled_rejected
@@ -784,19 +790,21 @@ class ArchiveExplorerViewModel(
         val writable = withContext(Dispatchers.IO) {
             runCatching { archive.isFile && archive.canWrite() }.getOrDefault(false)
         }
-        _state.value = _state.value.copy(isWritable = writable)
         ensureSafConfigured()
         val result = try {
             repo.previewArchive(archive, currentPassword.ifEmpty { null }, elevationEngineFor(elevationMode), elevationMode)
         } catch (e: CancellationException) {
             throw e
         } catch (oom: OutOfMemoryError) {
-            handleFailure(oom, previewArchiveError(oom))
+            if (gen == rowsGeneration) {
+                markPreviewUnavailable()
+                handleFailure(oom, previewArchiveError(oom))
+            }
             return
         }
         result.fold(
             onSuccess = { listing ->
-                cachedListing = listing
+                if (gen != rowsGeneration) return
                 val inside = _state.value.insidePath
                 val sortBy = activeSortBy
                 val ascending = activeSortAscending
@@ -808,10 +816,14 @@ class ArchiveExplorerViewModel(
                 } catch (e: CancellationException) {
                     throw e
                 } catch (oom: OutOfMemoryError) {
-                    handleFailure(oom, previewArchiveError(oom))
+                    if (gen == rowsGeneration) {
+                        markPreviewUnavailable()
+                        handleFailure(oom, previewArchiveError(oom))
+                    }
                     return
                 }
                 if (gen != rowsGeneration) return
+                cachedListing = listing
                 val openNotice = RustBridge.consumeArchiveEditNotice(0L)
                 val nextNotice = _state.value.editNotice ?: openNotice
                 _state.value = _state.value.copy(
@@ -821,14 +833,24 @@ class ArchiveExplorerViewModel(
                     isWritable = writable,
                     error = null,
                     passwordPromptError = null,
-                    editNotice = nextNotice
+                    editNotice = nextNotice,
+                    listingAvailable = true
                 )
             },
             onFailure = { e ->
+                if (gen != rowsGeneration) return@fold
+                markPreviewUnavailable()
                 handleFailure(e, previewArchiveError(e)) {
                     doLoad()
                 }
             }
+        )
+    }
+
+    private fun markPreviewUnavailable() {
+        cachedListing = null
+        _state.value = _state.value.copy(
+            rows = emptyList(), selected = emptySet(), isWritable = false, listingAvailable = false
         )
     }
 

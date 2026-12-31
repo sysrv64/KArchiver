@@ -633,5 +633,6 @@ internal fun lowSpaceFailureRes(failure: LowSpaceFailure?): Int = when (failure)
     LowSpaceFailure.STAGING_EVIDENCE_LIMIT -> R.string.low_space_zip_err_staging_limit
     LowSpaceFailure.DIFFERENT_VOLUME -> R.string.low_space_zip_err_different_volume
     LowSpaceFailure.NOT_ZIP, LowSpaceFailure.BAD_FORMAT -> R.string.low_space_zip_err_not_zip
+    LowSpaceFailure.ACCESS_UNAVAILABLE -> R.string.low_space_zip_err_access_unavailable
     else -> R.string.low_space_zip_err_io
 }

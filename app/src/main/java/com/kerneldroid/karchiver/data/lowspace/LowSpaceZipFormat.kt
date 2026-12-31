@@ -76,7 +76,8 @@ enum class LowSpaceFailure {
     UNSAFE_DESTINATION,
     UNSAFE_STAGING,
     RECOVERY_PATH_CONFLICT,
-    UNSUPPORTED_ENTRY
+    UNSUPPORTED_ENTRY,
+    ACCESS_UNAVAILABLE
 }
 
 data class LowSpaceLimits(

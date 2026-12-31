@@ -441,7 +441,7 @@ internal fun BrowserExtractFlows(
                                 }
                             } else plan
                         } ?: LowSpacePlan(
-                            archive = file, destDir = dest, eligible = false, failure = LowSpaceFailure.IO_ERROR
+                            archive = file, destDir = dest, eligible = false, failure = LowSpaceFailure.ACCESS_UNAVAILABLE
                         )
                         val checkedBudget = beforeBudget?.takeIf {
                             plan.eligible && if (classified.route == LowSpaceRoute.DIRECT) {
@@ -876,7 +876,7 @@ internal fun BrowserExtractFlows(
                         (!resumeOnly && current != access) ||
                         resumeIdentity == null
                     ) {
-                        LowSpaceRunResult.Failed(LowSpaceFailure.IO_ERROR, "Storage actor changed")
+                        LowSpaceRunResult.Failed(LowSpaceFailure.ACCESS_UNAVAILABLE, "Storage actor changed")
                     } else if (current.route == LowSpaceRoute.DIRECT && recordedResumeJob != null &&
                         isMissingMoltFinalCleanup(recordedResumeJob, file)
                     ) {
@@ -915,7 +915,7 @@ internal fun BrowserExtractFlows(
                                 password = chosenPassword
                             )
                         }
-                    } ?: LowSpaceRunResult.Failed(LowSpaceFailure.IO_ERROR, "Authorized storage actor is unavailable")
+                    } ?: LowSpaceRunResult.Failed(LowSpaceFailure.ACCESS_UNAVAILABLE, "Authorized storage actor is unavailable")
                 } finally {
                     // Engine has returned/released its mutation lock. Index only
                     // still-identical committed public files, never a tree.

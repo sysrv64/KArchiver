@@ -919,7 +919,7 @@ fun ArchiveExplorerRoute(
                 }
             }
         }
-        val readOnlyBanner: (@Composable () -> Unit)? = if (!writable && (state.rows.isNotEmpty() || !state.isLoading)) {
+        val readOnlyBanner: (@Composable () -> Unit)? = if (!writable && state.listingAvailable && (state.rows.isNotEmpty() || !state.isLoading)) {
             {
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -964,8 +964,11 @@ fun ArchiveExplorerRoute(
                                 }
                             }
                             EmptyStateView(
-                                symbol = AppSymbols.FolderOpen,
-                                title = stringResource(R.string.archive_empty_folder),
+                                symbol = if (state.listingAvailable) AppSymbols.FolderOpen else AppSymbols.ErrorOutline,
+                                title = stringResource(
+                                    if (state.listingAvailable) R.string.archive_empty_folder
+                                    else R.string.archive_preview_unavailable
+                                ),
                                 filled = true,
                                 modifier = Modifier.fillMaxWidth().weight(1f)
                             )
