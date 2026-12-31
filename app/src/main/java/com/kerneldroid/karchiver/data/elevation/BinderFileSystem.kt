@@ -113,6 +113,8 @@ internal class BinderFileSystem(
             val binder = withTimeoutOrNull(8_000L) { connection.awaitBinder() } ?: return@withLock null
             val service = IPrivilegedFS.Stub.asInterface(binder) ?: return@withLock null
             // The manager can restart or change UID while the UserService is starting.
+            // An ownerless legacy constructor also returns an unauthorized UID,
+            // so it is never cached as an active binding.
             if (service.serviceUid() != owner.uid || !owner.sameSessionAs(authorize()) || !connection.isLive(binder)) {
                 return@withLock null
             }

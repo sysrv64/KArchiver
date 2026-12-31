@@ -18,14 +18,16 @@ import java.util.UUID
 import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 
-// Shizuku v13 supplies the app context; the no-arg path retains legacy
-// file operations but deliberately cannot authorize the low-space broker.
+// Shizuku v13 and Nightzuku supply the owning application's Context.
+// Keep the legacy constructor for reflective loaders, but without that
+// identity the service cannot authorize any filesystem operation.
 class PrivilegedFSService @JvmOverloads constructor(owner: Context? = null) : IPrivilegedFS.Stub() {
     private val ownerUid = owner?.applicationInfo?.uid
 
     companion object {
-        // Rebind to enforce bounded measurement snapshots in the service process.
-        const val VERSION: Int = 13
+        // Rebind so the manager cannot reuse a service with legacy authorization.
+        const val VERSION: Int = 14
+        const val SERVICE_UID_UNAUTHORIZED = -1
 
         const val OPEN_MODE_READ = 0
         const val OPEN_MODE_WRITE_TRUNCATE = 1
@@ -55,13 +57,11 @@ class PrivilegedFSService @JvmOverloads constructor(owner: Context? = null) : IP
         }
     }
 
-    private fun isAuthorizedCaller(): Boolean {
-        val uid = ownerUid ?: return true
-        return Binder.getCallingUid() == uid
-    }
+    private fun isAuthorizedCaller(): Boolean =
+        PrivilegedFsCallerPolicy.allowsOwner(ownerUid, Binder.getCallingUid())
 
     override fun destroy() {
-        if (!isAuthorizedCaller()) return
+        if (!PrivilegedFsCallerPolicy.allowsDestroy(ownerUid, Binder.getCallingUid(), Os.getuid())) return
         try {
             System.exit(0)
         } catch (e: Exception) {
@@ -69,11 +69,13 @@ class PrivilegedFSService @JvmOverloads constructor(owner: Context? = null) : IP
         }
     }
 
-    override fun serviceUid(): Int = Os.getuid()
+    // The client's existing broker-UID handshake detects an unbound owner
+    // before admitting this service into its active connection.
+    override fun serviceUid(): Int = if (isAuthorizedCaller()) Os.getuid() else SERVICE_UID_UNAUTHORIZED
 
     override fun observeSpaceDirectory(path: String?, expectedUid: Int): LongArray? {
         val uid = ownerUid ?: return null
-        if (path == null || Binder.getCallingUid() != uid || Os.getuid() != expectedUid ||
+        if (path == null || !isAuthorizedCaller() || Os.getuid() != expectedUid ||
             !spaceDirectoryAllowed(path, uid, expectedUid)
         ) return null
         return observeBrokerDirectory(path)
@@ -123,12 +125,12 @@ class PrivilegedFSService @JvmOverloads constructor(owner: Context? = null) : IP
         stillValid: () -> Boolean = { true },
         encode: (String) -> String?
     ): IDirectoryCursor? {
+        if (!isAuthorizedCaller()) return null
         val names = suppliedNames ?: dir.list() ?: return null
         val cursor = DirectoryListing(names, PAGE_SIZE, sortNames, encode)
-        val caller = Binder.getCallingUid()
         return object : IDirectoryCursor.Stub() {
             override fun nextPage(): List<String>? =
-                if (Binder.getCallingUid() == caller && stillValid())
+                if (isAuthorizedCaller() && stillValid())
                     cursor.nextPage()?.takeIf { stillValid() } else null
         }
     }
@@ -243,7 +245,7 @@ class PrivilegedFSService @JvmOverloads constructor(owner: Context? = null) : IP
 
     override fun openLowSpaceSource(path: String?, expectedUid: Int, writable: Boolean): ParcelFileDescriptor? {
         val uid = ownerUid ?: return null
-        if (path == null || Binder.getCallingUid() != uid ||
+        if (path == null || !isAuthorizedCaller() ||
             (expectedUid != 2000 && expectedUid != 0) || Os.getuid() != expectedUid
         ) return null
         return openPinnedLowSpaceSource(path, uid, writable)
@@ -257,7 +259,7 @@ class PrivilegedFSService @JvmOverloads constructor(owner: Context? = null) : IP
             if (!file.isAbsolute) return null
             if (mode == OPEN_MODE_PREVIEW_READ) {
                 val uid = ownerUid ?: return null
-                if (Binder.getCallingUid() != uid || !protectedPreviewPath(path, uid) || file.canonicalFile != file) return null
+                if (!protectedPreviewPath(path, uid) || file.canonicalFile != file) return null
                 // Resolve each component through an already pinned directory. A symlink
                 // in a parent cannot redirect this passive preview into a different scope.
                 val flags = OsConstants.O_RDONLY or OsConstants.O_NOFOLLOW or OsConstants.O_NONBLOCK

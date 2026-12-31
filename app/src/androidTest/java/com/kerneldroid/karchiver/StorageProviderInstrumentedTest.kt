@@ -1,7 +1,11 @@
 package com.kerneldroid.karchiver
 
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.pm.ApplicationInfo
 import android.os.Environment
 import android.os.ParcelFileDescriptor
+import android.os.Process
 import android.provider.DocumentsContract
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -92,9 +96,11 @@ class StorageProviderInstrumentedTest {
     fun privilegedServiceFileContractOnAppPrivateFixture() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val root = File(context.cacheDir, "pfs-${UUID.randomUUID()}")
-        val service = PrivilegedFSService()
+        // Exercise the same public Context constructor used by both managers.
+        val service = PrivilegedFSService::class.java.getConstructor(Context::class.java).newInstance(context)
         val fs = IPrivilegedFS.Stub.asInterface(service.asBinder())
         try {
+            assertEquals(Process.myUid(), fs.serviceUid())
             assertEquals(0, fs.makeDirs(root.absolutePath))
             val original = File(root, "original.txt")
             val created = requireNotNull(fs.openFile(original.absolutePath, PrivilegedFSService.OPEN_MODE_CREATE_EXCLUSIVE))
@@ -108,10 +114,59 @@ class StorageProviderInstrumentedTest {
             assertEquals(0, fs.setMode(renamed.absolutePath, 0x180))
             assertEquals(0, fs.setLastModified(renamed.absolutePath, 1_700_000_000_000L))
             assertEquals(2, fs.listDirPaged(root.absolutePath, 0, 20)?.size)
+            assertNotNull(fs.statPath(renamed.absolutePath))
+            assertEquals(2, fs.openDirectory(root.absolutePath, true)?.nextPage()?.size)
             val read = requireNotNull(fs.openFile(renamed.absolutePath, PrivilegedFSService.OPEN_MODE_READ))
             assertEquals("payload", ParcelFileDescriptor.AutoCloseInputStream(read).bufferedReader().use { it.readText() })
             assertEquals(0, fs.deleteAll(listOf(renamed.absolutePath, original.absolutePath)))
             assertEquals(emptyList<String>(), fs.listDir(root.absolutePath))
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun privilegedServiceRejectsMissingOrDifferentOwnerWithoutChangingAppPrivateFixture() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val root = File(context.cacheDir, "pfs-denied-${UUID.randomUUID()}").apply { mkdir() }
+        val file = File(root, "original.txt").apply { writeText("unchanged") }
+        val target = File(root, "not-created")
+        val mismatchedContext = object : ContextWrapper(context) {
+            override fun getApplicationInfo(): ApplicationInfo = ApplicationInfo(context.applicationInfo).apply {
+                uid = context.applicationInfo.uid + 1
+            }
+        }
+        try {
+            val services = listOf(
+                PrivilegedFSService::class.java.getConstructor().newInstance(),
+                PrivilegedFSService(mismatchedContext)
+            )
+            for (service in services) {
+                val fs = IPrivilegedFS.Stub.asInterface(service.asBinder())
+                assertEquals(PrivilegedFSService.SERVICE_UID_UNAUTHORIZED, fs.serviceUid())
+                assertNull(fs.statPath(file.absolutePath))
+                assertNull(fs.listDir(root.absolutePath))
+                assertNull(fs.listDirPaged(root.absolutePath, 0, 20))
+                assertNull(fs.openDirectory(root.absolutePath, true))
+                assertNull(fs.openMeasurementDirectory(root.absolutePath))
+                assertNull(fs.observeSpaceDirectory(root.absolutePath, Process.myUid()))
+                assertNull(fs.openLowSpaceSource(file.absolutePath, Process.myUid(), false))
+                assertNull(fs.openFile(file.absolutePath, PrivilegedFSService.OPEN_MODE_READ))
+                assertNull(fs.openFile(file.absolutePath, PrivilegedFSService.OPEN_MODE_PREVIEW_READ))
+                assertNull(fs.openFile(file.absolutePath, PrivilegedFSService.OPEN_MODE_WRITE_TRUNCATE))
+                assertNull(fs.openFile(target.absolutePath, PrivilegedFSService.OPEN_MODE_CREATE_EXCLUSIVE))
+                assertNotEquals(0, fs.makeDirs(target.absolutePath))
+                assertNotEquals(0, fs.copyPath(file.absolutePath, target.absolutePath))
+                assertNotEquals(0, fs.renamePath(file.absolutePath, target.absolutePath))
+                assertNotEquals(0, fs.replacePath(file.absolutePath, target.absolutePath))
+                assertNotEquals(0, fs.setMode(file.absolutePath, 0x180))
+                assertNotEquals(0, fs.setLastModified(file.absolutePath, 1_700_000_000_000L))
+                assertNotEquals(0, fs.deleteAll(listOf(file.absolutePath)))
+                // A denied lifecycle request must return without stopping this process.
+                fs.destroy()
+                assertEquals("unchanged", file.readText())
+                assertFalse(target.exists())
+            }
         } finally {
             root.deleteRecursively()
         }
