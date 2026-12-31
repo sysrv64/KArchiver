@@ -2103,7 +2103,8 @@ class LowSpaceZipEngineTest {
         val engine = LowSpaceZipEngine(journal)
         for ((i, name) in listOf(
             "low-space-zip.patch", "low-space-zip.state.tmp", "low-space-zip.oldpatch.tmp",
-            "low-space-quarantine-2468/payload", ".molt-backup-2468/payload"
+            "low-space-quarantine-2468/payload", ".molt-backup-2468/payload",
+            MoltJournalLock.NAME, MoltJournalLock.NAME.uppercase()
         ).withIndex()) {
             val archive = tmp.newFile("reserved-$i.zip")
             writeNestedZip(archive, linkedMapOf("private/$name" to "user data".toByteArray()))
@@ -2113,8 +2114,9 @@ class LowSpaceZipEngineTest {
             assertTrue("$name: $result", result is LowSpaceRunResult.Failed)
             assertEquals(name, LowSpaceFailure.RECOVERY_PATH_CONFLICT, (result as LowSpaceRunResult.Failed).failure)
             assertArrayEquals(before, archive.readBytes())
-            assertFalse(File(journal, name).exists())
-            assertFalse(journal.exists())
+            if (name != MoltJournalLock.NAME) assertFalse(File(journal, name).exists())
+            // Stable cooperation is not a recovery artifact or archive payload.
+            assertTrue(journal.listFiles()!!.all { it.name == MoltJournalLock.NAME && it.length() == 0L })
         }
         // Identically named files elsewhere and ordinary siblings remain valid payload.
         val allowed = tmp.newFile("allowed.zip")

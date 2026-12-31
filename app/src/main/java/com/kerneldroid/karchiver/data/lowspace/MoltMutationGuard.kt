@@ -27,6 +27,16 @@ private fun pathContains(ancestor: Path, target: Path): Boolean {
     }
 }
 
+/** The marker is permanent infrastructure, including when no recovery is pending. */
+internal fun moltLockNamespaceOverlaps(targets: List<File>, journalDir: File): Boolean =
+    runCatching {
+        val marker = File(journalDir.canonicalFile, MoltJournalLock.NAME).toPath()
+        targets.any { target ->
+            val aliases = listOf(target.absoluteFile.toPath().normalize(), target.canonicalFile.toPath())
+            aliases.any { path -> pathContains(path, marker) || pathContains(marker, path) }
+        }
+    }.getOrDefault(true)
+
 private fun protectedSourceNames(job: PendingLowSpaceJob): List<File> {
     val first = File(job.archivePath)
     return job.sourceIdentity?.let(::parseMoltVolumeIdentity)?.paths(first) ?: listOf(first)
@@ -81,6 +91,7 @@ internal fun moltMutationMayTouch(
     journalDir: File,
 ): Boolean {
     if (targets.isEmpty()) return true
+    if (moltLockNamespaceOverlaps(targets, journalDir)) return false
     if (status == LowSpacePendingStatus.None) return true
     val job = (status as? LowSpacePendingStatus.Pending)?.job ?: return false
     return runCatching {
@@ -125,7 +136,12 @@ internal suspend fun <T> withMoltFileMutation(
  * archive member; without a pinned output plan we cannot authorize that
  * operation. Unrelated destinations remain open.
  */
-internal fun moltOrdinaryExtractionDestinationAllowed(status: LowSpacePendingStatus?, destination: File): Boolean {
+internal fun moltOrdinaryExtractionDestinationAllowed(
+    status: LowSpacePendingStatus?,
+    destination: File,
+    journalDir: File? = null,
+): Boolean {
+    if (journalDir != null && moltLockNamespaceOverlaps(listOf(destination), journalDir)) return false
     return when (status) {
         LowSpacePendingStatus.None -> true
         is LowSpacePendingStatus.Pending -> runCatching {
@@ -149,7 +165,7 @@ internal suspend fun <T> withMoltOrdinaryExtraction(
 ): Result<T> = CooperativeForeground.withDirectMutation {
     val allowed = journalDir != null && withContext(Dispatchers.IO) {
         val status = LowSpaceZipEngine(journalDir).pendingConflictStatus()
-        ordinaryArchiveMayExtract(archive, status) && moltOrdinaryExtractionDestinationAllowed(status, destination)
+        ordinaryArchiveMayExtract(archive, status) && moltOrdinaryExtractionDestinationAllowed(status, destination, journalDir)
     }
     if (allowed) action() else Result.failure(MoltMutationDenied(recoveryPending = true))
 } ?: Result.failure(MoltMutationDenied(recoveryPending = false))

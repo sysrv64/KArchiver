@@ -25,6 +25,7 @@ import com.kerneldroid.karchiver.data.lowspace.moltPrivateJournalDirectory
 import com.kerneldroid.karchiver.data.lowspace.ordinaryArchiveMayExtract
 import com.kerneldroid.karchiver.data.lowspace.LowSpacePendingStatus
 import com.kerneldroid.karchiver.data.lowspace.LowSpaceZipEngine
+import com.kerneldroid.karchiver.data.lowspace.moltLockNamespaceOverlaps
 import com.kerneldroid.karchiver.data.lowspace.moltMutationMayTouch
 import com.kerneldroid.karchiver.data.lowspace.moltOrdinaryExtractionDestinationAllowed
 import com.kerneldroid.karchiver.data.buildCopyPlan
@@ -411,7 +412,7 @@ class ArchiveService : Service() {
         var transferNames = spec.existingNames
         val permitsOperation = when (spec.kind) {
             OpKind.EXTRACT -> ordinaryArchiveMayExtract(spec.sources.single(), recovery) &&
-                moltOrdinaryExtractionDestinationAllowed(recovery, spec.dest)
+                moltOrdinaryExtractionDestinationAllowed(recovery, spec.dest, journalDir)
             OpKind.COMPRESS -> {
                 val normalized = File(spec.dest.parentFile, normalizeArchiveName(spec.dest.name, spec.format))
                 val outputPaths = if (spec.splitSizeBytes > 0L) {
@@ -420,7 +421,9 @@ class ArchiveService : Service() {
                 moltMutationMayTouch(recovery, outputPaths, journalDir)
             }
             OpKind.COPY, OpKind.MOVE -> {
-                if (recovery == LowSpacePendingStatus.None) true else {
+                val knownTargets = listOf(spec.dest) + if (spec.kind == OpKind.MOVE) spec.sources else emptyList()
+                if (recovery == LowSpacePendingStatus.None &&
+                    !moltLockNamespaceOverlaps(knownTargets, journalDir)) true else {
                     val names = transferNames ?: repo.listNames(spec.dest, engine)
                     transferNames = names
                     val plan = buildCopyPlan(spec.sources, names, spec.policy, spec.dest)

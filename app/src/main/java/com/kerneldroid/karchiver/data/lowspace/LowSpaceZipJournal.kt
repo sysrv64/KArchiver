@@ -104,7 +104,7 @@ internal class LowSpaceZipJournal(private val dir: File) {
         val root = privateRoot
         if (path == root || !path.startsWith(root)) return
         val first = path.getName(root.nameCount).toString()
-        if (first in reservedNames || first.startsWith(QUARANTINE_PREFIX) || first.startsWith(BACKUP_STAGING_PREFIX)) {
+        if (first.equals(MoltJournalLock.NAME, ignoreCase = true) || first in reservedNames || first.startsWith(QUARANTINE_PREFIX) || first.startsWith(BACKUP_STAGING_PREFIX)) {
             throw LowSpaceException(LowSpaceFailure.RECOVERY_PATH_CONFLICT, "Archive payload overlaps Molt recovery storage")
         }
     }

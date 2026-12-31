@@ -194,7 +194,11 @@ class LowSpaceZipEngine(
     fun loadPendingJob(): PendingLowSpaceJob? =
         (pendingJobStatus() as? LowSpacePendingStatus.Pending)?.job
 
-    fun pendingJobStatus(): LowSpacePendingStatus = withStatusReadLock({ LowSpacePendingStatus.Busy }) {
+    fun pendingJobStatus(): LowSpacePendingStatus = withStatusReadLock(
+        { LowSpacePendingStatus.Busy },
+        { LowSpacePendingStatus.Unreadable("Cannot verify Molt operation lock",
+            runCatching { partialJournal.recognizes() }.getOrDefault(true)) }
+    ) {
         try {
             if (partialJournal.recognizes()) return@withStatusReadLock LowSpacePendingStatus.Pending(partialPending(), false)
             val active = journal.pendingRecord()
@@ -226,7 +230,11 @@ class LowSpaceZipEngine(
      * without hashing potentially large patch sidecars for unrelated work.
      * No discard/rollback eligibility is inferred from this metadata.
      */
-    internal fun pendingConflictStatus(): LowSpacePendingStatus = withStatusReadLock({ LowSpacePendingStatus.Busy }) {
+    internal fun pendingConflictStatus(): LowSpacePendingStatus = withStatusReadLock(
+        { LowSpacePendingStatus.Busy },
+        { LowSpacePendingStatus.Unreadable("Cannot verify Molt operation lock",
+            runCatching { partialJournal.recognizes() }.getOrDefault(true)) }
+    ) {
         try {
             if (partialJournal.recognizes()) return@withStatusReadLock LowSpacePendingStatus.Pending(partialPending(), false)
             journal.conflictJob()?.let { LowSpacePendingStatus.Pending(it, discardCandidate = false) }
@@ -309,7 +317,7 @@ class LowSpaceZipEngine(
     }
 
     fun listQuarantinedJobs(expectedArchive: File? = null): List<QuarantinedLowSpaceJob> =
-        withStatusReadLock({ emptyList() }) {
+        withStatusReadLock({ emptyList() }, { emptyList() }) {
             try {
                 journal.listQuarantinedJobs(expectedArchive?.let { selectedArchive(it).path })
             } catch (_: java.io.IOException) {
@@ -445,18 +453,16 @@ class LowSpaceZipEngine(
             "Partial output contains retired source bytes; resume the exact recovery instead")
     }
 
-    private inline fun recoverExclusive(action: () -> LowSpaceRecoveryResult): LowSpaceRecoveryResult {
-        if (!tryAcquireExclusive()) {
-            return LowSpaceRecoveryResult.Refused(LowSpaceFailure.JOB_PENDING, "An archive operation is active")
-        }
-        return try {
+    private inline fun recoverExclusive(action: () -> LowSpaceRecoveryResult): LowSpaceRecoveryResult = withWriterLock(
+        { LowSpaceRecoveryResult.Refused(LowSpaceFailure.JOB_PENDING, "An archive operation is active") },
+        { LowSpaceRecoveryResult.Refused(LowSpaceFailure.IO_ERROR, "Cannot verify Molt operation lock") }
+    ) {
+        try {
             action()
         } catch (e: LowSpaceException) {
             LowSpaceRecoveryResult.Refused(e.failure, e.message)
         } catch (e: Exception) {
             LowSpaceRecoveryResult.Refused(LowSpaceFailure.IO_ERROR, e.message)
-        } finally {
-            releaseExclusive()
         }
     }
 
@@ -494,19 +500,17 @@ class LowSpaceZipEngine(
         mappedOutputId = mappedOutputId
     )
 
-    private inline fun editPendingJob(action: () -> Unit): LowSpaceDiscardResult {
-        if (!tryAcquireExclusive()) {
-            return LowSpaceDiscardResult.Refused(LowSpaceFailure.JOB_PENDING, "An archive operation is active")
-        }
-        return try {
+    private inline fun editPendingJob(action: () -> Unit): LowSpaceDiscardResult = withWriterLock(
+        { LowSpaceDiscardResult.Refused(LowSpaceFailure.JOB_PENDING, "An archive operation is active") },
+        { LowSpaceDiscardResult.Refused(LowSpaceFailure.IO_ERROR, "Cannot verify Molt operation lock") }
+    ) {
+        try {
             action()
             LowSpaceDiscardResult.Discarded
         } catch (e: LowSpaceException) {
             LowSpaceDiscardResult.Refused(e.failure, e.message)
         } catch (e: Exception) {
             LowSpaceDiscardResult.Refused(LowSpaceFailure.IO_ERROR, e.message)
-        } finally {
-            releaseExclusive()
         }
     }
 
@@ -1343,14 +1347,46 @@ class LowSpaceZipEngine(
         }
     }
 
-    private inline fun runExclusive(block: () -> LowSpaceRunResult): LowSpaceRunResult {
-        if (!tryAcquireExclusive()) {
-            return LowSpaceRunResult.Failed(LowSpaceFailure.JOB_PENDING, "An archive operation is already active")
-        }
+    private inline fun runExclusive(block: () -> LowSpaceRunResult): LowSpaceRunResult = withWriterLock(
+        { LowSpaceRunResult.Failed(LowSpaceFailure.JOB_PENDING, "An archive operation is already active") },
+        {
+            // Inaccessible recovery storage cannot prove that there is no
+            // pending job. Preserve the existing recovery-refusal contract.
+            val failure = if (runCatching { journal.hasPending() }.getOrDefault(true)) {
+                LowSpaceFailure.JOB_PENDING
+            } else LowSpaceFailure.IO_ERROR
+            LowSpaceRunResult.Failed(failure, "Cannot verify Molt operation lock")
+        },
+        block
+    )
+
+    private inline fun <T> withWriterLock(onBusy: () -> T, onUnavailable: () -> T, block: () -> T): T {
+        if (!tryAcquireExclusive()) return onBusy()
         return try {
-            block()
+            val lease = try {
+                MoltJournalLock.tryAcquire(journalDir, write = true)
+            } catch (_: Exception) {
+                return onUnavailable()
+            } ?: return onBusy()
+            lease.use { block() }
         } finally {
             releaseExclusive()
+        }
+    }
+
+    private inline fun <T> withStatusReadLock(onBusy: () -> T, onUnavailable: () -> T, block: () -> T): T {
+        if (operationLock.isWriteLockedByCurrentThread || exclusiveClaim.get() ||
+            !operationLock.readLock().tryLock()
+        ) return onBusy()
+        return try {
+            val lease = try {
+                MoltJournalLock.tryAcquire(journalDir, write = false)
+            } catch (_: Exception) {
+                return onUnavailable()
+            } ?: return onBusy()
+            lease.use { block() }
+        } finally {
+            operationLock.readLock().unlock()
         }
     }
 
@@ -4990,16 +5026,7 @@ class LowSpaceZipEngine(
             }
         }
 
-        private inline fun <T> withStatusReadLock(onBusy: () -> T, block: () -> T): T {
-            if (operationLock.isWriteLockedByCurrentThread || exclusiveClaim.get() ||
-                !operationLock.readLock().tryLock()
-            ) return onBusy()
-            return try {
-                block()
-            } finally {
-                operationLock.readLock().unlock()
-            }
-        }
+
 
         private const val RENAME_OK = 0
         private const val RENAME_EXISTS = 1

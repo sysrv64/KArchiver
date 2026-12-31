@@ -197,7 +197,7 @@ class MoltTarFrameTest {
         val plan = engine.inspect(src, dest)
         assertTrue(plan.toString(), plan.eligible)
         assertEquals(raw.size.toLong(), plan.totalUncompressedBytes)
-        assertTrue(journal.listFiles()!!.isEmpty())
+        assertTrue(journal.listFiles()!!.all { it.name == MoltJournalLock.NAME && it.length() == 0L })
         assertTrue(dest.listFiles()!!.isEmpty())
 
         var calls = 0
@@ -296,7 +296,7 @@ class MoltTarFrameTest {
         assertArrayEquals(raw, File(dest, "replay").readBytes())
         assertArrayEquals(MoltFrame.trailer(LowSpaceFormatKind.GZIP), archive.readBytes())
         assertEquals(setOf(legacy.name, "replay"), dest.list()!!.toSet())
-        assertTrue(journal.listFiles()!!.isEmpty())
+        assertTrue(journal.listFiles()!!.all { it.name == MoltJournalLock.NAME && it.length() == 0L })
     }
 
     @Test fun standaloneZstdMtimeAndReusedGzipArePreserved() {
@@ -353,7 +353,7 @@ class MoltTarFrameTest {
         assertTrue(result.toString(), result is LowSpaceRunResult.Failed)
         assertArrayEquals(larger, archive.readBytes())
         assertNoPublishedStandaloneOutput(dest)
-        assertTrue(journal.listFiles()!!.isEmpty())
+        assertTrue(journal.listFiles()!!.all { it.name == MoltJournalLock.NAME && it.length() == 0L })
     }
 
     @Test fun standaloneReplayRejectsSameLengthValidDifferentPayload() {
@@ -376,7 +376,7 @@ class MoltTarFrameTest {
         assertEquals(LowSpaceFailure.SOURCE_CHANGED, (result as LowSpaceRunResult.Failed).failure)
         assertArrayEquals(different, archive.readBytes())
         assertNoPublishedStandaloneOutput(dest)
-        assertTrue(journal.listFiles()!!.isEmpty())
+        assertTrue(journal.listFiles()!!.all { it.name == MoltJournalLock.NAME && it.length() == 0L })
     }
 
     @Test fun frameCloseDoesNotRemoveRepopulatedStageNameAfterSuccessfulRename() {
@@ -492,7 +492,7 @@ class MoltTarFrameTest {
         assertEquals(LowSpaceFailure.CANCELLED, plan.failure)
         assertArrayEquals(frames, src.readBytes())
         assertTrue(dest.listFiles()!!.isEmpty())
-        assertTrue(journal.listFiles()!!.isEmpty())
+        assertTrue(journal.listFiles()!!.all { it.name == MoltJournalLock.NAME && it.length() == 0L })
     }
 
     @Test fun wrappedTarReplayRejectsChangedContentBeforePublicationAndCleansStagedFiles() {
@@ -523,7 +523,7 @@ class MoltTarFrameTest {
         assertTrue(result.toString(), result is LowSpaceRunResult.Failed)
         assertArrayEquals(changed, src.readBytes())
         assertTrue(dest.listFiles()!!.isEmpty())
-        assertTrue(journal.listFiles()!!.isEmpty())
+        assertTrue(journal.listFiles()!!.all { it.name == MoltJournalLock.NAME && it.length() == 0L })
     }
 
     @Test fun cancellingWrappedTarReplayJoinsDecoderAndRemovesTemporaryFiles() {
@@ -546,7 +546,7 @@ class MoltTarFrameTest {
         assertTrue(result.toString(), result is LowSpaceRunResult.Paused)
         assertArrayEquals(packed, src.readBytes())
         assertTrue(dest.listFiles()!!.isEmpty())
-        assertTrue(journal.listFiles()!!.isEmpty())
+        assertTrue(journal.listFiles()!!.all { it.name == MoltJournalLock.NAME && it.length() == 0L })
         assertTrue(Thread.getAllStackTraces().keys.none { it.name == "Molt-TAR-decoder" && it.isAlive })
     }
 

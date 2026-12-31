@@ -259,8 +259,9 @@ internal fun BrowserViewModel.performExtract(
         // Conflict and password dialogs can outlive their first journal snapshot.
         // Recheck at the final submit point, not only when rendering the button.
         val allowed = withContext(Dispatchers.IO) {
-            val status = LowSpaceZipEngine(context.applicationContext.moltPrivateJournalDirectory()).pendingConflictStatus()
-            ordinaryArchiveMayExtract(file, status) && moltOrdinaryExtractionDestinationAllowed(status, destDir)
+            val journalDir = context.applicationContext.moltPrivateJournalDirectory()
+            val status = LowSpaceZipEngine(journalDir).pendingConflictStatus()
+            ordinaryArchiveMayExtract(file, status) && moltOrdinaryExtractionDestinationAllowed(status, destDir, journalDir)
         }
         if (!allowed) {
             onDone(Result.failure(MoltMutationDenied(recoveryPending = true)), destDir)
