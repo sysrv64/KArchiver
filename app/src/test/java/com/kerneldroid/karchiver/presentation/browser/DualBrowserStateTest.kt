@@ -76,6 +76,43 @@ class DualBrowserStateTest {
         assertEquals(BrowserRenderState(oldState, oldPair), browserRenderStateOrNull(oldState, oldPair))
     }
 
+    @Test fun passivePresentationUsesLatestGlobalViewWithoutChangingItsRouteOrFilters() {
+        val active = BrowserUiState(currentDir = File("/A"), paneEpoch = 4L,
+            viewMode = ViewMode.GRID, hideHidden = true, quickFilter = BrowserQuickFilter.MEDIA)
+        val passive = BrowserUiState(currentDir = File("/B"), viewMode = ViewMode.LIST,
+            query = "keep", quickFilter = BrowserQuickFilter.ARCHIVES)
+        val render = BrowserRenderState(active, DualBrowserState(BrowserPane.A, passive, 4L))
+        val shown = checkNotNull(render.presentedPair.inactive)
+        assertEquals(ViewMode.GRID, shown.viewMode)
+        assertTrue(shown.hideHidden)
+        assertEquals(passive.currentDir, shown.currentDir)
+        assertEquals("keep", shown.query)
+        assertEquals(BrowserQuickFilter.ARCHIVES, shown.quickFilter)
+        assertEquals(ViewMode.LIST, render.pair.inactive?.viewMode)
+    }
+
+    @Test fun activeRevealCannotShareItsListingWithPassivePane() {
+        val ordinary = BrowserUiState(currentDir = File("/A"))
+        val reveal = ordinary.copy(fileReveal = BrowserFileReveal("/A/.hidden", 7L))
+        assertTrue(ordinary.canShareOrdinaryListing(ordinary))
+        assertFalse(reveal.canShareOrdinaryListing(ordinary))
+        assertFalse(ordinary.canShareOrdinaryListing(reveal))
+    }
+
+    @Test fun copyingListingNeverCopiesActiveSelectionNavigationOrReveal() {
+        val passive = BrowserUiState(currentDir = File("/B"), query = "keep",
+            quickFilter = BrowserQuickFilter.DOCUMENTS)
+        val active = BrowserUiState(currentDir = File("/A"), selected = setOf("/A/file"),
+            isSelectionMode = true, fileReveal = BrowserFileReveal("/A/file", 1L))
+        val updated = passive.withOrdinaryListingFrom(active)
+        assertEquals(passive.currentDir, updated.currentDir)
+        assertEquals("keep", updated.query)
+        assertEquals(BrowserQuickFilter.DOCUMENTS, updated.quickFilter)
+        assertFalse(updated.isSelectionMode)
+        assertTrue(updated.selected.isEmpty())
+        assertNull(updated.fileReveal)
+    }
+
     @Test fun departedSiftStopsWithoutDiscardingItsProgressOrLeavingAHiddenSelection() {
         val current = BrowserUiState(currentDir = File("/storage/emulated/0"), query = "content:needle",
             searchDeep = true, searchPhase = DeepSearchPhase.PAUSED, isLoading = true, searchScanned = 691,

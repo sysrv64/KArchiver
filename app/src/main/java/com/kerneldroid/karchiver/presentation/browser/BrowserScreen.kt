@@ -180,7 +180,7 @@ fun BrowserScreen(
         initialValue = vm.browserRenderSnapshot()
     )
     val state = render.state
-    val pair = render.pair
+    val pair = render.presentedPair
     val refreshing by vm.refreshing.collectAsStateWithLifecycle()
     LaunchedEffect(dualMode) { vm.setDualModeEnabled(dualMode) }
     val splitEnabled = dualMode && pair.inactive != null
@@ -210,7 +210,8 @@ fun BrowserScreen(
     val scope = rememberCoroutineScope()
 
     var showVolumePicker by rememberSaveable { mutableStateOf(false) }
-    val openVolumesAction: () -> Unit = {
+    val openVolumesAction: () -> Unit = openVolumes@{
+        if (!vm.isActiveBrowserPane(pair.active, state.currentDir, pair.activeEpoch)) return@openVolumes
         val singleVolume = resolveSingleVolumeTarget(volumes)
         if (singleVolume != null) {
             vm.switchVolume(singleVolume)
@@ -492,16 +493,19 @@ fun BrowserScreen(
         !verifyActive && openWithFile == null && sfxProbeRequest == null && externalFile == null
     val latestCanSwitchPane by rememberUpdatedState(canSwitchPane)
     fun activatePane(pane: BrowserPane): Boolean {
-        if (!latestCanSwitchPane || !vm.activateBrowserPane(pane)) return false
+        if (!latestCanSwitchPane || vm.dualBrowser.value.activeEpoch != pair.activeEpoch ||
+            !vm.activateBrowserPane(pane)
+        ) return false
         // Keep an empty-but-open search field on its own pane as well as a query.
         if (vm.state.value.query.isNotBlank()) paneSearch(pane).value = true
         return true
     }
 
     fun refreshFolder(fromPull: Boolean = false) {
-        if (!refreshing && !state.isLoading) {
+        if (activeRowsStillCurrent() && !refreshing && !state.isLoading) {
             haptics.performHapticFeedback(HapticFeedbackType.Confirm)
-            vm.refresh(pullToRefresh = true, reusePullMeasurement = fromPull && measurementStartedByDrag)
+            vm.refresh(pullToRefresh = true, refreshOther = false,
+                reusePullMeasurement = fromPull && measurementStartedByDrag)
         }
     }
 
@@ -657,12 +661,12 @@ fun BrowserScreen(
                         SelectionTopBar(
                             count = state.selected.size,
                             allSelected = state.items.isNotEmpty() && state.items.all { it.file.absolutePath in state.selected },
-                            onClose = vm::clearSelection,
-                            onSelectAll = vm::selectAll,
+                            onClose = { if (activeRowsStillCurrent()) vm.clearSelection() },
+                            onSelectAll = { if (activeRowsStillCurrent()) vm.selectAll() },
                             selectedSizeBytes = selectedSizeBytes,
                             selectedSizeCalculating = selectedSize.isCalculating,
                             selectedSizePartial = selectedSize.partial,
-                            onInvertSelection = vm::invertSelection
+                            onInvertSelection = { if (activeRowsStillCurrent()) vm.invertSelection() }
                         )
                     } else {
                         SearchableTopBar(
@@ -713,10 +717,10 @@ fun BrowserScreen(
                                             }
                                         }
                                     },
-                                    onToggleSearch = { searchActive = true },
+                                    onToggleSearch = { if (activeRowsStillCurrent()) searchActive = true },
                                     onRefresh = if (adaptive.isMediumOrExpanded) ({ refreshFolder() }) else null,
                                     refreshEnabled = !refreshing && !state.isLoading,
-                                    onOpenSort = { showSortSheet = true },
+                                    onOpenSort = { if (activeRowsStillCurrent()) showSortSheet = true },
                                     showProgress = activeTaskCount > 0 && !dialogVisible,
                                     progressFraction = runningTask?.fraction ?: 0f,
                                     progressDeterminate = (runningTask?.total ?: 0L) > 0L,
@@ -955,10 +959,10 @@ fun BrowserScreen(
                             if (hasSearchStatus) {
                                 DeepSearchStatusCard(
                                     state = state,
-                                    onPause = vm::pauseDeepSearch,
-                                    onContinue = vm::continueDeepSearch,
-                                    onStop = vm::stopDeepSearch,
-                                    onRestart = { vm.refresh() },
+                                    onPause = { if (activeRowsStillCurrent()) vm.pauseDeepSearch() },
+                                    onContinue = { if (activeRowsStillCurrent()) vm.continueDeepSearch() },
+                                    onStop = { if (activeRowsStillCurrent()) vm.stopDeepSearch() },
+                                    onRestart = { if (activeRowsStillCurrent()) vm.refresh(refreshOther = false) },
                                     connectedToNextRow = connectSearchHeader,
                                     visibilityFraction = searchHeader.fraction
                                 )
@@ -1159,7 +1163,7 @@ fun BrowserScreen(
                 canSwitch = canSwitchPane,
                 hideDock = state.isSelectionMode || vm.clipboard != null || fabMenuExpanded,
                 onActivate = ::activatePane,
-                onInactiveHidden = vm::cancelInactiveNavigation,
+                onInactiveHidden = vm::cancelHiddenPaneNavigation,
                 activeContent = activeContent,
                 inactiveContent = { pane, isInteractive ->
                     val passiveList = if (activeA) bList else aList

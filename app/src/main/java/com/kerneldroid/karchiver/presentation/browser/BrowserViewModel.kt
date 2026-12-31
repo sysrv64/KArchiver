@@ -100,11 +100,11 @@ class BrowserViewModel(
     }.filterNotNull()
     private var typeFilterDefault = TypeFilter.ALL
     private var inactiveJob: Job? = null
-    private var inactiveNavigationJob: Job? = null
+    private val paneNavigation = PaneNavigationOwner()
+    private val paneNavigationJobs = mutableMapOf<BrowserPane, Job>()
     private var inactiveWatcher: DirectoryWatcher? = null
     private var inactiveDebounce: Job? = null
     private var inactiveRevision = 0L
-    private var inactiveNavigationRevision = 0L
     private var paneGeneration = 0L
     internal var clipboardVersion: Long = 0L
         private set
@@ -154,9 +154,9 @@ class BrowserViewModel(
         ++loadToken
         ++revealRevision
         ++paneGeneration
-        navigateJob?.cancel()
         silentRefreshJob?.cancel()
         searchDebounce?.cancel()
+        searchDebounce = null
         searchJob?.cancel()
         searchGate = null
         searchJob = null
@@ -174,7 +174,8 @@ class BrowserViewModel(
         cachedDirItems = null
         _refreshing.value = false
         inactiveJob?.cancel()
-        cancelInactiveNavigation()
+        // Route checks already issued by either physical pane survive this role
+        // switch. A fold explicitly cancels only the pane that becomes hidden.
         ++inactiveRevision
         val nextEpoch = paired.activeEpoch + 1
         val next = current.withPaneNavigation(inactive).copy(paneEpoch = nextEpoch)
@@ -193,10 +194,17 @@ class BrowserViewModel(
         return true
     }
 
-    internal fun cancelInactiveNavigation() {
-        ++inactiveNavigationRevision
-        inactiveNavigationJob?.cancel()
-        inactiveNavigationJob = null
+    private fun cancelPaneNavigation(pane: BrowserPane) {
+        paneNavigation.invalidate(pane)
+        paneNavigationJobs.remove(pane)?.cancel()
+    }
+
+    internal fun cancelInactiveNavigation() = cancelHiddenPaneNavigation(_dualBrowser.value.active.other())
+
+    internal fun cancelHiddenPaneNavigation(pane: BrowserPane) {
+        // A fold effect can arrive after a toolbar handoff. Never cancel the
+        // request of the pane that is actually visible now.
+        if (_dualBrowser.value.active != pane) cancelPaneNavigation(pane)
     }
 
     internal fun isInactiveBrowserPane(pane: BrowserPane, directory: File): Boolean {
@@ -208,23 +216,43 @@ class BrowserViewModel(
      * a request to move the global toolbar, search controls or active pane. */
     internal fun navigateInactivePane(pane: BrowserPane, from: File, directory: File): Boolean {
         if (!isInactiveBrowserPane(pane, from) || _state.value.isSelectionMode || conflict.value != null) return false
-        cancelInactiveNavigation()
-        val revision = inactiveNavigationRevision
+        requestPaneNavigation(pane, from, directory, requiresIdle = true)
+        return true
+    }
+
+    private fun requestPaneNavigation(
+        pane: BrowserPane, from: File, directory: File, requiresIdle: Boolean
+    ) {
+        paneNavigationJobs.remove(pane)?.cancel()
+        val ticket = paneNavigation.begin(pane, from)
         val policyMode = _state.value.elevationMode
         val policySystemBrowsing = _state.value.systemBrowsing
-        inactiveNavigationJob = viewModelScope.launch(Dispatchers.Main) {
-            if (!canNavigateTo(directory) || revision != inactiveNavigationRevision ||
-                !isInactiveBrowserPane(pane, from) ||
-                policyMode != _state.value.elevationMode || policySystemBrowsing != _state.value.systemBrowsing ||
-                _state.value.isSelectionMode || conflict.value != null) return@launch
+        paneNavigationJobs[pane] = viewModelScope.launch(Dispatchers.Main.immediate) {
+            val canEnter = try {
+                canNavigateTo(directory)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                false
+            }
+            if (!canEnter) return@launch
+            coroutineContext.ensureActive()
             val pair = _dualBrowser.value
-            val saved = pair.inactive ?: return@launch
-            _dualBrowser.value = pair.copy(inactive = saved.forInactiveDirectory(directory))
-            recordInteraction(directory)
-            refreshInactivePane()
-            syncInactiveWatcher()
+            val current = _state.value
+            if (policyMode != current.elevationMode || policySystemBrowsing != current.systemBrowsing ||
+                ((requiresIdle || pair.active != pane) && (current.isSelectionMode || conflict.value != null)) ||
+                !paneNavigation.claim(ticket, pair.routes(current.currentDir))
+            ) return@launch
+            if (pair.active == pane) {
+                commitNavigateTo(directory)
+            } else {
+                val saved = pair.inactive ?: return@launch
+                _dualBrowser.value = pair.copy(inactive = saved.forInactiveDirectory(directory))
+                recordInteraction(directory)
+                refreshInactivePane()
+                syncInactiveWatcher()
+            }
         }
-        return true
     }
 
     internal fun navigateInactivePaneUp(pane: BrowserPane, from: File): Boolean {
@@ -242,8 +270,8 @@ class BrowserViewModel(
         val snapshot = global.withPaneNavigation(saved)
         inactiveJob?.cancel()
         val revision = ++inactiveRevision
-        if (!global.isLoading && !global.searchDeep && global.samePaneListing(snapshot)) {
-            _dualBrowser.value = pair.copy(inactive = global.asInactivePane())
+        if (!global.isLoading && global.canShareOrdinaryListing(snapshot)) {
+            _dualBrowser.value = pair.copy(inactive = snapshot.withOrdinaryListingFrom(global))
             return
         }
         val options = searchOptions(snapshot)
@@ -275,9 +303,13 @@ class BrowserViewModel(
             catch (_: Exception) {
                 snapshot.copy(items = emptyList(), isLoading = false)
             }
-            if (revision == inactiveRevision && _dualBrowser.value.active == pair.active &&
-                result.samePaneListing(_state.value.withPaneNavigation(result))) {
-                _dualBrowser.update { it.copy(inactive = result.asInactivePane()) }
+            val latestPair = _dualBrowser.value
+            val latestSaved = latestPair.inactive
+            if (revision == inactiveRevision && latestPair.active == pair.active && latestSaved != null) {
+                val latest = _state.value.withPaneNavigation(latestSaved)
+                if (result.samePaneListing(latest)) {
+                    _dualBrowser.value = latestPair.copy(inactive = latest.withOrdinaryListingFrom(result))
+                }
             }
         }
     }
@@ -988,7 +1020,7 @@ class BrowserViewModel(
         // Identical visible listings share the active request. Different folders refresh
         // independently, even if Sift waits for the user at a pause boundary.
         val shareListing = refreshOther && other != null && !deep &&
-            s.samePaneListing(s.withPaneNavigation(other))
+            s.canShareOrdinaryListing(s.withPaneNavigation(other))
         if (refreshOther && other != null && !shareListing) refreshInactivePane()
         val gate = if (deep) SearchRoundGate() else null
         searchGate = gate
@@ -1158,7 +1190,7 @@ class BrowserViewModel(
             current.systemBrowsing != previous.systemBrowsing ||
             !listing.items.hasRevealFile(file)
         ) return false
-        navigateJob?.cancel()
+        cancelPaneNavigation(_dualBrowser.value.active)
         searchDebounce?.cancel()
         searchDebounce = null
         commitNavigateTo(parent, BrowserFileReveal(file.absolutePath, revision))
@@ -1222,8 +1254,6 @@ class BrowserViewModel(
         _state.value = _state.value.copy(trashEnabled = value)
     }
 
-    private var navigateJob: Job? = null
-
     private suspend fun isSafAccessibleDir(dir: File): Boolean {
         val bridge = repo.safBridge ?: return false
         val vols = repo.safVolumes.ifEmpty { volumes.value }
@@ -1244,24 +1274,16 @@ class BrowserViewModel(
 
     fun navigateTo(dir: File) {
         ++revealRevision
-        val elevatedAndroidDir = dir.isAbsolute &&
-            _state.value.elevationMode != "off" &&
-            isAndroidDataOrObbPath(dir.absolutePath) &&
-            repo.canUseElevatedForPath(dir.absolutePath, write = false)
-        if ((canBrowseSystem() && dir.isAbsolute) || elevatedAndroidDir) {
-            navigateJob?.cancel()
-            commitNavigateTo(dir)
-            return
-        }
-        navigateJob?.cancel()
-        navigateJob = viewModelScope.launch {
-            val canEnter = withContext(Dispatchers.IO) { dir.isDirectory } || isSafAccessibleDir(dir)
-            if (!canEnter) return@launch
-            commitNavigateTo(dir)
-        }
+        val pair = _dualBrowser.value
+        requestPaneNavigation(pair.active, _state.value.currentDir, dir, requiresIdle = false)
     }
 
     private fun commitNavigateTo(dir: File, reveal: BrowserFileReveal? = null) {
+        // A query debounced in the departed directory must not restart a
+        // listing after this route commits.
+        searchDebounce?.cancel()
+        searchDebounce = null
+        if (reveal == null) ++revealRevision
         ++paneGeneration
         cachedDirPath = null
         cachedDirItems = null
@@ -1534,7 +1556,7 @@ class BrowserViewModel(
 
     override fun onCleared() {
         inactiveJob?.cancel()
-        cancelInactiveNavigation()
+        BrowserPane.entries.forEach(::cancelPaneNavigation)
         undoRedo.clear()
         dismissConflictImpl()
         stopWatching()

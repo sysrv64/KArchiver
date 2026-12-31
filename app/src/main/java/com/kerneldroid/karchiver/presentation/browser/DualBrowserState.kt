@@ -2,10 +2,6 @@ package com.kerneldroid.karchiver.presentation.browser
 
 import java.io.File
 
-internal enum class BrowserPane { A, B;
-    fun other() = if (this == A) B else A
-}
-
 internal data class DualBrowserState(
     val active: BrowserPane = BrowserPane.A,
     val inactive: BrowserUiState? = null,
@@ -13,7 +9,15 @@ internal data class DualBrowserState(
 )
 
 /** Capture both flows as a single UI frame; never attach old directory rows to the new pane. */
-internal data class BrowserRenderState(val state: BrowserUiState, val pair: DualBrowserState)
+internal data class BrowserRenderState(val state: BrowserUiState, val pair: DualBrowserState) {
+    // A pane's stored snapshot owns navigation, not preferences. The passive UI
+    // must render the latest global layout/clipboard/access settings even when
+    // no listing request has run since the setting changed.
+    val presentedPair: DualBrowserState get() = pair.copy(
+        inactive = pair.inactive?.let { state.withPaneNavigation(it).asInactivePane() }
+    )
+}
+
 
 internal fun browserRenderStateOrNull(state: BrowserUiState, pair: DualBrowserState): BrowserRenderState? =
     if (state.paneEpoch == pair.activeEpoch) BrowserRenderState(state, pair) else null
@@ -60,6 +64,20 @@ internal fun BrowserUiState.forInactiveDirectory(directory: File): BrowserUiStat
         searchScanned = 0, searchCapped = false, searchSkippedEncrypted = 0,
         searchSkippedLimited = 0, searchCompletedAtMillis = null, accessIssue = null
     )
+
+/** Map physical routes without depending on whichever pane owns the toolbar. */
+internal fun DualBrowserState.routes(activeDirectory: File): PaneRoutes =
+    PaneRoutes(active, activeDirectory, inactive?.currentDir)
+
+/** A reveal can bypass filters for its active row. Such a listing must never
+ * populate another pane, even when both paths and filters are identical. */
+internal fun BrowserUiState.canShareOrdinaryListing(other: BrowserUiState): Boolean =
+    !searchDeep && !other.searchDeep && fileReveal == null && other.fileReveal == null &&
+        samePaneListing(other)
+
+/** Only immutable listing facts may be shared, not selection, reveal or navigation. */
+internal fun BrowserUiState.withOrdinaryListingFrom(source: BrowserUiState): BrowserUiState =
+    asInactivePane().copy(items = source.items, isLoading = false, accessIssue = source.accessIssue)
 
 internal fun BrowserUiState.samePaneListing(other: BrowserUiState): Boolean =
     currentDir == other.currentDir && query == other.query && sortBy == other.sortBy &&

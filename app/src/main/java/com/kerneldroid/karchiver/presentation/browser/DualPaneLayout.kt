@@ -65,7 +65,7 @@ internal fun DualPaneLayout(
     canSwitch: Boolean,
     hideDock: Boolean = false,
     onActivate: (BrowserPane) -> Boolean,
-    onInactiveHidden: () -> Unit,
+    onInactiveHidden: (BrowserPane) -> Unit,
     activeContent: @Composable () -> Unit,
     inactiveContent: @Composable (BrowserUiState, () -> Boolean) -> Unit
 ) {
@@ -131,7 +131,7 @@ internal fun DualPaneLayout(
         LaunchedEffect(seamReady) { if (!seamReady) resizing = false }
         LaunchedEffect(expanded) {
             // A constrained viewport can fold without a user drag.
-            if (!expanded) latestInactiveHidden()
+            if (!expanded) latestInactiveHidden(latestActive.other())
         }
         val gripLength by animateDpAsState(
             if (resizing) 52.dp else 40.dp,
@@ -148,8 +148,8 @@ internal fun DualPaneLayout(
             haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
             return true
         }
-        fun fold(restoreRatio: Float = latestRatio) {
-            latestInactiveHidden()
+        fun fold(restoreRatio: Float = latestRatio, keep: BrowserPane = latestActive) {
+            latestInactiveHidden(keep.other())
             reopenRatio = dualSplitRatio(restoreRatio, minimumRatio)
             requested = false
             haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
@@ -257,7 +257,7 @@ internal fun DualPaneLayout(
                         onDragStopped = {
                             resizing = false
                             if (latestSeamReady) dualCollapseTarget(dragRatio)?.let { target ->
-                                if (switchPane(target)) fold(dragStartRatio)
+                                if (switchPane(target)) fold(dragStartRatio, keep = target)
                             }
                         }
                     ).clickable(enabled = seamReady, onClickLabel = collapseTitle) {

@@ -93,6 +93,49 @@ class DualBrowserInstrumentedTest {
         }
     }
 
+    @Test fun acceptedRoutesFinishInTheirOwnPaneAcrossAnImmediateHandoffAndFold() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val root = File(requireNotNull(context.getExternalFilesDir(null)), "dual-handoff-${UUID.randomUUID()}")
+        val a = File(root, "A")
+        val b = File(root, "B")
+        val child = File(a, "child")
+        val owner = object : ViewModelStoreOwner { override val viewModelStore = ViewModelStore() }
+        assertTrue(child.mkdirs())
+        assertTrue(b.mkdirs())
+        try {
+            withContext(Dispatchers.Main) {
+                val vm = ViewModelProvider(owner, ViewModelProvider.NewInstanceFactory())[BrowserViewModel::class.java]
+                vm.initialize(a.absolutePath, hideHidden = false, appContext = context)
+                withTimeout(10_000) { vm.state.first { !it.isLoading && it.currentDir == a } }
+                vm.setDualModeEnabled(true)
+                withTimeout(10_000) { vm.dualBrowser.first { it.inactive?.isLoading == false } }
+
+                // B's directory check is suspended on IO while the toolbar changes
+                // owner. Both requests must complete in their original physical pane.
+                vm.navigateTo(child)
+                assertTrue(vm.navigateInactivePane(BrowserPane.B, a, b))
+                assertTrue(vm.activateBrowserPane(BrowserPane.B))
+                withTimeout(10_000) { vm.state.first { it.currentDir == b && !it.isLoading } }
+                withTimeout(10_000) { vm.dualBrowser.first {
+                    it.inactive?.let { pane -> pane.currentDir == child && !pane.isLoading } == true
+                } }
+                assertEquals(b, vm.state.value.currentDir)
+                assertEquals(child, vm.dualBrowser.value.inactive?.currentDir)
+
+                // An edge fold toward A must not discard A's own pending Back.
+                assertTrue(vm.navigateInactivePaneUp(BrowserPane.A, child))
+                assertTrue(vm.activateBrowserPane(BrowserPane.A))
+                vm.cancelHiddenPaneNavigation(BrowserPane.B)
+                withTimeout(10_000) { vm.state.first { it.currentDir == a && !it.isLoading } }
+                assertEquals(BrowserPane.A, vm.dualBrowser.value.active)
+                assertEquals(b, vm.dualBrowser.value.inactive?.currentDir)
+            }
+        } finally {
+            withContext(Dispatchers.Main) { owner.viewModelStore.clear() }
+            root.deleteRecursively()
+        }
+    }
+
     @Test fun realIndependentFoldersOwnTheirSelectionAndPasteDestination() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val root = File(requireNotNull(context.getExternalFilesDir(null)), "dual-${UUID.randomUUID()}")
