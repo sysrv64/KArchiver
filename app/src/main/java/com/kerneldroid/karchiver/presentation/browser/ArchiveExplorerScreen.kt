@@ -35,9 +35,11 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -1233,11 +1235,12 @@ fun ArchiveExplorerRoute(
         val finalName = normalizeArchiveName(name.ifBlank { defaultBase }, format)
         AlertDialog(
             stableWidth = true,
+            animateSize = false,
             onDismissRequest = { showCompressDialog = false },
             icon = { Icon(AppSymbols.Archive, null) },
             title = { Text(stringResource(R.string.archive_compress_title)) },
             text = {
-                DialogScrollColumn(spacing = 12.dp) {
+                DialogScrollColumn(spacing = 0.dp) {
                     // Intentional design: keep option chips in a single horizontally scrollable row
                     // with edge fade so the dialog stays vertically compact. Do not wrap with FlowRow.
                     Row(
@@ -1259,6 +1262,7 @@ fun ArchiveExplorerRoute(
                             )
                         }
                     }
+                    Spacer(Modifier.height(12.dp))
                     OutlinedTextField(
                         value = name,
                         onValueChange = { name = it },
@@ -1266,13 +1270,13 @@ fun ArchiveExplorerRoute(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
-                    ExtractOptionVisibility(format.supportsPassword) {
-                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    ExtractOptionVisibility(format.supportsPassword, topSpacing = 12.dp) {
+                        Column(verticalArrangement = Arrangement.Top) {
                             CompressionPasswordField(
                                 state = compressionPassword,
                                 label = stringResource(R.string.archive_password_optional)
                             )
-                            ExtractOptionVisibility(format == CompressFormat.SEVEN_Z) {
+                            ExtractOptionVisibility(format == CompressFormat.SEVEN_Z, topSpacing = 12.dp) {
                                 EncryptFileListOption(
                                     checked = encryptHeader,
                                     enabled = hasPassword,
@@ -1281,6 +1285,7 @@ fun ArchiveExplorerRoute(
                                     }
                                 )
                             }
+                            Spacer(Modifier.height(12.dp))
                             Text(
                                 stringResource(R.string.browser_password_aes_note),
                                 style = MaterialTheme.typography.labelSmall,
@@ -1288,13 +1293,14 @@ fun ArchiveExplorerRoute(
                             )
                         }
                     }
-                    ExtractOptionVisibility(!format.supportsPassword) {
+                    ExtractOptionVisibility(!format.supportsPassword, topSpacing = 12.dp) {
                         Text(
                             stringResource(R.string.browser_password_unsupported, format.label),
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
+                    Spacer(Modifier.height(12.dp))
                     Text(
                         stringResource(R.string.archive_will_be_created, "${archive.parentFile?.absolutePath}/$finalName"),
                         style = MaterialTheme.typography.labelSmall,

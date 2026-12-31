@@ -56,30 +56,36 @@ class DialogMotionResourceTest {
 
     // These are source-level contracts supplementing the Compose layout tests;
     // there is intentionally no claim about rendered bounds from a JVM test.
-    @Test fun sharedDialogDoesNotForceAnInputBodyToAFixedHeight() {
+    @Test fun sharedDialogUsesFixedViewportHostWithoutFixedBodyHeight() {
         val source = sourceRoot.resolve("components/StableAlertDialog.kt").readText()
+        val host = source.substringAfter("internal fun SmoothDialogHost(")
+            .substringBefore("/** Material 3 alert card")
         val alert = source.substringAfter("internal fun StableAlertDialog(")
             .substringBefore("internal fun DialogScrollColumn(")
         val scrollColumn = source.substringAfter("internal fun DialogScrollColumn(")
             .substringBefore("internal fun StableNameSupportingText(")
+        assertTrue(host.contains("usePlatformDefaultWidth = false"))
+        assertTrue(host.contains("FixedViewportDialogWindowEffect()"))
+        assertTrue(source.contains("WindowManager.LayoutParams.MATCH_PARENT"))
+        assertTrue(alert.contains("SmoothDialogHost("))
+        assertTrue(alert.contains("animateContentSize("))
         assertFalse(alert.contains("stableHeight"))
         assertFalse(alert.contains("fillMaxSize("))
         assertFalse(alert.contains(".height("))
-        assertTrue(alert.contains("text = text"))
         assertFalse(scrollColumn.contains("preferredHeight"))
         assertFalse(scrollColumn.contains(".height("))
         assertFalse(scrollColumn.contains("fillMaxHeight("))
         assertTrue(scrollColumn.contains(".verticalScroll("))
     }
 
-    @Test fun nativeDialogOptionsAnimateOpacityInsteadOfInterpolatingWindowSize() {
+    @Test fun dialogOptionsUseVerticalSpringInsideFixedViewportWindow() {
         val extract = sourceRoot.resolve("browser/BrowserExtractFlows.kt").readText()
         val optionalContent = extract.substringAfter("internal fun ExtractOptionVisibility(")
             .substringBefore("/** Explain route availability")
         assertTrue(optionalContent.contains("fadeIn("))
         assertTrue(optionalContent.contains("fadeOut("))
-        assertFalse(optionalContent.contains("expandVertically("))
-        assertFalse(optionalContent.contains("shrinkVertically("))
+        assertTrue(optionalContent.contains("expandVertically("))
+        assertTrue(optionalContent.contains("shrinkVertically("))
         assertFalse(extract.contains("stableHeight ="))
         assertFalse(extract.contains("Modifier.fillMaxSize()"))
     }

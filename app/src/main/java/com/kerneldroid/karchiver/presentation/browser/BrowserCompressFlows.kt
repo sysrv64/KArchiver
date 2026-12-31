@@ -6,7 +6,9 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -119,15 +121,21 @@ internal fun BrowserCompressFlow(
         }
     }
     val levelSpec = CompressionLevels.spec(format)
+    var lastLevelSpec by remember { mutableStateOf(levelSpec) }
+    if (levelSpec != null) lastLevelSpec = levelSpec
 
     AlertDialog(
         stableWidth = true,
+        animateSize = false,
         onDismissRequest = onDismiss,
         icon = { Icon(AppSymbols.Archive, null) },
         title = { Text(stringResource(R.string.browser_compress_title)) },
         text = {
             val pickFolder = rememberDialogChildAction(selectedItems.map { it.file.absolutePath }) { showCompressFolderPicker = true }
-            DialogScrollColumn(spacing = 12.dp) {
+            val lowSpacePair = spaceCheck?.takeIf { (neededBytes, freeBytes) -> neededBytes > freeBytes && freeBytes >= 0L }
+            var lastLowSpacePair by remember { mutableStateOf(lowSpacePair) }
+            if (lowSpacePair != null) lastLowSpacePair = lowSpacePair
+            DialogScrollColumn(spacing = 0.dp) {
                 // Intentional design: keep option chips in a single horizontally scrollable row
                 // with edge fade so the dialog stays vertically compact. Do not wrap with FlowRow.
                 Row(
@@ -150,6 +158,7 @@ internal fun BrowserCompressFlow(
                         )
                     }
                 }
+                Spacer(Modifier.height(12.dp))
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
@@ -158,6 +167,7 @@ internal fun BrowserCompressFlow(
                     shape = RoundedCornerShape(16.dp),
                     modifier = Modifier.fillMaxWidth()
                 )
+                Spacer(Modifier.height(12.dp))
                 Surface(
                     shape = RoundedCornerShape(14.dp),
                     color = MaterialTheme.colorScheme.surfaceContainerHighest,
@@ -198,16 +208,17 @@ internal fun BrowserCompressFlow(
                         )
                     }
                 }
-                ExtractOptionVisibility(levelSpec != null) {
-                    if (levelSpec != null) {
-                        val fastLevel = if (levelSpec.zeroMeansStore) maxOf(levelSpec.min, 1) else levelSpec.min
+                ExtractOptionVisibility(levelSpec != null, topSpacing = 12.dp) {
+                    val activeLevelSpec = lastLevelSpec
+                    if (activeLevelSpec != null) {
+                        val fastLevel = if (activeLevelSpec.zeroMeansStore) maxOf(activeLevelSpec.min, 1) else activeLevelSpec.min
                         val levelPresets = buildList {
-                            if (levelSpec.zeroMeansStore) {
+                            if (activeLevelSpec.zeroMeansStore) {
                                 add(0 to R.string.browser_compress_level_store)
                             }
                             add(fastLevel to R.string.browser_compress_level_fast)
-                            add(levelSpec.default to R.string.browser_compress_level_normal)
-                            add(levelSpec.max to R.string.browser_compress_level_best)
+                            add(activeLevelSpec.default to R.string.browser_compress_level_normal)
+                            add(activeLevelSpec.max to R.string.browser_compress_level_best)
                         }.distinctBy { it.first }
                         val configuredLevel = remember(format) { vm.defaultCompressionLevelFor(format) }
                         val presetLevels = remember(levelPresets) { levelPresets.map { it.first }.toSet() }
@@ -246,7 +257,7 @@ internal fun BrowserCompressFlow(
                         }
                     }
                 }
-                ExtractOptionVisibility(format == CompressFormat.ZIP) {
+                ExtractOptionVisibility(format == CompressFormat.ZIP, topSpacing = 12.dp) {
                     val splitOptions = listOf(
                         0L to R.string.browser_split_off,
                         10L * 1024L * 1024L to R.string.browser_split_10mb,
@@ -278,10 +289,10 @@ internal fun BrowserCompressFlow(
                         }
                     }
                 }
-                val lowSpacePair = spaceCheck?.takeIf { (neededBytes, freeBytes) -> neededBytes > freeBytes && freeBytes >= 0L }
-                ExtractOptionVisibility(lowSpacePair != null) {
-                    if (lowSpacePair != null) {
-                        val (neededBytes, freeBytes) = lowSpacePair
+                ExtractOptionVisibility(lowSpacePair != null, topSpacing = 12.dp) {
+                    val activeLowSpacePair = lastLowSpacePair
+                    if (activeLowSpacePair != null) {
+                        val (neededBytes, freeBytes) = activeLowSpacePair
                         Surface(
                             shape = RoundedCornerShape(12.dp),
                             color = MaterialTheme.colorScheme.errorContainer,
@@ -306,13 +317,13 @@ internal fun BrowserCompressFlow(
                         }
                     }
                 }
-                ExtractOptionVisibility(format.supportsPassword) {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                ExtractOptionVisibility(format.supportsPassword, topSpacing = 12.dp) {
+                    Column(verticalArrangement = Arrangement.Top) {
                         CompressionPasswordField(
                             state = compressionPassword,
                             label = stringResource(R.string.browser_password_optional)
                         )
-                        ExtractOptionVisibility(format == CompressFormat.SEVEN_Z) {
+                        ExtractOptionVisibility(format == CompressFormat.SEVEN_Z, topSpacing = 10.dp) {
                             EncryptFileListOption(
                                 checked = encryptHeader,
                                 enabled = hasPassword,
@@ -322,6 +333,7 @@ internal fun BrowserCompressFlow(
                                 }
                             )
                         }
+                        Spacer(Modifier.height(10.dp))
                         Text(
                             stringResource(R.string.browser_password_aes_note),
                             style = MaterialTheme.typography.labelSmall,
@@ -329,13 +341,14 @@ internal fun BrowserCompressFlow(
                         )
                     }
                 }
-                ExtractOptionVisibility(!format.supportsPassword) {
+                ExtractOptionVisibility(!format.supportsPassword, topSpacing = 12.dp) {
                     Text(
                         stringResource(R.string.browser_password_unsupported, format.label),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
+                Spacer(Modifier.height(12.dp))
                 Text(
                     stringResource(R.string.browser_will_be_created, "${compressDestDir.absolutePath}/$finalName"),
                     style = MaterialTheme.typography.labelSmall,

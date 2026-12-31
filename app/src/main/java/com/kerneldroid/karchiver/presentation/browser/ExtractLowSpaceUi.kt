@@ -443,7 +443,7 @@ internal fun UnifiedSpaceAndLowSpaceCard(
                     )
                 }
             }
-            ExtractOptionVisibility(showLowSpaceToggle) {
+            ExtractOptionVisibility(showLowSpaceToggle, animateBounds = false) {
                 Column {
                     if (canCheckSpace) {
                         HorizontalDivider(
@@ -486,7 +486,7 @@ internal fun UnifiedSpaceAndLowSpaceCard(
                         }
                     }
                     val failure = plan?.takeUnless { it.eligible }?.failure
-                    ExtractOptionVisibility(failure != null) {
+                    ExtractOptionVisibility(failure != null, animateBounds = false) {
                         Text(
                             text = failure?.let {
                                 stringResource(R.string.low_space_zip_preflight_refused, stringResource(lowSpaceFailureRes(it)))
@@ -496,7 +496,7 @@ internal fun UnifiedSpaceAndLowSpaceCard(
                             modifier = Modifier.padding(start = 14.dp, end = 14.dp, bottom = 10.dp)
                         )
                     }
-                    ExtractOptionVisibility(hasPendingJob) {
+                    ExtractOptionVisibility(hasPendingJob, animateBounds = false) {
                         Column {
                             HorizontalDivider(
                                 modifier = Modifier.padding(horizontal = 14.dp),

@@ -10,10 +10,14 @@ import com.kerneldroid.karchiver.data.storage.SafGrants
 import android.os.Build
 import android.os.Environment
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -33,7 +37,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import com.kerneldroid.karchiver.presentation.components.StableAlertDialog as AlertDialog
 import com.kerneldroid.karchiver.presentation.components.DialogScrollColumn
+import com.kerneldroid.karchiver.presentation.components.dialogSizeSpring
 import com.kerneldroid.karchiver.presentation.components.rememberDialogChildAction
+import com.kerneldroid.karchiver.ui.theme.LocalMicroAnimationsEnabled
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.LinearProgressIndicator
@@ -1259,10 +1265,10 @@ internal fun BrowserExtractFlows(
         // Swap the old body out before measuring the new one. AnimatedContent
         // kept both panes alive and remeasured the outgoing pane when its
         // asynchronous results were invalidated. Fade pixels, not window size.
-        val motionAllowed = KArchiverMotion.enabled
-        val paneAlpha = remember(file.absolutePath, mode, motionAllowed) { Animatable(if (motionAllowed) 0.86f else 1f) }
+        val motionAllowed = LocalMicroAnimationsEnabled.current && KArchiverMotion.enabled
+        val paneAlpha = remember(file.absolutePath, mode, motionAllowed) { Animatable(if (motionAllowed) 0f else 1f) }
         LaunchedEffect(paneAlpha) {
-            if (motionAllowed) paneAlpha.animateTo(1f, tween(120))
+            if (motionAllowed) paneAlpha.animateTo(1f, tween(150))
             else paneAlpha.snapTo(1f)
         }
 
@@ -1516,7 +1522,7 @@ internal fun BrowserExtractFlows(
                                         onSelect = pickFolder
                                     )
 
-                                    ExtractOptionVisibility(descriptorSource || needsExistingAccess) {
+                                    ExtractOptionVisibility(descriptorSource || needsExistingAccess, animateBounds = false) {
                                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                             if (descriptorSource) {
                                                 val title = when {
@@ -1558,7 +1564,7 @@ internal fun BrowserExtractFlows(
                                         }
                                     }
                                     // Single unified Material 3 card for space check + low-space mode (Beta).
-                                    ExtractOptionVisibility((canCheck && checkDestination != null) || optionSlots.showMolt) {
+                                    ExtractOptionVisibility((canCheck && checkDestination != null) || optionSlots.showMolt, animateBounds = false) {
                                         Column {
                                             Spacer(Modifier.height(2.dp))
                                             UnifiedSpaceAndLowSpaceCard(
@@ -1681,7 +1687,7 @@ internal fun BrowserExtractFlows(
                                     displayLowSpacePlan?.eligible == true
                                 // Fade optional content without interpolating native dialog
                                 // height. Measure the real controls at their natural size.
-                                ExtractOptionVisibility(!recoveryPanel && (showMoltDetails || (!isSfx && optionSlots.showDelete))) {
+                                ExtractOptionVisibility(!recoveryPanel && (showMoltDetails || (!isSfx && optionSlots.showDelete)), animateBounds = false) {
                                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                         if (showMoltDetails) {
                                             if (!descriptorSource && !isSfx && !isSplitPart && !groupedMolt && !displayRetainsMetadata) Row(
@@ -2153,15 +2159,35 @@ internal fun BrowserExtractFlows(
 private data class CheckedArchiveDeletion(val selected: File, val plan: ArchiveDeletionPlan?)
 
 @Composable
-internal fun ExtractOptionVisibility(visible: Boolean, content: @Composable () -> Unit) {
+internal fun ExtractOptionVisibility(
+    visible: Boolean,
+    topSpacing: androidx.compose.ui.unit.Dp = 0.dp,
+    animateBounds: Boolean = true,
+    content: @Composable () -> Unit
+) {
+    val motion = LocalMicroAnimationsEnabled.current && KArchiverMotion.enabled
+    val sizeSpec = dialogSizeSpring()
     AnimatedVisibility(
         visible = visible,
-        // Size interpolation in a wrap-content native dialog makes WindowManager
-        // reposition it every frame. Fade the optional content while keeping
-        // its full measured height, then remove that space on exit.
-        enter = fadeIn(KArchiverMotion.fastFade),
-        exit = fadeOut(KArchiverMotion.fastFade)
-    ) { content() }
+        // StableAlertDialog hosts content inside a fixed MATCH_PARENT window.
+        // Put optional top spacing inside AnimatedVisibility so unmount has 0px cliff.
+        enter = when {
+            !motion -> EnterTransition.None
+            animateBounds -> fadeIn(tween(150)) + expandVertically(animationSpec = sizeSpec, expandFrom = Alignment.Top)
+            else -> fadeIn(tween(150))
+        },
+        exit = when {
+            !motion -> ExitTransition.None
+            animateBounds -> fadeOut(tween(100)) + shrinkVertically(animationSpec = sizeSpec, shrinkTowards = Alignment.Top)
+            else -> ExitTransition.None
+        }
+    ) {
+        if (topSpacing > 0.dp) {
+            Box(modifier = Modifier.fillMaxWidth().padding(top = topSpacing)) { content() }
+        } else {
+            content()
+        }
+    }
 }
 
 /** Explain route availability without opening a different provider or asking for a password. */
