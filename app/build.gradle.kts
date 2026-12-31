@@ -15,6 +15,17 @@ fun envValue(name: String): String? =
 
 val fdroidBuild = providers.gradleProperty("karchiver.fdroid")
     .map { it.toBooleanStrict() }.orElse(false).get()
+// CI may stage explicitly built ABI libraries, but must not skip a task
+// whose mapped generated-source provider is still registered with AGP.
+val prebuiltNative = providers.gradleProperty("karchiver.prebuiltNative")
+    .map { it.toBooleanStrict() }.orElse(false).get()
+require(!fdroidBuild || !prebuiltNative) { "F-Droid requires a native source build" }
+val prebuiltAbis = listOf("arm64-v8a", "x86_64").filter { abi ->
+    listOf("libkarchiver_rs.so", "libzesven.so").all { lib ->
+        file("src/main/jniLibs/$abi/$lib").isFile
+    }
+}
+require(!prebuiltNative || prebuiltAbis.isNotEmpty()) { "No complete prebuilt Android ABI is available" }
 val releaseKeystore = if (fdroidBuild) null else envValue("KARCHIVER_KEYSTORE")
 val ephemeralDebugKeystore = if (fdroidBuild) null else envValue("KARCHIVER_DEBUG_KEYSTORE")
 // This flag controls a read-only estimate, not extraction or beta mode.
@@ -90,9 +101,9 @@ android {
 
     // Only the selected entry point is compiled. Release always uses live tasks.
     sourceSets {
-        if (fdroidBuild) {
-            // No checked-in or developer-staged native libraries: only the
-            // Cargo task's generated source directory is registered below.
+        if (!prebuiltNative) {
+            // Source-build mode never packages stale developer-staged native
+            // libraries. Only Cargo's generated source directory is admitted.
             getByName("main").jniLibs.setSrcDirs(emptyList<String>())
         }
         if (testMode) {
@@ -312,10 +323,16 @@ val cargoBuildTask = tasks.register<CargoBuildTask>("cargoBuild") {
 }
 
 androidComponents {
+    beforeVariants(selector().withBuildType("release")) {
+        // Single-ABI prebuilt mode is useful for emulator/debug runs only.
+        if (prebuiltNative && prebuiltAbis.size != 2) it.enable = false
+    }
     onVariants { variant ->
-        variant.sources.jniLibs?.addGeneratedSourceDirectory(
-            cargoBuildTask,
-            CargoBuildTask::outputDir,
-        )
+        if (!prebuiltNative) {
+            variant.sources.jniLibs?.addGeneratedSourceDirectory(
+                cargoBuildTask,
+                CargoBuildTask::outputDir,
+            )
+        }
     }
 }

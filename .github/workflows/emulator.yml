@@ -152,7 +152,7 @@ jobs:
       - name: Assemble debug and androidTest APKs
         run: |
           chmod +x ./gradlew
-          ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest -x cargoBuild --no-daemon -x lint --stacktrace
+          ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest -Pkarchiver.prebuiltNative=true -x cargoBuild --no-daemon -x lint --stacktrace
 
       - name: Require exact compiled manifest permission policy
         run: |

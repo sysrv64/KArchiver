@@ -2,6 +2,10 @@
 
 The ordinary build and pull-request jobs are read-only. Build jobs create
 unsigned production APKs, run tests and lint, and check compiled manifests.
+The build explicitly stages the freshly built native ABI libraries with
+`-Pkarchiver.prebuiltNative=true`; Gradle does not register the skipped Cargo
+generated-source provider in that mode. F-Droid always builds native code
+from source, and a one-ABI prebuilt configuration cannot produce a release.
 Release candidates are not restored from a shared runner build cache, and Gradle
 does not receive the release signing key or a write-capable GitHub token.
 

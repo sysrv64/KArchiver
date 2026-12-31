@@ -90,6 +90,14 @@ class ReleaseTrustTests(unittest.TestCase):
         self.assertIn("persist-credentials: false", commit)
         self.assertIn("Validate and copy only expected WebP screenshots", commit)
 
+    def test_prebuilt_native_selection_is_explicit_and_not_used_for_fdroid(self):
+        for name in ("build.yml", "emulator.yml"):
+            text = (WORKFLOWS / name).read_text()
+            for line in text.splitlines():
+                if "-x cargoBuild" in line:
+                    self.assertIn("-Pkarchiver.prebuiltNative=true", line)
+        self.assertNotIn("karchiver.prebuiltNative", (WORKFLOWS / "fdroid-check.yml").read_text())
+
     def test_coverage_reports_are_host_only_and_permission_check_in_other_apk_builds(self):
         self.assertIn("cargo llvm-cov --locked", self.workflow)
         self.assertIn(":app:createDebugUnitTestCoverageReport", self.workflow)

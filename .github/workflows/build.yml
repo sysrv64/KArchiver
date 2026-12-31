@@ -204,14 +204,14 @@ jobs:
         run: |
           chmod +x ./gradlew
           ./gradlew :app:testDebugUnitTest --tests '*FileSystemRepositoryAuditFixesTest.archiveOps_withoutNativeLibrary_failWithNativeEngineUnavailable' \
-            -x cargoBuild --no-daemon --stacktrace
+            -Pkarchiver.prebuiltNative=true -x cargoBuild --no-daemon --stacktrace
 
       - name: Android JVM unit tests
         if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.skip_jvm_tests == true) }}
         run: |
           chmod +x ./gradlew
           ./gradlew :app:createDebugUnitTestCoverageReport -Pkarchiver.unitCoverage=true \
-            -x cargoBuild --no-daemon --stacktrace
+            -Pkarchiver.prebuiltNative=true -x cargoBuild --no-daemon --stacktrace
 
       - name: Keep Android JVM coverage report
         if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.skip_jvm_tests == true) }}
@@ -230,12 +230,12 @@ jobs:
             --tests '*MoltNativeMetadataTest' --tests '*MoltXzProjectionTest' \
             --tests '*MoltPartialAllocationTest' --tests '*MoltPartialGzipTest' \
             --tests '*MoltPartialGzipCrashTest' --tests '*MoltPartialFrameTest' \
-            --tests '*CheckSpaceNativeRoundTripTest' -x cargoBuild --no-daemon --stacktrace
+            --tests '*CheckSpaceNativeRoundTripTest' -Pkarchiver.prebuiltNative=true -x cargoBuild --no-daemon --stacktrace
 
       - name: Android Lint
         if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.skip_lint == true) }}
         run: |
-          ./gradlew :app:lintDebug -x cargoBuild --no-daemon --stacktrace
+          ./gradlew :app:lintDebug -Pkarchiver.prebuiltNative=true -x cargoBuild --no-daemon --stacktrace
 
       - name: Keep Android Lint report
         if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.skip_lint == true) }}
@@ -249,16 +249,16 @@ jobs:
       - name: Build debug APK
         run: |
           chmod +x ./gradlew
-          ./gradlew :app:assembleDebug -x cargoBuild --no-daemon -x lint --stacktrace
+          ./gradlew :app:assembleDebug -Pkarchiver.prebuiltNative=true -x cargoBuild --no-daemon -x lint --stacktrace
 
       - name: Build AndroidTest APK
         if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.skip_android_test == true) }}
         run: |
-          ./gradlew :app:assembleDebugAndroidTest -x cargoBuild --no-daemon --stacktrace
+          ./gradlew :app:assembleDebugAndroidTest -Pkarchiver.prebuiltNative=true -x cargoBuild --no-daemon --stacktrace
 
       - name: Build unsigned release APK (including PRs)
         run: |
-          ./gradlew :app:assembleRelease -x cargoBuild --no-daemon --no-build-cache -x lint --stacktrace
+          ./gradlew :app:assembleRelease -Pkarchiver.prebuiltNative=true -x cargoBuild --no-daemon --no-build-cache -x lint --stacktrace
 
       - name: Require exact compiled manifest permission policy
         run: |
