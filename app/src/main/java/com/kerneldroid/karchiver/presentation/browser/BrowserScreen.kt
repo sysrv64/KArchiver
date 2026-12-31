@@ -156,6 +156,16 @@ private fun rememberQuickChipsForPane(pane: BrowserUiState?): Boolean {
 }
 
 @Composable
+private fun rememberPaneChipTransition(mode: Int, motion: Boolean) =
+    updateTransition(mode, label = "browserChipStrip").also { transition ->
+        // Keep the transition alive outside the lazy header.
+        transition.animateFloat(
+            transitionSpec = { if (motion) tween(BROWSER_EMPTY_MOTION_MILLIS) else snap() },
+            label = "browserChipRetention"
+        ) { if (it == BROWSER_CHIP_MODE_HIDDEN) 0f else 1f }
+    }
+
+@Composable
 fun BrowserScreen(
     vm: BrowserViewModel,
     confirmDelete: Boolean = true,
@@ -184,6 +194,11 @@ fun BrowserScreen(
     val refreshing by vm.refreshing.collectAsStateWithLifecycle()
     LaunchedEffect(dualMode) { vm.setDualModeEnabled(dualMode) }
     val splitEnabled = dualMode && pair.inactive != null
+    var dualExpanded by remember { mutableStateOf(false) }
+    val splitExpanded = splitEnabled && dualExpanded
+    val toolbarPane = dualToolbarPane(pair.active, splitExpanded)
+    val latestToolbarPane by rememberUpdatedState(toolbarPane)
+    val toolbarState = pair.snapshotFor(toolbarPane, state) ?: state
     val folderSize by vm.folderSize.collectAsStateWithLifecycle()
     var pullFingerHeld by remember(state.currentDir, pair.active) { mutableStateOf(false) }
     var measurementStartedByDrag by remember(state.currentDir, pair.active) { mutableStateOf(false) }
@@ -210,15 +225,6 @@ fun BrowserScreen(
     val scope = rememberCoroutineScope()
 
     var showVolumePicker by rememberSaveable { mutableStateOf(false) }
-    val openVolumesAction: () -> Unit = openVolumes@{
-        if (!vm.isActiveBrowserPane(pair.active, state.currentDir, pair.activeEpoch)) return@openVolumes
-        val singleVolume = resolveSingleVolumeTarget(volumes)
-        if (singleVolume != null) {
-            vm.switchVolume(singleVolume)
-        } else {
-            showVolumePicker = true
-        }
-    }
     var grantTarget by remember { mutableStateOf<AppVolume?>(null) }
     val treePicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocumentTree()
@@ -255,10 +261,14 @@ fun BrowserScreen(
     val bSearchActive = rememberSaveable { mutableStateOf(false) }
     fun paneSearch(pane: BrowserPane) = if (pane == BrowserPane.A) aSearchActive else bSearchActive
     var searchActive by paneSearch(pair.active)
+    val toolbarSearchActive = paneSearch(toolbarPane).value
     LaunchedEffect(splitEnabled) {
         // Disabling Dual Mode discards the second route; unlike an edge fold,
         // a new pane must not inherit the discarded pane's empty search field.
-        if (!splitEnabled) paneSearch(pair.active.other()).value = false
+        if (!splitEnabled) {
+            dualExpanded = false
+            paneSearch(pair.active.other()).value = false
+        }
     }
     var flashingFileRevision by remember { mutableStateOf<Long?>(null) }
     LaunchedEffect(state.fileReveal?.revision) {
@@ -362,7 +372,6 @@ fun BrowserScreen(
     val activeA = pair.active == BrowserPane.A
     val quickChipsA = rememberQuickChipsForPane(if (activeA) state else pair.inactive)
     val quickChipsB = rememberQuickChipsForPane(if (activeA) pair.inactive else state)
-    val quickChipsVisible = if (activeA) quickChipsA else quickChipsB
     val listState = if (activeA) aList else bList
     val gridState = if (activeA) aGrid else bGrid
     val tabletGridState = if (activeA) aTablet else bTablet
@@ -501,6 +510,55 @@ fun BrowserScreen(
         return true
     }
 
+    // Toolbar and passive-header actions carry the pane and path displayed when
+    // the control was created. A delayed callback may not follow a focus swap.
+    fun claimDisplayedPane(pane: BrowserPane, directory: File): Boolean {
+        if (vm.dualBrowser.value.activeEpoch != pair.activeEpoch) return false
+        if (vm.isActiveBrowserPane(pane, directory, pair.activeEpoch)) return true
+        return vm.isInactiveBrowserPane(pane, directory) && activatePane(pane) &&
+            vm.state.value.currentDir == directory
+    }
+
+    fun claimToolbarPane(): Boolean = latestToolbarPane == toolbarPane &&
+        claimDisplayedPane(toolbarPane, toolbarState.currentDir)
+
+    fun navigateDisplayedPane(pane: BrowserPane, from: File, destination: File) {
+        if (vm.dualBrowser.value.activeEpoch != pair.activeEpoch) return
+        if (vm.isActiveBrowserPane(pane, from, pair.activeEpoch)) {
+            paneSearch(pane).value = false
+            vm.navigateTo(destination)
+        } else if (latestCanSwitchPane && vm.navigateInactivePane(pane, from, destination)) {
+            paneSearch(pane).value = false
+        }
+    }
+
+    fun navigateToolbar(destination: File) {
+        if (latestToolbarPane == toolbarPane) {
+            navigateDisplayedPane(toolbarPane, toolbarState.currentDir, destination)
+        }
+    }
+
+    fun openToolbarSearch(): Boolean {
+        if (!claimToolbarPane()) return false
+        paneSearch(toolbarPane).value = true
+        return true
+    }
+
+    fun closeToolbarSearch() {
+        if (!claimToolbarPane()) return
+        val query = vm.state.value.query
+        if (query.isNotBlank()) vm.recordSearchHistory(query)
+        paneSearch(toolbarPane).value = false
+        if (query.isNotEmpty()) vm.setQuery("")
+    }
+
+    val openVolumesAction: () -> Unit = openVolumes@{
+        if (!claimToolbarPane()) return@openVolumes
+        val singleVolume = resolveSingleVolumeTarget(volumes)
+        if (singleVolume != null) vm.switchVolume(singleVolume)
+        else showVolumePicker = true
+    }
+
     fun refreshFolder(fromPull: Boolean = false) {
         if (activeRowsStillCurrent() && !refreshing && !state.isLoading) {
             haptics.performHapticFeedback(HapticFeedbackType.Confirm)
@@ -526,7 +584,7 @@ fun BrowserScreen(
         modifier = Modifier.onPreviewKeyEvent { event ->
             if (event.type != KeyEventType.KeyDown || !activeRowsStillCurrent()) return@onPreviewKeyEvent false
             when {
-                event.isCtrlPressed && event.key == Key.F -> { searchActive = true; true }
+                event.isCtrlPressed && event.key == Key.F -> openToolbarSearch()
                 event.key == Key.Escape -> when {
                     fabMenuExpanded -> { fabMenuExpanded = false; true }
                     searchActive -> { closeSearch(); true }
@@ -670,84 +728,94 @@ fun BrowserScreen(
                             onInvertSelection = { if (activeRowsStillCurrent()) vm.invertSelection() }
                         )
                     } else {
-                        SearchableTopBar(
-                            searchActive = searchActive,
-                            query = state.query,
-                            onQueryChange = { if (activeRowsStillCurrent()) vm.setQuery(it) },
-                            onCloseSearch = { closeSearch() },
-                            label = "browserSearchBar",
-                            onSearch = { q -> vm.recordSearchHistory(q) }
-                        ) {
-                            Column {
-                                BrowserTopBar(
-                                    current = state.currentDir,
-                                    volumes = volumes,
-                                    itemCount = state.items.size,
-                                    canGoUp = vm.showsUpArrow(),
-                                    onNavigateUp = { if (activeRowsStillCurrent()) vm.navigateUp() },
-                                    showMenuButton = showMenuButton,
-                                    onOpenDrawer = onOpenDrawer,
-                                    onOpenVolumes = openVolumesAction,
-                                    showUndoRedo = showUndoRedoPill,
-                                    canUndo = state.canUndo,
-                                    canRedo = state.canRedo,
-                                    onUndo = {
-                                        haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
-                                        vm.undo { r ->
-                                            scope.launch {
-                                                val res = snackbar.showSnackbar(
-                                                    message = context.getString(
-                                                        vm.archiveOpMessage(r.exceptionOrNull(), R.string.browser_undone, R.string.browser_undo_failed)
-                                                    ),
-                                                    actionLabel = if (r.isSuccess) context.getString(R.string.action_redo) else null,
-                                                    duration = SnackbarDuration.Short
-                                                )
-                                                if (res == SnackbarResult.ActionPerformed) vm.redo()
+                        composeKey(toolbarPane) {
+                            SearchableTopBar(
+                                searchActive = toolbarSearchActive,
+                                query = toolbarState.query,
+                                onQueryChange = { if (claimToolbarPane()) vm.setQuery(it) },
+                                onCloseSearch = { closeToolbarSearch() },
+                                label = "browserSearchBar",
+                                onSearch = { q -> if (claimToolbarPane()) vm.recordSearchHistory(q) }
+                            ) {
+                                Column {
+                                    BrowserTopBar(
+                                        current = toolbarState.currentDir,
+                                        volumes = volumes,
+                                        itemCount = toolbarState.items.size,
+                                        canGoUp = vm.canBrowseSystem() && vm.canGoUp(toolbarState.currentDir) && vm.isSystemPath(toolbarState.currentDir),
+                                        onNavigateUp = { toolbarState.currentDir.parentFile?.let { navigateToolbar(it) } },
+                                        showMenuButton = showMenuButton,
+                                        onOpenDrawer = onOpenDrawer,
+                                        onOpenVolumes = openVolumesAction,
+                                        showUndoRedo = showUndoRedoPill,
+                                        canUndo = state.canUndo,
+                                        canRedo = state.canRedo,
+                                        onUndo = {
+                                            haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
+                                            vm.undo { r ->
+                                                scope.launch {
+                                                    val res = snackbar.showSnackbar(
+                                                        message = context.getString(
+                                                            vm.archiveOpMessage(r.exceptionOrNull(), R.string.browser_undone, R.string.browser_undo_failed)
+                                                        ),
+                                                        actionLabel = if (r.isSuccess) context.getString(R.string.action_redo) else null,
+                                                        duration = SnackbarDuration.Short
+                                                    )
+                                                    if (res == SnackbarResult.ActionPerformed) vm.redo()
+                                                }
                                             }
-                                        }
-                                    },
-                                    onRedo = {
-                                        haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
-                                        vm.redo { r ->
+                                        },
+                                        onRedo = {
+                                            haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
+                                            vm.redo { r ->
+                                                scope.launch {
+                                                    snackbar.showSnackbar(
+                                                        context.getString(
+                                                            vm.archiveOpMessage(r.exceptionOrNull(), R.string.browser_redone, R.string.browser_redo_failed)
+                                                        )
+                                                    )
+                                                }
+                                            }
+                                        },
+                                        onToggleSearch = { openToolbarSearch() },
+                                        onRefresh = if (adaptive.isMediumOrExpanded) ({
+                                            if (claimToolbarPane() && !refreshing && !vm.state.value.isLoading) {
+                                                haptics.performHapticFeedback(HapticFeedbackType.Confirm)
+                                                vm.refresh(pullToRefresh = true, refreshOther = false)
+                                            }
+                                        }) else null,
+                                        refreshEnabled = !refreshing && !toolbarState.isLoading,
+                                        // Sorting/view settings remain global, while their type filter follows the
+                                        // explicitly active pane as before.
+                                        onOpenSort = { if (activeRowsStillCurrent()) showSortSheet = true },
+                                        showProgress = activeTaskCount > 0 && !dialogVisible,
+                                        progressFraction = runningTask?.fraction ?: 0f,
+                                        progressDeterminate = (runningTask?.total ?: 0L) > 0L,
+                                        onShowProgress = vm::showProgressDialog
+                                    )
+                                    val currentPath = toolbarState.currentDir.absolutePath
+                                    val isCurrentFavorite = currentPath in state.favorites
+                                    Breadcrumbs(
+                                        current = toolbarState.currentDir,
+                                        volumes = volumes,
+                                        systemBrowsing = vm.canBrowseSystem(),
+                                        isFavorite = isCurrentFavorite,
+                                        onToggleFavorite = {
+                                            haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
                                             scope.launch {
+                                                val added = vm.toggleFavorite(currentPath)
                                                 snackbar.showSnackbar(
                                                     context.getString(
-                                                        vm.archiveOpMessage(r.exceptionOrNull(), R.string.browser_redone, R.string.browser_redo_failed)
+                                                        if (added) R.string.browser_added_favorites else R.string.browser_removed_favorites
                                                     )
                                                 )
                                             }
-                                        }
-                                    },
-                                    onToggleSearch = { if (activeRowsStillCurrent()) searchActive = true },
-                                    onRefresh = if (adaptive.isMediumOrExpanded) ({ refreshFolder() }) else null,
-                                    refreshEnabled = !refreshing && !state.isLoading,
-                                    onOpenSort = { if (activeRowsStillCurrent()) showSortSheet = true },
-                                    showProgress = activeTaskCount > 0 && !dialogVisible,
-                                    progressFraction = runningTask?.fraction ?: 0f,
-                                    progressDeterminate = (runningTask?.total ?: 0L) > 0L,
-                                    onShowProgress = vm::showProgressDialog
-                                )
-                                val currentPath = state.currentDir.absolutePath
-                                val isCurrentFavorite = currentPath in state.favorites
-                                Breadcrumbs(
-                                    current = state.currentDir,
-                                    volumes = volumes,
-                                    systemBrowsing = vm.canBrowseSystem(),
-                                    isFavorite = isCurrentFavorite,
-                                    onToggleFavorite = {
-                                        haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
-                                        scope.launch {
-                                            val added = vm.toggleFavorite(currentPath)
-                                            snackbar.showSnackbar(
-                                                context.getString(
-                                                    if (added) R.string.browser_added_favorites else R.string.browser_removed_favorites
-                                                )
-                                            )
-                                        }
-                                    },
-                                    onNavigate = { if (activeRowsStillCurrent()) vm.navigateTo(it) },
-                                    onOpenVolumes = openVolumesAction
-                                )
+                                        },
+                                        onNavigate = { navigateToolbar(it) },
+                                        onOpenVolumes = openVolumesAction,
+                                        modifier = if (splitExpanded) Modifier.testTag(DualUpperBreadcrumbsTag) else Modifier
+                                    )
+                                }
                             }
                         }
                     }
@@ -756,13 +824,18 @@ fun BrowserScreen(
             }
         }
     ) { padding ->
-        val chipMode = when {
-            state.accessIssue != null -> 2
-            !searchActive && !quickChipsVisible -> 2
-            !searchActive -> 0 // Universal quick-filter chips
-            state.query.isBlank() && searchHistory.isNotEmpty() -> 1 // Search history chips
-            else -> 2 // Collapsed during active search query
+        fun chipModeFor(pane: BrowserPane, snapshot: BrowserUiState?): Int {
+            if (snapshot == null || snapshot.accessIssue != null) return BROWSER_CHIP_MODE_HIDDEN
+            val visible = if (pane == BrowserPane.A) quickChipsA else quickChipsB
+            return when {
+                !paneSearch(pane).value && visible -> 0
+                paneSearch(pane).value && snapshot.query.isBlank() && searchHistory.isNotEmpty() -> 1
+                else -> BROWSER_CHIP_MODE_HIDDEN
+            }
         }
+        val aChipMode = chipModeFor(BrowserPane.A, pair.snapshotFor(BrowserPane.A, state))
+        val bChipMode = chipModeFor(BrowserPane.B, pair.snapshotFor(BrowserPane.B, state))
+        val chipMode = if (activeA) aChipMode else bChipMode
         LaunchedEffect(chipMode, splitEnabled) {
             if (!splitEnabled && chipMode == 1) {
                 when {
@@ -777,19 +850,17 @@ fun BrowserScreen(
         }
         val compact = LocalCompactBrowserRows.current
         val motion = LocalMicroAnimationsEnabled.current && KArchiverMotion.enabled
-        val chipTransition = composeKey(pair.active) {
-            updateTransition(chipMode, label = "browserChipStrip").also { transition ->
-                // The lifecycle lives outside the lazy item: even a scrolled-off
-                // chip strip can finish its exit without reserving a stale header.
-                transition.animateFloat(
-                    transitionSpec = { if (motion) tween(BROWSER_EMPTY_MOTION_MILLIS) else snap() },
-                    label = "browserChipRetention"
-                ) { if (it == BROWSER_CHIP_MODE_HIDDEN) 0f else 1f }
-            }
-        }
+        // Both physical panes have independent transition lifetimes, including
+        // while their strip is scrolled off or the other pane is active.
+        val aChipTransition = rememberPaneChipTransition(aChipMode, motion)
+        val bChipTransition = rememberPaneChipTransition(bChipMode, motion)
+        val chipTransition = if (activeA) aChipTransition else bChipTransition
         val chipComposed = browserChipStripComposed(chipTransition.currentState, chipTransition.targetState)
-        val browserChipsHeader: @Composable () -> Unit = {
-            chipTransition.AnimatedContent(
+        val browserChipsHeader: @Composable (BrowserPane, BrowserUiState, () -> Boolean) -> Unit = { pane, snapshot, canInteract ->
+            val transition = if (pane == BrowserPane.A) aChipTransition else bChipTransition
+            val targetMode = if (pane == BrowserPane.A) aChipMode else bChipMode
+            fun claim(): Boolean = canInteract() && claimDisplayedPane(pane, snapshot.currentDir)
+            transition.AnimatedContent(
                 transitionSpec = {
                     (if (motion) fadeIn(tween(BROWSER_EMPTY_MOTION_MILLIS)) else EnterTransition.None) togetherWith
                         (if (motion) fadeOut(tween(BROWSER_EMPTY_MOTION_MILLIS)) else ExitTransition.None) using
@@ -798,7 +869,7 @@ fun BrowserScreen(
                         }
                 }
             ) { mode ->
-                val interactive = mode == chipMode
+                val interactive = mode == targetMode
                 when (mode) {
                     0 -> {
                         val chipScroll = rememberScrollState()
@@ -820,10 +891,10 @@ fun BrowserScreen(
                                     modifier = chipMod,
                                     enabled = interactive,
                                     shapes = FilterChipDefaults.shapes(),
-                                    selected = state.quickFilter == BrowserQuickFilter.ARCHIVES,
+                                    selected = snapshot.quickFilter == BrowserQuickFilter.ARCHIVES,
                                     onClick = {
                                         haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
-                                        if (activeRowsStillCurrent()) vm.setQuickFilter(if (state.quickFilter == BrowserQuickFilter.ARCHIVES) null else BrowserQuickFilter.ARCHIVES)
+                                        if (claim()) vm.setQuickFilter(if (snapshot.quickFilter == BrowserQuickFilter.ARCHIVES) null else BrowserQuickFilter.ARCHIVES)
                                     },
                                     label = { Text(stringResource(R.string.library_filter_archives), style = chipStyle, maxLines = 1) },
                                     leadingIcon = { Icon(AppSymbols.FolderZip, null, Modifier.size(chipIconSize(compact))) }
@@ -832,10 +903,10 @@ fun BrowserScreen(
                                     modifier = chipMod,
                                     enabled = interactive,
                                     shapes = FilterChipDefaults.shapes(),
-                                    selected = state.quickFilter == BrowserQuickFilter.MEDIA,
+                                    selected = snapshot.quickFilter == BrowserQuickFilter.MEDIA,
                                     onClick = {
                                         haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
-                                        if (activeRowsStillCurrent()) vm.setQuickFilter(if (state.quickFilter == BrowserQuickFilter.MEDIA) null else BrowserQuickFilter.MEDIA)
+                                        if (claim()) vm.setQuickFilter(if (snapshot.quickFilter == BrowserQuickFilter.MEDIA) null else BrowserQuickFilter.MEDIA)
                                     },
                                     label = { Text(stringResource(R.string.library_recents_filter_media), style = chipStyle, maxLines = 1) },
                                     leadingIcon = { Icon(AppSymbols.Image, null, Modifier.size(chipIconSize(compact))) }
@@ -844,10 +915,10 @@ fun BrowserScreen(
                                     modifier = chipMod,
                                     enabled = interactive,
                                     shapes = FilterChipDefaults.shapes(),
-                                    selected = state.quickFilter == BrowserQuickFilter.DOCUMENTS,
+                                    selected = snapshot.quickFilter == BrowserQuickFilter.DOCUMENTS,
                                     onClick = {
                                         haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
-                                        if (activeRowsStillCurrent()) vm.setQuickFilter(if (state.quickFilter == BrowserQuickFilter.DOCUMENTS) null else BrowserQuickFilter.DOCUMENTS)
+                                        if (claim()) vm.setQuickFilter(if (snapshot.quickFilter == BrowserQuickFilter.DOCUMENTS) null else BrowserQuickFilter.DOCUMENTS)
                                     },
                                     label = { Text(stringResource(R.string.library_recents_filter_documents), style = chipStyle, maxLines = 1) },
                                     leadingIcon = { Icon(AppSymbols.Description, null, Modifier.size(chipIconSize(compact))) }
@@ -856,10 +927,10 @@ fun BrowserScreen(
                                     modifier = chipMod,
                                     enabled = interactive,
                                     shapes = FilterChipDefaults.shapes(),
-                                    selected = state.quickFilter == BrowserQuickFilter.APKS,
+                                    selected = snapshot.quickFilter == BrowserQuickFilter.APKS,
                                     onClick = {
                                         haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
-                                        if (activeRowsStillCurrent()) vm.setQuickFilter(if (state.quickFilter == BrowserQuickFilter.APKS) null else BrowserQuickFilter.APKS)
+                                        if (claim()) vm.setQuickFilter(if (snapshot.quickFilter == BrowserQuickFilter.APKS) null else BrowserQuickFilter.APKS)
                                     },
                                     label = { Text(stringResource(R.string.library_recents_filter_apks), style = chipStyle, maxLines = 1) },
                                     leadingIcon = { Icon(AppSymbols.Android, null, Modifier.size(chipIconSize(compact))) }
@@ -868,10 +939,10 @@ fun BrowserScreen(
                                     modifier = chipMod,
                                     enabled = interactive,
                                     shapes = FilterChipDefaults.shapes(),
-                                    selected = state.quickFilter == BrowserQuickFilter.LARGE,
+                                    selected = snapshot.quickFilter == BrowserQuickFilter.LARGE,
                                     onClick = {
                                         haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
-                                        if (activeRowsStillCurrent()) vm.setQuickFilter(if (state.quickFilter == BrowserQuickFilter.LARGE) null else BrowserQuickFilter.LARGE)
+                                        if (claim()) vm.setQuickFilter(if (snapshot.quickFilter == BrowserQuickFilter.LARGE) null else BrowserQuickFilter.LARGE)
                                     },
                                     label = { Text(stringResource(R.string.library_filter_large), style = chipStyle, maxLines = 1) },
                                     leadingIcon = { Icon(AppSymbols.Storage, null, Modifier.size(chipIconSize(compact))) }
@@ -899,7 +970,7 @@ fun BrowserScreen(
                                     modifier = chipMod,
                                     enabled = interactive,
                                     onClick = {
-                                        if (activeRowsStillCurrent()) {
+                                        if (claim()) {
                                             vm.setQuery(recentQuery)
                                             vm.recordSearchHistory(recentQuery)
                                         }
@@ -913,7 +984,7 @@ fun BrowserScreen(
                             AssistChip(
                                 modifier = chipMod,
                                 enabled = interactive,
-                                onClick = { if (activeRowsStillCurrent()) vm.clearSearchHistory() },
+                                onClick = { if (claim()) vm.clearSearchHistory() },
                                 label = { Text(stringResource(R.string.browser_search_history_clear), style = chipStyle, maxLines = 1) },
                                 leadingIcon = { Icon(AppSymbols.Close, null, Modifier.size(chipIconSize(compact))) }
                             )
@@ -947,7 +1018,10 @@ fun BrowserScreen(
                     {
                         Column(Modifier.fillMaxWidth().onSizeChanged { listHeaderHeightPx = it.height }) {
                             if (chipComposed) {
-                                Box(Modifier.fillMaxWidth().testTag(DualGlobalChipsTag)) { browserChipsHeader() }
+                                val chipTag = if (splitExpanded && activeA) DualUpperChipsTag else DualGlobalChipsTag
+                                Box(Modifier.fillMaxWidth().testTag(chipTag)) {
+                                    browserChipsHeader(pair.active, state) { activeRowsStillCurrent() }
+                                }
                             }
                             if (hasAccessBanner && accessBannerIssue != null) {
                                 AccessIssueBanner(
@@ -1165,6 +1239,19 @@ fun BrowserScreen(
                 hideDock = state.isSelectionMode || vm.clipboard != null || fabMenuExpanded,
                 onActivate = { activatePane(it) },
                 onInactiveHidden = vm::cancelHiddenPaneNavigation,
+                onExpandedChange = { dualExpanded = it },
+                lowerHeader = { pane, isInteractive ->
+                    Breadcrumbs(
+                        current = pane.currentDir,
+                        volumes = volumes,
+                        systemBrowsing = vm.canBrowseSystem(),
+                        compactPane = true,
+                        modifier = Modifier.testTag(DualLowerBreadcrumbsTag),
+                        onNavigate = { destination ->
+                            if (isInteractive()) navigateDisplayedPane(BrowserPane.B, pane.currentDir, destination)
+                        }
+                    )
+                },
                 activeContent = activeContent,
                 inactiveContent = { pane, isInteractive ->
                     val passiveList = if (activeA) bList else aList
@@ -1175,10 +1262,17 @@ fun BrowserScreen(
                     val parent = vm.canGoUp(pane.currentDir)
                     val stopped = pane.searchDeep && pane.searchStopped
                     val banner = pane.accessIssue?.takeIf { pane.items.isNotEmpty() }
+                    val passiveChips = target == BrowserPane.A &&
+                        browserChipStripComposed(aChipTransition.currentState, aChipTransition.targetState)
                     val passiveHeaderContent: (@Composable () -> Unit)? =
-                        if (dualHasPassiveHeader(stopped, banner != null)) {
+                        if (passiveChips || dualHasPassiveHeader(stopped, banner != null)) {
                             {
                                 Column(Modifier.fillMaxWidth()) {
+                                    if (passiveChips) {
+                                        Box(Modifier.fillMaxWidth().testTag(DualUpperChipsTag)) {
+                                            browserChipsHeader(target, pane) { isInteractive() && latestCanSwitchPane }
+                                        }
+                                    }
                                     if (stopped) Text(
                                         stringResource(R.string.dual_search_stopped),
                                         style = MaterialTheme.typography.labelSmall,

@@ -34,6 +34,25 @@ class DualBrowserStateTest {
         assertFalse(activated.samePaneListing(b))
     }
 
+    @Test fun splitToolbarKeepsFirstPaneSnapshotWhileLowerNavigationChanges() {
+        val a = BrowserUiState(currentDir = File("/A"), query = "upper",
+            quickFilter = BrowserQuickFilter.MEDIA)
+        val b = BrowserUiState(currentDir = File("/B"), query = "lower",
+            quickFilter = BrowserQuickFilter.DOCUMENTS)
+        val pair = DualBrowserState(BrowserPane.B, a)
+        assertEquals(BrowserPane.A, dualToolbarPane(pair.active, expanded = true))
+        assertEquals(a, pair.snapshotFor(dualToolbarPane(pair.active, true), b))
+        assertEquals(a, pair.snapshotFor(BrowserPane.A, b.forInactiveDirectory(File("/B/child"))))
+        assertEquals(b.currentDir, pair.snapshotFor(BrowserPane.B, b)?.currentDir)
+        // The sole visible B pane is the toolbar owner again after folding.
+        assertEquals(BrowserPane.B, dualToolbarPane(pair.active, expanded = false))
+        assertEquals(b, pair.snapshotFor(dualToolbarPane(pair.active, false), b))
+        // Activating A does not alter its route, nor copy the lower pane's search.
+        val switched = DualBrowserState(BrowserPane.A, b)
+        assertEquals(a, switched.snapshotFor(dualToolbarPane(switched.active, true), a))
+        assertEquals(b, switched.snapshotFor(BrowserPane.B, a))
+    }
+
     @Test fun identicalPathsWithDifferentFiltersDoNotShareListing() {
         val a = BrowserUiState(currentDir = File("/storage/emulated/0/Download"),
             typeFilter = TypeFilter.FOLDERS, quickFilter = BrowserQuickFilter.ARCHIVES)
@@ -143,6 +162,17 @@ class DualBrowserStateTest {
         val split = dualPaneMetrics(390f, 460f, 1f)
         assertTrue(split.canExpand)
         assertTrue(split.minRatio < 0.5f)
+    }
+
+    @Test fun constrainedFoldDoesNotReopenFromToolbarHeightFeedback() {
+        assertTrue(dualCanAutoExpand(390f, 480f, 1f, constrainedFold = false))
+        assertFalse(dualCanAutoExpand(390f, 444f, 1f, constrainedFold = false))
+        // Removing a breadcrumb gives back 36dp: do not immediately re-expand.
+        assertFalse(dualCanAutoExpand(390f, 480f, 1f, constrainedFold = true))
+        assertTrue(dualCanAutoExpand(390f, 516f, 1f, constrainedFold = true))
+        assertTrue(dualCanAutoExpand(844f, 250f, 1f, constrainedFold = false))
+        assertFalse(dualCanAutoExpand(844f, 250f, 1f, constrainedFold = true))
+        assertTrue(dualCanAutoExpand(844f, 300f, 1f, constrainedFold = true))
     }
 
     @Test fun constrainedLayoutsFoldOnTinyOrHighFontWindowsAndRestoreRatioOnlyWhenRoomy() {

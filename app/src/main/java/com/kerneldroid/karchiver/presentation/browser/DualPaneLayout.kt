@@ -53,6 +53,9 @@ private val DualControlExtent = 48.dp
 internal const val DualGripTag = "dual-grip"
 internal const val DualDockTag = "dual-dock"
 internal const val DualGlobalChipsTag = "dual-global-chips"
+internal const val DualUpperChipsTag = "dual-upper-chips"
+internal const val DualUpperBreadcrumbsTag = "dual-upper-breadcrumbs"
+internal const val DualLowerBreadcrumbsTag = "dual-lower-breadcrumbs"
 internal const val DualPaneATag = "dual-pane-a"
 internal const val DualPaneBTag = "dual-pane-b"
 
@@ -66,11 +69,14 @@ internal fun DualPaneLayout(
     hideDock: Boolean = false,
     onActivate: (BrowserPane) -> Boolean,
     onInactiveHidden: (BrowserPane) -> Unit,
+    onExpandedChange: (Boolean) -> Unit,
+    lowerHeader: @Composable (BrowserUiState, () -> Boolean) -> Unit,
     activeContent: @Composable () -> Unit,
     inactiveContent: @Composable (BrowserUiState, () -> Boolean) -> Unit
 ) {
     val other = pair.inactive ?: run { Box(modifier) { activeContent() }; return }
     var requested by rememberSaveable { mutableStateOf(false) }
+    var constrainedFold by remember { mutableStateOf(false) }
     var ratio by rememberSaveable { mutableStateOf(0.5f) }
     var dragRatio by remember { mutableFloatStateOf(0.5f) }
     var dragStartRatio by remember { mutableFloatStateOf(0.5f) }
@@ -80,10 +86,20 @@ internal fun DualPaneLayout(
     val haptics = LocalHapticFeedback.current
     BoxWithConstraints(modifier) {
         val rootMaxWidth = maxWidth
-        val metrics = dualPaneMetrics(rootMaxWidth.value, maxHeight.value, LocalDensity.current.fontScale)
+        val fontScale = LocalDensity.current.fontScale
+        val metrics = dualPaneMetrics(rootMaxWidth.value, maxHeight.value, fontScale)
         val horizontal = metrics.horizontal
         val usable = ((if (horizontal) maxWidth else maxHeight) - DualControlExtent).coerceAtLeast(1.dp)
-        val expanded = requested && metrics.canExpand
+        val expanded = requested && dualCanAutoExpand(
+            rootMaxWidth.value, maxHeight.value, fontScale, constrainedFold
+        )
+        SideEffect {
+            // Losing the breadcrumb row in a constrained fold can enlarge the
+            // content just enough to expand again; require extra room first.
+            if (requested && !metrics.canExpand) constrainedFold = true
+            else if (!requested || expanded) constrainedFold = false
+            onExpandedChange(expanded)
+        }
         val minimumRatio = metrics.minRatio
         val effectiveRatio = dualSplitRatio(ratio, minimumRatio)
         val density = LocalDensity.current
@@ -157,6 +173,7 @@ internal fun DualPaneLayout(
         fun expand() {
             if (metrics.canExpand && latestDockReady) {
                 ratio = dualSplitRatio(reopenRatio, minimumRatio)
+                constrainedFold = false
                 requested = true
                 haptics.performHapticFeedback(HapticFeedbackType.SegmentFrequentTick)
             }
@@ -179,11 +196,16 @@ internal fun DualPaneLayout(
         val swapDistance = with(density) { 12.dp.toPx() }
         // Compose content inside its physical slot. Movable role-based content could
         // carry remembered gesture/animation state into the other pane during handoff.
-        val paneCorner = (14f * expansion).dp
         val paneContent: @Composable (BrowserPane) -> Unit = { pane ->
             val active = pane == pair.active
+            val lower = pane == BrowserPane.B
+            val paneCorner = ((if (lower) 10f else 14f) * expansion).dp
             Box(Modifier.fillMaxSize()
-                .then(if (expansion > 0.001f) Modifier.clip(RoundedCornerShape(paneCorner)) else Modifier.clipToBounds())
+                .then(if (expansion > 0.001f) {
+                    Modifier.clip(RoundedCornerShape(paneCorner)).then(
+                        if (lower) Modifier.background(MaterialTheme.colorScheme.surfaceContainerLow) else Modifier
+                    )
+                } else Modifier.clipToBounds())
                 .testTag(if (pane == BrowserPane.A) DualPaneATag else DualPaneBTag)
                 .then(if (active) Modifier.graphicsLayer {
                     val v = swap.value.coerceIn(0f, 1f)
@@ -191,8 +213,15 @@ internal fun DualPaneLayout(
                     translationX = swapDistance * swapDirection * (1f - v)
                 } else if (!seamReady) Modifier.clearAndSetSemantics { }
                     .graphicsLayer { alpha = expansion } else Modifier)) {
-                if (active) activeContent()
-                else if (expansion > 0.001f) inactiveContent(other) { latestSeamReady }
+                Column(Modifier.fillMaxSize()) {
+                    if (lower && expanded) {
+                        lowerHeader(if (active) state else other) { latestSeamReady }
+                    }
+                    Box(Modifier.fillMaxWidth().weight(1f)) {
+                        if (active) activeContent()
+                        else if (expansion > 0.001f) inactiveContent(other) { latestSeamReady }
+                    }
+                }
             }
         }
         val otherArrow = when {

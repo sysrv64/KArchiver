@@ -19,6 +19,14 @@ internal data class BrowserRenderState(val state: BrowserUiState, val pair: Dual
 }
 
 
+/** The main toolbar is attached to the physical first pane while both panes
+ * are displayed. A single/folded pane owns the toolbar regardless of its id. */
+internal fun dualToolbarPane(active: BrowserPane, expanded: Boolean): BrowserPane =
+    if (expanded) BrowserPane.A else active
+
+internal fun DualBrowserState.snapshotFor(pane: BrowserPane, current: BrowserUiState): BrowserUiState? =
+    if (pane == active) current else inactive
+
 internal fun browserRenderStateOrNull(state: BrowserUiState, pair: DualBrowserState): BrowserRenderState? =
     if (state.paneEpoch == pair.activeEpoch) BrowserRenderState(state, pair) else null
 
@@ -117,6 +125,17 @@ internal fun dualPaneMetrics(width: Float, height: Float, fontScale: Float): Dua
         (minimum / available).coerceIn(DUAL_SPLIT_MIN, 0.5f))
 }
 
+
+/** After a constrained fold, wait for enough additional vertical clearance to
+ * absorb the different main toolbar/breadcrumb height. An explicit dock tap
+ * may retry at the normal minimum, but resize must not cause a fold/reopen loop. */
+internal fun dualCanAutoExpand(width: Float, height: Float, fontScale: Float, constrainedFold: Boolean): Boolean {
+    val metrics = dualPaneMetrics(width, height, fontScale)
+    if (!metrics.canExpand || !constrainedFold) return metrics.canExpand
+    val reserve = 56f * fontScale.coerceAtLeast(1f)
+    val restored = dualPaneMetrics(width, (height - reserve).coerceAtLeast(0f), fontScale)
+    return restored.canExpand && restored.horizontal == metrics.horizontal
+}
 
 internal const val DualInactiveFilesScrollTag = "dual-inactive-files-scroll"
 internal fun dualHasPassiveHeader(stoppedSearch: Boolean, partialAccess: Boolean): Boolean =

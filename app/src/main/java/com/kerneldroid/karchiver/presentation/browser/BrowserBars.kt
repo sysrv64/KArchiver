@@ -322,14 +322,16 @@ internal fun Breadcrumbs(
     isFavorite: Boolean = false,
     onToggleFavorite: (() -> Unit)? = null,
     onNavigate: (File) -> Unit,
-    onOpenVolumes: () -> Unit = {}
+    onOpenVolumes: () -> Unit = {},
+    compactPane: Boolean = false,
+    modifier: Modifier = Modifier
 ) {
     val systemLabel = stringResource(R.string.browser_system)
     val internalStorageLabel = stringResource(R.string.browser_internal_storage)
     val segments = remember(current, volumes, systemBrowsing, systemLabel, internalStorageLabel) {
         ancestorsOf(current, volumes, systemBrowsing, systemLabel, internalStorageLabel)
     }
-    val visible = segments.size > 1
+    val visible = segments.size > 1 || compactPane
     val motion = LocalMicroAnimationsEnabled.current && KArchiverMotion.enabled
     // Keep the outgoing labels only for the bounded exit. The hidden row must
     // never trigger navigation/favorite actions for the newly selected root.
@@ -343,11 +345,12 @@ internal fun Breadcrumbs(
     }
     AnimatedVisibility(
         visible = visible,
-        enter = if (motion) {
+        modifier = modifier,
+        enter = if (motion && !compactPane) {
             fadeIn(tween(BROWSER_EMPTY_MOTION_MILLIS)) +
                 expandVertically(tween(BROWSER_EMPTY_MOTION_MILLIS), expandFrom = Alignment.Top)
         } else EnterTransition.None,
-        exit = if (motion) {
+        exit = if (motion && !compactPane) {
             fadeOut(tween(BROWSER_EMPTY_MOTION_MILLIS)) +
                 shrinkVertically(tween(BROWSER_EMPTY_MOTION_MILLIS), shrinkTowards = Alignment.Top)
         } else ExitTransition.None
@@ -361,7 +364,8 @@ internal fun Breadcrumbs(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 16.dp, end = 8.dp, bottom = 6.dp),
+                .padding(start = if (compactPane) 12.dp else 16.dp, end = 8.dp,
+                    top = if (compactPane) 4.dp else 0.dp, bottom = if (compactPane) 4.dp else 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Row(
@@ -383,14 +387,17 @@ internal fun Breadcrumbs(
                     val isRoot = index == 0
                     Text(
                         text = label,
-                        style = MaterialTheme.typography.labelMedium,
+                        style = if (compactPane) MaterialTheme.typography.labelSmall else MaterialTheme.typography.labelMedium,
                         color = if (isCurrent) MaterialTheme.colorScheme.onSurface
                         else MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier
                             .clip(RoundedCornerShape(8.dp))
                             .combinedClickable(
-                                enabled = visible && (!isCurrent || isRoot),
-                                onClick = { if (isRoot && !systemBrowsing) onOpenVolumes() else onNavigate(file) }
+                                enabled = visible && (!isCurrent || (isRoot && !compactPane)),
+                                onClick = {
+                                    if (isRoot && !systemBrowsing && !compactPane) onOpenVolumes()
+                                    else onNavigate(file)
+                                }
                             )
                             .padding(horizontal = 6.dp, vertical = 4.dp)
                     )

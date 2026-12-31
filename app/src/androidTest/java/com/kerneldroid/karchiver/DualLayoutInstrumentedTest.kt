@@ -25,7 +25,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 
-/** Real browser entry point: the same toolbar/chips and lists, with isolated pane navigation. */
+/** Real browser entry point: pinned split toolbar, physical crumbs, and isolated navigation. */
 @OptIn(ExperimentalTestApi::class)
 @RunWith(AndroidJUnit4::class)
 class DualLayoutInstrumentedTest {
@@ -67,11 +67,15 @@ class DualLayoutInstrumentedTest {
             val activePane = paneB.fetchSemanticsNode().boundsInRoot
             assertTrue(initialChipTop >= activePane.top - 1f)
             compose.onNodeWithTag(BrowserFolderTitleTag, useUnmergedTree = true)
-                .assertIsDisplayed().assertTextEquals(b.name)
+                .assertIsDisplayed().assertTextEquals(a.name)
+            compose.onNode(hasAnyAncestor(hasTestTag(DualUpperBreadcrumbsTag)) and hasText(a.name))
+                .assertIsDisplayed()
+            compose.onNode(hasAnyAncestor(hasTestTag(DualLowerBreadcrumbsTag)) and hasText(b.name))
+                .assertIsDisplayed()
+            compose.onNodeWithTag(DualUpperChipsTag).assertIsDisplayed()
             compose.onNodeWithText("B · ${b.name}").assertDoesNotExist()
-            assertEquals(1, compose.onAllNodesWithText(context.getString(R.string.library_filter_archives)).fetchSemanticsNodes().size)
-            // Regression: pressing ".." in the other physical pane does not switch
-            // the toolbar, move the chips, or send a second Back to the active folder.
+            // Regression: independent physical crumbs and chips follow their own route,
+            // while Back keeps operating on the active pane only.
             fun rowInPane(tag: String, text: String) =
                 compose.onNode(hasAnyAncestor(hasTestTag(tag)) and hasText(text))
             val parentSymbol = context.getString(R.string.browser_parent_folder_symbol)
@@ -81,15 +85,21 @@ class DualLayoutInstrumentedTest {
             }
             assertEquals(BrowserPane.B, vm.dualBrowser.value.active)
             assertEquals(b, vm.state.value.currentDir)
-            compose.onNodeWithTag(BrowserFolderTitleTag, useUnmergedTree = true).assertTextEquals(b.name)
+            compose.onNodeWithTag(BrowserFolderTitleTag, useUnmergedTree = true).assertTextEquals(root.name)
+            compose.onNode(hasAnyAncestor(hasTestTag(DualLowerBreadcrumbsTag)) and hasText(b.name))
+                .assertIsDisplayed()
             assertEquals(1, compose.onAllNodes(hasTestTag(DualGlobalChipsTag) and
                 hasAnyAncestor(hasTestTag(DualPaneBTag))).fetchSemanticsNodes().size)
             rowInPane(DualPaneATag, a.name).performClick()
             compose.waitUntil(10_000) {
                 vm.dualBrowser.value.inactive?.let { it.currentDir == a && !it.isLoading } == true
             }
-            rowInPane(DualPaneBTag, parentSymbol).performClick()
+            compose.onNode(hasAnyAncestor(hasTestTag(DualLowerBreadcrumbsTag)) and hasText(root.name))
+                .performClick()
             compose.waitUntil(10_000) { vm.state.value.currentDir == root && !vm.state.value.isLoading }
+            compose.onNodeWithTag(BrowserFolderTitleTag, useUnmergedTree = true).assertTextEquals(a.name)
+            compose.onNode(hasAnyAncestor(hasTestTag(DualUpperBreadcrumbsTag)) and hasText(a.name))
+                .assertIsDisplayed()
             assertEquals(a, vm.dualBrowser.value.inactive?.currentDir)
             assertEquals(BrowserPane.B, vm.dualBrowser.value.active)
             rowInPane(DualPaneBTag, b.name).performClick()
@@ -145,6 +155,7 @@ class DualLayoutInstrumentedTest {
             assertEquals(BrowserPane.B, vm.dualBrowser.value.active)
             compose.onNodeWithTag(DualInactiveFilesScrollTag).assertDoesNotExist()
             assertEquals(b, vm.state.value.currentDir)
+            compose.onNodeWithTag(BrowserFolderTitleTag, useUnmergedTree = true).assertTextEquals(b.name)
             assertEquals(a, vm.dualBrowser.value.inactive?.currentDir)
             compose.onNodeWithContentDescription(expand).performClick()
             grip.assertIsDisplayed()
@@ -163,4 +174,58 @@ class DualLayoutInstrumentedTest {
             root.deleteRecursively()
         }
     }
+    @Test fun searchButtonTargetsUpperPaneEvenAfterLowerPaneWasActivated() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val root = File(requireNotNull(context.getExternalFilesDir(null)), "dual-search-${UUID.randomUUID()}")
+        val a = File(root, "upper")
+        val b = File(root, "lower")
+        val owner = object : ViewModelStoreOwner { override val viewModelStore = ViewModelStore() }
+        try {
+            assertTrue(a.mkdirs())
+            assertTrue(b.mkdir())
+            File(a, "upper-match.txt").writeText("a")
+            File(a, "other.txt").writeText("a")
+            File(b, "lower-only.txt").writeText("b")
+            val vm = runBlocking { withContext(Dispatchers.Main) {
+                ViewModelProvider(owner, ViewModelProvider.NewInstanceFactory())[BrowserViewModel::class.java].also {
+                    it.initialize(root.absolutePath, hideHidden = false, appContext = context)
+                    withTimeout(10_000) { it.state.first { state -> !state.isLoading && state.items.size == 2 } }
+                }
+            } }
+            compose.setContent { KArchiverTheme(dynamicColor = false, microAnimations = false) {
+                BrowserScreen(vm = vm, dualMode = true, barLifted = false, onOpenDrawer = {})
+            } }
+            compose.waitUntil(10_000) { vm.dualBrowser.value.inactive?.isLoading == false }
+            compose.onNodeWithText(a.name).performClick()
+            compose.waitUntil(10_000) { vm.state.value.currentDir == a && !vm.state.value.isLoading }
+            compose.onNodeWithContentDescription(context.getString(R.string.dual_switch_folder, root.absolutePath)).performClick()
+            compose.waitUntil(10_000) { vm.state.value.currentDir == root && !vm.state.value.isLoading }
+            compose.onNodeWithText(b.name).performClick()
+            compose.waitUntil(10_000) { vm.state.value.currentDir == b && !vm.state.value.isLoading }
+            val expand = context.getString(R.string.dual_expand)
+            assumeTrue("Viewport too small for accessible split", compose.onAllNodesWithContentDescription(expand).fetchSemanticsNodes().isNotEmpty())
+            compose.onNodeWithContentDescription(expand).performClick()
+            compose.onNodeWithTag(DualUpperChipsTag).assertIsDisplayed()
+            compose.onNodeWithContentDescription(context.getString(R.string.action_search)).performClick()
+            compose.waitUntil(10_000) {
+                vm.dualBrowser.value.active == BrowserPane.A && vm.state.value.currentDir == a
+            }
+            compose.onNode(hasSetTextAction()).performTextInput("upper-match")
+            compose.waitUntil(10_000) {
+                vm.state.value.query == "upper-match" && !vm.state.value.isLoading &&
+                    vm.state.value.items.map { it.name } == listOf("upper-match.txt")
+            }
+            assertEquals(b, vm.dualBrowser.value.inactive?.currentDir)
+            assertEquals("", vm.dualBrowser.value.inactive?.query)
+            assertEquals(BrowserPane.A, vm.dualBrowser.value.active)
+            compose.onNodeWithContentDescription(context.getString(R.string.library_desc_back)).performClick()
+            compose.waitUntil(10_000) { vm.state.value.query.isEmpty() }
+            assertEquals(b, vm.dualBrowser.value.inactive?.currentDir)
+            assertEquals("", vm.dualBrowser.value.inactive?.query)
+        } finally {
+            runBlocking { withContext(Dispatchers.Main) { owner.viewModelStore.clear() } }
+            root.deleteRecursively()
+        }
+    }
+
 }
