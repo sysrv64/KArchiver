@@ -34,6 +34,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -1304,7 +1305,20 @@ fun BrowserScreen(
             )
             HorizontalPager(
                 state = pagerState,
-                modifier = Modifier.fillMaxSize().testTag(SwipeSpacesHostTag).semantics {
+                modifier = Modifier.fillMaxSize()
+                    .then(
+                        if (state.isSelectionMode) {
+                            // Disabling pager scrolling alone leaves an unconsumed horizontal
+                            // drag inside a full-width clickable file row. Its UP can become
+                            // a tap and change the selection. Own only horizontal slop while
+                            // selection locks the pager; the list still owns vertical scrolling
+                            // and its long-press drag-selection consumes movement first.
+                            Modifier.pointerInput(Unit) {
+                                detectHorizontalDragGestures { change, _ -> change.consume() }
+                            }
+                        } else Modifier
+                    )
+                    .testTag(SwipeSpacesHostTag).semantics {
                     // No visual dock, handle, indicator or tab selector.
                     // TalkBack/switch access can use the same one-page handoff.
                     customActions = if (canSwitchPane && pagerOwnsActivePage) listOf(

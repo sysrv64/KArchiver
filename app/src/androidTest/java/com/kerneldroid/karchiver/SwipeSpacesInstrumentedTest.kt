@@ -140,8 +140,31 @@ class SwipeSpacesInstrumentedTest {
         swipeSpace(left = true)
         assertEquals(BrowserPane.A, vm.dualBrowser.value.active)
         assertEquals(a, vm.state.value.currentDir)
-        compose.onNodeWithContentDescription(context.getString(R.string.action_copy)).performClick()
-        compose.waitUntil(10_000) { vm.clipboard?.first == listOf(source) && !vm.state.value.isSelectionMode }
+        assertEquals("A blocked page swipe must not alter the selection", setOf(source.absolutePath), vm.state.value.selected)
+        assertTrue(vm.state.value.isSelectionMode)
+        // Exercise a horizontal drag wholly inside another clickable row.
+        // Without a horizontal consumer, a disabled pager can turn the UP
+        // into that row's ordinary selection toggle.
+        val other = File(a, "document-1.txt")
+        val otherRow = compose.onNode(hasText(other.name) and SemanticsMatcher.keyIsDefined(SemanticsActions.OnLongClick))
+        otherRow.performTouchInput {
+            swipe(Offset(width * 0.82f, height * 0.5f), Offset(width * 0.18f, height * 0.5f), 240L)
+        }
+        compose.waitForIdle()
+        assertEquals("In-row horizontal drag must not select another file", setOf(source.absolutePath), vm.state.value.selected)
+        assertEquals(BrowserPane.A, vm.dualBrowser.value.active)
+        // Real taps must still toggle a row while page switching is locked.
+        otherRow.performClick()
+        compose.waitUntil(10_000) { vm.state.value.selected == setOf(source.absolutePath, other.absolutePath) }
+        otherRow.performClick()
+        compose.waitUntil(10_000) { vm.state.value.selected == setOf(source.absolutePath) }
+        compose.onNodeWithContentDescription(context.getString(R.string.action_copy)).assertIsDisplayed().assertIsEnabled().performClick()
+        compose.waitForIdle()
+        // Split the original combined assertion so failures identify the
+        // clipboard contents or selection exit instead of a generic timeout.
+        assertEquals("Copy must preserve exactly the selected file", listOf(source) to false, vm.clipboard)
+        compose.waitUntil(10_000) { !vm.state.value.isSelectionMode }
+        assertTrue(vm.state.value.selected.isEmpty())
         swipeSpace(left = true)
         awaitFolder(vm, BrowserPane.B, root)
         compose.onNode(hasText(b.name) and SemanticsMatcher.keyIsDefined(SemanticsActions.OnLongClick)).performClick()
