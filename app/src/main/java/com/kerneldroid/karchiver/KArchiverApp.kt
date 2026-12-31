@@ -1,6 +1,8 @@
 package com.kerneldroid.karchiver
 
 import android.app.Application
+import android.os.Build
+import android.os.Process
 import coil3.ImageLoader
 import coil3.PlatformContext
 import coil3.SingletonImageLoader
@@ -18,6 +20,7 @@ import com.kerneldroid.karchiver.data.archive.TaskManager
 import com.kerneldroid.karchiver.data.elevation.NightzukuEngine
 import com.kerneldroid.karchiver.data.elevation.ShizukuEngine
 import com.kerneldroid.karchiver.data.log.KLog
+import com.kerneldroid.karchiver.data.isolation.IsolatedZipInspector
 import com.kerneldroid.karchiver.data.log.LogReport
 import com.kerneldroid.karchiver.text.api.KArchiverTextRuntime
 import com.kerneldroid.karchiver.text.api.TextAppearanceState
@@ -43,6 +46,10 @@ class KArchiverApp : Application(), SingletonImageLoader.Factory {
 
     override fun onCreate() {
         super.onCreate()
+        // The descriptor-only worker has an isolated UID: never initialize settings,
+        // elevation engines, application caches or task/log infrastructure there.
+        if (Build.VERSION.SDK_INT >= 28 && Process.isIsolated()) return
+        if (BuildConfig.ISOLATED_ZIP_INSPECTION) IsolatedZipInspector.attach(this)
         TaskManager.attach(this)
         ShizukuEngine.attachContext(this)
         NightzukuEngine.attachContext(this)

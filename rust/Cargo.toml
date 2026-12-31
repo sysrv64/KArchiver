@@ -9,6 +9,10 @@ repository = "https://github.com/sysrv64/KArchiver"
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+[features]
+# Only built by the opt-in Android release-gate debug sandbox.
+isolated-zip-inspection = []
+
 [dependencies]
 crc32fast = "1.5"
 spanvisor = "=0.2.0-beta.1"

@@ -1,5 +1,8 @@
 package com.kerneldroid.karchiver.data
 
+import com.kerneldroid.karchiver.BuildConfig
+import com.kerneldroid.karchiver.data.isolation.IsolatedZipInspector
+
 import com.kerneldroid.karchiver.data.elevation.ElevatedFS
 import com.kerneldroid.karchiver.data.elevation.elevatedUidFor
 import com.kerneldroid.karchiver.data.elevation.requireCaps
@@ -15,6 +18,9 @@ internal suspend fun FileSystemRepository.previewArchiveImpl(
     elevationMode: String
 ): Result<PreviewListing> = withContext(Dispatchers.IO) {
     runCatching {
+        if (BuildConfig.ISOLATED_ZIP_INSPECTION && (password == null || password.isEmpty())) {
+            IsolatedZipInspector.tryInspect(archive)?.let { return@runCatching it }
+        }
         normalPreview(archive, password)
     }.recoverCatching { e ->
         if (isNonRetryableArchiveError(e)) throw e

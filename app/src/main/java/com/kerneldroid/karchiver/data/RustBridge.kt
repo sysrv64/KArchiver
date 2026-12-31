@@ -57,6 +57,7 @@ object RustBridge {
     @JvmStatic external fun extractFd(taskId: Long, fd: Int, destDir: String, nameHint: String): Int
     @JvmStatic external fun extractWithPasswordFd(taskId: Long, fd: Int, destDir: String, password: ByteArray, nameHint: String): Int
     @JvmStatic external fun listArchiveDetailedFd(fd: Int, nameHint: String): String
+    @JvmStatic external fun inspectSingleZipFd(fd: Int): String
     @JvmStatic external fun listArchiveDetailedWithPasswordFd(fd: Int, password: ByteArray, nameHint: String): String
     @JvmStatic external fun testArchiveFd(taskId: Long, fd: Int, nameHint: String): String
     @JvmStatic external fun testArchiveWithPasswordFd(taskId: Long, fd: Int, password: ByteArray, nameHint: String): String

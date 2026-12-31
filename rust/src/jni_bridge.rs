@@ -850,6 +850,27 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_extractWit
     })
 }
 
+/// Descriptor-only ZIP metadata for the Android isolated process. Unlike the
+/// generic FD dispatcher this cannot resolve companion files, spool a stream,
+/// open a path or select a different format.
+#[cfg(feature = "isolated-zip-inspection")]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_inspectSingleZipFd<'local>(
+    env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    fd: jint,
+) -> JString<'local> {
+    with_safe_env(env, |env| {
+        let outcome = catch_unwind(AssertUnwindSafe(|| -> Result<String> {
+            let _guard = TaskGuard::ephemeral();
+            let file = crate::io_util::clone_raw_fd(fd)?;
+            let listing = backend::zip::list_detailed_from_file(file, None)?;
+            preview_to_json(&listing)
+        }));
+        finish_json_string(env, "inspectSingleZipFd", outcome)
+    })
+}
+
 /// `listArchiveDetailedFd(fd: Int, nameHint: String): String` (JSON preview)
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_listArchiveDetailedFd<

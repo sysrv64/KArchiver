@@ -40,6 +40,12 @@ val testMode = providers.gradleProperty("karchiver.testMode")
 val releaseGate = providers.gradleProperty("karchiver.releaseGate")
     .map { it.toBooleanStrict() }.orElse(false).get()
 require(!(testMode && releaseGate)) { "releaseGate requires live code; testMode is synthetic" }
+// Experimental, descriptor-only reader: never activate in production or F-Droid.
+val isolatedZipInspection = providers.gradleProperty("karchiver.isolatedZipInspection")
+    .map { it.toBooleanStrict() }.orElse(false).get()
+require(!isolatedZipInspection || (releaseGate && !fdroidBuild && !testMode && !prebuiltNative)) {
+    "Isolated ZIP inspection requires the disposable live-code releaseGate debug build from native source"
+}
 require(!fdroidBuild || (!testMode && !releaseGate && bridgeSpaceCheck.get())) {
     "F-Droid requires the normal production feature set"
 }
@@ -92,6 +98,7 @@ android {
         versionCode = 20261205
         versionName = "2026.12.5-beta"
         buildConfigField("boolean", "BRIDGE_SPACE_CHECK", bridgeSpaceCheck.get().toString())
+        buildConfigField("boolean", "ISOLATED_ZIP_INSPECTION", "false")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk {
@@ -128,6 +135,8 @@ android {
             signingConfigs.findByName("release")?.let { signingConfig = it }
         }
         debug {
+            buildConfigField("boolean", "ISOLATED_ZIP_INSPECTION", isolatedZipInspection.toString())
+            manifestPlaceholders["isolatedZipInspectionEnabled"] = isolatedZipInspection.toString()
             if (testMode) {
                 applicationIdSuffix = ".testmode"
                 versionNameSuffix = "-test"
@@ -284,6 +293,7 @@ val cargoBuildTask = tasks.register<CargoBuildTask>("cargoBuild") {
     ).withPathSensitivity(PathSensitivity.RELATIVE)
     inputs.property("abiFilters", abiFiltersList)
     inputs.property("ndkVersion", android.ndkVersion)
+    inputs.property("isolatedZipInspection", isolatedZipInspection)
     inputs.property("androidNdkHome", resolvedNdkPath.orEmpty())
     outputDir.set(generatedJniLibsDir)
     if (resolvedNdkPath != null) {
@@ -317,15 +327,15 @@ val cargoBuildTask = tasks.register<CargoBuildTask>("cargoBuild") {
                 "--platform", "26",
                 "-o", outputDir.get().asFile.absolutePath,
                 "build", "--release", "--lib", "--locked",
-            )
+            ) + if (isolatedZipInspection) listOf("--features", "isolated-zip-inspection") else emptyList()
         }
     )
 }
 
 androidComponents {
     beforeVariants(selector().withBuildType("release")) {
-        // Single-ABI prebuilt mode is useful for emulator/debug runs only.
-        if (prebuiltNative && prebuiltAbis.size != 2) it.enable = false
+        // Single-ABI prebuilt and experimental isolation are debug-only.
+        if (isolatedZipInspection || (prebuiltNative && prebuiltAbis.size != 2)) it.enable = false
     }
     onVariants { variant ->
         if (!prebuiltNative) {
