@@ -17,6 +17,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.updateTransition
@@ -219,6 +220,18 @@ fun BrowserScreen(
     val pagerOwnsActivePage = !spacesEnabled ||
         (pagerInitialized && !pagerState.isScrollInProgress && pagerState.settledPage == pair.active.ordinal)
     val toolbarPane = pair.active
+    // The animation outlives the pane-keyed toolbar subtree. A cancelled
+    // swipe never changes the indicator because only committed ownership does.
+    val positionFraction = animateFloatAsState(
+        targetValue = if (toolbarPane == BrowserPane.B) 1f else 0f,
+        animationSpec = if (LocalMicroAnimationsEnabled.current && KArchiverMotion.enabled) {
+            tween(120)
+        } else snap(),
+        label = "swipeSpacePosition"
+    )
+    val spacePosition: (@Composable () -> Unit)? = if (spacesEnabled) {
+        { SwipeSpacePosition(toolbarPane.ordinal + 1, positionFraction.value) }
+    } else null
     val toolbarState = state
     val folderSize by vm.folderSize.collectAsStateWithLifecycle()
     var pullFingerHeld by remember(state.currentDir, pair.active) { mutableStateOf(false) }
@@ -786,7 +799,8 @@ fun BrowserScreen(
                                 onCloseSearch = { closeToolbarSearch() },
                                 label = "browserSearchBar",
                                 onSearch = { q -> if (claimToolbarPane()) vm.recordSearchHistory(q) },
-                                autoFocus = !spacesEnabled || focusSearchOnOpen
+                                autoFocus = !spacesEnabled || focusSearchOnOpen,
+                                searchTrailingContent = spacePosition
                             ) {
                                 Column {
                                     BrowserTopBar(
@@ -842,7 +856,8 @@ fun BrowserScreen(
                                         showProgress = activeTaskCount > 0 && !dialogVisible,
                                         progressFraction = runningTask?.fraction ?: 0f,
                                         progressDeterminate = (runningTask?.total ?: 0L) > 0L,
-                                        onShowProgress = vm::showProgressDialog
+                                        onShowProgress = vm::showProgressDialog,
+                                        position = spacePosition
                                     )
                                     val currentPath = toolbarState.currentDir.absolutePath
                                     val isCurrentFavorite = currentPath in state.favorites

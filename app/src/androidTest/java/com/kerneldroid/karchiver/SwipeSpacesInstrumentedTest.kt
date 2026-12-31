@@ -51,6 +51,12 @@ class SwipeSpacesInstrumentedTest {
             .assertIsDisplayed().assertTextEquals(name)
     }
 
+    private fun position(context: Context, page: Int) {
+        compose.onNodeWithTag(SwipeSpacePositionTag, useUnmergedTree = true)
+            .assertIsDisplayed()
+            .assertContentDescriptionEquals(context.getString(R.string.swipe_spaces_position, page, 2))
+    }
+
     private fun fixture(test: (Context, BrowserViewModel, File, File, File) -> Unit) {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val root = File(requireNotNull(context.getExternalFilesDir(null)), "swipe-spaces-${UUID.randomUUID()}")
@@ -89,9 +95,11 @@ class SwipeSpacesInstrumentedTest {
         compose.onNode(hasText(a.name) and SemanticsMatcher.keyIsDefined(SemanticsActions.OnLongClick)).performClick()
         awaitFolder(vm, BrowserPane.A, a)
         title(a.name)
+        position(context, 1)
         compose.onNodeWithTag(BrowserChipsTag).assertIsDisplayed()
         swipeSpace(left = true)
         awaitFolder(vm, BrowserPane.B, root)
+        position(context, 2)
         compose.onNode(hasText(b.name) and SemanticsMatcher.keyIsDefined(SemanticsActions.OnLongClick)).performClick()
         awaitFolder(vm, BrowserPane.B, b)
         title(b.name)
@@ -103,10 +111,12 @@ class SwipeSpacesInstrumentedTest {
             vm.state.value.query == "download-1" && !vm.state.value.isLoading &&
                 vm.state.value.items.map { it.name } == listOf("download-1.txt")
         }
+        position(context, 2)
         compose.onNode(hasSetTextAction()).performImeAction()
         swipeSpace(left = false)
         awaitFolder(vm, BrowserPane.A, a)
         title(a.name)
+        position(context, 1)
         assertEquals("", vm.state.value.query)
         assertEquals("download-1", vm.dualBrowser.value.inactive?.query)
         compose.onNodeWithTag(BrowserChipsTag).assertIsDisplayed()
@@ -114,6 +124,7 @@ class SwipeSpacesInstrumentedTest {
         awaitFolder(vm, BrowserPane.B, b)
         assertEquals("download-1", vm.state.value.query)
         compose.onNode(hasSetTextAction()).assertIsDisplayed()
+        position(context, 2)
         compose.onNodeWithContentDescription(context.getString(R.string.library_desc_back)).performClick()
         compose.waitUntil(10_000) { vm.state.value.query.isEmpty() }
         title(b.name)

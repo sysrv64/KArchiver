@@ -12,6 +12,7 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import com.kerneldroid.karchiver.ui.theme.KArchiverMotion
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -27,6 +28,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -44,7 +46,8 @@ internal fun FileSearchField(
     onClose: () -> Unit,
     placeholder: String? = null,
     onSearch: ((String) -> Unit)? = null,
-    autoFocus: Boolean = true
+    autoFocus: Boolean = true,
+    trailingContent: (@Composable () -> Unit)? = null
 ) {
     val focusRequester = remember { FocusRequester() }
     val focusManager = LocalFocusManager.current
@@ -72,8 +75,11 @@ internal fun FileSearchField(
                     IconButton(onClick = onClose) { Icon(AppSymbols.ArrowBack, stringResource(R.string.library_desc_back)) }
                 },
                 trailingIcon = {
-                    if (query.isNotEmpty()) {
-                        IconButton(onClick = { onQueryChange("") }) { Icon(AppSymbols.Close, stringResource(R.string.library_desc_clear)) }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (trailingContent != null) trailingContent()
+                        if (query.isNotEmpty()) {
+                            IconButton(onClick = { onQueryChange("") }) { Icon(AppSymbols.Close, stringResource(R.string.library_desc_clear)) }
+                        }
                     }
                 }
             )
@@ -99,6 +105,7 @@ internal fun SearchableTopBar(
     label: String = "searchableTopBar",
     onSearch: ((String) -> Unit)? = null,
     autoFocus: Boolean = true,
+    searchTrailingContent: (@Composable () -> Unit)? = null,
     normalContent: @Composable () -> Unit
 ) {
     AnimatedContent(
@@ -120,7 +127,8 @@ internal fun SearchableTopBar(
                 onClose = onCloseSearch,
                 placeholder = placeholder,
                 onSearch = onSearch,
-                autoFocus = autoFocus
+                autoFocus = autoFocus,
+                trailingContent = searchTrailingContent
             )
         } else {
             normalContent()

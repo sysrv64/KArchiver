@@ -34,6 +34,7 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
@@ -46,12 +47,14 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
@@ -71,6 +74,34 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 internal const val BrowserFolderTitleTag = "browser-folder-title"
+internal const val SwipeSpacePositionTag = "browser-swipe-space-position"
+
+/** A read-only, intrinsically stable position badge, independent of folder depth. */
+@Composable
+internal fun SwipeSpacePosition(page: Int, secondPageFraction: Float) {
+    val description = stringResource(R.string.swipe_spaces_position, page, 2)
+    Box(
+        modifier = Modifier
+            .testTag(SwipeSpacePositionTag)
+            .clearAndSetSemantics { contentDescription = description }
+            .background(MaterialTheme.colorScheme.secondaryContainer, RoundedCornerShape(50))
+            .padding(horizontal = 6.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        // Both labels participate in layout, avoiding width or height changes
+        // even with localized digits, custom fonts or large font scales.
+        for (index in 1..2) {
+            Text(
+                text = stringResource(R.string.swipe_spaces_position_short, index, 2),
+                modifier = Modifier.alpha(if (index == 2) secondPageFraction else 1f - secondPageFraction),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                maxLines = 1,
+                softWrap = false
+            )
+        }
+    }
+}
 
 @Composable
 internal fun BrowserTopBar(
@@ -94,7 +125,8 @@ internal fun BrowserTopBar(
     showProgress: Boolean = false,
     progressFraction: Float = 0f,
     progressDeterminate: Boolean = false,
-    onShowProgress: () -> Unit = {}
+    onShowProgress: () -> Unit = {},
+    position: (@Composable () -> Unit)? = null
 ) {
     TopAppBar(
         colors = TopAppBarDefaults.topAppBarColors(
@@ -116,12 +148,20 @@ internal fun BrowserTopBar(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                Text(
-                    text = pluralStringResource(R.plurals.browser_item_count, itemCount, itemCount),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (position != null) position()
+                    Text(
+                        text = pluralStringResource(R.plurals.browser_item_count, itemCount, itemCount),
+                        modifier = Modifier.weight(1f, fill = false),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
         },
         navigationIcon = {

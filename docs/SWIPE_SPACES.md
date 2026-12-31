@@ -3,8 +3,9 @@
 Enable **Swipe Spaces** in Files and Archives settings. It retains the old Dual
 Mode preference key so existing users do not lose their setting. Two physical
 spaces use the ordinary browser surface, with no divider, dock, tab button,
-indicator or separate modal host. Swipe left to move from the first to the
-second space; swipe right to return (mirrored by the platform in RTL).
+or separate modal host. A small noninteractive position badge (1/2 or 2/2)
+shares the existing toolbar row and remains visible in search. Swipe left
+to move from the first to the second space; swipe right to return (mirrored by the platform in RTL).
 The closed navigation drawer uses its normal menu button while the browser
 owns horizontal swipes. An open drawer can still be swiped closed.
 

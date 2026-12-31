@@ -341,4 +341,6 @@
     <string name="settings_dual_mode_subtitle">Свайп влево или вправо переключает два независимых каталога. Буфер копирования общий.</string>
     <string name="browser_pull_size_partial">Не полностью</string>
     <string name="swipe_spaces_switch">Переключить пространство</string>
+    <string name="swipe_spaces_position">Пространство %1$d из %2$d</string>
+    <string name="swipe_spaces_position_short">%1$d/%2$d</string>
 </resources>
