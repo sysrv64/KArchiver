@@ -68,17 +68,14 @@ class MoltPartialFrameTest {
         assertTrue(remaining.size < original.size)
         assertArrayEquals(original.copyOf(remaining.size), remaining)
 
-        // A damaged versioned WAL must be fenced off even when the stage is
-        // still present: never allow an ordinary extraction or quarantine to
-        // discard the only copy of already-retired ranges.
+        // Damaged recovery is fenced before explicit quarantine. Quarantine
+        // may preserve raw evidence to unblock the file manager, but must
+        // not discard the only copy of retired ranges.
         val state = File(wal, "low-space-zip.state")
         val stateBytes = state.readBytes()
         state.writeBytes(stateBytes.clone().apply { this[75] = (this[75].toInt() xor 1).toByte() })
-        assertTrue(LowSpaceZipEngine(wal).pendingJobStatus() is LowSpacePendingStatus.Unreadable)
-        assertTrue(LowSpaceZipEngine(wal).quarantinePendingJob() is LowSpaceDiscardResult.Refused)
-        assertTrue(LowSpaceZipEngine(wal).run(archive, dest) is LowSpaceRunResult.Failed)
+        assertCorruptPartialQuarantinePreservesBytes(LowSpaceZipEngine(wal), pending, archive, dest, wal, stateBytes)
         assertArrayEquals(remaining, archive.readBytes())
-        state.writeBytes(stateBytes)
 
         // Corrupt a still-retained source byte. Resume must neither publish
         // the final name nor retire additional source bytes.

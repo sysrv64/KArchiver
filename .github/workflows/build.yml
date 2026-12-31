@@ -229,6 +229,7 @@ jobs:
             "-Pkarchiver.hostNativeDir=$GITHUB_WORKSPACE/rust/target/debug" \
             --tests '*MoltNativeMetadataTest' --tests '*MoltXzProjectionTest' \
             --tests '*MoltPartialAllocationTest' --tests '*MoltPartialGzipTest' \
+            --tests '*MoltPartialGzipCrashTest' --tests '*MoltPartialFrameTest' \
             --tests '*CheckSpaceNativeRoundTripTest' -x cargoBuild --no-daemon --stacktrace
 
       - name: Android Lint

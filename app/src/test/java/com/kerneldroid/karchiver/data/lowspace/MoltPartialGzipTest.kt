@@ -122,12 +122,10 @@ class MoltPartialGzipCrashTest {
             }
             if(mode=="after-cut") {
                 assertFalse(File(dest,"big.bin").exists())
-                val state=File(wal,"low-space-zip.state"); val saved=state.readBytes()
-                state.writeBytes(byteArrayOf(1,2,3))
-                assertTrue(engine.pendingJobStatus() is LowSpacePendingStatus.Unreadable)
-                assertTrue(engine.quarantinePendingJob() is LowSpaceDiscardResult.Refused)
-                assertTrue(engine.run(archive,dest) is LowSpaceRunResult.Failed)
-                state.writeBytes(saved)
+                val state = File(wal, "low-space-zip.state")
+                val saved = state.readBytes()
+                state.writeBytes(byteArrayOf(1, 2, 3))
+                assertCorruptPartialQuarantinePreservesBytes(engine, pending, archive, dest, wal, saved)
             }
             val result=engine.resumePendingJob(expectedArchive=archive,expectedDestination=dest)
             assertTrue("$mode: $result",result is LowSpaceRunResult.Completed)
@@ -138,4 +136,45 @@ class MoltPartialGzipCrashTest {
             assertFalse(File(wal,MoltPartialJournal.PRESENCE).exists())
         }
     }
+}
+
+
+/**
+ * The explicit quarantine opt-out was introduced in 5e6b5b6. It must preserve
+ * raw private evidence and every source/stage byte, while ordinary operations
+ * remain refused before quarantine. Restore the previously saved *fixture*
+ * journal to exercise real resume; this is not an application recovery API.
+ */
+internal fun assertCorruptPartialQuarantinePreservesBytes(
+    engine: LowSpaceZipEngine,
+    pending: PendingLowSpaceJob,
+    archive: File,
+    destination: File,
+    wal: File,
+    validState: ByteArray
+) {
+    val state = File(wal, "low-space-zip.state")
+    val presence = File(wal, MoltPartialJournal.PRESENCE)
+    val damagedState = state.readBytes()
+    val savedPresence = presence.readBytes()
+    val sourceBefore = archive.readBytes()
+    val stage = File(checkNotNull(pending.partialOutputPath))
+    val stageBefore = stage.readBytes()
+
+    assertTrue(engine.pendingJobStatus() is LowSpacePendingStatus.Unreadable)
+    assertTrue(engine.run(archive, destination) is LowSpaceRunResult.Failed)
+    assertEquals(LowSpaceDiscardResult.Discarded, engine.quarantinePendingJob())
+    assertEquals(LowSpacePendingStatus.None, engine.pendingJobStatus())
+
+    val backup = wal.listFiles()!!.single { it.isDirectory && it.name.startsWith("low-space-quarantine-") }
+    assertArrayEquals(damagedState, File(backup, state.name).readBytes())
+    assertArrayEquals(savedPresence, File(backup, presence.name).readBytes())
+    assertArrayEquals(sourceBefore, archive.readBytes())
+    assertArrayEquals(stageBefore, stage.readBytes())
+    assertFalse(File(pending.partialTargetPath ?: error("Missing output target")).exists())
+
+    // The fixture knows the valid record; restore those exact private bytes
+    // instead of pretending that the damaged backup is automatically resumable.
+    state.writeBytes(validState)
+    presence.writeBytes(savedPresence)
 }

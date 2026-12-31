@@ -69,6 +69,7 @@ useful per-module thresholds.
 ./gradlew :app:testDebugUnitTest "-Pkarchiver.hostNativeDir=$PWD/rust/target/debug" \
   --tests '*MoltNativeMetadataTest' --tests '*MoltXzProjectionTest' \
   --tests '*MoltPartialAllocationTest' --tests '*MoltPartialGzipTest' \
+  --tests '*MoltPartialGzipCrashTest' --tests '*MoltPartialFrameTest' \
   --tests '*CheckSpaceNativeRoundTripTest'
 cd rust
 rustup component add llvm-tools-preview
