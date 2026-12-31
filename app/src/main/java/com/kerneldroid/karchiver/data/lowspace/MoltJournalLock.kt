@@ -124,8 +124,9 @@ internal object MoltJournalLock {
             if (e.errno != OsConstants.ENOENT) throw IOException("Cannot inspect Molt operation lock", e)
             null
         }
+        val cloexec = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) OsConstants.O_CLOEXEC else 0
         val fd = Os.open(path.path, OsConstants.O_RDWR or OsConstants.O_CREAT or OsConstants.O_NOFOLLOW or
-            OsConstants.O_NONBLOCK or OsConstants.O_CLOEXEC, PRIVATE_MODE)
+            OsConstants.O_NONBLOCK or cloexec, PRIVATE_MODE)
         val descriptor = try {
             ParcelFileDescriptor.dup(fd)
         } finally {

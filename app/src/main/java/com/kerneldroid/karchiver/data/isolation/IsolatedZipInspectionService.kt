@@ -42,9 +42,9 @@ class IsolatedZipInspectionService : Service() {
                         archive.use { source ->
                             resultPipe.use resultUse@ { result ->
                                 try {
-                                    val before = ZipInspectionDescriptor.readOnlyRegular(source.fileDescriptor)
+                                    val before = ZipInspectionDescriptor.readOnlyRegular(source)
                                         ?: return@resultUse
-                                    if (!ZipInspectionDescriptor.writeOnlyPipe(result.fileDescriptor) ||
+                                    if (!ZipInspectionDescriptor.writeOnlyPipe(result) ||
                                         !ZipInspectionDescriptor.admitted(source.fileDescriptor, before) ||
                                         !RustBridge.isLoaded()) return@resultUse
                                     val json = RustBridge.inspectSingleZipFd(source.fd)
@@ -52,7 +52,7 @@ class IsolatedZipInspectionService : Service() {
                                     // parses an unconstrained response from a worker.
                                     if (json.length > ClassicZipInspectionPolicy.MAX_RESULT_BYTES) return@resultUse
                                     val listing = parsePreviewJson(json)
-                                    val after = ZipInspectionDescriptor.readOnlyRegular(source.fileDescriptor)
+                                    val after = ZipInspectionDescriptor.readOnlyRegular(source)
                                         ?: return@resultUse
                                     if (!ZipInspectionDescriptor.unchanged(before, after)) return@resultUse
                                     BufferedOutputStream(ParcelFileDescriptor.AutoCloseOutputStream(result)).use {

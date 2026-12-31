@@ -1,22 +1,26 @@
 package com.kerneldroid.karchiver.data.isolation
 
+import android.annotation.TargetApi
+import android.os.ParcelFileDescriptor
 import android.system.Os
 import android.system.OsConstants
 import android.system.StructStat
+import com.kerneldroid.karchiver.data.lowspace.moltDescriptorStatusFlags
 import java.io.FileDescriptor
 
+@TargetApi(29)
 internal object ZipInspectionDescriptor {
-    fun readOnlyRegular(fd: FileDescriptor): StructStat? {
-        val flags = Os.fcntlInt(fd, OsConstants.F_GETFL, 0)
+    fun readOnlyRegular(pfd: ParcelFileDescriptor): StructStat? {
+        val flags = moltDescriptorStatusFlags(pfd) ?: return null
         if (flags and OsConstants.O_ACCMODE != OsConstants.O_RDONLY ||
             flags and OsConstants.O_APPEND != 0) return null
-        return Os.fstat(fd).takeIf { OsConstants.S_ISREG(it.st_mode) }
+        return Os.fstat(pfd.fileDescriptor).takeIf { OsConstants.S_ISREG(it.st_mode) }
     }
 
-    fun writeOnlyPipe(fd: FileDescriptor): Boolean {
-        val flags = Os.fcntlInt(fd, OsConstants.F_GETFL, 0)
+    fun writeOnlyPipe(pfd: ParcelFileDescriptor): Boolean {
+        val flags = moltDescriptorStatusFlags(pfd) ?: return false
         return flags and OsConstants.O_ACCMODE == OsConstants.O_WRONLY &&
-            OsConstants.S_ISFIFO(Os.fstat(fd).st_mode)
+            OsConstants.S_ISFIFO(Os.fstat(pfd.fileDescriptor).st_mode)
     }
 
     fun admitted(fd: FileDescriptor, stat: StructStat): Boolean {

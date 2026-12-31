@@ -58,13 +58,13 @@ internal object IsolatedZipInspector {
                 val source = openCandidate(file) ?: return@withContext null
                 source.use { fd ->
                     val before = try {
-                        ZipInspectionDescriptor.readOnlyRegular(fd.fileDescriptor)?.takeIf {
+                        ZipInspectionDescriptor.readOnlyRegular(fd)?.takeIf {
                             ZipInspectionDescriptor.admitted(fd.fileDescriptor, it)
                         }
                     } catch (_: Exception) { null } ?: return@withContext null
                     currentCoroutineContext().ensureActive()
                     val listing = inspectSelected(context, fd)
-                    val after = try { ZipInspectionDescriptor.readOnlyRegular(fd.fileDescriptor) } catch (_: Exception) { null }
+                    val after = try { ZipInspectionDescriptor.readOnlyRegular(fd) } catch (_: Exception) { null }
                     if (after == null || !ZipInspectionDescriptor.unchanged(before, after)) {
                         throw IsolatedInspectionException()
                     }
@@ -74,6 +74,7 @@ internal object IsolatedZipInspector {
         }
     }
 
+    @android.annotation.TargetApi(29)
     private suspend fun openCandidate(file: File): ParcelFileDescriptor? {
         try {
             val parent = file.parentFile ?: return null
