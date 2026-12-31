@@ -18,6 +18,7 @@ import com.kerneldroid.karchiver.data.UndoStaging
 import com.kerneldroid.karchiver.data.deleteSingle
 import com.kerneldroid.karchiver.data.archive.TaskManager
 import com.kerneldroid.karchiver.data.elevation.NightzukuEngine
+import com.kerneldroid.karchiver.data.elevation.RootEngine
 import com.kerneldroid.karchiver.data.elevation.ShizukuEngine
 import com.kerneldroid.karchiver.data.log.KLog
 import com.kerneldroid.karchiver.data.isolation.IsolatedZipInspector
@@ -53,6 +54,7 @@ class KArchiverApp : Application(), SingletonImageLoader.Factory {
         TaskManager.attach(this)
         ShizukuEngine.attachContext(this)
         NightzukuEngine.attachContext(this)
+        RootEngine.attachContext(this)
         KArchiverTextRuntime.backend = KArchiverTextBackend(this)
         KArchiverTextRuntime.localeContextWrapper = { LocaleStore.wrap(it) }
         KArchiverTextRuntime.appearanceFlow = SettingsRepository(this).settings
@@ -157,6 +159,7 @@ class KArchiverApp : Application(), SingletonImageLoader.Factory {
         private const val INCOMING_STALE_MS = 15L * 60L * 1000L
         private const val STAGING_STALE_MS = 60L * 60L * 1000L
         private val STALE_CACHE_PREFIXES = listOf(
+            "root-copy-",
             "elevated-compress-",
             "saf-compress-",
             "saf-extract-",

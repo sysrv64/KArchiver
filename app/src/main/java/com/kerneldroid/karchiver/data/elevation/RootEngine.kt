@@ -1,6 +1,10 @@
 package com.kerneldroid.karchiver.data.elevation
 
+import android.content.Context
 import android.os.SystemClock
+import com.kerneldroid.karchiver.data.deleteSingle
+import com.kerneldroid.karchiver.data.publishSibling
+import com.kerneldroid.karchiver.data.transactionalCopy
 import com.kerneldroid.karchiver.data.log.KLog
 import java.io.BufferedReader
 import java.io.BufferedWriter
@@ -234,8 +238,11 @@ object RootEngine : ElevatedFS {
         }
     }
 
-    private fun isOwnAppDataPath(path: String): Boolean =
-        isOwnAppDataPathForPackage(path, com.kerneldroid.karchiver.BuildConfig.APPLICATION_ID)
+    @Volatile private var privateCache: File? = null
+
+    fun attachContext(context: Context) {
+        privateCache = context.applicationContext.cacheDir
+    }
 
     /**
      * Export one existing, authorized ordinary file into app-private cache.
@@ -303,52 +310,93 @@ object RootEngine : ElevatedFS {
         return stagePrivateRead(src, dst, limit, activeOnly = true, timeoutMs = 10_000L)
     }
 
-    override suspend fun copyInto(src: File, dst: File): Boolean {
-        return try {
-            if (isSameOrDescendantPath(src, dst)) {
-                KLog.e(TAG, "copyInto rejected: destination is same as or inside source")
-                return false
+    override suspend fun copyInto(src: File, dst: File): Boolean =
+        copyInto(src, dst, replaceExisting = true)
+
+    internal suspend fun copyInto(src: File, dst: File, replaceExisting: Boolean): Boolean = withContext(Dispatchers.IO) {
+        var request: File? = null
+        try {
+            val source = src.absoluteFile
+            val destination = dst.absoluteFile
+            if (!isRootStagePath(source.path) || !isRootStagePath(destination.path) ||
+                isSameOrDescendantPath(source, destination)) return@withContext false
+
+            val localDestination = canPublishRootCopyLocally(destination)
+            val localSource = canReadRootCopyLocally(source)
+            if (localDestination && localSource) {
+                // Ordinary files stay entirely under the app UID.
+                transactionalCopy(source, destination, preserveNestedLinks = true, replaceExisting = replaceExisting)
+                return@withContext true
             }
-            val parentDir = dst.parentFile ?: dst.absoluteFile.parentFile
-            val tmpFile = File(parentDir, ".${dst.name}.${UUID.randomUUID()}.karchiver-root-tmp")
-            val bakFile = File(parentDir, ".${dst.name}.${UUID.randomUUID()}.karchiver-root-bak")
-            val qSrc = shellQuote(src.absolutePath)
-            val qDst = shellQuote(dst.absolutePath)
-            val qTmp = shellQuote(tmpFile.absolutePath)
-            val qBak = shellQuote(bakFile.absolutePath)
-            val parent = parentDir?.let { "mkdir -p -- ${shellQuote(it.absolutePath)} && " } ?: ""
-            val copyCmd = "(if [ ! -L $qSrc ] && [ -d $qSrc ]; then mkdir -p -- $qTmp && cp -rP -- $qSrc/. $qTmp/; else (cp -Pf -- $qSrc $qTmp 2>/dev/null || cp -f -- $qSrc $qTmp 2>/dev/null || cat -- $qSrc > $qTmp); fi)"
-            val ownStaging = isOwnAppDataPath(dst.absolutePath)
-            val uid = if (ownStaging) runCatching { android.os.Process.myUid() }.getOrDefault(-1) else -1
-            val chownPart = if (ownStaging && uid > 0) {
-                " && (if [ ! -L $qTmp ]; then chown -hR $uid:$uid -- $qTmp; fi 2>/dev/null || true)"
+            if (!localSource && !canUseElevatedForPath(source.path, write = false)) return@withContext false
+            if (!localDestination && !canUseElevatedForPath(destination.path, write = true)) return@withContext false
+
+            val uid = android.os.Process.myUid()
+            val cache = privateCache?.canonicalFile ?: return@withContext false
+            val pkg = com.kerneldroid.karchiver.BuildConfig.APPLICATION_ID
+            if (!isPrivateRootStageDirectory(cache.path, pkg, uid) ||
+                !Files.isDirectory(cache.toPath(), LinkOption.NOFOLLOW_LINKS) || !cache.canWrite()) {
+                return@withContext false
+            }
+            // If the destination is itself in app-private cache, keep the
+            // staging on that filesystem and publish by move, not a second copy.
+            val parent = destination.parentFile?.canonicalFile
+            val privateDestination = localDestination && parent != null &&
+                isPrivateRootStageDirectory(parent.path, pkg, uid) &&
+                Files.isDirectory(parent.toPath(), LinkOption.NOFOLLOW_LINKS)
+            val stageRoot = if (privateDestination) checkNotNull(parent) else cache
+            // The scratch tree must not become a descendant of the tree
+            // being copied (including privileged reads of a storage root).
+            if (isSameOrDescendantPath(source, stageRoot)) return@withContext false
+            val work = Files.createTempDirectory(stageRoot.toPath(), "root-copy-").toFile()
+            request = work
+            val payload = File(work, "payload")
+
+            if (localSource) {
+                // Never let privileged publication walk a source tree that
+                // the app has not first copied and checked itself.
+                if (!isOrdinaryRootCopyTree(source)) return@withContext false
+                transactionalCopy(source, payload, preserveNestedLinks = true, replaceExisting = false)
             } else {
-                ""
+                val entry = stat(source.path) ?: return@withContext false
+                val copied = if (entry.isDirectory) {
+                    stageRootCopyTree(source, payload, ::listForMeasurement, ::stageFileForAppRead)
+                } else {
+                    stageFileForAppRead(source, payload, Long.MAX_VALUE)
+                }
+                if (!copied) return@withContext false
             }
-            val permsPart = if (ownStaging) {
-                " && (if [ ! -L $qTmp ]; then if [ -d $qTmp ]; then find $qTmp ! -type l -exec chmod u+rwX,go+rX -- {} +; else chmod 0644 -- $qTmp; fi; fi 2>/dev/null || true)"
+            if (!isOrdinaryRootCopyTree(payload)) return@withContext false
+
+            if (localDestination) {
+                if (privateDestination) {
+                    publishSibling(payload, destination, replaceExisting = replaceExisting)
+                } else {
+                    transactionalCopy(payload, destination, preserveNestedLinks = true, replaceExisting = replaceExisting)
+                }
+                true
             } else {
-                ""
+                // The shell transport cannot safely publish into an
+                // attacker-writable ancestor. The narrower trusted-parent
+                // path will refuse instead of guessing or retrying with cp.
+                if (!rootCopyDestinationTreeAllowed(payload, destination) {
+                        canUseElevatedForPath(it, write = true)
+                    }) return@withContext false
+                val identity = android.system.Os.lstat(payload.path)
+                if (identity.st_uid != uid) return@withContext false
+                val command = rootTrustedPublishCommand(
+                    payload, destination, ".karchiver-root-copy-${UUID.randomUUID()}",
+                    identity.st_dev, identity.st_ino, uid, pkg, replaceExisting
+                ) ?: return@withContext false
+                runShellBool(command, timeoutMs = 600_000L)
             }
-            val selinuxPart = if (ownStaging) {
-                " && (if [ ! -L $qTmp ]; then restorecon -R $qTmp; fi 2>/dev/null || true)"
-            } else {
-                ""
-            }
-            val replaceCmd = "(if [ ! -L $qSrc ] && [ -d $qSrc ]; then " +
-                "if [ -e $qDst ] || [ -L $qDst ]; then " +
-                "mv -- $qDst $qBak && ((mv -- $qTmp $qDst && (rm -rf -- $qBak 2>/dev/null || true)) || (mv -- $qBak $qDst 2>/dev/null; false)); " +
-                "else mv -- $qTmp $qDst; fi; " +
-                "else " +
-                "if [ ! -L $qDst ] && [ -d $qDst ]; then " +
-                "mv -- $qDst $qBak && ((mv -f -- $qTmp $qDst && (rm -rf -- $qBak 2>/dev/null || true)) || (mv -- $qBak $qDst 2>/dev/null; false)); " +
-                "else mv -f -- $qTmp $qDst; fi; " +
-                "fi)"
-            val fullCmd = "(${parent}${copyCmd}${chownPart}${permsPart}${selinuxPart} && ${replaceCmd}) || { rm -rf -- $qTmp 2>/dev/null || true; false; }"
-            runShellBool(fullCmd, timeoutMs = 600_000L)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (_: Exception) {
             KLog.e(TAG, "copyInto failed")
             false
+        } finally {
+            request?.let(::deleteSingle)
         }
     }
 

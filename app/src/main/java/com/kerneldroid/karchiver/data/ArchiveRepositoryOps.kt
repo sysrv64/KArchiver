@@ -3,6 +3,7 @@ package com.kerneldroid.karchiver.data
 import com.kerneldroid.karchiver.data.archive.TaskManager
 import com.kerneldroid.karchiver.data.archive.isArchiveCancellationMessage
 import com.kerneldroid.karchiver.data.elevation.ElevatedFS
+import com.kerneldroid.karchiver.data.elevation.RootEngine
 import com.kerneldroid.karchiver.data.elevation.elevatedUidFor
 import com.kerneldroid.karchiver.data.elevation.requireCaps
 import java.io.File
@@ -202,7 +203,7 @@ internal suspend fun FileSystemRepository.compressImpl(
             val destParent = fixed.parentFile
             val pushed = if (producedFiles.isEmpty() || destParent == null) false else TaskManager.withStaging(taskId) {
                 checkTransferActive(stop)
-                elevated.mkdirs(destParent)
+                if (elevated !== RootEngine) elevated.mkdirs(destParent)
                 val listing = elevated.listFiles(destParent)?.map { it.name }
                     ?: error("Cannot list destination folder")
                 if (stagedSplit) {
@@ -212,7 +213,9 @@ internal suspend fun FileSystemRepository.compressImpl(
                 }
                 producedFiles.all { f ->
                     checkTransferActive(stop)
-                    elevated.copyInto(f, File(destParent, f.name))
+                    val target = File(destParent, f.name)
+                    if (elevated === RootEngine) elevated.copyInto(f, target, replaceExisting = false)
+                    else elevated.copyInto(f, target)
                 }
             }
             if (pushed) Result.success(Unit) else Result.failure(Exception("Could not write file"))
@@ -521,7 +524,13 @@ private suspend fun FileSystemRepository.extractElevated(
             TaskManager.withStaging(taskId) {
                 checkTransferActive(stop)
                 val kids = outDir.listFiles() ?: error("Cannot list staged extraction")
-                eng.mkdirs(destDir)
+                // Do not mkdir through the unbounded root transport before copy admission.
+                if (eng !== RootEngine) eng.mkdirs(destDir)
+                if (eng === RootEngine && kids.isEmpty() && eng.stat(destDir.path)?.isDirectory != true) {
+                    if (!eng.copyInto(outDir, destDir, replaceExisting = false)) {
+                        error("Could not create extraction destination")
+                    }
+                }
                 for (kid in kids) {
                     checkTransferActive(stop)
                     val target = File(destDir, kid.name)

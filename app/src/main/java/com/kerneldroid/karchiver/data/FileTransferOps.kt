@@ -2,6 +2,7 @@ package com.kerneldroid.karchiver.data
 
 import com.kerneldroid.karchiver.data.archive.TaskManager
 import com.kerneldroid.karchiver.data.elevation.ElevatedFS
+import com.kerneldroid.karchiver.data.elevation.RootEngine
 import java.io.File
 import java.io.IOException
 import java.nio.file.AtomicMoveNotSupportedException
@@ -552,7 +553,8 @@ internal suspend fun FileSystemRepository.tryElevatedCopyOrMove(
         if (move) return false
         return tryElevatedCreateOnlyToLocal(plan, destDir, elevated, isCancelled)
     }
-    elevated.mkdirs(destDir)
+    // Root copy creates directories only after validating the trusted parent chain.
+    if (elevated !== RootEngine) elevated.mkdirs(destDir)
     for (item in plan) {
         if (isCancelled()) throw CancellationException("Cancelled")
         val dst = File(destDir, item.destName)
