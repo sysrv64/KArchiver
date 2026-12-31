@@ -9,18 +9,16 @@ import com.kerneldroid.karchiver.data.lowspace.SafLowSpaceArchiveAccess
 import com.kerneldroid.karchiver.data.storage.SafGrants
 import android.os.Build
 import android.os.Environment
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.EnterTransition
-import androidx.compose.animation.ExitTransition
-import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -56,6 +54,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
@@ -136,8 +135,6 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
-
-private val ExtractDialogEasing = CubicBezierEasing(0.05f, 0.7f, 0.1f, 1.0f)
 
 internal enum class ExtractDest { HERE, NEW_FOLDER, CUSTOM }
 private enum class ExtractDialogMode { OPTIONS, SPACE_CHECK, LOW_SPACE_RUN, VERIFY }
@@ -287,13 +284,12 @@ internal fun BrowserExtractFlows(
         }
         val checkedDeletion = deletionSnapshot?.takeIf { it.selected == file }
         val deletionPlan = checkedDeletion?.plan?.takeIf { it.selected == file }
-        val extractBaseDir by produceState(
-            initialValue = safeExtractBaseDirFast(context, file, currentDir),
-            file.absolutePath,
-            currentDir.absolutePath
-        ) {
-            value = withContext(Dispatchers.IO) { safeExtractBaseDir(context, file, currentDir) }
+        val baseRequest = remember(file.absolutePath, currentDir.absolutePath) { Any() }
+        val resolvedBase by produceState<Pair<Any, File>?>(null, baseRequest) {
+            value = baseRequest to withContext(Dispatchers.IO) { safeExtractBaseDir(context, file, currentDir) }
         }
+        val currentBase = resolvedBase?.takeIf { it.first === baseRequest }?.second
+        val extractBaseDir = currentBase ?: safeExtractBaseDirFast(context, file, currentDir)
         val newFolder = remember(extractBaseDir.absolutePath, file, elevationMode) {
             // Give protected sources a useful direct output on their emulated storage volume.
             // "Here" still means the source folder; it uses normal extraction if privileged.
@@ -314,29 +310,35 @@ internal fun BrowserExtractFlows(
         // The same path can be reclassified after a grant, volume or forced-SAF
         // preference changes. A unique request token distinguishes that scan even
         // when its result has the same data-class fields (or A -> B -> A navigation).
-        val routeRequest = remember(file, checkDestination, storageVolumes, forcedProviderVolumes, elevationMode, grantedTrees, recoveryLaunch, selectedSfx, explicitVolumePaths) {
+        val routeRequest = remember(file, checkDestination, currentBase != null, storageVolumes, forcedProviderVolumes, elevationMode, grantedTrees, recoveryLaunch, selectedSfx, explicitVolumePaths) {
             Any()
         }
         val routedStorageAccess by produceState<RoutedStorageAccess?>(null, routeRequest) {
             val dest = checkDestination
-            value = if (dest == null) null else withContext(Dispatchers.IO) {
-                RoutedStorageAccess(
-                    routeRequest,
+            value = if (dest == null || currentBase == null) null else withContext(Dispatchers.IO) {
+                val classified = try {
                     classifyExtractStorage(
                         grants, file, dest, storageVolumes, forcedProviderVolumes, elevationMode,
                         expectedIdentity = recoveryLaunch?.sourceIdentity ?: selectedSfx?.sourceIdentity,
                         cleanupJob = recoveryLaunch, explicitVolumePaths = explicitVolumePaths
                     )
-                )
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    null
+                }
+                RoutedStorageAccess(routeRequest, classified)
             }
         }
-        val access = routedStorageAccess?.takeIf { it.request === routeRequest }?.access
+        val currentRoute = routedStorageAccess?.takeIf { it.request === routeRequest }
+        val access = currentRoute?.access
+        val routeCheckFailed = currentRoute != null && access == null
         // Keep old geometry while resolving the exact current request, without
         // allowing the old result to authorize a source open.
         val displayAccess = access ?: routedStorageAccess?.access?.takeIf {
             it.archive == file && it.elevationMode == elevationMode
         }
-        val needsExistingAccess = displayAccess?.route == LowSpaceRoute.NONE
+        val needsExistingAccess = routeCheckFailed || displayAccess?.route == LowSpaceRoute.NONE
         val descriptorSource = displayAccess?.route == LowSpaceRoute.PRIVILEGED_SOURCE || displayAccess?.route == LowSpaceRoute.SAF_SOURCE
         val canCheck = !recoveryOnly && !isSfx && BuildConfig.BRIDGE_SPACE_CHECK && spaceCheckEnabled && Build.VERSION.SDK_INT >= 27 &&
             (isLowSpaceArchive || FormatRegistry.isArchiveFile(file.name))
@@ -350,7 +352,7 @@ internal fun BrowserExtractFlows(
             supportsMolt = !recoveryOnly && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && isLowSpaceArchive,
             hasDestination = checkDestination != null,
             route = when (displayAccess?.route) {
-                null -> ExtractDisplayRoute.PENDING
+                null -> if (routeCheckFailed) ExtractDisplayRoute.UNAVAILABLE else ExtractDisplayRoute.PENDING
                 LowSpaceRoute.DIRECT -> ExtractDisplayRoute.DIRECT
                 LowSpaceRoute.PRIVILEGED_SOURCE, LowSpaceRoute.SAF_SOURCE -> ExtractDisplayRoute.DESCRIPTOR
                 LowSpaceRoute.NONE -> ExtractDisplayRoute.UNAVAILABLE
@@ -456,6 +458,15 @@ internal fun BrowserExtractFlows(
                         )
                     }
                 }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                value = RoutedLowSpacePlan(
+                    inspectionRequest, classified,
+                    LowSpacePlan(archive = file, destDir = dest, eligible = false,
+                        failure = LowSpaceFailure.ACCESS_UNAVAILABLE),
+                    null, null, null, null, null, null, classicCandidate = false
+                )
             } finally {
                 entered.fill('\u0000')
             }
@@ -1055,9 +1066,26 @@ internal fun BrowserExtractFlows(
         }
         val currentMoltSpace = observedMoltSpace?.takeIf { it.request === inspectionRequest }?.result
         val moltBudgetUnavailable = lowSpacePlan?.eligible == true && activeMoltInspection?.checkerBudget == null
-        val moltQuote = when (currentMoltSpace) {
-            is SpaceCheckResult.Estimate -> lowSpacePlan?.copy(availableBytes = currentMoltSpace.available)
-            is SpaceCheckResult.Unavailable -> null
+        // A non-cooperative descriptor/inspection must not leave the checker
+        // spinning forever. The timer belongs to the display request: a late
+        // result cannot re-authorize an operation or survive a refresh.
+        val moltDisplayRequest = remember(inspectionRequest, showSpaceCheck) { Any() }
+        val expiredDisplayRequest by produceState<Any?>(null, moltDisplayRequest) {
+            if (showSpaceCheck) {
+                delay(30_000L)
+                value = moltDisplayRequest
+            }
+        }
+        val moltInspectTimedOut = expiredDisplayRequest === moltDisplayRequest &&
+            lowSpacePlan == null
+        val moltExpired = currentMoltSpace is SpaceCheckResult.Unavailable || (moltInspectTimedOut && !routeCheckFailed)
+        val moltQuote = when {
+            routeCheckFailed && checkDestination != null -> LowSpacePlan(
+                archive = file, destDir = checkDestination, eligible = false,
+                failure = LowSpaceFailure.ACCESS_UNAVAILABLE
+            )
+            currentMoltSpace is SpaceCheckResult.Estimate -> lowSpacePlan?.copy(availableBytes = currentMoltSpace.available)
+            currentMoltSpace is SpaceCheckResult.Unavailable -> null
             else -> lowSpacePlan?.takeUnless { it.eligible }
         }
 
@@ -1202,10 +1230,47 @@ internal fun BrowserExtractFlows(
             ((verifyReport?.passwordRequired == true) ||
                 verifyError == R.string.browser_password_required || verifyError == R.string.browser_wrong_password)
 
+        // The first options frame must not contain speculative Standard/Molt or
+        // deletion rows. Wait for the cheap route/deletion/recovery classification;
+        // never wait for an entire archive scan. Slow providers get a cancellable
+        // loading view; a subsequent destination change keeps the form mounted.
+        val readyToReveal = initialExtractOptionsReady(
+            baseResolved = currentBase != null,
+            hasDestination = checkDestination != null,
+            // A completed refusal is also a resolved UI state; it disables
+            // the affected controls but must not block read-only Preview.
+            routeResolved = currentRoute != null,
+            deletionChecked = checkedDeletion != null,
+            recoverySupported = recoverySupported,
+            recoveryChecked = selectedRecovery != null
+        )
+        var optionsRevealed by remember(file.absolutePath) { mutableStateOf(false) }
+        LaunchedEffect(readyToReveal) { if (readyToReveal) optionsRevealed = true }
+        val preparingOptions = mode == ExtractDialogMode.OPTIONS && !optionsRevealed && !readyToReveal
+        var showSlowPreparation by remember(file.absolutePath) { mutableStateOf(false) }
+        var preparationTimedOut by remember(file.absolutePath) { mutableStateOf(false) }
+        LaunchedEffect(file.absolutePath) {
+            delay(120L)
+            showSlowPreparation = true
+            delay(14_880L)
+            preparationTimedOut = true
+        }
+
+        // Swap the old body out before measuring the new one. AnimatedContent
+        // kept both panes alive and remeasured the outgoing pane when its
+        // asynchronous results were invalidated. Fade pixels, not window size.
+        val motionAllowed = KArchiverMotion.enabled
+        val paneAlpha = remember(file.absolutePath, mode, motionAllowed) { Animatable(if (motionAllowed) 0.86f else 1f) }
+        LaunchedEffect(paneAlpha) {
+            if (motionAllowed) paneAlpha.animateTo(1f, tween(120))
+            else paneAlpha.snapTo(1f)
+        }
+
         // Preview is a child of these options. Retain destination and other draft choices
         // without stacking a second dialog window above the preview.
-        if (!previewVisible) AlertDialog(
+        if (!previewVisible && (!preparingOptions || routeCheckFailed || showSlowPreparation)) AlertDialog(
             stableWidth = true,
+            modifier = Modifier.widthIn(max = 400.dp),
             onDismissRequest = dismiss@{
                 if (vm.preview.value.file == file) return@dismiss
                 when (mode) {
@@ -1256,22 +1321,8 @@ internal fun BrowserExtractFlows(
                 )
             },
             text = {
-                AnimatedContent(
-                    targetState = mode,
-                    modifier = Modifier.fillMaxWidth(),
-                    contentAlignment = Alignment.TopStart,
-                    transitionSpec = {
-                        if (KArchiverMotion.enabled) {
-                            (fadeIn(animationSpec = tween(170, easing = ExtractDialogEasing)) togetherWith
-                                fadeOut(animationSpec = tween(95)))
-                                .using(null)
-                        } else {
-                            (EnterTransition.None togetherWith ExitTransition.None)
-                                .using(null)
-                        }
-                    },
-                    label = "extractDialogMode"
-                ) { activeMode ->
+                Box(Modifier.fillMaxWidth().alpha(paneAlpha.value)) {
+                    val activeMode = mode
                     when (activeMode) {
                         ExtractDialogMode.SPACE_CHECK -> {
                             val dest = checkDestination
@@ -1281,7 +1332,7 @@ internal fun BrowserExtractFlows(
                                     ordinary = currentOrdinarySpace,
                                     plan = moltQuote,
                                     moltSupported = isLowSpaceArchive && !recoveryPanel,
-                                    moltExpired = currentMoltSpace is SpaceCheckResult.Unavailable,
+                                    moltExpired = moltExpired,
                                     moltBudgetUnavailable = moltBudgetUnavailable,
                                     activeWork = activeTaskCount > 0,
                                     onRefresh = { spaceRefreshTick++ }
@@ -1326,7 +1377,14 @@ internal fun BrowserExtractFlows(
                             }
                         }
 
-                        ExtractDialogMode.OPTIONS -> {
+                        ExtractDialogMode.OPTIONS -> if (preparingOptions) {
+                            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                val failed = preparationTimedOut || routeCheckFailed
+                                Text(stringResource(if (failed)
+                                    R.string.space_check_normal_unavailable else R.string.space_check_scanning))
+                                if (!failed) LinearProgressIndicator(Modifier.fillMaxWidth())
+                            }
+                        } else {
                             val pickFolder = rememberDialogChildAction(file.absolutePath to mode) {
                                 if (mode == ExtractDialogMode.OPTIONS) {
                                     extractDest = ExtractDest.CUSTOM
@@ -1481,6 +1539,7 @@ internal fun BrowserExtractFlows(
                                                 }
                                             } else if (needsExistingAccess) {
                                                 val routeText = when {
+                                                    routeCheckFailed -> R.string.low_space_zip_err_access_unavailable
                                                     isSfx -> R.string.low_space_zip_sfx_not_supported
                                                     isSplitFirst || groupedMolt -> R.string.low_space_zip_split_direct_only
                                                     else -> when (elevationMode) {
@@ -1722,7 +1781,7 @@ internal fun BrowserExtractFlows(
                             val isScanning = activeTaskCount == 0 && (
                                 currentOrdinarySpace == null || (
                                     isLowSpaceArchive && !recoveryPanel &&
-                                        currentMoltSpace !is SpaceCheckResult.Unavailable &&
+                                        !moltExpired &&
                                         !moltBudgetUnavailable && moltQuote == null
                                     )
                                 )
@@ -1797,7 +1856,11 @@ internal fun BrowserExtractFlows(
                         }
                     }
                     ExtractDialogMode.OPTIONS -> {
-                        if (recoveryPanel) {
+                        if (preparingOptions) {
+                            TextButton(onClick = { onPendingExtractChange(null) }) {
+                                Text(stringResource(R.string.action_cancel))
+                            }
+                        } else if (recoveryPanel) {
                             if (pendingForThis) {
                                 Button(
                                     enabled = canResumeHere && !journalUpdating,
@@ -1910,7 +1973,8 @@ internal fun BrowserExtractFlows(
                         }
                     }
                     ExtractDialogMode.OPTIONS -> {
-                        if (recoveryPanel) {
+                        if (preparingOptions) Unit
+                        else if (recoveryPanel) {
                             if (pendingForThis) {
                                 TextButton(onClick = { onPendingExtractChange(null) }) {
                                     Text(stringResource(R.string.action_close))
@@ -2156,7 +2220,7 @@ private data class ExtractStorageAccess(
     val explicitVolumePaths: List<File>? = null
 )
 
-private data class RoutedStorageAccess(val request: Any, val access: ExtractStorageAccess)
+private data class RoutedStorageAccess(val request: Any, val access: ExtractStorageAccess?)
 
 private data class SplitMoltConfirmation(
     val destination: File,

@@ -666,6 +666,7 @@ fun BrowserScreen(
                             selectedSizeBytes = selectedSizeBytes,
                             selectedSizeCalculating = selectedSize.isCalculating,
                             selectedSizePartial = selectedSize.partial,
+                            selectedSizeLimited = selectedSize.limited,
                             onInvertSelection = { if (activeRowsStillCurrent()) vm.invertSelection() }
                         )
                     } else {

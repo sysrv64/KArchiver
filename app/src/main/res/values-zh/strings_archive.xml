@@ -90,4 +90,5 @@
     <string name="archive_would_replace_source">其中一个条目将覆盖压缩包本身。请选择“跳过”、“两者都保留”或其他文件夹。</string>
     <string name="archive_copy_paths">复制压缩包内路径</string>
     <string name="archive_copy_failed">无法复制压缩包内路径</string>
+    <string name="archive_preview_edit_unavailable">可以浏览压缩包，但当前访问权限下无法编辑。</string>
 </resources>

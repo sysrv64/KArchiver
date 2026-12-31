@@ -8,6 +8,8 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -17,6 +19,8 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.unit.dp
 import androidx.test.platform.app.InstrumentationRegistry
+import com.kerneldroid.karchiver.data.elevation.OrdinarySpaceQuote
+import com.kerneldroid.karchiver.data.elevation.OrdinarySpaceRow
 import com.kerneldroid.karchiver.data.lowspace.LowSpacePlan
 import com.kerneldroid.karchiver.presentation.browser.BrowserOrdinarySpaceResult
 import com.kerneldroid.karchiver.presentation.browser.EngineSpaceCheckContent
@@ -112,6 +116,34 @@ class ExtractOptionLayoutInstrumentedTest {
         compose.runOnIdle { active.value = true }
         button.assertIsDisplayed().assertIsNotEnabled()
         assertSameRow()
+    }
+
+    @Test fun sharedCapacityWithUnknownArchiveMetadataShowsOneBudgetAndAnExplicitLimitation() {
+        val ctx = InstrumentationRegistry.getInstrumentation().targetContext
+        val destination = File("/fixture/output")
+        val quote = OrdinarySpaceQuote(
+            OrdinarySpaceRow(destination, "app", 1024L, null, "output"),
+            OrdinarySpaceRow(File("/fixture/cache"), "app", 1024L, null, "cache"),
+            sharedUpperBound = true
+        )
+        compose.setContent {
+            MaterialTheme {
+                Column(Modifier.width(280.dp)) {
+                    EngineSpaceCheckContent(
+                        destination = destination,
+                        ordinary = BrowserOrdinarySpaceResult.Estimate(
+                            quote = quote, sourceMode = "nightzuku", refresh = { quote }
+                        ),
+                        plan = null, moltSupported = false, moltExpired = false,
+                        moltBudgetUnavailable = false, activeWork = false, onRefresh = {}
+                    )
+                }
+            }
+        }
+        compose.onNodeWithText(ctx.getString(R.string.space_check_combined_volume)).assertIsDisplayed()
+        compose.onAllNodesWithText(ctx.getString(R.string.space_check_free)).assertCountEquals(1)
+        compose.onAllNodesWithText(ctx.getString(R.string.space_check_need)).assertCountEquals(1)
+        compose.onNodeWithText(ctx.getString(R.string.space_check_metadata_unavailable)).assertIsDisplayed()
     }
 
 }

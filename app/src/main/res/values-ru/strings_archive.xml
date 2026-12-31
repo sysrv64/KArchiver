@@ -108,4 +108,5 @@
     <string name="archive_would_replace_source">Один из файлов заменит сам архив. Выберите «Пропустить», «Оба» или другую папку.</string>
     <string name="archive_copy_paths">Копировать пути в архиве</string>
     <string name="archive_copy_failed">Не удалось скопировать пути в архиве</string>
+    <string name="archive_preview_edit_unavailable">Архив можно просматривать, но редактирование недоступно с текущим доступом.</string>
 </resources>

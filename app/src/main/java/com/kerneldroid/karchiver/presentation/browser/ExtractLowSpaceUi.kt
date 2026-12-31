@@ -141,17 +141,19 @@ internal fun EngineSpaceCheckContent(
                 }
             }
         } else {
-            // Render all panels immediately at full card geometry so opening Check Space never
-            // pops cards or footer buttons in one after another.
+            // Keep the header independent of the measured results. Missing
+            // source metadata is a limitation, not a zero-byte archive.
             Text(stringResource(R.string.low_space_check_label_normal), style = MaterialTheme.typography.titleSmall)
             // Placeholder and result occupy the same metrics. Unknown is distinct
             // from zero and from the independently known free-space capacity.
             val unknown = stringResource(R.string.browser_unknown)
             val estimate = ordinary as? BrowserOrdinarySpaceResult.Estimate
-            SpaceMetricRow(stringResource(R.string.space_check_input_size),
-                estimate?.packedSourceBytes?.let { formatBytes(it) } ?: unknown)
-            SpaceMetricRow(stringResource(R.string.space_check_declared),
-                estimate?.declaredBytes?.let { formatBytes(it) } ?: unknown)
+            if (estimate?.packedSourceBytes != null || estimate?.declaredBytes != null) {
+                SpaceMetricRow(stringResource(R.string.space_check_input_size),
+                    estimate?.packedSourceBytes?.let { formatBytes(it) } ?: unknown)
+                SpaceMetricRow(stringResource(R.string.space_check_declared),
+                    estimate?.declaredBytes?.let { formatBytes(it) } ?: unknown)
+            }
             SpaceCheckLoadingIndicator(isScanning)
             when (ordinary) {
                 null -> {
@@ -193,16 +195,23 @@ internal fun EngineSpaceCheckContent(
                     val quote = ordinary.quote
                     val sourceActor = spaceActorLabel(ordinary.sourceMode)
                     if (sourceActor != null) SpaceCheckDetail(stringResource(R.string.space_check_source_mode, sourceActor))
-                    OrdinarySpaceVolume(
-                        stringResource(R.string.space_check_destination_volume),
-                        quote.destination
-                    )
-                    quote.staging?.let { row ->
-                        OrdinarySpaceVolume(stringResource(R.string.space_check_cache_volume), row)
-                        if (quote.sharedUpperBound) SpaceCheckDetail(stringResource(R.string.space_check_staging_note))
+                    if (quote.hasIdenticalSharedRows()) {
+                        // The same conservative requirement was charged to both
+                        // views. Render it once; never sum their free capacities.
+                        OrdinarySpaceVolume(stringResource(R.string.space_check_combined_volume), quote.destination)
+                    } else {
+                        OrdinarySpaceVolume(stringResource(R.string.space_check_destination_volume), quote.destination)
+                        quote.staging?.let { row ->
+                            OrdinarySpaceVolume(stringResource(R.string.space_check_cache_volume), row)
+                        }
+                    }
+                    if (quote.sharedUpperBound) {
+                        SpaceCheckDetail(stringResource(R.string.space_check_shared_note_short))
                     }
                     if (ordinary.cacheScratchUnknown) {
                         SpaceCheckDetail(stringResource(R.string.space_check_scratch_unknown))
+                    } else if (ordinary.packedSourceBytes == null && ordinary.declaredBytes == null) {
+                        SpaceCheckDetail(stringResource(R.string.space_check_metadata_unavailable))
                     } else if (quote.destination.requiredBytes == null ||
                         quote.staging?.let { it.requiredBytes == null } == true
                     ) {
@@ -271,7 +280,7 @@ internal fun SpaceCheckViewport(
         // The dialog window wraps its content. Do not interpolate viewport
         // height: native WindowManager would recenter on every frame.
         modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
         content = content
     )
 }
@@ -357,7 +366,7 @@ private fun OrdinarySpaceVolume(title: String, row: OrdinarySpaceRow) {
         color = MaterialTheme.colorScheme.surfaceContainerHighest,
         modifier = Modifier.fillMaxWidth()
     ) {
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(if (actor == null) title else "$title · $actor", style = MaterialTheme.typography.labelLarge)
             SpaceMetricRow(stringResource(R.string.space_check_need),
                 need?.let { formatBytes(it) } ?: stringResource(R.string.browser_unknown))

@@ -228,7 +228,10 @@ internal suspend fun inspectBrowserOrdinarySpace(
         BrowserOrdinarySpaceResult.Estimate(
             quote = checked,
             declaredBytes = contents?.totalBytes,
-            packedSourceBytes = initialNamed?.packedBytes ?: rootSource?.length,
+            // A successfully inspected authorized descriptor already supplied
+            // the packed length. Reuse it only after the unchanged source checks
+            // above; never infer it from an inaccessible path or partial split.
+            packedSourceBytes = initialNamed?.packedBytes ?: contents?.packedBytes ?: rootSource?.length,
             cacheScratchUnknown = contents?.cacheScratchUnknown == true,
             sourceMode = mode.takeUnless { sourceDirect }
         ) {

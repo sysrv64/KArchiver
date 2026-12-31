@@ -25,6 +25,8 @@ internal enum class SizeReadRoute { LOCAL, SCOPED, SAF }
 
 internal data class FolderMeasurement(val bytes: Long, val skipped: Int = 0, val limited: Boolean = false) {
     val exactBytes: Long? get() = bytes.takeIf { skipped == 0 && !limited }
+    // An incomplete zero is not proof that a directory is empty.
+    val displayBytes: Long? get() = bytes.takeUnless { it == 0L && exactBytes == null }
 }
 
 /** Keep a verified lower bound when one item is missing or a walk ends early. */

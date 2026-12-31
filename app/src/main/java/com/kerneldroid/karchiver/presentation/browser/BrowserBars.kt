@@ -229,6 +229,7 @@ internal fun SelectionTopBar(
     selectedSizeBytes: Long? = 0L,
     selectedSizeCalculating: Boolean = false,
     selectedSizePartial: Boolean = false,
+    selectedSizeLimited: Boolean = false,
     onInvertSelection: (() -> Unit)? = null,
     windowInsets: WindowInsets = TopAppBarDefaults.windowInsets
 ) {
@@ -260,10 +261,14 @@ internal fun SelectionTopBar(
                     selectedSizeCalculating ->
                         stringResource(R.string.browser_pull_folder_size_calculating)
                     selectedSizePartial && selectedSizeBytes != null && selectedSizeBytes > 0L ->
-                        stringResource(R.string.browser_pull_size_at_least, formatBytes(selectedSizeBytes))
+                        stringResource(R.string.browser_pull_size_at_least, formatBytes(selectedSizeBytes)) +
+                            " · " + stringResource(if (selectedSizeLimited) R.string.browser_pull_size_limited
+                                else R.string.browser_pull_size_partial)
+                    selectedSizeLimited ->
+                        stringResource(R.string.browser_pull_size_limited)
                     selectedSizeBytes == null || selectedSizePartial ->
-                        stringResource(R.string.browser_unknown)
-                    selectedSizeBytes > 0L ->
+                        stringResource(R.string.browser_pull_size_unknown)
+                    selectedSizeBytes >= 0L ->
                         formatBytes(selectedSizeBytes)
                     else -> null
                 }

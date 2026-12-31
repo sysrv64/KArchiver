@@ -179,4 +179,7 @@
   <string name="space_check_scratch_unknown">无法确认此归档的解码暂存空间。输出大小不能作为解压所需空间。</string>
   <string name="space_check_source_mode">读取源归档需要 %1$s。</string>
   <string name="space_check_input_size">源归档大小</string>
+  <string name="space_check_combined_volume">目标位置与应用缓存</string>
+  <string name="space_check_shared_note_short">合并估算；可用空间不相加。</string>
+  <string name="space_check_metadata_unavailable">当前访问权限下无法验证压缩包大小，仅显示可用容量。</string>
 </resources>

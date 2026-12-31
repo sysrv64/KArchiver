@@ -11,17 +11,6 @@ import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-internal data class OrdinarySpaceRow(
-    val directory: File?,
-    val actor: String?,
-    val availableBytes: Long?,
-    val requiredBytes: Long?,
-    val identity: Any?
-)
-
-internal data class OrdinarySpaceQuote(val destination: OrdinarySpaceRow, val staging: OrdinarySpaceRow?,
-    val sharedUpperBound: Boolean = false)
-
 private data class Store(val row: OrdinarySpaceRow, val unit: Long, val device: Long, val fresh: Boolean)
 
 /**

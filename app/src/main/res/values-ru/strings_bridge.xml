@@ -179,4 +179,7 @@
   <string name="space_check_scratch_unknown">Для этого архива неизвестен объём временных данных декодера. Размер результата не равен потребности в месте.</string>
   <string name="space_check_source_mode">Для чтения исходного архива нужен %1$s.</string>
   <string name="space_check_input_size">Размер исходного архива</string>
+  <string name="space_check_combined_volume">Назначение и кэш приложения</string>
+  <string name="space_check_shared_note_short">Общая оценка; свободное место не суммируется.</string>
+  <string name="space_check_metadata_unavailable">Текущий доступ не позволяет подтвердить размеры архива. Показано только доступное место.</string>
 </resources>

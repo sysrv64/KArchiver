@@ -347,4 +347,5 @@
     <string name="dual_pane_title">%1$s · %2$s</string>
     <string name="dual_search_stopped">Поиск остановлен. Переключитесь в каталог, чтобы повторить поиск.</string>
     <string name="dual_switch_folder">Переключиться на %1$s</string>
+    <string name="browser_pull_size_partial">Не полностью</string>
 </resources>

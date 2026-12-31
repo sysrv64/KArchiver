@@ -179,4 +179,7 @@
   <string name="space_check_scratch_unknown">Temporary decoder storage is not known for this archive. Output size alone is not an extraction estimate.</string>
   <string name="space_check_source_mode">The source requires %1$s.</string>
   <string name="space_check_input_size">Input archive size</string>
+  <string name="space_check_combined_volume">Destination + app cache</string>
+  <string name="space_check_shared_note_short">Combined estimate; free space is not added.</string>
+  <string name="space_check_metadata_unavailable">Archive sizes could not be verified with the current access. Only available capacity is shown.</string>
 </resources>

@@ -347,7 +347,12 @@ class BrowserViewModel(
     private val _folderSize = MutableStateFlow(FolderSizeState())
     val folderSize: StateFlow<FolderSizeState> = _folderSize
 
-    data class SelectedSizeState(val bytes: Long? = 0L, val isCalculating: Boolean = false, val partial: Boolean = false)
+    data class SelectedSizeState(
+        val bytes: Long? = 0L,
+        val isCalculating: Boolean = false,
+        val partial: Boolean = false,
+        val limited: Boolean = false
+    )
 
     private val _selectedSize = MutableStateFlow(SelectedSizeState())
     val selectedSize: StateFlow<SelectedSizeState> = _selectedSize
@@ -674,16 +679,23 @@ class BrowserViewModel(
                 }
             }
             var observation: FolderScanObservation? = null
-            val measured = sizeScanMutex.withLock {
-                calculateRecursiveFolderSize(dir, key.authority, previous?.directoryHints.orEmpty(),
-                    onObservation = { observation = it },
-                    onProgress = { progress ->
-                        _folderSize.update { state ->
-                            if (ownsFolderMeasurement(request, folderSizeRequest, nonce, folderSizeRefreshNonce,
-                                key.path, state.path) && state.isCalculating) state.copy(bytes = progress.bytes, skipped = progress.skipped,
-                                limited = progress.limited) else state
-                        }
-                    })
+            val measured = try {
+                sizeScanMutex.withLock {
+                    calculateRecursiveFolderSize(dir, key.authority, previous?.directoryHints.orEmpty(),
+                        onObservation = { observation = it },
+                        onProgress = { progress ->
+                            _folderSize.update { state ->
+                                if (ownsFolderMeasurement(request, folderSizeRequest, nonce, folderSizeRefreshNonce,
+                                    key.path, state.path) && state.isCalculating) state.copy(bytes = progress.bytes, skipped = progress.skipped,
+                                    limited = progress.limited) else state
+                            }
+                        })
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                observation = null
+                FolderMeasurement(0L, skipped = 1)
             }
             val afterIdentity = measurementRootIdentity(dir)
             withContext(Dispatchers.Main.immediate) {
@@ -705,7 +717,8 @@ class BrowserViewModel(
                     folderSizeCache.store(key, afterIdentity.takeIf { stable }, SystemClock.elapsedRealtime(),
                         it.copy(measured = result))
                 }
-                _folderSize.value = FolderSizeState(key.path, result.bytes,
+                _folderSize.value = FolderSizeState(key.path,
+                    result.displayBytes,
                     skipped = result.skipped, limited = result.limited)
             }
         }
@@ -732,9 +745,10 @@ class BrowserViewModel(
             }
         val dirs = items.filter { it.isDirectory }.map { it.file }
         fun display(value: FolderMeasurement, calculating: Boolean) = SelectedSizeState(
-            bytes = value.bytes.takeUnless { it == 0L && value.exactBytes == null },
+            bytes = value.displayBytes,
             isCalculating = calculating,
-            partial = value.exactBytes == null || calculating
+            partial = value.exactBytes == null || calculating,
+            limited = value.limited
         )
         if (dirs.isEmpty()) {
             _selectedSize.value = display(files, false)
@@ -753,7 +767,7 @@ class BrowserViewModel(
                 selectedSizeJob?.cancel()
                 selectedSizeJob = null
                 _selectedSize.update { state ->
-                    if (sizeAuthority() == authority) state.copy(isCalculating = false, partial = true,
+                    if (sizeAuthority() == authority) state.copy(isCalculating = false, partial = true, limited = true,
                         bytes = state.bytes?.takeIf { it > 0L })
                     else SelectedSizeState(bytes = null)
                 }
@@ -764,12 +778,20 @@ class BrowserViewModel(
             var usedNonlocal = false
             for (dir in dirs) {
                 coroutineContext.ensureActive()
-                val directory = withContext(sizeDispatcher) {
-                    sizeScanMutex.withLock {
-                        var observation: FolderScanObservation? = null
-                        val measured = calculateRecursiveFolderSize(dir, authority, onObservation = { observation = it })
-                        measured to (observation?.usedNonlocal != false)
+                val directory = try {
+                    withContext(sizeDispatcher) {
+                        sizeScanMutex.withLock {
+                            var observation: FolderScanObservation? = null
+                            val measured = calculateRecursiveFolderSize(dir, authority, onObservation = { observation = it })
+                            measured to (observation?.usedNonlocal != false)
+                        }
                     }
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    // Unknown route: suppress any partial result, just as for
+                    // an incomplete nonlocal measurement.
+                    FolderMeasurement(0L, skipped = 1) to true
                 }
                 if (!ownsRequest()) return@launch
                 if (sizeAuthority() != authority) {
@@ -783,7 +805,7 @@ class BrowserViewModel(
                 // No protected partial totals are exposed by this change.
                 if (usedNonlocal && running.exactBytes == null) {
                     selectionDisplayDeadline?.cancel()
-                    _selectedSize.value = SelectedSizeState(bytes = null)
+                    _selectedSize.value = SelectedSizeState(bytes = null, partial = true, limited = running.limited)
                     return@launch
                 }
                 _selectedSize.value = display(running, true)

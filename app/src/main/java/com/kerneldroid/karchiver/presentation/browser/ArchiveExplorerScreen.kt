@@ -934,7 +934,7 @@ fun ArchiveExplorerRoute(
                     ) {
                         Icon(AppSymbols.Lock, null, Modifier.size(20.dp))
                         Text(
-                            text = stringResource(R.string.archive_read_only),
+                            text = stringResource(R.string.archive_preview_edit_unavailable),
                             style = MaterialTheme.typography.bodyMedium,
                             modifier = Modifier.weight(1f)
                         )
