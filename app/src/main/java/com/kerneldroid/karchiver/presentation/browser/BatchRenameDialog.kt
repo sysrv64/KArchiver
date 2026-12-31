@@ -4,6 +4,10 @@ package com.kerneldroid.karchiver.presentation.browser
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
@@ -48,12 +52,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
+import com.kerneldroid.karchiver.presentation.components.SmoothDialogHost
+import com.kerneldroid.karchiver.presentation.components.dialogSizeSpring
+import com.kerneldroid.karchiver.ui.theme.LocalMicroAnimationsEnabled
 import com.kerneldroid.karchiver.R
 import com.kerneldroid.karchiver.data.BatchRenameCaseMode
 import com.kerneldroid.karchiver.data.BatchRenameConfig
@@ -64,7 +71,6 @@ import com.kerneldroid.karchiver.data.FileItem
 import com.kerneldroid.karchiver.presentation.components.AppSymbols
 import com.kerneldroid.karchiver.presentation.components.Icon
 import com.kerneldroid.karchiver.presentation.components.horizontalEdgeFade
-import com.kerneldroid.karchiver.presentation.components.DialogWindowMotionEffect
 import com.kerneldroid.karchiver.ui.theme.KArchiverMotion
 
 private enum class BatchRenameTab { PATTERN, REPLACE, FORMAT }
@@ -110,19 +116,23 @@ internal fun BatchRenameDialog(
     val changedCount = remember(preview) { preview.items.count { it.hasChanged } }
     val canApply = preview.regexError == null && conflictCount == 0 && changedCount > 0
 
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
-    ) {
-        DialogWindowMotionEffect()
+    val motion = LocalMicroAnimationsEnabled.current && KArchiverMotion.enabled
+    val density = LocalDensity.current
+    val bodyLineDp = with(density) { MaterialTheme.typography.bodySmall.lineHeight.toDp() }
+    val labelLineDp = with(density) { MaterialTheme.typography.labelSmall.lineHeight.toDp() }
+    val singleRowDp = maxOf(bodyLineDp, 16.dp) + 12.dp + 1.dp
+    val conflictRowDp = maxOf(bodyLineDp, 16.dp) + 2.dp + labelLineDp + 12.dp + 1.dp
+    val previewMaxHeight = (if (conflictCount > 0) conflictRowDp else singleRowDp) * 3 + 8.dp
+
+    SmoothDialogHost(onDismissRequest = onDismiss) {
         Surface(
             shape = RoundedCornerShape(28.dp),
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
             tonalElevation = 6.dp,
             modifier = Modifier
-                .padding(horizontal = 20.dp)
                 .widthIn(max = 420.dp)
                 .fillMaxWidth()
+                .testTag("batch-rename-dialog-card")
         ) {
             Column(
                 modifier = Modifier
@@ -224,8 +234,16 @@ internal fun BatchRenameDialog(
                         modifier = Modifier.fillMaxWidth(),
                         contentAlignment = Alignment.TopStart,
                         transitionSpec = {
-                            (fadeIn(KArchiverMotion.fastFade) togetherWith
-                                fadeOut(KArchiverMotion.fastFade)).using(null)
+                            val content = if (motion) {
+                                fadeIn(tween(150)) togetherWith fadeOut(tween(90))
+                            } else {
+                                EnterTransition.None togetherWith ExitTransition.None
+                            }
+                            if (motion) {
+                                content using SizeTransform(clip = true) { _, _ -> dialogSizeSpring() }
+                            } else {
+                                content.using(null)
+                            }
                         },
                         label = "batchRenameTab"
                     ) { tab ->
@@ -378,9 +396,11 @@ internal fun BatchRenameDialog(
                             }
                         }
                     }
+                }
 
-                    // Crisp Preview section
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                // Preview stays outside the rule editor's verticalScroll so the
+                // bounded 3-row LazyColumn scrolls independently up and down.
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth().heightIn(min = 24.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -436,7 +456,8 @@ internal fun BatchRenameDialog(
                             LazyColumn(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height((preview.items.size.coerceIn(1, 3) * 52 + 8).dp),
+                                    .heightIn(max = previewMaxHeight)
+                                    .testTag("batch-rename-preview-list"),
                                 contentPadding = PaddingValues(vertical = 4.dp)
                             ) {
                                 itemsIndexed(
@@ -565,7 +586,6 @@ internal fun BatchRenameDialog(
                                 }
                             }
                         }
-                    }
                 }
 
                 // Compact bottom action bar

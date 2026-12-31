@@ -40,7 +40,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
@@ -216,6 +218,7 @@ internal fun BatchExtractDialog(
 
     AlertDialog(
         stableWidth = true,
+        animateSize = false,
         onDismissRequest = onDismiss,
         icon = { Icon(AppSymbols.FolderOpen, null) },
         title = {
@@ -234,7 +237,15 @@ internal fun BatchExtractDialog(
                 extractDest = ExtractDest.CUSTOM
                 showFolderPicker = true
             }
-            DialogScrollColumn(spacing = 8.dp) {
+            val density = LocalDensity.current
+            val bodyLineDp = with(density) { MaterialTheme.typography.bodySmall.lineHeight.toDp() }
+            val archiveRowDp = maxOf(bodyLineDp, 16.dp) + 16.dp + 1.dp
+            val archiveListMaxHeight = archiveRowDp * 3 + 8.dp
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            DialogScrollColumn(
+                spacing = 8.dp,
+                modifier = Modifier.weight(1f, fill = false)
+            ) {
                 Text(stringResource(R.string.browser_destination), style = MaterialTheme.typography.labelLarge)
                 ExtractDestRow(
                     selected = extractDest == ExtractDest.NEW_FOLDER,
@@ -248,30 +259,32 @@ internal fun BatchExtractDialog(
                     subtitle = baseDir.absolutePath,
                     onSelect = { extractDest = ExtractDest.HERE }
                 )
-                ExtractDestRow(
-                    selected = extractDest == ExtractDest.CUSTOM,
-                    title = stringResource(R.string.browser_choose_folder),
-                    subtitle = customDir?.absolutePath ?: stringResource(R.string.browser_tap_to_pick_folder),
-                    onSelect = pickFolder
-                )
-                ExtractOptionVisibility(extractDest == ExtractDest.CUSTOM) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable {
-                                haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
-                                customSubfolders = !customSubfolders
-                            }
-                            .padding(vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Checkbox(checked = customSubfolders, onCheckedChange = { customSubfolders = it })
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            stringResource(R.string.browser_batch_extract_subfolder_toggle),
-                            style = MaterialTheme.typography.bodyMedium
-                        )
+                Column(verticalArrangement = Arrangement.Top) {
+                    ExtractDestRow(
+                        selected = extractDest == ExtractDest.CUSTOM,
+                        title = stringResource(R.string.browser_choose_folder),
+                        subtitle = customDir?.absolutePath ?: stringResource(R.string.browser_tap_to_pick_folder),
+                        onSelect = pickFolder
+                    )
+                    ExtractOptionVisibility(extractDest == ExtractDest.CUSTOM, topSpacing = 8.dp) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable {
+                                    haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
+                                    customSubfolders = !customSubfolders
+                                }
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Checkbox(checked = customSubfolders, onCheckedChange = { customSubfolders = it })
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                stringResource(R.string.browser_batch_extract_subfolder_toggle),
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                        }
                     }
                 }
                 Spacer(Modifier.height(2.dp))
@@ -287,6 +300,7 @@ internal fun BatchExtractDialog(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
+            }
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -310,7 +324,8 @@ internal fun BatchExtractDialog(
                     LazyColumn(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(max = 136.dp),
+                            .heightIn(max = archiveListMaxHeight)
+                            .testTag("batch-extract-archive-list"),
                         contentPadding = PaddingValues(vertical = 4.dp)
                     ) {
                         itemsIndexed(

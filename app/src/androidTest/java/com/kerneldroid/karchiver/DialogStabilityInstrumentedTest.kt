@@ -38,11 +38,17 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.unit.dp
 import androidx.test.platform.app.InstrumentationRegistry
+import com.kerneldroid.karchiver.data.CompressFormat
+import com.kerneldroid.karchiver.data.FileItem
 import com.kerneldroid.karchiver.data.space.SpaceCheckRequest
 import com.kerneldroid.karchiver.data.space.SpaceCheckResult
+import com.kerneldroid.karchiver.presentation.browser.BatchExtractDialog
+import com.kerneldroid.karchiver.presentation.browser.BatchRenameDialog
+import com.kerneldroid.karchiver.presentation.browser.BrowserCompressFlow
 import com.kerneldroid.karchiver.presentation.browser.SpaceCheckDialog
 import com.kerneldroid.karchiver.presentation.browser.BrowserExtractFlows
 import com.kerneldroid.karchiver.presentation.browser.BrowserViewModel
+import com.kerneldroid.karchiver.presentation.components.StableDialogCardTag
 import com.kerneldroid.karchiver.presentation.components.rememberDialogChildAction
 import com.kerneldroid.karchiver.text.ui.FolderPickerItem
 import com.kerneldroid.karchiver.text.ui.KArchiverFolderPickerDialog
@@ -450,5 +456,193 @@ class DialogStabilityInstrumentedTest {
             }
         }
         compose.onNode(hasSetTextAction()).assertIsDisplayed().assertIsNotFocused()
+    }
+
+    @SdkSuppress(minSdkVersion = 29)
+    @Test fun compressDialogResizesSmoothlyAcrossFormatsWithoutWindowJump() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val root = File(requireNotNull(context.getExternalFilesDir(null)), "compress-motion-${UUID.randomUUID()}")
+        assertTrue(root.mkdirs())
+        val sample = File(root, "sample.txt").apply { writeText("hello") }
+        val storeOwner = object : ViewModelStoreOwner { override val viewModelStore = ViewModelStore() }
+        try {
+            val vm = runBlocking {
+                withContext(Dispatchers.Main) {
+                    ViewModelProvider(storeOwner, ViewModelProvider.NewInstanceFactory())[BrowserViewModel::class.java].also {
+                        it.initialize(root.absolutePath, hideHidden = false, appContext = context)
+                        withTimeout(10_000) { it.state.first { row -> !row.isLoading && row.currentDir == root } }
+                    }
+                }
+            }
+            val selected = listOf(FileItem(sample, name = sample.name, isDirectory = false, extension = "txt", size = 5L))
+            compose.setContent {
+                KArchiverTheme(dynamicColor = false, microAnimations = true) {
+                    BrowserCompressFlow(
+                        visible = true, vm = vm, currentDir = root,
+                        selectedItems = selected, defaultCompressFormat = CompressFormat.ZIP,
+                        snackbar = remember { SnackbarHostState() }, scope = rememberCoroutineScope(),
+                        onDismiss = {}
+                    )
+                }
+            }
+            val card = compose.onNodeWithTag(StableDialogCardTag).assertIsDisplayed()
+            val confirmLabel = context.getString(R.string.browser_compress_title)
+            compose.onNodeWithText(confirmLabel).assertIsDisplayed()
+            val native = compose.runOnIdle { visibleDialogWindows().single() }
+            val initialBounds = compose.runOnIdle { native.screenBounds() }
+            val initialCard = card.fetchSemanticsNode().boundsInRoot
+            val initialButton = compose.onNodeWithText(context.getString(R.string.action_cancel))
+                .fetchSemanticsNode().boundsInRoot
+            val initialFooterGap = initialCard.bottom - initialButton.bottom
+
+            val heights = mutableListOf<Float>()
+            compose.mainClock.autoAdvance = false
+            compose.onNodeWithText(CompressFormat.TAR.label).performClick()
+            repeat(40) {
+                compose.mainClock.advanceTimeByFrame()
+                compose.waitForIdle()
+                val frameBounds = compose.runOnIdle {
+                    assertSame(native, visibleDialogWindows().single())
+                    native.screenBounds()
+                }
+                assertEquals(initialBounds, frameBounds)
+                val frameCard = card.fetchSemanticsNode().boundsInRoot
+                val frameButton = compose.onNodeWithText(context.getString(R.string.action_cancel))
+                    .fetchSemanticsNode().boundsInRoot
+                assertEquals(initialFooterGap, frameCard.bottom - frameButton.bottom, 2f)
+                heights.add(frameCard.height)
+            }
+            val finalHeight = heights.last()
+            assertTrue("Expected TAR height ($finalHeight) < ZIP height (${initialCard.height})", finalHeight < initialCard.height - 20f)
+            val intermediateShrink = heights.filter { it > finalHeight + 1f && it < initialCard.height - 1f }.distinct()
+            assertTrue("Expected smooth multi-frame shrink, got intermediates=$intermediateShrink", intermediateShrink.size >= 4)
+            assertMonotonicWithNoLateCliff("ZIP->TAR shrink", heights, shrinking = true)
+
+            val expandHeights = mutableListOf<Float>()
+            compose.onNodeWithText(CompressFormat.ZIP.label).performClick()
+            repeat(40) {
+                compose.mainClock.advanceTimeByFrame()
+                compose.waitForIdle()
+                val frameBounds = compose.runOnIdle { native.screenBounds() }
+                assertEquals(initialBounds, frameBounds)
+                expandHeights.add(card.fetchSemanticsNode().boundsInRoot.height)
+            }
+            assertEquals(initialCard.height, expandHeights.last(), 2f)
+            val intermediateExpand = expandHeights.filter { it > finalHeight + 1f && it < initialCard.height - 1f }.distinct()
+            assertTrue("Expected smooth multi-frame expand, got intermediates=$intermediateExpand", intermediateExpand.size >= 4)
+            assertMonotonicWithNoLateCliff("TAR->ZIP expand", expandHeights, shrinking = false)
+        } finally {
+            compose.mainClock.autoAdvance = true
+            runBlocking { withContext(Dispatchers.Main) { storeOwner.viewModelStore.clear() } }
+            root.deleteRecursively()
+        }
+    }
+
+    private fun assertMonotonicWithNoLateCliff(label: String, heights: List<Float>, shrinking: Boolean) {
+        var moved = false
+        var settledSlowly = false
+        for (i in 1 until heights.size) {
+            val prev = heights[i - 1]
+            val curr = heights[i]
+            val delta = kotlin.math.abs(curr - prev)
+            if (shrinking) {
+                assertTrue("$label reversed at frame $i: $prev -> $curr (all=$heights)", curr <= prev + 0.5f)
+            } else {
+                assertTrue("$label reversed at frame $i: $prev -> $curr (all=$heights)", curr >= prev - 0.5f)
+            }
+            if (delta >= 8f) {
+                assertFalse("$label snapped after settling at frame $i: $prev -> $curr (all=$heights)", settledSlowly)
+                moved = true
+            } else if (moved && delta < 8f) {
+                settledSlowly = true
+            }
+        }
+    }
+
+    @SdkSuppress(minSdkVersion = 29)
+    @Test fun batchRenamePreviewFitsThreeRowsTightlyAndScrollsOnOverflow() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val items = mutableStateOf(
+            (0 until 3).map { i -> FileItem(File("/fixture/file_$i.txt"), name = "file_$i.txt", isDirectory = false, extension = "txt", size = 10L) }
+        )
+        compose.setContent {
+            KArchiverTheme(dynamicColor = false, microAnimations = true) {
+                BatchRenameDialog(
+                    items = items.value,
+                    existingNames = items.value.map { it.name }.toSet(),
+                    onApply = {},
+                    onDismiss = {}
+                )
+            }
+        }
+        val list = compose.onNodeWithTag("batch-rename-preview-list").assertIsDisplayed()
+        compose.onNodeWithText("file_0.txt").assertIsDisplayed()
+        compose.onNodeWithText("file_2.txt").assertIsDisplayed()
+        val threeRowHeightDp = with(compose.density) { list.fetchSemanticsNode().boundsInRoot.height.toDp() }
+        assertTrue("Expected tight 3-row preview height (< 125.dp), got $threeRowHeightDp", threeRowHeightDp < 125.dp)
+
+        // Expand to 10 items: box stays capped at 3 rows and scrolls cleanly up and down.
+        compose.runOnIdle {
+            items.value = (0 until 10).map { i ->
+                FileItem(File("/fixture/file_$i.txt"), name = "file_$i.txt", isDirectory = false, extension = "txt", size = 10L)
+            }
+        }
+        val cappedHeightDp = with(compose.density) { list.fetchSemanticsNode().boundsInRoot.height.toDp() }
+        assertTrue("Expected capped 3-row height (< 105.dp), got $cappedHeightDp", cappedHeightDp < 105.dp)
+        assertEquals(threeRowHeightDp.value, cappedHeightDp.value, 8f)
+        compose.onNodeWithText("file_9.txt").assertDoesNotExist()
+        list.performScrollToIndex(9)
+        compose.onNodeWithText("file_9.txt").assertIsDisplayed()
+        list.performScrollToIndex(0)
+        compose.onNodeWithText("file_0.txt").assertIsDisplayed()
+
+        // Switching tabs keeps the fixed native window stationary.
+        val native = compose.runOnIdle { visibleDialogWindows().single() }
+        val bounds = compose.runOnIdle { native.screenBounds() }
+        compose.onNodeWithText(context.getString(R.string.browser_batch_rename_tab_replace)).performClick()
+        compose.onNodeWithText(context.getString(R.string.browser_batch_rename_tab_format)).performClick()
+        compose.runOnIdle {
+            assertSame(native, visibleDialogWindows().single())
+            assertEquals(bounds, native.screenBounds())
+        }
+    }
+
+    @Test fun batchExtractArchiveListFitsThreeRowsTightlyAndScrollsOnOverflow() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val root = File(requireNotNull(context.getExternalFilesDir(null)), "batch-extract-ui-${UUID.randomUUID()}")
+        assertTrue(root.mkdirs())
+        val storeOwner = object : ViewModelStoreOwner { override val viewModelStore = ViewModelStore() }
+        try {
+            val vm = runBlocking {
+                withContext(Dispatchers.Main) {
+                    ViewModelProvider(storeOwner, ViewModelProvider.NewInstanceFactory())[BrowserViewModel::class.java].also {
+                        it.initialize(root.absolutePath, hideHidden = false, appContext = context)
+                        withTimeout(10_000) { it.state.first { row -> !row.isLoading && row.currentDir == root } }
+                    }
+                }
+            }
+            val files = (0 until 10).map { i -> File(root, "archive_$i.zip") }
+            compose.setContent {
+                KArchiverTheme(dynamicColor = false, microAnimations = false) {
+                    BatchExtractDialog(
+                        vm = vm, currentDir = root, archives = files,
+                        onDismiss = {}, onStarted = {},
+                        snackbar = remember { SnackbarHostState() },
+                        scope = rememberCoroutineScope()
+                    )
+                }
+            }
+            val list = compose.onNodeWithTag("batch-extract-archive-list").assertIsDisplayed()
+            val cappedHeightDp = with(compose.density) { list.fetchSemanticsNode().boundsInRoot.height.toDp() }
+            assertTrue("Expected compact 3-row archive list (< 130.dp), got $cappedHeightDp", cappedHeightDp < 130.dp)
+            compose.onNodeWithText("archive_9.zip").assertDoesNotExist()
+            list.performScrollToIndex(9)
+            compose.onNodeWithText("archive_9.zip").assertIsDisplayed()
+            list.performScrollToIndex(0)
+            compose.onNodeWithText("archive_0.zip").assertIsDisplayed()
+        } finally {
+            runBlocking { withContext(Dispatchers.Main) { storeOwner.viewModelStore.clear() } }
+            root.deleteRecursively()
+        }
     }
 }
