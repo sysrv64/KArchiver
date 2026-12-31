@@ -227,7 +227,7 @@ class BrowserViewModel(
         val ticket = paneNavigation.begin(pane, from)
         val policyMode = _state.value.elevationMode
         val policySystemBrowsing = _state.value.systemBrowsing
-        paneNavigationJobs[pane] = viewModelScope.launch(Dispatchers.Main.immediate) {
+        paneNavigationJobs[pane] = viewModelScope.launch(Dispatchers.Main) {
             val canEnter = try {
                 canNavigateTo(directory)
             } catch (e: CancellationException) {
