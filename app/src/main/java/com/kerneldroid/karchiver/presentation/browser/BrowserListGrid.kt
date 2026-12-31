@@ -14,6 +14,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
@@ -78,6 +79,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.kerneldroid.karchiver.R
 import com.kerneldroid.karchiver.ui.theme.LocalMicroAnimationsEnabled
@@ -509,7 +511,8 @@ internal fun FileList(
     flashingFilePath: String? = null,
     bottomPadding: androidx.compose.ui.unit.Dp = 96.dp,
     scrollTag: String = BrowserFilesScrollTag,
-    connectedSearchHeader: Boolean = false
+    connectedSearchHeader: Boolean = false,
+    centeredEmptyHeight: Dp? = null
 ) {
     val extra = if (onNavigateUp != null) 1 else 0
     val dragOffset = browserFileRowPrefix(headerContent != null, onNavigateUp != null)
@@ -522,6 +525,7 @@ internal fun FileList(
     val latestPathForIndex = rememberUpdatedState(pathForIndex)
     val latestOnSelectionChange = rememberUpdatedState(onSelectionChange)
     val adaptive = rememberAdaptiveLayoutInfo()
+    val emptyMotion = LocalMicroAnimationsEnabled.current && KArchiverMotion.enabled
     val containerDropModifier = if (onDropUris != null) {
         val dropTarget = rememberUriDropTarget(targetDir = state.currentDir, onDropUris = onDropUris)
         Modifier.dragAndDropTarget(
@@ -549,7 +553,7 @@ internal fun FileList(
                     pathForIndex = latestPathForIndex,
                     onSelectionChange = latestOnSelectionChange
                 ),
-            contentPadding = PaddingValues(start = 16.dp, top = 12.dp, end = 16.dp, bottom = bottomPadding),
+            contentPadding = PaddingValues(start = 16.dp, top = 12.dp, end = 16.dp, bottom = if (centeredEmptyHeight != null) 0.dp else bottomPadding),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
@@ -606,7 +610,11 @@ internal fun FileList(
                         EmptyState(
                             query = state.query,
                             filtered = state.quickFilter != null || state.typeFilter != TypeFilter.ALL,
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 48.dp).let { if (LocalMicroAnimationsEnabled.current) it.animateItem() else it }
+                            modifier = browserEmptyRowModifier(centeredEmptyHeight, 12.dp, if (headerContent != null) 8.dp else 0.dp)
+                                .let { if (emptyMotion) it.animateItem(
+                                    fadeInSpec = tween(BROWSER_EMPTY_MOTION_MILLIS),
+                                    fadeOutSpec = tween(BROWSER_EMPTY_MOTION_MILLIS)
+                                ) else it }
                         )
                     }
                 }
@@ -630,7 +638,7 @@ internal fun FileList(
                 pathForIndex = latestPathForIndex,
                 onSelectionChange = latestOnSelectionChange
             ),
-        contentPadding = PaddingValues(start = 12.dp, top = 8.dp, end = 12.dp, bottom = bottomPadding),
+        contentPadding = PaddingValues(start = 12.dp, top = 8.dp, end = 12.dp, bottom = if (centeredEmptyHeight != null) 0.dp else bottomPadding),
         verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)
     ) {
         if (headerContent != null) {
@@ -690,12 +698,17 @@ internal fun FileList(
                     EmptyState(
                         query = state.query,
                         filtered = state.quickFilter != null || state.typeFilter != TypeFilter.ALL,
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 48.dp).let { if (LocalMicroAnimationsEnabled.current) it.animateItem() else it }
+                        modifier = browserEmptyRowModifier(centeredEmptyHeight, 8.dp,
+                            if (headerContent != null) ListItemDefaults.SegmentedGap else 0.dp)
+                            .let { if (emptyMotion) it.animateItem(
+                                fadeInSpec = tween(BROWSER_EMPTY_MOTION_MILLIS),
+                                fadeOutSpec = tween(BROWSER_EMPTY_MOTION_MILLIS)
+                            ) else it }
                     )
                 }
             }
         }
-        item { Spacer(Modifier.height(16.dp)) }
+        if (centeredEmptyHeight == null) item { Spacer(Modifier.height(16.dp)) }
     }
 }
 
@@ -714,7 +727,8 @@ internal fun FileGrid(
     onDropUris: ((List<Uri>, File, () -> Unit) -> Unit)? = null,
     flashingFilePath: String? = null,
     bottomPadding: androidx.compose.ui.unit.Dp = 96.dp,
-    scrollTag: String = BrowserFilesScrollTag
+    scrollTag: String = BrowserFilesScrollTag,
+    centeredEmptyHeight: Dp? = null
 ) {
     val dragOffset = browserFileRowPrefix(headerContent != null, onNavigateUp != null)
     val longPressTick = remember { mutableIntStateOf(0) }
@@ -726,6 +740,7 @@ internal fun FileGrid(
     val latestPathForIndex = rememberUpdatedState(pathForIndex)
     val latestOnSelectionChange = rememberUpdatedState(onSelectionChange)
     val adaptiveGrid = rememberAdaptiveLayoutInfo()
+    val emptyMotion = LocalMicroAnimationsEnabled.current && KArchiverMotion.enabled
     val containerDropModifier = if (onDropUris != null) {
         val dropTarget = rememberUriDropTarget(targetDir = state.currentDir, onDropUris = onDropUris)
         Modifier.dragAndDropTarget(
@@ -752,7 +767,7 @@ internal fun FileGrid(
                 pathForIndex = latestPathForIndex,
                 onSelectionChange = latestOnSelectionChange
             ),
-        contentPadding = PaddingValues(start = 12.dp, top = 12.dp, end = 12.dp, bottom = bottomPadding),
+        contentPadding = PaddingValues(start = 12.dp, top = 12.dp, end = 12.dp, bottom = if (centeredEmptyHeight != null) 0.dp else bottomPadding),
         verticalArrangement = Arrangement.spacedBy(8.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
@@ -803,14 +818,24 @@ internal fun FileGrid(
                     EmptyState(
                         query = state.query,
                         filtered = state.quickFilter != null || state.typeFilter != TypeFilter.ALL,
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 48.dp)
+                        modifier = browserEmptyRowModifier(centeredEmptyHeight, 12.dp, if (headerContent != null) 8.dp else 0.dp)
+                            .let { if (emptyMotion) it.animateItem(
+                                fadeInSpec = tween(BROWSER_EMPTY_MOTION_MILLIS),
+                                fadeOutSpec = tween(BROWSER_EMPTY_MOTION_MILLIS)
+                            ) else it }
                     )
                 }
             }
         }
-        item { Spacer(Modifier.height(16.dp)) }
+        if (centeredEmptyHeight == null) item { Spacer(Modifier.height(16.dp)) }
     }
 }
+
+/** Keep a root empty illustration centered below its ordinary lazy header,
+ * without replacing the scrolling host or clipping on a small viewport. */
+private fun browserEmptyRowModifier(centeredHeight: Dp?, topPadding: Dp, headerGap: Dp): Modifier =
+    if (centeredHeight == null) Modifier.fillMaxWidth().padding(vertical = 48.dp)
+    else Modifier.fillMaxWidth().heightIn(min = (centeredHeight - topPadding - headerGap).coerceAtLeast(0.dp))
 
 @Composable
 internal fun ParentFolderRow(

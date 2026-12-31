@@ -18,6 +18,12 @@ import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.togetherWith
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.expandHorizontally
@@ -258,13 +264,28 @@ internal fun SelectionTopBar(
                         formatBytes(selectedSizeBytes)
                     else -> null
                 }
-                if (sizeLabel != null) {
-                    Text(
-                        text = sizeLabel,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1
-                    )
+                val motion = LocalMicroAnimationsEnabled.current && KArchiverMotion.enabled
+                AnimatedContent(
+                    targetState = BrowserSizeCaption(sizeLabel, selectedSizeCalculating),
+                    contentKey = { it.motionKey },
+                    transitionSpec = {
+                        (if (motion) fadeIn(tween(BROWSER_EMPTY_MOTION_MILLIS)) else EnterTransition.None) togetherWith
+                            (if (motion) fadeOut(tween(BROWSER_EMPTY_MOTION_MILLIS)) else ExitTransition.None) using
+                            SizeTransform(clip = true) { _, _ ->
+                                if (motion) tween(BROWSER_EMPTY_MOTION_MILLIS) else snap()
+                            }
+                    },
+                    label = "selectedSizeCaption"
+                ) { caption ->
+                    caption.text?.let { text ->
+                        Text(
+                            text = text,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             }
         },
@@ -300,73 +321,101 @@ internal fun Breadcrumbs(
     val segments = remember(current, volumes, systemBrowsing, systemLabel, internalStorageLabel) {
         ancestorsOf(current, volumes, systemBrowsing, systemLabel, internalStorageLabel)
     }
-    if (segments.size <= 1) return
-    val scroll = rememberScrollState()
-    LaunchedEffect(current.absolutePath) { scroll.scrollTo(scroll.maxValue) }
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(start = 16.dp, end = 8.dp, bottom = 6.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-    Row(
-        modifier = Modifier
-            .weight(1f)
-            .horizontalEdgeFade(scroll)
-            .horizontalScroll(scroll),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        segments.forEachIndexed { index, (file, label) ->
-            if (index > 0) {
-                Icon(
-                    AppSymbols.ChevronRight, null,
-                    modifier = Modifier.size(14.dp),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            val isCurrent = index == segments.lastIndex
-            val isRoot = index == 0
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelMedium,
-                color = if (isCurrent) MaterialTheme.colorScheme.onSurface
-                else MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .combinedClickable(
-                        enabled = !isCurrent || isRoot,
-                        onClick = { if (isRoot && !systemBrowsing) onOpenVolumes() else onNavigate(file) }
-                    )
-                    .padding(horizontal = 6.dp, vertical = 4.dp)
-            )
+    val visible = segments.size > 1
+    val motion = LocalMicroAnimationsEnabled.current && KArchiverMotion.enabled
+    // Keep the outgoing labels only for the bounded exit. The hidden row must
+    // never trigger navigation/favorite actions for the newly selected root.
+    var lastVisibleSegments by remember { mutableStateOf(segments) }
+    var lastVisibleFavorite by remember { mutableStateOf(isFavorite) }
+    SideEffect {
+        if (visible) {
+            lastVisibleSegments = segments
+            lastVisibleFavorite = isFavorite
         }
     }
-    if (onToggleFavorite != null) {
-        val starTint by animateColorAsState(
-            targetValue = if (isFavorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
-            animationSpec = if (LocalMicroAnimationsEnabled.current) androidx.compose.animation.core.tween(160) else snap(),
-            label = "starTint"
-        )
-        val starScale by animateFloatAsState(
-            targetValue = if (isFavorite) 1.12f else 1f,
-            animationSpec = KArchiverMotion.snappyFloat,
-            label = "starScale"
-        )
-        IconButton(
-            onClick = onToggleFavorite,
-            modifier = Modifier.size(36.dp)
+    AnimatedVisibility(
+        visible = visible,
+        enter = if (motion) {
+            fadeIn(tween(BROWSER_EMPTY_MOTION_MILLIS)) +
+                expandVertically(tween(BROWSER_EMPTY_MOTION_MILLIS), expandFrom = Alignment.Top)
+        } else EnterTransition.None,
+        exit = if (motion) {
+            fadeOut(tween(BROWSER_EMPTY_MOTION_MILLIS)) +
+                shrinkVertically(tween(BROWSER_EMPTY_MOTION_MILLIS), shrinkTowards = Alignment.Top)
+        } else ExitTransition.None
+    ) {
+        val displayedSegments = if (visible) segments else lastVisibleSegments
+        val displayedFavorite = if (visible) isFavorite else lastVisibleFavorite
+        val scroll = rememberScrollState()
+        LaunchedEffect(current.absolutePath, visible) {
+            if (visible) scroll.scrollTo(scroll.maxValue)
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 16.dp, end = 8.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            SymbolIcon(
-                symbol = AppSymbols.Star,
-                contentDescription = stringResource(
-                    if (isFavorite) R.string.action_remove_favorite else R.string.action_add_favorite
-                ),
-                tint = starTint,
-                filled = isFavorite,
-                modifier = Modifier.size(18.dp).scale(starScale)
-            )
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .horizontalEdgeFade(scroll)
+                    .horizontalScroll(scroll),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                displayedSegments.forEachIndexed { index, (file, label) ->
+                    if (index > 0) {
+                        Icon(
+                            AppSymbols.ChevronRight, null,
+                            modifier = Modifier.size(14.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    val isCurrent = index == displayedSegments.lastIndex
+                    val isRoot = index == 0
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (isCurrent) MaterialTheme.colorScheme.onSurface
+                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .combinedClickable(
+                                enabled = visible && (!isCurrent || isRoot),
+                                onClick = { if (isRoot && !systemBrowsing) onOpenVolumes() else onNavigate(file) }
+                            )
+                            .padding(horizontal = 6.dp, vertical = 4.dp)
+                    )
+                }
+            }
+            if (onToggleFavorite != null) {
+                val starTint by animateColorAsState(
+                    targetValue = if (displayedFavorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                    animationSpec = if (LocalMicroAnimationsEnabled.current) androidx.compose.animation.core.tween(160) else snap(),
+                    label = "starTint"
+                )
+                val starScale by animateFloatAsState(
+                    targetValue = if (displayedFavorite) 1.12f else 1f,
+                    animationSpec = KArchiverMotion.snappyFloat,
+                    label = "starScale"
+                )
+                IconButton(
+                    onClick = onToggleFavorite,
+                    enabled = visible,
+                    modifier = Modifier.size(36.dp)
+                ) {
+                    SymbolIcon(
+                        symbol = AppSymbols.Star,
+                        contentDescription = stringResource(
+                            if (displayedFavorite) R.string.action_remove_favorite else R.string.action_add_favorite
+                        ),
+                        tint = starTint,
+                        filled = displayedFavorite,
+                        modifier = Modifier.size(18.dp).scale(starScale)
+                    )
+                }
+            }
         }
-    }
     }
 }
 

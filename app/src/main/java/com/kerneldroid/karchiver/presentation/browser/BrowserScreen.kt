@@ -14,6 +14,12 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.updateTransition
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -30,6 +36,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -54,7 +61,6 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.SuggestionChip
 import com.kerneldroid.karchiver.data.BrowserQuickFilter
-import com.kerneldroid.karchiver.data.TypeFilter
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
@@ -91,6 +97,7 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
@@ -118,6 +125,7 @@ import com.kerneldroid.karchiver.presentation.components.horizontalEdgeFade
 import com.kerneldroid.karchiver.presentation.components.SearchableTopBar
 import com.kerneldroid.karchiver.presentation.components.rememberAdaptiveLayoutInfo
 import com.kerneldroid.karchiver.ui.theme.KArchiverMotion
+import com.kerneldroid.karchiver.ui.theme.LocalMicroAnimationsEnabled
 import java.io.File
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -762,18 +770,29 @@ fun BrowserScreen(
             }
         }
         val compact = LocalCompactBrowserRows.current
+        val motion = LocalMicroAnimationsEnabled.current && KArchiverMotion.enabled
+        val chipTransition = composeKey(pair.active) {
+            updateTransition(chipMode, label = "browserChipStrip").also { transition ->
+                // The lifecycle lives outside the lazy item: even a scrolled-off
+                // chip strip can finish its exit without reserving a stale header.
+                transition.animateFloat(
+                    transitionSpec = { if (motion) tween(BROWSER_EMPTY_MOTION_MILLIS) else snap() },
+                    label = "browserChipRetention"
+                ) { if (it == BROWSER_CHIP_MODE_HIDDEN) 0f else 1f }
+            }
+        }
+        val chipComposed = browserChipStripComposed(chipTransition.currentState, chipTransition.targetState)
         val browserChipsHeader: @Composable () -> Unit = {
-            AnimatedContent(
-                targetState = chipMode,
+            chipTransition.AnimatedContent(
                 transitionSpec = {
-                    (fadeIn(KArchiverMotion.fastFade) +
-                        slideInVertically(KArchiverMotion.snappySpatial) { if (targetState > initialState) it / 4 else -it / 4 }) togetherWith
-                        (fadeOut(KArchiverMotion.fastFade) +
-                            slideOutVertically(KArchiverMotion.snappySpatial) { if (targetState > initialState) -it / 4 else it / 4 }) using
-                        SizeTransform(clip = false) { _, _ -> KArchiverMotion.snappySize }
-                },
-                label = "browserChipStrip"
+                    (if (motion) fadeIn(tween(BROWSER_EMPTY_MOTION_MILLIS)) else EnterTransition.None) togetherWith
+                        (if (motion) fadeOut(tween(BROWSER_EMPTY_MOTION_MILLIS)) else ExitTransition.None) using
+                        SizeTransform(clip = true) { _, _ ->
+                            if (motion) tween(BROWSER_EMPTY_MOTION_MILLIS) else snap()
+                        }
+                }
             ) { mode ->
+                val interactive = mode == chipMode
                 when (mode) {
                     0 -> {
                         val chipScroll = rememberScrollState()
@@ -793,6 +812,7 @@ fun BrowserScreen(
                                 val chipStyle = compactChipTextStyle(compact)
                                 FilterChip(
                                     modifier = chipMod,
+                                    enabled = interactive,
                                     shapes = FilterChipDefaults.shapes(),
                                     selected = state.quickFilter == BrowserQuickFilter.ARCHIVES,
                                     onClick = {
@@ -804,6 +824,7 @@ fun BrowserScreen(
                                 )
                                 FilterChip(
                                     modifier = chipMod,
+                                    enabled = interactive,
                                     shapes = FilterChipDefaults.shapes(),
                                     selected = state.quickFilter == BrowserQuickFilter.MEDIA,
                                     onClick = {
@@ -815,6 +836,7 @@ fun BrowserScreen(
                                 )
                                 FilterChip(
                                     modifier = chipMod,
+                                    enabled = interactive,
                                     shapes = FilterChipDefaults.shapes(),
                                     selected = state.quickFilter == BrowserQuickFilter.DOCUMENTS,
                                     onClick = {
@@ -826,6 +848,7 @@ fun BrowserScreen(
                                 )
                                 FilterChip(
                                     modifier = chipMod,
+                                    enabled = interactive,
                                     shapes = FilterChipDefaults.shapes(),
                                     selected = state.quickFilter == BrowserQuickFilter.APKS,
                                     onClick = {
@@ -837,6 +860,7 @@ fun BrowserScreen(
                                 )
                                 FilterChip(
                                     modifier = chipMod,
+                                    enabled = interactive,
                                     shapes = FilterChipDefaults.shapes(),
                                     selected = state.quickFilter == BrowserQuickFilter.LARGE,
                                     onClick = {
@@ -867,6 +891,7 @@ fun BrowserScreen(
                             searchHistory.forEach { recentQuery ->
                                 SuggestionChip(
                                     modifier = chipMod,
+                                    enabled = interactive,
                                     onClick = {
                                         if (activeRowsStillCurrent()) {
                                             vm.setQuery(recentQuery)
@@ -881,7 +906,8 @@ fun BrowserScreen(
                             }
                             AssistChip(
                                 modifier = chipMod,
-                                onClick = { vm.clearSearchHistory() },
+                                enabled = interactive,
+                                onClick = { if (activeRowsStillCurrent()) vm.clearSearchHistory() },
                                 label = { Text(stringResource(R.string.browser_search_history_clear), style = chipStyle, maxLines = 1) },
                                 leadingIcon = { Icon(AppSymbols.Close, null, Modifier.size(chipIconSize(compact))) }
                             )
@@ -909,11 +935,12 @@ fun BrowserScreen(
                 state.viewMode == ViewMode.LIST && !adaptive.isExpanded, vm.canGoUp(), state.items.isNotEmpty())
             val accessBannerIssue = state.accessIssue
             val hasAccessBanner = accessBannerIssue != null && state.items.isNotEmpty()
+            var listHeaderHeightPx by remember { mutableIntStateOf(0) }
             val listHeaderContent: (@Composable () -> Unit)? = when {
-                browserHasListHeader(chipMode != 2, hasSearchStatus, hasAccessBanner) -> {
+                browserHasListHeader(chipComposed, hasSearchStatus, hasAccessBanner) -> {
                     {
-                        Column(Modifier.fillMaxWidth()) {
-                            if (chipMode != 2) {
+                        Column(Modifier.fillMaxWidth().onSizeChanged { listHeaderHeightPx = it.height }) {
+                            if (chipComposed) {
                                 Box(Modifier.fillMaxWidth().testTag(DualGlobalChipsTag)) { browserChipsHeader() }
                             }
                             if (hasAccessBanner && accessBannerIssue != null) {
@@ -1055,26 +1082,23 @@ fun BrowserScreen(
                         )
                     }
                 ) {
-                    Box(Modifier.fillMaxSize()) {
+                    BoxWithConstraints(Modifier.fillMaxSize()) {
                         val upAction: (() -> Unit)? = if (vm.canGoUp()) { { if (activeRowsStillCurrent()) vm.navigateUp() } } else null
                         val accessIssue = state.accessIssue
+                        val centerEmpty = browserCenteredEmptyLayout(
+                            hasItems = state.items.isNotEmpty(),
+                            hasParent = upAction != null,
+                            hasSift = hasSearchStatus,
+                            hasAccessIssue = accessIssue != null
+                        )
+                        val headerHeight = if (listHeaderContent != null) {
+                            with(LocalDensity.current) { listHeaderHeightPx.toDp() }
+                        } else 0.dp
+                        val centeredEmptyHeight = if (centerEmpty) (maxHeight - headerHeight).coerceAtLeast(0.dp) else null
                         when {
                             !hasSearchStatus && state.items.isEmpty() && state.isLoading && state.searchDeep -> Unit
                             !hasSearchStatus && !state.isLoading && state.items.isEmpty() && upAction == null && accessIssue != null ->
                                 AccessBlockedState(issue = accessIssue)
-                            !hasSearchStatus && !state.isLoading && state.items.isEmpty() && upAction == null -> Column(Modifier.fillMaxSize()) {
-                                if (listHeaderContent != null) {
-                                    Box(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)) {
-                                        listHeaderContent()
-                                    }
-                                }
-                                Box(Modifier.fillMaxWidth().weight(1f)) {
-                                    EmptyState(
-                                        query = state.query,
-                                        filtered = state.quickFilter != null || state.typeFilter != TypeFilter.ALL
-                                    )
-                                }
-                            }
                             state.viewMode == ViewMode.LIST -> FileList(
                                 state = state,
                                 listState = listState,
@@ -1088,7 +1112,8 @@ fun BrowserScreen(
                                 connectedSearchHeader = connectSearchHeader && searchHeader.visible,
                                 contextActions = itemContextActions,
                                 onDropUris = handleDropUris,
-                                flashingFilePath = flashingFilePath
+                                flashingFilePath = flashingFilePath,
+                                centeredEmptyHeight = centeredEmptyHeight
                             )
                             else -> FileGrid(
                                 state = state,
@@ -1101,15 +1126,21 @@ fun BrowserScreen(
                                 headerContent = listHeaderContent,
                                 contextActions = itemContextActions,
                                 onDropUris = handleDropUris,
-                                flashingFilePath = flashingFilePath
+                                flashingFilePath = flashingFilePath,
+                                centeredEmptyHeight = centeredEmptyHeight
                             )
                         }
                         // Keep the same scrolling host and measure on every ordinary
                         // navigation frame. The existing delayed indicator overlays
                         // the list's top inset rather than pushing/recreating its header.
-                        if (state.isLoading && showLoadingUi && !state.searchDeep && !refreshing) {
+                        AnimatedVisibility(
+                            visible = state.isLoading && showLoadingUi && !state.searchDeep && !refreshing,
+                            modifier = Modifier.align(Alignment.TopCenter),
+                            enter = if (motion) fadeIn(tween(BROWSER_EMPTY_MOTION_MILLIS)) else EnterTransition.None,
+                            exit = if (motion) fadeOut(tween(BROWSER_EMPTY_MOTION_MILLIS)) else ExitTransition.None
+                        ) {
                             LinearWavyProgressIndicator(
-                                Modifier.align(Alignment.TopCenter).fillMaxWidth().padding(horizontal = 24.dp)
+                                Modifier.fillMaxWidth().padding(horizontal = 24.dp)
                             )
                         }
                     }
@@ -1188,31 +1219,35 @@ fun BrowserScreen(
                             paneSearch(target).value = false
                         }
                     }) else null
-                    Column(Modifier.fillMaxSize()) {
-                        if (pane.isLoading) {
-                            LinearWavyProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp))
+                    Box(Modifier.fillMaxSize()) {
+                        // Keep the passive pane's own lazy host mounted while it
+                        // loads. The progress overlay never consumes a row or moves
+                        // the parent/header, and finished empty rows fade in there.
+                        when (pane.viewMode) {
+                            ViewMode.LIST -> FileList(
+                                state = pane, listState = passiveList, tabletGridState = passiveTablet,
+                                onItemClick = click, onItemLongClick = longClick, onNavigateUp = up,
+                                equalShapes = equalShapes,
+                                headerContent = passiveHeaderContent,
+                                bottomPadding = 16.dp,
+                                scrollTag = DualInactiveFilesScrollTag
+                            )
+                            else -> FileGrid(
+                                state = pane, gridState = passiveGrid, onItemClick = click,
+                                onItemLongClick = longClick, onNavigateUp = up,
+                                equalShapes = equalShapes, headerContent = passiveHeaderContent,
+                                bottomPadding = 16.dp, scrollTag = DualInactiveFilesScrollTag
+                            )
                         }
-                        Box(Modifier.weight(1f).fillMaxWidth()) {
-                            // A stopped Sift/blocked state must remain scrollable even if
-                            // this pane currently has no files or almost no viewport height.
-                            when {
-                                pane.items.isEmpty() && pane.isLoading &&
-                                    passiveHeaderContent == null && pane.accessIssue == null -> Unit
-                                pane.viewMode == ViewMode.LIST -> FileList(
-                                    state = pane, listState = passiveList, tabletGridState = passiveTablet,
-                                    onItemClick = click, onItemLongClick = longClick, onNavigateUp = up,
-                                    equalShapes = equalShapes,
-                                    headerContent = passiveHeaderContent,
-                                    bottomPadding = 16.dp,
-                                    scrollTag = DualInactiveFilesScrollTag
-                                )
-                                else -> FileGrid(
-                                    state = pane, gridState = passiveGrid, onItemClick = click,
-                                    onItemLongClick = longClick, onNavigateUp = up,
-                                    equalShapes = equalShapes, headerContent = passiveHeaderContent,
-                                    bottomPadding = 16.dp, scrollTag = DualInactiveFilesScrollTag
-                                )
-                            }
+                        AnimatedVisibility(
+                            visible = pane.isLoading,
+                            modifier = Modifier.align(Alignment.TopCenter),
+                            enter = if (motion) fadeIn(tween(BROWSER_EMPTY_MOTION_MILLIS)) else EnterTransition.None,
+                            exit = if (motion) fadeOut(tween(BROWSER_EMPTY_MOTION_MILLIS)) else ExitTransition.None
+                        ) {
+                            LinearWavyProgressIndicator(
+                                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)
+                            )
                         }
                     }
                 }

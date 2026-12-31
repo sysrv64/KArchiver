@@ -37,3 +37,30 @@ internal const val SIFT_COMPLETION_HOLD_MILLIS = 2500L
 internal fun siftCompletionRemainingMillis(completedAt: Long?, now: Long): Long =
     if (completedAt == null || completedAt > now || completedAt < 0L) 0L
     else (SIFT_COMPLETION_HOLD_MILLIS - (now - completedAt)).coerceAtLeast(0L)
+
+internal const val BROWSER_EMPTY_MOTION_MILLIS = 180
+internal const val BROWSER_CHIP_MODE_HIDDEN = 2
+
+/** Keep an exiting strip as a normal lazy header until its height reaches zero.
+ * Never drop the header on the same frame as the target changes to hidden. */
+internal fun browserChipStripComposed(currentMode: Int, targetMode: Int): Boolean =
+    currentMode != BROWSER_CHIP_MODE_HIDDEN || targetMode != BROWSER_CHIP_MODE_HIDDEN
+
+/** Root empty states use the same scrolling host as populated and loading states.
+ * Parent rows, Sift headers and explicit access errors retain their inline/blocked layouts. */
+internal fun browserCenteredEmptyLayout(
+    hasItems: Boolean,
+    hasParent: Boolean,
+    hasSift: Boolean,
+    hasAccessIssue: Boolean
+): Boolean = !hasItems && !hasParent && !hasSift && !hasAccessIssue
+
+internal data class BrowserSizeCaption(val text: String?, val calculating: Boolean) {
+    // New byte counts update in place; only the phase (or visibility) should animate.
+    val motionKey: Int
+        get() = when {
+            text == null -> 0
+            calculating -> 1
+            else -> 2
+        }
+}
