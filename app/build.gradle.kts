@@ -2,6 +2,7 @@ import java.io.File
 import java.util.Properties
 import org.gradle.api.file.DirectoryProperty
 import org.gradle.api.tasks.OutputDirectory
+import org.gradle.api.tasks.testing.Test
 
 plugins {
     alias(libs.plugins.android.application)
@@ -19,6 +20,9 @@ val ephemeralDebugKeystore = if (fdroidBuild) null else envValue("KARCHIVER_DEBU
 // This flag controls a read-only estimate, not extraction or beta mode.
 val bridgeSpaceCheck = providers.gradleProperty("karchiver.bridgeSpaceCheck")
     .map { it.toBooleanStrict() }.orElse(true)
+// Coverage instruments host unit-test code only; normal APK builds are unchanged.
+val unitCoverage = providers.gradleProperty("karchiver.unitCoverage")
+    .map { it.toBooleanStrict() }.orElse(false).get()
 val testMode = providers.gradleProperty("karchiver.testMode")
     .map { it.toBooleanStrict() }.orElse(false).get()
 // Isolated, live-code device testing must never replace the installed production app.
@@ -123,6 +127,7 @@ android {
             }
             isMinifyEnabled = false
             isShrinkResources = false
+            enableUnitTestCoverage = unitCoverage
             (signingConfigs.findByName("debugEphemeral") ?: signingConfigs.getByName("debug"))
                 .let { signingConfig = it }
         }
@@ -151,12 +156,28 @@ android {
     lint {
         abortOnError = true
         checkReleaseBuilds = true
-        disable += setOf(
+        // Existing non-security localization findings remain visible in
+        // reports while their separate migration is pending.
+        warning += setOf(
             "LocalContextGetResourceValueCall",
             "NonObservableLocale",
             "ImpliedQuantity",
-            "NotificationPermission",
         )
+        error += "NotificationPermission"
+    }
+}
+
+// A Linux host .so is not an Android ABI library. CI supplies its own
+// explicitly built host library so native-dependent JVM tests cannot
+// silently skip simply because the APK contains only Android binaries.
+providers.gradleProperty("karchiver.hostNativeDir").orNull?.let { path ->
+    val hostDirectory = file(path)
+    val hostLibrary = File(hostDirectory, "libkarchiver_rs.so")
+    require(hostLibrary.isFile) { "Requested Linux host JNI library is missing" }
+    tasks.withType<Test>().configureEach {
+        inputs.file(hostLibrary).withPathSensitivity(PathSensitivity.NONE)
+        systemProperty("java.library.path", hostDirectory.absolutePath)
+        systemProperty("karchiver.requireHostNative", "true")
     }
 }
 

@@ -10,6 +10,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeFalse
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -266,6 +267,10 @@ class FileSystemRepositoryAuditFixesTest {
 
     @Test
     fun archiveOps_withoutNativeLibrary_failWithNativeEngineUnavailable() = runBlocking {
+        if (System.getProperty("karchiver.requireHostNative") == "true") {
+            assumeFalse("This contract is tested in the separate no-native JVM run", RustBridge.isLoaded())
+        }
+        assertFalse("The no-native JVM run must not load JNI", RustBridge.isLoaded())
         val dir = tmp.newFolder("no_native")
         val src = File(dir, "a.txt").apply { writeText("hello") }
         val zip = File(dir, "out.zip")

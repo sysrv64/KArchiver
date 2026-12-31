@@ -79,6 +79,7 @@ jobs:
           expected_name=$(sed -n 's/^[[:space:]]*versionName = "\([^"]*\)"$/\1/p' app/build.gradle.kts)
           test -n "$expected_code" && test -n "$expected_name"
           grep -F "package: name='com.kerneldroid.karchiver' versionCode='$expected_code' versionName='$expected_name'" "$RUNNER_TEMP/apk-badging.txt"
+          python3 .github/scripts/check-apk-permissions.py --aapt2 "$tools/aapt2" "$apk"
           python3 fdroid/compare-apks.py --validate "$apk"
           if "$tools/apksigner" verify "$apk" >/dev/null 2>&1; then
             echo "::error::Expected unsigned APK"

@@ -154,6 +154,11 @@ jobs:
           chmod +x ./gradlew
           ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest -x cargoBuild --no-daemon -x lint --stacktrace
 
+      - name: Require exact compiled manifest permission policy
+        run: |
+          python3 .github/scripts/check-apk-permissions.py \
+            --aapt2 "$ANDROID_SDK_ROOT/build-tools/37.0.0/aapt2" app/build/outputs/apk/debug/app-debug.apk
+
       - name: Upload APKs for emulator job
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -169,7 +174,7 @@ jobs:
     name: Emulator (${{ inputs.emulator_mode || 'real' }} / API ${{ inputs.api_level || '34' }} / ${{ inputs.task || 'all' }})
     needs: build-apks
     permissions:
-      contents: write
+      contents: read
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
@@ -180,7 +185,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
+          persist-credentials: false
 
       - name: Download built APKs
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -284,13 +289,68 @@ jobs:
           path: build/androidTest-logcat.txt
           if-no-files-found: ignore
 
-      - name: Commit updated screenshots to repository
-        if: >
-          steps.profile.outputs.runner_mode != 'functional' &&
-          (inputs.commit_screenshots == true) &&
-          github.event_name != 'pull_request'
+  commit-screenshots:
+    name: Commit explicitly requested screenshots
+    needs: emulator-run
+    if: >-
+      needs.emulator-run.result == 'success' && inputs.commit_screenshots == true &&
+      inputs.task != 'tests' && github.event_name != 'pull_request' &&
+      github.repository == 'sysrv64/KArchiver' &&
+      (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master' || github.ref == 'refs/heads/dev')
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      EMULATOR_MODE: ${{ inputs.emulator_mode || 'real' }}
+      API_LEVEL: ${{ inputs.api_level || '34' }}
+      UI_THEME: ${{ inputs.theme || 'dark' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: karchiver-screenshots-${{ env.EMULATOR_MODE }}-api${{ env.API_LEVEL }}-${{ env.UI_THEME }}
+          path: incoming-screenshots
+
+      - name: Validate and copy only expected WebP screenshots
         run: |
-          set -e
+          python3 - <<'PY'
+          from pathlib import Path
+          import shutil
+          incoming = Path("incoming-screenshots")
+          expected = {
+              "01_browser.webp", "02_settings.webp", "03_drawer.webp", "04_compress_dialog.webp",
+              "05_browser_grid.webp", "06_extract_dialog.webp", "07_home.webp", "08_recents.webp",
+          }
+          files = {path.name: path for path in incoming.iterdir()}
+          if files.keys() != expected:
+              raise SystemExit("Unexpected or missing screenshot names")
+          target = Path("screenshots")
+          if target.is_symlink():
+              raise SystemExit("Unexpected symlink at screenshots destination")
+          target.mkdir(exist_ok=True)
+          for name, path in files.items():
+              if path.is_symlink() or not path.is_file() or path.stat().st_size > 16 * 1024 * 1024:
+                  raise SystemExit(f"Invalid screenshot: {name}")
+              with path.open("rb") as stream:
+                  header = stream.read(12)
+              if header[:4] != b"RIFF" or header[8:12] != b"WEBP":
+                  raise SystemExit(f"Not a WebP file: {name}")
+              destination = target / name
+              if destination.is_symlink():
+                  raise SystemExit(f"Unexpected destination symlink: {name}")
+              shutil.copyfile(path, destination)
+          PY
+
+      - name: Commit updated screenshots
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -A screenshots/
@@ -299,5 +359,6 @@ jobs:
             exit 0
           fi
           git commit -m "chore(ci): update UI screenshots from emulator (${EMULATOR_MODE}, API ${API_LEVEL}, ${UI_THEME})"
+          gh auth setup-git --hostname github.com
           git pull --rebase origin "${GITHUB_REF_NAME}"
           git push origin "HEAD:${GITHUB_REF_NAME}"

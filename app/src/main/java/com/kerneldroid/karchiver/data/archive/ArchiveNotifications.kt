@@ -60,10 +60,6 @@ internal object ArchiveNotifications {
         }
     }
 
-    fun canPostNotifications(context: Context): Boolean =
-        Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
-            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
-
     fun buildAggregateNotification(context: Context): Notification {
         val active = TaskManager.tasks.value.filter { it.isActive }
         val count = active.size
@@ -112,7 +108,10 @@ internal object ArchiveNotifications {
     }
 
     fun updateAggregateNotification(context: Context, foregroundStarted: Boolean) {
-        if (!foregroundStarted || !canPostNotifications(context)) return
+        if (!foregroundStarted) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) return
         try {
             val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             manager.notify(ArchiveService.NOTIFICATION_ID, buildAggregateNotification(context))
@@ -122,7 +121,9 @@ internal object ArchiveNotifications {
     }
 
     fun postCompletionNotification(context: Context, spec: OpSpec, outcome: OpOutcome) {
-        if (!canPostNotifications(context)) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) return
         ensureChannels(context)
         val title = TaskManager.tasks.value.firstOrNull { it.id == spec.taskId }?.title
             ?: spec.label

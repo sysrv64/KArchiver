@@ -12,6 +12,11 @@ import org.junit.rules.TemporaryFolder
 class MoltNativeMetadataTest {
     @get:Rule val tmp = TemporaryFolder()
 
+    @Test fun configuredHostLibraryMustActuallyLoad() {
+        assumeTrue(System.getProperty("karchiver.requireHostNative") == "true")
+        assertTrue("CI requested the host JNI library: " + RustBridge.loadError, RustBridge.isLoaded())
+    }
+
     @Test fun xzIndexRoundTripsTheIndependentCheckedFixture() {
         assumeTrue(RustBridge.isLoaded())
         // The footer/index of the stock XZ frame in MoltTarFrameTest.

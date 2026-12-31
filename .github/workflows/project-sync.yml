@@ -3,9 +3,9 @@ name: Project Sync & PR Labels
 on:
   issues:
     types: [opened, reopened, transferred]
-  # Reads only PR title/node_id metadata via env; never checks out or executes PR code.
-  pull_request_target: # zizmor: ignore[dangerous-triggers]
-    types: [opened, reopened, edited, ready_for_review]
+  # Default-branch reconciliation handles fork PRs without a privileged PR trigger.
+  schedule:
+    - cron: '15,45 * * * *'
   workflow_dispatch:
     inputs:
       sync_open:
@@ -16,76 +16,80 @@ on:
 permissions: {}
 
 concurrency:
-  group: project-sync-${{ github.event_name }}-${{ github.event.issue.number || github.event.pull_request.number || github.ref }}
+  group: project-sync-${{ github.repository }}
   cancel-in-progress: false
 
 jobs:
   label-pr:
-    name: Auto-label Pull Request
-    if: github.event_name == 'pull_request_target'
+    name: Reconcile labels on open pull requests
+    if: >-
+      github.repository == 'sysrv64/KArchiver' &&
+      github.ref_name == github.event.repository.default_branch &&
+      (github.event_name == 'schedule' ||
+       (github.event_name == 'workflow_dispatch' && inputs.sync_open == true))
     permissions:
       pull-requests: write
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
-      - name: Apply PR-only type label from conventional title
+      - name: Apply missing PR-only labels from conventional titles
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          PR_TITLE: ${{ github.event.pull_request.title }}
           REPO: ${{ github.repository }}
         run: |
           python3 - <<'PY'
-          import os, re, subprocess, sys
+          import json, os, re, subprocess
 
-          title = os.environ["PR_TITLE"].strip()
-          pr_num = os.environ["PR_NUMBER"]
           repo = os.environ["REPO"]
-
-          labels = []
-          m = re.match(r"^([a-zA-Z]+)(?:\([^)]*\))?(!)?\s*:", title)
-          if m:
-              kind = m.group(1).lower()
-              breaking = bool(m.group(2))
-              mapping = {
-                  "feat": "pr: feature",
-                  "feature": "pr: feature",
-                  "fix": "pr: fix",
-                  "bugfix": "pr: fix",
-                  "perf": "pr: refactor",
-                  "refactor": "pr: refactor",
-                  "docs": "pr: docs",
-                  "ci": "pr: ci",
-                  "build": "pr: ci",
-                  "chore": "pr: ci",
-                  "test": "pr: ci",
-              }
-              if kind in mapping:
-                  labels.append(mapping[kind])
-              if breaking:
-                  labels.append("pr: breaking")
-
-          if not labels:
-              print(f"No conventional prefix matched for PR #{pr_num}: {title!r}")
-              sys.exit(0)
-
-          for label in labels:
-              res = subprocess.run(
-                  ["gh", "pr", "edit", pr_num, "-R", repo, "--add-label", label],
-                  text=True,
-                  capture_output=True,
-              )
-              if res.returncode == 0:
-                  print(f"Applied label {label!r} to PR #{pr_num}")
-              else:
-                  print(f"WARN: could not add label {label!r}: {res.stderr.strip()}", file=sys.stderr)
+          pages = json.loads(subprocess.check_output(
+              ["gh", "api", "--paginate", "--slurp",
+               f"repos/{repo}/pulls?state=open&per_page=100"],
+              text=True, timeout=60,
+          ))
+          mapping = {
+              "feat": "pr: feature",
+              "feature": "pr: feature",
+              "fix": "pr: fix",
+              "bugfix": "pr: fix",
+              "perf": "pr: refactor",
+              "refactor": "pr: refactor",
+              "docs": "pr: docs",
+              "ci": "pr: ci",
+              "build": "pr: ci",
+              "chore": "pr: ci",
+              "test": "pr: ci",
+          }
+          for page in pages:
+              for pr in page:
+                  number = str(int(pr["number"]))
+                  match = re.match(r"^([a-zA-Z]+)(?:\([^)]*\))?(!)?\s*:", pr["title"].strip())
+                  if not match:
+                      continue
+                  labels = set()
+                  if label := mapping.get(match[1].lower()):
+                      labels.add(label)
+                  if match[2]:
+                      labels.add("pr: breaking")
+                  labels -= {label["name"] for label in pr["labels"]}
+                  for label in sorted(labels):
+                      subprocess.run(
+                          ["gh", "pr", "edit", number, "-R", repo, "--add-label", label],
+                          check=True, timeout=30,
+                      )
           PY
 
   add-to-android-project:
     name: Add to AndroidProject Kanban
+    if: >-
+      github.repository == 'sysrv64/KArchiver' &&
+      github.ref_name == github.event.repository.default_branch &&
+      (github.event_name == 'issues' || github.event_name == 'schedule' ||
+       (github.event_name == 'workflow_dispatch' && inputs.sync_open == true))
     permissions:
       issues: read
       pull-requests: read
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Sync Issue/PR to personal AndroidProject
         env:
@@ -96,8 +100,7 @@ jobs:
           PROJECT_NUMBER: ${{ vars.ANDROID_PROJECT_NUMBER || '' }}
           EVENT_NAME: ${{ github.event_name }}
           SYNC_OPEN: ${{ inputs.sync_open || 'false' }}
-          ITEM_NODE_ID: ${{ github.event.issue.node_id || github.event.pull_request.node_id || '' }}
-          IS_PR: ${{ github.event_name == 'pull_request_target' }}
+          ITEM_NODE_ID: ${{ github.event.issue.node_id || '' }}
           REPO: ${{ github.repository }}
         run: |
           python3 - <<'PY'
@@ -107,9 +110,9 @@ jobs:
           event_name = os.environ["EVENT_NAME"]
           if not token:
               msg = (
-                  "Secret PROJECT_TOKEN is not configured. Create a GitHub PAT with `project` "
-                  "(and `repo` for private repos) scope and add it as repository secret PROJECT_TOKEN "
-                  "so Issues and PRs can be added to personal project AndroidProject."
+                  "Secret PROJECT_TOKEN is not configured. Use a token with the minimum "
+                  "project-write and repository-read authorization required to update AndroidProject; "
+                  "store it only as repository secret PROJECT_TOKEN."
               )
               print(f"::warning::{msg}")
               summary = os.environ.get("GITHUB_STEP_SUMMARY")
@@ -124,11 +127,13 @@ jobs:
                   env["GH_TOKEN"] = os.environ["REPO_TOKEN"]
               cmd = ["gh", "api", "graphql", "-f", f"query={query}"]
               for k, v in variables.items():
+                  if v is None:
+                      continue
                   if isinstance(v, int):
                       cmd.extend(["-F", f"{k}={v}"])
                   else:
                       cmd.extend(["-f", f"{k}={v}"])
-              res = subprocess.run(cmd, env=env, text=True, capture_output=True)
+              res = subprocess.run(cmd, env=env, text=True, capture_output=True, timeout=45)
               if res.returncode != 0:
                   raise RuntimeError(f"GraphQL failed: {res.stderr.strip() or res.stdout.strip()}")
               data = json.loads(res.stdout)
@@ -272,29 +277,74 @@ jobs:
                       )
                       print(f"Assigned initial Kanban status option {opt_id} to item {item_id}")
 
-          if event_name == "workflow_dispatch" and os.environ.get("SYNC_OPEN") == "true":
+          # Check membership before the scheduled backfill. Do not overwrite
+          # existing status fields or repeatedly mutate items already in the project.
+          def existing_content_ids() -> set[str]:
+              result = set()
+              cursor = None
+              while True:
+                  data = gql(
+                      """
+                      query($id: ID!, $cursor: String) {
+                        node(id: $id) {
+                          ... on ProjectV2 {
+                            items(first: 100, after: $cursor) {
+                              pageInfo { hasNextPage endCursor }
+                              nodes { content { ... on Issue { id } ... on PullRequest { id } } }
+                            }
+                          }
+                        }
+                      }
+                      """,
+                      {"id": project_id, "cursor": cursor},
+                  )
+                  items = data["node"]["items"]
+                  result.update(
+                      node["content"]["id"]
+                      for node in items["nodes"]
+                      if node and node.get("content") and node["content"].get("id")
+                  )
+                  if not items["pageInfo"]["hasNextPage"]:
+                      return result
+                  cursor = items["pageInfo"]["endCursor"]
+                  if not cursor:
+                      raise RuntimeError("Project pagination returned a missing cursor")
+
+          existing = existing_content_ids()
+          if event_name == "schedule" or (
+              event_name == "workflow_dispatch" and os.environ.get("SYNC_OPEN") == "true"
+          ):
               repo_owner, repo_name = os.environ["REPO"].split("/", 1)
-              open_data = gql(
-                  """
-                  query($owner: String!, $name: String!) {
-                    repository(owner: $owner, name: $name) {
-                      issues(states: OPEN, first: 100) { nodes { id number } }
-                      pullRequests(states: OPEN, first: 100) { nodes { id number } }
-                    }
-                  }
-                  """,
-                  {"owner": repo_owner, "name": repo_name},
-                  use_repo_token=True,
-              )
-              repo_obj = open_data["repository"]
-              for issue in repo_obj["issues"]["nodes"]:
-                  add_item(issue["id"], is_pr=False)
-              for pr in repo_obj["pullRequests"]["nodes"]:
-                  add_item(pr["id"], is_pr=True)
+              for kind, is_pr in (("issues", False), ("pullRequests", True)):
+                  cursor = None
+                  while True:
+                      # The field name is one of the two hardcoded values above.
+                      open_data = gql(
+                          f"""
+                          query($owner: String!, $name: String!, $cursor: String) {{
+                            repository(owner: $owner, name: $name) {{
+                              {kind}(states: OPEN, first: 100, after: $cursor) {{
+                                nodes {{ id }}
+                                pageInfo {{ hasNextPage endCursor }}
+                              }}
+                            }}
+                          }}
+                          """,
+                          {"owner": repo_owner, "name": repo_name, "cursor": cursor},
+                          use_repo_token=True,
+                      )
+                      connection = open_data["repository"][kind]
+                      for item in connection["nodes"]:
+                          if item["id"] not in existing:
+                              add_item(item["id"], is_pr=is_pr)
+                              existing.add(item["id"])
+                      if not connection["pageInfo"]["hasNextPage"]:
+                          break
+                      cursor = connection["pageInfo"]["endCursor"]
+                      if not cursor:
+                          raise RuntimeError("Repository pagination returned a missing cursor")
           else:
               node_id = os.environ.get("ITEM_NODE_ID", "").strip()
-              if not node_id:
-                  print("No issue or PR node_id in event payload; nothing to sync.")
-                  sys.exit(0)
-              add_item(node_id, is_pr=os.environ.get("IS_PR", "").lower() == "true")
+              if node_id and node_id not in existing:
+                  add_item(node_id, is_pr=False)
           PY
