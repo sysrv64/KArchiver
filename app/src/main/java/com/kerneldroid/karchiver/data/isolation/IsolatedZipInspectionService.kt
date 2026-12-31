@@ -1,5 +1,6 @@
 package com.kerneldroid.karchiver.data.isolation
 
+import android.annotation.TargetApi
 import android.app.Service
 import android.content.Intent
 import android.os.Binder
@@ -9,12 +10,12 @@ import android.os.Handler
 import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.os.Process
+import android.os.SharedMemory
+import android.system.OsConstants
 import com.kerneldroid.karchiver.data.RustBridge
-import com.kerneldroid.karchiver.data.parsePreviewJson
-import java.io.BufferedOutputStream
 import java.util.concurrent.atomic.AtomicBoolean
 
-/** One short-lived private worker, with an isolated Android UID and no path-based API. */
+/** One short-lived private worker with an isolated UID; no path-based parser API. */
 class IsolatedZipInspectionService : Service() {
     private val used = AtomicBoolean(false)
     private val watchdog = Handler(Looper.getMainLooper())
@@ -26,52 +27,49 @@ class IsolatedZipInspectionService : Service() {
 
     private fun ownerCalling(): Boolean = isolated() && Binder.getCallingUid() == applicationInfo.uid
 
+    @TargetApi(29)
     private val endpoint = object : IIsolatedZipInspection.Stub() {
-        override fun inspect(archive: ParcelFileDescriptor?, resultPipe: ParcelFileDescriptor?) {
-            if (!ownerCalling() || archive == null || resultPipe == null || !used.compareAndSet(false, true)) {
+        override fun inspect(
+            archive: ParcelFileDescriptor?,
+            nameHint: String?,
+            password: ByteArray?,
+            callback: IArchiveInspectionCallback?
+        ) {
+            if (!ownerCalling()) {
                 runCatching { archive?.close() }
-                runCatching { resultPipe?.close() }
+                password?.fill(0)
                 return
             }
-            // The Binder transaction has transferred descriptor ownership. Do not retain
-            // either descriptor on the service's main or Binder thread.
-            watchdog.postDelayed(terminate, 30_000L)
+            if (archive == null || nameHint == null || password == null || callback == null ||
+                !ArchiveInspectionPolicy.acceptsNameHint(nameHint) ||
+                password.size > ArchiveInspectionPolicy.MAX_PASSWORD_BYTES ||
+                !used.compareAndSet(false, true)
+            ) {
+                runCatching { archive?.close() }
+                password?.fill(0)
+                runCatching { callback?.onResult(ArchiveInspectionStatus.INVALID.code, null) }
+                return
+            }
+
+            // Keep the watchdog until destruction, even if a client accepts the
+            // callback but never unbinds. No persistent parser process or cache.
+            watchdog.postDelayed(terminate, ArchiveInspectionPolicy.TIMEOUT_MS)
             try {
                 Thread({
                     try {
-                        archive.use { source ->
-                            resultPipe.use resultUse@ { result ->
-                                try {
-                                    val before = ZipInspectionDescriptor.readOnlyRegular(source)
-                                        ?: return@resultUse
-                                    if (!ZipInspectionDescriptor.writeOnlyPipe(result) ||
-                                        !ZipInspectionDescriptor.admitted(source.fileDescriptor, before) ||
-                                        !RustBridge.isLoaded()) return@resultUse
-                                    val json = RustBridge.inspectSingleZipFd(source.fd)
-                                    // Native result is created only in this process; the main app never
-                                    // parses an unconstrained response from a worker.
-                                    if (json.length > ClassicZipInspectionPolicy.MAX_RESULT_BYTES) return@resultUse
-                                    val listing = parsePreviewJson(json)
-                                    val after = ZipInspectionDescriptor.readOnlyRegular(source)
-                                        ?: return@resultUse
-                                    if (!ZipInspectionDescriptor.unchanged(before, after)) return@resultUse
-                                    BufferedOutputStream(ParcelFileDescriptor.AutoCloseOutputStream(result)).use {
-                                        ZipInspectionWire.write(it, Process.myUid(), listing)
-                                    }
-                                } catch (_: Exception) {
-                                    // Closing the pipe signals an incomplete/failed request. Never
-                                    // disclose parser errors, paths, or contents through IPC.
-                                }
-                            }
-                        }
+                        archive.use { runInspection(it, nameHint, password, callback) }
+                    } catch (_: Exception) {
+                        sendFailure(callback)
+                    } catch (_: LinkageError) {
+                        sendFailure(callback)
                     } finally {
-                        watchdog.removeCallbacks(terminate)
+                        password.fill(0)
                     }
-                }, "isolated-zip-inspection").start()
+                }, "isolated-archive-inspection").start()
             } catch (_: Exception) {
-                watchdog.removeCallbacks(terminate)
                 runCatching { archive.close() }
-                runCatching { resultPipe.close() }
+                password.fill(0)
+                sendFailure(callback)
             }
         }
 
@@ -80,13 +78,65 @@ class IsolatedZipInspectionService : Service() {
         }
     }
 
-    override fun onBind(intent: Intent?): IBinder? = endpoint.takeIf { isolated() }
+    @TargetApi(29)
+    private fun runInspection(
+        archive: ParcelFileDescriptor,
+        nameHint: String,
+        password: ByteArray,
+        callback: IArchiveInspectionCallback
+    ) {
+        val before = ZipInspectionDescriptor.readOnlyRegular(archive)
+        if (before == null) {
+            password.fill(0)
+            callback.onResult(ArchiveInspectionStatus.INVALID.code, null)
+            return
+        }
+        if (!RustBridge.isLoaded()) {
+            password.fill(0)
+            sendFailure(callback)
+            return
+        }
+        // Shared memory is allocated once; the native serializer writes directly
+        // to it. Untouched pages need not become resident. No JSON/JNI String
+        // or duplicate full-result byte array is created in the worker.
+        SharedMemory.create("archive-inspection", ArchiveInspectionPolicy.MAX_RESULT_BYTES).use { memory ->
+            check(memory.setProtect(OsConstants.PROT_READ or OsConstants.PROT_WRITE))
+            val mapping = memory.mapReadWrite()
+            val result = try {
+                RustBridge.inspectArchiveFd(archive.fd, nameHint, password, mapping)
+            } finally {
+                password.fill(0)
+                SharedMemory.unmap(mapping)
+            }
+            val after = ZipInspectionDescriptor.readOnlyRegular(archive)
+            if (after == null || !ZipInspectionDescriptor.unchanged(before, after)) {
+                callback.onResult(ArchiveInspectionStatus.INVALID.code, null)
+            } else if (result in ArchiveInspectionWire.HEADER_BYTES..ArchiveInspectionPolicy.MAX_RESULT_BYTES) {
+                // Drop the writable mapping BEFORE reducing protection. Android
+                // does not revoke rights on mappings already created.
+                check(memory.setProtect(OsConstants.PROT_READ))
+                callback.onResult(result, memory)
+            } else {
+                callback.onResult(
+                    ArchiveInspectionStatus.fromCode(result)?.code ?: ArchiveInspectionStatus.FAILED.code,
+                    null
+                )
+            }
+        }
+    }
+
+    @TargetApi(29)
+    private fun sendFailure(callback: IArchiveInspectionCallback) {
+        runCatching { callback.onResult(ArchiveInspectionStatus.FAILED.code, null) }
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = if (isolated()) endpoint else null
 
     override fun onDestroy() {
         super.onDestroy()
         watchdog.removeCallbacks(terminate)
-        // A native parser need not observe coroutine cancellation. Only this explicitly
-        // isolated worker, never the application process, is terminated on unbind.
+        // Native parsing need not observe coroutine cancellation. Kill only the
+        // isolated worker, never the application's main process.
         if (isolated()) Process.killProcess(Process.myPid())
     }
 }

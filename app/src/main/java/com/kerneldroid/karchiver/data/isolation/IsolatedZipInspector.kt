@@ -1,43 +1,35 @@
 package com.kerneldroid.karchiver.data.isolation
 
+import android.annotation.TargetApi
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
+import android.os.Binder
 import android.os.Build
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import android.os.Process
+import android.os.SharedMemory
 import android.os.SystemClock
-import android.system.ErrnoException
-import android.system.Os
 import android.system.OsConstants
-import android.system.StructPollfd
 import com.kerneldroid.karchiver.data.PreviewListing
+import com.kerneldroid.karchiver.data.withWipedPasswordChars
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
-import java.io.BufferedInputStream
-import java.io.File
-import java.io.FileDescriptor
-import java.io.IOException
-import java.io.InputStream
-import java.nio.file.Files
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.CoroutineContext
 
-internal class IsolatedInspectionException : SecurityException("Isolated ZIP inspection failed; no unsafe retry")
-
-/** The app passes only a read-only descriptor for an already accessible local archive. */
+/** FD-only metadata inspection. Route selection and descriptor acquisition belong to the caller. */
 internal object IsolatedZipInspector {
-    private const val TIMEOUT_MS = 30_000L
-    private val operation = Mutex()
+    private val queue = ArchiveInspectionQueue()
 
     @Volatile
     private var appContext: Context? = null
@@ -48,157 +40,196 @@ internal object IsolatedZipInspector {
         }
     }
 
-    /** Null denotes only an unselected format/route, not a failed isolated worker. */
-    suspend fun tryInspect(file: File): PreviewListing? {
-        if (Build.VERSION.SDK_INT < 29) return null
-        val context = appContext ?: return null
-        if (!file.extension.equals("zip", ignoreCase = true)) return null
-        return operation.withLock {
-            withContext(Dispatchers.IO) {
-                val source = openCandidate(file) ?: return@withContext null
-                source.use { fd ->
-                    val before = try {
-                        ZipInspectionDescriptor.readOnlyRegular(fd)?.takeIf {
-                            ZipInspectionDescriptor.admitted(fd.fileDescriptor, it)
-                        }
-                    } catch (_: Exception) { null } ?: return@withContext null
-                    currentCoroutineContext().ensureActive()
-                    val listing = inspectSelected(context, fd)
-                    val after = try { ZipInspectionDescriptor.readOnlyRegular(fd) } catch (_: Exception) { null }
-                    if (after == null || !ZipInspectionDescriptor.unchanged(before, after)) {
-                        throw IsolatedInspectionException()
-                    }
-                    listing
-                }
-            }
+    /**
+     * Inspect an already authorized, seekable regular file through a borrowed
+     * read-only descriptor. The caller retains ownership of [pfd] but must not
+     * use its shared file offset concurrently with this request.
+     * Once selected, any failure is terminal; never retry in the main process.
+     */
+    suspend fun inspectDescriptor(
+        pfd: ParcelFileDescriptor,
+        nameHint: String,
+        password: CharArray?
+    ): PreviewListing {
+        if (Build.VERSION.SDK_INT < 29) throw IsolatedInspectionException(ArchiveInspectionStatus.UNSUPPORTED)
+        val context = appContext ?: throw IsolatedInspectionException()
+        if (!ArchiveInspectionPolicy.acceptsNameHint(nameHint)) {
+            throw IsolatedInspectionException(ArchiveInspectionStatus.INVALID)
         }
-    }
+        if (!ArchiveInspectionPolicy.acceptsPasswordLength(password)) {
+            throw IsolatedInspectionException(ArchiveInspectionStatus.LIMIT)
+        }
 
-    @android.annotation.TargetApi(29)
-    private suspend fun openCandidate(file: File): ParcelFileDescriptor? {
+        // At most one active worker and one waiting request; no encoded
+        // credential or duplicated FD is held by the waiter. The timeout starts
+        // here, not after acquiring the mutex.
+        val deadline = SystemClock.elapsedRealtime() + ArchiveInspectionPolicy.TIMEOUT_MS
         try {
-            val parent = file.parentFile ?: return null
-            // Preserve path-based split ZIP discovery. An unreadable sibling directory
-            // is not eligible for the first isolated route.
-            Files.newDirectoryStream(parent.toPath()).use { children ->
-                var count = 0
-                for (child in children) {
-                    currentCoroutineContext().ensureActive()
-                    if (++count > 100_000 ||
-                        ClassicZipInspectionPolicy.isClassicSibling(file.name, child.fileName.toString())
-                    ) return null
+            return withTimeout(ArchiveInspectionPolicy.TIMEOUT_MS) {
+                queue.withRequest {
+                    withContext(Dispatchers.IO) {
+                        checkDeadline(deadline)
+                        ParcelFileDescriptor.dup(pfd.fileDescriptor).use { source ->
+                            val before = ZipInspectionDescriptor.readOnlyRegular(source)
+                                ?: throw IsolatedInspectionException(ArchiveInspectionStatus.INVALID)
+                            val listing = inspectSelected(context, source, nameHint, password, deadline)
+                            val after = ZipInspectionDescriptor.readOnlyRegular(source)
+                            val original = ZipInspectionDescriptor.readOnlyRegular(pfd)
+                            if (after == null || original == null ||
+                                !ZipInspectionDescriptor.unchanged(before, after) ||
+                                !ZipInspectionDescriptor.unchanged(before, original)
+                            ) throw IsolatedInspectionException(ArchiveInspectionStatus.INVALID)
+                            checkDeadline(deadline)
+                            listing
+                        }
+                    }
                 }
-            }
-            val fd = Os.open(file.absolutePath,
-                OsConstants.O_RDONLY or OsConstants.O_NOFOLLOW or OsConstants.O_NONBLOCK or OsConstants.O_CLOEXEC, 0)
-            try {
-                return ParcelFileDescriptor.dup(fd)
-            } finally {
-                Os.close(fd)
             }
         } catch (cancelled: CancellationException) {
+            if (cancelled is TimeoutCancellationException &&
+                currentCoroutineContext().isActiveForInspection()) throw IsolatedInspectionException()
             throw cancelled
+        } catch (typed: IsolatedInspectionException) {
+            throw typed
         } catch (_: Exception) {
-            return null
+            throw IsolatedInspectionException()
         }
     }
 
-    @android.annotation.TargetApi(29)
-    private suspend fun inspectSelected(context: Context, archive: ParcelFileDescriptor): PreviewListing {
-        val deadline = SystemClock.elapsedRealtime() + TIMEOUT_MS
+    private suspend fun checkDeadline(deadline: Long) {
+        currentCoroutineContext().ensureActive()
+        if (SystemClock.elapsedRealtime() >= deadline) throw IsolatedInspectionException()
+    }
+
+    @TargetApi(29)
+    private suspend fun inspectSelected(
+        context: Context,
+        archive: ParcelFileDescriptor,
+        nameHint: String,
+        password: CharArray?,
+        deadline: Long
+    ): PreviewListing {
         val service = CompletableDeferred<IIsolatedZipInspection>()
+        val reply = CompletableDeferred<ByteArray>()
+        val accepted = AtomicBoolean(false)
+        val closed = AtomicBoolean(false)
+
+        fun failed() {
+            val failure = IsolatedInspectionException()
+            service.completeExceptionally(failure)
+            reply.completeExceptionally(failure)
+        }
+
         val connection = object : ServiceConnection {
             override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
                 val endpoint = IIsolatedZipInspection.Stub.asInterface(binder)
-                if (endpoint == null) service.completeExceptionally(IsolatedInspectionException())
-                else service.complete(endpoint)
+                if (endpoint == null) failed() else service.complete(endpoint)
             }
-            override fun onServiceDisconnected(name: ComponentName?) {
-                service.completeExceptionally(IsolatedInspectionException())
-            }
-            override fun onBindingDied(name: ComponentName?) {
-                service.completeExceptionally(IsolatedInspectionException())
-            }
-            override fun onNullBinding(name: ComponentName?) {
-                service.completeExceptionally(IsolatedInspectionException())
+            override fun onServiceDisconnected(name: ComponentName?) = failed()
+            override fun onBindingDied(name: ComponentName?) = failed()
+            override fun onNullBinding(name: ComponentName?) = failed()
+        }
+
+        val callback = object : IArchiveInspectionCallback.Stub() {
+            override fun onResult(result: Int, memory: SharedMemory?) {
+                // The actual transaction sender is the authority, not a worker
+                // supplied UID in the metadata. On pre-34 Android the public
+                // UID classifier is unavailable; the explicitly isolated OS
+                // service binding and private one-shot callback are the boundary.
+                val uid = Binder.getCallingUid()
+                try {
+                    if (closed.get() || !accepted.compareAndSet(false, true)) return
+                    if (uid <= 0 || uid == Process.myUid() ||
+                        (Build.VERSION.SDK_INT >= 34 && !Process.isIsolatedUid(uid)) ||
+                        SystemClock.elapsedRealtime() >= deadline
+                    ) throw IsolatedInspectionException()
+                    if (result < 0) {
+                        if (memory != null) throw IsolatedInspectionException()
+                        throw IsolatedInspectionException(
+                            ArchiveInspectionStatus.fromCode(result) ?: ArchiveInspectionStatus.FAILED
+                        )
+                    }
+                    if (memory == null ||
+                        memory.size != ArchiveInspectionPolicy.MAX_RESULT_BYTES ||
+                        result !in ArchiveInspectionWire.HEADER_BYTES..ArchiveInspectionPolicy.MAX_RESULT_BYTES
+                    ) throw IsolatedInspectionException()
+
+                    // Close this handle in this callback no matter who wins
+                    // timeout/death/cancellation. No closable resource is ever
+                    // stored in a deferred. Do not parse live worker memory.
+                    check(memory.setProtect(OsConstants.PROT_READ))
+                    val mapped = memory.map(OsConstants.PROT_READ, 0, result)
+                    val snapshot = try {
+                        ByteArray(result).also { mapped.get(it) }
+                    } finally {
+                        SharedMemory.unmap(mapped)
+                    }
+                    reply.complete(snapshot)
+                } catch (typed: IsolatedInspectionException) {
+                    reply.completeExceptionally(typed)
+                } catch (_: Exception) {
+                    reply.completeExceptionally(IsolatedInspectionException())
+                } finally {
+                    runCatching { memory?.close() }
+                }
             }
         }
 
         var bound = false
         var endpoint: IIsolatedZipInspection? = null
+        var remote: IBinder? = null
+        val died = IBinder.DeathRecipient { failed() }
+        var linked = false
         var completed = false
         try {
-            return withTimeout(TIMEOUT_MS) {
-                bound = context.bindIsolatedService(
-                    Intent(context, IsolatedZipInspectionService::class.java),
-                    Context.BIND_AUTO_CREATE,
-                    "zip_" + UUID.randomUUID().toString().replace("-", ""),
-                    context.mainExecutor,
-                    connection
-                )
-                if (!bound) throw IsolatedInspectionException()
-                val worker = service.await()
-                endpoint = worker
-                val pipe = ParcelFileDescriptor.createPipe()
-                val reader = pipe[0]
-                val writer = pipe[1]
-                reader.use {
-                    writer.use {
-                        worker.inspect(archive, writer)
-                    }
-                    val stream = DeadlinePipeInputStream(reader.fileDescriptor, deadline, currentCoroutineContext())
-                    val reply = ZipInspectionWire.read(BufferedInputStream(stream))
-                    if (reply.workerUid == Process.myUid() ||
-                        (Build.VERSION.SDK_INT >= 34 && !Process.isIsolatedUid(reply.workerUid))
-                    ) throw IsolatedInspectionException()
-                    completed = true
-                    reply.listing
+            checkDeadline(deadline)
+            bound = context.bindIsolatedService(
+                Intent(context, IsolatedZipInspectionService::class.java),
+                Context.BIND_AUTO_CREATE,
+                "archive_" + UUID.randomUUID().toString().replace("-", ""),
+                context.mainExecutor,
+                connection
+            )
+            if (!bound) throw IsolatedInspectionException()
+            val worker = service.await()
+            checkDeadline(deadline)
+            endpoint = worker
+            val binder = worker.asBinder()
+            remote = binder
+            binder.linkToDeath(died, 0)
+            linked = true
+
+            withWipedPasswordChars(password) { bytes ->
+                if (bytes.size > ArchiveInspectionPolicy.MAX_PASSWORD_BYTES) {
+                    throw IsolatedInspectionException(ArchiveInspectionStatus.LIMIT)
                 }
+                worker.inspect(archive, nameHint, bytes, callback)
             }
+            val snapshot = reply.await()
+            val request = currentCoroutineContext()
+            fun checkRequest() {
+                request.ensureActive()
+                if (SystemClock.elapsedRealtime() >= deadline) throw IsolatedInspectionException()
+            }
+            // The parser only receives the private immutable snapshot.
+            val listing = ArchiveInspectionWire.read(snapshot, ::checkRequest)
+            checkRequest()
+            completed = true
+            return listing
         } catch (cancelled: CancellationException) {
-            // Timeout is a failed selected route, not a reason to retry in the main process.
-            if (cancelled is kotlinx.coroutines.TimeoutCancellationException &&
-                currentCoroutineContext().isActiveForInspection()) throw IsolatedInspectionException()
             throw cancelled
+        } catch (typed: IsolatedInspectionException) {
+            throw typed
         } catch (_: Exception) {
             throw IsolatedInspectionException()
         } finally {
+            closed.set(true)
             if (!completed) runCatching { endpoint?.cancel() }
+            if (linked) runCatching { remote?.unlinkToDeath(died, 0) }
             if (bound) runCatching { context.unbindService(connection) }
         }
     }
 
     private fun CoroutineContext.isActiveForInspection(): Boolean =
         this[kotlinx.coroutines.Job]?.isActive != false
-}
-
-/** A pipe read has an end-to-end time budget and observes cancellation even if the parser hangs. */
-private class DeadlinePipeInputStream(
-    private val fd: FileDescriptor,
-    private val deadline: Long,
-    private val context: CoroutineContext
-) : InputStream() {
-    private val one = ByteArray(1)
-
-    override fun read(): Int = if (read(one, 0, 1) < 0) -1 else one[0].toInt() and 255
-
-    override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
-        if (length == 0) return 0
-        val poll = StructPollfd().apply {
-            fd = this@DeadlinePipeInputStream.fd
-            events = OsConstants.POLLIN.toShort()
-        }
-        while (true) {
-            context.ensureActive()
-            val remaining = deadline - SystemClock.elapsedRealtime()
-            if (remaining <= 0) throw IOException("Inspection response timed out")
-            try {
-                if (Os.poll(arrayOf(poll), minOf(remaining, 200L).toInt()) == 0) continue
-                val n = Os.read(fd, buffer, offset, length)
-                return if (n == 0) -1 else n
-            } catch (error: ErrnoException) {
-                if (error.errno != OsConstants.EINTR) throw IOException("Inspection response unavailable")
-            }
-        }
-    }
 }

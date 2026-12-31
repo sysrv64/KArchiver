@@ -1,6 +1,5 @@
 //! Ordinary LZ4 frame input. The codec itself still validates data and checksums.
 
-use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read};
 use std::ops::Range;
 
@@ -22,16 +21,16 @@ enum Part {
 /// FrameDecoder's zero-sized read is ambiguous: it can mean an empty block,
 /// the end of a frame, or a missing next block header. Do not treat it as EOF
 /// until the complete EndMark and optional content checksum have been read.
-struct FrameInput {
-    source: BufReader<File>,
+struct FrameInput<R: Read> {
+    source: BufReader<R>,
     header: [u8; 19],
     pending: Range<usize>,
     flags: u8,
     part: Part,
 }
 
-impl FrameInput {
-    fn new(mut source: BufReader<File>) -> io::Result<Self> {
+impl<R: Read> FrameInput<R> {
+    fn new(mut source: BufReader<R>) -> io::Result<Self> {
         let mut header = [0; 19];
         source.read_exact(&mut header[..7])?;
         if header[..4] != FRAME_MAGIC {
@@ -57,7 +56,7 @@ impl FrameInput {
     }
 }
 
-impl Read for FrameInput {
+impl<R: Read> Read for FrameInput<R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         if buf.is_empty() {
             return Ok(0);
@@ -123,9 +122,9 @@ impl Read for FrameInput {
     }
 }
 
-struct Frames(Option<FrameDecoder<FrameInput>>);
+struct Frames<R: Read>(Option<FrameDecoder<FrameInput<R>>>);
 
-impl Read for Frames {
+impl<R: Read> Read for Frames<R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         if buf.is_empty() {
             return Ok(0);
@@ -153,7 +152,7 @@ impl Read for Frames {
     }
 }
 
-fn at_eof(source: &mut BufReader<File>) -> io::Result<bool> {
+fn at_eof<R: Read>(source: &mut BufReader<R>) -> io::Result<bool> {
     loop {
         match source.fill_buf() {
             Ok(bytes) => return Ok(bytes.is_empty()),
@@ -163,7 +162,7 @@ fn at_eof(source: &mut BufReader<File>) -> io::Result<bool> {
     }
 }
 
-pub(crate) fn open(mut source: BufReader<File>) -> io::Result<Box<dyn Read>> {
+pub(crate) fn open<R: Read + 'static>(mut source: BufReader<R>) -> io::Result<Box<dyn Read>> {
     at_eof(&mut source)?;
     if source.buffer().starts_with(&LEGACY_MAGIC) {
         // The old format intentionally has no EndMark. Preserve that reader.

@@ -214,6 +214,8 @@ fn resolve_split_segments(path: &Path) -> Result<Option<Vec<PathBuf>>> {
 enum SevenZSource {
     Single(BufReader<File>),
     Split(BufReader<ConcatReader>),
+    #[cfg(feature = "isolated-zip-inspection")]
+    Inspection(BufReader<super::inspection::InspectionReader>),
 }
 
 impl Read for SevenZSource {
@@ -221,6 +223,8 @@ impl Read for SevenZSource {
         match self {
             Self::Single(r) => r.read(buf),
             Self::Split(r) => r.read(buf),
+            #[cfg(feature = "isolated-zip-inspection")]
+            Self::Inspection(r) => r.read(buf),
         }
     }
 }
@@ -230,6 +234,8 @@ impl Seek for SevenZSource {
         match self {
             Self::Single(r) => r.seek(pos),
             Self::Split(r) => r.seek(pos),
+            #[cfg(feature = "isolated-zip-inspection")]
+            Self::Inspection(r) => r.seek(pos),
         }
     }
 }
@@ -321,15 +327,15 @@ fn validate_sevenz_folders(folders: &[Folder], limits: Option<&Limits>) -> Resul
         for coder in &folder.coders {
             let method = coder.method_id.as_slice();
             let coder_mem: u64 = if method == zesven::codec::method::PPMD {
-                let props = coder.properties.as_deref().ok_or_else(|| {
-                    ArchiveError::invalid("7z PPMd coder missing properties")
-                })?;
+                let props = coder
+                    .properties
+                    .as_deref()
+                    .ok_or_else(|| ArchiveError::invalid("7z PPMd coder missing properties"))?;
                 if props.len() < 5 {
                     return Err(ArchiveError::invalid("7z PPMd coder properties truncated"));
                 }
-                let mem_size = u64::from(u32::from_le_bytes([
-                    props[1], props[2], props[3], props[4],
-                ]));
+                let mem_size =
+                    u64::from(u32::from_le_bytes([props[1], props[2], props[3], props[4]]));
                 if mem_size > ppmd_cap {
                     return Err(ArchiveError::limit(format!(
                         "7z PPMd memory {mem_size} exceeds limit {ppmd_cap}"
@@ -337,9 +343,10 @@ fn validate_sevenz_folders(folders: &[Folder], limits: Option<&Limits>) -> Resul
                 }
                 mem_size
             } else if method == zesven::codec::method::LZMA {
-                let props = coder.properties.as_deref().ok_or_else(|| {
-                    ArchiveError::invalid("7z LZMA coder missing properties")
-                })?;
+                let props = coder
+                    .properties
+                    .as_deref()
+                    .ok_or_else(|| ArchiveError::invalid("7z LZMA coder missing properties"))?;
                 if props.len() < 5 {
                     return Err(ArchiveError::invalid("7z LZMA coder properties truncated"));
                 }
@@ -354,9 +361,10 @@ fn validate_sevenz_folders(folders: &[Folder], limits: Option<&Limits>) -> Resul
                 }
                 mem_bytes
             } else if method == zesven::codec::method::LZMA2 {
-                let props = coder.properties.as_deref().ok_or_else(|| {
-                    ArchiveError::invalid("7z LZMA2 coder missing properties")
-                })?;
+                let props = coder
+                    .properties
+                    .as_deref()
+                    .ok_or_else(|| ArchiveError::invalid("7z LZMA2 coder missing properties"))?;
                 if props.is_empty() {
                     return Err(ArchiveError::invalid("7z LZMA2 coder properties empty"));
                 }
@@ -444,12 +452,17 @@ fn preflight_sevenz_source_reader<R: Read + Seek>(
     source_len: u64,
     limits: Option<&Limits>,
     powers_out: &mut Vec<u8>,
+    isolated: bool,
 ) -> Result<u64> {
-    if reader.seek(SeekFrom::Start(0)).is_err() {
+    if let Err(e) = reader.seek(SeekFrom::Start(0)) {
+        if isolated {
+            return Err(ArchiveError::Io(e));
+        }
         return Ok(0);
     }
     let start = match StartHeader::parse(reader) {
         Ok(header) => header,
+        Err(e) if isolated => return Err(map_err(e)),
         Err(_) => {
             if reader.seek(SeekFrom::Start(0)).is_err() {
                 return Ok(0);
@@ -494,24 +507,47 @@ fn preflight_sevenz_source_reader<R: Read + Seek>(
         return Ok(start.sfx_offset);
     }
     let mut cur = Cursor::new(&buf[1..]);
-    let res_limits = ResourceLimits::default();
+    let res_limits = if isolated {
+        ResourceLimits::default()
+            .max_entries(16_384)
+            .max_header_bytes(8 * 1024 * 1024)
+    } else {
+        ResourceLimits::default()
+    };
     let mut pack_info: Option<PackInfo> = None;
     loop {
         let mut prop = [0u8; 1];
-        if cur.read_exact(&mut prop).is_err() {
+        if let Err(e) = cur.read_exact(&mut prop) {
+            if isolated {
+                return Err(ArchiveError::Io(e));
+            }
             break;
         }
         match prop[0] {
             property_id::END => break,
-            property_id::PACK_INFO => {
-                if let Ok(pack) = PackInfo::parse(&mut cur, &res_limits) {
-                    pack_info = Some(pack);
-                } else {
-                    break;
-                }
-            }
+            property_id::PACK_INFO => match PackInfo::parse(&mut cur, &res_limits) {
+                Ok(pack) => pack_info = Some(pack),
+                Err(e) if isolated => return Err(map_err(e)),
+                Err(_) => break,
+            },
             property_id::UNPACK_INFO => {
-                if let Ok(unpack) = UnpackInfo::parse(&mut cur, &res_limits) {
+                let parsed = UnpackInfo::parse(&mut cur, &res_limits);
+                let parsed = match parsed {
+                    Ok(v) => Some(v),
+                    Err(e) if isolated => return Err(map_err(e)),
+                    Err(_) => None,
+                };
+                if let Some(unpack) = parsed {
+                    if isolated
+                        && unpack
+                            .folders
+                            .iter()
+                            .flat_map(|f| &f.unpack_sizes)
+                            .try_fold(0u64, |a, b| a.checked_add(*b))
+                            .is_none_or(|n| n > res_limits.max_header_bytes)
+                    {
+                        return Err(ArchiveError::limit("7z decoded header budget"));
+                    }
                     collect_aes_powers_from_folders(&unpack.folders, powers_out);
                     validate_sevenz_pack_info(
                         pack_info.as_ref(),
@@ -520,8 +556,21 @@ fn preflight_sevenz_source_reader<R: Read + Seek>(
                         start.sfx_offset,
                     )?;
                     validate_sevenz_folders(&unpack.folders, limits)?;
+                    if isolated {
+                        // Encoded-header streams must have a bounded pack description.
+                        if pack_info.is_none() {
+                            return Err(ArchiveError::invalid(
+                                "7z encoded header missing pack metadata",
+                            ));
+                        }
+                    }
                 }
                 break;
+            }
+            _ if isolated => {
+                return Err(ArchiveError::invalid(
+                    "unsupported encoded 7z header metadata",
+                ));
             }
             _ => break,
         }
@@ -536,26 +585,74 @@ fn open_streaming_from_file(
     limits: Option<&Limits>,
 ) -> Result<StreamingArchive<SevenZSource>> {
     let probe_file = file.try_clone().ok();
-    let mut source = SevenZSource::Single(BufReader::with_capacity(IO_BUF_CAP, file));
-    let source_len = source.seek(SeekFrom::End(0)).unwrap_or(0);
+    let source = SevenZSource::Single(BufReader::with_capacity(IO_BUF_CAP, file));
+    open_streaming_from_source(source, probe_file, pw, have_password, limits, false)
+}
+
+fn open_streaming_from_source(
+    mut source: SevenZSource,
+    probe_file: Option<File>,
+    pw: Password,
+    have_password: bool,
+    limits: Option<&Limits>,
+    isolated: bool,
+) -> Result<StreamingArchive<SevenZSource>> {
+    let source_len = match source.seek(SeekFrom::End(0)) {
+        Ok(len) => len,
+        Err(e) if isolated => return Err(ArchiveError::Io(e)),
+        Err(_) => 0,
+    };
     let mut preflight_powers = Vec::new();
-    let sfx_offset =
-        preflight_sevenz_source_reader(&mut source, source_len, limits, &mut preflight_powers)?;
-    let _ = source.seek(SeekFrom::Start(0));
+    let sfx_offset = preflight_sevenz_source_reader(
+        &mut source,
+        source_len,
+        limits,
+        &mut preflight_powers,
+        isolated,
+    )?;
+    let seek = source.seek(SeekFrom::Start(0));
+    if isolated {
+        seek?;
+    }
     validate_kdf_powers_for_open(&preflight_powers)?;
-    let reader = StreamingArchive::open_with_config(source, pw, streaming_config_for(limits))
-        .map_err(|e| {
-            if let Some(pf) = probe_file
-                && probe_encrypted_header(BufReader::with_capacity(IO_BUF_CAP, pf), limits)
-            {
+    let mut config = streaming_config_for(limits);
+    if isolated {
+        config = config
+            .max_memory_buffer(64 * 1024 * 1024)
+            .decoder_pool_capacity(None);
+    }
+    let reader = StreamingArchive::open_with_config(source, pw, config).map_err(|e| {
+        if isolated && (matches!(&e, zesven::Error::Cancelled | zesven::Error::ResourceLimitExceeded(_))
+            || matches!(&e, zesven::Error::Io(inner) if inner.to_string().contains(CANCEL_MARKER) || inner.to_string().contains(LIMIT_MARKER))) {
+            return map_open_err_pw(e, have_password);
+        }
+        if let Some(pf) = probe_file {
+            let encrypted_header = {
+                #[cfg(feature = "isolated-zip-inspection")]
+                if isolated {
+                    probe_encrypted_header(
+                        BufReader::with_capacity(
+                            IO_BUF_CAP,
+                            super::inspection::InspectionReader::new(pf),
+                        ),
+                        limits,
+                    )
+                } else {
+                    probe_encrypted_header(BufReader::with_capacity(IO_BUF_CAP, pf), limits)
+                }
+                #[cfg(not(feature = "isolated-zip-inspection"))]
+                probe_encrypted_header(BufReader::with_capacity(IO_BUF_CAP, pf), limits)
+            };
+            if encrypted_header {
                 return if have_password {
                     ArchiveError::wrong_password("incorrect password")
                 } else {
                     ArchiveError::password_required("archive header is encrypted")
                 };
             }
-            map_open_err_pw(e, have_password)
-        })?;
+        }
+        map_open_err_pw(e, have_password)
+    })?;
     let mut all_powers = preflight_powers;
     collect_aes_powers_from_folders(reader.header().folders(), &mut all_powers);
     validate_kdf_powers_for_open(&all_powers)?;
@@ -599,8 +696,13 @@ fn open_streaming(
     let mut source = open_source(archive)?;
     let source_len = source.seek(SeekFrom::End(0)).unwrap_or(0);
     let mut preflight_powers = Vec::new();
-    let sfx_offset =
-        preflight_sevenz_source_reader(&mut source, source_len, limits, &mut preflight_powers)?;
+    let sfx_offset = preflight_sevenz_source_reader(
+        &mut source,
+        source_len,
+        limits,
+        &mut preflight_powers,
+        false,
+    )?;
     let _ = source.seek(SeekFrom::Start(0));
     validate_kdf_powers_for_open(&preflight_powers)?;
     let reader = StreamingArchive::open_with_config(source, pw, streaming_config_for(limits))
@@ -1950,8 +2052,7 @@ pub(crate) fn decode_molt_sevenz(frame: Vec<u8>, size: usize, password: &str) ->
         zesven::Archive::open_with_password_and_limits(reader, Password::new(password), limits)
             .ok()?;
     let output = archive.extract_entry_to_vec_by_index(0).ok()?;
-    (output.len() == size && crc32fast::hash(&output) == expected_crc)
-        .then_some(output)
+    (output.len() == size && crc32fast::hash(&output) == expected_crc).then_some(output)
 }
 
 fn detect_weak_kdf_notice(powers: &[u8]) -> Option<String> {
@@ -2419,20 +2520,29 @@ pub fn list_detailed_with_password(archive: &Path, password: &str) -> Result<Pre
 }
 
 fn list_detailed_with_archive(archive: StreamingArchive<SevenZSource>) -> Result<PreviewListing> {
+    list_detailed_entries(archive, |_| Ok(()))
+}
+
+fn list_detailed_entries(
+    archive: StreamingArchive<SevenZSource>,
+    mut inspect: impl FnMut(&PreviewEntry) -> Result<()>,
+) -> Result<PreviewListing> {
     let entries = archive.entries_list();
     let mut out = Vec::with_capacity(entries.len());
     for f in entries {
         check_cancelled()?;
         let is_dir = f.is_directory;
         let modified = entry_mtime_millis(f);
-        out.push(PreviewEntry {
+        let item = PreviewEntry {
             name: f.path.as_str().to_string(),
             size: if is_dir { 0 } else { f.size },
             is_dir,
             encrypted: f.is_encrypted,
             modified,
             mode: f.unix_mode().unwrap_or(0),
-        });
+        };
+        inspect(&item)?;
+        out.push(item);
     }
     Ok(PreviewListing::new(out))
 }
@@ -2455,6 +2565,35 @@ pub fn list_detailed_from_file(file: File, password: Option<&str>) -> Result<Pre
     };
     let reader = open_streaming_from_file(file, pw, have_password, None)?;
     list_detailed_with_archive(reader)
+}
+
+#[cfg(feature = "isolated-zip-inspection")]
+pub(crate) fn inspect_from_file(
+    file: File,
+    password: Option<&str>,
+    budget: &mut super::inspection::CatalogBudget,
+) -> Result<PreviewListing> {
+    use super::inspection::{InspectionReader, MAX_ENTRIES};
+    set_last_kdf_notice(None);
+    let (pw, have_password) = match password.filter(|p| !p.is_empty()) {
+        Some(p) => password_of(p),
+        None => (Password::new(""), false),
+    };
+    let limits = Limits {
+        max_entries: MAX_ENTRIES,
+        ..Limits::default()
+    };
+    let probe_file = file.try_clone().ok();
+    let source = SevenZSource::Inspection(BufReader::with_capacity(
+        IO_BUF_CAP,
+        InspectionReader::new(file),
+    ));
+    let reader =
+        open_streaming_from_source(source, probe_file, pw, have_password, Some(&limits), true)?;
+    if reader.has_skipped_entries() {
+        return Err(ArchiveError::invalid("7z catalog contains skipped entries"));
+    }
+    list_detailed_entries(reader, |entry| budget.check(entry))
 }
 
 fn search_content_with_archive(

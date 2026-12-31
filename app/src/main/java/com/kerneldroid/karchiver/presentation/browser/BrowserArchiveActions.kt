@@ -195,7 +195,7 @@ internal fun BrowserViewModel.startExtractToImpl(
             emptyList()
         } else {
             val listing = secret.withChars { chars ->
-                repository.previewArchive(
+                repository.previewArchiveForConflict(
                     file,
                     elevated = elevated,
                     elevationMode = _state.value.elevationMode,
@@ -318,7 +318,7 @@ internal fun BrowserViewModel.resolveExtractConflict(
             viewModelScope.launch {
                 val only = try {
                     val listing = request.password.withChars { chars ->
-                        repository.previewArchive(
+                        repository.previewArchiveForConflict(
                             request.archive,
                             elevated = elevationEngine(),
                             elevationMode = _state.value.elevationMode,

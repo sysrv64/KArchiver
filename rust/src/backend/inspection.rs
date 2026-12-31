@@ -1,0 +1,308 @@
+//! Bounded metadata-only inspection of one already-open read-only archive.
+//!
+//! No path resolution, temporary files, extraction, or output handles. The
+//! existing format backends remain the parsing authority. This layer supplies
+//! stricter resource admission and a small binary result for the worker IPC.
+
+use std::fs::File;
+use std::io::{self, Read, Seek, SeekFrom};
+
+use super::{PreviewEntry, PreviewListing};
+use crate::error::{ArchiveError, Result};
+use crate::format::{self, Format};
+use crate::io_util::{self, Limits, NameHintGuard};
+
+pub const MAX_ENTRIES: usize = 16_384;
+pub const MAX_NAME_BYTES: usize = 65_535 * 3;
+pub const MAX_RESULT_BYTES: usize = 16 * 1024 * 1024;
+pub const MAX_PASSWORD_BYTES: usize = 4096;
+pub const MAX_HINT_BYTES: usize = 4096;
+pub(crate) const MAX_METADATA_BYTES: u64 = 8 * 1024 * 1024;
+pub(crate) const MAX_READ_BYTES: u64 = 256 * 1024 * 1024;
+const MAX_TAR_SCAN_BYTES: u64 = 512 * 1024 * 1024;
+const MAGIC: u32 = 0x4b414932; // KAI2
+const VERSION: u8 = 2;
+const HEADER_BYTES: usize = 10;
+const ENTRY_BYTES: usize = 25;
+
+pub const INVALID: i32 = -1;
+pub const PASSWORD_REQUIRED: i32 = -2;
+pub const WRONG_PASSWORD: i32 = -3;
+pub const LIMIT: i32 = -4;
+pub const UNSUPPORTED: i32 = -5;
+pub const FAILED: i32 = -6;
+pub const CANCELLED: i32 = -7;
+
+pub fn status(error: &ArchiveError) -> i32 {
+    match error {
+        ArchiveError::Invalid(_) | ArchiveError::Security(_) => INVALID,
+        ArchiveError::PasswordRequired(_) => PASSWORD_REQUIRED,
+        ArchiveError::WrongPassword(_) => WRONG_PASSWORD,
+        ArchiveError::LimitExceeded(_) => LIMIT,
+        ArchiveError::Unsupported(_) => UNSUPPORTED,
+        ArchiveError::Cancelled => CANCELLED,
+        // Some backends wrap a budget violation in a dependency error.
+        ArchiveError::Io(_) | ArchiveError::Backend(_) => {
+            let message = error.to_string();
+            if message.contains(crate::error::LIMIT_MARKER) {
+                LIMIT
+            } else if message.contains(crate::error::CANCEL_MARKER) {
+                CANCELLED
+            } else {
+                FAILED
+            }
+        }
+    }
+}
+
+/// A checked cumulative entry/result budget, charged before retaining a
+/// converted entry. The writer checks it again against the actual mapping.
+pub(crate) struct CatalogBudget {
+    count: usize,
+    bytes: usize,
+    capacity: usize,
+}
+
+impl CatalogBudget {
+    pub(crate) fn new(capacity: usize) -> Result<Self> {
+        if !(HEADER_BYTES..=MAX_RESULT_BYTES).contains(&capacity) {
+            return Err(ArchiveError::limit("inspection result capacity"));
+        }
+        Ok(Self {
+            count: 0,
+            bytes: HEADER_BYTES,
+            capacity,
+        })
+    }
+
+    pub(crate) fn check(&mut self, entry: &PreviewEntry) -> Result<()> {
+        if entry.name.len() > MAX_NAME_BYTES
+            || self.count == MAX_ENTRIES
+            || self
+                .bytes
+                .checked_add(ENTRY_BYTES + entry.name.len())
+                .is_none_or(|value| value > self.capacity)
+        {
+            return Err(ArchiveError::limit("inspection catalog"));
+        }
+        if entry.size > i64::MAX as u64 || entry.modified > i64::MAX as u64 {
+            return Err(ArchiveError::invalid("inspection numeric metadata"));
+        }
+        self.count += 1;
+        self.bytes += ENTRY_BYTES + entry.name.len();
+        Ok(())
+    }
+}
+
+/// Count every physical read despite seeks; a limit is an error rather than
+/// EOF. The outer worker also has an independent hard deadline.
+pub(crate) struct InspectionReader {
+    file: File,
+    remaining: u64,
+}
+
+impl InspectionReader {
+    pub(crate) fn new(file: File) -> Self {
+        Self {
+            file,
+            remaining: MAX_READ_BYTES,
+        }
+    }
+}
+
+impl Read for InspectionReader {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        if out.is_empty() {
+            return Ok(0);
+        }
+        if io_util::is_cancelled() {
+            return Err(io_util::cancel_error());
+        }
+        if self.remaining == 0 {
+            return Err(io_util::limit_error());
+        }
+        let amount = out
+            .len()
+            .min(self.remaining.min(usize::MAX as u64) as usize);
+        let count = self.file.read(&mut out[..amount])?;
+        self.remaining -= count as u64;
+        Ok(count)
+    }
+}
+
+impl Seek for InspectionReader {
+    fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+        if io_util::is_cancelled() {
+            return Err(io_util::cancel_error());
+        }
+        self.file.seek(pos)
+    }
+}
+
+fn valid_name_hint(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= MAX_HINT_BYTES
+        && name != "."
+        && name != ".."
+        && !name.contains(['/', '\\', '\0'])
+}
+
+fn split_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    let Some((stem, suffix)) = lower.rsplit_once('.') else {
+        return false;
+    };
+    let numeric = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    (suffix.starts_with('z') || suffix.starts_with('r')) && numeric(&suffix[1..])
+        || numeric(suffix) && (stem.ends_with(".zip") || stem.ends_with(".7z"))
+        || matches!(suffix, "rar" | "cbr")
+            && stem
+                .rsplit_once('.')
+                .is_some_and(|(_, part)| part.strip_prefix("part").is_some_and(numeric))
+}
+
+fn validate_compressor_magic(kind: Format, head: &[u8]) -> Result<()> {
+    let expected = match kind {
+        Format::TarGz | Format::Gzip => Some(Format::Gzip),
+        Format::TarBz2 | Format::Bzip2 => Some(Format::Bzip2),
+        Format::TarXz | Format::Xz => Some(Format::Xz),
+        Format::TarZst | Format::Zstd => Some(Format::Zstd),
+        Format::TarLz4 | Format::Lz4 => Some(Format::Lz4),
+        _ => None,
+    };
+    let legacy_lz4 = expected == Some(Format::Lz4) && head.starts_with(&[2, 0x21, 0x4c, 0x18]);
+    let zstd_skippable = expected == Some(Format::Zstd)
+        && head.len() >= 4
+        && (0x50..=0x5f).contains(&head[0])
+        && head[1..4] == [0x2a, 0x4d, 0x18];
+    if expected.is_some() && Format::from_magic(head) != expected && !legacy_lz4 && !zstd_skippable
+    {
+        return Err(ArchiveError::invalid("invalid compression signature"));
+    }
+    Ok(())
+}
+
+fn tar_limits() -> Limits {
+    Limits {
+        max_entries: MAX_ENTRIES,
+        max_entry_size: MAX_TAR_SCAN_BYTES,
+        max_total_size: MAX_TAR_SCAN_BYTES,
+        max_compression_ratio: Limits::default().max_compression_ratio,
+        read_budget: MAX_TAR_SCAN_BYTES,
+    }
+}
+
+/// Single-file descriptor only. The caller retains ownership of its FD.
+pub fn inspect_fd(fd: i32, name_hint: &str, password: &[u8], output: &mut [u8]) -> Result<usize> {
+    if !valid_name_hint(name_hint) {
+        return Err(ArchiveError::invalid("invalid inspection name hint"));
+    }
+    if password.len() > MAX_PASSWORD_BYTES {
+        return Err(ArchiveError::limit("inspection password length"));
+    }
+    let pw = std::str::from_utf8(password)
+        .map_err(|_| ArchiveError::invalid("invalid UTF-8 password"))?;
+    if split_name(name_hint) {
+        return Err(ArchiveError::Unsupported(
+            "multipart descriptor inspection".into(),
+        ));
+    }
+    let mut budget = CatalogBudget::new(output.len())?;
+    let mut file = read_only_file(fd)?;
+    let _hint = NameHintGuard::new(Some(name_hint.to_owned()));
+    let head = io_util::read_head_from_reader(&mut file)?;
+    file.seek(SeekFrom::Start(0))?;
+    let format = format::detect_from_head(&head, Some(name_hint))?;
+    validate_compressor_magic(format, &head)?;
+    let password = (!pw.is_empty()).then_some(pw);
+    let listing = match format {
+        Format::Zip => {
+            super::zip::inspect_from_file(file, password.map(str::as_bytes), &mut budget)
+        }
+        Format::SevenZ => super::sevenz::inspect_from_file(file, password, &mut budget),
+        Format::Rar => {
+            super::rar::inspect_from_file(file, password.map(str::as_bytes), &mut budget)
+        }
+        f if f.is_tar() && password.is_none() => {
+            super::tar::inspect_from_file(file, f, &tar_limits(), &mut budget)
+        }
+        f if f.is_single_stream() && password.is_none() => {
+            let listing = super::single::list_detailed_from_file(file, f)?;
+            for entry in &listing.entries {
+                budget.check(entry)?;
+            }
+            Ok(listing)
+        }
+        _ => Err(ArchiveError::Unsupported(
+            "password is not supported by this format".into(),
+        )),
+    }?;
+    write_listing(&listing, output)
+}
+
+fn read_only_file(fd: i32) -> Result<File> {
+    #[cfg(any(target_os = "android", target_os = "linux"))]
+    {
+        if fd < 0 {
+            return Err(ArchiveError::invalid("invalid inspection descriptor"));
+        }
+        // SAFETY: F_GETFL only queries the inherited descriptor status.
+        let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+        if flags < 0
+            || flags & libc::O_ACCMODE != libc::O_RDONLY
+            || flags & (libc::O_APPEND | libc::O_PATH) != 0
+        {
+            return Err(ArchiveError::security(
+                "inspection descriptor must be read-only",
+            ));
+        }
+        let mut file = io_util::clone_raw_fd(fd)?;
+        if !file.metadata()?.is_file() {
+            return Err(ArchiveError::security(
+                "inspection descriptor must name a regular file",
+            ));
+        }
+        file.seek(SeekFrom::Start(0))?;
+        Ok(file)
+    }
+    #[cfg(not(any(target_os = "android", target_os = "linux")))]
+    {
+        let _ = fd;
+        Err(ArchiveError::Unsupported(
+            "descriptor inspection platform".into(),
+        ))
+    }
+}
+
+/// Binary version 2 frame. Validate the complete catalog before touching the
+/// mapping, so any error returns a status and never exposes a partial listing.
+fn write_listing(listing: &PreviewListing, out: &mut [u8]) -> Result<usize> {
+    let mut budget = CatalogBudget::new(out.len())?;
+    for entry in &listing.entries {
+        io_util::check_cancelled()?;
+        budget.check(entry)?;
+    }
+    if listing.encrypted != listing.entries.iter().any(|e| e.encrypted) {
+        return Err(ArchiveError::invalid(
+            "inconsistent inspection encryption flag",
+        ));
+    }
+    let mut cursor = 0;
+    let mut put = |bytes: &[u8]| {
+        out[cursor..cursor + bytes.len()].copy_from_slice(bytes);
+        cursor += bytes.len();
+    };
+    put(&MAGIC.to_be_bytes());
+    put(&[VERSION, u8::from(listing.encrypted)]);
+    put(&(listing.entries.len() as i32).to_be_bytes());
+    for entry in &listing.entries {
+        put(&(entry.name.len() as i32).to_be_bytes());
+        put(entry.name.as_bytes());
+        put(&(entry.size as i64).to_be_bytes());
+        put(&(entry.modified as i64).to_be_bytes());
+        put(&(entry.mode as i32 & 0x1ff).to_be_bytes());
+        put(&[u8::from(entry.is_dir) | (u8::from(entry.encrypted) << 1)]);
+    }
+    debug_assert_eq!(cursor, budget.bytes);
+    Ok(cursor)
+}

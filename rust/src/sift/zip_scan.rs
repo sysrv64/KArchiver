@@ -11,8 +11,11 @@ fn le32(b: &[u8], i: usize) -> u32 {
 fn le64(b: &[u8], i: usize) -> u64 {
     u64::from_le_bytes(b[i..i + 8].try_into().unwrap())
 }
-fn preflight(file: &mut File, len: u64) -> Result<(u64, u64, u64)> {
-    let tail_len = len.min(65535 + 22) as usize;
+fn preflight(file: &mut File, len: u64, strict: bool) -> Result<(u64, u64, u64)> {
+    // ZIP's reader searches a 64 KiB comment plus the end record (one extra
+    // byte beyond the maximum legal comment). Inspect its entire window in
+    // the strict worker route to exclude alternative end-record candidates.
+    let tail_len = len.min(if strict { 65536 + 22 } else { 65535 + 22 }) as usize;
     let start = len - tail_len as u64;
     file.seek(SeekFrom::Start(start))?;
     let mut tail = vec![0u8; tail_len];
@@ -21,6 +24,9 @@ fn preflight(file: &mut File, len: u64) -> Result<(u64, u64, u64)> {
         .windows(4)
         .rposition(|x| x == b"PK\x05\x06")
         .ok_or_else(|| ArchiveError::invalid("missing ZIP end"))?;
+    if strict && tail[..pos].windows(4).any(|x| x == b"PK\x05\x06") {
+        return Err(ArchiveError::invalid("ambiguous ZIP end records"));
+    }
     let end = &tail[pos..];
     if end.len() < 22
         || 22 + usize::from(le16(end, 20)) != end.len()
@@ -64,6 +70,19 @@ fn preflight(file: &mut File, len: u64) -> Result<(u64, u64, u64)> {
             eocd,
         )
     };
+    if strict {
+        // When a ZIP64 locator exists, the classic fields must either be
+        // saturated sentinels or agree with their full-width replacements.
+        let count32 = u64::from(le16(end, 10));
+        let size32 = u64::from(le32(end, 12));
+        let offset32 = u64::from(le32(end, 16));
+        if (count32 != u16::MAX as u64 && count32 != count)
+            || (size32 != u32::MAX as u64 && size32 != cd_size)
+            || (offset32 != u32::MAX as u64 && offset32 != offset)
+        {
+            return Err(ArchiveError::invalid("inconsistent ZIP64 end"));
+        }
+    }
     if count > MAX_ENTRIES as u64 || cd_size > CD_LIMIT {
         return Err(ArchiveError::limit("Sift ZIP directory"));
     }
@@ -106,31 +125,8 @@ fn parse_index(
     len: u64,
     cx: &Context<'_>,
 ) -> Result<(File, std::sync::Arc<zip::read::ZipArchiveMetadata>, usize)> {
-    let (count, offset, end) = preflight(&mut file, len)?;
-    file.seek(SeekFrom::Start(offset))?;
-    let mut verifier = BufReader::with_capacity(32 * 1024, file);
-    let mut cursor = offset;
-    for _ in 0..count {
-        cx.check()?;
-        let mut header = [0; 46];
-        verifier.read_exact(&mut header)?;
-        if header[..4] != *b"PK\x01\x02" {
-            return Err(ArchiveError::invalid("bad central directory entry"));
-        }
-        let skip = u64::from(le16(&header, 28))
-            + u64::from(le16(&header, 30))
-            + u64::from(le16(&header, 32));
-        cursor = cursor
-            .checked_add(46 + skip)
-            .filter(|v| *v <= end)
-            .ok_or_else(|| ArchiveError::invalid("ZIP directory overrun"))?;
-        verifier.seek_relative(skip as i64)?;
-    }
-    if cursor != end {
-        return Err(ArchiveError::invalid(
-            "unexpected trailing ZIP directory metadata",
-        ));
-    }
+    let (count, offset, end) = preflight(&mut file, len, false)?;
+    let verifier = verify_catalog(file, count, offset, end, false, || cx.check())?;
     let input = BufReader::with_capacity(
         32 * 1024,
         Gated {
@@ -149,6 +145,61 @@ fn parse_index(
     }
     let weight = count as usize * 1200 + (end - offset) as usize * 3 + 8192;
     Ok((zip.into_inner().into_inner().file, md, weight))
+}
+
+/// Bounds central-directory metadata before the existing ZIP decoder can
+/// allocate based on record counts. It is shared with the isolated worker.
+fn verify_catalog(
+    mut file: File,
+    count: u64,
+    offset: u64,
+    end: u64,
+    strict: bool,
+    mut check: impl FnMut() -> Result<()>,
+) -> Result<BufReader<File>> {
+    file.seek(SeekFrom::Start(offset))?;
+    let mut verifier = BufReader::with_capacity(32 * 1024, file);
+    let mut cursor = offset;
+    for _ in 0..count {
+        check()?;
+        let mut header = [0; 46];
+        verifier.read_exact(&mut header)?;
+        if header[..4] != *b"PK\x01\x02" {
+            return Err(ArchiveError::invalid("bad central directory entry"));
+        }
+        if strict && le16(&header, 34) != 0 {
+            return Err(ArchiveError::Unsupported("multipart ZIP metadata".into()));
+        }
+        let skip = u64::from(le16(&header, 28))
+            + u64::from(le16(&header, 30))
+            + u64::from(le16(&header, 32));
+        cursor = cursor
+            .checked_add(46 + skip)
+            .filter(|v| *v <= end)
+            .ok_or_else(|| ArchiveError::invalid("ZIP directory overrun"))?;
+        verifier.seek_relative(skip as i64)?;
+    }
+    if cursor != end {
+        return Err(ArchiveError::invalid(
+            "unexpected trailing ZIP directory metadata",
+        ));
+    }
+    Ok(verifier)
+}
+
+#[cfg(feature = "isolated-zip-inspection")]
+pub(crate) fn admit_inspection(mut file: File) -> Result<(File, u64, u64)> {
+    let length = file.metadata()?.len();
+    let (count, offset, end) = preflight(&mut file, length, true)?;
+    let verifier = verify_catalog(
+        file,
+        count,
+        offset,
+        end,
+        true,
+        crate::io_util::check_cancelled,
+    )?;
+    Ok((verifier.into_inner(), count, offset))
 }
 
 // No decoder or descriptor is retained. Per-grant FD scans never share this cache.

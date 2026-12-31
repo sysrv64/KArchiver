@@ -2417,17 +2417,58 @@ fn list_detailed_impl(archive: &Path, password: Option<&[u8]>) -> Result<Preview
     let mut out = Vec::with_capacity(members.len().min(4096));
     for member in &members {
         check_cancelled()?;
-        let meta = &member.meta;
-        let is_dir = meta.is_directory;
-        let modified = member_mtime_millis(member);
-        out.push(PreviewEntry {
-            name: meta.name_lossy(),
-            size: if is_dir { 0 } else { meta.unpacked_size },
-            is_dir,
-            encrypted: meta.is_encrypted,
-            modified,
-            mode: 0,
-        });
+        out.push(preview_member(member));
+    }
+    Ok(PreviewListing::new(out))
+}
+
+fn preview_member(member: &rars::ArchiveMember) -> PreviewEntry {
+    let meta = &member.meta;
+    PreviewEntry {
+        name: meta.name_lossy(),
+        size: if meta.is_directory {
+            0
+        } else {
+            meta.unpacked_size
+        },
+        is_dir: meta.is_directory,
+        encrypted: meta.is_encrypted,
+        modified: member_mtime_millis(member),
+        mode: 0,
+    }
+}
+
+#[cfg(feature = "isolated-zip-inspection")]
+pub(crate) fn inspect_from_file(
+    file: File,
+    password: Option<&[u8]>,
+    budget: &mut super::inspection::CatalogBudget,
+) -> Result<PreviewListing> {
+    use super::inspection::{InspectionReader, MAX_ENTRIES, MAX_METADATA_BYTES};
+    let have_password = password.is_some_and(|p| !p.is_empty());
+    let limits = Limits {
+        max_entries: MAX_ENTRIES,
+        ..Limits::default()
+    };
+    let (cancel, _guard) = scoped_read_cancellation();
+    let options = read_options(password, &limits)
+        .with_max_header_bytes(MAX_METADATA_BYTES)
+        .with_max_reader_workspace_bytes(32 * 1024 * 1024)
+        .with_max_rar50_dictionary_bytes(32 * 1024 * 1024)
+        .with_threads(1)
+        .with_rar50_decode_workers(0)
+        .with_cancellation(&cancel);
+    let archive = ArchiveReader::read_reader_with_options(InspectionReader::new(file), options)
+        .map_err(|e| map_err(e, have_password))?;
+    if archive.is_volume() {
+        return Err(ArchiveError::Unsupported("multipart RAR inspection".into()));
+    }
+    let mut out = Vec::new();
+    for member in archive.members() {
+        check_cancelled()?;
+        let entry = preview_member(&member);
+        budget.check(&entry)?;
+        out.push(entry);
     }
     Ok(PreviewListing::new(out))
 }
@@ -2791,11 +2832,7 @@ fn test_impl(archive: &Path, limits: &Limits, password: Option<&[u8]>) -> Result
         let name = member.meta.name_lossy();
         if !crate::io_util::is_root_dir_entry(&name) && sanitize_entry_name(&name).is_err() {
             state.begin_entry(&name, Some(0))?;
-            crate::backend::push_test_failure(
-                &mut failures,
-                name,
-                "unsafe entry name".to_string(),
-            );
+            crate::backend::push_test_failure(&mut failures, name, "unsafe entry name".to_string());
             continue;
         }
         if member.meta.is_directory {

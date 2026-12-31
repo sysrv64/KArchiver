@@ -1,5 +1,7 @@
 //! Backend dispatch plus the shared source-tree walker.
 
+#[cfg(feature = "isolated-zip-inspection")]
+pub mod inspection;
 mod numbered_parts;
 pub mod rar;
 pub mod sevenz;

@@ -640,7 +640,19 @@ class FileSystemRepository {
         elevationMode: String = "off",
         passwordChars: CharArray? = null
     ): Result<PreviewListing> = withBorrowedPassword(password, passwordChars) {
-        previewArchiveImpl(archive, it, elevated, elevationMode)
+        previewArchiveImpl(archive, it, elevated, elevationMode, ArchiveInspectionPurpose.DISPLAY)
+    }
+
+    /** This is the existing operation-owned scan, not a display listing.
+     * Do not use an isolated worker's potentially incomplete result to
+     * authorize Standard extraction conflict handling. */
+    internal suspend fun previewArchiveForConflict(
+        archive: File,
+        elevated: ElevatedFS?,
+        elevationMode: String,
+        passwordChars: CharArray?
+    ): Result<PreviewListing> = withBorrowedPassword(null, passwordChars) {
+        previewArchiveImpl(archive, it, elevated, elevationMode, ArchiveInspectionPurpose.EXTRACTION_CONFLICT)
     }
 
     suspend fun searchArchiveContent(

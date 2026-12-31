@@ -850,24 +850,73 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_extractWit
     })
 }
 
-/// Descriptor-only ZIP metadata for the Android isolated process. Unlike the
-/// generic FD dispatcher this cannot resolve companion files, spool a stream,
-/// open a path or select a different format.
+/// Bounded binary inspection result in the isolated worker's exclusive mapping.
 #[cfg(feature = "isolated-zip-inspection")]
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_inspectSingleZipFd<'local>(
+pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_inspectArchiveFd<'local>(
     env: EnvUnowned<'local>,
     _class: JClass<'local>,
     fd: jint,
-) -> JString<'local> {
+    name_hint: JString<'local>,
+    password: JByteArray<'local>,
+    output: jni::objects::JByteBuffer<'local>,
+) -> jint {
+    use backend::inspection as inspect;
     with_safe_env(env, |env| {
-        let outcome = catch_unwind(AssertUnwindSafe(|| -> Result<String> {
+        let result = catch_unwind(AssertUnwindSafe(|| -> Result<usize> {
             let _guard = TaskGuard::ephemeral();
-            let file = crate::io_util::clone_raw_fd(fd)?;
-            let listing = backend::zip::list_detailed_from_file(file, None)?;
-            preview_to_json(&listing)
+            let invalid = |_| ArchiveError::invalid("invalid inspection arguments");
+            if name_hint.is_null() || password.is_null() || output.is_null() {
+                return Err(ArchiveError::invalid("null inspection argument"));
+            }
+            let chars = env
+                .call_method(
+                    &name_hint,
+                    jni::jni_str!("length"),
+                    jni::jni_sig!("()I"),
+                    &[],
+                )
+                .and_then(|v| v.i())
+                .map_err(invalid)?;
+            let password_len = password.len(env).map_err(invalid)?;
+            if chars < 0
+                || chars as usize > inspect::MAX_HINT_BYTES
+                || password_len > inspect::MAX_PASSWORD_BYTES
+            {
+                return Err(ArchiveError::limit("inspection argument length"));
+            }
+            if env
+                .call_method(
+                    &output,
+                    jni::jni_str!("isReadOnly"),
+                    jni::jni_sig!("()Z"),
+                    &[],
+                )
+                .and_then(|v| v.z())
+                .map_err(invalid)?
+            {
+                return Err(ArchiveError::invalid("read-only inspection output"));
+            }
+            let capacity = env.get_direct_buffer_capacity(&output).map_err(invalid)?;
+            if !(10..=inspect::MAX_RESULT_BYTES).contains(&capacity) {
+                return Err(ArchiveError::limit("inspection output capacity"));
+            }
+            let addr = env.get_direct_buffer_address(&output).map_err(invalid)?;
+            let name = read_string(env, &name_hint)?;
+            let password = read_password(env, &password)?;
+            // SAFETY: The direct mapping is kept alive and is exclusively owned
+            // by the calling worker throughout this synchronous JNI operation.
+            let output = unsafe { std::slice::from_raw_parts_mut(addr, capacity) };
+            inspect::inspect_fd(fd, &name, &password.0, output)
         }));
-        finish_json_string(env, "inspectSingleZipFd", outcome)
+        if env.exception_check() {
+            env.exception_clear();
+        }
+        match result {
+            Ok(Ok(bytes)) => bytes as jint,
+            Ok(Err(e)) => inspect::status(&e),
+            Err(_) => inspect::FAILED,
+        }
     })
 }
 
@@ -3853,7 +3902,12 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_lowspacePu
             }
             let file = unsafe { std::fs::File::from_raw_fd(duped) };
             let eff_blk = if blksize > 0 { blksize as u64 } else { 4096 };
-            match crate::molt_primitives::punch_hole_aligned(&file, start as u64, end as u64, eff_blk) {
+            match crate::molt_primitives::punch_hole_aligned(
+                &file,
+                start as u64,
+                end as u64,
+                eff_blk,
+            ) {
                 Ok(punched) => i64::try_from(punched).unwrap_or(i64::MAX),
                 Err(_) => -1,
             }

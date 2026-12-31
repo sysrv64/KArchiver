@@ -50,7 +50,9 @@ class KArchiverApp : Application(), SingletonImageLoader.Factory {
         // The descriptor-only worker has an isolated UID: never initialize settings,
         // elevation engines, application caches or task/log infrastructure there.
         if (Build.VERSION.SDK_INT >= 28 && Process.isIsolated()) return
-        if (BuildConfig.ISOLATED_ZIP_INSPECTION) IsolatedZipInspector.attach(this)
+        if (BuildConfig.ISOLATED_ZIP_INSPECTION && Build.VERSION.SDK_INT >= 29) {
+            IsolatedZipInspector.attach(this)
+        }
         TaskManager.attach(this)
         ShizukuEngine.attachContext(this)
         NightzukuEngine.attachContext(this)

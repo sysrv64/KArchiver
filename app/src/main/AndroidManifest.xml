@@ -75,6 +75,14 @@
             android:exported="false"
             android:foregroundServiceType="dataSync" />
 
+        <!-- Disabled unless the matching native-source isolation feature is enabled. -->
+        <service
+            android:name=".data.isolation.IsolatedZipInspectionService"
+            android:enabled="${isolatedZipInspectionEnabled}"
+            android:exported="false"
+            android:isolatedProcess="true"
+            android:process=":archive_inspection" />
+
         <provider
             android:name=".data.ReadOnlyShareProvider"
             android:authorities="${applicationId}.provider"

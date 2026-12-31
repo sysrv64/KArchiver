@@ -153,7 +153,7 @@ jobs:
 
       - name: Rust clippy lints
         if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.skip_rust_tests == true) }}
-        run: cd rust && cargo clippy --locked --all-targets -- -D warnings
+        run: cd rust && cargo clippy --locked --features isolated-zip-inspection --all-targets -- -D warnings
 
       - name: Rust unit & integration tests with LLVM coverage
         if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.skip_rust_tests == true) }}
@@ -161,7 +161,7 @@ jobs:
           cd rust
           rustup component add llvm-tools-preview
           cargo install cargo-llvm-cov --version =0.9.4 --locked
-          cargo llvm-cov --locked --lcov --output-path "$RUNNER_TEMP/rust-coverage.lcov" -- --skip benchmark_all_core_formats
+          cargo llvm-cov --locked --features isolated-zip-inspection --lcov --output-path "$RUNNER_TEMP/rust-coverage.lcov" -- --skip benchmark_all_core_formats
 
       - name: Keep Rust coverage report
         if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.skip_rust_tests == true) }}
@@ -197,7 +197,14 @@ jobs:
         if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.skip_jvm_tests == true) }}
         run: |
           cd rust
-          cargo build --locked --lib
+          cargo build --locked --lib --features isolated-zip-inspection
+
+      - name: Archive inspection direct-buffer JNI smoke test
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.skip_jvm_tests == true) }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/inspection-jni"
+          javac -d "$RUNNER_TEMP/inspection-jni" tests/inspection/com/kerneldroid/karchiver/data/RustBridge.java
+          java --add-opens java.base/java.io=ALL-UNNAMED -cp "$RUNNER_TEMP/inspection-jni"             com.kerneldroid.karchiver.data.RustBridge "$GITHUB_WORKSPACE/rust/target/debug/libkarchiver_rs.so"
 
       - name: Verify unavailable-native fallback in a separate JVM
         if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.skip_jvm_tests == true) }}

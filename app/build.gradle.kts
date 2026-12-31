@@ -40,11 +40,17 @@ val testMode = providers.gradleProperty("karchiver.testMode")
 val releaseGate = providers.gradleProperty("karchiver.releaseGate")
     .map { it.toBooleanStrict() }.orElse(false).get()
 require(!(testMode && releaseGate)) { "releaseGate requires live code; testMode is synthetic" }
-// Experimental, descriptor-only reader: never activate in production or F-Droid.
-val isolatedZipInspection = providers.gradleProperty("karchiver.isolatedZipInspection")
-    .map { it.toBooleanStrict() }.orElse(false).get()
-require(!isolatedZipInspection || (releaseGate && !fdroidBuild && !testMode && !prebuiltNative)) {
-    "Isolated ZIP inspection requires the disposable live-code releaseGate debug build from native source"
+// Explicit until device parity is established. The legacy property remains
+// accepted for existing test commands; contradictory values are rejected.
+val isolatedArchiveProperty = providers.gradleProperty("karchiver.isolatedArchiveInspection")
+    .map { it.toBooleanStrict() }.orNull
+val legacyIsolationProperty = providers.gradleProperty("karchiver.isolatedZipInspection")
+    .map { it.toBooleanStrict() }.orNull
+require(isolatedArchiveProperty == null || legacyIsolationProperty == null ||
+    isolatedArchiveProperty == legacyIsolationProperty) { "Conflicting archive isolation options" }
+val isolatedZipInspection = isolatedArchiveProperty ?: legacyIsolationProperty ?: false
+require(!isolatedZipInspection || (!fdroidBuild && !testMode && !prebuiltNative)) {
+    "Isolated archive inspection requires a live build from native source"
 }
 require(!fdroidBuild || (!testMode && !releaseGate && bridgeSpaceCheck.get())) {
     "F-Droid requires the normal production feature set"
@@ -98,7 +104,8 @@ android {
         versionCode = 20261205
         versionName = "2026.12.5-beta"
         buildConfigField("boolean", "BRIDGE_SPACE_CHECK", bridgeSpaceCheck.get().toString())
-        buildConfigField("boolean", "ISOLATED_ZIP_INSPECTION", "false")
+        buildConfigField("boolean", "ISOLATED_ZIP_INSPECTION", isolatedZipInspection.toString())
+        manifestPlaceholders["isolatedZipInspectionEnabled"] = isolatedZipInspection.toString()
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk {
@@ -135,8 +142,6 @@ android {
             signingConfigs.findByName("release")?.let { signingConfig = it }
         }
         debug {
-            buildConfigField("boolean", "ISOLATED_ZIP_INSPECTION", isolatedZipInspection.toString())
-            manifestPlaceholders["isolatedZipInspectionEnabled"] = isolatedZipInspection.toString()
             if (testMode) {
                 applicationIdSuffix = ".testmode"
                 versionNameSuffix = "-test"
@@ -334,8 +339,9 @@ val cargoBuildTask = tasks.register<CargoBuildTask>("cargoBuild") {
 
 androidComponents {
     beforeVariants(selector().withBuildType("release")) {
-        // Single-ABI prebuilt and experimental isolation are debug-only.
-        if (isolatedZipInspection || (prebuiltNative && prebuiltAbis.size != 2)) it.enable = false
+        // A release-gate package must never create an installable production APK.
+        // Explicit native-source isolation is otherwise available to both variants.
+        if (releaseGate || (prebuiltNative && prebuiltAbis.size != 2)) it.enable = false
     }
     onVariants { variant ->
         if (!prebuiltNative) {

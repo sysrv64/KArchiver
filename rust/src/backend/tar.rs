@@ -257,7 +257,15 @@ pub(crate) fn decode_molt_tar(input: &[u8], codec: i32) -> Option<Vec<u8>> {
 }
 
 fn open_tar_reader_from_file(file: File, format: Format) -> Result<Box<dyn Read>> {
-    let buffered = BufReader::with_capacity(IO_BUF_CAP, file);
+    open_tar_reader_source(file, format, false)
+}
+
+fn open_tar_reader_source<R: Read + 'static>(
+    source: R,
+    format: Format,
+    isolated: bool,
+) -> Result<Box<dyn Read>> {
+    let buffered = BufReader::with_capacity(IO_BUF_CAP, source);
     let reader: Box<dyn Read> = match format {
         Format::Tar => Box::new(buffered),
         Format::TarGz => Box::new(FuseErrorReader::new(MultiGzDecoder::new(buffered))),
@@ -265,9 +273,19 @@ fn open_tar_reader_from_file(file: File, format: Format) -> Result<Box<dyn Read>
         Format::TarXz => Box::new(FuseErrorReader::new(XzReader::new_mem_limit(
             buffered,
             true,
-            XZ_MAX_DECODER_KIB,
+            if isolated {
+                XZ_MAX_DECODER_KIB.min(64 * 1024)
+            } else {
+                XZ_MAX_DECODER_KIB
+            },
         ))),
-        Format::TarZst => Box::new(FuseErrorReader::new(ZstdDecoder::new(buffered)?)),
+        Format::TarZst => {
+            let mut decoder = ZstdDecoder::new(buffered)?;
+            if isolated {
+                decoder.window_log_max(26)?;
+            }
+            Box::new(FuseErrorReader::new(decoder))
+        }
         Format::TarLz4 => Box::new(FuseErrorReader::new(super::single::open_lz4(buffered)?)),
         other => {
             return Err(ArchiveError::Unsupported(format!(
@@ -358,7 +376,10 @@ impl<R: Read> Read for TarExtHeaderGuard<R> {
                 self.payload_remaining = self.payload_remaining.saturating_sub(n as u64);
                 return Ok(n);
             }
-            let n = match self.inner.read(&mut self.header_buf[self.header_filled..512]) {
+            let n = match self
+                .inner
+                .read(&mut self.header_buf[self.header_filled..512])
+            {
                 Ok(n) => n,
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
                 Err(e) => return Err(e),
@@ -866,10 +887,18 @@ fn list_detailed_with_reader(
     reader: Box<dyn Read>,
     archive_compressed: u64,
 ) -> Result<PreviewListing> {
-    let limits = Limits::default();
-    let bounded = wrap_outer_stream(reader, archive_compressed, &limits);
+    list_detailed_with_limits(reader, archive_compressed, &Limits::default(), |_| Ok(()))
+}
+
+fn list_detailed_with_limits(
+    reader: Box<dyn Read>,
+    archive_compressed: u64,
+    limits: &Limits,
+    mut inspect: impl FnMut(&PreviewEntry) -> Result<()>,
+) -> Result<PreviewListing> {
+    let bounded = wrap_outer_stream(reader, archive_compressed, limits);
     let mut tar = Archive::new(bounded);
-    let mut state = LimitState::new(&limits);
+    let mut state = LimitState::new(limits);
     let mut declared_total: u64 = 0;
     let mut out = Vec::new();
     for entry in tar.entries().map_err(classify_io)? {
@@ -888,14 +917,16 @@ fn list_detailed_with_reader(
         }
         let modified = entry.header().mtime().unwrap_or(0).saturating_mul(1_000);
         let mode = entry.header().mode().unwrap_or(0) & 0o777;
-        out.push(PreviewEntry {
+        let item = PreviewEntry {
             name,
             size,
             is_dir,
             encrypted: false,
             modified,
             mode,
-        });
+        };
+        inspect(&item)?;
+        out.push(item);
     }
     Ok(PreviewListing::new(out))
 }
@@ -908,6 +939,19 @@ pub fn list_detailed(archive: &Path, format: Format) -> Result<PreviewListing> {
 pub fn list_detailed_from_file(file: File, format: Format) -> Result<PreviewListing> {
     let archive_compressed = file.metadata().map(|m| m.len()).unwrap_or(0);
     list_detailed_with_reader(open_tar_reader_from_file(file, format)?, archive_compressed)
+}
+
+#[cfg(feature = "isolated-zip-inspection")]
+pub(crate) fn inspect_from_file(
+    file: File,
+    format: Format,
+    limits: &Limits,
+    budget: &mut super::inspection::CatalogBudget,
+) -> Result<PreviewListing> {
+    let compressed = file.metadata()?.len();
+    let reader =
+        open_tar_reader_source(super::inspection::InspectionReader::new(file), format, true)?;
+    list_detailed_with_limits(reader, compressed, limits, |entry| budget.check(entry))
 }
 
 fn search_content_with_reader(

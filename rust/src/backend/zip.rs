@@ -155,8 +155,10 @@ fn resolve_dotted(dir: &Path, base: &str, width: usize) -> Result<Option<Vec<Pat
                 && digits.bytes().all(|b| b.is_ascii_digit())
                 && let Ok(v) = digits.parse::<u32>()
                 && (digits.len() == width
-                    || (digits.len() > width && !digits.starts_with('0')
-                        && siblings.contains_key(&format!("{base}.{}", "9".repeat(digits.len() - 1)))))
+                    || (digits.len() > width
+                        && !digits.starts_with('0')
+                        && siblings
+                            .contains_key(&format!("{base}.{}", "9".repeat(digits.len() - 1)))))
             {
                 parts.insert(v, full.clone());
             }
@@ -374,7 +376,11 @@ impl SplitLayout {
             format!("{file_name}.zip")
         };
         let previous = previous_split_parts(&dir, &base, sources)?;
-        Ok(Self { dir, base, previous })
+        Ok(Self {
+            dir,
+            base,
+            previous,
+        })
     }
 }
 
@@ -405,11 +411,15 @@ fn previous_split_parts(
     for input in sources {
         check_cancelled()?;
         if existing.matches(input) {
-            return Err(ArchiveError::invalid("a split volume is also a selected input"));
+            return Err(ArchiveError::invalid(
+                "a split volume is also a selected input",
+            ));
         }
     }
     if dir.join(format!("{base}.101")).try_exists()? {
-        return Err(ArchiveError::invalid("existing split volumes exceed the writer limit"));
+        return Err(ArchiveError::invalid(
+            "existing split volumes exceed the writer limit",
+        ));
     }
     // A ZIP parser can accept trailing bytes. A numeric sibling after the real
     // final volume must not become collateral damage in such a case.
@@ -566,7 +576,8 @@ fn compress_impl(
         )));
     }
     let af = AtomicFile::new(dest)?;
-    let split = options.split_size_bytes
+    let split = options
+        .split_size_bytes
         .map(|_| SplitLayout::capture(dest, sources))
         .transpose()?;
     let entries = collect_sources(sources, &[dest, af.path()], limits)?;
@@ -721,8 +732,9 @@ fn check_zip_lzma_memory<R: Read + Seek>(
     }
     let props = hdr[4];
     let dict_size = u32::from_le_bytes([hdr[5], hdr[6], hdr[7], hdr[8]]);
-    let mem_kib = lzma_rust2::lzma_get_memory_usage_by_props(dict_size, props)
-        .map_err(|e| ArchiveError::invalid(format!("entry '{name}' has invalid LZMA props: {e}")))?;
+    let mem_kib = lzma_rust2::lzma_get_memory_usage_by_props(dict_size, props).map_err(|e| {
+        ArchiveError::invalid(format!("entry '{name}' has invalid LZMA props: {e}"))
+    })?;
     if mem_kib > XZ_MAX_DECODER_KIB {
         return Err(ArchiveError::limit(format!(
             "entry '{name}' LZMA decoder requires {mem_kib} KiB, over limit {XZ_MAX_DECODER_KIB} KiB"
@@ -766,7 +778,9 @@ fn check_zip_metadata_before_open<R: Read + Seek>(
     if method == CompressionMethod::Lzma && !is_dir && !encrypted {
         check_zip_lzma_memory(zip, index, &name)?;
     }
-    Ok((name, declared, compressed, is_dir, is_symlink, encrypted, method))
+    Ok((
+        name, declared, compressed, is_dir, is_symlink, encrypted, method,
+    ))
 }
 
 fn validate_zip_symlink_target(name: &str, target: &str) -> Result<()> {
@@ -777,7 +791,10 @@ fn validate_zip_symlink_target(name: &str, target: &str) -> Result<()> {
         return Err(ArchiveError::security("NUL byte in symlink target"));
     }
     let normalized = target.replace('\\', "/");
-    if normalized.len() >= 2 && normalized.as_bytes()[0].is_ascii_alphabetic() && normalized.as_bytes()[1] == b':' {
+    if normalized.len() >= 2
+        && normalized.as_bytes()[0].is_ascii_alphabetic()
+        && normalized.as_bytes()[1] == b':'
+    {
         return Err(ArchiveError::security(format!(
             "drive letter in symlink target: {target:?}"
         )));
@@ -907,14 +924,7 @@ fn extract_entries<R: Read + Seek>(
             }
         }
         let (_meta_name, _meta_declared, _meta_compressed, _meta_is_dir, _meta_is_symlink, _, _) =
-            check_zip_metadata_before_open(
-                zip,
-                i,
-                &mut state,
-                archive_compressed,
-                password,
-                true,
-            )?;
+            check_zip_metadata_before_open(zip, i, &mut state, archive_compressed, password, true)?;
         let mut entry = open_entry(zip, i, password)?;
         let name = zip_entry_name(&entry);
         let declared = entry.size();
@@ -1067,12 +1077,19 @@ pub fn list_detailed(archive: &Path) -> Result<PreviewListing> {
 }
 
 fn detailed_entries<R: Read + Seek>(zip: &ZipArchive<R>) -> Result<PreviewListing> {
-    let limits = Limits::default();
-    if zip.len() > limits.max_entries {
+    detailed_entries_checked(zip, Limits::default().max_entries, |_| Ok(()))
+}
+
+fn detailed_entries_checked<R: Read + Seek>(
+    zip: &ZipArchive<R>,
+    max_entries: usize,
+    mut check: impl FnMut(&PreviewEntry) -> Result<()>,
+) -> Result<PreviewListing> {
+    if zip.len() > max_entries {
         return Err(ArchiveError::limit(format!(
             "entry count {} exceeds limit {}",
             zip.len(),
-            limits.max_entries
+            max_entries
         )));
     }
     let mut out = Vec::with_capacity(zip.len().min(4096));
@@ -1085,14 +1102,16 @@ fn detailed_entries<R: Read + Seek>(zip: &ZipArchive<R>) -> Result<PreviewListin
             .map(zip_datetime_to_millis)
             .unwrap_or(0);
         let mode = entry.unix_mode().map(|m| m & 0o777).unwrap_or(0);
-        out.push(PreviewEntry {
+        let record = PreviewEntry {
             name: catalog_name(&entry).into_owned(),
             size: if is_dir { 0 } else { entry.size() },
             is_dir,
             encrypted: entry.encrypted(),
             modified,
             mode,
-        });
+        };
+        check(&record)?;
+        out.push(record);
     }
     Ok(PreviewListing::new(out))
 }
@@ -1137,6 +1156,20 @@ fn verify_zip_password<R: Read + Seek>(
     zip: &mut ZipArchive<R>,
     password: Option<&[u8]>,
 ) -> Result<()> {
+    verify_zip_password_checked(zip, password, false)
+}
+
+fn verify_zip_password_checked<R: Read + Seek>(
+    zip: &mut ZipArchive<R>,
+    password: Option<&[u8]>,
+    isolated: bool,
+) -> Result<()> {
+    const ISOLATED_VERIFY_BYTES: u64 = 128 * 1024 * 1024;
+    let max_verify = if isolated {
+        ISOLATED_VERIFY_BYTES
+    } else {
+        MAX_VERIFY_BYTES
+    };
     let mut smallest_encrypted: Option<(usize, u64)> = None;
     let mut fallback_dir: Option<usize> = None;
     for i in 0..zip.len() {
@@ -1166,6 +1199,23 @@ fn verify_zip_password<R: Read + Seek>(
         let meta_name = catalog_name(&meta).into_owned();
         let meta_declared = meta.size();
         let meta_compressed = meta.compressed_size();
+        if isolated {
+            // Never instantiate an unbounded encrypted dictionary decoder in
+            // the inspection worker. Authentication must reach member EOF.
+            if !matches!(
+                meta.compression(),
+                CompressionMethod::Stored | CompressionMethod::Deflated | CompressionMethod::Bzip2
+            ) {
+                return Err(ArchiveError::Unsupported(
+                    "isolated ZIP password verification codec".into(),
+                ));
+            }
+            if meta_declared >= max_verify {
+                return Err(ArchiveError::limit(
+                    "isolated ZIP password verification size",
+                ));
+            }
+        }
         if meta_declared > limits.max_entry_size {
             return Err(ArchiveError::limit(format!(
                 "encrypted entry '{meta_name}' declares {meta_declared} bytes, over limit {}",
@@ -1196,7 +1246,7 @@ fn verify_zip_password<R: Read + Seek>(
     };
     let read_cap = declared
         .saturating_add(1)
-        .min(MAX_VERIFY_BYTES)
+        .min(max_verify)
         .min(limits.max_entry_size);
     let mut buf = vec![0u8; 64 * 1024];
     let mut read_total = 0u64;
@@ -1240,6 +1290,36 @@ pub fn list_detailed_from_file(file: File, password: Option<&[u8]>) -> Result<Pr
         verify_zip_password(&mut zip, Some(pw))?;
     }
     detailed_entries(&zip)
+}
+
+#[cfg(feature = "isolated-zip-inspection")]
+pub(crate) fn inspect_from_file(
+    file: File,
+    password: Option<&[u8]>,
+    budget: &mut super::inspection::CatalogBudget,
+) -> Result<PreviewListing> {
+    let (file, count, directory) = crate::sift::admit_inspection(file)?;
+    let cfg = ::zip::read::Config {
+        archive_offset: ::zip::read::ArchiveOffset::Known(0),
+    };
+    let reader =
+        BufReader::with_capacity(IO_BUF_CAP, super::inspection::InspectionReader::new(file));
+    let mut archive = ZipArchive::with_config(cfg, reader).map_err(|e| match e {
+        ZipError::Io(e) => classify_io(e),
+        other => map_open_err(other),
+    })?;
+    if archive.central_directory_start() != directory
+        || archive.len() as u64 != count
+        || archive.has_duplicate_names()
+    {
+        return Err(ArchiveError::invalid("ambiguous ZIP catalog"));
+    }
+    if let Some(pw) = password.filter(|p| !p.is_empty()) {
+        verify_zip_password_checked(&mut archive, Some(pw), true)?;
+    }
+    detailed_entries_checked(&archive, super::inspection::MAX_ENTRIES, |entry| {
+        budget.check(entry)
+    })
 }
 
 pub fn list_detailed_with_password(archive: &Path, password: &[u8]) -> Result<PreviewListing> {
@@ -1635,14 +1715,8 @@ fn test_entries<R: Read + Seek>(
                 continue;
             }
         }
-        match check_zip_metadata_before_open(
-            zip,
-            i,
-            &mut state,
-            archive_compressed,
-            password,
-            true,
-        ) {
+        match check_zip_metadata_before_open(zip, i, &mut state, archive_compressed, password, true)
+        {
             Ok(_) => {}
             Err(e) if e.is_fatal() => return Err(e),
             Err(e) => {
@@ -2703,9 +2777,10 @@ mod edit_tests {
         let layout = SplitLayout {
             dir: dir.path().to_path_buf(),
             base: "archive.zip".to_owned(),
-            previous: [&first, &second, &third].map(|path| {
-                (path.clone(), OutputStamp::read(path).unwrap().unwrap())
-            }).into_iter().collect(),
+            previous: [&first, &second, &third]
+                .map(|path| (path.clone(), OutputStamp::read(path).unwrap().unwrap()))
+                .into_iter()
+                .collect(),
         };
         let result = publish_split_parts(
             &layout,

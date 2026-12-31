@@ -12,6 +12,8 @@ mod folder_capture;
 mod streams;
 mod text;
 mod zip_scan;
+#[cfg(feature = "isolated-zip-inspection")]
+pub(crate) use zip_scan::admit_inspection;
 
 const MIB: u64 = 1024 * 1024;
 const MAX_ENTRIES: usize = 16_384;
