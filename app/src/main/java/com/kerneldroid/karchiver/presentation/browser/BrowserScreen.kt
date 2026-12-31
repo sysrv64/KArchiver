@@ -800,8 +800,7 @@ fun BrowserScreen(
                                 onCloseSearch = { closeToolbarSearch() },
                                 label = "browserSearchBar",
                                 onSearch = { q -> if (claimToolbarPane()) vm.recordSearchHistory(q) },
-                                autoFocus = !spacesEnabled || focusSearchOnOpen,
-                                searchTrailingContent = spacePosition
+                                autoFocus = !spacesEnabled || focusSearchOnOpen
                             ) {
                                 Column {
                                     BrowserTopBar(
@@ -1574,12 +1573,20 @@ fun BrowserScreen(
 
     // Consume Back even during the handoff from the incoming action window
     // to the preview window. The explorer still handles its own folder Back.
-    BackHandler(enabled = preview.file != null) { vm.closePreview() }
-    preview.file?.let { file ->
-        composeKey(file) {
+    val displayedPreview = preview
+    fun ownsPreview(): Boolean {
+        val live = vm.preview.value
+        return displayedPreview.file != null && live.file == displayedPreview.file &&
+            live.sessionId == displayedPreview.sessionId
+    }
+    BackHandler(enabled = displayedPreview.file != null) {
+        if (ownsPreview()) vm.closePreview()
+    }
+    displayedPreview.file?.let { file ->
+        composeKey(file, displayedPreview.sessionId) {
             PreviewSheet(
                 archive = file,
-                preview = preview,
+                preview = displayedPreview,
                 viewMode = state.viewMode,
                 elevationMode = state.elevationMode,
                 barLifted = barLifted,
@@ -1587,16 +1594,16 @@ fun BrowserScreen(
                 sortBy = state.sortBy,
                 sortAscending = state.ascending,
                 foldersFirst = state.foldersFirst,
-                onDismiss = { if (vm.preview.value.file == file) vm.closePreview() },
+                onDismiss = { if (ownsPreview()) vm.closePreview() },
                 onExitToFolder = {
-                    if (vm.preview.value.file == file) {
+                    if (ownsPreview()) {
                         vm.closePreview()
                         if (pendingExtract == file) showExtract(null)
                         if (externalFile == file) onExternalHandled()
                         vm.navigateTo(it)
                     }
                 },
-                onUnlock = { password -> if (vm.preview.value.file == file) vm.openPreview(file, password) }
+                onUnlock = { password -> if (ownsPreview()) vm.openPreview(file, password) }
             )
         }
     }

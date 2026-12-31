@@ -111,7 +111,7 @@ class SwipeSpacesInstrumentedTest {
             vm.state.value.query == "download-1" && !vm.state.value.isLoading &&
                 vm.state.value.items.map { it.name } == listOf("download-1.txt")
         }
-        position(context, 2)
+        compose.onNodeWithTag(SwipeSpacePositionTag, useUnmergedTree = true).assertDoesNotExist()
         compose.onNode(hasSetTextAction()).performImeAction()
         swipeSpace(left = false)
         awaitFolder(vm, BrowserPane.A, a)
@@ -124,10 +124,11 @@ class SwipeSpacesInstrumentedTest {
         awaitFolder(vm, BrowserPane.B, b)
         assertEquals("download-1", vm.state.value.query)
         compose.onNode(hasSetTextAction()).assertIsDisplayed()
-        position(context, 2)
+        compose.onNodeWithTag(SwipeSpacePositionTag, useUnmergedTree = true).assertDoesNotExist()
         compose.onNodeWithContentDescription(context.getString(R.string.library_desc_back)).performClick()
         compose.waitUntil(10_000) { vm.state.value.query.isEmpty() }
         title(b.name)
+        position(context, 2)
         assertEquals(a, vm.dualBrowser.value.inactive?.currentDir)
     }
 

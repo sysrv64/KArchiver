@@ -255,6 +255,18 @@ class ArchiveExplorerViewModel(
         )
     }
 
+    /** Handle a committed system Back against the live explorer state. False
+     * means we are at the archive root with nothing left to dismiss locally. */
+    internal fun consumePreviewBack(): Boolean {
+        if (pendingExtractPassword != null) return navigateUp()
+        val current = _state.value
+        if (!current.isLoading && current.selected.isNotEmpty()) {
+            clearSelection()
+            return true
+        }
+        return navigateUp()
+    }
+
     fun navigateUp(): Boolean {
         if (pendingExtractPassword != null) {
             dismissPasswordPrompt()

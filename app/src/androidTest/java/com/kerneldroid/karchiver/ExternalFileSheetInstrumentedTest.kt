@@ -7,13 +7,14 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.view.KeyEvent
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
-import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
-import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.assertIsDisplayed
@@ -293,6 +294,51 @@ class ExternalFileSheetInstrumentedTest {
         awaitText(destination)
         pressBack()
         awaitText(context.getString(R.string.action_open_with))
+    }
+
+    @Test
+    fun nestedPreviewBackReturnsToExtractOptionsThenIncomingActions() {
+        assumeStorageGranted()
+        val archive = File(workDir, "nested-sheet.zip")
+        ZipOutputStream(FileOutputStream(archive)).use { zos ->
+            listOf("outer/inner/nested.txt", "root.txt").forEach { name ->
+                zos.putNextEntry(ZipEntry(name))
+                zos.write(name.toByteArray(Charsets.UTF_8))
+                zos.closeEntry()
+            }
+        }
+        launchWithSheet(archive, "application/zip")
+        val destination = context.getString(R.string.browser_destination)
+        val preview = context.getString(R.string.browser_preview)
+        val openWith = context.getString(R.string.action_open_with)
+        compose.onNodeWithText(context.getString(R.string.action_extract)).performClick()
+        awaitText(destination)
+        compose.onNodeWithText(preview).performClick()
+        fun row(name: String) = compose.onNode(
+            hasText(name) and SemanticsMatcher.keyIsDefined(SemanticsActions.OnLongClick)
+        )
+        awaitText("root.txt")
+        row("outer").performClick()
+        awaitText("inner")
+        row("inner").performClick()
+        awaitText("nested.txt")
+        pressBack()
+        row("inner").assertIsDisplayed()
+        row("nested.txt").assertDoesNotExist()
+        pressBack()
+        row("root.txt").assertIsDisplayed()
+        row("inner").assertDoesNotExist()
+        pressBack()
+        awaitText(destination)
+        pressBack()
+        awaitText(openWith)
+        assertTrue(mainActivityResumed())
+        // The restored incoming parent still owns the same archive.
+        compose.onNodeWithText(preview).performClick()
+        awaitText("root.txt")
+        pressBack()
+        awaitText(openWith)
+        assertTrue(mainActivityResumed())
     }
 
     @Test

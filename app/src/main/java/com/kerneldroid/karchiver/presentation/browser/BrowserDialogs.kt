@@ -10,6 +10,9 @@ import com.kerneldroid.karchiver.presentation.components.AppSymbols
 import com.kerneldroid.karchiver.presentation.components.AppSymbol
 import com.kerneldroid.karchiver.presentation.components.Icon
 
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
+import androidx.activity.findViewTreeOnBackPressedDispatcherOwner
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -30,6 +33,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import com.kerneldroid.karchiver.presentation.components.AdaptiveActionSurface
@@ -355,6 +359,20 @@ internal fun PasswordField(
     )
 }
 
+/** Register with the focused preview dialog window, not the underlying activity.
+ * The provider is scoped to this handler so nested dialogs retain their own owner. */
+@Composable
+internal fun PreviewWindowBackHandler(onBack: () -> Unit) {
+    val windowOwner = LocalView.current.findViewTreeOnBackPressedDispatcherOwner()
+    if (windowOwner != null) {
+        CompositionLocalProvider(LocalOnBackPressedDispatcherOwner provides windowOwner) {
+            BackHandler(onBack = onBack)
+        }
+    } else {
+        BackHandler(onBack = onBack)
+    }
+}
+
 @Composable
 internal fun PreviewSheet(
     archive: File,
@@ -384,7 +402,9 @@ internal fun PreviewSheet(
         closeInProgress = true
         scope.launch {
             try {
-                sheetState.hide()
+                if (sheetState.isVisible || sheetState.targetValue != SheetValue.Hidden) {
+                    sheetState.hide()
+                }
                 if (!sheetState.isVisible) action()
             } finally {
                 closeInProgress = false
@@ -401,7 +421,13 @@ internal fun PreviewSheet(
         sheetState = sheetState,
         shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp),
         containerColor = sheetBandColor,
-        properties = ModalBottomSheetProperties(securePolicy = SecureFlagPolicy.SecureOn)
+        // Material's sheet-wide predictive Back competes with the explorer's
+        // folder/selection handler. Disable only that default dismissal; the
+        // focused dialog has an explicit handler in every preview phase.
+        properties = ModalBottomSheetProperties(
+            securePolicy = SecureFlagPolicy.SecureOn,
+            shouldDismissOnBackPress = false
+        )
     ) {
         // Both branches own the same sheet anchor from the first loading frame.
         val previewViewport = Modifier.fillMaxWidth().fillMaxHeight(0.88f)
@@ -423,6 +449,7 @@ internal fun PreviewSheet(
                 onExitToFolder = { folder -> hideThen { onExitToFolder(folder) } }
             )
         } else {
+            PreviewWindowBackHandler { hideThen(onDismiss) }
             var password by remember(archive, preview.error) { mutableStateOf("") }
             fun unlock() {
                 if (password.isEmpty()) return

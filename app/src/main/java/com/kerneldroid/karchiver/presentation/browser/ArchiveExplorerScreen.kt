@@ -16,7 +16,6 @@ import android.content.pm.ResolveInfo
 import android.net.Uri
 import android.os.Environment
 import android.provider.DocumentsContract
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
@@ -327,8 +326,10 @@ fun ArchiveExplorerRoute(
         }
     }
 
-    BackHandler(enabled = (selectionMode && !state.isLoading) || state.insidePath.isNotEmpty()) {
-        if (selectionMode && !state.isLoading) vm.clearSelection() else vm.navigateUp()
+    // Keep one explicit Back owner even at the root and during row refresh.
+    // Read the current ViewModel state when Back commits, not the last frame.
+    PreviewWindowBackHandler {
+        if (!vm.consumePreviewBack()) onClose()
     }
 
     val rowsByPath = remember(state.rows) { state.rows.associateBy { it.path } }

@@ -43,11 +43,14 @@ internal class ArchivePreviewCoordinator(
         elevationMode: String
     ) {
         val token = ++previewToken
+        // Retrying a password belongs to the same visible preview. Closing
+        // and reopening even the identical path creates a different owner.
+        val sessionId = _preview.value.takeIf { it.file == file }?.sessionId ?: token
         previewJob?.cancel()
         previewPassword?.close()
         val secret = ArchivePassword.fromInput(password)
         previewPassword = secret
-        _preview.value = ArchivePreviewUiState(file = file, isLoading = true)
+        _preview.value = ArchivePreviewUiState(file = file, isLoading = true, sessionId = sessionId)
         previewJob = scope.launch {
             val result = try {
                 secret.withChars { chars ->
@@ -70,13 +73,14 @@ internal class ArchivePreviewCoordinator(
                         file = file,
                         listing = listing,
                         passwordUsed = secret,
-                        securityNotice = notice
+                        securityNotice = notice,
+                        sessionId = sessionId
                     )
                 },
                 onFailure = { e ->
                     secret?.close()
                     previewPassword = null
-                    _preview.value = ArchivePreviewUiState(file = file, error = previewArchiveError(e))
+                    _preview.value = ArchivePreviewUiState(file = file, error = previewArchiveError(e), sessionId = sessionId)
                 }
             )
         }.also { job ->

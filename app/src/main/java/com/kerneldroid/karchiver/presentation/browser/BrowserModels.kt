@@ -29,7 +29,8 @@ data class ArchivePreviewUiState(
     val listing: PreviewListing? = null,
     @StringRes val error: Int? = null,
     val passwordUsed: ArchivePassword? = null,
-    val securityNotice: String? = null
+    val securityNotice: String? = null,
+    val sessionId: Int = 0
 )
 
 data class VerifyUiState(
