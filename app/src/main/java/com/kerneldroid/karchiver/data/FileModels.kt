@@ -112,6 +112,7 @@ data class FileProperties(
     val elevated: Boolean,
     val canEditPermissions: Boolean = canModify,
     val permissionsManagedByAndroid: Boolean = false,
+    val sizePartial: Boolean = false,
 )
 
 data class TestReport(

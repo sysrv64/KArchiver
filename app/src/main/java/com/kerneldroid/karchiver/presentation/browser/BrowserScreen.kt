@@ -661,6 +661,7 @@ fun BrowserScreen(
                             onSelectAll = vm::selectAll,
                             selectedSizeBytes = selectedSizeBytes,
                             selectedSizeCalculating = selectedSize.isCalculating,
+                            selectedSizePartial = selectedSize.partial,
                             onInvertSelection = vm::invertSelection
                         )
                     } else {

@@ -1731,15 +1731,12 @@ internal fun BrowserExtractFlows(
                             injectedSpaceRefreshEnabled
                         }
                         val pickFolder = rememberDialogChildAction(file.absolutePath to mode) { showFolderPicker = true }
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(2.dp)
-                        ) {
-                            TextButton(onClick = pickFolder) {
-                                Text(stringResource(R.string.bridge_choose_folder))
-                            }
-                            SpaceCheckRefreshButton(enabled = refreshEnabled, onClick = { spaceRefreshTick++ })
-                        }
+                        SpaceCheckActions(
+                            onBack = { mode = ExtractDialogMode.OPTIONS },
+                            onChooseFolder = pickFolder,
+                            refreshEnabled = refreshEnabled,
+                            onRefresh = { spaceRefreshTick++ }
+                        )
                     }
                     ExtractDialogMode.VERIFY -> {
                         when {
@@ -1891,11 +1888,7 @@ internal fun BrowserExtractFlows(
             },
             dismissButton = {
                 when (mode) {
-                    ExtractDialogMode.SPACE_CHECK -> {
-                        TextButton(onClick = { mode = ExtractDialogMode.OPTIONS }) {
-                            Text(stringResource(R.string.bridge_back))
-                        }
-                    }
+                    ExtractDialogMode.SPACE_CHECK -> Unit // Back is part of the unified action row.
                     ExtractDialogMode.VERIFY -> {
                         if (!isVerifyBusy) {
                             TextButton(onClick = {

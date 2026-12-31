@@ -1,14 +1,11 @@
 package com.kerneldroid.karchiver
 
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertIsDisplayed
@@ -23,7 +20,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.kerneldroid.karchiver.data.lowspace.LowSpacePlan
 import com.kerneldroid.karchiver.presentation.browser.BrowserOrdinarySpaceResult
 import com.kerneldroid.karchiver.presentation.browser.EngineSpaceCheckContent
-import com.kerneldroid.karchiver.presentation.browser.SpaceCheckRefreshButton
+import com.kerneldroid.karchiver.presentation.browser.SpaceCheckActions
 import com.kerneldroid.karchiver.presentation.browser.UnifiedSpaceAndLowSpaceCard
 import org.junit.Assert.assertEquals
 import org.junit.Rule
@@ -75,7 +72,7 @@ class ExtractOptionLayoutInstrumentedTest {
         val settled = compose.onNodeWithTag("extract-space-card").fetchSemanticsNode().boundsInRoot.height
         assertEquals(initial, settled, 1f)
     }
-    @Test fun retryStartsInItsFinalPositionAndSurvivesStaleAndBusyStates() {
+    @Test fun retryRemainsInSingleActionRowAcrossLoadingStaleAndBusyStates() {
         val ordinary = mutableStateOf<BrowserOrdinarySpaceResult?>(null)
         val active = mutableStateOf(false)
         val ctx = InstrumentationRegistry.getInstrumentation().targetContext
@@ -90,29 +87,31 @@ class ExtractOptionLayoutInstrumentedTest {
                         moltSupported = false, moltExpired = false, moltBudgetUnavailable = false,
                         activeWork = active.value, onRefresh = {}
                     )
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
-                        TextButton(onClick = {}) { Text(choose) }
-                        SpaceCheckRefreshButton(
-                            enabled = !active.value && ordinary.value != null,
-                            onClick = {}
-                        )
-                    }
+                    SpaceCheckActions(
+                        onBack = {},
+                        onChooseFolder = {},
+                        refreshEnabled = !active.value && ordinary.value != null,
+                        onRefresh = {}
+                    )
                 }
             }
         }
         val button = compose.onNodeWithContentDescription(refresh).assertIsDisplayed().assertIsNotEnabled()
-        val bounds = button.fetchSemanticsNode().boundsInRoot
-        val height = compose.onNodeWithTag("space-check").fetchSemanticsNode().boundsInRoot.height
+        fun assertSameRow() {
+            val retry = button.fetchSemanticsNode().boundsInRoot
+            val folder = compose.onNodeWithText(choose).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+            val back = compose.onNodeWithText(ctx.getString(R.string.bridge_back)).assertIsDisplayed()
+                .fetchSemanticsNode().boundsInRoot
+            assertEquals(retry.center.y, folder.center.y, 2f)
+            assertEquals(retry.center.y, back.center.y, 2f)
+        }
+        assertSameRow()
         compose.runOnIdle { ordinary.value = BrowserOrdinarySpaceResult.Stale }
-        button.assertIsEnabled()
-        assertEquals(bounds.top, button.fetchSemanticsNode().boundsInRoot.top, 1f)
+        button.assertIsDisplayed().assertIsEnabled()
+        assertSameRow()
         compose.runOnIdle { active.value = true }
         button.assertIsDisplayed().assertIsNotEnabled()
-        assertEquals(bounds.top, button.fetchSemanticsNode().boundsInRoot.top, 1f)
-        assertEquals(height, compose.onNodeWithTag("space-check").fetchSemanticsNode().boundsInRoot.height, 1f)
+        assertSameRow()
     }
 
 }

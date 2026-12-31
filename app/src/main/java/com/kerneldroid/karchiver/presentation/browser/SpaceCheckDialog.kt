@@ -13,7 +13,6 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -263,16 +262,12 @@ internal fun SpaceCheckDialog(
             )
         },
         confirmButton = {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(2.dp)
-            ) {
-                TextButton(onClick = onChooseFolder) { Text(stringResource(R.string.bridge_choose_folder)) }
-                SpaceCheckRefreshButton(enabled = refreshEnabled, onClick = { attempt++ })
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text(stringResource(R.string.bridge_back)) }
+            SpaceCheckActions(
+                onBack = onDismiss,
+                onChooseFolder = onChooseFolder,
+                refreshEnabled = refreshEnabled,
+                onRefresh = { attempt++ }
+            )
         }
     )
 }

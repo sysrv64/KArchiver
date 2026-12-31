@@ -27,6 +27,20 @@ internal data class FolderMeasurement(val bytes: Long, val skipped: Int = 0, val
     val exactBytes: Long? get() = bytes.takeIf { skipped == 0 && !limited }
 }
 
+/** Keep a verified lower bound when one item is missing or a walk ends early. */
+internal fun FolderMeasurement.plusMeasurement(next: FolderMeasurement): FolderMeasurement {
+    val summed = addFolderSizes(bytes, next.bytes)
+    return FolderMeasurement(
+        bytes = summed ?: bytes,
+        skipped = (skipped.toLong() + next.skipped + if (summed == null) 1 else 0)
+            .coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
+        limited = limited || next.limited
+    )
+}
+
+internal fun selectedFileMeasurement(bytes: Long): FolderMeasurement =
+    if (bytes < 0L) FolderMeasurement(0L, skipped = 1) else FolderMeasurement(bytes)
+
 internal fun addFolderSizes(total: Long?, next: Long?): Long? {
     if (total == null || next == null || total < 0L || next < 0L || total > Long.MAX_VALUE - next) return null
     return total + next
@@ -310,3 +324,8 @@ internal suspend fun scanBrowserFolder(
     onObservation(FolderScanObservation(measured, hints.toSet(), counter.usedNonlocal()))
     return measured
 }
+
+
+/** Named archive physical length, unavailable if any part is invalid or overflows. */
+internal fun sumArchivePartSizes(parts: List<Long>): Long? =
+    if (parts.isEmpty()) null else parts.fold<Long, Long?>(0L) { total, size -> addFolderSizes(total, size) }

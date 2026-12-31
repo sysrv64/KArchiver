@@ -162,8 +162,13 @@ class BrowserViewModel(
         searchJob = null
         ++folderSizeRequest
         activeFolderSizeKey = null
+        folderDisplayDeadline?.cancel()
+        folderDisplayDeadline = null
         folderSizeJob?.cancel()
         folderSizeJob = null
+        ++selectionSizeRequest
+        selectionDisplayDeadline?.cancel()
+        selectionDisplayDeadline = null
         selectedSizeJob?.cancel()
         cachedDirPath = null
         cachedDirItems = null
@@ -310,7 +315,7 @@ class BrowserViewModel(
     private val _folderSize = MutableStateFlow(FolderSizeState())
     val folderSize: StateFlow<FolderSizeState> = _folderSize
 
-    data class SelectedSizeState(val bytes: Long? = 0L, val isCalculating: Boolean = false)
+    data class SelectedSizeState(val bytes: Long? = 0L, val isCalculating: Boolean = false, val partial: Boolean = false)
 
     private val _selectedSize = MutableStateFlow(SelectedSizeState())
     val selectedSize: StateFlow<SelectedSizeState> = _selectedSize
@@ -319,6 +324,9 @@ class BrowserViewModel(
 
     private var folderSizeJob: Job? = null
     private var selectedSizeJob: Job? = null
+    private var selectionDisplayDeadline: Job? = null
+    private var folderDisplayDeadline: Job? = null
+    @Volatile private var selectionSizeRequest = 0L
     @Volatile private var folderSizeRefreshNonce: Long = 0L
     // One independent bounded walk at a time. Its workers share an IO dispatcher budget;
     // multiple gestures/selection updates cannot multiply the storage thread count.
@@ -605,8 +613,23 @@ class BrowserViewModel(
         val request = ++folderSizeRequest
         val nonce = folderSizeRefreshNonce
         folderSizeJob?.cancel()
+        folderDisplayDeadline?.cancel()
         activeFolderSizeKey = key
         _folderSize.value = FolderSizeState(path = key.path, isCalculating = true)
+        folderDisplayDeadline = viewModelScope.launch {
+            delay(30_000L)
+            if (ownsFolderMeasurement(request, folderSizeRequest, nonce, folderSizeRefreshNonce,
+                    key.path, _state.value.currentDir.absolutePath) && _folderSize.value.isCalculating
+            ) {
+                ++folderSizeRequest
+                folderSizeJob?.cancel()
+                folderSizeJob = null
+                _folderSize.update {
+                    if (verifyFolderAuthority(key.authority)) it.copy(isCalculating = false, limited = true)
+                    else FolderSizeState(path = key.path)
+                }
+            }
+        }
         folderSizeJob = viewModelScope.launch(sizeDispatcher) {
             val identity = measurementRootIdentity(dir)
             val previous = folderSizeCache.previous(key, identity, SystemClock.elapsedRealtime())
@@ -635,6 +658,8 @@ class BrowserViewModel(
                 if (!ownsFolderMeasurement(request, folderSizeRequest, nonce, folderSizeRefreshNonce,
                     key.path, _state.value.currentDir.absolutePath)
                 ) return@withContext
+                folderDisplayDeadline?.cancel()
+                folderDisplayDeadline = null
                 if (!verifyFolderAuthority(key.authority)) {
                     activeFolderSizeKey = null
                     _folderSize.value = FolderSizeState(path = key.path)
@@ -655,43 +680,87 @@ class BrowserViewModel(
     }
 
     fun updateSelectedSize(items: List<FileItem>) {
+        val request = ++selectionSizeRequest
         selectedSizeJob?.cancel()
         selectedSizeJob = null
+        selectionDisplayDeadline?.cancel()
+        selectionDisplayDeadline = null
         if (items.isEmpty()) {
             _selectedSize.value = SelectedSizeState()
             return
         }
         if (_state.value.isLoading) {
-            _selectedSize.value = SelectedSizeState(bytes = null, isCalculating = true)
+            // No reader is running yet. A follow-up list revision will start one.
+            _selectedSize.value = SelectedSizeState(bytes = null)
             return
         }
-        val filesTotal = items.asSequence().filterNot { it.isDirectory }
-            .fold<FileItem, Long?>(0L) { total, item -> addFolderSizes(total, item.size) }
+        val files = items.asSequence().filterNot { it.isDirectory }
+            .fold(FolderMeasurement(0L)) { measured, item ->
+                measured.plusMeasurement(selectedFileMeasurement(item.size))
+            }
         val dirs = items.filter { it.isDirectory }.map { it.file }
-        if (filesTotal == null || dirs.isEmpty()) {
-            _selectedSize.value = SelectedSizeState(bytes = filesTotal)
+        fun display(value: FolderMeasurement, calculating: Boolean) = SelectedSizeState(
+            bytes = value.bytes.takeUnless { it == 0L && value.exactBytes == null },
+            isCalculating = calculating,
+            partial = value.exactBytes == null || calculating
+        )
+        if (dirs.isEmpty()) {
+            _selectedSize.value = display(files, false)
             return
         }
         val nonce = folderSizeRefreshNonce
         val authority = sizeAuthority()
-        _selectedSize.value = SelectedSizeState(bytes = filesTotal, isCalculating = true)
+        fun ownsRequest() = request == selectionSizeRequest && nonce == folderSizeRefreshNonce
+        _selectedSize.value = display(files, true)
+        // The provider may not cooperate with cancellation immediately. Bound the
+        // visible wait independently; stale workers cannot overwrite the final UI.
+        selectionDisplayDeadline = viewModelScope.launch {
+            delay(20_000L)
+            if (ownsRequest() && _selectedSize.value.isCalculating) {
+                ++selectionSizeRequest
+                selectedSizeJob?.cancel()
+                selectedSizeJob = null
+                _selectedSize.update { state ->
+                    if (sizeAuthority() == authority) state.copy(isCalculating = false, partial = true,
+                        bytes = state.bytes?.takeIf { it > 0L })
+                    else SelectedSizeState(bytes = null)
+                }
+            }
+        }
         selectedSizeJob = viewModelScope.launch {
-            var running = filesTotal
+            var running = files
+            var usedNonlocal = false
             for (dir in dirs) {
                 coroutineContext.ensureActive()
-                // Historical folder observations do not establish an exact selection size.
-                val dirBytes = withContext(sizeDispatcher) {
-                    sizeScanMutex.withLock { calculateRecursiveFolderSize(dir, authority).exactBytes }
+                val directory = withContext(sizeDispatcher) {
+                    sizeScanMutex.withLock {
+                        var observation: FolderScanObservation? = null
+                        val measured = calculateRecursiveFolderSize(dir, authority, onObservation = { observation = it })
+                        measured to (observation?.usedNonlocal != false)
+                    }
                 }
-                if (nonce != folderSizeRefreshNonce || sizeAuthority() != authority) {
+                if (!ownsRequest()) return@launch
+                if (sizeAuthority() != authority) {
+                    selectionDisplayDeadline?.cancel()
                     _selectedSize.value = SelectedSizeState(bytes = null)
                     return@launch
                 }
-                running = addFolderSizes(running, dirBytes)
-                if (running == null) break
-                _selectedSize.value = SelectedSizeState(bytes = running, isCalculating = true)
+                usedNonlocal = usedNonlocal || directory.second
+                running = running.plusMeasurement(directory.first)
+                // Preserve the existing exact-only rule for nonlocal files.
+                // No protected partial totals are exposed by this change.
+                if (usedNonlocal && running.exactBytes == null) {
+                    selectionDisplayDeadline?.cancel()
+                    _selectedSize.value = SelectedSizeState(bytes = null)
+                    return@launch
+                }
+                _selectedSize.value = display(running, true)
             }
-            _selectedSize.value = SelectedSizeState(bytes = running)
+            if (ownsRequest()) {
+                selectionDisplayDeadline?.cancel()
+                selectionDisplayDeadline = null
+                _selectedSize.value = display(running, false)
+            }
         }
     }
 
@@ -706,6 +775,11 @@ class BrowserViewModel(
             folderSizeCache.clear()
             folderSizePolicyKey = authority
         }
+        folderDisplayDeadline?.cancel()
+        folderDisplayDeadline = null
+        ++selectionSizeRequest
+        selectionDisplayDeadline?.cancel()
+        selectionDisplayDeadline = null
         folderSizeJob?.cancel()
         folderSizeJob = null
         selectedSizeJob?.cancel()

@@ -1,5 +1,7 @@
 package com.kerneldroid.karchiver.presentation.browser
 
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -32,7 +34,9 @@ import androidx.compose.material3.TooltipBox
 import androidx.compose.material3.TooltipDefaults
 import androidx.compose.material3.rememberTooltipState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
@@ -52,6 +56,7 @@ import com.kerneldroid.karchiver.data.lowspace.MoltRecoveryStage
 import com.kerneldroid.karchiver.data.lowspace.PendingLowSpaceJob
 import com.kerneldroid.karchiver.presentation.components.AppSymbols
 import com.kerneldroid.karchiver.presentation.components.Icon
+import com.kerneldroid.karchiver.ui.theme.KArchiverMotion
 import java.io.File
 
 private const val PLACEHOLDER_METRIC = "—"
@@ -140,6 +145,24 @@ internal fun EngineSpaceCheckContent(
             // Render all panels immediately at full card geometry so opening Check Space never
             // pops cards or footer buttons in one after another.
             Text(stringResource(R.string.low_space_check_label_normal), style = MaterialTheme.typography.titleSmall)
+            // Placeholder and result occupy the same metrics. Unknown is distinct
+            // from zero and from the independently known free-space capacity.
+            val unknown = stringResource(R.string.browser_unknown)
+            val estimate = ordinary as? BrowserOrdinarySpaceResult.Estimate
+            SpaceMetricRow(stringResource(R.string.space_check_input_size),
+                estimate?.packedSourceBytes?.let { formatBytes(it) } ?: unknown)
+            SpaceMetricRow(stringResource(R.string.space_check_declared),
+                estimate?.declaredBytes?.let { formatBytes(it) } ?: unknown)
+            val loadingAlpha by animateFloatAsState(
+                targetValue = if (isScanning) 1f else 0f,
+                animationSpec = KArchiverMotion.fastFade,
+                label = "spaceRefresh"
+            )
+            if (loadingAlpha > 0f) {
+                LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp).alpha(loadingAlpha))
+            } else {
+                Spacer(Modifier.height(2.dp))
+            }
             when (ordinary) {
                 null -> {
                     Surface(
@@ -151,7 +174,6 @@ internal fun EngineSpaceCheckContent(
                             Text(stringResource(R.string.space_check_destination_volume), style = MaterialTheme.typography.labelLarge)
                             SpaceMetricRow(stringResource(R.string.space_check_need), PLACEHOLDER_METRIC)
                             SpaceMetricRow(stringResource(R.string.space_check_free), PLACEHOLDER_METRIC, emphasize = true)
-                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(2.dp))
                         }
                     }
                 }
@@ -181,12 +203,6 @@ internal fun EngineSpaceCheckContent(
                     val quote = ordinary.quote
                     val sourceActor = spaceActorLabel(ordinary.sourceMode)
                     if (sourceActor != null) SpaceCheckDetail(stringResource(R.string.space_check_source_mode, sourceActor))
-                    ordinary.declaredBytes?.let {
-                        SpaceMetricRow(stringResource(R.string.space_check_declared), formatBytes(it))
-                    }
-                    ordinary.packedSourceBytes?.let {
-                        SpaceMetricRow(stringResource(R.string.space_check_input_size), formatBytes(it))
-                    }
                     OrdinarySpaceVolume(
                         stringResource(R.string.space_check_destination_volume),
                         quote.destination
@@ -256,16 +272,43 @@ internal fun EngineSpaceCheckContent(
     }
 }
 
-/** The dialog viewport keeps its bounds when the result is loading, stale or long. */
+/** Natural height: scroll only when the dialog actually reaches its window bounds. */
 @Composable
 internal fun SpaceCheckViewport(
     content: @Composable ColumnScope.() -> Unit
 ) {
     Column(
-        modifier = Modifier.fillMaxWidth().height(360.dp).verticalScroll(rememberScrollState()),
+        modifier = Modifier.fillMaxWidth()
+            .animateContentSize(KArchiverMotion.dialogSize)
+            .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(12.dp),
         content = content
     )
+}
+
+/** One footer row, including Back, so narrow dialogs do not stack a second action row. */
+@Composable
+internal fun SpaceCheckActions(
+    onBack: () -> Unit,
+    onChooseFolder: () -> Unit,
+    refreshEnabled: Boolean,
+    onRefresh: () -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.End,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        TextButton(onClick = onBack) { Text(stringResource(R.string.bridge_back)) }
+        TextButton(
+            modifier = Modifier.weight(1f),
+            onClick = onChooseFolder
+        ) {
+            Text(stringResource(R.string.bridge_choose_folder),
+                textAlign = TextAlign.Center)
+        }
+        SpaceCheckRefreshButton(enabled = refreshEnabled, onClick = onRefresh)
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -311,7 +354,8 @@ private fun OrdinarySpaceVolume(title: String, row: OrdinarySpaceRow) {
     ) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(if (actor == null) title else "$title · $actor", style = MaterialTheme.typography.labelLarge)
-            if (need != null) SpaceMetricRow(stringResource(R.string.space_check_need), formatBytes(need))
+            SpaceMetricRow(stringResource(R.string.space_check_need),
+                need?.let { formatBytes(it) } ?: stringResource(R.string.browser_unknown))
             if (free != null) {
                 SpaceMetricRow(stringResource(R.string.space_check_free), formatBytes(free), emphasize = true)
                 if (need != null && need > free) SpaceMetricRow(

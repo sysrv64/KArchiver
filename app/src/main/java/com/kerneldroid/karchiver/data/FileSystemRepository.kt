@@ -386,7 +386,12 @@ class FileSystemRepository {
         elevatedFs: ElevatedFS? = null
     ): FileProperties = withContext(Dispatchers.IO) {
         var isDir = file.isDirectory
-        var sizeBytes = if (isDir) dirSizeCapped(file) else file.length().takeIf { file.exists() }
+        val localSize = if (isDir) localFolderPropertySize(file) else null
+        var sizeBytes = if (isDir) localSize?.displayBytes else runCatchingCancellable {
+            Files.readAttributes(file.toPath(), java.nio.file.attribute.BasicFileAttributes::class.java,
+                java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                .takeIf { it.isRegularFile }?.size()
+        }.getOrNull()
         var modified = file.lastModified()
         var symbolic: String? = null
         var octal: Int? = null
@@ -426,25 +431,8 @@ class FileSystemRepository {
             elevated = elevated,
             canEditPermissions = !managedPermissions && (ownsFile || canWriteElevated),
             permissionsManagedByAndroid = managedPermissions,
+            sizePartial = isDir && localSize?.complete == false,
         )
-    }
-
-    private fun dirSizeCapped(root: File, maxEntries: Int = 50_000): Long? {
-        var total = 0L
-        var count = 0
-        val stack = ArrayDeque<File>()
-        stack.add(root)
-        while (stack.isNotEmpty()) {
-            val dir = stack.removeLast()
-            val kids = dir.listFiles() ?: return null
-            for (kid in kids) {
-                if (++count > maxEntries) return null
-                val isSymlink = runCatchingCancellable { Files.isSymbolicLink(kid.toPath()) }.getOrDefault(false)
-                if (isSymlink) continue
-                if (kid.isDirectory) stack.add(kid) else total += kid.length()
-            }
-        }
-        return total
     }
 
     private fun octalToSymbolicString(mode: Int): String {

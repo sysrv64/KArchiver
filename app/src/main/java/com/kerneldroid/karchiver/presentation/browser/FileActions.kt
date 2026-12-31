@@ -658,7 +658,11 @@ fun PropertiesSheet(
             PropRow(stringResource(R.string.browser_path), p.path)
             PropRow(
                 stringResource(R.string.word_size),
-                p.sizeBytes?.let { formatBytes(it) } ?: stringResource(R.string.browser_unknown)
+                p.sizeBytes?.let {
+                    val formatted = formatBytes(it)
+                    if (p.sizePartial) stringResource(R.string.browser_pull_size_at_least, formatted)
+                    else formatted
+                } ?: stringResource(R.string.browser_unknown)
             )
             Row(
                 verticalAlignment = Alignment.CenterVertically,

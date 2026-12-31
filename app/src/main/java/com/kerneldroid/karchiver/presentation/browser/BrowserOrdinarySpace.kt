@@ -70,7 +70,11 @@ private data class ArchiveSpaceStamp(
     val changedNanos: Long,
 )
 
-private data class NamedArchiveSpaceSnapshot(val identity: String, val stamps: List<ArchiveSpaceStamp>)
+private data class NamedArchiveSpaceSnapshot(
+    val identity: String,
+    val stamps: List<ArchiveSpaceStamp>,
+    val packedBytes: Long?
+)
 private data class BrokerArchiveSpaceSnapshot(val stamp: BrokerSpaceStamp, val contents: NormalArchiveContents?)
 
 private fun archiveSpaceStamp(path: File): ArchiveSpaceStamp {
@@ -95,7 +99,10 @@ private fun namedArchiveSpaceSnapshot(archive: File, expected: String? = null): 
     require(anchorBefore == archiveSpaceStamp(parent) && parents.all { it == archiveSpaceStamp(it.path) })
     // Directory stamp rejects a new, removed or replaced sibling without
     // repeating a split-set discovery/ZIP footer read on each UI refresh.
-    return NamedArchiveSpaceSnapshot(identity, stamps + parents)
+    // These are the already verified named archive parts, not their containing
+    // directories. No additional source access or copying is needed.
+    val packedBytes = sumArchivePartSizes(stamps.map { it.size })
+    return NamedArchiveSpaceSnapshot(identity, stamps + parents, packedBytes)
 }
 
 private fun NamedArchiveSpaceSnapshot.isCurrent(): Boolean = stamps.all {
@@ -221,7 +228,7 @@ internal suspend fun inspectBrowserOrdinarySpace(
         BrowserOrdinarySpaceResult.Estimate(
             quote = checked,
             declaredBytes = contents?.totalBytes,
-            packedSourceBytes = rootSource?.length,
+            packedSourceBytes = initialNamed?.packedBytes ?: rootSource?.length,
             cacheScratchUnknown = contents?.cacheScratchUnknown == true,
             sourceMode = mode.takeUnless { sourceDirect }
         ) {

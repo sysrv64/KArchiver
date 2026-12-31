@@ -228,6 +228,7 @@ internal fun SelectionTopBar(
     onSelectAll: () -> Unit,
     selectedSizeBytes: Long? = 0L,
     selectedSizeCalculating: Boolean = false,
+    selectedSizePartial: Boolean = false,
     onInvertSelection: (() -> Unit)? = null,
     windowInsets: WindowInsets = TopAppBarDefaults.windowInsets
 ) {
@@ -255,10 +256,12 @@ internal fun SelectionTopBar(
                 }
                 val sizeLabel = when {
                     selectedSizeCalculating && selectedSizeBytes != null && selectedSizeBytes > 0L ->
-                        stringResource(R.string.browser_selected_size_calculating, formatBytes(selectedSizeBytes))
+                        stringResource(R.string.browser_pull_size_at_least, formatBytes(selectedSizeBytes))
                     selectedSizeCalculating ->
                         stringResource(R.string.browser_pull_folder_size_calculating)
-                    selectedSizeBytes == null ->
+                    selectedSizePartial && selectedSizeBytes != null && selectedSizeBytes > 0L ->
+                        stringResource(R.string.browser_pull_size_at_least, formatBytes(selectedSizeBytes))
+                    selectedSizeBytes == null || selectedSizePartial ->
                         stringResource(R.string.browser_unknown)
                     selectedSizeBytes > 0L ->
                         formatBytes(selectedSizeBytes)
