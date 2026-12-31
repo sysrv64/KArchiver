@@ -291,18 +291,18 @@ fun SettingsSearchScreen(
             SettingSwitch(
                 index = 0,
                 count = 2,
-                title = stringResource(R.string.settings_search_in_content),
-                subtitle = stringResource(R.string.settings_search_in_content_subtitle),
-                checked = settings.searchInContent,
-                onCheckedChange = { scope.launch { repo.setSearchInContent(it) } }
-            )
-            SettingSwitch(
-                index = 1,
-                count = 2,
                 title = stringResource(R.string.settings_search_in_archives),
                 subtitle = stringResource(R.string.settings_search_in_archives_subtitle),
                 checked = settings.searchInArchives,
                 onCheckedChange = { scope.launch { repo.setSearchInArchives(it) } }
+            )
+            SettingSwitch(
+                index = 1,
+                count = 2,
+                title = stringResource(R.string.settings_search_in_content),
+                subtitle = stringResource(R.string.settings_search_in_content_subtitle),
+                checked = settings.searchInContent,
+                onCheckedChange = { scope.launch { repo.setSearchInContent(it) } }
             )
         }
         SectionHeader(stringResource(R.string.settings_section_search_limits))
