@@ -85,6 +85,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -387,6 +392,21 @@ fun BrowserScreen(
     val bTablet = rememberLazyGridState()
     val aMemory = remember { BrowserScrollMemory() }
     val bMemory = remember { BrowserScrollMemory() }
+    // Preserve the two horizontal chip positions even if the native pager
+    // disposes the off-screen page or switches between quick/history chips.
+    val aQuickChipScroll = rememberScrollState()
+    val bQuickChipScroll = rememberScrollState()
+    val aHistoryChipScroll = rememberScrollState()
+    val bHistoryChipScroll = rememberScrollState()
+    val chipScrollBoundary = remember {
+        object : NestedScrollConnection {
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset =
+                Offset(available.x, 0f)
+
+            override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity =
+                Velocity(available.x, 0f)
+        }
+    }
     val activeA = pair.active == BrowserPane.A
     val quickChipsA = rememberQuickChipsForPane(if (activeA) state else pair.inactive)
     val quickChipsB = rememberQuickChipsForPane(if (activeA) pair.inactive else state)
@@ -903,7 +923,7 @@ fun BrowserScreen(
                 val interactive = mode == targetMode
                 when (mode) {
                     0 -> {
-                        val chipScroll = rememberScrollState()
+                        val chipScroll = if (pane == BrowserPane.A) aQuickChipScroll else bQuickChipScroll
                         // Intentional single-line horizontal scroll keeps universal Browser quick
                         // filters compact while edge fades indicate additional chips off-screen.
                         CompactChipStrip {
@@ -911,6 +931,7 @@ fun BrowserScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .horizontalEdgeFade(chipScroll)
+                                    .then(if (spacesEnabled) Modifier.nestedScroll(chipScrollBoundary) else Modifier)
                                     .horizontalScroll(chipScroll)
                                     .padding(vertical = if (compact) 0.dp else 2.dp),
                                 horizontalArrangement = Arrangement.spacedBy(chipSpacing(compact)),
@@ -982,13 +1003,14 @@ fun BrowserScreen(
                         }
                     }
                     1 -> {
-                        val chipScroll = rememberScrollState()
+                        val chipScroll = if (pane == BrowserPane.A) aHistoryChipScroll else bHistoryChipScroll
                         // Intentional design: single-line scrollable chip row with edge fade.
                         CompactChipStrip {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .horizontalEdgeFade(chipScroll)
+                                    .then(if (spacesEnabled) Modifier.nestedScroll(chipScrollBoundary) else Modifier)
                                     .horizontalScroll(chipScroll)
                                     .padding(vertical = if (compact) 0.dp else 2.dp),
                                 horizontalArrangement = Arrangement.spacedBy(chipSpacing(compact)),
@@ -1279,7 +1301,8 @@ fun BrowserScreen(
                     ) else emptyList()
                 },
                 flingBehavior = flingBehavior,
-                userScrollEnabled = pagerInitialized && canSwitchPane,
+                userScrollEnabled = pagerInitialized && canSwitchPane &&
+                    pagerState.settledPage == pair.active.ordinal,
                 beyondViewportPageCount = 0,
                 key = { BrowserPane.entries[it] }
             ) { page ->
@@ -1324,20 +1347,34 @@ fun BrowserScreen(
                             list = passiveList, grid = passiveGrid, tablet = passiveTablet, memory = passiveMemory
                         )
                         val up: (() -> Unit)? = if (parent) ({}) else null
-                        Box(Modifier.fillMaxSize().clearAndSetSemantics {}) {
+                        BoxWithConstraints(Modifier.fillMaxSize().clearAndSetSemantics {}) {
+                            val passiveAccessIssue = pane.accessIssue
+                            // Same centered empty state as the interactive page.
+                            // A normal empty page has no quick-chip header; other
+                            // empty contexts remain naturally laid out.
+                            val centerEmpty = passiveHeader == null && browserCenteredEmptyLayout(
+                                hasItems = pane.items.isNotEmpty(), hasParent = parent,
+                                hasSift = passiveSearch.composed, hasAccessIssue = passiveAccessIssue != null
+                            )
+                            val emptyHeight = if (centerEmpty) maxHeight else null
                             // The same row/grid dimensions and scroll state as
                             // the active page; all callbacks are inert until
                             // settledPage upgrades it to the single owner.
-                            when (pane.viewMode) {
-                                ViewMode.LIST -> FileList(
+                            when {
+                                pane.items.isEmpty() && !pane.isLoading && !parent && passiveAccessIssue != null ->
+                                    AccessBlockedState(issue = passiveAccessIssue)
+                                pane.viewMode == ViewMode.LIST -> FileList(
                                     state = pane, listState = passiveList, tabletGridState = passiveTablet,
                                     onItemClick = {}, onItemLongClick = {}, onNavigateUp = up,
-                                    equalShapes = equalShapes, headerContent = passiveHeader
+                                    equalShapes = equalShapes, headerContent = passiveHeader,
+                                    connectedSearchHeader = passiveSearch.visible && (pane.items.isNotEmpty() || parent),
+                                    centeredEmptyHeight = emptyHeight
                                 )
                                 else -> FileGrid(
                                     state = pane, gridState = passiveGrid,
                                     onItemClick = {}, onItemLongClick = {}, onNavigateUp = up,
-                                    equalShapes = equalShapes, headerContent = passiveHeader
+                                    equalShapes = equalShapes, headerContent = passiveHeader,
+                                    centeredEmptyHeight = emptyHeight
                                 )
                             }
                             if (pane.isLoading) LinearWavyProgressIndicator(

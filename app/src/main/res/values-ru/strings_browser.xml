@@ -339,14 +339,6 @@
     <string name="browser_deep_search_restart">Искать снова</string>
     <string name="settings_dual_mode">Swipe Spaces</string>
     <string name="settings_dual_mode_subtitle">Свайп влево или вправо переключает два независимых каталога. Буфер копирования общий.</string>
-
-
-
-
-
-
-
-
     <string name="browser_pull_size_partial">Не полностью</string>
     <string name="swipe_spaces_switch">Переключить пространство</string>
 </resources>

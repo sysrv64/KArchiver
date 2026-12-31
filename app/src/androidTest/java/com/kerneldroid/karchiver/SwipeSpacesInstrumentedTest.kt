@@ -2,6 +2,7 @@ package com.kerneldroid.karchiver
 
 import android.content.Context
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.lifecycle.ViewModelProvider
@@ -85,13 +86,13 @@ class SwipeSpacesInstrumentedTest {
     }
 
     @Test fun swipesKeepBothFullScreenPathsAndSearchIndependent() = fixture { context, vm, root, a, b ->
-        compose.onNodeWithText(a.name).performClick()
+        compose.onNode(hasText(a.name) and SemanticsMatcher.keyIsDefined(SemanticsActions.OnLongClick)).performClick()
         awaitFolder(vm, BrowserPane.A, a)
         title(a.name)
         compose.onNodeWithTag(BrowserChipsTag).assertIsDisplayed()
         swipeSpace(left = true)
         awaitFolder(vm, BrowserPane.B, root)
-        compose.onNodeWithText(b.name).performClick()
+        compose.onNode(hasText(b.name) and SemanticsMatcher.keyIsDefined(SemanticsActions.OnLongClick)).performClick()
         awaitFolder(vm, BrowserPane.B, b)
         title(b.name)
         compose.onNodeWithTag(BrowserChipsTag).assertIsDisplayed()
@@ -120,7 +121,7 @@ class SwipeSpacesInstrumentedTest {
     }
 
     @Test fun selectionPreventsPageSwitchButSharedClipboardSurvivesIt() = fixture { context, vm, root, a, b ->
-        compose.onNodeWithText(a.name).performClick()
+        compose.onNode(hasText(a.name) and SemanticsMatcher.keyIsDefined(SemanticsActions.OnLongClick)).performClick()
         awaitFolder(vm, BrowserPane.A, a)
         val source = File(a, "document-0.txt")
         compose.onNodeWithText(source.name).performTouchInput { longClick() }
@@ -132,7 +133,7 @@ class SwipeSpacesInstrumentedTest {
         compose.waitUntil(10_000) { vm.clipboard?.first == listOf(source) && !vm.state.value.isSelectionMode }
         swipeSpace(left = true)
         awaitFolder(vm, BrowserPane.B, root)
-        compose.onNodeWithText(b.name).performClick()
+        compose.onNode(hasText(b.name) and SemanticsMatcher.keyIsDefined(SemanticsActions.OnLongClick)).performClick()
         awaitFolder(vm, BrowserPane.B, b)
         compose.onNodeWithText(context.getString(R.string.browser_paste_count, 1)).assertIsDisplayed()
         assertEquals(listOf(source), vm.clipboard?.first)

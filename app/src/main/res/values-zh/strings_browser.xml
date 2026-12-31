@@ -294,14 +294,6 @@
     <string name="browser_deep_search_restart">重新搜索</string>
     <string name="settings_dual_mode">滑动空间</string>
     <string name="settings_dual_mode_subtitle">向左或向右滑动，在两个独立文件夹之间切换。共享复制和剪切操作。</string>
-
-
-
-
-
-
-
-
     <string name="browser_pull_size_partial">未完成</string>
     <string name="swipe_spaces_switch">切换到另一个空间</string>
 </resources>

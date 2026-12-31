@@ -309,14 +309,6 @@
     <string name="browser_deep_search_restart">Search again</string>
     <string name="settings_dual_mode">Swipe Spaces</string>
     <string name="settings_dual_mode_subtitle">Swipe left or right to switch between two independent folders. Copy and cut are shared.</string>
-
-
-
-
-
-
-
-
     <string name="browser_pull_size_partial">Incomplete</string>
     <string name="swipe_spaces_switch">Switch to other space</string>
 </resources>

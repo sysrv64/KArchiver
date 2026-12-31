@@ -1476,7 +1476,13 @@ internal fun AppShell(
     } else {
         ModalNavigationDrawer(
             drawerState = drawerState,
-            gesturesEnabled = !showDrawerGuideOverlay && !browserState.isSelectionMode && !drawerState.isAnimationRunning,
+            // In Swipe Spaces the closed drawer must not race the horizontal
+            // browser pager. The normal menu opens it, and an open drawer can
+            // still be swiped closed. Other destinations retain their gestures.
+            gesturesEnabled = !showDrawerGuideOverlay && !browserState.isSelectionMode &&
+                !drawerState.isAnimationRunning &&
+                (drawerState.isOpen || backStack?.destination?.route != RootRoute.BROWSER ||
+                    settings?.dualMode != true),
             scrimColor = drawerScrimColor,
             drawerContent = {
                 ModalDrawerSheet(
