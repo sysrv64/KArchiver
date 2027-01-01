@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- **Archive isolation.** Android 10+ now uses single-use isolated workers by default for catalog and member reads, Verify, Sift, standard extraction and local ZIP, 7z and TAR edits. Added multipart reads, independent edit verification and bounded scratch transfers. The foreground catalog supports up to 65,536 entries. See [limits and storage requirements](docs/ISOLATED_ZIP_INSPECTION.md).
+- **KArchiver Tools.** Prevent Save As from replacing the source archive, separate sessions for ambiguous member paths and ship the GPLv3 license with the library.
+
 - **Swipe Spaces.** Replaced the split geometry with two full-screen folder spaces and native horizontal paging. Each space retains its navigation, search, filters and scrolling. Clipboard and file changes remain shared. No dock, divider or visible switch control.
 
 ## v2026.12.5-beta (2026-12-27)

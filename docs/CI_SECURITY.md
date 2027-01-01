@@ -5,7 +5,13 @@ unsigned production APKs, run tests and lint, and check compiled manifests.
 The build explicitly stages the freshly built native ABI libraries with
 `-Pkarchiver.prebuiltNative=true`; Gradle does not register the skipped Cargo
 generated-source provider in that mode. F-Droid always builds native code
-from source, and a one-ABI prebuilt configuration cannot produce a release.
+from source. A one-ABI prebuilt configuration cannot produce a release.
+The build and emulator jobs enable `isolated-zip-inspection` in Cargo and
+check the worker and publication JNI exports in each staged library. Release
+variants require archive isolation. The compiled manifest check rejects a
+missing, duplicate, exported or non-isolated archive worker. It also checks
+that live APKs enable the worker. The disposable debug workflow exercises
+the default setting without a feature override.
 Release candidates are not restored from a shared runner build cache, and Gradle
 does not receive the release signing key or a write-capable GitHub token.
 

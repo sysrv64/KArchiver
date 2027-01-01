@@ -8,13 +8,14 @@ Android file manager and archive utility built with Jetpack Compose (Material 3 
 
 - **Platform:** Android 8.0+ (API 26), `arm64-v8a` / `x86_64`, adaptive layout for phones, tablets, **Android Desktop & Googlebook OS** (PC / HSUM), and legacy **Chromebook** (ChromeOS ARCVM).
 - **Network:** No `INTERNET` permission. All file and archive operations run offline.
-- **License:** Android app under GPL-3.0-only; Rust core (`rust/`) under Apache-2.0.
+- **License:** Android app and KArchiver Tools use GPL-3.0-only. The Rust core (`rust/`) uses Apache-2.0.
 
 > [!WARNING]
 > **Disclaimer:** KArchiver is still under active development. Always keep a backup of sensitive or irreplaceable data before performing archive or file operations. The developer is not responsible for any data loss.
 
 ## Capabilities
 
+- **[Archive isolation](docs/ISOLATED_ZIP_INSPECTION.md)** runs by default on Android 10+ for browsing, member reads, Verify, Sift, standard extraction and supported local edits. Raw ZIP/7z splits and RAR volumes support up to 128 inputs. Split and RAR archives are read-only. Standard extraction needs private cache space for the selected data.
 - **Archive formats:** Create, extract, browse, and test `ZIP` (incl. split), `7Z` (`zesven`, `7zAES:19` + header encryption), `RAR` (native read/write via `rars`), and `TAR` (`tar`, `tar.gz`, `tar.bz2`, `tar.xz`, `tar.zst`). Read, extract, browse, test, and edit `tar.lz4`; read/extract/test single-stream `.gz`, `.bz2`, `.xz`, `.zst`, `.lz4`. In-place add, rename, and delete for `ZIP`, `7Z`, and `TAR` family; batch extraction with shared/per-archive passwords.
 - **File management:** Multi-volume browser (Internal, SD card, USB OTG, Chromebook `My files`), **Swipe Spaces** with two independent full-screen folders and a shared clipboard, optional **Compact Mode** (rows, grid cards, and chips across Browser, Swipe Spaces, Home, Recents, History, and Trash), optional scroll anchors, list/grid views, multi-select & drag-select, copy/cut/paste with conflict resolution, Undo/Redo, Favorites, disk-synced Trash, Reveal in folder, and bounded pull-to-refresh folder sizing.
 - **Previews & text editor:** **Glimpse** loads image, video frame, bounded SVG, APK/APKS/APKM/XAPK icon, and `Android/data` / `Android/obb` app folder icon previews via authorized SAF, Shizuku, Nightzuku, or Root routes. Built-in [`karchiver-text`](https://github.com/sysrv64/karchiver-tools) editor handles large files with bounded preview/syntax rendering, status notifications, and stable folder picker navigation.

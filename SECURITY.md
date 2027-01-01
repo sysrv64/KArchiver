@@ -12,6 +12,12 @@ Only the latest CalVer release on `main` / `dev` (currently `2026.12.x-beta`) re
 - `POST_NOTIFICATIONS` (alongside `FOREGROUND_SERVICE` and `FOREGROUND_SERVICE_DATA_SYNC`) is declared solely to display local foreground progress notifications for active archive and file transfer operations.
 - `android:allowBackup="false"` is enforced alongside explicit `backup_rules.xml` (`fullBackupContent`) and `data_extraction_rules.xml` (`dataExtractionRules`) excluding Room databases, DataStore preferences, and internal files from cloud backup and device transfer.
 
+### Isolated archive workers
+
+On Android 10+ the default app runs archive browsing, member reads, Verify, Sift, standard extraction and supported edits in private, single-use isolated processes. Inputs are read-only. Writes go to anonymous scratch space. The app validates output paths and conflict approvals after the worker exits. No worker failure enables a less restricted parser retry. A second worker verifies edited archives before replacement. This limits parser privileges while leaving content authenticity and concurrent external modifications outside the guarantee.
+
+Android 8–9, archive creation, APK icon loading, Check Space and destructive Molt operations have separate boundaries. See [Android security boundaries](docs/ANDROID-SECURITY-BOUNDARIES.md) and [resource limits](docs/ISOLATED_ZIP_INSPECTION.md).
+
 ### Archive Extraction & Compression Hardening (`rust/src/`)
 All archive extraction, compression, verification, and in-place editing strictly require the native Rust core (`libkarchiver_rs.so`) with no JVM/Java fallback extractor, ensuring that every supported format (`ZIP`, `7Z`, `RAR`, `TAR` family, single-stream) passes through a shared Rust validation layer before writing to disk. (Read-only `java.util.zip.ZipFile` is used solely inside `ApkIconLoader` with strict entry-size caps to extract preview thumbnails from `.apks`/`.apkm`/`.xapk` app bundles.)
 - **Path traversal (Zip Slip):** Rejects `..` components, leading `/` or `\`, Windows drive prefixes, NUL bytes, and empty paths.
@@ -23,7 +29,7 @@ All archive extraction, compression, verification, and in-place editing strictly
 ### Privileged Access Boundaries (Nightzuku, Shizuku & Root)
 - Elevated access is disabled by default (`elevationMode = "off"`).
 - System path browsing above external storage is disabled by default (`systemBrowsing = false`).
-- Nightzuku and Shizuku (`IPrivilegedFS` v10) require permission and a UserService running as the expected shell (2000) or root (0) UID. Nightzuku also checks the UserService capability. Each new Root shell must report UID 0 before it receives file operations.
+- Nightzuku and Shizuku (`IPrivilegedFS` v13) require permission and a UserService running as the expected shell (2000) or root (0) UID. Nightzuku also checks the UserService capability. Each new Root shell must report UID 0 before it receives file operations.
 - After a lost reply, the transports may retry a read once. Binder retries require the same manager and UID, plus the same session ID for Nightzuku. Writes are never automatically replayed by the transport. Check the destination before retrying a failed write manually.
 
 ## Release Integrity & Verification

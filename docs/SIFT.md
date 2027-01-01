@@ -20,13 +20,13 @@ Sift skips KArchiver’s trash even when hidden files are shown. The browser’s
 
 ### Format limits
 
-Sift reads one archive layer; it does not recursively extract embedded archives. Archive browsing/extraction and Sift have different limits.
+Sift reads one archive layer. On Android 10+ the [isolated worker](ISOLATED_ZIP_INSPECTION.md) accepts regular single-file inputs and supported raw ZIP/7z splits and RAR volumes. Each pass allows 256 MiB of source reads, 64 MiB of decoded content and 16,384 entries. These limits apply to background search only.
 
-- **ZIP**: scans cleartext stored, Deflate and Bzip2 entries in single-volume archives. Names can be indexed without decoding the payload.
+- **ZIP**: scans cleartext stored, Deflate and Bzip2 entries. Names can be indexed without decoding the payload.
 - **TAR and compressed TAR**: uncompressed TAR can skip a payload by seeking. Compressed TAR may need to decode earlier bytes to reach the next header, so skipped payloads also consume the archive's decoding budget.
-- **7Z and RAR**: eligible members of single-volume archives are searchable. Solid blocks may require decoding preceding entries. Oversized dictionaries/blocks, unsupported coder chains, and protected content are not decoded.
+- **7Z and RAR**: eligible members are searchable. Solid blocks may require decoding preceding entries. Oversized dictionaries/blocks, unsupported coder chains, and protected content are not decoded.
 - **Standalone gzip, bzip2, xz, Zstandard and LZ4**: treated as one member named after the file without its final compression suffix. Unknown member sizes do not satisfy size filters.
 
 For supported solid 7z folders, [Spanvisor 0.2.0-beta.1](https://crates.io/crates/spanvisor) retains only selected member ranges during the existing full-folder decode. All decoded bytes still count toward Sift’s limits, and available folder and member CRCs are checked before matches are accepted. Selected payload is limited to 32 MiB per folder and 64 MiB across concurrent captures; quota refusals count as skipped limits. This does not reduce the required solid decode or change the other formats.
 
-Only metadata is cached, not text or passwords. A direct file's path, modification time or size change invalidates its metadata index. SAF/elevated descriptors do not share this cache.
+Isolated queries bypass the shared metadata cache. The ordinary scanner caches metadata only. A direct file's path, modification time or size change invalidates its metadata index. SAF/elevated descriptors do not share this cache.

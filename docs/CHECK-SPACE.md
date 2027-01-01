@@ -2,6 +2,12 @@
 
 Open **Extract → Check space** and select the actual output folder. The check is advisory: it neither reserves storage, creates extraction output, copies the archive nor authorizes destructive Molt work.
 
+On Android 10+ [standard isolated extraction](ISOLATED_ZIP_INSPECTION.md)
+first stores the selected payload in an anonymous private cache file. The
+ordinary destination quote alone cannot establish that this cache has enough
+space, especially for removable storage. The app checks cache capacity again
+at extraction time and releases transferred scratch ranges as it writes.
+
 ## Two different estimates
 
 | Ordinary extraction | Molt |

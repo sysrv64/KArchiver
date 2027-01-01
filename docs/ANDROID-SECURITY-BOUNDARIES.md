@@ -1,11 +1,5 @@
 # Android archive security boundaries
 
-This review is based on KArchiver dev `5bdae419` and the official
-[HatchZip](https://github.com/xevrion/hatchzip/tree/191a866204323033233152018d23fb57a23f244f)
-main revision. HatchZip is MIT OR Apache-2.0; its architecture is a
-reference, not copied implementation. The projects support different
-formats, access actors and recovery models.
-
 ## Access and data ownership
 
 - Existing ordinary, SAF and explicitly authorized elevated access routes
@@ -34,30 +28,26 @@ formats, access actors and recovery models.
   credentials; no arbitrary JVM String or process memory erasure is promised.
   External recipient applications control their own displays and retention.
 
-## Native migration
+## Archive workers and transaction ownership
 
-HatchZip's Android driver transfers a descriptor to an owning Rust handle.
-This is useful, but its foreground service is not a separate isolated UID.
-A Rust library loaded by an Android process has that process's authority.
+On API 29+ the default app binds a private single-use isolated UID for
+catalogs, member reads, Verify, Sift, standard extraction and supported
+edits. The application opens authorized regular read-only descriptors for
+the complete input set. A write request adds an unlinked scratch descriptor.
+The worker has no destination path, storage broker or recovery journal.
 
-KArchiver already pins source identity, verifies granted access and keeps
-private recovery state. Moving the complete destructive Molt transaction
-owner would require proof of format, multi-volume, journal/recovery,
-cancellation and durability parity. The current work moves bounded binary
-metadata and checked read-only allocation probes first. See
-[Molt native boundary](MOLT-NATIVE-BOUNDARY.md). No archive format is
-deliberately removed and the original destructive transaction remains in
-place.
+The parent treats worker responses as untrusted. It waits for worker death
+before consuming scratch, checks the manifest against the user's selection
+and approved replacements, and publishes files individually. An edit uses a
+second read-only worker for integrity verification before replacement.
+Failures never trigger a retry in the main parser. Isolation limits the
+decoder's authority. It cannot guarantee that a compromised decoder returns
+authentic content. See [limits and supported routes](ISOLATED_ZIP_INSPECTION.md).
 
-A future isolated read-only worker should receive only already-authorized
-read descriptors, bounded structured requests and bounded results; it
-must not receive privileged transport, destination paths or the recovery
-journal. A supported operation selected for isolated execution must not
-silently downgrade to a less restricted parser after a crash or timeout.
-Before enabling a new worker on production devices, test binder death,
-cancellation, unsupported/multi-volume routing, real provider descriptors,
-and ordinary preview parity. Full extraction and Molt mutations are separate
-migration milestones.
+Android 8–9 retain the ordinary engine. Compression, Check Space and the
+destructive Molt transaction remain separate. Molt owns its journal,
+durability checks and recovery. An isolated listing cannot authorize
+truncation. See [Molt native boundary](MOLT-NATIVE-BOUNDARY.md).
 
 ## Release verification
 
