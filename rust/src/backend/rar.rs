@@ -1828,11 +1828,27 @@ impl Drop for BudgetWriter {
             if s.abort.is_none() {
                 s.abort = Some(classify_io(e));
             }
-        } else if self.mtime_ms != 0 {
-            // Set metadata while this exact staged file descriptor is still live.
-            let _ = self.inner.get_ref().set_modified(
-                std::time::UNIX_EPOCH + std::time::Duration::from_millis(self.mtime_ms),
-            );
+        } else {
+            // Keep staged contents private while decoding. Normalize metadata
+            // and seal the stamp while this exact writer descriptor is live.
+            let result = {
+                let shared = self.shared.borrow();
+                shared
+                    .records
+                    .get(self.index)
+                    .ok_or_else(|| ArchiveError::invalid("missing RAR output stage"))
+                    .and_then(|record| {
+                        record
+                            .output
+                            .set_metadata(self.inner.get_ref(), self.mtime_ms)
+                    })
+            };
+            if let Err(e) = result {
+                let mut shared = self.shared.borrow_mut();
+                if shared.abort.is_none() {
+                    shared.abort = Some(e);
+                }
+            }
         }
     }
 }
@@ -2348,9 +2364,6 @@ fn open_entry(
             return Err(rars::Error::Cancelled);
         }
     };
-    if output.set_metadata(&file, 0).is_err() {
-        // Non-fatal: permissions stay restrictive by default.
-    }
     let index = *counter;
     *counter += 1;
     {

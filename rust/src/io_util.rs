@@ -2151,6 +2151,7 @@ mod tests {
         let file = dest.join("notes");
         let (pending, mut writer) = PendingOutput::new_under(&root, &file).unwrap();
         writer.write_all(b"notes").unwrap();
+        pending.set_metadata(&writer, 0).unwrap();
         drop(writer);
         let old = base.path().join("retired");
         fs::rename(&dest, &old).unwrap();
@@ -2159,6 +2160,28 @@ mod tests {
         assert!(pending.commit().is_err());
         assert_eq!(fs::read_dir(&dest).unwrap().count(), 0);
         assert_eq!(fs::read_dir(&old).unwrap().count(), 0);
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[test]
+    fn pinned_stage_requires_final_writer_stamp() {
+        let base = tempfile::tempdir().unwrap();
+        let root = prepare_extraction_root(base.path()).unwrap();
+        let dest = base.path().join("notes");
+        let (pending, mut writer) = PendingOutput::new_under(&root, &dest).unwrap();
+        writer.write_all(b"complete").unwrap();
+        pending.set_metadata(&writer, 0).unwrap();
+        writer.write_all(b"extra").unwrap();
+        drop(writer);
+        assert!(pending.commit().is_err());
+        assert_eq!(fs::read_dir(base.path()).unwrap().count(), 0);
+
+        let (pending, mut writer) = PendingOutput::new_under(&root, &dest).unwrap();
+        writer.write_all(b"complete").unwrap();
+        pending.set_metadata(&writer, 0).unwrap();
+        drop(writer);
+        pending.commit().unwrap();
+        assert_eq!(fs::read(dest).unwrap(), b"complete");
     }
 
     #[test]

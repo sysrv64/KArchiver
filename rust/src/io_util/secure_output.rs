@@ -1,5 +1,6 @@
 //! Linux/Android output operations use descriptor-relative names. Never use a
 //! pathname to reopen an intermediate directory or to mutate a staged file.
+use std::cell::RefCell;
 use std::ffi::{CString, OsStr};
 use std::fs::{File, Metadata};
 use std::io;
@@ -315,6 +316,7 @@ pub(super) struct Stage {
     parent_path: std::path::PathBuf,
     published: bool,
     root: Option<Root>,
+    sealed: RefCell<Option<OutputStamp>>,
 }
 
 impl Stage {
@@ -349,6 +351,7 @@ impl Stage {
                         parent_path: dest.parent().unwrap().into(),
                         published: false,
                         root: root.cloned(),
+                        sealed: RefCell::new(None),
                     };
                     return Ok((stage, file, initial));
                 }
@@ -389,6 +392,9 @@ impl Stage {
             // Preserve existing best-effort timestamp behavior.
             let _ = file.set_modified(UNIX_EPOCH + std::time::Duration::from_millis(millis));
         }
+        let _ = self
+            .sealed
+            .replace(Some(OutputStamp::from_metadata(&file.metadata()?)));
         Ok(())
     }
 
@@ -402,6 +408,15 @@ impl Stage {
             .ok_or_else(|| ArchiveError::security("extraction stage disappeared"))?;
         self.check_stage_metadata(&md)?;
         let stamp = OutputStamp::from_metadata(&md);
+        let sealed = self.sealed.borrow();
+        if sealed.as_ref().is_some_and(|expected| *expected != stamp)
+            || (self.root.is_some() && sealed.is_none())
+        {
+            return Err(ArchiveError::security(
+                "extraction stage changed after writing",
+            ));
+        }
+        drop(sealed);
         let leaf = dest
             .file_name()
             .ok_or_else(|| ArchiveError::invalid("entry has no name"))?;

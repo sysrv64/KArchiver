@@ -50,8 +50,10 @@ The Linux/Android native writer pins a single destination-root descriptor.
 Directory creation and output leaves use descriptor-relative operations and
 reject symlink traversal; existing directory permissions are not relaxed.
 Each pending file is created exclusively with a restrictive initial mode.
-Metadata is applied to the already-open writer descriptor, and the stage and
-destination identities are checked before descriptor-relative publication.
+Metadata is applied to the already-open writer descriptor, and its final
+size, modification time and identity are compared before descriptor-relative
+publication. These checks are not content authentication or an atomic
+same-file-content guarantee.
 The same output boundary serves the Android 8–9 engine and the API 29+
 owner-side isolated extraction publication. Fixed Android system-managed
 storage aliases are resolved at root admission; archive-controlled path
