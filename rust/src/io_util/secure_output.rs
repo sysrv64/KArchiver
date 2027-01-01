@@ -13,6 +13,17 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use super::{DIR_MODE, FILE_MODE, OutputStamp, TEMP_COUNTER, is_nonfatal_mode_error};
 use crate::error::{ArchiveError, Result};
 
+// Descriptor-relative descent must not accidentally remove the effective
+// PATH_MAX bound of the old pathname-based writer.
+fn check_path_length(path: &Path) -> Result<()> {
+    if path.as_os_str().as_bytes().len() >= libc::PATH_MAX as usize {
+        return Err(ArchiveError::limit(
+            "extraction output path exceeds platform limit",
+        ));
+    }
+    Ok(())
+}
+
 fn name(part: &OsStr) -> io::Result<CString> {
     CString::new(part.as_bytes())
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "NUL in path"))
@@ -143,6 +154,7 @@ impl Root {
     }
 
     fn walk_relative(&self, path: &Path, create: bool) -> Result<File> {
+        check_path_length(path)?;
         let relative = path
             .strip_prefix(self.path())
             .map_err(|_| ArchiveError::security("path escapes pinned extraction root"))?;
@@ -182,6 +194,7 @@ impl Root {
 /// Walk a path using at most two directory handles at a time. Only fixed,
 /// system-managed Android aliases are resolved by root admission.
 fn walk_dirs(path: &Path, create: bool, reset_from: Option<&Path>) -> Result<File> {
+    check_path_length(path)?;
     let start = if path.is_absolute() { c"/" } else { c"." };
     // SAFETY: start has static lifetime; successful open returns an owned fd.
     let fd = unsafe {
@@ -269,6 +282,7 @@ fn parent_and_name(path: &Path) -> Result<(File, &OsStr)> {
 }
 
 fn parent_and_name_under<'a>(path: &'a Path, root: Option<&Root>) -> Result<(File, &'a OsStr)> {
+    check_path_length(path)?;
     let parent = path
         .parent()
         .ok_or_else(|| ArchiveError::invalid("entry has no parent"))?;

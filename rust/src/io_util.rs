@@ -2184,6 +2184,19 @@ mod tests {
         assert_eq!(fs::read(dest).unwrap(), b"complete");
     }
 
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[test]
+    fn checked_descent_keeps_platform_path_limit() {
+        let base = tempfile::tempdir().unwrap();
+        let root = prepare_extraction_root(base.path()).unwrap();
+        let long_path = base.path().join("long-dir/".repeat(1024));
+        assert!(matches!(
+            root.create_dirs(&long_path),
+            Err(ArchiveError::LimitExceeded(_))
+        ));
+        assert_eq!(fs::read_dir(base.path()).unwrap().count(), 0);
+    }
+
     #[test]
     fn safe_join_accepts_plain_names() {
         let out = safe_join(&root(), "dir/file.txt").unwrap();
