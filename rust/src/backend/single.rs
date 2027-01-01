@@ -125,7 +125,14 @@ pub fn compress(
             finish_bufwriter(enc.finish()?)?;
         }
         Format::Zstd => {
-            let mut enc = ZstdEncoder::new(buf, zstd_level(options))?;
+            let level = zstd_level(options);
+            let mut enc = ZstdEncoder::new(buf, level)?;
+            // At levels 21–22 the streaming libzstd defaults can exceed
+            // KArchiver's strictest existing 32 MiB reader window.
+            // Preserve the requested level while bounding back-references.
+            if level > 20 {
+                enc.window_log(25)?;
+            }
             // Include the standard frame content checksum; otherwise a valid raw
             // block with changed bytes can silently decode without an integrity error.
             enc.include_checksum(true)?;

@@ -1,5 +1,5 @@
 use std::fs;
-use std::io::Cursor;
+use std::io::{Cursor, Read};
 use std::path::Path;
 
 use karchiver_rs::{
@@ -152,5 +152,62 @@ fn preexisting_unchecked_and_concatenated_zstd_frames_remain_compatible() {
         let report = backend::test_archive(&path, Format::Zstd, &Limits::default()).unwrap();
         assert!(report.ok());
         assert_eq!(report.total_size, expected.len() as u64);
+    }
+}
+
+#[test]
+fn high_level_streams_fit_the_existing_bounded_reader_window() {
+    let temp = tempdir().unwrap();
+    let source = temp.path().join("data.bin");
+    // Deterministic mixed data; no external fixtures or excessive output ratio.
+    let mut state = 0x1234_5678u32;
+    let payload: Vec<u8> = (0..512 * 1024)
+        .map(|i| {
+            state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+            if i % 2 == 0 {
+                (state >> 24) as u8
+            } else {
+                (i % 251) as u8
+            }
+        })
+        .collect();
+    fs::write(&source, &payload).unwrap();
+    for level in [21, 22] {
+        for (format, suffix) in [(Format::Zstd, "zst"), (Format::TarZst, "tar.zst")] {
+            let path = temp.path().join(format!("level{level}.{suffix}"));
+            backend::compress(
+                std::slice::from_ref(&source),
+                &path,
+                format,
+                &Limits::default(),
+                &CompressionOptions {
+                    level: Some(level),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let packed = fs::read(&path).unwrap();
+            assert_checked_frame(&packed);
+            let mut decoder = zstd::stream::read::Decoder::new(Cursor::new(&packed)).unwrap();
+            decoder.window_log_max(25).unwrap();
+            let mut decoded = Vec::new();
+            decoder.read_to_end(&mut decoded).unwrap();
+            if format == Format::Zstd {
+                assert_eq!(decoded, payload);
+            } else {
+                let mut archive = tar::Archive::new(Cursor::new(decoded));
+                let mut entries = archive.entries().unwrap();
+                let mut entry = entries.next().unwrap().unwrap();
+                let mut content = Vec::new();
+                entry.read_to_end(&mut content).unwrap();
+                assert_eq!(content, payload);
+                assert!(entries.next().is_none());
+            }
+            assert!(
+                backend::test_archive(&path, format, &Limits::default())
+                    .unwrap()
+                    .ok()
+            );
+        }
     }
 }

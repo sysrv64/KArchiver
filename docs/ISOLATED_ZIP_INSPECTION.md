@@ -282,3 +282,9 @@ for measured results, remaining checks and reproduction commands. The host
 ZIP64 test covers both the 65,536-entry boundary and rejection of entry
 65,537. Separate tests cover scratch consumption across window boundaries,
 unapproved replacements, aliases, missing parts and source preservation.
+
+New standalone Zstandard and TAR.ZST streams at compression levels 21–22
+retain their requested compression level but limit the encoder's back-reference
+window to 32 MiB, matching the stricter existing Sift/Molt reader boundary.
+This may reduce compression ratio for content with longer-distance repetitions;
+no reader window is increased and existing archives are not rewritten.
