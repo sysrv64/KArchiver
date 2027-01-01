@@ -283,6 +283,12 @@ jobs:
             app/build/outputs/apk/debug/app-debug.apk \
             app/build/outputs/apk/release/app-release-unsigned.apk
 
+      - name: Verify APK native library packaging
+        run: |
+          python3 .github/scripts/check-native-packaging.py \
+            app/build/outputs/apk/debug/app-debug.apk \
+            app/build/outputs/apk/release/app-release-unsigned.apk
+
       - name: Verify debug signatures and unsigned release
         run: |
           set -euo pipefail

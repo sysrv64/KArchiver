@@ -165,6 +165,11 @@ jobs:
           python3 .github/scripts/check-apk-permissions.py \
             --aapt2 "$ANDROID_SDK_ROOT/build-tools/37.0.0/aapt2" app/build/outputs/apk/debug/app-debug.apk
 
+      - name: Verify emulator APK native library packaging
+        run: |
+          python3 .github/scripts/check-native-packaging.py --abi x86_64 \
+            app/build/outputs/apk/debug/app-debug.apk
+
       - name: Upload APKs for emulator job
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

@@ -20,10 +20,10 @@ val fdroidBuild = providers.gradleProperty("karchiver.fdroid")
 val prebuiltNative = providers.gradleProperty("karchiver.prebuiltNative")
     .map { it.toBooleanStrict() }.orElse(false).get()
 require(!fdroidBuild || !prebuiltNative) { "F-Droid requires a native source build" }
+// KArchiver links the zesven Rust rlib into its own JNI cdylib. Cargo-ndk may
+// also copy zesven's standalone cdylib, but it is not needed by the app.
 val prebuiltAbis = listOf("arm64-v8a", "x86_64").filter { abi ->
-    listOf("libkarchiver_rs.so", "libzesven.so").all { lib ->
-        file("src/main/jniLibs/$abi/$lib").isFile
-    }
+    file("src/main/jniLibs/$abi/libkarchiver_rs.so").let { it.isFile && it.length() > 0 }
 }
 require(!prebuiltNative || prebuiltAbis.isNotEmpty()) { "No complete prebuilt Android ABI is available" }
 val releaseKeystore = if (fdroidBuild) null else envValue("KARCHIVER_KEYSTORE")
@@ -126,7 +126,9 @@ android {
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk {
-            abiFilters += listOf("arm64-v8a", "x86_64")
+            // A one-ABI debug build must not advertise an ABI containing only
+            // dependency-contributed libraries but no KArchiver engine.
+            abiFilters += if (prebuiltNative) prebuiltAbis else listOf("arm64-v8a", "x86_64")
         }
     }
 
@@ -194,6 +196,9 @@ android {
     packaging {
         jniLibs {
             useLegacyPackaging = false
+            // Apply to both Cargo-generated and staged prebuilt inputs.
+            // Other libraries contributed by Android dependencies are unaffected.
+            excludes += "**/libzesven.so"
         }
     }
     ndkVersion = "28.2.13676358"

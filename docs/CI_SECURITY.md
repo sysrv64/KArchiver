@@ -4,8 +4,16 @@ The ordinary build and pull-request jobs are read-only. Build jobs create
 unsigned production APKs, run tests and lint, and check compiled manifests.
 The build explicitly stages the freshly built native ABI libraries with
 `-Pkarchiver.prebuiltNative=true`; Gradle does not register the skipped Cargo
-generated-source provider in that mode. F-Droid always builds native code
-from source. A one-ABI prebuilt configuration cannot produce a release.
+generated-source provider in that mode. Each prebuilt ABI requires only the
+nonempty `libkarchiver_rs.so` and a one-ABI debug build advertises only that
+ABI. F-Droid always builds native code from source. A one-ABI prebuilt
+configuration cannot produce a release. Cargo-ndk also emits the standalone
+zesven cdylib because the crate declares both `cdylib` and `rlib`; KArchiver
+uses its Rust rlib, linked into the core. The app excludes only this incidental
+`libzesven.so` in both build modes and preserves native libraries from Android
+dependencies. CI inspects the resulting app APKs for the expected core ABI(s)
+and absence of the redundant library. It uses readelf on all packaged native
+objects to reject a new dynamic dependency on the excluded library.
 The build and emulator jobs enable `isolated-zip-inspection` in Cargo and
 check the worker and publication JNI exports in each staged library. Release
 variants require archive isolation. The compiled manifest check rejects a
