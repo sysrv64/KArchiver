@@ -1,5 +1,8 @@
 //! tar backend, with optional gzip / bzip2 / xz / zstd / lz4 wrapping.
 
+use super::edit_target::EditTarget;
+#[cfg(feature = "isolated-zip-inspection")]
+use super::inspection::edit::Change;
 use std::fs::File;
 use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::path::{Component, Path, PathBuf};
@@ -948,7 +951,7 @@ pub(crate) fn inspect_from_file(
     limits: &Limits,
     budget: &mut super::inspection::CatalogBudget,
 ) -> Result<PreviewListing> {
-    let compressed = file.metadata().len();
+    let compressed = file.len();
     let reader = open_tar_reader_source(file, format, true)?;
     list_detailed_with_limits(reader, compressed, limits, |entry| budget.check(entry))
 }
@@ -1185,6 +1188,41 @@ fn read_entry_bytes_with_reader(
 }
 
 #[cfg(feature = "isolated-zip-inspection")]
+pub(crate) fn extract_isolated(
+    file: super::inspection::InspectionReader,
+    format: Format,
+    limits: &Limits,
+    spool: &mut super::inspection::transaction::Spool,
+) -> Result<()> {
+    let len = if format == Format::Tar { 0 } else { file.len() };
+    let reader = open_tar_reader_source(file, format, true)?;
+    let mut tar = Archive::new(wrap_outer_stream(reader, len, limits));
+    for (index, entry) in tar.entries().map_err(classify_io)?.enumerate() {
+        check_cancelled()?;
+        if index >= limits.max_entries {
+            return Err(ArchiveError::limit("TAR entry count"));
+        }
+        let mut entry = entry.map_err(classify_io)?;
+        let name = entry.path()?.to_string_lossy().into_owned();
+        let modified = entry.header().mtime().unwrap_or(0).saturating_mul(1000);
+        let kind = entry.header().entry_type();
+        if kind.is_dir() {
+            if spool.selected(&name) {
+                spool.record(&name, 0, modified, true)?;
+            }
+        } else if kind.is_file() {
+            spool.copy(&name, modified, Some(entry.size()), 0, &mut entry, None)?;
+        } else if spool.selected(&name) {
+            return Err(ArchiveError::Unsupported(
+                "isolated special TAR entry".into(),
+            ));
+        }
+    }
+    io::copy(&mut tar.into_inner(), &mut io::sink()).map_err(classify_io)?;
+    Ok(())
+}
+
+#[cfg(feature = "isolated-zip-inspection")]
 pub(crate) fn inspect_read_from_file(
     file: super::inspection::InspectionReader,
     format: Format,
@@ -1192,11 +1230,7 @@ pub(crate) fn inspect_read_from_file(
     max_bytes: u64,
     limits: &Limits,
 ) -> Result<Vec<u8>> {
-    let compressed = if format == Format::Tar {
-        0
-    } else {
-        file.metadata().len()
-    };
+    let compressed = if format == Format::Tar { 0 } else { file.len() };
     let reader = open_tar_reader_source(file, format, true)?;
     read_entry_bytes_with_reader(reader, compressed, entry_name, max_bytes, limits, true)
 }
@@ -1207,11 +1241,7 @@ pub(crate) fn inspect_test_from_file(
     format: Format,
     limits: &Limits,
 ) -> Result<TestReport> {
-    let compressed = if format == Format::Tar {
-        0
-    } else {
-        file.metadata().len()
-    };
+    let compressed = if format == Format::Tar { 0 } else { file.len() };
     let reader = open_tar_reader_source(file, format, true)?;
     test_with_reader(reader, compressed, limits)
 }
@@ -1656,33 +1686,75 @@ enum EditOp<'a> {
     },
 }
 
+#[cfg(feature = "isolated-zip-inspection")]
+pub(crate) fn edit_isolated(
+    files: &super::inspection::edit::Files,
+    format: Format,
+    change: Change<'_>,
+) -> Result<()> {
+    let run = |op: EditOp<'_>| edit_tar_to(EditTarget::Worker(files), format, &op);
+    match change {
+        Change::Delete(names) => run(EditOp::Delete(&names)),
+        Change::Rename(from, to) => run(EditOp::Rename {
+            from: &from,
+            to: &to,
+        }),
+        Change::Meta(name, modified_millis, mode) => run(EditOp::Meta {
+            target: &name,
+            modified_millis,
+            mode,
+        }),
+        Change::Update(name, content) => run(EditOp::UpdateBytes {
+            target: &name,
+            content,
+        }),
+        Change::Add => {
+            let sources: Vec<_> = files
+                .sources
+                .iter()
+                .map(|e| TarAddSource {
+                    name: e.name.clone(),
+                    path: e.path.clone(),
+                    is_dir: e.is_dir,
+                })
+                .collect();
+            run(EditOp::Add(&sources))
+        }
+    }
+}
+
 fn edit_tar(archive: &Path, format: Format, op: &EditOp<'_>) -> Result<()> {
+    edit_tar_to(EditTarget::Path(archive), format, op)
+}
+
+fn edit_tar_to(archive: EditTarget<'_>, format: Format, op: &EditOp<'_>) -> Result<()> {
     progress_reset(0);
     let limits = Limits::default();
-    let archive_compressed = std::fs::metadata(archive).map(|m| m.len()).unwrap_or(0);
-    let reader = wrap_outer_stream(
-        open_tar_reader(archive, format)?,
-        archive_compressed,
-        &limits,
-    );
-    let mut tar = Archive::new(reader);
-    let af = AtomicFile::new(archive)?;
-    let out = File::options()
-        .write(true)
-        .create_new(true)
-        .open(af.path())?;
+    let (reader, compressed) = match archive {
+        EditTarget::Path(path) => (
+            open_tar_reader(path, format)?,
+            std::fs::metadata(path)?.len(),
+        ),
+        #[cfg(feature = "isolated-zip-inspection")]
+        EditTarget::Worker(files) => (
+            open_tar_reader_source(files.input.clone(), format, true)?,
+            files.input.len(),
+        ),
+    };
+    let mut tar = Archive::new(wrap_outer_stream(reader, compressed, &limits));
+    let (af, out) = archive.output()?;
     let buf = BufWriter::with_capacity(IO_BUF_CAP, out);
     match format {
         Format::Tar => {
             let mut builder = Builder::new(buf);
-            edit_tar_inner(&mut builder, &mut tar, op)?;
+            edit_tar_inner(&mut builder, &mut tar, op, archive)?;
             let inner = builder.into_inner().map_err(ArchiveError::backend)?;
             finish_bufwriter(inner)?;
         }
         Format::TarGz => {
             let enc = GzEncoder::new(buf, GzCompression::default());
             let mut builder = Builder::new(enc);
-            edit_tar_inner(&mut builder, &mut tar, op)?;
+            edit_tar_inner(&mut builder, &mut tar, op, archive)?;
             let enc = builder.into_inner().map_err(ArchiveError::backend)?;
             let inner = enc.finish()?;
             finish_bufwriter(inner)?;
@@ -1690,7 +1762,7 @@ fn edit_tar(archive: &Path, format: Format, op: &EditOp<'_>) -> Result<()> {
         Format::TarBz2 => {
             let enc = BzEncoder::new(buf, BzCompression::default());
             let mut builder = Builder::new(enc);
-            edit_tar_inner(&mut builder, &mut tar, op)?;
+            edit_tar_inner(&mut builder, &mut tar, op, archive)?;
             let enc = builder.into_inner().map_err(ArchiveError::backend)?;
             let inner = enc.finish()?;
             finish_bufwriter(inner)?;
@@ -1698,7 +1770,7 @@ fn edit_tar(archive: &Path, format: Format, op: &EditOp<'_>) -> Result<()> {
         Format::TarXz => {
             let enc = XzWriter::new(buf, XzOptions::with_preset(6))?;
             let mut builder = Builder::new(enc);
-            edit_tar_inner(&mut builder, &mut tar, op)?;
+            edit_tar_inner(&mut builder, &mut tar, op, archive)?;
             let enc = builder.into_inner().map_err(ArchiveError::backend)?;
             let inner = enc.finish()?;
             finish_bufwriter(inner)?;
@@ -1707,7 +1779,7 @@ fn edit_tar(archive: &Path, format: Format, op: &EditOp<'_>) -> Result<()> {
             let mut enc = ZstdEncoder::new(buf, 3)?;
             let _ = enc.multithread(worker_threads());
             let mut builder = Builder::new(enc);
-            edit_tar_inner(&mut builder, &mut tar, op)?;
+            edit_tar_inner(&mut builder, &mut tar, op, archive)?;
             let enc = builder.into_inner().map_err(ArchiveError::backend)?;
             let inner = enc.finish()?;
             finish_bufwriter(inner)?;
@@ -1715,7 +1787,7 @@ fn edit_tar(archive: &Path, format: Format, op: &EditOp<'_>) -> Result<()> {
         Format::TarLz4 => {
             let enc = FrameEncoder::new(buf);
             let mut builder = Builder::new(enc);
-            edit_tar_inner(&mut builder, &mut tar, op)?;
+            edit_tar_inner(&mut builder, &mut tar, op, archive)?;
             let enc = builder.into_inner().map_err(ArchiveError::backend)?;
             let inner = enc.finish().map_err(ArchiveError::backend)?;
             finish_bufwriter(inner)?;
@@ -1740,6 +1812,7 @@ fn edit_tar_inner<W: Write>(
     builder: &mut Builder<W>,
     tar: &mut Archive<Box<dyn Read>>,
     op: &EditOp<'_>,
+    archive: EditTarget<'_>,
 ) -> Result<()> {
     let mut found = false;
     let mut outside: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -1935,7 +2008,11 @@ fn edit_tar_inner<W: Write>(
         ordered.sort_by(|a, b| a.name.cmp(&b.name));
         for a in ordered {
             check_cancelled()?;
-            let mtime = source_mtime(&a.path);
+            let mtime = archive
+                .addition_time(&a.path, &a.name)
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
             if a.is_dir {
                 state.begin_entry(&a.name, Some(0))?;
                 let mut header = Header::new_gnu();
@@ -1948,7 +2025,8 @@ fn edit_tar_inner<W: Write>(
                     .append_data(&mut header, &a.name, io::empty())
                     .map_err(ArchiveError::backend)?;
             } else {
-                let size = std::fs::metadata(&a.path)?.len();
+                let file = archive.addition(&a.path, &a.name)?;
+                let size = file.metadata()?.len();
                 state.begin_entry(&a.name, Some(size))?;
                 let allowance = state.allowance(Some(size));
                 let mut header = Header::new_gnu();
@@ -1957,7 +2035,6 @@ fn edit_tar_inner<W: Write>(
                 header.set_size(size);
                 header.set_mtime(mtime);
                 header.set_cksum();
-                let file = File::open(&a.path)?;
                 let mut reader = LimitedReader::without_progress(
                     CancelReader::new(BufReader::with_capacity(IO_BUF_CAP, file)),
                     allowance,

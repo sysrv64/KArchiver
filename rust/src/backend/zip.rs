@@ -1,5 +1,8 @@
 //! ZIP read/write backend.
 
+use super::edit_target::EditTarget;
+#[cfg(feature = "isolated-zip-inspection")]
+use super::inspection::edit::Change;
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fs::File;
@@ -1174,12 +1177,6 @@ fn verify_zip_password_checked<R: Read + Seek>(
     isolated: bool,
     archive_compressed: u64,
 ) -> Result<()> {
-    const ISOLATED_VERIFY_BYTES: u64 = 128 * 1024 * 1024;
-    let max_verify = if isolated {
-        ISOLATED_VERIFY_BYTES
-    } else {
-        MAX_VERIFY_BYTES
-    };
     let mut smallest_encrypted: Option<(usize, u64)> = None;
     let mut fallback_dir: Option<usize> = None;
     for i in 0..zip.len() {
@@ -1220,11 +1217,6 @@ fn verify_zip_password_checked<R: Read + Seek>(
                     "isolated ZIP password verification codec".into(),
                 ));
             }
-            if meta_declared >= max_verify {
-                return Err(ArchiveError::limit(
-                    "isolated ZIP password verification size",
-                ));
-            }
         }
         if meta_declared > limits.max_entry_size {
             return Err(ArchiveError::limit(format!(
@@ -1259,10 +1251,16 @@ fn verify_zip_password_checked<R: Read + Seek>(
     } else {
         u64::MAX
     };
-    let read_cap = declared
-        .saturating_add(1)
-        .min(max_verify)
-        .min(limits.max_entry_size);
+    // The isolated path must observe EOF even at the exact entry limit.
+    // Its positional reader and watchdog separately bound input and time.
+    let read_cap = if isolated {
+        declared.saturating_add(1)
+    } else {
+        declared
+            .saturating_add(1)
+            .min(MAX_VERIFY_BYTES)
+            .min(limits.max_entry_size)
+    };
     let mut buf = vec![0u8; 64 * 1024];
     let mut read_total = 0u64;
     loop {
@@ -1295,6 +1293,9 @@ fn verify_zip_password_checked<R: Read + Seek>(
             }
             Err(e) => return Err(classify_verify_read_err(e)),
         }
+    }
+    if isolated && read_total != declared {
+        return Err(ArchiveError::invalid("encrypted ZIP entry size mismatch"));
     }
     Ok(())
 }
@@ -1335,7 +1336,7 @@ pub(crate) fn inspect_from_file(
     password: Option<&[u8]>,
     budget: &mut super::inspection::CatalogBudget,
 ) -> Result<PreviewListing> {
-    let archive_compressed = file.metadata().len();
+    let archive_compressed = file.len();
     let mut archive = open_inspection_archive(file)?;
     if let Some(pw) = password.filter(|p| !p.is_empty()) {
         verify_zip_password_checked(&mut archive, Some(pw), true, archive_compressed)?;
@@ -1370,6 +1371,51 @@ fn admit_inspection_member<R: Read + Seek>(
 }
 
 #[cfg(feature = "isolated-zip-inspection")]
+pub(crate) fn extract_isolated(
+    file: super::inspection::InspectionReader,
+    password: Option<&[u8]>,
+    limits: &Limits,
+    spool: &mut super::inspection::transaction::Spool,
+) -> Result<()> {
+    let len = file.len();
+    let mut archive = open_inspection_archive(file)?;
+    if archive.has_overlapping_entries().map_err(map_open_err)? {
+        return Err(ArchiveError::security("overlapping ZIP entries"));
+    }
+    let mut state = LimitState::new(limits);
+    for index in 0..archive.len() {
+        check_cancelled()?;
+        let meta = archive.by_index_data(index).map_err(map_open_err)?;
+        if !spool.selected(&catalog_name(&meta)) {
+            continue;
+        }
+        admit_inspection_member(&mut archive, index)?;
+        check_zip_metadata_before_open(&mut archive, index, &mut state, len, password, true)?;
+        let mut entry = open_entry(&mut archive, index, password)?;
+        let name = zip_entry_name(&entry);
+        let modified = entry
+            .last_modified()
+            .map(zip_datetime_to_millis)
+            .unwrap_or(0);
+        if entry.is_dir() {
+            spool.record(&name, 0, modified, true)?;
+        } else if entry.is_symlink() {
+            return Err(ArchiveError::Unsupported("isolated link extraction".into()));
+        } else {
+            spool.copy(
+                &name,
+                modified,
+                Some(entry.size()),
+                entry.compressed_size(),
+                &mut entry,
+                None,
+            )?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(feature = "isolated-zip-inspection")]
 pub(crate) fn inspect_read_from_file(
     file: super::inspection::InspectionReader,
     entry_name: &str,
@@ -1377,7 +1423,7 @@ pub(crate) fn inspect_read_from_file(
     max_bytes: u64,
     limits: &Limits,
 ) -> Result<Vec<u8>> {
-    let compressed = file.metadata().len();
+    let compressed = file.len();
     let mut archive = open_inspection_archive(file)?;
     let target = trim_name(&sanitize_entry_name(entry_name)?);
     let mut found = None;
@@ -1413,7 +1459,7 @@ pub(crate) fn inspect_test_from_file(
     password: Option<&[u8]>,
     limits: &Limits,
 ) -> Result<TestReport> {
-    let compressed = file.metadata().len();
+    let compressed = file.len();
     let mut archive = open_inspection_archive(file)?;
     for index in 0..archive.len() {
         check_cancelled()?;
@@ -2136,8 +2182,24 @@ fn ensure_plain_no_split(archive: &Path) -> Result<()> {
     Ok(())
 }
 
-fn open_for_edit(archive: &Path, password: Option<&[u8]>) -> Result<ZipArchive<BufReader<File>>> {
-    let file = File::open(archive)?;
+trait EditReader: Read + Seek {}
+impl<T: Read + Seek> EditReader for T {}
+
+fn open_for_edit(
+    archive: EditTarget<'_>,
+    password: Option<&[u8]>,
+) -> Result<ZipArchive<BufReader<Box<dyn EditReader>>>> {
+    let file: Box<dyn EditReader> = match archive {
+        EditTarget::Path(path) => {
+            ensure_plain_no_split(path)?;
+            Box::new(File::open(path)?)
+        }
+        #[cfg(feature = "isolated-zip-inspection")]
+        EditTarget::Worker(files) => {
+            let (file, _, _) = crate::sift::admit_inspection(files.input.clone())?;
+            Box::new(file)
+        }
+    };
     let mut zip =
         ZipArchive::new(BufReader::with_capacity(IO_BUF_CAP, file)).map_err(map_open_err)?;
     if zip.has_overlapping_entries().map_err(map_open_err)? {
@@ -2145,8 +2207,36 @@ fn open_for_edit(archive: &Path, password: Option<&[u8]>) -> Result<ZipArchive<B
             "ZIP archive has overlapping entries",
         ));
     }
-    verify_zip_password(&mut zip, password)?;
+    match archive {
+        EditTarget::Path(_) => verify_zip_password(&mut zip, password)?,
+        #[cfg(feature = "isolated-zip-inspection")]
+        EditTarget::Worker(files) => {
+            if zip.has_duplicate_names() || zip.len() > super::inspection::MAX_ENTRIES {
+                return Err(ArchiveError::invalid("ambiguous ZIP edit"));
+            }
+            for index in 0..zip.len() {
+                check_cancelled()?;
+                admit_inspection_member(&mut zip, index)?;
+            }
+            verify_zip_password_checked(&mut zip, password, true, files.input.len())?;
+        }
+    }
     Ok(zip)
+}
+
+#[cfg(feature = "isolated-zip-inspection")]
+pub(crate) fn edit_isolated(
+    target: EditTarget<'_>,
+    change: Change<'_>,
+    pw: Option<&[u8]>,
+) -> Result<()> {
+    match change {
+        Change::Delete(names) => delete_entries_to(target, &names, pw),
+        Change::Rename(from, to) => rename_entry_to(target, &from, &to, pw),
+        Change::Meta(name, time, mode) => set_entry_meta_to(target, &name, time, mode, pw),
+        Change::Update(name, content) => update_entry_bytes_to(target, &name, content, pw),
+        Change::Add => add_files_with_limits_to(target, &[], "", pw, &Limits::default()),
+    }
 }
 
 fn needs_recompress<R: Read>(entry: &ZipFile<'_, R>) -> bool {
@@ -2217,7 +2307,14 @@ fn write_file_entry<R: Read + Seek>(
 }
 
 pub fn delete_entries(archive: &Path, names: &[String], password: Option<&[u8]>) -> Result<()> {
-    ensure_plain_no_split(archive)?;
+    delete_entries_to(EditTarget::Path(archive), names, password)
+}
+
+fn delete_entries_to(
+    archive: EditTarget<'_>,
+    names: &[String],
+    password: Option<&[u8]>,
+) -> Result<()> {
     let targets = normalize_targets(names)?;
     if targets.is_empty() {
         return Ok(());
@@ -2233,11 +2330,7 @@ pub fn delete_entries(archive: &Path, names: &[String], password: Option<&[u8]>)
         )));
     }
     progress_reset(total as u64);
-    let af = AtomicFile::new(archive)?;
-    let out_file = File::options()
-        .write(true)
-        .create_new(true)
-        .open(af.path())?;
+    let (af, out_file) = archive.output()?;
     let mut state = LimitState::new(&limits);
     let mut writer = ZipWriter::new(BufWriter::with_capacity(IO_BUF_CAP, out_file));
     for i in 0..total {
@@ -2295,8 +2388,16 @@ pub fn update_entry_bytes(
     content: &[u8],
     password: Option<&[u8]>,
 ) -> Result<()> {
+    update_entry_bytes_to(EditTarget::Path(archive), entry_name, content, password)
+}
+
+fn update_entry_bytes_to(
+    archive: EditTarget<'_>,
+    entry_name: &str,
+    content: &[u8],
+    password: Option<&[u8]>,
+) -> Result<()> {
     check_cancelled()?;
-    ensure_plain_no_split(archive)?;
     let target = trim_name(&sanitize_entry_name(entry_name)?);
     if target.is_empty() {
         return Err(ArchiveError::invalid("empty entry name"));
@@ -2333,11 +2434,7 @@ pub fn update_entry_bytes(
         return Err(ArchiveError::invalid(format!("entry '{target}' not found")));
     }
     progress_reset((total + 1) as u64);
-    let af = AtomicFile::new(archive)?;
-    let out_file = File::options()
-        .write(true)
-        .create_new(true)
-        .open(af.path())?;
+    let (af, out_file) = archive.output()?;
     let mut state = LimitState::new(&limits);
     let mut writer = ZipWriter::new(BufWriter::with_capacity(IO_BUF_CAP, out_file));
     for i in 0..total {
@@ -2430,7 +2527,15 @@ pub fn update_entry_bytes(
 }
 
 pub fn rename_entry(archive: &Path, from: &str, to: &str, password: Option<&[u8]>) -> Result<()> {
-    ensure_plain_no_split(archive)?;
+    rename_entry_to(EditTarget::Path(archive), from, to, password)
+}
+
+fn rename_entry_to(
+    archive: EditTarget<'_>,
+    from: &str,
+    to: &str,
+    password: Option<&[u8]>,
+) -> Result<()> {
     let from_s = trim_name(&sanitize_entry_name(from)?);
     let to_s = trim_name(&sanitize_entry_name(to)?);
     if from_s.is_empty() || to_s.is_empty() {
@@ -2491,11 +2596,7 @@ pub fn rename_entry(archive: &Path, from: &str, to: &str, password: Option<&[u8]
         )));
     }
     progress_reset(total as u64);
-    let af = AtomicFile::new(archive)?;
-    let out_file = File::options()
-        .write(true)
-        .create_new(true)
-        .open(af.path())?;
+    let (af, out_file) = archive.output()?;
     let limits = Limits::default();
     let mut state = LimitState::new(&limits);
     let mut writer = ZipWriter::new(BufWriter::with_capacity(IO_BUF_CAP, out_file));
@@ -2570,11 +2671,40 @@ pub(crate) fn add_files_with_limits(
     password: Option<&[u8]>,
     limits: &Limits,
 ) -> Result<()> {
+    add_files_with_limits_to(
+        EditTarget::Path(archive),
+        sources,
+        dest_dir,
+        password,
+        limits,
+    )
+}
+
+fn add_files_with_limits_to(
+    archive: EditTarget<'_>,
+    sources: &[PathBuf],
+    dest_dir: &str,
+    password: Option<&[u8]>,
+    limits: &Limits,
+) -> Result<()> {
     check_cancelled()?;
-    ensure_plain_no_split(archive)?;
     let pw = password.filter(|p| !p.is_empty());
-    super::source_names::check_edit_roots(sources)?;
-    let additions = collect_add_sources(sources, dest_dir, archive, limits)?;
+    let additions = match archive {
+        EditTarget::Path(path) => {
+            super::source_names::check_edit_roots(sources)?;
+            collect_add_sources(sources, dest_dir, path, limits)?
+        }
+        #[cfg(feature = "isolated-zip-inspection")]
+        EditTarget::Worker(files) => files
+            .sources
+            .iter()
+            .map(|e| AddSource {
+                name: e.name.clone(),
+                path: e.path.clone(),
+                is_dir: e.is_dir,
+            })
+            .collect(),
+    };
     let mut zip = open_for_edit(archive, pw)?;
     let total = zip.len();
     if total > limits.max_entries {
@@ -2619,11 +2749,7 @@ pub(crate) fn add_files_with_limits(
         }
     }
     progress_reset((total + additions.len() + need_dirs.len()) as u64);
-    let af = AtomicFile::new(archive)?;
-    let out_file = File::options()
-        .write(true)
-        .create_new(true)
-        .open(af.path())?;
+    let (af, out_file) = archive.output()?;
     let mut state = LimitState::new(limits);
     let mut writer = ZipWriter::new(BufWriter::with_capacity(IO_BUF_CAP, out_file));
     for i in 0..total {
@@ -2692,7 +2818,10 @@ pub(crate) fn add_files_with_limits(
     ordered_add.sort_by(|a, b| a.name.cmp(&b.name));
     for a in ordered_add {
         check_cancelled()?;
-        let mtime_dt = path_mtime_millis(&a.path).map(millis_to_zip_datetime);
+        let mtime_dt = archive
+            .addition_time(&a.path, &a.name)
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| millis_to_zip_datetime(d.as_millis() as u64));
         if a.is_dir {
             let dir_name = trim_name(&a.name);
             if written_dirs.insert(dir_name.clone()) {
@@ -2707,7 +2836,7 @@ pub(crate) fn add_files_with_limits(
             progress_add(1);
             continue;
         }
-        let f = File::open(&a.path)?;
+        let f = archive.addition(&a.path, &a.name)?;
         let file_size = f.metadata().ok().map(|m| m.len());
         state.begin_entry(&a.name, file_size)?;
         let allowance = state.allowance(None);
@@ -2756,7 +2885,22 @@ pub fn set_entry_meta(
     mode: Option<u32>,
     password: Option<&[u8]>,
 ) -> Result<()> {
-    ensure_plain_no_split(archive)?;
+    set_entry_meta_to(
+        EditTarget::Path(archive),
+        name,
+        modified_millis,
+        mode,
+        password,
+    )
+}
+
+fn set_entry_meta_to(
+    archive: EditTarget<'_>,
+    name: &str,
+    modified_millis: Option<u64>,
+    mode: Option<u32>,
+    password: Option<&[u8]>,
+) -> Result<()> {
     let target = trim_name(&sanitize_entry_name(name)?);
     if target.is_empty() {
         return Err(ArchiveError::invalid("empty entry name"));
@@ -2784,11 +2928,7 @@ pub fn set_entry_meta(
     }
     let new_modified = modified_millis.map(millis_to_zip_datetime);
     progress_reset(total as u64);
-    let af = AtomicFile::new(archive)?;
-    let out_file = File::options()
-        .write(true)
-        .create_new(true)
-        .open(af.path())?;
+    let (af, out_file) = archive.output()?;
     let limits = Limits::default();
     let mut state = LimitState::new(&limits);
     let mut writer = ZipWriter::new(BufWriter::with_capacity(IO_BUF_CAP, out_file));
@@ -2827,8 +2967,15 @@ pub fn set_entry_meta(
                 .map_err(ArchiveError::backend)?;
             continue;
         }
-        if needs_recompress(&entry) {
+        // A raw copy keeps the original creator OS. DOS readers interpret only
+        // its read-only bit and would silently discard a requested Unix mode.
+        let change_system = is_target
+            && mode.is_some()
+            && !entry.is_symlink()
+            && entry.system() != ::zip::System::Unix;
+        if needs_recompress(&entry) || change_system {
             let compression = entry.compression();
+            let encryption = if entry.encrypted() { pw } else { None };
             drop(entry);
             let mut src = open_entry(&mut zip, i, pw)?;
             write_file_entry(
@@ -2838,7 +2985,7 @@ pub fn set_entry_meta(
                 entry_mode,
                 entry_modified,
                 compression,
-                pw,
+                encryption,
                 &mut state,
             )?;
         } else if is_target {

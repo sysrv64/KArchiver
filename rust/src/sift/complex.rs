@@ -141,7 +141,7 @@ fn header(file: &mut PhysicalInput, cx: &Context<'_>) -> Result<(StartHeader, Ar
         return Err(ArchiveError::limit("Sift 7z header bytes"));
     }
     let pos = start.next_header_position();
-    let len = file.metadata()?.len();
+    let len = file.length()?;
     if pos
         .checked_add(start.next_header_size)
         .is_none_or(|end| end > len)
@@ -513,18 +513,31 @@ fn rar_inner(
     cx: &mut Context<'_>,
     token: &rars::ReadCancellation,
 ) -> Result<()> {
-    let archive = rars::ArchiveReader::read_reader_with_options(
-        file,
-        rar_options(token, cx.member_limit(), cx.total_left()),
-    )
-    .map_err(rerr)?;
-    if archive.is_volume() {
-        return Err(ArchiveError::Unsupported("Sift multipart RAR".into()));
-    }
+    let options = rar_options(token, cx.member_limit(), cx.total_left());
+    let volumes = match file {
+        #[cfg(feature = "isolated-zip-inspection")]
+        PhysicalInput::Isolated(reader) => {
+            crate::backend::rar::open_inspection_archive(reader, options, false)?
+        }
+        other => {
+            let archive =
+                rars::ArchiveReader::read_reader_with_options(other, options).map_err(rerr)?;
+            if archive.is_volume() {
+                return Err(ArchiveError::Unsupported("Sift multipart RAR".into()));
+            }
+            vec![archive]
+        }
+    };
+    let archive = &volumes[0];
+    let members: Box<dyn Iterator<Item = _> + '_> = if volumes.len() == 1 {
+        Box::new(archive.members())
+    } else {
+        Box::new(rars::volume_members(&volumes).map_err(rerr)?.into_iter())
+    };
     let mut selected = Vec::new();
     let mut solid_total = 0u64;
     let mut solid_blocked = false;
-    for (idx, member) in archive.members().enumerate() {
+    for (idx, member) in members.enumerate() {
         cx.check()?;
         let meta = &member.meta;
         solid_total = solid_total.saturating_add(meta.unpacked_size);
@@ -562,7 +575,7 @@ fn rar_inner(
     // its budget includes decoded predecessors even when their output is thrown
     // away. Keep total result buffers under a lower hard cap than ordinary
     // independent member scans. Reserve the entire solid archive conservatively.
-    if archive.is_solid() && !selected.is_empty() {
+    if volumes.iter().any(rars::Archive::is_solid) && !selected.is_empty() {
         if solid_blocked || solid_total > cx.total_left().min(16 * MIB) {
             cx.limit();
             cx.unsupported();
@@ -570,10 +583,14 @@ fn rar_inner(
         }
         let indices: Vec<_> = selected.iter().map(|(i, _, _, _)| *i).collect();
         let before = cx.total_left();
-        match archive.read_members_at_with_options(
-            &indices,
-            rar_options(token, cx.member_limit(), solid_total).with_solid_skip_budget(solid_total),
-        ) {
+        let opts =
+            rar_options(token, cx.member_limit(), solid_total).with_solid_skip_budget(solid_total);
+        let buffers = if volumes.len() == 1 {
+            archive.read_members_at_with_options(&indices, opts)
+        } else {
+            rars::read_volume_members_at_with_options(&volumes, &indices, opts)
+        };
+        match buffers {
             Ok(buffers) => {
                 for ((_, name, bytes, _), data) in selected.into_iter().zip(buffers) {
                     if let Some(data) = data.filter(|data| data.len() as u64 == bytes) {
@@ -604,7 +621,13 @@ fn rar_inner(
             cx.limit();
             continue;
         }
-        match archive.read_member_at_with_options(idx, rar_options(token, bytes, bytes)) {
+        let opts = rar_options(token, bytes, bytes);
+        let result = if volumes.len() == 1 {
+            archive.read_member_at_with_options(idx, opts)
+        } else {
+            rars::read_volume_member_at_with_options(&volumes, idx, opts)
+        };
+        match result {
             Ok(Some(data)) if data.len() as u64 == bytes => {
                 let before = cx.total_left();
                 cx.consume(&name, &mut Cursor::new(data), Some(bytes))?;

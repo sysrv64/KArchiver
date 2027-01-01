@@ -87,6 +87,14 @@ enum PhysicalInput {
 }
 
 impl PhysicalInput {
+    fn length(&self) -> io::Result<u64> {
+        match self {
+            Self::Ordinary(file) => Ok(file.metadata()?.len()),
+            #[cfg(feature = "isolated-zip-inspection")]
+            Self::Isolated(file) => Ok(file.len()),
+        }
+    }
+
     fn metadata(&self) -> io::Result<std::fs::Metadata> {
         match self {
             Self::Ordinary(file) => file.metadata(),
@@ -490,13 +498,29 @@ pub fn scan_isolated_fd(
     cancelled: &AtomicBool,
     output: &mut [u8],
 ) -> Result<usize> {
+    scan_isolated_set(&[fd], name_hint, request, cancelled, output)
+}
+
+#[cfg(feature = "isolated-zip-inspection")]
+pub fn scan_isolated_set(
+    fds: &[i32],
+    name_hint: &str,
+    request: &str,
+    cancelled: &AtomicBool,
+    output: &mut [u8],
+) -> Result<usize> {
     if request.len() > MAX_ISOLATED_QUERY_BYTES
         || output.is_empty()
         || output.len() > MAX_ISOLATED_RESULT_BYTES
     {
         return Err(ArchiveError::limit("Sift isolated request/result size"));
     }
-    let (file, format, _) = crate::backend::inspection::prepare(fd, name_hint, &[])?;
+    let (file, format, _) = crate::backend::inspection::prepare_set(
+        fds,
+        name_hint,
+        &[],
+        crate::backend::inspection::MAX_SIFT_READ_BYTES,
+    )?;
     let report = file.run(|file| {
         scan_report(
             PhysicalInput::Isolated(file),
@@ -565,7 +589,7 @@ fn scan_report(
         }
     }
     let attrs = file.metadata()?;
-    let len = attrs.len();
+    let len = file.length()?;
     if !attrs.is_file() {
         return Err(ArchiveError::invalid(
             "Sift requires a regular seekable file",

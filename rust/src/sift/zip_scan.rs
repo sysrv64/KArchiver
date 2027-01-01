@@ -11,7 +11,13 @@ fn le32(b: &[u8], i: usize) -> u32 {
 fn le64(b: &[u8], i: usize) -> u64 {
     u64::from_le_bytes(b[i..i + 8].try_into().unwrap())
 }
-fn preflight<R: Read + Seek>(file: &mut R, len: u64, strict: bool) -> Result<(u64, u64, u64)> {
+fn preflight<R: Read + Seek>(
+    file: &mut R,
+    len: u64,
+    strict: bool,
+    max_entries: usize,
+    directory_limit: u64,
+) -> Result<(u64, u64, u64)> {
     // ZIP's reader searches a 64 KiB comment plus the end record (one extra
     // byte beyond the maximum legal comment). Inspect its entire window in
     // the strict worker route to exclude alternative end-record candidates.
@@ -83,8 +89,8 @@ fn preflight<R: Read + Seek>(file: &mut R, len: u64, strict: bool) -> Result<(u6
             return Err(ArchiveError::invalid("inconsistent ZIP64 end"));
         }
     }
-    if count > MAX_ENTRIES as u64 || cd_size > CD_LIMIT {
-        return Err(ArchiveError::limit("Sift ZIP directory"));
+    if count > max_entries as u64 || cd_size > directory_limit {
+        return Err(ArchiveError::limit("ZIP directory"));
     }
     if offset.checked_add(cd_size) != Some(cd_end) || count.saturating_mul(46) > cd_size {
         return Err(ArchiveError::invalid("inconsistent ZIP directory bounds"));
@@ -223,7 +229,7 @@ fn parse_index(
     std::sync::Arc<zip::read::ZipArchiveMetadata>,
     usize,
 )> {
-    let (count, offset, end) = preflight(&mut file, len, cx.isolated)?;
+    let (count, offset, end) = preflight(&mut file, len, cx.isolated, MAX_ENTRIES, CD_LIMIT)?;
     let verifier = verify_catalog(file, count, offset, end, cx.isolated, || cx.check())?;
     let input = BufReader::with_capacity(
         32 * 1024,
@@ -293,8 +299,15 @@ fn verify_catalog<R: Read + Seek>(
 pub(crate) fn admit_inspection(
     mut file: crate::backend::inspection::InspectionReader,
 ) -> Result<(crate::backend::inspection::InspectionReader, u64, u64)> {
-    let length = file.metadata().len();
-    let (count, offset, end) = preflight(&mut file, length, true)?;
+    let length = file.len();
+    use crate::backend::inspection;
+    let (count, offset, end) = preflight(
+        &mut file,
+        length,
+        true,
+        inspection::MAX_ENTRIES,
+        inspection::MAX_METADATA_BYTES,
+    )?;
     let verifier = verify_catalog(
         file,
         count,

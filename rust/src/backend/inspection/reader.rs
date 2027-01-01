@@ -1,4 +1,4 @@
-//! One metered descriptor per isolated request. Decoder cursors share the byte
+//! One metered descriptor set per isolated request. Decoder cursors share the byte
 //! budget but not an offset, including when they revisit metadata after a seek.
 
 use crate::error::{ArchiveError, Result};
@@ -31,9 +31,14 @@ impl Refusal {
     }
 }
 
-struct Source {
+struct Part {
     file: File,
     metadata: Metadata,
+    start: u64,
+}
+
+struct Source {
+    parts: Vec<Part>,
     ledger: Mutex<Ledger>,
 }
 
@@ -41,25 +46,76 @@ struct Source {
 pub(crate) struct InspectionReader {
     source: Arc<Source>,
     position: u64,
+    start: u64,
+    length: u64,
 }
 
 impl InspectionReader {
+    #[cfg(test)]
     pub(super) fn new(file: File, metadata: Metadata, budget: u64) -> Self {
-        Self {
-            source: Arc::new(Source {
+        Self::from_parts(vec![(file, metadata)], budget).unwrap()
+    }
+
+    pub(super) fn from_parts(files: Vec<(File, Metadata)>, budget: u64) -> Result<Self> {
+        let mut length = 0u64;
+        let mut parts = Vec::with_capacity(files.len());
+        let multi = files.len() > 1;
+        if files.is_empty() || files.len() > super::MAX_PARTS {
+            return Err(ArchiveError::limit("invalid volume count"));
+        }
+        #[cfg(unix)]
+        let mut identities = std::collections::HashSet::new();
+        for (file, metadata) in files {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                if !identities.insert((metadata.dev(), metadata.ino())) {
+                    return Err(ArchiveError::invalid("duplicate volume"));
+                }
+            }
+            if multi && metadata.len() == 0 {
+                return Err(ArchiveError::invalid("empty volume"));
+            }
+            let start = length;
+            length = length
+                .checked_add(metadata.len())
+                .filter(|n| *n <= i64::MAX as u64)
+                .ok_or_else(|| ArchiveError::limit("volume extent overflow"))?;
+            parts.push(Part {
                 file,
                 metadata,
+                start,
+            });
+        }
+        Ok(Self {
+            source: Arc::new(Source {
+                parts,
                 ledger: Mutex::new(Ledger {
                     remaining: budget,
                     refused: None,
                 }),
             }),
             position: 0,
-        }
+            start: 0,
+            length,
+        })
     }
 
     pub(crate) fn metadata(&self) -> &Metadata {
-        &self.source.metadata
+        &self.source.parts[0].metadata
+    }
+
+    pub(crate) fn len(&self) -> u64 {
+        self.length
+    }
+
+    pub(crate) fn volumes(&self) -> impl ExactSizeIterator<Item = Self> + '_ {
+        self.source.parts.iter().map(|part| Self {
+            source: Arc::clone(&self.source),
+            position: 0,
+            start: part.start,
+            length: part.metadata.len(),
+        })
     }
 
     /// A decoder may translate an IO error to a skipped entry, a password
@@ -100,7 +156,7 @@ impl Read for InspectionReader {
         if io_util::is_cancelled() {
             return Err(io_util::cancel_error());
         }
-        if out.is_empty() || self.position >= self.source.metadata.len() {
+        if out.is_empty() || self.position >= self.length {
             return Ok(0);
         }
         let mut ledger = self
@@ -115,16 +171,20 @@ impl Read for InspectionReader {
             ledger.refused = Some(Refusal::Limit);
             return Err(io_util::limit_error());
         }
+        let absolute = self.start + self.position;
+        let index = self.source.parts.partition_point(|p| p.start <= absolute) - 1;
+        let part = &self.source.parts[index];
+        let offset = absolute - part.start;
         let want = (out.len() as u64)
             .min(ledger.remaining)
-            .min(self.source.metadata.len() - self.position) as usize;
-        let count =
-            read_at(&self.source.file, &mut out[..want], self.position).inspect_err(|error| {
-                // Interrupted reads are retryable and spent no bytes.
-                if error.kind() != io::ErrorKind::Interrupted {
-                    ledger.refused = Some(Refusal::Io(error.kind()));
-                }
-            })?;
+            .min(part.metadata.len() - offset)
+            .min(self.length - self.position) as usize;
+        let count = read_at(&part.file, &mut out[..want], offset).inspect_err(|error| {
+            // Interrupted reads are retryable and spent no bytes.
+            if error.kind() != io::ErrorKind::Interrupted {
+                ledger.refused = Some(Refusal::Io(error.kind()));
+            }
+        })?;
         if count == 0 {
             ledger.refused = Some(Refusal::Truncated);
             return Err(io::Error::new(
@@ -146,7 +206,7 @@ impl Seek for InspectionReader {
         self.position = match position {
             SeekFrom::Start(value) => Some(value),
             SeekFrom::Current(delta) => self.position.checked_add_signed(delta),
-            SeekFrom::End(delta) => self.source.metadata.len().checked_add_signed(delta),
+            SeekFrom::End(delta) => self.length.checked_add_signed(delta),
         }
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid inspection seek"))?;
         Ok(self.position)

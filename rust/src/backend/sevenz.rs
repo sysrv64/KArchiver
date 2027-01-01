@@ -1,5 +1,8 @@
 pub(crate) mod molt_codec;
 mod molt_index;
+use super::edit_target::EditTarget;
+#[cfg(feature = "isolated-zip-inspection")]
+use super::inspection::edit::Change;
 use molt_index::{
     ProtectedIndex, molt_fallback_workspace, molt_parse_plain_header, molt_read_encoded_index,
 };
@@ -520,7 +523,7 @@ fn preflight_sevenz_source_reader<R: Read + Seek>(
     let mut cur = Cursor::new(&buf[1..]);
     let res_limits = if isolated {
         ResourceLimits::default()
-            .max_entries(16_384)
+            .max_entries(super::ISOLATED_MAX_ENTRIES)
             .max_header_bytes(8 * 1024 * 1024)
     } else {
         ResourceLimits::default()
@@ -2601,6 +2604,61 @@ pub(crate) fn inspect_from_file(
 }
 
 #[cfg(feature = "isolated-zip-inspection")]
+pub(crate) fn extract_isolated(
+    file: super::inspection::InspectionReader,
+    password: Option<&str>,
+    limits: &Limits,
+    spool: &mut super::inspection::transaction::Spool,
+) -> Result<()> {
+    let (mut archive, have_password) = open_inspection_archive(file, password, limits)?;
+    let mut iter = archive
+        .entries()
+        .map_err(|e| map_open_err_pw(e, have_password))?;
+    while let Some(item) = iter.next() {
+        check_cancelled()?;
+        let entry = item
+            .map_err(|e| map_open_err_pw(e, have_password))?
+            .entry()
+            .clone();
+        let name = entry.path.as_str();
+        let modified = entry_mtime_millis(&entry);
+        if entry.is_directory {
+            if spool.selected(name) {
+                spool.record(name, 0, modified, true)?;
+            }
+        } else if entry.is_symlink {
+            return Err(ArchiveError::Unsupported("isolated link extraction".into()));
+        } else {
+            if entry.is_encrypted && !have_password {
+                return Err(ArchiveError::password_required(
+                    "archive requires a password",
+                ));
+            }
+            let result = spool.copy(
+                name,
+                modified,
+                Some(entry.size),
+                0,
+                &mut EntryReader(&mut iter),
+                entry.crc32,
+            );
+            match result {
+                Err(ArchiveError::Io(ref e)) if entry.is_encrypted && is_likely_decrypt_io(e) => {
+                    return Err(ArchiveError::wrong_password("incorrect password"));
+                }
+                Err(ArchiveError::Invalid(ref reason))
+                    if entry.is_encrypted && reason == "member CRC mismatch" =>
+                {
+                    return Err(ArchiveError::wrong_password("incorrect password"));
+                }
+                other => other?,
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(feature = "isolated-zip-inspection")]
 pub(crate) fn inspect_read_from_file(
     file: super::inspection::InspectionReader,
     entry_name: &str,
@@ -2608,7 +2666,7 @@ pub(crate) fn inspect_read_from_file(
     max_bytes: u64,
     limits: &Limits,
 ) -> Result<Vec<u8>> {
-    let compressed = file.metadata().len();
+    let compressed = file.len();
     let (archive, have_password) = open_inspection_archive(file, password, limits)?;
     let target = trim_name(&sanitize_entry_name(entry_name)?);
     let mut found = None;
@@ -2680,7 +2738,7 @@ pub(crate) fn inspect_test_from_file(
     password: Option<&str>,
     limits: &Limits,
 ) -> Result<TestReport> {
-    let compressed = file.metadata().len();
+    let compressed = file.len();
     let (archive, have_password) = open_inspection_archive(file, password, limits)?;
     test_with_archive(archive, compressed, limits, have_password)
 }
@@ -2925,7 +2983,11 @@ fn read_entry_bytes_with_archive(
             continue;
         }
         if archive_compressed > 0 {
-            state.check_ratio(&name, archive_compressed, state.total_out().saturating_add(entry.size))?;
+            state.check_ratio(
+                &name,
+                archive_compressed,
+                state.total_out().saturating_add(entry.size),
+            )?;
         }
         let ratio_rem = if archive_compressed > 0 {
             state
@@ -3397,13 +3459,81 @@ fn edit_impl_full(
     }
     let lock = archive_edit_lock(archive)?;
     let _edit = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    check_cancelled()?;
-    let (pw, have_password) = match password {
-        Some(p) => password_of(p),
-        None => (Password::new(""), false),
-    };
-    let mut reader = open_streaming(archive, pw, have_password, Some(limits))?;
+    edit_to(
+        EditTarget::Path(archive),
+        password,
+        kind,
+        additions,
+        mem_additions,
+        limits,
+    )
+}
 
+#[cfg(feature = "isolated-zip-inspection")]
+pub(crate) fn edit_isolated(
+    files: &super::inspection::edit::Files,
+    change: Change<'_>,
+    password: Option<&str>,
+) -> Result<()> {
+    let limits = Limits {
+        max_entries: super::inspection::MAX_ENTRIES,
+        ..Limits::default()
+    };
+    let target = EditTarget::Worker(files);
+    let kind = match change {
+        Change::Delete(names) => EditKind::Delete(names),
+        Change::Rename(from, to) => EditKind::Rename { from, to },
+        Change::Meta(target, Some(modified_millis), None) => EditKind::Meta {
+            target,
+            modified_millis,
+        },
+        Change::Meta(..) => return Err(ArchiveError::Unsupported("7z metadata mode".into())),
+        Change::Add => EditKind::Add {
+            replace: files.sources.iter().map(|e| e.name.clone()).collect(),
+        },
+        Change::Update(name, content) => {
+            return edit_to(
+                target,
+                password,
+                EditKind::Add {
+                    replace: HashSet::from([name.clone()]),
+                },
+                &[],
+                &[(&name, content)],
+                &limits,
+            );
+        }
+    };
+    edit_to(target, password, kind, &files.sources, &[], &limits)
+}
+
+fn edit_to(
+    archive: EditTarget<'_>,
+    password: Option<&str>,
+    kind: EditKind,
+    additions: &[SourceEntry],
+    mem_additions: &[(&str, &[u8])],
+    limits: &Limits,
+) -> Result<()> {
+    check_cancelled()?;
+    let (mut reader, have_password, archive_compressed) = match archive {
+        EditTarget::Path(path) => {
+            let (pw, supplied) = password
+                .map(password_of)
+                .unwrap_or_else(|| (Password::new(""), false));
+            (
+                open_streaming(path, pw, supplied, Some(limits))?,
+                supplied,
+                archive_compressed_size(path),
+            )
+        }
+        #[cfg(feature = "isolated-zip-inspection")]
+        EditTarget::Worker(files) => {
+            let (reader, supplied) =
+                open_inspection_archive(files.input.clone(), password, limits)?;
+            (reader, supplied, files.input.len())
+        }
+    };
     let (existing, existing_dirs, has_encrypted, existing_bytes): (
         Vec<String>,
         HashSet<String>,
@@ -3449,20 +3579,28 @@ fn edit_impl_full(
     }
 
     set_last_kdf_notice(None);
-    let archive_compressed = archive_compressed_size(archive);
-    let af = AtomicFile::new(archive)?;
+    let (af, out) = archive.output()?;
     let mut state = LimitState::new(limits);
     check_skipped_entries_for_extract(&reader, archive_compressed, &mut state)?;
     let encrypt_header = reader.header().header_encrypted || have_password;
     let (kdf_cycles_power, kdf_notice) = if have_password {
-        let existing_powers = inspect_archive_kdf_powers(archive, reader.header());
+        let existing_powers = match archive {
+            EditTarget::Path(path) => inspect_archive_kdf_powers(path, reader.header()),
+            #[cfg(feature = "isolated-zip-inspection")]
+            EditTarget::Worker(files) => {
+                let mut powers = Vec::new();
+                collect_aes_powers_from_folders(reader.header().folders(), &mut powers);
+                inspect_encoded_header_kdf_powers_reader(&mut files.input.clone(), &mut powers);
+                powers
+            }
+        };
         resolve_edit_kdf_policy(&existing_powers)?
     } else {
         (AES_KDF_CYCLES_POWER, None)
     };
     let write_opts =
         build_write_options_with_cycles(None, password, encrypt_header, kdf_cycles_power);
-    let out_file = BufWriter::with_capacity(IO_BUF_CAP, File::create(af.path())?);
+    let out_file = BufWriter::with_capacity(IO_BUF_CAP, out);
     let mut writer = Writer::create(out_file)
         .map_err(map_err)?
         .options(write_opts);
@@ -3621,7 +3759,7 @@ fn edit_impl_full(
                 .map_err(map_err)?;
             state.finish_entry(&e.name, Some(0), 0)?;
         } else {
-            let src = BufReader::with_capacity(READ_BUF_CAP, File::open(&e.path)?);
+            let src = BufReader::with_capacity(READ_BUF_CAP, archive.addition(&e.path, &e.name)?);
             let mut limited = LimitedReader::new(CancelReader::new(src), allowance);
             writer
                 .add_stream(arch_path, &mut limited, meta)

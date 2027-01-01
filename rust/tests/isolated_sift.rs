@@ -227,3 +227,37 @@ fn many_small_zip_entries_do_not_exhaust_sift_read_budget() {
     assert_eq!(matches.len(), 1);
     assert_eq!(matches[0]["name"], "notes/item-255.txt");
 }
+
+#[test]
+fn foreground_zip64_catalog_and_background_search_have_independent_limits() {
+    use karchiver_rs::backend::inspection::{MAX_ENTRIES, MAX_RESULT_BYTES, inspect_set};
+    let temp = tempfile::tempdir().unwrap();
+    let hint = "many.zip";
+    let path = temp.path().join(hint);
+    let opts = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Stored);
+    let mut output = vec![0; MAX_RESULT_BYTES];
+    assert_eq!(MAX_ENTRIES, 65_536);
+    for count in [MAX_ENTRIES, MAX_ENTRIES + 1] {
+        let mut writer = zip::ZipWriter::new(std::io::BufWriter::new(File::create(&path).unwrap()));
+        for i in 0..count {
+            writer.start_file(format!("notes/{i}.txt"), opts).unwrap();
+        }
+        writer.finish().unwrap().flush().unwrap();
+        let file = File::open(&path).unwrap();
+        let fd = file.as_raw_fd();
+        let result = inspect_set(&[fd], hint, b"", &mut output);
+        if count > MAX_ENTRIES {
+            assert!(matches!(result, Err(ArchiveError::LimitExceeded(_))));
+            continue;
+        }
+        result.unwrap();
+        assert_eq!(u32::from_be_bytes(output[6..10].try_into().unwrap()) as usize, count);
+        let request = r#"{"includeIndex":true,"needles":[]}"#;
+        let len = scan_isolated_fd(fd, hint, request, &AtomicBool::new(false), &mut output).unwrap();
+        let report: Value = serde_json::from_slice(&output[..len]).unwrap();
+        assert_eq!(report["truncated"], true);
+        assert_eq!(report["skippedLimit"], 1);
+        assert_eq!(report["entries"], json!([]));
+    }
+}

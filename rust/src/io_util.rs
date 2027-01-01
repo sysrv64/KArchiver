@@ -1046,11 +1046,18 @@ pub fn reject_symlink_ancestors(root: &Path, target: &Path) -> Result<()> {
 /// Create a directory hierarchy inside `root`, refusing to pass through
 /// symlinks and forcing directories to `0o755`.
 pub fn create_dir_all_checked(root: &Path, dir: &Path) -> Result<()> {
+    create_checked_dirs(root, dir, true)
+}
+
+/// A worker-supplied path must never relax permissions on an existing directory.
+pub(crate) fn create_checked_dirs(root: &Path, dir: &Path, reset_existing: bool) -> Result<()> {
     if !dir.starts_with(root) {
         return Err(ArchiveError::security("path escapes destination root"));
     }
     fs::create_dir_all(root)?;
-    set_dir_mode(root)?;
+    if reset_existing {
+        set_dir_mode(root)?;
+    }
     let rel = dir
         .strip_prefix(root)
         .map_err(|_| ArchiveError::security("path escapes destination root"))?;
@@ -1067,7 +1074,11 @@ pub fn create_dir_all_checked(root: &Path, dir: &Path) -> Result<()> {
                     cur.display()
                 )));
             }
-            Ok(md) if md.is_dir() => set_dir_mode(&cur)?,
+            Ok(md) if md.is_dir() => {
+                if reset_existing {
+                    set_dir_mode(&cur)?;
+                }
+            }
             Ok(_) => {
                 return Err(ArchiveError::invalid(format!(
                     "path exists and is not a directory: {}",

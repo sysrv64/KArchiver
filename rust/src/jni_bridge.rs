@@ -850,6 +850,152 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_extractWit
     })
 }
 
+/// One-shot worker ABI. Input descriptors remain borrowed and read-only.
+/// For transactions only, scratch is the owner's unlinked, empty staging file.
+#[cfg(feature = "isolated-zip-inspection")]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_runArchiveWorker<'local>(
+    env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    descriptors: jni::objects::JIntArray<'local>,
+    hint: JString<'local>,
+    password: JByteArray<'local>,
+    operation: jint,
+    argument: JString<'local>,
+    limit: jlong,
+    scratch: jint,
+    output: jni::objects::JByteBuffer<'local>,
+) -> jint {
+    use backend::inspection as inspect;
+    with_safe_env(env, |env| {
+        let result = catch_unwind(AssertUnwindSafe(|| -> Result<usize> {
+            let _guard = TaskGuard::ephemeral();
+            let invalid = |_| ArchiveError::invalid("invalid worker request");
+            let count = descriptors.len(env).map_err(invalid)?;
+            if !(1..=inspect::MAX_PARTS).contains(&count)
+                || password.len(env).map_err(invalid)? > inspect::MAX_PASSWORD_BYTES
+                || limit < 0
+            {
+                return Err(ArchiveError::limit("worker arguments"));
+            }
+            let mut fds = vec![0; count];
+            descriptors.get_region(env, 0, &mut fds).map_err(invalid)?;
+            let hint = read_string(env, &hint)?;
+            let pw = read_password(env, &password)?;
+            let arg = read_string(env, &argument)?;
+            let capacity = env.get_direct_buffer_capacity(&output).map_err(invalid)?;
+            if !(1..=inspect::MAX_RESULT_BYTES).contains(&capacity)
+                || env
+                    .call_method(
+                        &output,
+                        jni::jni_str!("isReadOnly"),
+                        jni::jni_sig!("()Z"),
+                        &[],
+                    )
+                    .and_then(|v| v.z())
+                    .map_err(invalid)?
+            {
+                return Err(ArchiveError::invalid("invalid worker mapping"));
+            }
+            let addr = env.get_direct_buffer_address(&output).map_err(invalid)?;
+            // SAFETY: the worker owns the direct buffer exclusively for this call.
+            let out = unsafe { std::slice::from_raw_parts_mut(addr, capacity) };
+            match operation {
+                0 => inspect::inspect_set(&fds, &hint, &pw.0, out),
+                1 | 2 => inspect::inspect_operation_set(
+                    &fds,
+                    &hint,
+                    &pw.0,
+                    operation,
+                    &arg,
+                    limit as u64,
+                    out,
+                ),
+                3 if pw.0.is_empty() => crate::sift::scan_isolated_set(
+                    &fds,
+                    &hint,
+                    &arg,
+                    &std::sync::atomic::AtomicBool::new(false),
+                    out,
+                ),
+                4 | 5 if scratch >= 0 && (1..=1_i64 << 40).contains(&limit) => {
+                    #[cfg(target_os = "android")]
+                    {
+                        // Fixed for the lifetime of this disposable process. Even
+                        // unexpected seeks/writes cannot consume the reserve.
+                        let cap = libc::rlimit {
+                            rlim_cur: limit as _,
+                            rlim_max: limit as _,
+                        };
+                        // SAFETY: valid rlimit struct, this worker never serves a second request.
+                        if unsafe { libc::setrlimit(libc::RLIMIT_FSIZE, &cap) } != 0 {
+                            return Err(ArchiveError::Io(std::io::Error::last_os_error()));
+                        }
+                    }
+                    let action = if operation == 4 {
+                        inspect::transaction::Operation::Extract
+                    } else {
+                        inspect::transaction::Operation::Edit
+                    };
+                    inspect::transaction::run(action, &fds, &hint, &pw.0, &arg, scratch, out)
+                }
+                _ => Err(ArchiveError::invalid("invalid worker operation")),
+            }
+        }));
+        if env.exception_check() {
+            env.exception_clear();
+        }
+        match result {
+            Ok(Ok(n)) => n as jint,
+            Ok(Err(e)) => inspect::status(&e),
+            Err(_) => inspect::FAILED,
+        }
+    })
+}
+
+#[cfg(feature = "isolated-zip-inspection")]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_kerneldroid_karchiver_data_RustBridge_publishIsolatedExtraction<
+    'local,
+>(
+    env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    task_id: jlong,
+    fd: jint,
+    dest: JString<'local>,
+    sources: JObjectArray<'local>,
+    names: JObjectArray<'local>,
+    fields: JLongArray<'local>,
+    selected: JObjectArray<'local>,
+    replace: JObjectArray<'local>,
+    relaxed: jboolean,
+) -> jint {
+    with_safe_env(env, |env| {
+        let result = catch_unwind(AssertUnwindSafe(|| -> Result<()> {
+            let _guard = TaskGuard::for_id(task_id);
+            let n = fields.len(env).map_err(ArchiveError::backend)?;
+            if n > backend::inspection::MAX_ENTRIES * 2 {
+                return Err(ArchiveError::limit("manifest size"));
+            }
+            let mut values = vec![0; n];
+            fields
+                .get_region(env, 0, &mut values)
+                .map_err(ArchiveError::backend)?;
+            backend::inspection::transaction::publish(
+                fd,
+                Path::new(&read_string(env, &dest)?),
+                &read_sources(env, &sources)?,
+                read_strings(env, &names)?,
+                &values,
+                &read_strings(env, &selected)?,
+                &read_strings(env, &replace)?,
+                relaxed,
+            )
+        }));
+        finish_int(env, "publish isolated extraction", result)
+    })
+}
+
 /// Bounded binary inspection result in the isolated worker's exclusive mapping.
 #[cfg(feature = "isolated-zip-inspection")]
 #[unsafe(no_mangle)]

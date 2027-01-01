@@ -524,6 +524,16 @@ pub fn test_from_file(file: File, format: Format, limits: &Limits) -> Result<Tes
 }
 
 #[cfg(feature = "isolated-zip-inspection")]
+pub(crate) fn extract_isolated(
+    file: super::inspection::InspectionReader,
+    format: Format,
+    spool: &mut super::inspection::transaction::Spool,
+) -> Result<()> {
+    let mut reader = open_decoder_source(file, format, true)?;
+    spool.copy(&output_name_opt(None)?, 0, None, 0, &mut reader, None)
+}
+
+#[cfg(feature = "isolated-zip-inspection")]
 pub(crate) fn inspect_read_from_file(
     file: super::inspection::InspectionReader,
     format: Format,
@@ -536,7 +546,7 @@ pub(crate) fn inspect_read_from_file(
     if target.trim_matches('/') != expected.trim_matches('/') {
         return Err(ArchiveError::invalid("entry not found"));
     }
-    let compressed = file.metadata().len();
+    let compressed = file.len();
     let reader = open_decoder_source(file, format, true)?;
     read_entry_bytes_with_reader(reader, &expected, compressed, max_bytes, limits)
 }
@@ -548,7 +558,7 @@ pub(crate) fn inspect_test_from_file(
     limits: &Limits,
 ) -> Result<TestReport> {
     let name = output_name_opt(None)?;
-    let compressed = file.metadata().len();
+    let compressed = file.len();
     let reader = open_decoder_source(file, format, true)?;
     test_with_reader(reader, name, compressed, limits)
 }

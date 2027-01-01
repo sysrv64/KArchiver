@@ -1,8 +1,5 @@
-//! Bounded read-only inspection of one already-open archive.
-//!
-//! No path resolution, temporary files, filesystem extraction, or output files. The
-//! existing format backends remain the parsing authority. This layer supplies
-//! stricter resource admission and a small binary result for the worker IPC.
+//! Bounded operations on a pinned descriptor set. The worker never receives
+//! a destination path. Transactions return a manifest and anonymous bytes.
 
 use std::io;
 
@@ -11,26 +8,27 @@ use crate::error::{ArchiveError, Result};
 use crate::format::{self, Format};
 use crate::io_util::{self, Limits, NameHintGuard};
 
-pub const MAX_ENTRIES: usize = 16_384;
+pub const MAX_PARTS: usize = 128;
+pub const MAX_ENTRIES: usize = super::ISOLATED_MAX_ENTRIES;
 pub const MAX_NAME_BYTES: usize = 65_535 * 3;
 pub const MAX_RESULT_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_PASSWORD_BYTES: usize = 4096;
 pub const MAX_HINT_BYTES: usize = 4096;
 pub(crate) const MAX_METADATA_BYTES: u64 = 8 * 1024 * 1024;
-pub(crate) const MAX_READ_BYTES: u64 = 256 * 1024 * 1024;
-const MAX_TAR_SCAN_BYTES: u64 = 512 * 1024 * 1024;
+// Streaming work is independent of the size of a returned member or a
+// decoder dictionary. Background search deliberately has a smaller quota.
+pub(crate) const MAX_SIFT_READ_BYTES: u64 = 256 * 1024 * 1024;
+const MAX_BROWSE_READ_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+const MAX_BROWSE_DECODED_BYTES: u64 = 8 * 1024 * 1024 * 1024;
 pub const OP_MEMBER: i32 = 1;
 pub const OP_VERIFY: i32 = 2;
-const MAX_OPERATION_ENTRY_BYTES: u64 = 128 * 1024 * 1024;
-const MAX_OPERATION_TOTAL_BYTES: u64 = 256 * 1024 * 1024;
 
-fn operation_limits() -> Limits {
+fn browse_limits() -> Limits {
     Limits {
         max_entries: MAX_ENTRIES,
-        max_entry_size: MAX_OPERATION_ENTRY_BYTES,
-        max_total_size: MAX_OPERATION_TOTAL_BYTES,
-        read_budget: MAX_OPERATION_TOTAL_BYTES,
-        max_compression_ratio: Limits::default().max_compression_ratio,
+        max_total_size: MAX_BROWSE_DECODED_BYTES,
+        read_budget: MAX_BROWSE_READ_BYTES,
+        ..Limits::default()
     }
 }
 
@@ -136,7 +134,9 @@ impl CatalogBudget {
     }
 }
 
+pub(crate) mod edit;
 mod reader;
+pub mod transaction;
 pub(crate) use reader::InspectionReader;
 
 fn valid_name_hint(name: &str) -> bool {
@@ -182,22 +182,15 @@ fn validate_compressor_magic(kind: Format, head: &[u8]) -> Result<()> {
     Ok(())
 }
 
-fn tar_limits() -> Limits {
-    Limits {
-        max_entries: MAX_ENTRIES,
-        max_entry_size: MAX_TAR_SCAN_BYTES,
-        max_total_size: MAX_TAR_SCAN_BYTES,
-        max_compression_ratio: Limits::default().max_compression_ratio,
-        read_budget: MAX_TAR_SCAN_BYTES,
-    }
-}
-
-/// Establish the same read-only, single-descriptor policy for every operation.
-pub(crate) fn prepare<'a>(
-    fd: i32,
+pub(crate) fn prepare_set<'a>(
+    fds: &[i32],
     name_hint: &str,
     password: &'a [u8],
+    budget: u64,
 ) -> Result<(InspectionReader, Format, Option<&'a str>)> {
+    if fds.is_empty() || fds.len() > MAX_PARTS {
+        return Err(ArchiveError::limit("volume count"));
+    }
     if !valid_name_hint(name_hint) {
         return Err(ArchiveError::invalid("invalid inspection name hint"));
     }
@@ -206,16 +199,23 @@ pub(crate) fn prepare<'a>(
     }
     let pw = std::str::from_utf8(password)
         .map_err(|_| ArchiveError::invalid("invalid UTF-8 password"))?;
-    if split_name(name_hint) {
+    if fds.len() == 1 && split_name(name_hint) {
         return Err(ArchiveError::Unsupported(
             "multipart descriptor inspection".into(),
         ));
     }
-    let file = read_only_file(fd)?;
+    let parts = fds
+        .iter()
+        .map(|&fd| read_only_file(fd))
+        .collect::<Result<Vec<_>>>()?;
+    let file = InspectionReader::from_parts(parts, budget)?;
     let format = file.clone().run(|mut probe| {
         let head = io_util::read_head_from_reader(&mut probe)?;
         let format = format::detect_from_head(&head, Some(name_hint))?;
         validate_compressor_magic(format, &head)?;
+        if fds.len() > 1 && !matches!(format, Format::Zip | Format::SevenZ | Format::Rar) {
+            return Err(ArchiveError::Unsupported("volume format".into()));
+        }
         Ok(format)
     })?;
     Ok((file, format, (!pw.is_empty()).then_some(pw)))
@@ -223,8 +223,17 @@ pub(crate) fn prepare<'a>(
 
 /// Single-file descriptor only. The caller retains ownership of its FD.
 pub fn inspect_fd(fd: i32, name_hint: &str, password: &[u8], output: &mut [u8]) -> Result<usize> {
+    inspect_set(&[fd], name_hint, password, output)
+}
+
+pub fn inspect_set(
+    fds: &[i32],
+    name_hint: &str,
+    password: &[u8],
+    output: &mut [u8],
+) -> Result<usize> {
     let mut budget = CatalogBudget::new(output.len())?;
-    let (file, format, password) = prepare(fd, name_hint, password)?;
+    let (file, format, password) = prepare_set(fds, name_hint, password, MAX_BROWSE_READ_BYTES)?;
     let _hint = NameHintGuard::new(Some(name_hint.to_owned()));
     let listing = file.run(|file| match format {
         Format::Zip => {
@@ -235,7 +244,7 @@ pub fn inspect_fd(fd: i32, name_hint: &str, password: &[u8], output: &mut [u8]) 
             super::rar::inspect_from_file(file, password.map(str::as_bytes), &mut budget)
         }
         f if f.is_tar() && password.is_none() => {
-            super::tar::inspect_from_file(file, f, &tar_limits(), &mut budget)
+            super::tar::inspect_from_file(file, f, &browse_limits(), &mut budget)
         }
         f if f.is_single_stream() && password.is_none() => {
             let listing =
@@ -263,6 +272,26 @@ pub fn inspect_operation_fd(
     max_bytes: u64,
     output: &mut [u8],
 ) -> Result<usize> {
+    inspect_operation_set(
+        &[fd],
+        name_hint,
+        password,
+        operation,
+        entry_name,
+        max_bytes,
+        output,
+    )
+}
+
+pub fn inspect_operation_set(
+    fds: &[i32],
+    name_hint: &str,
+    password: &[u8],
+    operation: i32,
+    entry_name: &str,
+    max_bytes: u64,
+    output: &mut [u8],
+) -> Result<usize> {
     if output.len() > MAX_RESULT_BYTES || max_bytes > output.len() as u64 {
         return Err(ArchiveError::limit("inspection operation output capacity"));
     }
@@ -273,9 +302,16 @@ pub fn inspect_operation_fd(
         OP_VERIFY if entry_name.is_empty() && max_bytes > 0 => {}
         _ => return Err(ArchiveError::invalid("invalid inspection operation")),
     }
-    let (file, format, password) = prepare(fd, name_hint, password)?;
+    let limits = if operation == OP_VERIFY {
+        Limits {
+            max_entries: MAX_ENTRIES,
+            ..Limits::default()
+        }
+    } else {
+        browse_limits()
+    };
+    let (file, format, password) = prepare_set(fds, name_hint, password, limits.read_budget)?;
     let _hint = NameHintGuard::new(Some(name_hint.to_owned()));
-    let limits = operation_limits();
     let data = file.run(|file| match operation {
         OP_MEMBER => match format {
             Format::Zip => super::zip::inspect_read_from_file(
@@ -325,7 +361,7 @@ pub fn inspect_operation_fd(
                     "password is not supported by this format".into(),
                 )),
             }?;
-            encode_report(report, max_bytes as usize)
+            encode_report(report, max_bytes as usize, limits.max_total_size)
         }
         _ => unreachable!("operation validated"),
     })?;
@@ -337,7 +373,7 @@ pub fn inspect_operation_fd(
     Ok(data.len())
 }
 
-fn encode_report(report: super::TestReport, max: usize) -> Result<Vec<u8>> {
+fn encode_report(report: super::TestReport, max: usize, decoded_limit: u64) -> Result<Vec<u8>> {
     #[derive(serde::Serialize)]
     #[serde(rename_all = "camelCase")]
     struct Dto<'a> {
@@ -373,7 +409,7 @@ fn encode_report(report: super::TestReport, max: usize) -> Result<Vec<u8>> {
             "archive requires a password",
         ));
     }
-    if report.entries > MAX_ENTRIES || report.total_size > MAX_OPERATION_TOTAL_BYTES {
+    if report.entries > MAX_ENTRIES || report.total_size > decoded_limit {
         return Err(ArchiveError::limit("inspection verification report budget"));
     }
     let dto = Dto {
@@ -409,7 +445,7 @@ fn encode_report(report: super::TestReport, max: usize) -> Result<Vec<u8>> {
     Ok(output.bytes)
 }
 
-fn read_only_file(fd: i32) -> Result<InspectionReader> {
+fn read_only_file(fd: i32) -> Result<(std::fs::File, std::fs::Metadata)> {
     #[cfg(any(target_os = "android", target_os = "linux"))]
     {
         if fd < 0 {
@@ -434,7 +470,7 @@ fn read_only_file(fd: i32) -> Result<InspectionReader> {
                 "inspection descriptor must name a regular file",
             ));
         }
-        Ok(InspectionReader::new(file, metadata, MAX_READ_BYTES))
+        Ok((file, metadata))
     }
     #[cfg(not(any(target_os = "android", target_os = "linux")))]
     {

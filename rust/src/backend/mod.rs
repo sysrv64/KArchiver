@@ -2,6 +2,9 @@
 
 #[cfg(feature = "isolated-zip-inspection")]
 pub mod inspection;
+mod edit_target;
+// The 7z encoded-header preflight is also built in non-worker configurations.
+const ISOLATED_MAX_ENTRIES: usize = 65_536;
 mod numbered_parts;
 pub mod rar;
 pub mod sevenz;
