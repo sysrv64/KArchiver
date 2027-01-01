@@ -7,7 +7,7 @@
 //! verified member reads. Multivolume inputs are not reopened by pathname.
 
 use super::folder_capture::{FOLDER_LIMIT, FolderCapture};
-use super::{Context, MAX_ENTRIES, MIB};
+use super::{Context, MAX_ENTRIES, MIB, PhysicalInput};
 use crate::{ArchiveError, Format, Result};
 use std::fs::File;
 use std::io::{BufReader, Cursor, Read, Seek, SeekFrom};
@@ -129,7 +129,7 @@ fn check_crc(data: &[u8], expected: Option<u32>) -> Result<()> {
     }
 }
 
-fn header(file: &mut File, cx: &Context<'_>) -> Result<(StartHeader, ArchiveHeader)> {
+fn header(file: &mut PhysicalInput, cx: &Context<'_>) -> Result<(StartHeader, ArchiveHeader)> {
     file.seek(SeekFrom::Start(0))?;
     let start = StartHeader::parse(file).map_err(zerr)?;
     let limit = zesven::ResourceLimits::default()
@@ -227,7 +227,8 @@ fn header(file: &mut File, cx: &Context<'_>) -> Result<(StartHeader, ArchiveHead
     Ok((start, hdr))
 }
 
-fn sevenz(mut file: File, cx: &mut Context<'_>) -> Result<()> {
+fn sevenz(file: File, cx: &mut Context<'_>) -> Result<()> {
+    let mut file = PhysicalInput::new(file, cx.isolated);
     let (start, hdr) = header(&mut file, cx)?;
     let folders = hdr.folders();
     let mut layout: Vec<Vec<(usize, bool)>> = (0..folders.len()).map(|_| Vec::new()).collect();
@@ -443,6 +444,9 @@ fn sevenz(mut file: File, cx: &mut Context<'_>) -> Result<()> {
 }
 
 fn rerr(error: rars::Error) -> ArchiveError {
+    if error.to_string().contains(crate::error::LIMIT_MARKER) {
+        return ArchiveError::limit("Sift physical RAR read budget");
+    }
     match error.root_cause() {
         rars::Error::Cancelled => ArchiveError::Cancelled,
         rars::Error::NeedPassword | rars::Error::WrongPasswordOrCorruptData => {
@@ -508,7 +512,7 @@ fn rar(file: File, cx: &mut Context<'_>) -> Result<()> {
 
 fn rar_inner(file: File, cx: &mut Context<'_>, token: &rars::ReadCancellation) -> Result<()> {
     let archive = rars::ArchiveReader::read_reader_with_options(
-        file,
+        PhysicalInput::new(file, cx.isolated),
         rar_options(token, cx.member_limit(), cx.total_left()),
     )
     .map_err(rerr)?;

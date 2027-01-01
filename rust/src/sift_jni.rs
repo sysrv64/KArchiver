@@ -94,6 +94,76 @@ pub extern "system" fn Java_com_kerneldroid_karchiver_data_search_SiftBridge_sif
     })
 }
 
+/// This symbol is packaged only with the isolated worker feature. Unlike the
+/// ordinary scan, a missing or writable descriptor is a terminal error; the
+/// basename is never an authority to access another file.
+#[cfg(feature = "isolated-zip-inspection")]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_kerneldroid_karchiver_data_search_SiftBridge_siftScanIsolated<
+    'local,
+>(
+    env: EnvUnowned<'local>,
+    _class: JClass<'local>,
+    fd: jint,
+    name_hint: JString<'local>,
+    request: JString<'local>,
+    output: jni::objects::JByteBuffer<'local>,
+) -> jint {
+    use crate::backend::inspection as inspect;
+    use crate::sift::{MAX_ISOLATED_QUERY_BYTES, MAX_ISOLATED_RESULT_BYTES};
+    with_safe_env(env, |env| {
+        let result = catch_unwind(AssertUnwindSafe(|| -> Result<usize> {
+            let invalid = |_| ArchiveError::invalid("invalid isolated Sift arguments");
+            if name_hint.is_null() || request.is_null() || output.is_null() || fd < 0 {
+                return Err(ArchiveError::invalid("invalid isolated Sift arguments"));
+            }
+            for (value, max) in [
+                (&name_hint, inspect::MAX_HINT_BYTES),
+                (&request, MAX_ISOLATED_QUERY_BYTES),
+            ] {
+                let chars = env
+                    .call_method(value, jni::jni_str!("length"), jni::jni_sig!("()I"), &[])
+                    .and_then(|v| v.i())
+                    .map_err(invalid)?;
+                if chars < 0 || chars as usize > max {
+                    return Err(ArchiveError::limit("isolated Sift argument length"));
+                }
+            }
+            if env
+                .call_method(
+                    &output,
+                    jni::jni_str!("isReadOnly"),
+                    jni::jni_sig!("()Z"),
+                    &[],
+                )
+                .and_then(|v| v.z())
+                .map_err(invalid)?
+            {
+                return Err(ArchiveError::invalid("read-only isolated Sift output"));
+            }
+            let capacity = env.get_direct_buffer_capacity(&output).map_err(invalid)?;
+            if capacity == 0 || capacity > MAX_ISOLATED_RESULT_BYTES {
+                return Err(ArchiveError::limit("isolated Sift result capacity"));
+            }
+            let address = env.get_direct_buffer_address(&output).map_err(invalid)?;
+            let hint = read_string(env, &name_hint)?;
+            let request = read_string(env, &request)?;
+            // SAFETY: The worker retains and exclusively owns the writable
+            // direct mapping for the lifetime of this synchronous call.
+            let output = unsafe { std::slice::from_raw_parts_mut(address, capacity) };
+            crate::sift::scan_isolated_fd(fd, &hint, &request, &AtomicBool::new(false), output)
+        }));
+        if env.exception_check() {
+            env.exception_clear();
+        }
+        match result {
+            Ok(Ok(length)) => length as jint,
+            Ok(Err(error)) => inspect::status(&error),
+            Err(_) => inspect::FAILED,
+        }
+    })
+}
+
 fn open_direct(path: &str) -> Result<File> {
     let mut opts = std::fs::OpenOptions::new();
     opts.read(true);

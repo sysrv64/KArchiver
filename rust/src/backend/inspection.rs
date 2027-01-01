@@ -236,7 +236,7 @@ fn tar_limits() -> Limits {
 }
 
 /// Establish the same read-only, single-descriptor policy for every operation.
-fn prepare<'a>(
+pub(crate) fn prepare<'a>(
     fd: i32,
     name_hint: &str,
     password: &'a [u8],

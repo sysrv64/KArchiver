@@ -4,7 +4,7 @@ use crate::{ArchiveError, Format, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{self, Read, Seek, SeekFrom};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 mod complex;
@@ -20,6 +20,12 @@ const MAX_ENTRIES: usize = 16_384;
 const MAX_NAMES_BYTES: usize = 1024 * 1024;
 const MAX_NAME: usize = 4096;
 const MAX_QUERY_BYTES: usize = 2 * 1024 * 1024;
+#[cfg(feature = "isolated-zip-inspection")]
+pub const MAX_ISOLATED_QUERY_BYTES: usize = 256 * 1024;
+#[cfg(feature = "isolated-zip-inspection")]
+pub const MAX_ISOLATED_RESULT_BYTES: usize = 16 * 1024 * 1024;
+const ISOLATED_TOTAL_BYTES: u64 = 64 * MIB;
+const ISOLATED_PHYSICAL_BYTES: u64 = 256 * MIB;
 
 #[derive(Deserialize, Default)]
 #[serde(default, deny_unknown_fields, rename_all = "camelCase")]
@@ -72,6 +78,51 @@ struct Report {
     scanned_bytes: u64,
 }
 
+/// Count actual source bytes read, even when a decoder revisits a file
+/// region. Legacy Sift keeps its current per-format budget policy.
+struct PhysicalInput {
+    file: File,
+    remaining: Option<u64>,
+}
+
+impl PhysicalInput {
+    fn new(file: File, isolated: bool) -> Self {
+        Self {
+            file,
+            // Leave space for the small common descriptor/header preflight.
+            remaining: isolated.then_some(ISOLATED_PHYSICAL_BYTES - MIB),
+        }
+    }
+
+    fn metadata(&self) -> io::Result<std::fs::Metadata> {
+        self.file.metadata()
+    }
+}
+
+impl Read for PhysicalInput {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let Some(remaining) = &mut self.remaining else {
+            return self.file.read(buf);
+        };
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        if *remaining == 0 {
+            return Err(crate::io_util::limit_error());
+        }
+        let ask = buf.len().min(*remaining as usize);
+        let read = self.file.read(&mut buf[..ask])?;
+        *remaining -= read as u64;
+        Ok(read)
+    }
+}
+
+impl Seek for PhysicalInput {
+    fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+        self.file.seek(pos)
+    }
+}
+
 struct Context<'a> {
     globs: Vec<Glob>,
     query: Request,
@@ -82,6 +133,7 @@ struct Context<'a> {
     seen: usize,
     name_bytes: usize,
     found: Vec<bool>,
+    isolated: bool,
 }
 
 fn fold(text: &str, sensitive: bool) -> std::borrow::Cow<'_, str> {
@@ -261,6 +313,16 @@ impl Context<'_> {
             self.encrypted();
             return Ok(false);
         }
+        // The Android advisory report uses signed Long metadata. Refuse values
+        // outside that domain instead of allowing ambiguous numeric conversion.
+        if self.isolated
+            && [size, mtime_ms]
+                .into_iter()
+                .flatten()
+                .any(|v| v > i64::MAX as u64)
+        {
+            return Err(ArchiveError::invalid("Sift isolated numeric metadata"));
+        }
         if self.query.include_index {
             if self.name_bytes.saturating_add(name.len()) > MAX_NAMES_BYTES {
                 self.report.truncated = true;
@@ -406,12 +468,67 @@ pub fn scan_json(
 }
 
 pub(crate) fn scan_file(
-    mut file: File,
+    file: File,
     name_hint: &str,
     request: &str,
     cancelled: &AtomicBool,
     may_cache: bool,
 ) -> Result<String> {
+    let report = scan_report(file, name_hint, request, cancelled, may_cache, None)?;
+    serde_json::to_string(&report).map_err(ArchiveError::backend)
+}
+
+/// Isolated worker entry point: source validation is shared with every other
+/// isolated archive operation. No pathname is opened, no process-wide metadata
+/// cache is consulted, and the complete JSON response must fit the caller's
+/// exclusive output buffer. Cancellation is also enforced by worker lifetime.
+#[cfg(feature = "isolated-zip-inspection")]
+pub fn scan_isolated_fd(
+    fd: i32,
+    name_hint: &str,
+    request: &str,
+    cancelled: &AtomicBool,
+    output: &mut [u8],
+) -> Result<usize> {
+    if request.len() > MAX_ISOLATED_QUERY_BYTES
+        || output.is_empty()
+        || output.len() > MAX_ISOLATED_RESULT_BYTES
+    {
+        return Err(ArchiveError::limit("Sift isolated request/result size"));
+    }
+    let (file, format, _) = crate::backend::inspection::prepare(fd, name_hint, &[])?;
+    let report = scan_report(file, name_hint, request, cancelled, false, Some(format))?;
+    // serde_json writes directly to the exclusively owned mapping. No second
+    // result-sized String or Vec is allocated. The caller sees only success,
+    // never the partial JSON accumulated on an undersized output buffer.
+    let mut writer = std::io::Cursor::new(&mut *output);
+    let result = serde_json::to_writer(&mut writer, &report);
+    let written = writer.position() as usize;
+    match result {
+        Ok(()) if cancelled.load(Ordering::Relaxed) => {
+            writer.get_mut()[..written].fill(0);
+            Err(ArchiveError::Cancelled)
+        }
+        Ok(()) => Ok(written),
+        Err(error) => {
+            writer.get_mut()[..written].fill(0);
+            if error.io_error_kind() == Some(std::io::ErrorKind::WriteZero) {
+                Err(ArchiveError::limit("Sift isolated result size"))
+            } else {
+                Err(ArchiveError::backend(error))
+            }
+        }
+    }
+}
+
+fn scan_report(
+    mut file: File,
+    name_hint: &str,
+    request: &str,
+    cancelled: &AtomicBool,
+    may_cache: bool,
+    isolated_format: Option<Format>,
+) -> Result<Report> {
     if request.len() > MAX_QUERY_BYTES {
         return Err(ArchiveError::limit("Sift query size"));
     }
@@ -446,10 +563,15 @@ pub(crate) fn scan_file(
         ));
     }
     file.seek(SeekFrom::Start(0))?;
-    let mut head = [0u8; 512];
-    file.read_exact(&mut head[..len.min(512) as usize])?;
-    file.seek(SeekFrom::Start(0))?;
-    let fmt = crate::format::detect_from(name_hint, &head[..len.min(512) as usize])?;
+    let fmt = match isolated_format {
+        Some(format) => format,
+        None => {
+            let mut head = [0u8; 512];
+            file.read_exact(&mut head[..len.min(512) as usize])?;
+            file.seek(SeekFrom::Start(0))?;
+            crate::format::detect_from(name_hint, &head[..len.min(512) as usize])?
+        }
+    };
     let globs = q
         .globs
         .iter()
@@ -459,7 +581,14 @@ pub(crate) fn scan_file(
         globs,
         found: vec![false; q.needles.len()],
         member: q.member_bytes.unwrap_or(5 * MIB).min(32 * MIB),
-        remaining: q.total_bytes.unwrap_or(32 * MIB).min(128 * MIB),
+        remaining: q
+            .total_bytes
+            .unwrap_or(32 * MIB)
+            .min(if isolated_format.is_some() {
+                ISOLATED_TOTAL_BYTES
+            } else {
+                128 * MIB
+            }),
         query: q,
         report: Report {
             format: fmt.label().into(),
@@ -468,6 +597,7 @@ pub(crate) fn scan_file(
         cancelled,
         seen: 0,
         name_bytes: 0,
+        isolated: isolated_format.is_some(),
     };
     cx.check()?;
     let scanned = match fmt {
@@ -493,5 +623,5 @@ pub(crate) fn scan_file(
         Err(e) => return Err(e),
     }
     cx.report.matches.sort_by_key(|h| h.term);
-    serde_json::to_string(&cx.report).map_err(ArchiveError::backend)
+    Ok(cx.report)
 }

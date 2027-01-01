@@ -20,7 +20,7 @@ use lzma_rust2::XzReader;
 use tar::Header;
 use zstd::stream::read::Decoder as ZstdDecoder;
 
-use super::Context;
+use super::{Context, PhysicalInput};
 use crate::{
     ArchiveError, Format, Result,
     error::{CANCEL_MARKER, LIMIT_MARKER, classify_io},
@@ -165,7 +165,7 @@ fn decoder<'a>(
 
 enum TarSource<'a> {
     Plain {
-        file: BufReader<File>,
+        file: BufReader<PhysicalInput>,
         len: u64,
         pos: u64,
     },
@@ -364,7 +364,7 @@ fn scan_tar(file: File, format: Format, cx: &mut Context<'_>) -> Result<()> {
     let mut input = if format == Format::Tar {
         let len = file.metadata()?.len();
         TarSource::Plain {
-            file: BufReader::with_capacity(IO_CHUNK, file),
+            file: BufReader::with_capacity(IO_CHUNK, PhysicalInput::new(file, cx.isolated)),
             len,
             pos: 0,
         }

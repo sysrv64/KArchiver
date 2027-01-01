@@ -125,13 +125,17 @@ fn parse_index(
     len: u64,
     cx: &Context<'_>,
 ) -> Result<(File, std::sync::Arc<zip::read::ZipArchiveMetadata>, usize)> {
-    let (count, offset, end) = preflight(&mut file, len, false)?;
-    let verifier = verify_catalog(file, count, offset, end, false, || cx.check())?;
+    let (count, offset, end) = preflight(&mut file, len, cx.isolated)?;
+    let verifier = verify_catalog(file, count, offset, end, cx.isolated, || cx.check())?;
     let input = BufReader::with_capacity(
         32 * 1024,
         Gated {
             file: verifier.into_inner(),
-            left: 16 * MIB + cx.total_left().saturating_mul(4),
+            left: if cx.isolated {
+                16 * MIB
+            } else {
+                16 * MIB + cx.total_left().saturating_mul(4)
+            },
             cancelled: cx.cancelled,
         },
     );
@@ -275,7 +279,12 @@ pub(super) fn scan(file: File, len: u64, hint: Option<&str>, cx: &mut Context<'_
         32 * 1024,
         Gated {
             file,
-            left: 8 * MIB + cx.total_left().saturating_mul(4),
+            left: (8 * MIB + cx.total_left().saturating_mul(4)).min(if cx.isolated {
+                // Leave headroom for metadata validation and construction above.
+                ISOLATED_PHYSICAL_BYTES - 24 * MIB
+            } else {
+                u64::MAX
+            }),
             cancelled: cx.cancelled,
         },
     );
@@ -332,10 +341,17 @@ pub(super) fn scan(file: File, len: u64, hint: Option<&str>, cx: &mut Context<'_
                             cx.limit();
                             true
                         }
-                        ArchiveError::Io(_) => {
-                            cx.report.skipped_corrupt += 1;
-                            false
-                        }
+                        ArchiveError::Io(error) => match crate::error::classify_io(error) {
+                            ArchiveError::LimitExceeded(_) => {
+                                cx.limit();
+                                true
+                            }
+                            ArchiveError::Cancelled => return Err(ArchiveError::Cancelled),
+                            _ => {
+                                cx.report.skipped_corrupt += 1;
+                                false
+                            }
+                        },
                         _ => return Err(e),
                     }
                 } else {
@@ -347,10 +363,11 @@ pub(super) fn scan(file: File, len: u64, hint: Option<&str>, cx: &mut Context<'_
                 true
             }
         };
-        if hit_limit && input.get_ref().left == 0 {
+        if input.get_ref().left == 0 && (hit_limit || cx.isolated) {
             if !cx.report.truncated {
                 cx.limit();
             }
+            cx.report.truncated = true;
             break;
         }
         if open_failed {
