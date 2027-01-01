@@ -115,4 +115,75 @@ class SiftArchiveScannerTest {
         assertEquals(1, scanner.query(file, "content:" + "Ж".repeat(129)).limited)
         assertEquals(1, scanner.query(file, "entryregex:(a+)+").limited)
     }
+
+    @Test fun isolatedSearchUsesOneScopedSourceForBothPassesAndNeverCachesAcrossScopes() = fixture { file ->
+        var scopes = 0
+        var reads = 0
+        val source = object : SiftSource {
+            override suspend fun scan(
+                file: File, readable: Boolean, elevated: com.kerneldroid.karchiver.data.elevation.ElevatedFS?, request: String
+            ): String = error("Unscoped reader must not run")
+            override suspend fun <T> withScan(
+                file: File, options: SearchOptions, elevated: com.kerneldroid.karchiver.data.elevation.ElevatedFS?,
+                block: suspend (SiftSource) -> T
+            ): T {
+                scopes++
+                return block(object : SiftSource {
+                    override val strictReply = true
+                    override suspend fun scan(
+                        file: File, readable: Boolean, elevated: com.kerneldroid.karchiver.data.elevation.ElevatedFS?, request: String
+                    ): String {
+                        reads++
+                        val response = JSONObject(reply(JSONObject(request)))
+                        response.put("format", "zip")
+                        response.put("skippedBinary", 0)
+                        response.put("skippedCorrupt", 0)
+                        response.put("scannedBytes", 20)
+                        val index = response.getJSONArray("entries")
+                        for (i in 0 until index.length()) index.getJSONObject(i).put("isDirectory", false)
+                        return response.toString()
+                    }
+                })
+            }
+        }
+        val scanner = SiftArchiveScanner(source, SiftIndexCache())
+        repeat(2) {
+            assertNotNull(scanner.query(file, """entryregex:^docs/.*\.txt$ content:first""").snippet)
+        }
+        assertEquals(2, scopes)
+        assertEquals(4, reads)
+    }
+
+    @Test fun isolatedWorkerFailureIsCountedWithoutOrdinaryRetry() = fixture { file ->
+        var calls = 0
+        val source = object : SiftSource {
+            override val strictReply = true
+            override suspend fun scan(
+                file: File, readable: Boolean, elevated: com.kerneldroid.karchiver.data.elevation.ElevatedFS?, request: String
+            ): String {
+                calls++
+                throw com.kerneldroid.karchiver.data.isolation.IsolatedInspectionException(
+                    com.kerneldroid.karchiver.data.isolation.ArchiveInspectionStatus.TIMEOUT
+                )
+            }
+        }
+        val outcome = SiftArchiveScanner(source, SiftIndexCache()).query(file, "content:first")
+        assertNull(outcome.snippet)
+        assertEquals(1, outcome.limited)
+        assertEquals(1, calls)
+    }
+
+    @Test fun firstPassLimitsSurviveSecondPassResults() = fixture { file ->
+        var reads = 0
+        val scanner = SiftArchiveScanner(SiftSource { _, _, _, request ->
+            val response = JSONObject(reply(JSONObject(request), truncated = reads++ == 0))
+            response.put("skippedEncrypted", if (reads == 1) 3 else 0)
+            response.toString()
+        }, SiftIndexCache())
+        val outcome = scanner.query(file, """entryregex:^docs/.*\.txt$ content:first""")
+        assertNotNull(outcome.snippet)
+        assertEquals(2, reads)
+        assertEquals(1, outcome.limited)
+        assertEquals(3, outcome.encrypted)
+    }
 }

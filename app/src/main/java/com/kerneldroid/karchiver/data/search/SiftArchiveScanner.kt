@@ -4,12 +4,19 @@ import android.os.ParcelFileDescriptor
 import androidx.annotation.Keep
 import com.kerneldroid.karchiver.data.FileSystemRepository
 import com.kerneldroid.karchiver.data.RustBridge
+import com.kerneldroid.karchiver.data.isolatedArchiveInspectionEnabled
+import com.kerneldroid.karchiver.data.withIsolatedSiftSource
+import com.kerneldroid.karchiver.data.isolation.ArchiveInspectionStatus
+import com.kerneldroid.karchiver.data.isolation.IsolatedInspectionException
+import com.kerneldroid.karchiver.data.isolation.IsolatedZipInspector
 import com.kerneldroid.karchiver.data.elevation.ElevatedFS
 import com.kerneldroid.karchiver.data.elevation.canUseElevatedForPath
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -19,16 +26,21 @@ internal object SiftBridge {
     @JvmStatic external fun siftStart(): Long
     @JvmStatic external fun siftCancel(token: Long)
     @JvmStatic external fun siftFinish(token: Long)
+    @JvmStatic external fun siftScanIsolated(fd: Int, nameHint: String, request: String, out: java.nio.ByteBuffer): Int
     @JvmStatic external fun siftScan(path: String, fd: Int, request: String, token: Long): String
 }
 
 internal data class SiftOutcome(val snippet: String? = null, val encrypted: Int = 0, val limited: Int = 0)
-private data class SiftHit(val term: Int, val name: String, val line: Int, val snippet: String)
-private data class SiftResponse(val index: SiftIndex, val hits: List<SiftHit>, val truncated: Boolean,
+internal data class SiftHit(val term: Int, val name: String, val line: Int, val snippet: String)
+internal data class SiftResponse(val index: SiftIndex, val hits: List<SiftHit>, val truncated: Boolean,
                                 val limited: Int, val unsupported: Boolean)
 
 internal fun interface SiftSource {
     suspend fun scan(file: File, readable: Boolean, elevated: ElevatedFS?, request: String): String?
+    val strictReply: Boolean get() = false
+    suspend fun <T> withScan(
+        file: File, options: SearchOptions, elevated: ElevatedFS?, block: suspend (SiftSource) -> T
+    ): T = block(this)
 }
 
 internal class SiftArchiveScanner(private val source: SiftSource, private val cache: SiftIndexCache) {
@@ -36,6 +48,21 @@ internal class SiftArchiveScanner(private val source: SiftSource, private val ca
 
     suspend fun scan(
         file: File, query: SearchQuery, needles: List<String>, options: SearchOptions, elevated: ElevatedFS?
+    ): SiftOutcome = try {
+        source.withScan(file, options, elevated) { scoped ->
+            scanScoped(scoped, file, query, needles, options, elevated)
+        }
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: IsolatedInspectionException) {
+        // An unavailable/bounded worker is not a confirmed negative search.
+        // The existing UI surfaces this through skippedLimited.
+        SiftOutcome(limited = 1)
+    }
+
+    private suspend fun scanScoped(
+        scoped: SiftSource, file: File, query: SearchQuery, needles: List<String>,
+        options: SearchOptions, elevated: ElevatedFS?
     ): SiftOutcome {
         val ctx = currentCoroutineContext()
         val f = query.sift
@@ -48,7 +75,7 @@ internal class SiftArchiveScanner(private val source: SiftSource, private val ca
         }
         val readable = try { file.isFile && file.canRead() } catch (_: SecurityException) { false }
         val stamp = if (readable) SiftStamp.read(file) else null
-        var index = stamp?.let { cache.get(it, options.hideHidden) }
+        var index = if (scoped.strictReply) null else stamp?.let { cache.get(it, options.hideHidden) }
         // Content-only queries already receive the validated member in their hit. Avoid
         // serializing thousands of unrelated entries to Kotlin just to warm a metadata cache.
         val useMetadata = query.archiveParts.isNotEmpty() || f.modeTerms.isNotEmpty() || f.memberRegex != null || needles.isEmpty()
@@ -60,15 +87,24 @@ internal class SiftArchiveScanner(private val source: SiftSource, private val ca
         fun legacyHit(members: List<SiftMember>): Boolean =
             query.archiveParts.all { term -> members.any { ctx.ensureActive(); it.name.contains(term, ignoreCase = !namesSensitive) } }
         var response: SiftResponse? = null
-        fun noMatch(): SiftOutcome = SiftOutcome(encrypted = maxOf(response?.index?.encrypted ?: 0, index?.encrypted ?: 0),
-            limited = response?.limited ?: 0)
+        var observedLimited = 0
+        var observedEncrypted = 0
+        fun record(page: SiftResponse) {
+            response = page
+            observedLimited = maxOf(observedLimited, page.limited)
+            observedEncrypted = maxOf(observedEncrypted, page.index.encrypted)
+        }
+        fun noMatch(): SiftOutcome = SiftOutcome(
+            encrypted = maxOf(observedEncrypted, index?.encrypted ?: 0),
+            limited = observedLimited
+        )
 
         // Regex and name-or-content first resolve names. No regex backend ever sees payload bytes.
         if (index == null && (f.memberRegex != null || f.modeTerms.isNotEmpty())) {
-            val page = read(file, readable, elevated, request(f, emptyList(), sensitive, options, true, null)) ?: return SiftOutcome()
-            response = page
+            val page = read(scoped, file, readable, elevated, request(f, emptyList(), sensitive, options, true, null)) ?: return SiftOutcome()
+            record(page)
             index = page.index
-            save(stamp, file, page, options.hideHidden)
+            if (!scoped.strictReply) save(stamp, file, page, options.hideHidden)
         }
         var members = index?.let(::eligible)
         if (members != null && (!legacyHit(members) || (f.hasMembers && members.isEmpty()))) return noMatch()
@@ -87,12 +123,12 @@ internal class SiftArchiveScanner(private val source: SiftSource, private val ca
                 }
             } else null
             val includeIndex = index == null && useMetadata
-            val page = read(file, readable, elevated, request(f, content, sensitive, options, includeIndex, candidates))
+            val page = read(scoped, file, readable, elevated, request(f, content, sensitive, options, includeIndex, candidates))
                 ?: return SiftOutcome()
-            response = page
+            record(page)
             if (includeIndex) {
                 index = page.index
-                save(stamp, file, page, options.hideHidden)
+                if (!scoped.strictReply) save(stamp, file, page, options.hideHidden)
                 members = eligible(page.index)
             }
             if (!content.indices.all { term -> page.hits.any { it.term == term } }) return noMatch()
@@ -113,7 +149,9 @@ internal class SiftArchiveScanner(private val source: SiftSource, private val ca
             }
         }
         // Never combine a changed archive with a previously selected member name.
-        if (stamp != null && stamp != SiftStamp.read(file)) return SiftOutcome()
+        if (stamp != null && stamp != SiftStamp.read(file)) {
+            return SiftOutcome(limited = if (scoped.strictReply) 1 else 0)
+        }
         return noMatch().copy(snippet = snippet)
     }
 
@@ -133,11 +171,22 @@ internal class SiftArchiveScanner(private val source: SiftSource, private val ca
         candidates?.let { put("candidates", JSONArray(it)) }
     }.toString()
 
-    private suspend fun read(file: File, readable: Boolean, elevated: ElevatedFS?, request: String): SiftResponse? {
+    private suspend fun read(scoped: SiftSource, file: File, readable: Boolean, elevated: ElevatedFS?, request: String): SiftResponse? {
         return try {
-            val json = source.scan(file, readable, elevated, request) ?: return null
+            val json = scoped.scan(file, readable, elevated, request) ?: return null
             val ctx = currentCoroutineContext()
             ctx.ensureActive()
+            if (scoped.strictReply) {
+                val requestObject = JSONObject(request)
+                return parseIsolatedSiftReport(
+                    json,
+                    requestObject.getJSONArray("needles").length(),
+                    requestObject.getBoolean("includeIndex"),
+                    requestObject.getLong("totalBytes"),
+                    requestObject.getBoolean("hideHidden"),
+                    ctx::ensureActive
+                )
+            }
             val d = JSONObject(json)
             if (d.has("error")) return null
             val encoded = d.getJSONArray("entries")
@@ -152,8 +201,15 @@ internal class SiftArchiveScanner(private val source: SiftSource, private val ca
                     SiftHit(it.getInt("term"), it.getString("name"), it.optInt("line"), it.optString("snippet"))
                 } }, d.optBoolean("truncated"), d.optInt("skippedLimit"), d.optBoolean("unsupported"))
         } catch (e: CancellationException) { throw e }
-        catch (_: Exception) { null }
-        catch (_: UnsatisfiedLinkError) { null }
+        catch (e: IsolatedInspectionException) { throw e }
+        catch (_: Exception) {
+            if (scoped.strictReply) throw IsolatedInspectionException(ArchiveInspectionStatus.INVALID)
+            null
+        }
+        catch (_: UnsatisfiedLinkError) {
+            if (scoped.strictReply) throw IsolatedInspectionException(ArchiveInspectionStatus.UNAVAILABLE)
+            null
+        }
     }
 
     private fun JSONObject.nullableLong(key: String): Long? = if (isNull(key)) null else getLong(key)
@@ -163,7 +219,39 @@ internal class SiftArchiveScanner(private val source: SiftSource, private val ca
 }
 
 private class SiftNativeSource(private val repo: FileSystemRepository) : SiftSource {
+    private companion object {
+        // Leave room in the common one-active/one-waiter inspection queue
+        // for a foreground Preview/Verify request. Waiting searches own no FD.
+        val isolatedSearchSlot = Semaphore(1)
+    }
+    override suspend fun <T> withScan(
+        file: File, options: SearchOptions, elevated: ElevatedFS?, block: suspend (SiftSource) -> T
+    ): T {
+        if (!isolatedArchiveInspectionEnabled()) return block(this)
+        try {
+            return isolatedSearchSlot.withPermit {
+                repo.withIsolatedSiftSource(file, elevated, options.elevationMode) { descriptor ->
+                    val scoped = object : SiftSource {
+                        override val strictReply = true
+                        override suspend fun scan(
+                            file: File, readable: Boolean, elevated: ElevatedFS?, request: String
+                        ): String = IsolatedZipInspector.siftDescriptor(descriptor, file.name, request)
+                    }
+                    block(scoped)
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: IsolatedInspectionException) {
+            throw e
+        } catch (_: Exception) {
+            throw IsolatedInspectionException(ArchiveInspectionStatus.UNAVAILABLE)
+        }
+    }
+
     override suspend fun scan(file: File, readable: Boolean, elevated: ElevatedFS?, request: String): String? {
+        // The isolated build must never fall back to this path.
+        if (isolatedArchiveInspectionEnabled()) throw IsolatedInspectionException(ArchiveInspectionStatus.UNAVAILABLE)
         if (!RustBridge.isLoaded()) return null
         if (readable) return native(file.absolutePath, -1, request)
         val fd: ParcelFileDescriptor = (if (repo.safAutoFallback) repo.safBridge?.openReadFdFor(file, repo.safVolumes) else null)

@@ -203,8 +203,10 @@ jobs:
         if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.skip_jvm_tests == true) }}
         run: |
           mkdir -p "$RUNNER_TEMP/inspection-jni"
-          javac -d "$RUNNER_TEMP/inspection-jni" tests/inspection/com/kerneldroid/karchiver/data/RustBridge.java
+          javac -d "$RUNNER_TEMP/inspection-jni" tests/inspection/com/kerneldroid/karchiver/data/RustBridge.java tests/inspection/com/kerneldroid/karchiver/data/search/SiftBridge.java
           java --add-opens java.base/java.io=ALL-UNNAMED -cp "$RUNNER_TEMP/inspection-jni"             com.kerneldroid.karchiver.data.RustBridge "$GITHUB_WORKSPACE/rust/target/debug/libkarchiver_rs.so"
+
+          java --add-opens java.base/java.io=ALL-UNNAMED -cp "$RUNNER_TEMP/inspection-jni" com.kerneldroid.karchiver.data.search.SiftBridge "$GITHUB_WORKSPACE/rust/target/debug/libkarchiver_rs.so"
 
       - name: Verify unavailable-native fallback in a separate JVM
         if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.skip_jvm_tests == true) }}

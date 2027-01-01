@@ -518,7 +518,7 @@ internal fun parsePreviewJson(json: String): PreviewListing {
  * Avoids materializing intermediate DOM `JSONObject`/`JSONArray` trees on huge archives
  * and runs identically in JVM unit tests without `android.util.JsonReader` stubs.
  */
-private class PreviewJsonScanner(private val src: String, private val strictStrings: Boolean = false) {
+internal class PreviewJsonScanner(private val src: String, private val strictStrings: Boolean = false) {
     private var pos = 0
     private val len = src.length
     private val scratch = StringBuilder(64)
@@ -601,12 +601,13 @@ private class PreviewJsonScanner(private val src: String, private val strictStri
         )
     }
 
-    fun readString(): String {
+    fun readString(maxChars: Int = Int.MAX_VALUE): String {
         expect('"')
         scratch.setLength(0)
         while (pos < len) {
             val c = src[pos++]
             if (c == '"') return scratch.toString()
+            require(scratch.length < maxChars)
             if (c == '\\') {
                 if (pos >= len) throw IllegalArgumentException("Unterminated escape at offset $pos")
                 val esc = src[pos++]
@@ -672,6 +673,12 @@ private class PreviewJsonScanner(private val src: String, private val strictStri
         while (pos < len && src[pos] in '0'..'9') pos++
         require(pos > start && (pos == start + 1 || src[start] != '0'))
         return requireNotNull(src.substring(start, pos).toLongOrNull())
+    }
+
+    fun readNullableNonNegativeLong(): Long? {
+        skipWs()
+        if (consumeLiteral("null")) return null
+        return readRequiredNonNegativeLong()
     }
 
     fun requireEnd() {

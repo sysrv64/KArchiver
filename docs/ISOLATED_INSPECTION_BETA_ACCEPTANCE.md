@@ -2,7 +2,7 @@
 
 Status: **opt-in beta foundation**. Do not turn on the feature by default
 merely because a host build, JNI compilation, or unit test passed. This
-checklist covers ordinary preview, member reading, private handoff and Verify; it is not an
+checklist covers ordinary preview, member reading, private handoff, Verify and Sift archive search; it is not an
 extraction or security certification. See [the design and current limits](ISOLATED_ZIP_INSPECTION.md).
 
 ## Build and test on disposable devices
@@ -19,7 +19,11 @@ ID, rather than overwriting a user's installed KArchiver.
   -Pkarchiver.isolatedArchiveInspection=true
 ```
 
-Alternatively, manually run the **Isolated archive preview beta** GitHub Actions workflow. It builds the disposable debug APK and matching instrumentation APK from native source and runs the selected host tests. It does not install on a device, publish a release, or access release-signing credentials. A green workflow is not device acceptance.
+Alternatively, once the workflow exists on the repository's default branch,
+manually run the **Isolated archive preview beta** GitHub Actions workflow.
+GitHub requires a manual-dispatch workflow to exist on the default branch;
+if it is only present on dev, use the local source-build command above.
+It builds the disposable debug APK and matching instrumentation APK from native source and runs the selected host tests. It does not install on a device, publish a release, or access release-signing credentials. A green workflow is not device acceptance.
 
 Select an authorized, disposable emulator or test phone. With the device
 explicitly selected, run the positive fixture classes using the project's
@@ -31,7 +35,7 @@ device, Gradle can run the classes directly:
   -Pkarchiver.releaseGate=true \
   -Pkarchiver.testMode=false \
   -Pkarchiver.isolatedArchiveInspection=true \
-  -Pandroid.testInstrumentationRunnerArguments.class=com.kerneldroid.karchiver.data.isolation.IsolatedArchiveFormatParityInstrumentedTest,com.kerneldroid.karchiver.data.isolation.IsolatedArchiveBetaAcceptanceInstrumentedTest,com.kerneldroid.karchiver.data.isolation.IsolatedArchiveReadAcceptanceInstrumentedTest
+  -Pandroid.testInstrumentationRunnerArguments.class=com.kerneldroid.karchiver.data.isolation.IsolatedArchiveFormatParityInstrumentedTest,com.kerneldroid.karchiver.data.isolation.IsolatedArchiveBetaAcceptanceInstrumentedTest,com.kerneldroid.karchiver.data.isolation.IsolatedArchiveReadAcceptanceInstrumentedTest,com.kerneldroid.karchiver.data.isolation.IsolatedSiftAcceptanceInstrumentedTest
 ```
 
 The additional beta class uses only ordinary generated fixtures in the
@@ -50,6 +54,11 @@ the existing JNI implementation on ZIP, 7z, TAR and TAR.GZ. It compares
 original file SHA-256, length and modification time after use. These
 ordinary fixtures are app-private and generated locally.
 
+The Sift acceptance class checks a direct descriptor result, a two-pass
+member-regex/content query, hidden-member filtering, and regular ZIP, TAR and
+7z search fixtures through the application scanner. It checks source hashes
+before and after; no device-runtime result is inferred from compilation.
+
 Do not count skipped tests as a pass. Do not interpret host compilation as
 a device test. On API 26–28 the ordinary preview implementation remains in
 use; beta isolation is available only on API 29+.
@@ -58,9 +67,9 @@ use; beta isolation is available only on API 29+.
 
 | Device/runtime | Required evidence |
 | --- | --- |
-| API 29, arm64 | All three positive fixture classes pass; normal lifecycle and navigation |
-| Current Android, arm64 physical device | All three classes pass; ordinary SAF preview and repeated open/close behavior |
-| Current Android, x86_64 emulator | All three classes pass using the matching JNI ABI |
+| API 29, arm64 | All four positive fixture classes pass; normal lifecycle and navigation |
+| Current Android, arm64 physical device | All four classes pass; ordinary SAF preview and repeated open/close behavior |
+| Current Android, x86_64 emulator | All four classes pass using the matching JNI ABI |
 | API 26–28 | Ordinary preview continues to work, with no isolated-feature claim |
 | Feature-off build | Preview behavior remains compatible with the existing implementation |
 | Representative OEM hardware | Preview and Back/reopen do not leave a stale loading screen; localized transient messages offer explicit same-path retry |
@@ -75,18 +84,20 @@ Also test opening a text member, opening a supported image or other
 small file with an external app, and sharing selected ordinary files.
 The read-acceptance class includes a bounded private handoff with a nested
 and empty member. Confirm actual chooser/share behavior on the device,
-including return/back navigation and cleanup. Record these separately from
+including return/back navigation and cleanup. Confirm that an authorized
+recipient can open a successfully shared ordinary file after the worker
+has retired; a cancelled or failed operation must not grant a partial URI. Record these separately from
 ordinary extraction of a tree to a user-selected destination.
 
 Record normal user cancellation/reopen separately. Where ordinary use surfaces a transient failure, confirm the user-visible localized message and explicit retry preserve the same path and that Back still returns correctly. Record whether retry succeeds or remains unavailable, without interpreting retry as a main-process fallback. Measure several cold and
-warm preview openings before making performance claims; if memory or timing
+warm preview openings before making performance claims; compare combined app + worker PSS, not app-only memory or summed RSS; if memory or timing
 measurements are unavailable, mark them as unavailable rather than estimating.
 
 Also exercise ordinary app-specific storage and an authorized, seekable
 Storage Access Framework document using the normal picker. Root, Shizuku,
 Nightzuku, and provider-specific permission behavior need separate authorized
 testing; local-file fixture success is not evidence for those routes. The
-existing operation-specific verification, extraction, editing, search, Check
+existing operation-specific verification, extraction, editing, ordinary non-archive search, Check
 Space and Molt recovery suites must pass independently in the opt-in build.
 A preview or isolated Verify report cannot authorize extraction or mutation. An isolated preview result is advisory metadata, not proof that extraction
 can safely proceed.
@@ -123,7 +134,7 @@ Large catalog / cancellation / reopen:
 Archive source hash unchanged:
 Preview timings (sample count, median, range):
 Memory measurements (method or unavailable):
-Member bytes and Verify parity (format / pass / fail / skip):
+Member bytes, Verify and Sift parity (format / pass / fail / skip):
 Independent operation checks:
 Remaining blockers:
 Decision: PASS / FAIL / INCOMPLETE

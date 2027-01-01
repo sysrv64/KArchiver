@@ -68,6 +68,15 @@ internal object IsolatedZipInspector {
         ArchiveInspectionOperation.decodeVerification(snapshot)
     }
 
+    /** Search uses the same pinned FD, queue and one-shot worker as other reads. */
+    suspend fun siftDescriptor(
+        pfd: ParcelFileDescriptor,
+        nameHint: String,
+        request: String
+    ): String = inspect(pfd, nameHint, null, ArchiveInspectionOperation.sift(request)) { snapshot, _ ->
+        ArchiveInspectionOperation.decodeSift(snapshot)
+    }
+
     private suspend fun <T : Any> inspect(
         pfd: ParcelFileDescriptor,
         nameHint: String,
@@ -175,7 +184,7 @@ internal object IsolatedZipInspector {
                         exchange.reply(ByteArray(0))
                         return
                     }
-                    if (memory == null || memory.size != ArchiveInspectionPolicy.MAX_RESULT_BYTES) {
+                    if (memory == null || memory.size != operation.mappingCapacity) {
                         throw IsolatedInspectionException(ArchiveInspectionStatus.INVALID)
                     }
 
@@ -237,11 +246,11 @@ internal object IsolatedZipInspector {
             }
 
             withWipedPasswordChars(password) { bytes ->
-                if (bytes.size > ArchiveInspectionPolicy.MAX_PASSWORD_BYTES) {
+                if (!operation.acceptsPasswordBytes(bytes.size)) {
                     throw IsolatedInspectionException(ArchiveInspectionStatus.LIMIT)
                 }
                 try {
-                    worker.inspect(archive, nameHint, bytes, operation.kind.code, operation.entryName, operation.maxBytes, callback)
+                    worker.inspect(archive, nameHint, bytes, operation.kind.code, operation.argument, operation.maxBytes, callback)
                 } catch (_: android.os.RemoteException) {
                     throw IsolatedInspectionException(ArchiveInspectionStatus.INTERRUPTED)
                 }

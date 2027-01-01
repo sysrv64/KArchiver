@@ -156,6 +156,30 @@ internal suspend fun FileSystemRepository.stageArchiveMembersIsolated(
     }
 }
 
+/** A whole Sift query pins one source across its optional metadata and content
+ * passes. Search never stages root-only files: preserve its FD-only access
+ * contract and avoid multiplying disk use during a directory search. */
+@TargetApi(29)
+internal suspend fun <T> FileSystemRepository.withIsolatedSiftSource(
+    archive: File,
+    elevated: ElevatedFS?,
+    elevationMode: String,
+    block: suspend (ParcelFileDescriptor) -> T
+): T = withContext(Dispatchers.IO) {
+    check(isolatedArchiveInspectionEnabled())
+    withAuthorizedIsolatedArchive(archive, elevated, elevationMode, allowRootStage = false) { descriptor ->
+        val before = ZipInspectionDescriptor.readOnlyRegular(descriptor)
+            ?: throw IsolatedInspectionException(ArchiveInspectionStatus.INVALID)
+        val result = block(descriptor)
+        currentCoroutineContext().ensureActive()
+        val after = ZipInspectionDescriptor.readOnlyRegular(descriptor)
+        if (after == null || !ZipInspectionDescriptor.unchanged(before, after)) {
+            throw IsolatedInspectionException(ArchiveInspectionStatus.INVALID)
+        }
+        result
+    }
+}
+
 private const val MAX_READ_STAGE_BYTES = 512L * 1024L * 1024L
 
 @TargetApi(29)
@@ -164,6 +188,7 @@ private suspend fun <T> FileSystemRepository.withAuthorizedIsolatedArchive(
     elevated: ElevatedFS?,
     elevationMode: String,
     maxStageBytes: Long = Long.MAX_VALUE,
+    allowRootStage: Boolean = true,
     operation: suspend (ParcelFileDescriptor) -> T,
 ): T {
     check(Build.VERSION.SDK_INT >= 29)
@@ -196,7 +221,18 @@ private suspend fun <T> FileSystemRepository.withAuthorizedIsolatedArchive(
             // Fixed companion probes avoid scanning huge directories in the
             // UI path. The worker independently validates single-volume ZIP.
             rejectKnownClassicCompanions(archive)
-            return operation(pfd)
+            val result = operation(pfd)
+            currentCoroutineContext().ensureActive()
+            // A result from the pinned FD must not be displayed against a
+            // different file that now occupies the original local name.
+            val named = try { Os.lstat(archive.absolutePath) } catch (_: ErrnoException) {
+                throw IsolatedInspectionException(ArchiveInspectionStatus.INVALID)
+            }
+            val opened = Os.fstat(pfd.fileDescriptor)
+            if (!OsConstants.S_ISREG(named.st_mode) || !sameInspectionSource(named, opened)) {
+                throw IsolatedInspectionException(ArchiveInspectionStatus.INVALID)
+            }
+            return result
         }
     }
 
@@ -213,6 +249,7 @@ private suspend fun <T> FileSystemRepository.withAuthorizedIsolatedArchive(
 
     // The existing bounded private staging route is necessary for a root
     // shell without an FD transport. No archive parser runs in the app.
+    if (!allowRootStage) throw IsolatedInspectionException(ArchiveInspectionStatus.UNSUPPORTED)
     if (engine !== RootEngine) throw IOException("Cannot obtain a read-only archive descriptor")
     val cache = tempDir ?: throw IOException("Private archive staging is unavailable")
     return withArchiveInputSlot(cache, archive.name) { staged ->

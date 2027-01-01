@@ -75,4 +75,86 @@ class ArchiveInspectionOperationTest {
             ArchiveInspectionOperation.decodeVerification(byteArrayOf(0xc3.toByte()))
         }
     }
+
+    @Test
+    fun mappingCapacityFollowsOperationAndKeepsLegacyRequestEnvelope() {
+        val catalog = ArchiveInspectionOperation.fromRequest(0, "", capacity)
+        val verify = ArchiveInspectionOperation.fromRequest(2, "", capacity)
+        val member = ArchiveInspectionOperation.read("small.txt", 128)
+        val empty = ArchiveInspectionOperation.read("empty.txt", 0)
+        assertEquals(capacity, catalog.mappingCapacity.toLong())
+        assertEquals(capacity, verify.maxBytes)
+        assertEquals(ArchiveInspectionOperation.MAX_VERIFY_REPORT_BYTES, verify.mappingCapacity)
+        assertEquals(verify.mappingCapacity.toLong(), verify.nativeResultLimit)
+        assertEquals(128, member.mappingCapacity)
+        assertEquals(128L, member.nativeResultLimit)
+        assertEquals(1, empty.mappingCapacity)
+        assertEquals(0L, empty.nativeResultLimit)
+        assertTrue(empty.acceptsResponse(0, false))
+        assertFalse(empty.acceptsResponse(1, true))
+    }
+
+    @Test
+    fun siftUsesSeparateBoundedArgumentAndRejectsCredentials() {
+        val request = """{"needles":["әлем"],"includeIndex":true}"""
+        val sift = ArchiveInspectionOperation.fromRequest(
+            3, request, ArchiveInspectionOperation.MAX_SIFT_REPORT_BYTES.toLong()
+        )
+        assertEquals(ArchiveInspectionOperation.Kind.SIFT, sift.kind)
+        assertEquals(request, sift.argument)
+        assertEquals(request, sift.siftRequest)
+        assertEquals("", sift.entryName)
+        assertEquals(ArchiveInspectionOperation.MAX_SIFT_REPORT_BYTES, sift.mappingCapacity)
+        assertTrue(sift.acceptsPasswordBytes(0))
+        assertFalse(sift.acceptsPasswordBytes(1))
+        assertFalse(sift.acceptsPasswordBytes(-1))
+        assertTrue(ArchiveInspectionOperation.verify().acceptsPasswordBytes(8))
+        assertFalse(sift.acceptsResponse(0, false))
+        assertTrue(sift.acceptsResponse(1, true))
+        assertFalse(sift.acceptsResponse(1, false))
+        assertTrue(sift.acceptsResponse(sift.mappingCapacity, true))
+        assertFalse(sift.acceptsResponse(sift.mappingCapacity + 1, true))
+        assertTrue(sift.acceptsResponse(ArchiveInspectionStatus.LIMIT.code, false))
+        assertFalse(sift.acceptsResponse(ArchiveInspectionStatus.LIMIT.code, true))
+        assertFalse(sift.acceptsResponse(ArchiveInspectionStatus.TIMEOUT.code, false))
+        assertThrows(IsolatedInspectionException::class.java) {
+            ArchiveInspectionOperation.fromRequest(3, request, 1024)
+        }
+        assertThrows(IsolatedInspectionException::class.java) {
+            ArchiveInspectionOperation.fromRequest(99, request, capacity)
+        }
+    }
+
+    @Test
+    fun siftRequestIsBoundedBeforeBindingIncludingMultibyteUtf8() {
+        val cap = ArchiveInspectionOperation.MAX_SIFT_REQUEST_BYTES
+        assertEquals(ArchiveInspectionStatus.LIMIT,
+            assertThrows(IsolatedInspectionException::class.java) {
+                ArchiveInspectionOperation.sift("a".repeat(cap + 1))
+            }.status)
+        assertEquals(ArchiveInspectionStatus.LIMIT,
+            assertThrows(IsolatedInspectionException::class.java) {
+                ArchiveInspectionOperation.sift("я".repeat(cap / 2 + 1))
+            }.status)
+        for (bad in listOf("", "\u0000", "\uD800")) {
+            assertEquals(ArchiveInspectionStatus.INVALID,
+                assertThrows(IsolatedInspectionException::class.java) {
+                    ArchiveInspectionOperation.sift(bad)
+                }.status)
+        }
+        val request = """{"candidates":["${"я".repeat((cap - 32) / 2)}"]}"""
+        assertEquals(request, ArchiveInspectionOperation.sift(request).siftRequest)
+    }
+
+    @Test
+    fun siftResponseDecodesOnlyStrictUtf8AndPositiveLength() {
+        val report = """{"format":"ZIP","entries":[],"matches":[],"truncated":false}"""
+        assertEquals(report, ArchiveInspectionOperation.decodeSift(report.toByteArray()))
+        for (bad in listOf(ByteArray(0), byteArrayOf(0xc3.toByte()))) {
+            assertEquals(ArchiveInspectionStatus.INVALID,
+                assertThrows(IsolatedInspectionException::class.java) {
+                    ArchiveInspectionOperation.decodeSift(bad)
+                }.status)
+        }
+    }
 }

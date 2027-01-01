@@ -13,6 +13,7 @@ import android.os.Process
 import android.os.SharedMemory
 import android.system.OsConstants
 import com.kerneldroid.karchiver.data.RustBridge
+import com.kerneldroid.karchiver.data.search.SiftBridge
 import java.util.concurrent.atomic.AtomicBoolean
 
 /** One short-lived private worker with an isolated UID; no path-based parser API. */
@@ -34,7 +35,7 @@ class IsolatedZipInspectionService : Service() {
             nameHint: String?,
             password: ByteArray?,
             operation: Int,
-            entryName: String?,
+            argument: String?,
             maxBytes: Long,
             callback: IArchiveInspectionCallback?
         ) {
@@ -55,7 +56,11 @@ class IsolatedZipInspectionService : Service() {
             }
 
             val request = try {
-                ArchiveInspectionOperation.fromRequest(operation, entryName, maxBytes)
+                ArchiveInspectionOperation.fromRequest(operation, argument, maxBytes).also {
+                    if (!it.acceptsPasswordBytes(password.size)) {
+                        throw IsolatedInspectionException(ArchiveInspectionStatus.INVALID)
+                    }
+                }
             } catch (failure: IsolatedInspectionException) {
                 runCatching { archive.close() }
                 password.fill(0)
@@ -110,16 +115,18 @@ class IsolatedZipInspectionService : Service() {
         // Shared memory is allocated once; the native serializer writes directly
         // to it. Untouched pages need not become resident. No JSON/JNI String
         // or duplicate full-result byte array is created in the worker.
-        SharedMemory.create("archive-inspection", ArchiveInspectionPolicy.MAX_RESULT_BYTES).use { memory ->
+        SharedMemory.create("archive-inspection", operation.mappingCapacity).use { memory ->
             check(memory.setProtect(OsConstants.PROT_READ or OsConstants.PROT_WRITE))
             val mapping = memory.mapReadWrite()
             val result = try {
-                if (operation.kind == ArchiveInspectionOperation.Kind.CATALOG) {
-                    RustBridge.inspectArchiveFd(archive.fd, nameHint, password, mapping)
-                } else {
-                    RustBridge.inspectArchiveOperationFd(
+                when (operation.kind) {
+                    ArchiveInspectionOperation.Kind.CATALOG ->
+                        RustBridge.inspectArchiveFd(archive.fd, nameHint, password, mapping)
+                    ArchiveInspectionOperation.Kind.SIFT ->
+                        SiftBridge.siftScanIsolated(archive.fd, nameHint, operation.siftRequest, mapping)
+                    else -> RustBridge.inspectArchiveOperationFd(
                         archive.fd, nameHint, password, operation.kind.code,
-                        operation.entryName, operation.maxBytes, mapping
+                        operation.entryName, operation.nativeResultLimit, mapping
                     )
                 }
             } finally {

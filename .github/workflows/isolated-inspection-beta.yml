@@ -47,7 +47,7 @@ jobs:
         working-directory: rust
         run: |
           cargo clippy --locked --features isolated-zip-inspection --all-targets -- -D warnings
-          cargo test --locked --features isolated-zip-inspection --test isolated_inspection --test isolated_operations
+          cargo test --locked --features isolated-zip-inspection --test isolated_inspection --test isolated_operations --test isolated_sift --test sift_contract
 
       - name: Build disposable beta and its instrumentation
         run: |
@@ -60,6 +60,8 @@ jobs:
             --tests '*IsolatedPreviewPresentationTest' \
             --tests '*IsolatedTestReportTest' \
             --tests '*IsolatedMemberHandoffTest' \
+            --tests '*IsolatedSiftReportTest' \
+            --tests '*SiftArchiveScannerTest' \
             -Pkarchiver.releaseGate=true \
             -Pkarchiver.isolatedArchiveInspection=true \
             --no-daemon --stacktrace

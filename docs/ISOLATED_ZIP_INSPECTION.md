@@ -1,6 +1,6 @@
 # Descriptor-only Android archive inspection
 
-This service performs read-only archive **catalog inspection, bounded member decoding and integrity verification** in a dedicated,
+This service performs read-only archive **catalog inspection, bounded member decoding, integrity verification and Sift archive search** in a dedicated,
 nonexported Android isolated-UID process. It reuses the archive engine's existing
 native readers; it is not a second archive engine or a destructive task service.
 
@@ -53,7 +53,8 @@ the feature enabled.
 | KArchiver Text opening an archive member | Isolated member decode; existing 2 MiB text entry budget; save remains operation-owned |
 | ArchiveExplorer Open / Open with / Share | Isolated member decode; parent publishes selected bytes to a fresh private share request |
 | Verify archive | Isolated full integrity reader within operation budgets; report validated by parent |
-| Standard overwrite/conflict scan, extraction to a user destination, tree copy, compression, archive editing, search, Check Space and Molt WAL/preflight | Existing specialized operation-owned paths, outside this sandbox |
+| Sift archive content/member search | Existing Sift reader in the isolated worker; bounded report and one pinned source per query |
+| Standard overwrite/conflict scan, extraction to a user destination, tree copy, compression, archive editing, ordinary non-archive search, Check Space and Molt WAL/preflight | Existing specialized operation-owned paths, outside this sandbox |
 
 No parser retry in the main process follows a selected worker's failure,
 cancel, timeout, malformed reply, resource limit, unsupported format, or source
@@ -77,9 +78,9 @@ proofs or move the mutation owner.
 
 The worker is single-use and receives a read-only ordinary file descriptor,
 a bounded basename hint and a bounded mutable UTF-8 credential buffer.
-One operation is selected per worker: catalog, exact member read, or Verify.
+One operation is selected per worker: catalog, exact member read, Verify, or Sift.
 A versioned binary catalog, bounded raw member bytes, or a bounded UTF-8
-verification report is returned in anonymous SharedMemory; no archive
+verification/search report is returned in anonymous SharedMemory; no archive
 contents are transported inline via Binder. Empty member results are a
 successful zero-length response, not a missing-data failure. The selected
 member is an archive-internal identifier, never a filesystem output path. The request/result has a 30-second total deadline, one active request and
@@ -148,7 +149,9 @@ disabled; no automatic downgrade is permitted after a worker failure.
 ZIP64 sizes/offsets are supported within the catalog budget, not arbitrarily
 large ZIP64 entry counts.
 
-The fixed mapping reserves a bounded virtual region (16 MiB), touched pages
+The maximum mapping reserves a bounded virtual region (16 MiB); member
+reads use the requested capacity (at least one byte for a zero-length result),
+and Verify uses 1 MiB. Catalog and Sift use at most 16 MiB; touched pages
 depend on actual output. The single in-flight transaction and bounded result
 avoid Binder size limits and pipe backpressure. Small catalogs may not benefit
 from SharedMemory overhead; no latency or battery improvement is claimed
@@ -163,11 +166,43 @@ Descriptor identity comparison detects ordinary concurrent changes but does
 not authenticate immutable file contents. Timeout, unbind and cancellation
 terminate only the isolated worker. No new Android permission is requested.
 
+## Isolated Sift search
+
+The normal Sift query syntax, filtering and decoder implementation are reused.
+The app sends only a bounded request (256 KiB UTF-8) and a read-only pinned
+archive FD, never a pathname to open or a writable handle. The separate
+native entry point checks the descriptor and uses the existing scanner with
+no path cache or companion discovery. Split/virtual inputs remain unsupported.
+The caller holds the same descriptor over metadata and content passes, and
+checks identity before returning the combined result; a physical source
+change cannot be silently treated as an authoritative search result.
+
+An isolated search request retains at most 16,384 entries, 1 MiB of index
+names and 16 content terms; it limits decoded payload to 64 MiB and physical
+reads to approximately 256 MiB with format-specific metadata admission.
+The JNI result goes directly into the bounded shared-memory mapping.
+The app validates every report field, including cardinality, name lengths,
+visibility, requested index/match counts and decoded-byte accounting, using
+the existing nonrecursive JSON scanner. Partial/unsupported results and
+worker failures are surfaced as skipped/limited searches rather than
+confirmed no-match results; there is no parser fallback. No search passwords
+are forwarded; encrypted members preserve Sift's skip semantics.
+
+Only one background isolated Sift query is admitted at a time, leaving room
+in the shared one-active/one-waiter queue for foreground reads. Additional
+searches wait before acquiring descriptors. The metadata cache remains
+enabled for ordinary mode but is not populated or reused across isolated
+queries. Root-only files needing temporary staging are not scanned by Sift;
+ordinary authorized seekable SAF/elevated FDs are accepted. The old standalone
+archive-content JNI API and ordinary file-content search remain outside this
+boundary. An isolated search match is advisory, never permission to open or
+modify a member.
+
 ## Validation gates
 
 Host tests exercise wire bounds, typed failures, source routing and native
 format/credential fixtures. The physical Android isolation boundary needs
-instrumentation on API 29 and current Android; record latency, peak RSS and
+instrumentation on API 29 and current Android; record latency, combined app + worker PSS (not summed RSS) and
 worker termination on real hardware. Test password-required/wrong/correct,
 ZIP64, every supported TAR and single-stream codec, RAR and 7z headers, a
 large bounded catalog, altered source, cancellation/rebind, actual SAF and
