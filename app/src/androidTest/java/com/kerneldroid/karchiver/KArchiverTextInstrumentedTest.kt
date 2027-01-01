@@ -9,6 +9,7 @@ import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.core.content.FileProvider
@@ -189,8 +190,14 @@ class KArchiverTextInstrumentedTest {
                 composeRule.onAllNodesWithText("FIRST_WINDOW_MARKER", substring = true)
                     .fetchSemanticsNodes().isNotEmpty()
             }
-            composeRule.onNodeWithText("End").performClick()
-            fun tailDisplayed() = composeRule.onAllNodesWithText("–$length of $length", substring = true)
+            val toolsLabel = context.getString(com.kerneldroid.karchiver.text.R.string.kt_tools)
+            val endLabel = context.getString(com.kerneldroid.karchiver.text.R.string.kt_large_end)
+            composeRule.onNodeWithContentDescription(toolsLabel).performClick()
+            composeRule.waitUntil(timeoutMillis = 10_000L) {
+                composeRule.onAllNodesWithText(endLabel).fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithText(endLabel).performClick()
+            fun tailDisplayed() = composeRule.onAllNodesWithText("TAIL_WINDOW_MARKER", substring = true)
                 .fetchSemanticsNodes().isNotEmpty()
             composeRule.waitUntil(timeoutMillis = 10_000L) { tailDisplayed() }
             assertEquals(Lifecycle.State.RESUMED, scenario.state)
