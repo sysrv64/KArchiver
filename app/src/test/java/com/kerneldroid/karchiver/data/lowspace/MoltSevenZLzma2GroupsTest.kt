@@ -12,17 +12,27 @@ class MoltSevenZLzma2GroupsTest {
     @get:Rule val tmp = TemporaryFolder()
 
     private fun fixture(kind: String): ByteArray {
-        if (kind != "bridge") return checkNotNull(
+        if (kind !in setOf("bridge", "wide-bridge", "mixed-bridge", "over-limit-bridge")) return checkNotNull(
             javaClass.getResourceAsStream("/molt/lzma2-groups-$kind.7z")
         ).use { it.readBytes() }
         // Change only the file index of a stock continuous LZMA2 stream.
-        // The two useful file ends are 17 and 53 bytes past a chunk start.
-        // Lengths, CRCs and hashes come from the generator's original data.
+        // Shift only the file boundaries, keeping the original packed bytes.
+        // Lengths and CRCs computed from the generator's original data using
+        // Python's independent liblzma decoder (no Molt implementation).
         val bytes = fixture("replay")
         val original = LowSpaceSevenZ.parse(view(bytes), LowSpaceLimits()).entries
         val first = original.first()
-        val sizes = listOf(100001L, 4089957L, 4189972L, 4202982L)
-        val crcs = listOf(2006350649L, 93614664L, 1906978176L, 4035429462L)
+        val (sizes, crcs) = when (kind) {
+            // Each carry is relative to a different non-reset chunk.
+            "wide-bridge" -> listOf(100001L, 4122708L, 4173552L, 4186651L) to
+                listOf(2006350649L, 3213421463L, 1703973920L, 2007603658L)
+            "mixed-bridge" -> listOf(100001L, 4089957L, 4206303L, 4186651L) to
+                listOf(2006350649L, 93614664L, 1623275494L, 2007603658L)
+            "over-limit-bridge" -> listOf(100001L, 4122709L, 4189936L, 4170266L) to
+                listOf(2006350649L, 2925627601L, 4155127636L, 2826550037L)
+            else -> listOf(100001L, 4089957L, 4189972L, 4202982L) to
+                listOf(2006350649L, 93614664L, 1906978176L, 4035429462L)
+        }
         val folder = first.sevenZ!!.copy(sizes = sizes)
         val rows = original.mapIndexed { i, m -> m.copy(size = sizes[i], crc32 = crcs[i], sevenZ = folder) }
         val end = first.memberEndOffset
@@ -47,6 +57,10 @@ class MoltSevenZLzma2GroupsTest {
             "aa1151f95e9828998daa234c39b5ad10ea1e286160aa9e24e1e9723e882acbf9",
             "f6f791971d27e7deb3130c86d4c030b35e776803cf4682db9648d4238fa47235",
             "054929be9197b7a58f3051420f637942f804363a654f1a2f58c11a560a91604b"
+        ) else if (kind == "wide-bridge") listOf(
+            "95296f25ea6b79a3514db80faeae6de70bd69a2e01e2af598916625d2c946c32",
+            "b48716958820fcf3cbc70171d568f879bc31edf6a2e368d15a813ee9c3f194bb",
+            "21d4b140c305e12a1217a25688599009e341488ed3cb4bb89946189ff85d6c69"
         ) else listOf(
             "b1b5b69691b5e7752c5762719df63accc59635c6d0841068215be485904995e0",
             "0bdc8dd806533b7340e79d3289a0e063709b9b1bcd520a636df9ab2b3c859ae7",
@@ -91,6 +105,9 @@ class MoltSevenZLzma2GroupsTest {
         if (kind == "bridge") {
             assertEquals(listOf(21, 57, 1), groups.map { it.sevenZ!!.lzma2Replay!!.tail.size })
             assertEquals(listOf(0, 20, 56), groups.map { it.sevenZ!!.lzma2Replay!!.creditDeduction })
+        } else if (kind == "wide-bridge") {
+            assertEquals(listOf(32772, 16388, 1), groups.map { it.sevenZ!!.lzma2Replay!!.tail.size })
+            assertEquals(listOf(0, 32771, 16387), groups.map { it.sevenZ!!.lzma2Replay!!.creditDeduction })
         }
         assertTrue(groups.drop(1).all { it.sevenZ!!.lzma2Replay!!.skip > 0 })
         assertEquals(sha256Hex(bytes), MoltSevenZBrotliRestart.bindSource(source, plan) {})
@@ -128,6 +145,19 @@ class MoltSevenZLzma2GroupsTest {
     @Test fun deltaStateIsRebuiltFromExactVerifiedInput() = roundTrip("delta")
     @Test fun x86BranchesAndTheirPrefixOffsetsSurviveARealCut() = roundTrip("bcj")
     @Test fun anUnalignedFileCutSealsTheExactDecodedCarry() = roundTrip("bridge")
+    @Test fun widerCarryFallbackRetainsAStandardArchiveAndResumes() = roundTrip("wide-bridge")
+
+    @Test fun wideningDoesNotAlterLegacyCandidateOrExceedCarryBudget() {
+        assumeTrue("native decoder unavailable", LowSpaceRustBridge.isAvailable())
+        val mixed = view(fixture("mixed-bridge"))
+        val mixedLayout = LowSpaceSevenZ.parse(mixed, LowSpaceLimits())
+        val mixedPlan = MoltSevenZLzma2Restart.project(mixed, mixedLayout, LowSpaceLimits()) {}
+        val mixedGroups = mixedPlan.entries.filter { it.substream == 0 }
+        assertEquals(listOf(21, 1), mixedGroups.map { it.sevenZ!!.lzma2Replay!!.tail.size })
+        val overLimit = view(fixture("over-limit-bridge"))
+        val original = LowSpaceSevenZ.parse(overLimit, LowSpaceLimits())
+        assertSame(original, MoltSevenZLzma2Restart.project(overLimit, original, LowSpaceLimits()) {})
+    }
 
     @Test fun originalPackCrcMustCoverTheRealEndMarker() {
         assumeTrue("native decoder unavailable", LowSpaceRustBridge.isAvailable())
@@ -207,7 +237,7 @@ class MoltSevenZLzma2GroupsTest {
 
     @Test fun tornFilteredAndContinuousCutsRollbackOrRedoTheExactOriginalSuffix() {
         assumeTrue("native decoder unavailable", LowSpaceRustBridge.isAvailable())
-        for (kind in listOf("bcj", "replay", "bridge")) for (undo in listOf(true, false)) {
+        for (kind in listOf("bcj", "replay", "bridge", "wide-bridge")) for (undo in listOf(true, false)) {
             val before = fixture(kind)
             val dest = tmp.newFolder()
             val journal = tmp.newFolder()

@@ -33,7 +33,7 @@ class MoltSevenZLzma2RestartTest {
         }
     }
 
-    @Test fun onlyVerifiedFullResetMembersProject() {
+    @Test fun verifiedResetAndWideCarryProfilesProject() {
         assumeTrue("native decoder unavailable",LowSpaceRustBridge.isAvailable())
         val bytes = fixture()
         val layout = LowSpaceSevenZ.parse(source(bytes),LowSpaceLimits())
@@ -51,8 +51,11 @@ class MoltSevenZLzma2RestartTest {
         }
         assertEquals(LowSpaceFailure.SOURCE_CHANGED,failure.failure)
         val other = fixture(false)
-        val atomic = LowSpaceSevenZ.parse(source(other),LowSpaceLimits())
-        assertSame(atomic,MoltSevenZLzma2Restart.project(source(other),atomic,LowSpaceLimits()) {})
+        val unaligned = LowSpaceSevenZ.parse(source(other),LowSpaceLimits())
+        val widened = MoltSevenZLzma2Restart.project(source(other),unaligned,LowSpaceLimits()) {}
+        assertEquals(listOf(4296, 8664, 1), widened.entries.filter { it.substream == 0 }
+            .map { it.sevenZ!!.lzma2Replay!!.tail.size })
+        assertEquals(sha256Hex(other), MoltSevenZBrotliRestart.bindSource(source(other), widened) {})
     }
 
     @Test fun pauseAndResumeSolidPrefixWithRealEndMarker() {

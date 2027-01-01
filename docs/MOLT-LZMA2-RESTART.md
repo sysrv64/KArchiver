@@ -57,14 +57,22 @@ and [make-lzma2-groups.py](../app/src/test/resources/molt/make-lzma2-groups.py).
 No third-party extractor source is used in Molt's recovery implementation.
 
 If the plain (unfiltered) stream has **no exact internal file/chunk
-intersection**, a secondary profile can seal a file end at most 4 KiB
-after a chunk starts. Those exact decoded bytes are read during ordinary
-verification and written as a standard uncompressed LZMA2 chunk, followed
+intersection**, a secondary profile can seal a file end after a chunk
+starts. The original 4 KiB carry profile retains precedence; only if it has
+no candidate does Molt consider carries of up to 32 KiB. Larger carries
+consume more space, so the final image must still satisfy the existing
+shrinkage and compression-ratio checks. This extended profile does not
+change an existing exact or 4 KiB cut geometry. Those exact decoded bytes
+are read during ordinary verification and written as a standard
+uncompressed LZMA2 chunk, followed
 by EOS and the index. The entire reconstructed prefix is decoded and its
 file hashes compared before use. Carry and framing bytes are subtracted
 from the forecast. On reversible recovery the complete replacement bytes
 must match the regenerated carry, EOS and index, not just their metadata.
-No more than 64 such tails are retained; no large chunk is staged to disk.
+No more than 64 such tails are retained (at most 2 MiB plus framing in
+memory); no large chunk is staged to disk. The retained archive remains
+standard LZMA2, not a persisted decoder snapshot. The limit is a conservative
+subset of the format's maximum uncompressed-chunk length.
 
 BCJ2 has **four** ordered packed inputs (MAIN, CALL, JUMP and a range-coded
 control stream), not one length-preserving postfilter. A MAIN dictionary

@@ -6,6 +6,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import zlib
 
 exe = str(Path(sys.argv[1]).resolve())
 out = Path(__file__).resolve().parent
@@ -57,6 +58,19 @@ for kind, options in [
             # Choose chunk starts whose dictionary is demonstrably NOT reset.
             boundaries = [n for n, c in ps if n and c != 1 and c < 224]
             split = [0, 100001, boundaries[1], boundaries[3], len(data)]
+            # The Kotlin fixture preserves this archive's packed stream and
+            # changes only the file index to exercise raw-carry profiles.
+            # Report the independently computed lengths, CRCs and SHA-256s.
+            for profile, a, b in (
+                ('bridge', 17, 53),
+                ('wide-bridge', 32 * 1024, 16 * 1024),
+                ('mixed-bridge', 17, 16 * 1024),
+                ('over-limit-bridge', 32 * 1024 + 1, 32 * 1024 + 1),
+            ):
+                shifted = [0, 100001, boundaries[1] + a, boundaries[3] + b, len(data)]
+                for i, (begin, end) in enumerate(zip(shifted, shifted[1:])):
+                    payload = data[begin:end]
+                    print(profile, f'member{i}.bin', len(payload), zlib.crc32(payload), sha256(payload).hexdigest())
         else:
             split = [0, 100001, 4*MiB, 7*MiB + 17, 8*MiB, len(data)]
         names = []

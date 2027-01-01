@@ -17,7 +17,10 @@ internal object MoltSevenZLzma2Restart {
     private const val MAX_MEMBERS = 4096
     private const val MAX_GROUPS = 64
     private const val MAX_CHUNKS = 65536
-    private const val MAX_CARRY = 4096
+    // Keep legacy recovery geometry deterministic. A wider carry is a
+    // separate fallback used only when no exact or legacy-sized candidate exists.
+    private const val LEGACY_MAX_CARRY = 4096
+    private const val MAX_CARRY = 32 * 1024
     private val eos = byteArrayOf(0)
 
     private data class Point(val file: Int, val plain: Long, val packed: Long, val reset: Boolean, val carry: Int = 0)
@@ -62,7 +65,8 @@ internal object MoltSevenZLzma2Restart {
         val groupCrc = LongArray(count)
         // A cut just inside a chunk cannot preserve that chunk verbatim. Only
         // for plain LZMA2, cache the first few verified decoded bytes as one
-        // raw LZMA2 chunk. Its total retained storage is bounded by 64 * 4 KiB.
+        // raw LZMA2 chunk. Its total retained storage is bounded by
+        // 64 * 32 KiB (plus four framing bytes per tail).
         val tails = cuts.map { cut ->
             if (cut.carry == 0) eos else ByteArray(cut.carry + 4).also {
                 it[0] = 1 // uncompressed chunk, reset dictionary
@@ -208,6 +212,7 @@ internal object MoltSevenZLzma2Restart {
         for (i in sizes.indices) offsets[i + 1] = offsets[i] + sizes[i]
         val points = ArrayList<Point>()
         val bridges = ArrayList<Point>()
+        val widerBridges = ArrayList<Point>()
         var cursor = start
         var decoded = 0L
         var chunks = 0
@@ -223,8 +228,12 @@ internal object MoltSevenZLzma2Restart {
                 // geometry. Bridging is only a fallback for an otherwise
                 // indivisible folder, never extra I/O for an exact profile.
                 val selected = if (points.size >= 2) points else {
-                    if (bridges.isEmpty()) return null
-                    ArrayList<Point>().apply { add(points.first()); addAll(bridges) }
+                    // Existing exact and legacy-bridge geometries must not
+                    // change: a pending reversible cut re-derives its entire
+                    // carry and index from the reconstructed original.
+                    val candidates = bridges.ifEmpty { widerBridges }
+                    if (candidates.isEmpty()) return null
+                    ArrayList<Point>().apply { add(points.first()); addAll(candidates) }
                 }
                 selected += Point(sizes.size, decoded, cursor, false)
                 return selected
@@ -255,7 +264,9 @@ internal object MoltSevenZLzma2Restart {
                 if (next < sizes.size) {
                     val carry = offsets[next] - decoded
                     if (carry in 1L..MAX_CARRY.toLong() && carry < plain) {
-                        bridges += Point(next, offsets[next], cursor, false, carry.toInt())
+                        val candidate = Point(next, offsets[next], cursor, false, carry.toInt())
+                        if (carry <= LEGACY_MAX_CARRY) bridges += candidate
+                        else widerBridges += candidate
                     }
                 }
             }
