@@ -183,3 +183,47 @@ fn ordinary_compressed_tar_single_stream_and_rar_fixtures_match() {
         assert_eq!(std::fs::read(&path).unwrap(), original);
     }
 }
+
+#[test]
+fn many_small_zip_entries_do_not_exhaust_sift_read_budget() {
+    let temp = tempfile::tempdir().unwrap();
+    let hint = "foreground.zip";
+    let path = temp.path().join(hint);
+    let token = "foreground-content-marker";
+    {
+        let mut writer = zip::ZipWriter::new(File::create(&path).unwrap());
+        let opts = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+        for i in 0..256 {
+            writer.start_file(format!("notes/item-{i}.txt"), opts).unwrap();
+            let text = if i == 255 {
+                format!("ordinary note {i}\n{token}")
+            } else {
+                format!("ordinary note {i}\n")
+            };
+            writer.write_all(text.as_bytes()).unwrap();
+        }
+        writer.finish().unwrap();
+    }
+    let request =
+        json!({"needles":[token],"includeIndex":true,"hideHidden":true,"totalBytes":65536})
+            .to_string();
+    let mut file = File::open(&path).unwrap();
+    file.seek(SeekFrom::Start(5)).unwrap();
+    let cancel = AtomicBool::new(false);
+    let mut output = vec![0; 128 * 1024];
+    let bytes = scan_isolated_fd(file.as_raw_fd(), hint, &request, &cancel, &mut output).unwrap();
+    assert_eq!(file.stream_position().unwrap(), 5);
+    let isolated: Value = serde_json::from_slice(&output[..bytes]).unwrap();
+    let ordinary: Value = serde_json::from_str(
+        &scan_json(File::open(&path).unwrap(), hint, &request, &cancel).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(isolated, ordinary);
+    assert_eq!(isolated["entries"].as_array().unwrap().len(), 256);
+    assert_eq!(isolated["truncated"], false);
+    assert_eq!(isolated["skippedLimit"], 0);
+    let matches = isolated["matches"].as_array().unwrap();
+    assert_eq!(matches.len(), 1);
+    assert_eq!(matches[0]["name"], "notes/item-255.txt");
+}

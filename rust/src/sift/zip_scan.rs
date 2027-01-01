@@ -120,6 +120,100 @@ impl Seek for Gated<'_> {
     }
 }
 
+/// Seek-preserving single-window reader so repeated `SeekFrom::Start` calls
+/// across small ZIP entries do not discard buffered bytes and amplify reads
+/// against `Gated::left` or `InspectionReader`'s physical byte ledger.
+struct WindowReader<R> {
+    inner: R,
+    buf: Vec<u8>,
+    window_start: u64,
+    valid: usize,
+    pos: u64,
+    inner_pos: u64,
+}
+
+impl<R: Seek> WindowReader<R> {
+    fn new(mut inner: R, capacity: usize) -> io::Result<Self> {
+        let pos = inner.stream_position()?;
+        Ok(Self {
+            inner,
+            buf: vec![0u8; capacity],
+            window_start: pos,
+            valid: 0,
+            pos,
+            inner_pos: pos,
+        })
+    }
+
+    fn get_ref(&self) -> &R {
+        &self.inner
+    }
+}
+
+impl<R: Read + Seek> Read for WindowReader<R> {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        if out.is_empty() {
+            return Ok(0);
+        }
+        let window_end = self.window_start.saturating_add(self.valid as u64);
+        if self.pos >= self.window_start && self.pos < window_end {
+            let offset = (self.pos - self.window_start) as usize;
+            let available = &self.buf[offset..self.valid];
+            let n = out.len().min(available.len());
+            out[..n].copy_from_slice(&available[..n]);
+            self.pos += n as u64;
+            return Ok(n);
+        }
+        if self.inner_pos != self.pos {
+            self.inner_pos = self.inner.seek(SeekFrom::Start(self.pos))?;
+            self.pos = self.inner_pos;
+        }
+        self.valid = 0;
+        if out.len() >= self.buf.len() {
+            let n = self.inner.read(out)?;
+            self.inner_pos += n as u64;
+            self.pos += n as u64;
+            return Ok(n);
+        }
+        let n = self.inner.read(&mut self.buf)?;
+        self.window_start = self.pos;
+        self.valid = n;
+        self.inner_pos += n as u64;
+        if n == 0 {
+            return Ok(0);
+        }
+        let copy = out.len().min(n);
+        out[..copy].copy_from_slice(&self.buf[..copy]);
+        self.pos += copy as u64;
+        Ok(copy)
+    }
+}
+
+impl<R: Seek> Seek for WindowReader<R> {
+    fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+        match pos {
+            SeekFrom::Start(target) => {
+                self.pos = target;
+                Ok(target)
+            }
+            SeekFrom::Current(delta) => {
+                let next = self
+                    .pos
+                    .checked_add_signed(delta)
+                    .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid seek"))?;
+                self.pos = next;
+                Ok(next)
+            }
+            SeekFrom::End(delta) => {
+                let next = self.inner.seek(SeekFrom::End(delta))?;
+                self.inner_pos = next;
+                self.pos = next;
+                Ok(next)
+            }
+        }
+    }
+}
+
 fn parse_index(
     mut file: PhysicalInput,
     len: u64,
@@ -286,8 +380,7 @@ pub(super) fn scan(
         }
         (file, md)
     };
-    let mut input = BufReader::with_capacity(
-        32 * 1024,
+    let mut input = WindowReader::new(
         Gated {
             file,
             left: (8 * MIB + cx.total_left().saturating_mul(4)).min(if cx.isolated {
@@ -298,7 +391,8 @@ pub(super) fn scan(
             }),
             cancelled: cx.cancelled,
         },
-    );
+        32 * 1024,
+    )?;
     for i in 0..md.len() {
         if cx.done() {
             break;
