@@ -582,7 +582,12 @@ class MoltTarFrameTest {
         assertArrayEquals(raw, File(dest, "nested/main.dat").readBytes())
         assertEquals("tail", File(dest, "nested/end.txt").readText())
         for (i in 0..89) assertEquals("item-$i", File(dest, "nested/small-$i.txt").readText())
-        assertTrue(dir.listFiles()!!.isEmpty())
+        // The permanent interprocess lock must survive the last writer.
+        // No decoded spool, WAL or temporary payload may remain beside it.
+        val lock = dir.listFiles()!!.single()
+        assertEquals(MoltJournalLock.NAME, lock.name)
+        assertTrue(java.nio.file.Files.isRegularFile(lock.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS))
+        assertEquals(0L, lock.length())
     }
 
     @Test fun validatesEntireFrameAndLeavesAReadableEmptyTar() {
