@@ -16,12 +16,14 @@ import android.system.OsConstants
 import com.kerneldroid.karchiver.data.PreviewListing
 import com.kerneldroid.karchiver.data.withWipedPasswordChars
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicReference
 
 /** FD-only read operations. Route selection and descriptor acquisition belong to the caller. */
 internal object IsolatedZipInspector {
@@ -97,15 +99,35 @@ internal object IsolatedZipInspector {
         // credential or duplicated FD is held by the waiter. The timeout starts
         // here, not after acquiring the mutex.
         val deadline = SystemClock.elapsedRealtime() + ArchiveInspectionPolicy.TIMEOUT_MS
+        val ownership = ArchiveInspectionSnapshot()
         try {
-            return withTimeoutOrNull(ArchiveInspectionPolicy.TIMEOUT_MS) {
-                queue.withRequest {
+            val result = withTimeoutOrNull(ArchiveInspectionPolicy.TIMEOUT_MS) {
+                queue.withRequest { turn ->
                     withContext(Dispatchers.IO) {
                         checkDeadline(deadline)
                         ParcelFileDescriptor.dup(pfd.fileDescriptor).use { source ->
                             val before = ZipInspectionDescriptor.readOnlyRegular(source)
                                 ?: throw IsolatedInspectionException(ArchiveInspectionStatus.INVALID)
-                            val listing = inspectSelected(context, source, nameHint, password, operation, deadline, decode)
+                            val snapshot = requestSnapshot(
+                                context, source, nameHint, password, operation, deadline, turn, ownership
+                            )
+                            // The remote retirement request and unbind precede local parsing.
+                            // No worker is needed to validate the private snapshot.
+                            val request = currentCoroutineContext()
+                            fun checkRequest() {
+                                request.ensureActive()
+                                if (SystemClock.elapsedRealtime() >= deadline) {
+                                    throw IsolatedInspectionException(ArchiveInspectionStatus.TIMEOUT)
+                                }
+                            }
+                            checkRequest()
+                            val listing = try {
+                                decode(snapshot, ::checkRequest)
+                            } finally {
+                                // Clear copied reports on IO before the queue advances; a raw
+                                // entry stays leased through source validation and dispatch.
+                                if (operation.kind != ArchiveInspectionOperation.Kind.READ_ENTRY) ownership.close()
+                            }
                             val after = ZipInspectionDescriptor.readOnlyRegular(source)
                             val original = ZipInspectionDescriptor.readOnlyRegular(pfd)
                             if (after == null || original == null ||
@@ -118,12 +140,15 @@ internal object IsolatedZipInspector {
                     }
                 }
             } ?: throw IsolatedInspectionException(ArchiveInspectionStatus.TIMEOUT)
+            return ownership.releaseResult(result)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (typed: IsolatedInspectionException) {
             throw typed
         } catch (_: Exception) {
             throw IsolatedInspectionException()
+        } finally {
+            ownership.close()
         }
     }
 
@@ -132,16 +157,40 @@ internal object IsolatedZipInspector {
         if (SystemClock.elapsedRealtime() >= deadline) throw IsolatedInspectionException(ArchiveInspectionStatus.TIMEOUT)
     }
 
+    /**
+     * Keep the death recipient strongly reachable after unbind until the next admission
+     * observes kernel-reported Binder death. Detach the exchange at request exit so
+     * the fence retains neither the response bytes nor any archive authority.
+     */
+    private class WorkerDeath(binder: IBinder, interrupted: () -> Unit) : IBinder.DeathRecipient {
+        private val endpoint = AtomicReference<IBinder?>(binder)
+        private val notify = AtomicReference<(() -> Unit)?>(interrupted)
+        private val dead = CompletableDeferred<Unit>()
+
+        override fun binderDied() {
+            endpoint.set(null)
+            dead.complete(Unit)
+            notify.getAndSet(null)?.invoke()
+        }
+
+        fun detachRequest() { notify.set(null) }
+
+        suspend fun awaitDeath() {
+            if (endpoint.get()?.isBinderAlive == true) dead.await()
+        }
+    }
+
     @TargetApi(29)
-    private suspend fun <T : Any> inspectSelected(
+    private suspend fun requestSnapshot(
         context: Context,
         archive: ParcelFileDescriptor,
         nameHint: String,
         password: CharArray?,
         operation: ArchiveInspectionOperation,
         deadline: Long,
-        decode: (ByteArray, () -> Unit) -> T
-    ): T {
+        turn: ArchiveInspectionQueue.Turn,
+        ownership: ArchiveInspectionSnapshot
+    ): ByteArray {
         val exchange = ArchiveInspectionExchange<IIsolatedZipInspection>()
 
         val connection = object : ServiceConnection {
@@ -167,8 +216,11 @@ internal object IsolatedZipInspector {
                     runCatching { memory?.close() }
                     return
                 }
+                var claimed = false
+                var copying: ByteArray? = null
                 try {
-                    if (!exchange.claimReply()) return
+                    claimed = exchange.claimReply()
+                    if (!claimed) return
                     if (SystemClock.elapsedRealtime() >= deadline) {
                         throw IsolatedInspectionException(ArchiveInspectionStatus.TIMEOUT)
                     }
@@ -190,14 +242,18 @@ internal object IsolatedZipInspector {
 
                     // Close this handle in this callback no matter who wins
                     // timeout/death/cancellation. No closable resource is ever
-                    // stored in a deferred. Do not parse live worker memory.
+                    // retained by the response channel. Do not parse live worker memory.
                     check(memory.setProtect(OsConstants.PROT_READ))
                     val mapped = memory.map(OsConstants.PROT_READ, 0, result)
                     val snapshot = try {
-                        ByteArray(result).also { mapped.get(it) }
+                        ByteArray(result).also {
+                            copying = it
+                            mapped.get(it)
+                        }
                     } finally {
                         SharedMemory.unmap(mapped)
                     }
+                    copying = null
                     exchange.reply(snapshot)
                 } catch (typed: IsolatedInspectionException) {
                     exchange.replyFailed(typed)
@@ -206,17 +262,19 @@ internal object IsolatedZipInspector {
                 } catch (_: Exception) {
                     exchange.replyFailed(IsolatedInspectionException())
                 } finally {
-                    runCatching { memory?.close() }
+                    try {
+                        copying?.fill(0)
+                        runCatching { memory?.close() }
+                    } finally {
+                        if (claimed) exchange.copyFence.finishCopy()
+                    }
                 }
             }
         }
 
         var bindingAttempted = false
         var endpoint: IIsolatedZipInspection? = null
-        var remote: IBinder? = null
-        val died = IBinder.DeathRecipient { exchange.interrupted() }
-        var linked = false
-        var completed = false
+        var death: WorkerDeath? = null
         try {
             checkDeadline(deadline)
             // Even an unsuccessful binding attempt may register a connection.
@@ -237,10 +295,16 @@ internal object IsolatedZipInspector {
             checkDeadline(deadline)
             endpoint = worker
             val binder = worker.asBinder()
-            remote = binder
+            val observer = WorkerDeath(binder, exchange::interrupted)
+            death = observer
             try {
-                binder.linkToDeath(died, 0)
-                linked = true
+                binder.linkToDeath(observer, 0)
+                // Retain only the resource-free drain, not the exchange or callback.
+                val copyFence = exchange.copyFence
+                turn.track {
+                    observer.awaitDeath()
+                    copyFence.awaitDrain()
+                }
             } catch (_: android.os.RemoteException) {
                 throw IsolatedInspectionException(ArchiveInspectionStatus.INTERRUPTED)
             }
@@ -255,17 +319,7 @@ internal object IsolatedZipInspector {
                     throw IsolatedInspectionException(ArchiveInspectionStatus.INTERRUPTED)
                 }
             }
-            val snapshot = exchange.awaitReply()
-            val request = currentCoroutineContext()
-            fun checkRequest() {
-                request.ensureActive()
-                if (SystemClock.elapsedRealtime() >= deadline) throw IsolatedInspectionException(ArchiveInspectionStatus.TIMEOUT)
-            }
-            // The parser only receives the private immutable snapshot.
-            val listing = decode(snapshot, ::checkRequest)
-            checkRequest()
-            completed = true
-            return listing
+            return ownership.own(exchange.awaitReply())
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (typed: IsolatedInspectionException) {
@@ -273,9 +327,11 @@ internal object IsolatedZipInspector {
         } catch (_: Exception) {
             throw IsolatedInspectionException()
         } finally {
+            death?.detachRequest()
             exchange.close()
-            if (!completed) runCatching { endpoint?.cancel() }
-            if (linked) runCatching { remote?.unlinkToDeath(died, 0) }
+            // The one-way cancel asks even a successful one-shot worker to retire.
+            // Neither this send nor unbinding substitutes for a death observation.
+            runCatching { endpoint?.cancel() }
             if (bindingAttempted) runCatching { context.unbindService(connection) }
         }
     }
