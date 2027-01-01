@@ -28,10 +28,9 @@ use crate::error::{ArchiveError, Result, classify_io};
 use crate::format::Format;
 use crate::io_util::{
     ArchiveSourceGuard, AtomicFile, CancelReader, FuseErrorReader, IO_BUF_CAP, LimitState,
-    LimitedReader, Limits, PendingOutput, XZ_MAX_DECODER_KIB, apply_dir_mtimes_bottom_up,
-    check_cancelled, create_dir_all_checked, fast_copy, finish_bufwriter, limit_error, log_warn,
-    progress_add, progress_reset, reject_symlink_ancestors, safe_join, sanitize_entry_name,
-    set_file_mode, set_file_mtime, worker_threads,
+    LimitedReader, Limits, PendingOutput, XZ_MAX_DECODER_KIB, check_cancelled, fast_copy,
+    finish_bufwriter, limit_error, log_warn, progress_add, progress_reset,
+    reject_symlink_ancestors, safe_join, sanitize_entry_name, worker_threads,
 };
 
 fn source_mtime(path: &Path) -> u64 {
@@ -447,6 +446,7 @@ fn wrap_outer_stream(
 }
 
 fn link_or_copy(
+    root: &crate::io_util::ExtractionRoot,
     target: &Path,
     out: &Path,
     name: &str,
@@ -485,11 +485,13 @@ fn link_or_copy(
             return Ok(());
         }
     };
-    match std::fs::hard_link(target, out) {
+    match crate::io_util::create_checked_hardlink(root, target, out, &target_md) {
         Ok(()) => Ok(()),
+        Err(link_err) if link_err.is_fatal() => Err(link_err),
         Err(link_err) => {
-            let src_file = match File::open(target) {
+            let src_file = match crate::io_util::open_checked_hardlink_source(root, target) {
                 Ok(f) => f,
+                Err(copy_err) if copy_err.is_fatal() => return Err(copy_err),
                 Err(copy_err) => {
                     log_warn(format!(
                         "skipping hardlink {}: {link_err} (open failed: {copy_err})",
@@ -530,7 +532,7 @@ fn link_or_copy(
             };
             let allowance = state.allowance(Some(src_len)).min(ratio_rem);
 
-            let (pending, dst_file) = PendingOutput::new(out)?;
+            let (pending, dst_file) = PendingOutput::new_under(root, out)?;
             {
                 let mut writer = BufWriter::with_capacity(IO_BUF_CAP, dst_file);
                 let mut limited = LimitedReader::new(CancelReader::new(src_file), allowance);
@@ -551,8 +553,8 @@ fn link_or_copy(
                     }
                 }
                 writer.flush()?;
+                pending.set_metadata(writer.get_ref(), 0)?;
                 drop(writer);
-                set_file_mode(pending.path())?;
                 let written = limited.count();
                 if archive_compressed > 0 {
                     state.check_ratio(
@@ -570,7 +572,7 @@ fn link_or_copy(
 
 fn extract_entry<R: Read>(
     entry: &mut tar::Entry<'_, R>,
-    root: &Path,
+    root: &crate::io_util::ExtractionRoot,
     state: &mut LimitState,
     archive_compressed: u64,
     filter: Option<&[String]>,
@@ -637,7 +639,7 @@ fn extract_entry<R: Read>(
             return Ok(());
         }
         let out = safe_join(root, &name)?;
-        create_dir_all_checked(root, &out)?;
+        root.create_dirs(&out)?;
         if mtime_millis > 0 {
             dir_mtimes.push((out, mtime_millis));
         }
@@ -650,7 +652,7 @@ fn extract_entry<R: Read>(
         let parent = out
             .parent()
             .ok_or_else(|| ArchiveError::invalid("symlink has no parent"))?;
-        create_dir_all_checked(root, parent)?;
+        root.create_dirs(parent)?;
         reject_symlink_ancestors(root, parent)?;
         source_guard.reject_overwrite(&out)?;
         let target = entry
@@ -674,7 +676,7 @@ fn extract_entry<R: Read>(
         let parent = out
             .parent()
             .ok_or_else(|| ArchiveError::invalid("hardlink has no parent"))?;
-        create_dir_all_checked(root, parent)?;
+        root.create_dirs(parent)?;
         reject_symlink_ancestors(root, &out)?;
         source_guard.reject_overwrite(&out)?;
         let target = entry
@@ -683,7 +685,7 @@ fn extract_entry<R: Read>(
             .ok_or_else(|| ArchiveError::invalid("hardlink without target"))?;
         let target = safe_join(root, &target.to_string_lossy())?;
         reject_symlink_ancestors(root, &target)?;
-        link_or_copy(&target, &out, &name, state, archive_compressed)?;
+        link_or_copy(root, &target, &out, &name, state, archive_compressed)?;
         return Ok(());
     }
 
@@ -708,7 +710,7 @@ fn extract_entry<R: Read>(
     let parent = out
         .parent()
         .ok_or_else(|| ArchiveError::invalid("entry has no parent"))?;
-    create_dir_all_checked(root, parent)?;
+    root.create_dirs(parent)?;
     reject_symlink_ancestors(root, &out)?;
     source_guard.reject_overwrite(&out)?;
 
@@ -720,7 +722,7 @@ fn extract_entry<R: Read>(
             state.total_out().saturating_add(declared),
         )?;
     }
-    let (pending, file) = PendingOutput::new(&out)?;
+    let (pending, file) = PendingOutput::new_under(root, &out)?;
     {
         let mut writer = BufWriter::with_capacity(IO_BUF_CAP, file);
         let ratio_rem = if archive_compressed > 0 {
@@ -734,11 +736,8 @@ fn extract_entry<R: Read>(
         let mut limited = LimitedReader::new(entry, allowance);
         fast_copy(&mut limited, &mut writer).map_err(classify_io)?;
         writer.flush()?;
+        pending.set_metadata(writer.get_ref(), mtime_millis)?;
         drop(writer);
-        set_file_mode(pending.path())?;
-        if mtime_millis > 0 {
-            let _ = set_file_mtime(pending.path(), mtime_millis);
-        }
         let written = limited.count();
         if archive_compressed > 0 {
             state.check_ratio(
@@ -822,8 +821,7 @@ fn extract_with_reader(
     source_guard: &ArchiveSourceGuard,
 ) -> Result<()> {
     progress_reset(0);
-    std::fs::create_dir_all(dest)?;
-    let dest_root = std::fs::canonicalize(dest)?;
+    let dest_root = crate::io_util::prepare_extraction_root(dest)?;
     let bounded_reader = wrap_outer_stream(reader, archive_compressed, limits);
     let mut tar = Archive::new(bounded_reader);
     let mut state = LimitState::new(limits);
@@ -847,8 +845,7 @@ fn extract_with_reader(
     let mut tail = tar.into_inner();
     fast_copy(&mut tail, &mut io::sink()).map_err(classify_io)?;
 
-    apply_dir_mtimes_bottom_up(dir_mtimes);
-    Ok(())
+    dest_root.restore_dir_mtimes(dir_mtimes)
 }
 
 /// List entry names inside a tar (or wrapped tar).
@@ -2311,7 +2308,8 @@ mod edit_tests {
         let out = dir.path().join("out.bin");
         std::fs::write(&target, b"payload").unwrap();
         let mut state = LimitState::new(&Limits::default());
-        link_or_copy(&target, &out, "out.bin", &mut state, 0).unwrap();
+        let root = crate::io_util::prepare_extraction_root(dir.path()).unwrap();
+        link_or_copy(&root, &target, &out, "out.bin", &mut state, 0).unwrap();
         assert_eq!(std::fs::read(&out).unwrap(), b"payload");
     }
 

@@ -237,9 +237,7 @@ pub fn publish(
     replace: &[String],
     relaxed: bool,
 ) -> Result<()> {
-    use io_util::{
-        ArchiveSourceGuard, PendingOutput, create_checked_dirs, reject_symlink_ancestors, safe_join,
-    };
+    use io_util::{ArchiveSourceGuard, PendingOutput, reject_symlink_ancestors, safe_join};
     use std::io::{Seek, SeekFrom};
     let file = anonymous_file(fd)?;
     let extent = file.metadata()?.len();
@@ -296,8 +294,7 @@ pub fn publish(
     if std::fs::symlink_metadata(root).is_ok_and(|md| md.file_type().is_symlink()) {
         return Err(ArchiveError::security("symlink extraction root"));
     }
-    std::fs::create_dir_all(root)?;
-    let root = std::fs::canonicalize(root)?;
+    let root = io_util::prepare_extraction_root(root)?;
     let mut new_dirs = std::collections::HashSet::new();
     for (name, directory, _, _, may_replace) in &entries {
         io_util::check_cancelled()?;
@@ -327,21 +324,19 @@ pub fn publish(
         io_util::check_cancelled()?;
         let dest = safe_join(&root, &name)?;
         if directory {
-            create_checked_dirs(&root, &dest, false)?;
+            root.create_dirs(&dest)?;
             if modified > 0 && (may_replace || new_dirs.contains(&dest)) {
                 dirs.push((dest, modified));
             }
             continue;
         }
-        create_checked_dirs(
-            &root,
+        root.create_dirs(
             dest.parent()
                 .ok_or_else(|| ArchiveError::invalid("no output parent"))?,
-            false,
         )?;
         reject_symlink_ancestors(&root, &dest)?;
         guard.reject_overwrite(&dest)?;
-        let (mut pending, mut out) = PendingOutput::new(&dest)?;
+        let (mut pending, mut out) = PendingOutput::new_under(&root, &dest)?;
         if !may_replace {
             pending.set_initial(None);
         }
@@ -370,16 +365,12 @@ pub fn publish(
         if out.metadata()?.len() != size {
             return Err(ArchiveError::invalid("isolated output length"));
         }
+        pending.set_metadata(&out, modified)?;
         out.sync_all()?;
         drop(out);
-        io_util::set_file_mode(pending.path())?;
-        if modified > 0 {
-            let _ = io_util::set_file_mtime(pending.path(), modified);
-        }
         reject_symlink_ancestors(&root, &dest)?;
         guard.reject_overwrite(&dest)?;
         pending.commit()?;
     }
-    io_util::apply_dir_mtimes_bottom_up(dirs);
-    Ok(())
+    root.restore_dir_mtimes(dirs)
 }

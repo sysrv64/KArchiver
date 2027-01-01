@@ -25,8 +25,8 @@ use crate::content_search::{MAX_SEARCH_MATCHES, Scanner};
 use crate::error::{ArchiveError, CANCEL_MARKER, LIMIT_MARKER, Result, classify_io};
 use crate::io_util::{
     ArchiveSourceGuard, AtomicFile, IO_BUF_CAP, LimitState, Limits, OutputStamp, PendingOutput,
-    apply_dir_mtimes_bottom_up, check_cancelled, create_dir_all_checked, is_cancelled, log_warn,
-    reject_symlink_ancestors, safe_join, sanitize_entry_name, set_file_mode, set_file_mtime,
+    check_cancelled, is_cancelled, log_warn, reject_symlink_ancestors, safe_join,
+    sanitize_entry_name,
 };
 
 type RarsError = rars::Error;
@@ -1762,11 +1762,11 @@ struct EntryRecord {
     name: String,
     output: PendingOutput,
     declared: Option<u64>,
-    mtime_ms: u64,
 }
 
-struct BudgetWriter<W: Write> {
-    inner: W,
+struct BudgetWriter {
+    inner: BufWriter<File>,
+    mtime_ms: u64,
     allowance: u64,
     count: u64,
     since_cancel_check: u64,
@@ -1775,7 +1775,7 @@ struct BudgetWriter<W: Write> {
     cancel: ReadCancellation,
 }
 
-impl<W: Write> BudgetWriter<W> {
+impl BudgetWriter {
     fn check(&mut self) -> io::Result<()> {
         if let Some(e) = self.shared.borrow().abort.as_ref() {
             return Err(marker_error(e));
@@ -1791,7 +1791,7 @@ impl<W: Write> BudgetWriter<W> {
     }
 }
 
-impl<W: Write> Write for BudgetWriter<W> {
+impl Write for BudgetWriter {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         self.check()?;
         let remaining = self.allowance.saturating_sub(self.count);
@@ -1821,13 +1821,18 @@ impl<W: Write> Write for BudgetWriter<W> {
     }
 }
 
-impl<W: Write> Drop for BudgetWriter<W> {
+impl Drop for BudgetWriter {
     fn drop(&mut self) {
         if let Err(e) = self.inner.flush() {
             let mut s = self.shared.borrow_mut();
             if s.abort.is_none() {
                 s.abort = Some(classify_io(e));
             }
+        } else if self.mtime_ms != 0 {
+            // Set metadata while this exact staged file descriptor is still live.
+            let _ = self.inner.get_ref().set_modified(
+                std::time::UNIX_EPOCH + std::time::Duration::from_millis(self.mtime_ms),
+            );
         }
     }
 }
@@ -2064,8 +2069,7 @@ fn extract_impl(
     password: Option<&[u8]>,
     filter: Option<&[String]>,
 ) -> Result<()> {
-    std::fs::create_dir_all(dest)?;
-    let dest_root = std::fs::canonicalize(dest)?;
+    let dest_root = crate::io_util::prepare_extraction_root(dest)?;
     let mut source_guard = ArchiveSourceGuard::from_path(archive);
     if let Ok(Some(vols)) = resolve_rar_part_volumes(archive) {
         for v in vols {
@@ -2215,9 +2219,6 @@ fn extract_impl(
                 }
             }
         }
-        if record.mtime_ms > 0 {
-            let _ = set_file_mtime(record.output.path(), record.mtime_ms);
-        }
         let new_stamp = record.output.commit_stamped()?;
         #[cfg(unix)]
         if let Ok(md) = std::fs::symlink_metadata(&dest) {
@@ -2226,7 +2227,7 @@ fn extract_impl(
         }
         committed_paths.insert(dest, new_stamp);
     }
-    apply_dir_mtimes_bottom_up(dir_mtimes);
+    dest_root.restore_dir_mtimes(dir_mtimes)?;
     for w in &warnings {
         log_warn(format!("rar entry skipped: {w}"));
     }
@@ -2236,7 +2237,7 @@ fn extract_impl(
 #[allow(clippy::too_many_arguments)]
 fn open_entry(
     meta: &ExtractedEntryMeta,
-    dest_root: &Path,
+    dest_root: &crate::io_util::ExtractionRoot,
     state: &mut LimitState,
     shared: &Rc<RefCell<Shared>>,
     sizes: &mut HashMap<Vec<u8>, VecDeque<u64>>,
@@ -2285,7 +2286,7 @@ fn open_entry(
     };
     if meta.is_directory {
         match safe_join(dest_root, &name).and_then(|out| {
-            create_dir_all_checked(dest_root, &out)?;
+            dest_root.create_dirs(&out)?;
             Ok(out)
         }) {
             Ok(out) => {
@@ -2322,7 +2323,7 @@ fn open_entry(
         return Err(rars::Error::Cancelled);
     }
     if let Some(parent) = out.parent()
-        && let Err(e) = create_dir_all_checked(dest_root, parent)
+        && let Err(e) = dest_root.create_dirs(parent)
     {
         shared.borrow_mut().abort = Some(e);
         return Err(rars::Error::Cancelled);
@@ -2340,14 +2341,14 @@ fn open_entry(
         .allowance(declared)
         .min(shared.borrow().max_total.saturating_sub(used))
         .min(shared.borrow().max_read.saturating_sub(used));
-    let (output, file) = match PendingOutput::new(&out) {
+    let (output, file) = match PendingOutput::new_under(dest_root, &out) {
         Ok(f) => f,
         Err(e) => {
             shared.borrow_mut().abort = Some(e);
             return Err(rars::Error::Cancelled);
         }
     };
-    if set_file_mode(output.path()).is_err() {
+    if output.set_metadata(&file, 0).is_err() {
         // Non-fatal: permissions stay restrictive by default.
     }
     let index = *counter;
@@ -2358,11 +2359,11 @@ fn open_entry(
             name,
             output,
             declared,
-            mtime_ms,
         });
     }
     Ok(Box::new(BudgetWriter {
         inner: BufWriter::with_capacity(IO_BUF_CAP, file),
+        mtime_ms,
         allowance,
         count: 0,
         since_cancel_check: 0,

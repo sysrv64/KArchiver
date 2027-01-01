@@ -44,6 +44,33 @@ Failures never trigger a retry in the main parser. Isolation limits the
 decoder's authority. It cannot guarantee that a compromised decoder returns
 authentic content. See [limits and supported routes](ISOLATED_ZIP_INSPECTION.md).
 
+## Ordinary extraction output publication
+
+The Linux/Android native writer pins a single destination-root descriptor.
+Directory creation and output leaves use descriptor-relative operations and
+reject symlink traversal; existing directory permissions are not relaxed.
+Each pending file is created exclusively with a restrictive initial mode.
+Metadata is applied to the already-open writer descriptor, and the stage and
+destination identities are checked before descriptor-relative publication.
+The same output boundary serves the Android 8–9 engine and the API 29+
+owner-side isolated extraction publication. Fixed Android system-managed
+storage aliases are resolved at root admission; archive-controlled path
+components are never canonicalized through a symlink.
+
+New destination files require atomic no-replacement publication:
+`RENAME_NOREPLACE`, or a same-directory hardlink on a filesystem that lacks
+that primitive. If both are unsupported, publication fails instead of
+overwriting an unapproved destination. This requires positive device testing
+on emulated shared storage, removable storage and supported legacy kernels.
+
+The root pathname is checked against the pinned root before each descendant
+operation and publication. A changed parent or stage identity is rejected.
+This is not a filesystem-wide lock: another writer can still move a directory,
+change data in an existing file, or race an approved replacement. Cleanup
+will not follow a changed path; a stage in an externally moved child directory
+may require manual cleanup. Previously committed files remain committed.
+SAF/elevated transports and Molt journals retain their own existing boundaries.
+
 Android 8–9 retain the ordinary engine. Compression, Check Space and the
 destructive Molt transaction remain separate. Molt owns its journal,
 durability checks and recovery. An isolated listing cannot authorize

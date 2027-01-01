@@ -33,10 +33,9 @@ use crate::content_search::{MAX_SEARCH_MATCHES, Scanner};
 use crate::error::{ArchiveError, CANCEL_MARKER, LIMIT_MARKER, Result, classify_io};
 use crate::io_util::{
     ArchiveSourceGuard, AtomicFile, CancelReader, ConcatReader, IO_BUF_CAP, LimitState,
-    LimitedReader, Limits, PendingOutput, TaskId, apply_dir_mtimes_bottom_up, check_cancelled,
-    create_dir_all_checked, current_task, fast_copy, is_cancelled, log_warn, progress_add,
-    progress_reset, reject_symlink_ancestors, safe_join, sanitize_entry_name, set_file_mode,
-    set_file_mtime,
+    LimitedReader, Limits, PendingOutput, TaskId, check_cancelled, current_task, fast_copy,
+    is_cancelled, log_warn, progress_add, progress_reset, reject_symlink_ancestors, safe_join,
+    sanitize_entry_name,
 };
 
 const SEVENZ_MEMORY_LIMIT_BYTES: usize = 256 * 1024 * 1024;
@@ -2216,7 +2215,7 @@ fn check_skipped_entries_for_extract(
 fn extract_entry(
     entry: &Entry,
     data: &mut dyn Read,
-    root: &Path,
+    root: &crate::io_util::ExtractionRoot,
     state: &mut LimitState,
     archive_compressed: u64,
     dir_mtimes: &mut Vec<(PathBuf, u64)>,
@@ -2235,7 +2234,7 @@ fn extract_entry(
             return Ok(());
         }
         let out = safe_join(root, &name)?;
-        create_dir_all_checked(root, &out)?;
+        root.create_dirs(&out)?;
         if mtime_millis > 0 {
             dir_mtimes.push((out, mtime_millis));
         }
@@ -2258,7 +2257,7 @@ fn extract_entry(
     let parent = out
         .parent()
         .ok_or_else(|| ArchiveError::invalid("entry has no parent"))?;
-    create_dir_all_checked(root, parent)?;
+    root.create_dirs(parent)?;
     reject_symlink_ancestors(root, &out)?;
     source_guard.reject_overwrite(&out)?;
 
@@ -2270,7 +2269,7 @@ fn extract_entry(
             state.total_out().saturating_add(declared),
         )?;
     }
-    let (pending, file) = PendingOutput::new(&out)?;
+    let (pending, file) = PendingOutput::new_under(root, &out)?;
     {
         let writer = BufWriter::with_capacity(IO_BUF_CAP, file);
         let mut tee = TeeSink::new(writer, Crc32Sink::new());
@@ -2302,7 +2301,6 @@ fn extract_entry(
             Err(e) => return Err(e),
         }
         writer.flush()?;
-        drop(writer);
         let written = limited.count();
         if let Some(expected_crc) = entry.crc32 {
             let actual_crc = crc_sink.finalize();
@@ -2315,10 +2313,8 @@ fn extract_entry(
                 )));
             }
         }
-        set_file_mode(pending.path())?;
-        if mtime_millis > 0 {
-            let _ = set_file_mtime(pending.path(), mtime_millis);
-        }
+        pending.set_metadata(writer.get_ref(), mtime_millis)?;
+        drop(writer);
         if archive_compressed > 0 {
             state.check_ratio(
                 &name,
@@ -2438,8 +2434,7 @@ fn extract_with_archive(
     filter: Option<&[String]>,
     source_guard: &ArchiveSourceGuard,
 ) -> Result<()> {
-    std::fs::create_dir_all(dest)?;
-    let dest_root = std::fs::canonicalize(dest)?;
+    let dest_root = crate::io_util::prepare_extraction_root(dest)?;
     let total = archive
         .entries_list()
         .iter()
@@ -2496,8 +2491,7 @@ fn extract_with_archive(
         )?;
     }
 
-    apply_dir_mtimes_bottom_up(dir_mtimes);
-    Ok(())
+    dest_root.restore_dir_mtimes(dir_mtimes)
 }
 
 pub fn list(archive: &Path) -> Result<Vec<String>> {

@@ -18,10 +18,9 @@ use crate::content_search::{MAX_SEARCH_MATCHES, Scanner};
 use crate::error::{ArchiveError, Result, classify_io};
 use crate::io_util::{
     ArchiveSourceGuard, AtomicFile, CancelReader, ConcatReader, IO_BUF_CAP, LimitState,
-    LimitedReader, Limits, OutputStamp, PendingOutput, XZ_MAX_DECODER_KIB,
-    apply_dir_mtimes_bottom_up, check_cancelled, create_dir_all_checked, fast_copy, log_warn,
-    progress_add, progress_reset, reject_symlink_ancestors, safe_join, sanitize_entry_name,
-    set_file_mode, set_file_mtime,
+    LimitedReader, Limits, OutputStamp, PendingOutput, XZ_MAX_DECODER_KIB, check_cancelled,
+    fast_copy, log_warn, progress_add, progress_reset, reject_symlink_ancestors, safe_join,
+    sanitize_entry_name,
 };
 use ::zip::read::{HasZipMetadata, ZipFile, ZipFileEntry};
 use ::zip::result::ZipError;
@@ -855,8 +854,7 @@ pub fn extract_from_file(
     password: Option<&[u8]>,
 ) -> Result<()> {
     let source_guard = ArchiveSourceGuard::from_file(&file);
-    std::fs::create_dir_all(dest)?;
-    let dest_root = std::fs::canonicalize(dest)?;
+    let dest_root = crate::io_util::prepare_extraction_root(dest)?;
     let archive_compressed = file.metadata().map(|m| m.len()).unwrap_or(0);
     let pw = password.filter(|p| !p.is_empty());
     let mut zip = open_from_file(file)?;
@@ -879,8 +877,7 @@ fn extract_impl(
     password: Option<&[u8]>,
     filter: Option<&[String]>,
 ) -> Result<()> {
-    std::fs::create_dir_all(dest)?;
-    let dest_root = std::fs::canonicalize(dest)?;
+    let dest_root = crate::io_util::prepare_extraction_root(dest)?;
     match resolve_split_segments(archive)? {
         None => {
             let source_guard = ArchiveSourceGuard::from_path(archive);
@@ -917,7 +914,7 @@ fn extract_impl(
 
 fn extract_entries<R: Read + Seek>(
     zip: &mut ZipArchive<R>,
-    dest_root: &Path,
+    dest_root: &crate::io_util::ExtractionRoot,
     limits: &Limits,
     archive_compressed: u64,
     password: Option<&[u8]>,
@@ -955,7 +952,7 @@ fn extract_entries<R: Read + Seek>(
                 continue;
             }
             let out = safe_join(dest_root, &name)?;
-            create_dir_all_checked(dest_root, &out)?;
+            dest_root.create_dirs(&out)?;
             if mtime_millis > 0 {
                 dir_mtimes.push((out, mtime_millis));
             }
@@ -974,7 +971,7 @@ fn extract_entries<R: Read + Seek>(
             let parent = out
                 .parent()
                 .ok_or_else(|| ArchiveError::invalid("entry has no parent"))?;
-            create_dir_all_checked(dest_root, parent)?;
+            dest_root.create_dirs(parent)?;
             reject_symlink_ancestors(dest_root, &out)?;
             source_guard.reject_overwrite(&out)?;
             state.begin_entry(&name, Some(declared))?;
@@ -987,7 +984,7 @@ fn extract_entries<R: Read + Seek>(
                 )?;
             }
 
-            let (pending, file) = PendingOutput::new(&out)?;
+            let (pending, file) = PendingOutput::new_under(dest_root, &out)?;
             let mut writer = BufWriter::with_capacity(IO_BUF_CAP, file);
             let archive_ratio_rem = if archive_compressed > 0 {
                 state
@@ -1013,11 +1010,8 @@ fn extract_entries<R: Read + Seek>(
                 return Err(err);
             }
             writer.flush()?;
+            pending.set_metadata(writer.get_ref(), mtime_millis)?;
             drop(writer);
-            set_file_mode(pending.path())?;
-            if mtime_millis > 0 {
-                let _ = set_file_mtime(pending.path(), mtime_millis);
-            }
             if archive_compressed > 0 {
                 state.check_ratio(
                     &name,
@@ -1030,8 +1024,7 @@ fn extract_entries<R: Read + Seek>(
         }
     }
 
-    apply_dir_mtimes_bottom_up(dir_mtimes);
-    Ok(())
+    dest_root.restore_dir_mtimes(dir_mtimes)
 }
 
 fn open_entry<'a, R: Read + Seek>(
@@ -1046,7 +1039,7 @@ fn open_entry<'a, R: Read + Seek>(
 fn extract_symlink<R: Read>(
     entry: &mut R,
     name: &str,
-    root: &Path,
+    root: &crate::io_util::ExtractionRoot,
     source_guard: &ArchiveSourceGuard,
 ) -> Result<()> {
     let out = safe_join(root, name)?;
@@ -1054,7 +1047,7 @@ fn extract_symlink<R: Read>(
     let parent = out
         .parent()
         .ok_or_else(|| ArchiveError::invalid("symlink has no parent"))?;
-    create_dir_all_checked(root, parent)?;
+    root.create_dirs(parent)?;
     reject_symlink_ancestors(root, parent)?;
     source_guard.reject_overwrite(&out)?;
 

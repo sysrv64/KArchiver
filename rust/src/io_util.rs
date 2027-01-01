@@ -14,6 +14,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::error::{ArchiveError, CANCEL_MARKER, LIMIT_MARKER, Result};
 
+#[cfg(any(target_os = "linux", target_os = "android"))]
+mod secure_output;
+
 /// 256 KiB I/O buffer size used across archive readers, writers, and streaming
 /// copies (32x larger than Rust's 8 KiB default) to reduce syscall and atomic
 /// progress overhead on mobile flash storage.
@@ -1044,12 +1047,101 @@ pub fn reject_symlink_ancestors(root: &Path, target: &Path) -> Result<()> {
 }
 
 /// Create a directory hierarchy inside `root`, refusing to pass through
-/// symlinks and forcing directories to `0o755`.
+/// symlinks. New directories get `0o755`; existing permissions are preserved.
 pub fn create_dir_all_checked(root: &Path, dir: &Path) -> Result<()> {
-    create_checked_dirs(root, dir, true)
+    create_checked_dirs(root, dir, false)
+}
+
+/// One root handle shared by all entries in an extraction. On Linux/Android
+/// descendant operations use this pinned directory instead of reopening an
+/// absolute path supplied by the archive.
+pub(crate) struct ExtractionRoot {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    handle: secure_output::Root,
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    path: PathBuf,
+}
+
+impl std::ops::Deref for ExtractionRoot {
+    type Target = Path;
+    fn deref(&self) -> &Path {
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        {
+            self.handle.path()
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        {
+            &self.path
+        }
+    }
+}
+
+impl ExtractionRoot {
+    pub(crate) fn create_dirs(&self, dir: &Path) -> Result<()> {
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        {
+            self.handle.directory(dir, true)?;
+            Ok(())
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        {
+            create_checked_dirs(self, dir, false)
+        }
+    }
+
+    pub(crate) fn verify(&self) -> Result<()> {
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        {
+            self.handle.verify_visible()
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        {
+            Ok(())
+        }
+    }
+
+    pub(crate) fn restore_dir_mtimes(&self, entries: Vec<(PathBuf, u64)>) -> Result<()> {
+        apply_dir_mtimes_inner(entries, |path, millis| {
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            {
+                self.handle
+                    .open_directory_for_metadata(path)
+                    .map_err(io::Error::other)?
+                    .set_modified(UNIX_EPOCH + Duration::from_millis(millis))
+            }
+            #[cfg(not(any(target_os = "linux", target_os = "android")))]
+            {
+                set_file_mtime(path, millis)
+            }
+        });
+        self.verify()
+    }
+}
+
+/// Establish the user-selected output root before interpreting any entry names.
+pub(crate) fn prepare_extraction_root(dest: &Path) -> Result<ExtractionRoot> {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        Ok(ExtractionRoot {
+            handle: secure_output::prepare_root(dest)?,
+        })
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    {
+        fs::create_dir_all(dest)?;
+        Ok(ExtractionRoot {
+            path: fs::canonicalize(dest)?,
+        })
+    }
 }
 
 /// A worker-supplied path must never relax permissions on an existing directory.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub(crate) fn create_checked_dirs(root: &Path, dir: &Path, reset_existing: bool) -> Result<()> {
+    secure_output::checked_dirs(root, dir, reset_existing)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
 pub(crate) fn create_checked_dirs(root: &Path, dir: &Path, reset_existing: bool) -> Result<()> {
     if !dir.starts_with(root) {
         return Err(ArchiveError::security("path escapes destination root"));
@@ -1095,6 +1187,7 @@ pub(crate) fn create_checked_dirs(root: &Path, dir: &Path, reset_existing: bool)
     Ok(())
 }
 
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
 fn validate_output_path(path: &Path) -> Result<()> {
     match fs::symlink_metadata(path) {
         Ok(md) if md.file_type().is_symlink() => {
@@ -1118,41 +1211,87 @@ fn validate_output_path(path: &Path) -> Result<()> {
 
 /// Create (or truncate) an output file, refusing non-regular files.
 pub fn create_output_file(path: &Path) -> Result<File> {
-    validate_output_path(path)?;
-    Ok(File::create(path)?)
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        secure_output::create_file(path)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    {
+        validate_output_path(path)?;
+        Ok(File::create(path)?)
+    }
 }
 
 /// Keep an extracted entry separate from its destination until its data has
 /// been decoded, flushed and validated. Dropping it removes only the temporary
 /// file, preserving any existing destination on failure.
 pub(crate) struct PendingOutput {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    temp: secure_output::Stage,
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
     temp: tempfile::TempPath,
     dest: PathBuf,
     initial: Option<OutputStamp>,
 }
 
 impl PendingOutput {
+    #[cfg(test)]
     pub(crate) fn new(dest: &Path) -> Result<(Self, File)> {
-        validate_output_path(dest)?;
-        let parent = dest
-            .parent()
-            .ok_or_else(|| ArchiveError::invalid("entry has no parent"))?;
-        let (file, temp) = tempfile::Builder::new()
-            .prefix(".karchiver-entry-")
-            .tempfile_in(parent)?
-            .into_parts();
-        Ok((
-            Self {
-                temp,
-                dest: dest.to_path_buf(),
-                initial: OutputStamp::read(dest)?,
-            },
-            file,
-        ))
+        Self::new_inner(dest, None)
     }
 
-    pub(crate) fn path(&self) -> &Path {
-        &self.temp
+    pub(crate) fn new_under(root: &ExtractionRoot, dest: &Path) -> Result<(Self, File)> {
+        Self::new_inner(dest, Some(root))
+    }
+
+    fn new_inner(dest: &Path, root: Option<&ExtractionRoot>) -> Result<(Self, File)> {
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        {
+            let (temp, file, initial) =
+                secure_output::Stage::new(dest, root.map(|root| &root.handle))?;
+            Ok((
+                Self {
+                    temp,
+                    dest: dest.to_path_buf(),
+                    initial,
+                },
+                file,
+            ))
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        {
+            let _ = root;
+            validate_output_path(dest)?;
+            let parent = dest
+                .parent()
+                .ok_or_else(|| ArchiveError::invalid("entry has no parent"))?;
+            let (file, temp) = tempfile::Builder::new()
+                .prefix(".karchiver-entry-")
+                .tempfile_in(parent)?
+                .into_parts();
+            Ok((
+                Self {
+                    temp,
+                    dest: dest.to_path_buf(),
+                    initial: OutputStamp::read(dest)?,
+                },
+                file,
+            ))
+        }
+    }
+
+    pub(crate) fn set_metadata(&self, file: &File, millis: u64) -> Result<()> {
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        {
+            self.temp.set_metadata(file, millis)
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        {
+            let _ = file;
+            set_file_mode(&self.temp)?;
+            let _ = set_file_mtime(&self.temp, millis);
+            Ok(())
+        }
     }
 
     pub(crate) fn dest(&self) -> &Path {
@@ -1166,11 +1305,18 @@ impl PendingOutput {
 
     pub(crate) fn commit_stamped(self) -> Result<Option<OutputStamp>> {
         check_cancelled()?;
-        validate_output_path(&self.dest)?;
-        OutputStamp::verify(&self.dest, self.initial.as_ref())?;
-        let dest = self.dest.clone();
-        self.temp.persist(&dest).map_err(|e| e.error)?;
-        OutputStamp::read(&dest)
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        {
+            self.temp.publish(&self.dest, self.initial.as_ref())
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        {
+            validate_output_path(&self.dest)?;
+            OutputStamp::verify(&self.dest, self.initial.as_ref())?;
+            let dest = self.dest.clone();
+            self.temp.persist(&dest).map_err(|e| e.error)?;
+            OutputStamp::read(&dest)
+        }
     }
 
     pub(crate) fn set_initial(&mut self, stamp: Option<OutputStamp>) {
@@ -1291,20 +1437,41 @@ impl ArchiveSourceGuard {
 /// Ancestors of `out` are checked against symlinks, existing directories are
 /// refused, and existing file/symlink leaves are replaced atomically via a
 /// temporary symlink + `rename(2)`.
-#[cfg(unix)]
-pub(crate) fn create_or_replace_symlink(root: &Path, out: &Path, target: &str) -> Result<()> {
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub(crate) fn create_or_replace_symlink(
+    root: &ExtractionRoot,
+    out: &Path,
+    target: &str,
+) -> Result<()> {
+    safe_link_target_inner(root, out, target, false)?;
+    match secure_output::symlink_leaf(&root.handle, out, target) {
+        Err(ArchiveError::Io(e)) if is_nonfatal_symlink_error(&e) => {
+            log_warn(format!(
+                "skipping symlink {} -> {}: {e}",
+                out.display(),
+                target
+            ));
+            Ok(())
+        }
+        result => result,
+    }
+}
+
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "android"))))]
+pub(crate) fn create_or_replace_symlink(
+    root: &ExtractionRoot,
+    out: &Path,
+    target: &str,
+) -> Result<()> {
     let parent = out
         .parent()
         .ok_or_else(|| ArchiveError::invalid("symlink has no parent"))?;
     reject_symlink_ancestors(root, parent)?;
     safe_link_target_inner(root, out, target, false)?;
     match fs::symlink_metadata(out) {
-        Ok(md) if md.is_dir() && !md.file_type().is_symlink() => {
-            Err(ArchiveError::invalid(format!(
-                "path exists and is a directory: {}",
-                out.display()
-            )))
-        }
+        Ok(md) if md.is_dir() && !md.file_type().is_symlink() => Err(ArchiveError::invalid(
+            format!("path exists and is a directory: {}", out.display()),
+        )),
         Ok(_) => {
             let pid = std::process::id();
             let seq = NEXT_EPHEMERAL_TASK_ID
@@ -1354,6 +1521,35 @@ pub(crate) fn create_or_replace_symlink(root: &Path, out: &Path, target: &str) -
     }
 }
 
+pub(crate) fn create_checked_hardlink(
+    root: &ExtractionRoot,
+    target: &Path,
+    out: &Path,
+    expected: &fs::Metadata,
+) -> Result<()> {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        secure_output::hardlink_leaf(&root.handle, target, out, expected)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    {
+        let _ = (root, expected);
+        Ok(fs::hard_link(target, out)?)
+    }
+}
+
+pub(crate) fn open_checked_hardlink_source(root: &ExtractionRoot, path: &Path) -> Result<File> {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        root.handle.open_metadata(path)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    {
+        let _ = root;
+        Ok(File::open(path)?)
+    }
+}
+
 /// True when `chmod(2)` failed only because the underlying filesystem does not
 /// allow or support Unix permission changes (e.g. Android FUSE/sdcardfs, exFAT,
 /// vFAT, ChromeOS shared storage, or read-only mounts).
@@ -1399,7 +1595,12 @@ pub(crate) fn is_nonfatal_symlink_error(err: &io::Error) -> bool {
 ///
 /// Treats `PermissionDenied`, `Unsupported`, and `EPERM`/`EOPNOTSUPP`/`EROFS`
 /// as non-fatal so extraction succeeds on Android FUSE/sdcardfs/exFAT/vFAT.
-#[cfg(unix)]
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub fn set_mode(path: &Path, mode: u32) -> Result<()> {
+    secure_output::path_mode(path, mode)
+}
+
+#[cfg(all(unix, not(any(target_os = "linux", target_os = "android"))))]
 pub fn set_mode(path: &Path, mode: u32) -> Result<()> {
     use std::os::unix::fs::PermissionsExt;
     if let Err(e) = fs::set_permissions(path, fs::Permissions::from_mode(mode & 0o777))
@@ -1433,6 +1634,9 @@ pub fn set_file_mtime(path: &Path, modified_millis: u64) -> io::Result<()> {
         return Ok(());
     }
     let target = UNIX_EPOCH + Duration::from_millis(modified_millis);
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    let file = secure_output::open_regular_or_dir(path).map_err(io::Error::other)?;
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
     let file = File::open(path)?;
     file.set_modified(target)
 }
@@ -1440,7 +1644,14 @@ pub fn set_file_mtime(path: &Path, modified_millis: u64) -> io::Result<()> {
 /// Restore directory modification times bottom-up (deepest paths first) so that
 /// writing child files or subdirectories during extraction does not clobber
 /// parent directory mtimes.
-pub fn apply_dir_mtimes_bottom_up(mut entries: Vec<(PathBuf, u64)>) {
+pub fn apply_dir_mtimes_bottom_up(entries: Vec<(PathBuf, u64)>) {
+    apply_dir_mtimes_inner(entries, set_file_mtime);
+}
+
+fn apply_dir_mtimes_inner(
+    mut entries: Vec<(PathBuf, u64)>,
+    set_mtime: impl Fn(&Path, u64) -> io::Result<()>,
+) {
     entries.sort_by(|a, b| {
         b.0.components()
             .count()
@@ -1451,7 +1662,7 @@ pub fn apply_dir_mtimes_bottom_up(mut entries: Vec<(PathBuf, u64)>) {
         if mtime_millis == 0 {
             continue;
         }
-        if let Err(e) = set_file_mtime(&path, mtime_millis) {
+        if let Err(e) = set_mtime(&path, mtime_millis) {
             log_warn(format!(
                 "failed to restore directory mtime for {}: {e}",
                 path.display()
@@ -1587,23 +1798,33 @@ impl OutputStamp {
     pub(crate) fn read(path: &Path) -> Result<Option<Self>> {
         let md = match fs::symlink_metadata(path) {
             Ok(md) if md.is_file() => md,
-            Ok(_) => return Err(ArchiveError::invalid("archive output is not a regular file")),
+            Ok(_) => {
+                return Err(ArchiveError::invalid(
+                    "archive output is not a regular file",
+                ));
+            }
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(e.into()),
         };
+        Ok(Some(Self::from_metadata(&md)))
+    }
+
+    fn from_metadata(md: &fs::Metadata) -> Self {
         #[cfg(unix)]
         use std::os::unix::fs::MetadataExt;
-        Ok(Some(Self {
+        Self {
             len: md.len(),
             modified: md.modified().ok(),
             #[cfg(unix)]
             file_id: (md.dev(), md.ino()),
-        }))
+        }
     }
 
     pub(crate) fn verify(path: &Path, expected: Option<&Self>) -> Result<()> {
         if Self::read(path)?.as_ref() != expected {
-            return Err(ArchiveError::invalid("archive destination changed during write"));
+            return Err(ArchiveError::invalid(
+                "archive destination changed during write",
+            ));
         }
         Ok(())
     }
@@ -1856,6 +2077,88 @@ mod tests {
         assert!(pending.commit().is_err());
         assert_eq!(fs::read_to_string(&dest).unwrap(), "later edit");
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[test]
+    fn checked_output_rejects_existing_symlink_root_and_descendants() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("output");
+        let target = dir.path().join("other");
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(&target).unwrap();
+        symlink(&target, root.join("alias")).unwrap();
+        assert!(prepare_extraction_root(&root.join("alias/child")).is_err());
+        assert!(create_checked_dirs(&root, &root.join("alias/child"), false).is_err());
+        assert!(create_output_file(&root.join("alias/note")).is_err());
+        assert!(PendingOutput::new(&root.join("alias/note")).is_err());
+        assert_eq!(fs::read_dir(&target).unwrap().count(), 0);
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[test]
+    fn checked_output_preserves_existing_directory_mode_and_file_contents() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("output");
+        fs::create_dir(&root).unwrap();
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+        create_checked_dirs(&root, &root.join("child"), false).unwrap();
+        assert_eq!(
+            fs::metadata(&root).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        let dest = root.join("child/note");
+        let (pending, mut writer) = PendingOutput::new(&dest).unwrap();
+        writer.write_all(b"first").unwrap();
+        pending.set_metadata(&writer, 1_700_000_000_000).unwrap();
+        drop(writer);
+        pending.commit().unwrap();
+        assert_eq!(fs::read(&dest).unwrap(), b"first");
+        assert_eq!(
+            fs::metadata(&dest).unwrap().permissions().mode() & 0o777,
+            FILE_MODE
+        );
+        let (pending, mut writer) = PendingOutput::new(&dest).unwrap();
+        writer.write_all(b"second").unwrap();
+        drop(writer);
+        pending.commit().unwrap();
+        assert_eq!(fs::read(&dest).unwrap(), b"second");
+        assert_eq!(fs::read_dir(dest.parent().unwrap()).unwrap().count(), 1);
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[test]
+    fn pending_exclusive_output_never_replaces_unapproved_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("notes");
+        let (pending, mut writer) = PendingOutput::new(&dest).unwrap();
+        writer.write_all(b"new copy").unwrap();
+        drop(writer);
+        fs::write(&dest, b"existing copy").unwrap();
+        assert!(pending.commit().is_err());
+        assert_eq!(fs::read(&dest).unwrap(), b"existing copy");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[test]
+    fn pinned_root_detects_directory_replacement_and_retires_own_stage() {
+        let base = tempfile::tempdir().unwrap();
+        let dest = base.path().join("output");
+        let root = prepare_extraction_root(&dest).unwrap();
+        let file = dest.join("notes");
+        let (pending, mut writer) = PendingOutput::new_under(&root, &file).unwrap();
+        writer.write_all(b"notes").unwrap();
+        drop(writer);
+        let old = base.path().join("retired");
+        fs::rename(&dest, &old).unwrap();
+        fs::create_dir(&dest).unwrap();
+        assert!(root.create_dirs(&dest.join("new")).is_err());
+        assert!(pending.commit().is_err());
+        assert_eq!(fs::read_dir(&dest).unwrap().count(), 0);
+        assert_eq!(fs::read_dir(&old).unwrap().count(), 0);
     }
 
     #[test]
