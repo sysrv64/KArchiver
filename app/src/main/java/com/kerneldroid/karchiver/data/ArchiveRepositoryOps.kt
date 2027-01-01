@@ -274,7 +274,7 @@ internal suspend fun FileSystemRepository.extractImpl(
         if (trySafExtract(archive, destDir, password, onlyNames, taskId, relaxLimits, passwordChars)) return@recoverCatching
         val eng = elevated ?: throw e
         val needElevatedRead = !archive.canRead()
-        val needElevatedWrite = !(destDir.canWrite() || (!destDir.exists() && destDir.parentFile?.canWrite() == true))
+        val needElevatedWrite = !mayWriteExtractionDirectory(destDir)
         if (!needElevatedRead && !needElevatedWrite) throw e
         extractElevated(archive, destDir, password, eng, elevationMode, onlyNames, taskId, relaxLimits, passwordChars).getOrThrow()
     }
@@ -290,7 +290,7 @@ private suspend fun FileSystemRepository.tryPfdExtract(
     if (!safAutoFallback) return false
     val bridge = safBridge ?: return false
     if (!RustBridge.isLoaded()) return false
-    val destWritable = try { destDir.canWrite() } catch (_: Exception) { false }
+    val destWritable = mayWriteExtractionDirectory(destDir)
     if (!destWritable) return false
     val archiveReadable = try { archive.canRead() } catch (_: Exception) { false }
     if (archiveReadable) return false
@@ -327,7 +327,7 @@ private suspend fun FileSystemRepository.trySafExtract(
     val stop = transferCancellation { taskId > 0L && TaskManager.isCancelled(taskId) }
     checkTransferActive(stop)
     val archiveReadable = runCatching { archive.canRead() }.getOrDefault(false)
-    val destWritable = runCatching { destDir.canWrite() || (!destDir.exists() && destDir.parentFile?.canWrite() == true) }.getOrDefault(false)
+    val destWritable = mayWriteExtractionDirectory(destDir)
     if (archiveReadable && destWritable) return false
     if (!destWritable && !bridge.hasGrantFor(destDir, safVolumes)) return false
     if (!archiveReadable && !bridge.hasGrantFor(archive, safVolumes)) return false
@@ -341,7 +341,7 @@ private suspend fun FileSystemRepository.trySafExtract(
                 bridge.stageArchiveIn(archive, safVolumes, staging, stop)
             } ?: archive
             checkTransferActive(stop)
-            if (destDir.canWrite()) {
+            if (mayWriteExtractionDirectory(destDir)) {
                 try {
                     normalExtract(effective, destDir, password, onlyNames, taskId, relaxLimits, passwordChars)
                     true
@@ -392,7 +392,8 @@ private fun normalExtract(
     passwordChars: CharArray? = null
 ) {
     if (taskId > 0L && TaskManager.isCancelled(taskId)) throw CancellationException("Cancelled")
-    destDir.mkdirs()
+    // The native extraction writer owns destination admission and creation.
+    // Do not create path components in the application before that boundary.
     if (onlyNames != null) {
         extractFilteredLocal(archive, onlyNames, destDir, password, taskId, relaxLimits, passwordChars)
         return
@@ -455,7 +456,7 @@ private suspend fun FileSystemRepository.extractElevated(
     try {
         checkTransferActive(stop)
         val needElevatedRead = !archive.canRead()
-        val destDirectlyWritable = destDir.canWrite() || (!destDir.exists() && destDir.parentFile?.canWrite() == true)
+        val destDirectlyWritable = mayWriteExtractionDirectory(destDir)
         if (needElevatedRead && !canUseElevatedForPath(archive.absolutePath, write = false)) {
             error("Elevated read access is disabled for this path")
         }

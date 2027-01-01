@@ -63,7 +63,8 @@ class RustArchiveInstrumentedTest {
             zos.closeEntry()
         }
 
-        val dest = File(externalWorkDir, "out_zip").apply { mkdirs() }
+        val dest = File(externalWorkDir, "new_zip_parent/out_zip")
+        assertFalse("Destination should not be created by the caller", requireNotNull(dest.parentFile).exists())
         val code = RustBridge.extract(1001L, archive.absolutePath, dest.absolutePath)
         assertEquals(RustBridge.CODE_OK, code)
 
@@ -136,7 +137,8 @@ class RustArchiveInstrumentedTest {
             gz.write("single stream android test".toByteArray(Charsets.UTF_8))
         }
 
-        val dest = File(externalWorkDir, "out_gz").apply { mkdirs() }
+        val dest = File(externalWorkDir, "new_gz_parent/out_gz")
+        assertFalse("Destination should not be created by the caller", requireNotNull(dest.parentFile).exists())
         val code = RustBridge.extract(1005L, archive.absolutePath, dest.absolutePath)
         assertEquals(RustBridge.CODE_OK, code)
 
@@ -170,7 +172,8 @@ class RustArchiveInstrumentedTest {
             })
             assertTrue("verify $ext failed", JSONObject(RustBridge.testArchive(1012L, outArchive.absolutePath)).getBoolean("ok"))
 
-            val dest = File(externalWorkDir, "out_$ext").apply { mkdirs() }
+            val dest = File(externalWorkDir, "new_parent_$ext/out_$ext")
+            assertFalse("Destination should not be created by the caller", requireNotNull(dest.parentFile).exists())
             val eCode = RustBridge.extract(1011L, outArchive.absolutePath, dest.absolutePath)
             assertEquals("extract $ext failed", RustBridge.CODE_OK, eCode)
             assertEquals("alpha 12345", File(dest, "src_data/a.txt").readText())
@@ -184,7 +187,8 @@ class RustArchiveInstrumentedTest {
         val second = File(externalWorkDir, "second.txt").apply { writeText("other content\n") }
         val archive = File(externalWorkDir, "filtered.zip")
         assertEquals(RustBridge.CODE_OK, RustBridge.compress(1020L, arrayOf(first.absolutePath, second.absolutePath), archive.absolutePath, 3))
-        val dest = File(externalWorkDir, "filtered_out").apply { mkdirs() }
+        val dest = File(externalWorkDir, "new_filtered_parent/filtered_out")
+        assertFalse("Destination should not be created by the caller", requireNotNull(dest.parentFile).exists())
         assertEquals(RustBridge.CODE_OK, RustBridge.extractFiltered(1021L, archive.absolutePath, dest.absolutePath, arrayOf(first.name)))
         assertEquals(first.readText(), File(dest, first.name).readText())
         assertFalse(File(dest, second.name).exists())
@@ -201,7 +205,8 @@ class RustArchiveInstrumentedTest {
             assertEquals(1, matches.length())
             assertEquals(first.name, matches.getJSONObject(0).getString("name"))
         }
-        val fdDest = File(externalWorkDir, "fd_out").apply { mkdirs() }
+        val fdDest = File(externalWorkDir, "new_fd_parent/fd_out")
+        assertFalse("Destination should not be created by the caller", requireNotNull(fdDest.parentFile).exists())
         ParcelFileDescriptor.open(archive, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
             assertEquals(RustBridge.CODE_OK, RustBridge.extractFd(1023L, pfd.fd, fdDest.absolutePath, archive.name))
         }
