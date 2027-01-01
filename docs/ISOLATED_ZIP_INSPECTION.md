@@ -203,8 +203,12 @@ must reach EOF and match its declared size. The worker accepts encrypted
 store, deflate and bzip2 for that check. It refuses ambiguous catalogs and
 unsupported codecs. Encrypted-header 7z and RAR require a password. Data-only
 encryption can leave metadata visible. Catalog access does not verify every
-member. Verify checks format-native checksums when present. Uncompressed TAR
-provides structural and size checks only. The parent validates the complete
+member. Verify checks format-native checksums when present. Newly created
+standalone Zstandard streams and ordinary Zstandard TAR creation and editing
+include the standard frame content checksum (four bytes per frame). Older streams
+without this optional field remain readable; these checksums detect accidental
+corruption, not authenticity. Uncompressed TAR provides structural and size
+checks only. The parent validates the complete
 report schema, including bounded failure diagnostics, before reporting success.
 
 An isolated external handoff supports at most 32 selected regular files,

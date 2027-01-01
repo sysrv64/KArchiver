@@ -126,6 +126,9 @@ pub fn compress(
         }
         Format::Zstd => {
             let mut enc = ZstdEncoder::new(buf, zstd_level(options))?;
+            // Include the standard frame content checksum; otherwise a valid raw
+            // block with changed bytes can silently decode without an integrity error.
+            enc.include_checksum(true)?;
             let _ = enc.multithread(worker_threads());
             fast_copy(&mut limited, &mut enc).map_err(classify_io)?;
             finish_bufwriter(enc.finish()?)?;

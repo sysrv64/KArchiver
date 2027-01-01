@@ -173,6 +173,9 @@ pub fn compress(
         }
         Format::TarZst => {
             let mut enc = ZstdEncoder::new(buf, zstd_level(options))?;
+            // Include the standard frame content checksum; otherwise a valid raw
+            // block with changed bytes can silently decode without an integrity error.
+            enc.include_checksum(true)?;
             let _ = enc.multithread(worker_threads());
             let mut builder = Builder::new(enc);
             for e in &entries {
@@ -1774,6 +1777,9 @@ fn edit_tar_to(archive: EditTarget<'_>, format: Format, op: &EditOp<'_>) -> Resu
         }
         Format::TarZst => {
             let mut enc = ZstdEncoder::new(buf, 3)?;
+            // Include the standard frame content checksum; otherwise a valid raw
+            // block with changed bytes can silently decode without an integrity error.
+            enc.include_checksum(true)?;
             let _ = enc.multithread(worker_threads());
             let mut builder = Builder::new(enc);
             edit_tar_inner(&mut builder, &mut tar, op, archive)?;
